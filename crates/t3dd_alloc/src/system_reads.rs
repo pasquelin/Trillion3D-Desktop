@@ -97,6 +97,10 @@ pub struct GroupFolder {
     pub mount: PathBuf,
     /// The folder of the group.
     pub folder: PathBuf,
+    /// Whether a mount the kernel lists names this folder: the group and the root of the mount
+    /// are written from the same root, so the folder is the process's group. Else a guess under
+    /// the usual mount point, where a group of another may bear the name.
+    pub named_by_mount: bool,
 }
 
 /// A mount of a hierarchy of control groups, one line of `/proc/self/mountinfo`, decoded once.
@@ -176,6 +180,7 @@ pub fn group_folders(
             Some(GroupFolder {
                 mount: mount.mount.clone(),
                 folder: mount.mount.join(inside),
+                named_by_mount: true,
             })
         });
     let mut folders: Vec<GroupFolder> = mounted.collect();
@@ -185,6 +190,7 @@ pub fn group_folders(
             folders.push(GroupFolder {
                 mount: usual.clone(),
                 folder,
+                named_by_mount: false,
             });
         }
     }
@@ -371,10 +377,12 @@ mod tests {
                 GroupFolder {
                     mount: PathBuf::from("/sys/fs/cgroup/memory"),
                     folder: PathBuf::from("/sys/fs/cgroup/memory"),
+                    named_by_mount: true,
                 },
                 GroupFolder {
                     mount: PathBuf::from(legacy_root),
                     folder: PathBuf::from("/sys/fs/cgroup/memory/docker/abc"),
+                    named_by_mount: false,
                 },
             ]
         );
@@ -404,6 +412,7 @@ mod tests {
             Some(&GroupFolder {
                 mount: PathBuf::from("/run/groups"),
                 folder: PathBuf::from("/run/groups/user.slice/app"),
+                named_by_mount: true,
             })
         );
         assert_eq!(

@@ -9,11 +9,11 @@
 //! those few files. Designed, not measured.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use t3dd_alloc::system_reads::{
-    CPUSET_CONTROLLER, GroupHierarchy, GroupMount, PROCESSOR_CONTROLLER, ProcessGroups,
-    group_folders,
+    CPUSET_CONTROLLER, GroupFolder, GroupHierarchy, GroupMount, PROCESSOR_CONTROLLER,
+    ProcessGroups, group_folders,
 };
 use t3dd_base::noise::real;
 use t3dd_base::{KIB, MIB};
@@ -578,16 +578,8 @@ pub(crate) struct GroupRoots<'a> {
 }
 
 /// Visits the folder of the process's group `group` in `hierarchy`, then every folder above it
-/// up to the mount it lies under: the first folder of `group_folders` whose mount exists,
-/// found through `mounts`, the same mounts the memory of `t3dd_alloc` searches. The memory
-/// takes the first candidate whose file reads; here the first whose mount exists, and the
-/// folders are visited even when the group's own is missing: a limit put on a group above it
-/// still holds. Nothing when no mount exists.
-///
-/// One exception: the group's own folder missing, a mount whose own folder lists the process
-/// among its own (`holds_this_process`) is the process's group, seen as the root of the mount
-/// from a container that reads the names of the host: that folder alone is visited, never a
-/// group of the container that bears the name of a group of the host.
+/// up to the mount it lies under (`own_folder`). Nothing when no folder is proven to be the
+/// process's: a limit that may be another group's is never read.
 fn each_upwards(
     mounts: &[GroupMount],
     hierarchy: GroupHierarchy,
@@ -595,24 +587,79 @@ fn each_upwards(
     usual_root: &str,
     mut visit: impl FnMut(&Path),
 ) {
-    let Some(found) = group_folders(mounts, hierarchy, group, usual_root)
-        .into_iter()
-        .find(|found| found.mount.exists())
-    else {
+    let Some(own) = own_folder(mounts, hierarchy, group, usual_root) else {
         return;
     };
-    if !found.folder.exists() && holds_this_process(&found.mount) {
-        visit(&found.mount);
-        return;
-    }
-    let mut folder = Some(found.folder.as_path());
+    let mut folder = Some(own.folder.as_path());
     while let Some(at) = folder {
-        if !at.starts_with(&found.mount) {
+        if !at.starts_with(&own.mount) {
             break;
         }
         visit(at);
         folder = at.parent();
     }
+}
+
+/// The folder of the process's group, proven its own, and the mount it lies under, so that each
+/// folder between the two is a group above it. Looked for among `group_folders`, through
+/// `mounts`, the same mounts the memory of `t3dd_alloc` searches, by the first proof that holds:
+///
+/// 1. the folder lists the process (`lists_this_process`);
+/// 2. a mount the kernel lists names the folder, and nothing there says otherwise: its own
+///    folder may be missing (a group just made, a view of the folders that lags), the limit of
+///    a group above it still holds;
+/// 3. a folder below one of the mounts lists the process: a process moved into a group of its
+///    container, which reads the names of the host.
+///
+/// `None` when no proof holds: a folder that only bears the name of the group may be the group of
+/// another, in a container that reads the names of the host.
+fn own_folder(
+    mounts: &[GroupMount],
+    hierarchy: GroupHierarchy,
+    group: &str,
+    usual_root: &str,
+) -> Option<GroupFolder> {
+    let folders = group_folders(mounts, hierarchy, group, usual_root);
+    let listed = folders
+        .iter()
+        .find(|found| lists_this_process(&found.folder) == Some(true));
+    let named = || {
+        folders.iter().find(|found| {
+            found.named_by_mount
+                && found.mount.exists()
+                && !leaves_its_mount(&found.folder)
+                && lists_this_process(&found.folder).is_none()
+        })
+    };
+    listed.or_else(named).cloned().or_else(|| {
+        folders.iter().find_map(|found| {
+            Some(GroupFolder {
+                folder: folder_listing_this_process(&found.mount)?,
+                ..found.clone()
+            })
+        })
+    })
+}
+
+/// Whether the path of a group goes up (`..`): the group lies out of the root the process sees,
+/// and no folder of the mount is above it.
+fn leaves_its_mount(folder: &Path) -> bool {
+    folder
+        .components()
+        .any(|part| part == std::path::Component::ParentDir)
+}
+
+/// The first folder, `group` or one below it, that lists this process. Links are not followed:
+/// the groups are folders.
+fn folder_listing_this_process(group: &Path) -> Option<PathBuf> {
+    if lists_this_process(group) == Some(true) {
+        return Some(group.to_owned());
+    }
+    std::fs::read_dir(group)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .find_map(|entry| folder_listing_this_process(&entry.path()))
 }
 
 /// Fixed (format): the file of a group of either hierarchy that lists its processes, one
@@ -623,19 +670,19 @@ const GROUP_PROCESSES: &str = "cgroup.procs";
 /// number a line.
 const GROUP_THREADS: &str = "cgroup.threads";
 
-/// Whether the group of the folder `group` lists this process among its own. A threaded group
-/// refuses the reading of its processes (`EOPNOTSUPP`: they belong to the group its threads
-/// come from) and lists its threads: the main thread, whose number is the process's, is the
-/// one `/proc/self/cgroup` names the group of.
-fn holds_this_process(group: &Path) -> bool {
+/// Whether the group of the folder `group` lists this process among its own; `None` when neither
+/// list reads. A threaded group refuses the reading of its processes (`EOPNOTSUPP`: they belong
+/// to the group its threads come from) and lists its threads: the main thread, whose number is
+/// the process's, is the one `/proc/self/cgroup` names the group of.
+fn lists_this_process(group: &Path) -> Option<bool> {
     let this = std::process::id();
-    read_file(&group.join(GROUP_PROCESSES))
-        .or_else(|| read_file(&group.join(GROUP_THREADS)))
-        .is_some_and(|listed| {
-            listed
-                .lines()
-                .any(|line| line.trim().parse::<u32>() == Ok(this))
-        })
+    let listed = read_file(&group.join(GROUP_PROCESSES))
+        .or_else(|| read_file(&group.join(GROUP_THREADS)))?;
+    Some(
+        listed
+            .lines()
+            .any(|line| line.trim().parse::<u32>() == Ok(this)),
+    )
 }
 
 /// The quota of the process's control groups `groups`: the tightest of its group and of
@@ -1493,6 +1540,7 @@ mod tests {
         );
         tree.write("unified/system.slice/game.scope/cpu.max", "250000 100000\n");
         tree.write("unified/system.slice/cpu.max", "max 100000\n");
+        tree.write("unified/system.slice/game.scope/cgroup.procs", &listed());
         let unified = tree.root().join("unified");
         let cpuset_mount = tree.root().join("cpuset");
         let first = tree.root().join("cpu,cpuacct");
@@ -1513,6 +1561,7 @@ mod tests {
         // Version 1: `cpuset.effective_cpus`, else `cpuset.cpus`; the tightest of the line.
         tree.write("cpuset/games/cpuset.cpus", "2-5\n");
         tree.write("cpuset/games/game/cpuset.effective_cpus", "4-9\n");
+        tree.write("cpuset/games/game/cgroup.procs", &listed());
         let v1 = process_groups("5:cpuset:/games/game\n");
         assert_eq!(cpuset_under(v1, &[], roots), Some(UnitSet::range(4, 2)));
         // The main thread's mask crossed with the cpuset; either alone; the mask when they
@@ -1536,6 +1585,7 @@ mod tests {
         // Version 1 of the quota: the first mount that exists only.
         tree.write("cpu,cpuacct/games/cpu.cfs_quota_us", "50000\n");
         tree.write("cpu,cpuacct/games/cpu.cfs_period_us", "100000\n");
+        tree.write("cpu,cpuacct/games/cgroup.procs", &listed());
         let v1 = process_groups("3:cpu,cpuacct:/games\n");
         let quota = quota_under(v1, &[], roots);
         assert_eq!(quota.map(CpuQuota::whole_processors), Some(1));
@@ -1543,7 +1593,7 @@ mod tests {
 
     /// A limit put on a group above the process's still holds when the folder of the process's
     /// own group is missing (a group just made, a view of the folders that lags): the walk
-    /// starts where the group would be, under the first mount that exists, and goes up.
+    /// starts where the mount the kernel lists names the group, and goes up.
     #[test]
     fn a_limit_above_a_missing_group_still_holds() {
         let tree = crate::fixture::Tree::new("missing_group");
@@ -1556,9 +1606,52 @@ mod tests {
             cpuset: text_of(tree.root()),
         };
         let groups = process_groups("0::/system.slice/gone.scope\n");
-        let quota = quota_under(groups, &[], roots);
+        let mounts = group_mounts(&format!(
+            "30 24 0:26 / {} rw - cgroup2 cgroup2 rw\n",
+            text_of(&unified)
+        ));
+        let quota = quota_under(groups, &mounts, roots);
         assert_eq!(quota.map(CpuQuota::whole_processors), Some(1));
-        assert_eq!(cpuset_under(groups, &[], roots), Some(UnitSet::range(2, 2)));
+        assert_eq!(
+            cpuset_under(groups, &mounts, roots),
+            Some(UnitSet::range(2, 2))
+        );
+        // The same names guessed, no mount read: nothing proves they are the process's.
+        assert_eq!(quota_under(groups, &[], roots), None);
+        assert_eq!(cpuset_under(groups, &[], roots), None);
+        // A group out of the root the process sees: no folder of the mount is above it.
+        tree.write("unified/cpu.max", "100000 100000\n");
+        let outside = process_groups("0::/../other\n");
+        assert_eq!(quota_under(outside, &mounts, roots), None);
+    }
+
+    /// A container that reads the names of the host, its mounts unread, the process moved into a
+    /// group below the root of the container: the group that lists the process is read, with
+    /// the one above it; never the group that bears the name, whose limits are tighter. Not
+    /// listed anywhere, no limit is read.
+    #[test]
+    fn only_the_limits_of_a_group_proven_its_own_are_read() {
+        let tree = crate::fixture::Tree::new("proven_group");
+        tree.write("unified/cpu.max", "400000 100000\n");
+        tree.write("unified/cpuset.cpus.effective", "0-7\n");
+        tree.write("unified/cgroup.procs", "1\n");
+        tree.write("unified/docker/abc/cpu.max", "100000 100000\n");
+        tree.write("unified/docker/abc/cpuset.cpus.effective", "0\n");
+        tree.write("unified/docker/abc/cgroup.procs", "1\n");
+        tree.write("unified/init.scope/cpu.max", "300000 100000\n");
+        let unified = tree.root().join("unified");
+        let roots = GroupRoots {
+            unified: text_of(&unified),
+            processor: &[],
+            cpuset: text_of(tree.root()),
+        };
+        let groups = process_groups("0::/docker/abc\n");
+        assert_eq!(quota_under(groups, &[], roots), None);
+        assert_eq!(cpuset_under(groups, &[], roots), None);
+        tree.write("unified/init.scope/cgroup.procs", &listed());
+        let quota = quota_under(groups, &[], roots);
+        assert_eq!(quota.map(CpuQuota::whole_processors), Some(3));
+        assert_eq!(cpuset_under(groups, &[], roots), Some(UnitSet::range(0, 8)));
     }
 
     /// Checks a container that reads the names of the host's groups, its mounts unknown, its
