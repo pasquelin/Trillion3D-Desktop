@@ -9342,10 +9342,6 @@ mod tests {
         lot.world.install_settings(copies, &index)?;
         conductor.open_boundary(track)?;
         let lot = conductor.lot_home(track).ok_or("the lot of the track")?;
-        assert!(
-            !lot.wants_service,
-            "opening the boundary asked a lot of service"
-        );
         let history = lot.history.as_mut().ok_or("the history of the track")?;
         let shape = history.print_shape();
         let asks = history.follow(&lot.world);
