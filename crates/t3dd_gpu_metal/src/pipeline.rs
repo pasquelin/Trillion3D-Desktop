@@ -1,5 +1,5 @@
 //! The pipelines of render and of compute under Metal (`009-gpu-lectures-gpu-vers-processeur-ex.md`
-//! §3.14; `151-gpu-decision-062-a-reprendre.md` line 8 (a); `158-gpu-decision-069-validation.md`
+//! §3.14; `010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (a); `010-carte-graphique/amendements/068-ce-que-gpu-l6-a-trouve-en-codant-les-pipelines-natifs.md`
 //! lines 2 and 3; spec `331-carte-graphique-metal-dessin-et-calcul` points 3 to 6): a package of
 //! shaders verified by the boundary, whose proof the layer's package carries; a pipeline made from
 //! its sealed artifacts by the compiler of Metal 4, or by the device under Metal 3, the permission
@@ -27,7 +27,7 @@ use crate::table::Native;
 
 /// For the tests: each pipeline asked of the realization, by its name, and the thread its creation
 /// ran on, so that a test sees that it ran on a worker of service, never on one of the image
-/// (`151-gpu-decision-062-a-reprendre.md` line 8 (d), `pipeline_is_made_off_the_workers_of_the_image`).
+/// (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (d), `pipeline_is_made_off_the_workers_of_the_image`).
 #[cfg(test)]
 pub(crate) static MADE_ON: Mutex<Vec<(t3dd_collections::NameId, Option<String>)>> =
     Mutex::new(Vec::new());

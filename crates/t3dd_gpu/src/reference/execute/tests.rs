@@ -502,7 +502,7 @@ fn indirect_batch_count_from_gpu() {
     assert_eq!(reference(&device).indirect_draws(), 3);
 }
 
-/// `one_indirect_draw_reads_its_arguments` on the reference (`151-gpu-decision-062-a-reprendre.md`
+/// `one_indirect_draw_reads_its_arguments` on the reference (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md`
 /// line 8 (b)): one draw whose four words the card wrote in the same batch, read at its execution;
 /// a draw of no vertex draws nothing; a range off its word, a range shorter than four words and a
 /// buffer without the use `INDIRECT` are skipped and counted at the encoding, nothing drawn. Fault
@@ -2767,7 +2767,7 @@ fn undeclared_direct_access_is_skipped() {
 }
 
 /// `a_declaration_past_the_place_of_its_list_skips_its_pass` (spec
-/// `331-carte-graphique-metal-dessin-et-calcul` point 10; `166-gpu-decision-077-…` line 8): while
+/// `331-carte-graphique-metal-dessin-et-calcul` point 10; `010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` line 8): while
 /// `gpu.validate.declared_accesses` is on, the passes of a list share the place of its accesses,
 /// `gpu.tape.tapes_per_image` times `gpu.validate.declared_per_pass`. A pass that declares more
 /// live buffers and textures than `gpu.validate.declared_per_pass`, but no more than the place, is

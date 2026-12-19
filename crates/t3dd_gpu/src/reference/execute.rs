@@ -999,7 +999,7 @@ impl ReferenceExecution {
 
     /// The execution, its encoding testing the declaration of each pass against `room` live
     /// buffers and textures, the accesses of the declared entry of a list, which its passes share
-    /// (`166-gpu-decision-077-…` line 8), or testing nothing for `None`
+    /// (`010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` line 8), or testing nothing for `None`
     /// (`gpu.validate.declared_accesses` off). The list of the declaration of each case is
     /// reserved now to `room` entries, off the image: one pass may take the whole place.
     pub(super) fn checking_declared(mut self, room: Option<u32>) -> Self {
@@ -2004,7 +2004,7 @@ impl ReferenceDevice {
                 sink.word(stride);
                 Ok(())
             }
-            // One draw whose arguments the card reads (`151-gpu-decision-062-a-reprendre.md` line 8
+            // One draw whose arguments the card reads (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8
             // (b); spec `331-carte-graphique-metal-dessin-et-calcul` point 12): its range inside
             // its buffer, the use `INDIRECT`, its offset on a word, its four words inside the
             // range; then its buffer declared read by the pass.

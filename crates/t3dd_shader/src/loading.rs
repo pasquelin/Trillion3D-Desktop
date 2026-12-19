@@ -1,7 +1,7 @@
 //! The part the module takes in the window of loading of the host (core decision 090, row 5 (b);
 //! shaders and pipelines §3.8; spec 334, point 1).
 //!
-//! - core decision 090: `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/137-core-decision-090-validation.md`
+//! - core decision 090: `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/088-la-fenetre-de-chargement-de-la-facade-toolruns-et-programs.md`
 //! - shaders and pipelines §3.8: `docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/003-porte-de-chargement-repli-et-paquets.md`
 //! - spec 334: `docs/specs/P3-rendu-3d-editeur-et-personnages/334-modules-porte-de-chargement/001-modules-porte-de-chargement.md`
 //!

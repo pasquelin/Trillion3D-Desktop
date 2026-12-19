@@ -126,7 +126,7 @@ pub enum ConformanceCase {
     IndirectCount,
     /// One draw whose four arguments the card wrote in the same batch, read at its execution; a
     /// draw of no vertex draws nothing; arguments off their word, cut short, or in a buffer
-    /// without the use `INDIRECT` are skipped and counted (`151-gpu-decision-062-a-reprendre.md`
+    /// without the use `INDIRECT` are skipped and counted (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md`
     /// line 8 (b)).
     OneIndirectDraw,
     /// A buffer destroyed while submissions naming it on two queues may still run: it is never

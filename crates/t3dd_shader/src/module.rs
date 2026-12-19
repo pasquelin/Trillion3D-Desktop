@@ -3,7 +3,7 @@
 //! asked, a work of the background ended, the end of a creation, a gate closed too long). **The
 //! ends of the creations** wake it: the layer puts each in its ring and asks its point of service
 //! (`GpuDevice::watch_pipeline_ends_for`, row 1 of
-//! `010-carte-graphique/167-gpu-decision-078-validation.md`), which reads only the
+//! `010-carte-graphique/010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md`), which reads only the
 //! creations that ended, never the others; nothing is read by a period.
 //!
 //! **Its state** lives in the world (`ShaderState`): the system, the table of the variants the
@@ -214,7 +214,7 @@ impl ModuleDefinition for ShaderModule {
         let _ = declared.memory_account(ACCOUNT)?;
         // The lists of the pipelines of the compiled shapes, handed by the render graph through
         // the window of loading (core decision 090, row 5 (b):
-        // `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/137-core-decision-090-validation.md`).
+        // `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/088-la-fenetre-de-chargement-de-la-facade-toolruns-et-programs.md`).
         declared.loading_depot_takes(t3dd_gpu::SHAPE_PIPELINES_DEPOT);
         Ok(declared)
     }
@@ -1118,7 +1118,7 @@ impl RunningModule for Running {
         let served = device.is_some();
         if let Some(device) = device {
             // The end of the loading is the layer's (row 3 of
-            // `010-carte-graphique/167-gpu-decision-078-validation.md`): read, never held apart.
+            // `010-carte-graphique/010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md`): read, never held apart.
             state.system.follow_loading(&device);
             state.system.serve_device(device.id());
             // The shapes compiled or let go since: admitted once the end of the loading is
