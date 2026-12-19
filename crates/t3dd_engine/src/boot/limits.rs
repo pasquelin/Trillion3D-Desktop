@@ -200,6 +200,22 @@ mod tests {
         }
     }
 
+    /// Windows: the one information of the start says, whole, that neither limit of a job object is
+    /// read, that of the memory and that of the processor time.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_says_both_limits_of_a_job_object_whole() {
+        let memory =
+            t3dd_alloc::read_machine_memory_facts(t3dd_alloc::settings::DEFAULT_UNREAD_TOTAL_BYTES);
+        let FactOrigin::NoReading { reason } = memory.how_read.allowed else {
+            panic!("no reading of the limits exists: {memory:?}");
+        };
+        assert!(reason.contains("memory and processor limits of a job object"));
+        let before = t3dd_journal::newest_sequence();
+        say_at_start(&memory, &topology(None));
+        assert_eq!(said(before, reason), 1);
+    }
+
     /// The causes of a group not proven come whole in the journal, for either limit.
     #[test]
     fn a_cause_is_said_whole() {

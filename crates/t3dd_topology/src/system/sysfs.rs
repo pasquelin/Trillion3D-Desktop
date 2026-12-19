@@ -910,7 +910,8 @@ pub(crate) enum QuotaUnread {
     Groups,
     /// No folder is proven to be the process's group.
     Unproven(GroupUnproven),
-    /// The file of a limit of those groups is there and does not read.
+    /// The file of a limit of those groups is there and does not read, or the folder of one of
+    /// them is not there.
     LimitFile {
         /// The tightest quota of the other files: it bounds the process, a tighter one may.
         read: Option<CpuQuota>,
@@ -949,9 +950,7 @@ pub(crate) struct KernelCache {
 /// Why Linux gives no list of its processors.
 const NO_KERNEL_LIST: &str = "the kernel's list of online processors cannot be read: one level of every unit the process may use";
 /// Why the mask is absent when the kernel lists no processor either.
-const MASK_AND_LIST_UNREAD: &str = "neither the mask of the main thread nor the cpuset of the control groups nor the online processors can be read: the process is known to run on one unit";
-/// Why the mask is absent when neither the processors nor the control groups read.
-const MASK_COUNTED: &str = "neither the mask of the main thread nor the online processors nor the control groups can be read: the standard library counts the units";
+const MASK_COUNTED: &str = "neither the mask of the main thread nor the cpuset of the control groups nor the online processors can be read: the standard library counts the units";
 /// Why the mask is absent.
 const MASK_UNREAD: &str = "neither the mask of the main thread nor the cpuset of the control groups can be read: every online unit counts as permitted";
 /// Why the quota is absent.
@@ -994,14 +993,12 @@ fn structure_of(files: &dyn KernelFiles, inputs: &Inputs) -> Option<TopologyDesc
 
 /// The machine whose processors the kernel does not list: one level of the units the process is
 /// known to use. These are the units of its mask; without a mask, those the standard library
-/// counts when the groups of the process do not read, and else the one unit it runs on: that
-/// count takes a quota without a proof that it is the process's (`bounded`).
+/// counts. That count may take a quota without a proof that it is the process's (`bounded`): it
+/// then gives too few units, never too many nor none, and nothing else counts them here.
 fn unlisted(inputs: &Inputs) -> TopologyDescription {
     let (line_bytes, page_bytes) = (inputs.line_bytes, inputs.page_bytes);
-    let one_level_of =
-        |units: u16| super::one_level_of(units, line_bytes, page_bytes, NO_KERNEL_LIST);
-    let (description, mask_unread) = match (&inputs.mask, inputs.quota) {
-        (Some(mask), _) => {
+    let (description, mask_unread) = match &inputs.mask {
+        Some(mask) => {
             let units: Vec<UnitDescription> = mask
                 .iter()
                 .map(|os_id| UnitDescription {
@@ -1011,23 +1008,25 @@ fn unlisted(inputs: &Inputs) -> TopologyDescription {
                     memory_node: 0,
                 })
                 .collect();
-            let mut description = one_level_of(t3dd_base::saturated_u16(units.len()));
+            let count = t3dd_base::saturated_u16(units.len());
+            let mut description =
+                super::one_level_of(count, line_bytes, page_bytes, NO_KERNEL_LIST);
             description.units = units;
             (description, MASK_UNREAD)
         }
-        (None, Err(QuotaUnread::Groups)) => (
+        None => (
             super::one_level(line_bytes, page_bytes, NO_KERNEL_LIST),
             MASK_COUNTED,
         ),
-        (None, _) => (one_level_of(1), MASK_AND_LIST_UNREAD),
     };
     bounded(description, inputs, mask_unread)
 }
 
 /// The description of the structure `structure`, with the line, the page, the mask and the
-/// quota of `inputs`; a mask not read is said absent for the reason `mask_unread`. The count of the standard library bounds the units only when the groups of
-/// the process do not read: it takes the quota of the folder that bears the name of the group,
-/// without a proof that the group is the process's, and finds none without that name.
+/// quota of `inputs`; a mask not read is said absent for the reason `mask_unread`. The count of
+/// the standard library bounds the units only when the groups of the process do not read: it
+/// takes the quota of the folder that bears the name of the group, without a proof that the group
+/// is the process's, and finds none without that name.
 fn bounded(
     mut description: TopologyDescription,
     inputs: &Inputs,
@@ -1132,7 +1131,7 @@ pub(crate) mod live {
     use std::path::Path;
 
     use t3dd_alloc::own_groups::OwnGroups;
-    use t3dd_alloc::system_reads::process_groups;
+    use t3dd_alloc::system_reads::{process_groups, read_groups_file};
 
     use super::{
         GroupRoots, KernelFiles, QuotaUnread, SysfsSample, TurboState, allowed_units_of_status,
@@ -1202,7 +1201,7 @@ pub(crate) mod live {
                     read_file(Path::new(PROCESS_STATUS))
                         .and_then(|status| allowed_units_of_status(&status))
                 });
-            let Some(text) = read_file(Path::new(PROCESS_CGROUPS)) else {
+            let Some(text) = read_groups_file(Path::new(PROCESS_CGROUPS)) else {
                 return (main_thread, Err(QuotaUnread::Groups));
             };
             // The mounts read and parsed once, for the searches of a group's folder.
@@ -1545,7 +1544,8 @@ mod tests {
         }
     }
 
-    /// The quota `quota_under` reads with the mounts of `mountinfo`, the reason left out.
+    /// The quota `quota_under` reads with the mounts of `mountinfo`, which bounds the process
+    /// even when a tighter one may hold; the reason left out.
     fn quota_in(
         groups: ProcessGroups<'_>,
         mountinfo: &str,
@@ -1553,7 +1553,10 @@ mod tests {
     ) -> Option<CpuQuota> {
         let mut own = OwnGroups::default();
         own.take_mounts(Some(mountinfo));
-        quota_under(groups, &mut own, roots).ok().flatten()
+        match quota_under(groups, &mut own, roots) {
+            Ok(quota) | Err(QuotaUnread::LimitFile { read: quota }) => quota,
+            Err(_) => None,
+        }
     }
 
     /// The cpuset `cpuset_under` reads with the mounts of `mountinfo`.
@@ -1657,6 +1660,13 @@ mod tests {
         );
         let quota = quota_in(groups, &mounts, roots);
         assert_eq!(quota.map(CpuQuota::whole_processors), Some(1));
+        // The limit of the missing group itself is not known, and said so.
+        let mut own = OwnGroups::default();
+        own.take_mounts(Some(&mounts));
+        assert_eq!(
+            quota_under(groups, &mut own, roots),
+            Err(QuotaUnread::LimitFile { read: quota })
+        );
         assert_eq!(
             cpuset_in(groups, &mounts, roots),
             Some(UnitSet::range(2, 2))
@@ -1869,10 +1879,10 @@ mod tests {
     }
 
     /// A machine whose processors the kernel does not list holds the units of the mask, named as
-    /// the system names them; without a mask, one unit, unless the control groups do not read:
-    /// only then does the standard library count them. It can always be built.
+    /// the system names them; without a mask, those the standard library counts, whatever is known
+    /// of the quota: never one unit of a machine of many. It can always be built.
     #[test]
-    fn processors_not_listed_are_those_proven() {
+    fn processors_not_listed_are_those_of_the_mask_or_counted() {
         let counted = t3dd_base::processing_units_seen().unwrap_or(1);
         let quota = CpuQuota {
             runtime_us: 200_000,
@@ -1897,8 +1907,15 @@ mod tests {
                 Some(counted),
                 Some(QUOTA_UNREAD),
             ),
-            (None, Ok(None), 1, None, None),
-            (None, Err(limit_file), 1, None, Some(LIMIT_UNREAD)),
+            (None, Ok(None), counted, None, None),
+            (
+                None,
+                Err(unproven),
+                counted,
+                None,
+                Some(GroupUnproven::NotFound.reason()),
+            ),
+            (None, Err(limit_file), counted, None, Some(LIMIT_UNREAD)),
             (
                 None,
                 Err(QuotaUnread::Groups),

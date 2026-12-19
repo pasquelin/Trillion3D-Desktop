@@ -198,8 +198,9 @@ marqué absent avec sa raison, et `memory.status` le dit.
 
 Si une lecture échoue, la valeur prise est la plus prudente (page 4 Kio pour les arrondis,
 ligne 128, mémoire permise = physique), `MachineMemoryFacts::how_read` le note et un
-avertissement le dit. Un fichier de limite absent dit que le groupe ne pose pas de limite ; un
-fichier présent qui ne se lit pas laisse la limite **inconnue pour ce relevé**, jamais absente
+avertissement le dit. Un fichier de limite absent d'un dossier présent dit que le groupe ne pose
+pas de limite ; un fichier présent qui ne se lit pas, ou un dossier de groupe disparu, laisse
+la limite **inconnue pour ce relevé**, jamais absente
 (essai : `a_limit_file_that_does_not_read_is_not_an_absent_limit`). La limite d'un groupe
 au-dessus, si elle se lit, borne encore. Si la mémoire employée par un groupe limité ne se lit
 pas, la pression est dite illisible : rien ne dit ce qui reste libre.
@@ -208,7 +209,11 @@ pas, la pression est dite illisible : rien ne dit ce qui reste libre.
 tvOS, visionOS, le web). Le journal le dit **au niveau information, une seule fois, au
 démarrage** ; `memory.status` garde la raison. L'avertissement reste pour une lecture qui échoue
 (`FactOrigin::NoReading` et `FactOrigin::Fallback` ; essai :
-`a_limit_this_system_has_no_reading_of_is_an_information_said_once`). Recherche du 2026-12-19
+`a_limit_this_system_has_no_reading_of_is_an_information_said_once`). Sous Windows, le même
+message dit aussi que la limite du temps de processeur d'un objet de tâche n'est pas lue
+(`JOBOBJECT_CPU_RATE_CONTROL_INFORMATION`, depuis Windows 8 ; elle se lit par le même appel
+`unsafe` ; https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-jobobject_cpu_rate_control_information ;
+essai : `windows_says_both_limits_of_a_job_object_whole`). Recherche du 2026-12-19
 d'une lecture sans `unsafe` :
 
 | Système | Ce qui existe | Pourquoi cela ne convient pas |

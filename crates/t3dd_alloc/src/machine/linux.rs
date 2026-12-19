@@ -3,7 +3,7 @@
 //! from kernel files read by the standard library. Designed, not measured: the CI runs
 //! them on Linux; Android is compiled, and read on a device later.
 
-use std::io::ErrorKind;
+use std::path::Path;
 
 use super::common_reads::SystemMemory;
 pub(super) use super::common_reads::{READS_TOTAL, read_page_bytes, read_total_bytes};
@@ -12,6 +12,7 @@ use super::psi::allowed_under_group;
 use super::{FactOrigin, ProbeReading};
 use crate::own_groups::OwnGroups;
 use crate::pressure::{PressureReading, PressureSource, PressureThresholds};
+use crate::system_reads::read_groups_file;
 
 /// The kernel file of the cache line of the first core's first cache.
 const CACHE_LINE_FILE: &str = "/sys/devices/system/cpu/cpu0/cache/index0/coherency_line_size";
@@ -64,14 +65,9 @@ pub(super) fn read_allowed_bytes(total_bytes: u64) -> (u64, FactOrigin) {
         .1
 }
 
-/// The groups of the process, the text of `/proc/self/cgroup`: empty on a kernel without control
-/// groups, where nothing bounds the process.
+/// The groups of the process, the text of `/proc/self/cgroup` (`read_groups_file`).
 fn read_groups() -> Result<String, &'static str> {
-    match std::fs::read_to_string(OWN_GROUP_FILE) {
-        Ok(text) => Ok(text),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(String::new()),
-        Err(_) => Err(GROUPS_UNREAD),
-    }
+    read_groups_file(Path::new(OWN_GROUP_FILE)).ok_or(GROUPS_UNREAD)
 }
 
 /// Reads the pressure and the allowed memory, with one `System` and the control groups found
