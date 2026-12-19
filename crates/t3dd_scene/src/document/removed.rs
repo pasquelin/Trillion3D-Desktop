@@ -19,7 +19,7 @@ use crate::document::head_edit::{held, tree_bytes};
 use crate::document::read::dangling_field;
 use crate::document::store::{
     CommentEntry, Document, KeptEntry, Link, NONE, ObjectAux, ObjectSlot, References, TextRange,
-    UNKNOWN, UnknownEntry, append, flag, slice, text_in,
+    UNKNOWN, UnknownEntry, append, empty_map, flag, slice, text_in,
 };
 use crate::document::syntax_copy::copy_object;
 use crate::document::walk::each_held_handle;
@@ -405,7 +405,7 @@ impl Document {
         removed.parent = self.records.get(parent as usize).map(|record| record.id);
         let after = self.previous_sibling(top);
         removed.after = self.records.get(after as usize).map(|record| record.id);
-        self.work.placed.clear();
+        empty_map(&mut self.work.placed);
         for (rank, &at) in subtree.iter().enumerate() {
             self.work.placed.insert(at, to_u32(rank));
         }

@@ -25,8 +25,8 @@ use crate::document::scratch::copy_over;
 use crate::document::snapshot::RemovedRows;
 use crate::document::store::{
     AS_READ, CommentEntry, DocumentKey, KeptEntry, Link, NO, NONE, ObjectAux, ObjectRecord,
-    ObjectSlot, References, TextRange, UNKNOWN, UnknownEntry, Waste, Work, YES, append, flag,
-    id_text, slice, slot_of, text_in,
+    ObjectSlot, References, TextRange, UNKNOWN, UnknownEntry, Waste, Work, YES, append, empty_map,
+    flag, id_text, slice, slot_of, text_in,
 };
 use crate::document::syntax_copy::copy_object;
 use crate::document::walk::{each_handle_at, renumber_held};
@@ -1455,7 +1455,7 @@ impl Document {
         /// the two marks.
         const TOP: u8 = 2;
         // Only the sources have a mark: the other records of the document are not touched.
-        work.marks.clear();
+        empty_map(&mut work.marks);
         for &source in sources {
             let at = self.at(source).ok_or(DocumentError::Stale)?;
             work.marks.insert(at, SOURCE);
@@ -1525,7 +1525,7 @@ impl Document {
         if !self.has_room(work.subtree.len()) {
             return Err(DocumentError::Ecs(EcsError::Full));
         }
-        work.new_ids.clear();
+        empty_map(&mut work.new_ids);
         for &at in &work.subtree {
             let Some(record) = self.records.get(at as usize) else {
                 continue;
@@ -1536,7 +1536,7 @@ impl Document {
             }
             work.new_ids.insert(record.id, new);
         }
-        work.placed.clear();
+        empty_map(&mut work.placed);
         let mut top_rank = 0_usize;
         let mut after_top = place.0;
         for index in 0..work.subtree.len() {
@@ -2258,6 +2258,25 @@ pub(crate) mod tests {
             "{}",
             document.texts.len()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_small_copy_after_a_large_one_empties_small_maps() -> Outcome {
+        let types = things()?;
+        let (mut document, mut ids, roots) = rooted(4_096, 43)?;
+        let last = roots.last().copied();
+        let mut copies = Vec::new();
+        document.copy_subtrees(&roots, None, last, &types, &mut ids, &mut copies)?;
+        let large = document.work.placed.capacity();
+        let one = *roots.first().ok_or("a root")?;
+        for _ in 0..2 {
+            let end = document.children(None).last();
+            copies.clear();
+            document.copy_subtrees(&[one], None, end, &types, &mut ids, &mut copies)?;
+        }
+        assert!(document.work.placed.capacity() * 64 < large, "{large}");
+        assert!(document.work.new_ids.capacity() * 64 < large);
         Ok(())
     }
 

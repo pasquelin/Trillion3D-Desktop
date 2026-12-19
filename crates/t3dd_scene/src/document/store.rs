@@ -180,6 +180,22 @@ pub(crate) struct LooseBlock {
     pub(crate) twin: u32,
 }
 
+/// Fixed (structure): how many times more room than entries a map of the work keeps when it
+/// is emptied: past it, the room of one large change is given back, so that each small change
+/// after it empties a small map, not the room of the large one.
+const MAP_ROOM_KEPT: usize = 8;
+
+/// Empties `map`, its room kept for the next change of the same size. A map that holds far
+/// fewer entries than its room — a large change came before a small one — is made again to
+/// the size of the small one: emptying costs its room, not its entries.
+pub(crate) fn empty_map<K: Eq + core::hash::Hash, V>(map: &mut FastMap<K, V>) {
+    let len = map.len();
+    map.clear();
+    if len > 0 && map.capacity() > len.saturating_mul(MAP_ROOM_KEPT) {
+        map.shrink_to(len);
+    }
+}
+
 /// The room of the buffers no live object uses any more, by buffer: what the compaction
 /// gives back once it passes the room in use.
 #[derive(Debug, Default)]
@@ -351,7 +367,7 @@ const REFERENCE_GENERATION: NonZeroU32 = NonZeroU32::MIN;
 impl References {
     pub(crate) fn clear(&mut self) {
         self.ids.clear();
-        self.numbers.clear();
+        empty_map(&mut self.numbers);
     }
 
     /// The reference to `id`, numbered at its first use.
