@@ -201,7 +201,7 @@
 - [x] [`eclairage-et-matieres`](P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres) — spec `016-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 - [x] [`ombres-ciel-et-image`](P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image) — spec `008-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 - [x] [`image-temporelle`](P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution) — spec `007-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur
-- [ ] [`niveaux-de-rendu`](P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu) — étude d'Unreal faite, réponses DEC-363 ; recherche en cours
+- [x] [`niveaux-de-rendu`](P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu) — spec `004-…` écrite (DEC-363) — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 - [ ] [`lumiere-indirecte`](P3-rendu-3d-editeur-et-personnages/370-lumiere-indirecte) — étude d'Unreal faite, réponses DEC-364 ; recherche à faire
 ### P4
 - [x] [`chargement-des-assets`](P4-assets-et-chargement/017-chargement-des-assets-en-continu) — spec `007-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur
@@ -223,7 +223,7 @@
 - [ ] Banc `prep-pgo-bolt` (spec 023, 027 §3.8.1) — à lancer avant P7 : il tranche le défaut de l'optimisation guidée par profil et de BOLT
 - [x] [`code-de-jeu`](P7-code-de-jeu/029-script-et-code-de-jeu) — spec `006-…` **RELUE** — **VALIDÉE le 2026-12-19** par délégation du mainteneur
 ### P8
-- [ ] [`outils-de-debogage`](P8-editeur-complet-export-web-et-ia/365-outils-de-debogage) — étude d'Unreal faite (`004-…`), réponses DEC-364 ; recherche à faire
+- [x] [`outils-de-debogage`](P8-editeur-complet-export-web-et-ia/365-outils-de-debogage) — spec `006-…` écrite (DEC-364) — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 - [ ] [`travail-en-equipe`](P8-editeur-complet-export-web-et-ia/366-travail-en-equipe) — étude seulement ; avant P10 (DEC-355)
 - [ ] `export-web` — neuf (DEC-360) ; à faire
 ### P9

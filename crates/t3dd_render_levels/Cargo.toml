@@ -11,7 +11,7 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P3"
 couche = 3
-design = "docs/design/niveaux-de-rendu.md"
+design = "docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md"
 
 [lints]
 workspace = true

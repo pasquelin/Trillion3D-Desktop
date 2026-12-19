@@ -51,7 +51,7 @@ t3dd_renderer	P3	3	docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la
 t3dd_material	P3	3	docs/design/eclairage.md	lib	Materials and deferred material shading.
 t3dd_lighting	P3	3	docs/design/eclairage.md	lib	Clustered lighting.
 t3dd_upscale	P3	3	docs/design/upscaling.md	lib	Temporal upscaler and vendor upscaler integrations.
-t3dd_render_levels	P3	3	docs/design/niveaux-de-rendu.md	lib	Render levels: named sets of setting values, device detection and runtime adaptation.
+t3dd_render_levels	P3	3	docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md	lib	Render levels: named sets of setting values, device detection and runtime adaptation.
 t3dd_shadows	P3	3	docs/design/ombres.md	lib	Shadow maps for directional, spot and point lights, with caching of unchanged regions.
 t3dd_sky	P3	3	docs/design/ciel-et-atmosphere.md	lib	Sky, atmosphere, fog and clouds.
 t3dd_final_image	P3	3	docs/design/image-finale.md	lib	Transparency, exposure, tone mapping, bloom and final image composition.
