@@ -118,10 +118,17 @@ impl SceneThread {
         refused
     }
 
-    /// Lets go of the thread once its savings are written or refused: every answer not read yet.
-    fn end(&mut self) -> VecDeque<Answer> {
+    /// Forgets the document the thread holds: that of a scene read and never shown. The next saving
+    /// reads the file of the scene shown first, so that it never writes the other's.
+    pub(crate) fn forget_document(&mut self) {
+        self.files = None;
+    }
+
+    /// Lets go of the thread once its savings are written or refused, or at once when the close
+    /// `waits` for none: every answer not read yet.
+    fn end(&mut self, waits: bool) -> VecDeque<Answer> {
         if let Some(files) = self.files.take() {
-            self.unread.extend(files.end());
+            self.unread.extend(files.end(waits));
         }
         self.opening = None;
         std::mem::take(&mut self.unread)
@@ -224,8 +231,11 @@ impl SceneThread {
     }
 }
 
+/// Why a saving is not written by a close that waits for none.
+const UNWAITED: &str = "closed without waiting for it";
+
 /// A saving the editor could not write as it closes: its number and its file (none: lost with its
-/// thread, which told neither), and why, when it is known.
+/// thread before the last asked, the only one known), and why, when it is known.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SaveRefused {
     pub(crate) id: Option<u64>,
@@ -240,6 +250,8 @@ pub(crate) struct ClosingFiles {
     files: SceneThread,
     start: Box<dyn Fn() -> std::io::Result<SceneFiles> + Send>,
     refused: Vec<SaveRefused>,
+    /// Whether the savings are waited for: not once the person closes without waiting.
+    waits: bool,
 }
 
 impl std::fmt::Debug for ClosingFiles {
@@ -262,6 +274,7 @@ impl ClosingFiles {
             files,
             start: Box::new(start),
             refused: Vec::new(),
+            waits: !session.editor.close_unwaited,
         }));
     }
 
@@ -295,11 +308,22 @@ impl ClosingFiles {
         closing.refused
     }
 
-    /// Gives the savings asked, waits for every saving given, and reads what came of each.
+    /// Gives the savings asked, waits for every saving given, and reads what came of each; when the
+    /// close waits for none, those asked are refused, and those not answered yet too.
     fn write(&mut self, session: &mut Session) {
-        let refused = self.files.save_at_close(session, &self.start);
-        self.refused.extend(refused);
-        for answer in self.files.end() {
+        if self.waits {
+            let refused = self.files.save_at_close(session, &self.start);
+            self.refused.extend(refused);
+        } else {
+            let asked = std::mem::take(&mut session.editor.scene.save_asked);
+            self.refused
+                .extend(asked.into_iter().map(|ask| SaveRefused {
+                    id: Some(ask.id),
+                    path: Some(ask.path),
+                    why: UNWAITED.to_owned(),
+                }));
+        }
+        for answer in self.files.end(self.waits) {
             let Answer::Saved {
                 id,
                 path,
@@ -318,13 +342,18 @@ impl ClosingFiles {
                 session.editor.saved(id, &path, point);
             }
         }
-        // Given and never answered: lost with a thread that panicked.
-        for _ in 0..std::mem::take(&mut session.editor.scene.saving) {
-            self.refused.push(SaveRefused {
-                id: None,
-                path: None,
-                why: String::new(),
-            });
+        // Every saving is answered: the last asked still held is not written, and the next saving
+        // no longer aims at its file.
+        let scene = &mut session.editor.scene;
+        let mut last = scene
+            .last_save
+            .take()
+            .filter(|(id, _)| self.refused.iter().all(|known| known.id != Some(*id)));
+        // Given and never answered: lost with a thread that panicked, or not waited for.
+        for _ in 0..std::mem::take(&mut scene.saving) {
+            let (id, path) = last.take().unzip();
+            let why = if self.waits { "" } else { UNWAITED }.to_owned();
+            self.refused.push(SaveRefused { id, path, why });
         }
     }
 }

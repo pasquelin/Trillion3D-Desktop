@@ -446,12 +446,14 @@ pub struct TabCloseArgs {
     pub discard: bool,
 }
 
-/// The editor closed; `discard`, with the scene's changes not saved forgotten.
+/// The editor closed; `discard`, with the scene's changes not saved forgotten; `unwaited`, without
+/// waiting for the savings under way, which may then be lost.
 #[t3dd_command::command_args]
 #[reflect(name = "editor.close_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CloseArgs {
     pub discard: bool,
+    pub unwaited: bool,
 }
 
 /// A file of a scene, by its path (in the folder of the project when it is not absolute);
@@ -1402,17 +1404,20 @@ pub mod commands {
     ///
     /// Refused while the scene has changes not saved (`editor.unsaved`), unless `discard` asks to
     /// forget them: the window asks the person first. A saving asked before is waited for: refused
-    /// by the disk, the editor stays open and its log says why.
+    /// by the disk, the editor stays open and its log says why. `unwaited` closes without waiting
+    /// for it, for a disk that answers no more: the saving may be lost, and its changes, not saved
+    /// yet, ask for `discard` too. `editor.app.cancel_close` gives up a close that waits.
     #[command(name = "editor.app.close", effect = control, errors(codes::UNSAVED),
               example(args = "{}"))]
     pub(crate) fn app_close(
         args: &CloseArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
-        let session = session(ctx)?;
-        kept_or_forgotten(&session.editor, args.discard)?;
-        session.editor.closing = true;
-        session.editor.close_forgets = args.discard;
+        let editor = &mut session(ctx)?.editor;
+        kept_or_forgotten(editor, args.discard)?;
+        editor.closing = true;
+        editor.close_forgets = args.discard.then(|| editor.history.point());
+        editor.close_unwaited = args.unwaited;
         Ok(NoResult::default())
     }
     #[plan]
@@ -1421,6 +1426,25 @@ pub mod commands {
             kept_or_forgotten(&session.editor, args.discard)?;
         }
         Ok(Plan::default())
+    }
+
+    /// Give up the close of the editor.
+    ///
+    /// A close asked waits for the savings under way: the editor stays open, they go on.
+    #[command(name = "editor.app.cancel_close", effect = control, example(args = "{}"))]
+    pub(crate) fn app_cancel_close(
+        _args: &NoArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let editor = &mut session(ctx)?.editor;
+        editor.closing = false;
+        editor.close_unwaited = false;
+        editor.close_given_up = true;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn app_cancel_close_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
     }
 
     /// Whether closing the tab `tab` closes the scene: the one rule the window asks by before it
@@ -4493,10 +4517,7 @@ impl Action {
                 commands::CameraSpeedSetCommand::REF.name,
                 &SpeedArgs { speed },
             ),
-            Self::Quit => visit(
-                commands::AppCloseCommand::REF.name,
-                &CloseArgs { discard: false },
-            ),
+            Self::Quit => visit(commands::AppCloseCommand::REF.name, &CloseArgs::default()),
             Self::Undo => visit(commands::EditUndoCommand::REF.name, &none),
             Self::Redo => visit(commands::EditRedoCommand::REF.name, &none),
             Self::CreateBox => visit(commands::EntityCreateCommand::REF.name, &none),

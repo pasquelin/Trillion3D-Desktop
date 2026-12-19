@@ -219,7 +219,8 @@ of the host (see « From a terminal » below).
 | `editor.folder_branch.set` | the chevrons of the collections and of the project in the column of folders of the file browser, Right and Left on them |
 | `editor.swarm.add`, `.remove`, `editor.world.pause`, `.resume` | `+`, `-`, P |
 | `editor.fullscreen.set` | no control of the window: the full screen is the system's (the green button of the window); the command is in the registry for the terminal to come |
-| `editor.app.close` | Quit of the menu of the system; Cmd+Q; the red button of the window. Refused while the scene has changes not saved (`editor.unsaved`), unless `discard` is given: the window asks first (see « The file of a scene »). A saving not finished is waited for: if the disk refuses it, the editor stays open and the log says why |
+| `editor.app.close` | Quit of the menu of the system; Cmd+Q; the red button of the window. Refused while the scene has changes not saved (`editor.unsaved`), unless `discard` is given: the window asks first (see « The file of a scene »). A saving not finished is waited for: if the disk refuses it, the editor stays open and the log says why; `unwaited` closes without waiting for it (`discard` too when the scene has changes not saved), and the saving may then be lost |
+| `editor.app.cancel_close` | Cancel of the question asked while the close waits for the disk: the close is given up, the saving goes on |
 | `editor.scene.open` | a double click on a scene in the file browser; `--scene` at the launch: the file of a scene, in the folder of the project unless its path is absolute. Refused while the scene shown has changes not saved (`editor.unsaved`) unless `discard` forgets them, for a file that is no scene (`editor.not_a_scene`), when no file is named (`editor.no_name`), and for a file out of the folder of the project (`editor.outside_project`, `..` and links resolved) |
 | `editor.scene.save` | File › Save, Cmd+S: the scene into its file; refused for the scene of example, which has none yet (`editor.no_file`): the window then asks for one. Asked while the editor closes, it answers once the file is written, or why it is not (`editor.not_written`) |
 | `editor.scene.save_as` | File › Save the scene as…, Shift+Cmd+S: the system's box, open on the folder of the project, names the file; refused for a file out of the folder of the project (`editor.outside_project`, `..` and links resolved): nothing is written |
@@ -298,8 +299,12 @@ measure and are never saved.
   module, a comment, an object without a place) is written back as it was read.
 - **Before closing**: closing the tab of a scene with changes not saved, opening another scene, or
   quitting asks Save, Don't Save or Cancel (`editor.scene_file.ask_on_close`; off, it is saved without asking, then closes, as macOS does). Don't Save forgets the changes: the file is read again.
+- **While closing**: the editor waits for the savings not finished, and can still be used. After
+  `editor.scene_file.close_notice_ms` (2 seconds by default), or when you quit again, it says that
+  it waits for the disk, and asks Wait, Close Without Waiting or Cancel. A change made while it
+  waits is never forgotten: the editor asks again before it closes.
 
-The settings: `editor.scene_file.durable`, `.ask_on_close`, `.most_listed`, `.most_walked` (the
+The settings: `editor.scene_file.durable`, `.ask_on_close`, `.close_notice_ms`, `.most_listed`, `.most_walked` (the
 entries the walk of a project visits at most; each folder it reaches is read whole and sorted
 first, so that the cut is the same on every machine, and no folder is read past it), `.most_bytes` (a larger
 file is refused, never read) and `.open_at_start`, on the page « General » of the window of

@@ -9,6 +9,7 @@
 use std::any::{Any, TypeId};
 use std::num::NonZeroU32;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use t3dd_base::{
     HostKind, HostProfile, HostSet, KnownModule, ModuleName, SessionSeed, TickIndex, TrackId,
@@ -300,9 +301,13 @@ pub(crate) struct Editor {
     /// gives it its part, a press in a panel too, a press in the document takes it away. The
     /// buttons of the rails of its panels open show in the accent. The focus is no action.
     pub(crate) focused: Option<u8>,
-    /// Whether the window is asked to close, and whether its call forgets the changes not saved.
+    /// Whether the window is asked to close; the state of the scene whose changes not saved its
+    /// call forgets, if it does (never those made after it); whether it waits for no saving.
     pub(crate) closing: bool,
-    pub(crate) close_forgets: bool,
+    pub(crate) close_forgets: Option<crate::history::Point>,
+    pub(crate) close_unwaited: bool,
+    /// The close asked is given up (`editor.app.cancel_close`): the window forgets what it held for it.
+    pub(crate) close_given_up: bool,
     /// A world of this many boxes in its swarm, asked of the window (which makes it on a thread
     /// of its own), and the one being made, if any.
     pub(crate) asked_world: Option<u64>,
@@ -376,6 +381,28 @@ pub(crate) struct SceneDocument {
     /// What writes the savings while the editor closes and nothing can keep it open, none before;
     /// in a cell that lets the session be shared, taken out whole, never waited for.
     pub(crate) at_close: Option<std::sync::Mutex<crate::scene_thread::ClosingFiles>>,
+}
+
+/// How long a close waits for a saving, and whether the person was told.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct CloseWait {
+    since: Option<Instant>,
+    told: bool,
+}
+
+impl CloseWait {
+    /// At `now`, the close `waits` or not: when the person is to be told, `notice` after the wait
+    /// began, once for each wait; at `now` or before, she is told now.
+    pub(crate) fn due(&mut self, waits: bool, now: Instant, notice: Duration) -> Option<Instant> {
+        if !waits {
+            *self = Self::default();
+            return None;
+        }
+        let due = *self.since.get_or_insert(now) + notice;
+        let told = self.told;
+        self.told |= due <= now;
+        (!told).then_some(due)
+    }
 }
 
 /// What the window asked to close does ([`Editor::close_step`]).
@@ -725,7 +752,9 @@ impl Editor {
             made: 0,
             focused: None,
             closing: false,
-            close_forgets: false,
+            close_forgets: None,
+            close_unwaited: false,
+            close_given_up: false,
             asked_world: None,
             making: None,
             settings_front: false,
@@ -819,13 +848,16 @@ impl Editor {
     }
 
     /// What the window asked to close does now. It waits for the savings not answered, one of
-    /// which may keep it open ([`Self::save_refused`]). Changes made meanwhile are not forgotten
-    /// without a word: the person is asked.
+    /// which may keep it open ([`Self::save_refused`]), unless its call waits for none. Changes
+    /// made since the call are not forgotten without a word: the person is asked.
     pub(crate) fn close_step(&mut self) -> CloseStep {
+        if self.closing && self.close_unwaited {
+            return CloseStep::Exit;
+        }
         if !self.closing || self.scene.writing() {
             return CloseStep::Stay;
         }
-        if !self.close_forgets && self.history.unsaved() {
+        if self.history.unsaved() && self.close_forgets != Some(self.history.point()) {
             self.closing = false;
             return CloseStep::Ask;
         }

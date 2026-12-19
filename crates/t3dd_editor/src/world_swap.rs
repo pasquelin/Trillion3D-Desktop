@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use t3dd_ecs::EntityHandle;
 
 use crate::scene_file::Opened;
+use crate::scene_thread::SceneThread;
 use crate::session::Session;
 use crate::swarm::Swarm;
 
@@ -41,14 +42,16 @@ pub(crate) fn world_made(
 
 /// Puts the scene `opened` of `path` (none: the example) in place of the one of `session`, its
 /// steps at `rate_hz`: its history empty, nothing chosen. The world before, to end off the image;
-/// or why the scene shown stays.
+/// or why the scene shown stays: `scenes`, which read it, then forgets its document.
 pub(crate) fn scene_opened(
     session: &mut Session,
+    scenes: &mut SceneThread,
     path: Option<PathBuf>,
     opened: Opened,
     rate_hz: u32,
 ) -> Result<Swarm, String> {
-    let made = as_shown(session, opened.swarm, rate_hz)?;
+    let made =
+        as_shown(session, opened.swarm, rate_hz).inspect_err(|_| scenes.forget_document())?;
     let editor = &mut session.editor;
     editor.history.reset();
     editor.carry_chosen(|_| None);
@@ -145,7 +148,8 @@ mod tests {
             made: 0,
         };
         let path = Some(PathBuf::from("Hall.scene.toml"));
-        assert!(scene_opened(&mut session, path, opened, 2 * TEST_RATE_HZ).is_err());
+        let scenes = &mut SceneThread::default();
+        assert!(scene_opened(&mut session, scenes, path, opened, 2 * TEST_RATE_HZ).is_err());
         assert_eq!(kept(&mut session), before);
     }
 }

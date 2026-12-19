@@ -48,7 +48,9 @@ use crate::readout::{self, Readout};
 use crate::scene_thread::{ClosingFiles, NotGiven};
 #[cfg(feature = "self-test")]
 use crate::selftest::SelfTest;
-use crate::session::{CloseStep, Host, PanelId, PanelZone, SCROLL_PLACES, Session, WindowKind};
+use crate::session::{
+    CloseStep, CloseWait, Host, PanelId, PanelZone, SCROLL_PLACES, Session, WindowKind,
+};
 use crate::shell::{self, FrameState};
 use crate::space::{self, Shot, Space};
 use crate::surfaces::{Owner, SurfaceHost};
@@ -189,8 +191,12 @@ fn answered<T, U>(slot: &mut Option<(Pending<T>, U)>) -> Option<(T, U)> {
 /// Why `came` failed, when it is not what `failing` already holds: what is tried at every image is
 /// said once, until it succeeds.
 fn newly_failed(failing: &mut Option<String>, came: Result<(), String>) -> Option<String> {
-    let before = std::mem::replace(failing, came.err());
-    failing.clone().filter(|why| before.as_ref() != Some(why))
+    let why = came.err();
+    if *failing == why {
+        return None;
+    }
+    failing.clone_from(&why);
+    why
 }
 
 /// What `slot` holds for the saving `id`, taken out of it; nothing, and `slot` left as it is,
@@ -229,6 +235,8 @@ enum Leaving {
     Quit,
     CloseScene,
     Open(String),
+    /// The editor quits without waiting for the saving under way.
+    QuitUnwaited,
 }
 
 /// Where the thread that reads the folder of a project asked answers, and whether it is the project
@@ -1212,6 +1220,8 @@ struct Running {
     /// until it is shown; then the question shown.
     scene_asked: Option<(asks::SaveQuestion, Leaving)>,
     scene_ask: Option<(Pending<asks::Keep>, Leaving)>,
+    /// How long the close asked waits for a saving.
+    close_wait: CloseWait,
     /// The box of the system that names the file a scene is saved to asked, until it is shown
     /// (with what closes the scene once written, if anything); then the box shown.
     save_box_due: Option<Option<Leaving>>,
@@ -3697,6 +3707,10 @@ impl Running {
     /// the scene closes) and was taken here, to ask first ([`Self::ask_before_closing`]).
     fn asks_before_leaving(&mut self, action: Action) -> bool {
         let leaving = match action {
+            Action::Quit if self.close_waits() => {
+                self.ask_while_closing();
+                return true;
+            }
             Action::Quit => Leaving::Quit,
             Action::DocumentClose(tab)
                 if command::commands::closes_scene(&self.session.editor, tab) =>
@@ -3729,26 +3743,71 @@ impl Running {
             }
             Closing::Ask => {}
         }
-        // One question at a time: another asked meanwhile is not asked twice.
-        if self.scene_ask.is_some() || self.scene_asked.is_some() {
-            return None;
-        }
-        let language = self.language;
-        let mut title = String::new();
-        labels::fill(
-            &mut title,
-            Label::SceneAskTitle.text(language),
-            &[&self.session.editor.scene.name],
+        self.ask_of_scene(
+            [
+                Label::SceneAskTitle,
+                Label::SceneAskMessage,
+                Label::Save,
+                Label::SceneDontSave,
+            ],
+            leaving,
         );
+        None
+    }
+
+    /// Asks the question of `words` (its title, its message, its button that loses nothing and the
+    /// one that may) about the scene, before `leaving`. One question at a time: another asked
+    /// meanwhile is not asked twice.
+    fn ask_of_scene(&mut self, words: [Label; 4], leaving: Leaving) {
+        if self.scene_ask.is_some() || self.scene_asked.is_some() {
+            return;
+        }
+        let [named, message, save, discard] = words.map(|label| label.text(self.language));
+        let mut title = String::new();
+        labels::fill(&mut title, named, &[&self.session.editor.scene.name]);
         let question = asks::SaveQuestion {
             title,
-            message: Label::SceneAskMessage.text(language),
-            save: Label::Save.text(language),
-            discard: Label::SceneDontSave.text(language),
-            stay: Label::SetCancel.text(language),
+            message,
+            save,
+            discard,
+            stay: Label::SetCancel.text(self.language),
         };
         self.scene_asked = Some((question, leaving));
         self.woken = true;
+    }
+
+    /// Whether the editor is to close once a saving under way is written: asked to close, or to
+    /// save then close.
+    fn close_waits(&self) -> bool {
+        let editor = &self.session.editor;
+        editor.scene.writing()
+            && (editor.closing || matches!(self.after_save, Some((_, Leaving::Quit))))
+    }
+
+    /// Says that the close waits for the disk, and asks to wait on, to close without waiting, or
+    /// to stay open.
+    fn ask_while_closing(&mut self) {
+        self.ask_of_scene(
+            [
+                Label::SceneWaitTitle,
+                Label::SceneWaitMessage,
+                Label::SceneWait,
+                Label::SceneCloseUnwaited,
+            ],
+            Leaving::QuitUnwaited,
+        );
+    }
+
+    /// Tells the person once, `editor.scene_file.close_notice_ms` after it began, that the close
+    /// waits for the disk; when the loop wakes for it.
+    fn follow_close_wait(&mut self, now: Instant) -> Option<Instant> {
+        let files = self.session.settings.followed().scene_file.now();
+        let notice = Duration::from_millis(files.close_notice_ms.into());
+        let due = self.close_wait.due(self.close_waits(), now, notice)?;
+        if due > now {
+            return Some(due);
+        }
+        self.ask_while_closing();
         None
     }
 
@@ -3769,7 +3828,18 @@ impl Running {
         match leaving {
             Leaving::Quit => self.send(
                 command::commands::AppCloseCommand::REF.name,
-                &command::CloseArgs { discard },
+                &command::CloseArgs {
+                    discard,
+                    unwaited: false,
+                },
+                source,
+            ),
+            Leaving::QuitUnwaited => self.send(
+                command::commands::AppCloseCommand::REF.name,
+                &command::CloseArgs {
+                    discard,
+                    unwaited: true,
+                },
                 source,
             ),
             Leaving::CloseScene => {
@@ -3800,6 +3870,20 @@ impl Running {
             return;
         };
         self.woken = true;
+        if matches!(leaving, Leaving::QuitUnwaited) {
+            match answer {
+                asks::Keep::Stay => self.send(
+                    command::commands::AppCancelCloseCommand::REF.name,
+                    &t3dd_command::NoArgs::default(),
+                    Source::Window,
+                ),
+                // Answered by the disk meanwhile, and still open: what is not saved is asked about.
+                _ if !self.close_waits() => self.call(Action::Quit, Source::Window),
+                asks::Keep::Discard => self.leave_now(leaving, true, Source::Window),
+                asks::Keep::Save => {}
+            }
+            return;
+        }
         match answer {
             asks::Keep::Save => self.save_scene(Some(leaving)),
             asks::Keep::Discard => self.leave_now(leaving, true, Source::Window),
@@ -4100,7 +4184,8 @@ impl Running {
         let rate_hz = self.host.rate_hz();
         let taken = opened.and_then(|opened| {
             let remarks = opened.remarks;
-            crate::world_swap::scene_opened(&mut self.session, path.clone(), *opened, rate_hz)
+            let (session, scenes) = (&mut self.session, &mut self.scenes);
+            crate::world_swap::scene_opened(session, scenes, path.clone(), *opened, rate_hz)
                 .map(|before| (before, remarks))
         });
         let (before, remarks) = match taken {
@@ -4174,8 +4259,13 @@ impl Running {
 
     /// The window asked to close ([`crate::session::Editor::close_step`]): it closes once the
     /// savings asked are written, stays open when one is refused, and asks the person first when
-    /// the scene changed meanwhile.
+    /// the scene changed meanwhile. The close given up, the saving that was to close it closes
+    /// nothing.
     fn follow_close(&mut self, event_loop: &ActiveEventLoop) {
+        if std::mem::take(&mut self.session.editor.close_given_up) {
+            self.after_save
+                .take_if(|(_, leaving)| matches!(leaving, Leaving::Quit));
+        }
         match self.session.editor.close_step() {
             CloseStep::Stay => {}
             CloseStep::Ask => {
@@ -9391,6 +9481,7 @@ impl App {
             save_call: None,
             scene_asked: None,
             scene_ask: None,
+            close_wait: CloseWait::default(),
             save_box_due: None,
             save_box: None,
             launch_project: Some(project.display().to_string()),
@@ -12619,6 +12710,10 @@ impl ApplicationHandler<Wake> for App {
             running.follow_save_box();
             running.read_save_box();
         }
+        let closing = self
+            .running
+            .as_mut()
+            .and_then(|running| running.follow_close_wait(now));
         // What the controls open over the content follows them, in windows of its own; the
         // picker of a colour too, in a window of the editor.
         if let Some(running) = self.running.as_mut()
@@ -12667,7 +12762,7 @@ impl ApplicationHandler<Wake> for App {
             .readout
             .wake_at()
             .filter(|_| running.composes(testing));
-        let wake = [wake, running.tip_due(), readout_due]
+        let wake = [wake, running.tip_due(), readout_due, closing]
             .into_iter()
             .flatten()
             .min();

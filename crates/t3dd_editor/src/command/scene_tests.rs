@@ -4,7 +4,7 @@
 
 use super::codes;
 use crate::scene_file::{SceneKeeper, SceneObject};
-use crate::session::{Host, Session};
+use crate::session::{CloseStep, Host, Session};
 
 /// The code `name` answers `json` with, sent as a terminal sends them, once applied (a reading,
 /// at once); none when it is done.
@@ -266,6 +266,25 @@ fn what_would_lose_changes_not_saved_is_refused_unless_asked_to_forget_them() {
         None
     );
     assert!(session.editor.closing);
+    // The other scene is read.
+    session.editor.scene.open_asked = None;
+    // A saving under way holds it: the close is given up, or asked again without waiting.
+    session.editor.scene.saving = 1;
+    assert_eq!(session.editor.close_step(), CloseStep::Stay);
+    assert_eq!(code(&mut session, "editor.app.cancel_close", "{}"), None);
+    assert!(!session.editor.closing && session.editor.close_given_up);
+    assert_eq!(code(&mut session, "editor.entity.create", "{}"), None);
+    let unwaited = |discard: bool| format!(r#"{{"unwaited": true, "discard": {discard}}}"#);
+    assert_eq!(
+        code(&mut session, "editor.app.close", &unwaited(false)),
+        Some(codes::UNSAVED),
+        "no change is lost without a word"
+    );
+    assert_eq!(
+        code(&mut session, "editor.app.close", &unwaited(true)),
+        None
+    );
+    assert_eq!(session.editor.close_step(), CloseStep::Exit);
 }
 
 /// A dry run of each command of the document plans what its call refuses, and changes nothing.

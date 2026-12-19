@@ -409,6 +409,14 @@ pub(crate) struct SceneFileSettings {
               scope = user, sources = "user, session", writer = player)]
     pub(crate) ask_on_close: bool,
 
+    /// How long the editor asked to close waits for a saving under way before it says so, and
+    /// offers to wait on, to close without waiting, or to stay open.
+    #[reflect(range(0..=600_000), unit = "ms", editor(title = "Wait before telling a slow close", category = "general"))]
+    #[setting(default = 2000, machine = none,
+              origin = "reasoning: longer than a saving on a disk that answers, short enough that a close never seems ignored",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) close_notice_ms: u32,
+
     /// The most files of scenes the file browser lists in a project: the walk of its folders
     /// stops there.
     #[reflect(range(1..=1_000_000), unit = "count(files)", editor(title = "Scenes listed at most", category = "general"))]

@@ -789,21 +789,24 @@ impl SceneFiles {
         crate::answering::answer_of(&self.answers)
     }
 
-    /// Lets go of the thread, once the savings it was given are written or refused: the answers it
-    /// gave, in their order. A saving given and not answered is lost (a panic).
-    pub(crate) fn end(mut self) -> Vec<Answer> {
-        self.let_go();
+    /// Lets go of the thread, once the savings it was given are written or refused, or at once when
+    /// the close `waits` for none: the answers it gave, in their order. A saving given and not
+    /// answered is lost (a panic), or not waited for.
+    pub(crate) fn end(mut self, waits: bool) -> Vec<Answer> {
+        self.let_go(waits);
         self.answers.try_iter().collect()
     }
 
     /// The thread writes the savings it was given, gives up the openings not begun, then ends.
-    /// It is joined while a saving waits or is under way, so that it reaches the disk; else it is
-    /// let go: a reading of a large scene under way never holds the close.
-    fn let_go(&mut self) {
+    /// It is joined while a saving waits or is under way, so that it reaches the disk, unless the
+    /// close `waits` for none; else it is let go: a reading of a large scene under way never holds
+    /// the close.
+    fn let_go(&mut self, waits: bool) {
         self.shared.closing.store(true, Ordering::SeqCst);
         self.jobs = None;
         let thread = self.thread.take();
-        if self.shared.savings.load(Ordering::SeqCst) > 0
+        if waits
+            && self.shared.savings.load(Ordering::SeqCst) > 0
             && let Some(thread) = thread
         {
             let _ = thread.join();
@@ -831,7 +834,7 @@ impl<W: Fn()> Drop for WakeOnPanic<'_, W> {
 
 impl Drop for SceneFiles {
     fn drop(&mut self) {
-        self.let_go();
+        self.let_go(true);
     }
 }
 
