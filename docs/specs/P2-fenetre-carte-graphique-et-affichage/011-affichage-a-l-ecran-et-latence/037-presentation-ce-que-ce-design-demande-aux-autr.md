@@ -82,7 +82,7 @@ le compte rendu de l'architecte, à verser par l'agent qui conduit (DEC-233) :
    `request_all()`, `FrameConductor::image_requests`, `OutputStage::system_image_requested`, au plus
    une image par étage entre deux images, une lecture atomique par cycle), lot `frame-demande-image`,
    fusionné avant `gpu-L3` et avant `presentation-L1`. Ce design l'emploie sous ces noms.
-6. **`LatePresentation`** ne sert pas « tel quel » : `frame.md` amendement 13, point 95 (f), le sort
+6. **`LatePresentation`** ne sert pas « tel quel » : `002-boucle-d-image` A13.95 (f), le sort
    de `frame-L4` et le fait écrire **en P2**, avec `InputSinceBoundary`, par le lot
    `frame-presentation-tardive` (`crates/t3dd_frame/src/publish/**`), qui attend
    `frame-accroche-entrees` ; ce design le prend sous la signature de `frame.md` §4

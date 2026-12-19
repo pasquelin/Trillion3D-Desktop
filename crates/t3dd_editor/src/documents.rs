@@ -6,7 +6,7 @@
 //! ([`crate::panels::library_browser`]); File › Recent documents lists them too.
 //!
 //! The documents are those of example of the project (`sample_data::DOCUMENTS`), but the scene:
-//! its tab is named after the file of the scene open (docs/design/editeur.md, amendment 27).
+//! its tab is named after the file of the scene open (`009-editeur`).
 
 use crate::calibrator::CALIBRATOR_DOCUMENT;
 use crate::labels::{self, Label, Language};
@@ -44,7 +44,7 @@ pub(crate) enum DocumentAsk {
     Open(usize),
 }
 
-/// The documents the editor keeps (docs/design/editeur.md, amendment 16, point 2): those open, by
+/// The documents the editor keeps (`009-editeur`): those open, by
 /// their places in [`DOCUMENTS`] in the order of their tabs, the tab chosen, and those of the
 /// project opened last, the most recent first. Written by the commands `editor.document.*` alone;
 /// the band of the tabs shows a copy of them ([`Documents::follow`]).

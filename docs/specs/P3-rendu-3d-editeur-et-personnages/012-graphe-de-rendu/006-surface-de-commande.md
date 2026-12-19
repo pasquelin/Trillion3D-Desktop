@@ -36,7 +36,7 @@ Domaine `render_graph` (le nom du module). Tous les verbes sont de la liste ferm
 `declared_unused`, `pass_state_changed`, `policy_measured`, `import_lost`).
 
 **Ce qui n'est pas une commande, et pourquoi** : déclarer une passe ou une contribution est du code
-d'un module (un objet `PassRecord`), comme un étage de `frame.md` (amendement 39 point 10) ; une
+d'un module (un objet `PassRecord`), comme un étage de `002-boucle-d-image` A39.10) ; une
 commande porte des données, pas du code. La règle 09 est tenue par les commandes des modules qui
 contribuent (`window.create`, `renderer.view.*`, `module.enable`) et par toute la lecture ci-dessus.
 **Une IA peut lire le graphe entier, l'exporter, mesurer, et voir chaque ressource** (exportation dans
@@ -104,7 +104,7 @@ le graphe. `render_graph.async.min_gain_permille` n'existe pas : un gain au-del�
 ### Dans l'éditeur
 
 Le premier éditeur existe (DEC-063) ; chaque réglage de l'ensemble `render_graph` y a sa ligne par la
-règle « l'éditeur suit les réglages du moteur » (`editeur.md` amendement 9).
+règle « l'éditeur suit les réglages du moteur » (`009-editeur`).
 
 | Ce que le système montre | Forme | Crate où ce code vit | Lot qui le livre | Commandes appelées |
 |--------------------------|-------|----------------------|------------------|--------------------|

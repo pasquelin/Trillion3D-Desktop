@@ -381,7 +381,7 @@ fn tilt_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 }
 
 /// A setting of the simulation, per world: what the file for all the projects never gives
-/// (`docs/design/reglages.md`, amendment 26, point 7).
+/// (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, point 7).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "sim.settings", version = 1, default)]
 #[settings(domain = "sim", group = none)]
@@ -397,7 +397,7 @@ pub const FLOOR_MODULE: ModuleName = ModuleName("floor");
 
 /// A value and the least value that acts, as `task.service_class` and its floor: a value under
 /// the floor is posed, and the floor acts in its place (`docs/design/reglages.md`,
-/// amendment 45).
+/// `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "floor.settings", version = 1, default)]
 #[settings(domain = "floor", group = none, outweighs = floor_outweighs)]
@@ -1019,7 +1019,7 @@ pub use t3dd_command::test_support::queued;
 
 /// The copies of former versions `storage` keeps: the one count of the hosts and tools of these
 /// tests (`MemoryStorage::snapshot` is opened by the test option of `t3dd_command`, which this
-/// program has and the test option of this crate does not ask; reglages.md amendment 70).
+/// program has and the test option of this crate does not ask; `001-socle-du-moteur-et-reglages/250-reglages-decision-070-le-texte-dun-fichier-du-stockage-dun-essai-et.md`).
 pub fn backup_copies(storage: &MemoryStorage) -> usize {
     storage
         .snapshot()

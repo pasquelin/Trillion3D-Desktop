@@ -598,7 +598,7 @@ fn every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
     let manifest = text_of(&manifest);
     let takes_federation = asks_federation_of_the_facade(&manifest);
-    // The same for the option `rollback` of the world (docs/design/ecs.md amendment 82).
+    // The same for the option `rollback` of the world (`004-monde-entites-et-composants` 82.1).
     let takes_rollback = asks_rollback_of_the_world(&manifest);
     for (left, why) in crate::engine_settings::LEFT_OUT {
         let still = declared.iter().any(|(_, set)| set.as_deref() == Some(left));

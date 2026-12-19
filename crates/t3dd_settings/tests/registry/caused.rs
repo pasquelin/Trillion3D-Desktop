@@ -1,4 +1,4 @@
-//! The judgment out of a pass, by the path of a pass (`docs/design/reglages.md`, amendment 19,
+//! The judgment out of a pass, by the path of a pass (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`,
 //! point 47 (d), (e)): at the freeze and at a birth, a line that leaves resolves again only
 //! what it reaches, and a set a new value of another set makes false is judged again; a set
 //! is judged once per context it holds in; a birth without a line of its own judges nothing.
@@ -500,7 +500,7 @@ fn a_common_change_judges_a_set_once_per_context() {
         usize::from(worlds) + 1
     );
     // A write of one world judges the set in that world alone, once: its judgment is its one
-    // check, none at its admission (`docs/design/reglages.md`, amendment 19, point 55 (a)).
+    // check, none at its admission (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 55 (a)).
     let before = CW_CHECKS.load(Ordering::Relaxed);
     let (replies, _, _) = run(
         &mut registry,
@@ -575,7 +575,7 @@ fn dx_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 fn a_dry_run_of_an_auto_is_judged_as_its_value() {
     // The base is 4 and the count 6, both of the session; `auto` would give the base the
     // value of its rule, 12, over the top of 10. The write refuses it; its dry run too, outside
-    // the task and inside a pass (`docs/design/reglages.md`, amendment 19, point 58 (a)).
+    // the task and inside a pass (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 58 (a)).
     let mut registry = freeze(with(&[("dx", DxSettings::DECL)]));
     written_one_by_one(&mut registry, &[("dx.base", 4), ("dx.x", 6)]);
     let auto = t3dd_settings::WriteRequest {
@@ -707,7 +707,7 @@ fn qx_auto_dry_runs(
 fn a_dry_run_of_an_auto_right_on_the_resolved_values_is_admitted() {
     // `auto` gives the base 6: over the top of 3 that runs, under the top of 10 that waits. The
     // write is judged on the resolved values and admitted; its dry run too, outside the task
-    // and inside a pass (`docs/design/reglages.md`, amendment 19, point 58 (a)).
+    // and inside a pass (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 58 (a)).
     let mut registry = qx_waiting();
     for tried in qx_auto_dry_runs(&mut registry, t3dd_settings::Source::Session) {
         let Ok(outcome) = tried else {
@@ -738,7 +738,7 @@ fn a_dry_run_of_a_masked_auto_is_done_and_masked() {
     // The player's `auto` for the base would give it 6, over the top of 3 that runs; the base
     // of 2 of the session masks it. The write is answered done and masked by the session; its
     // dry run too, outside the task and inside a pass, as the write (`docs/design/reglages.md`,
-    // amendment 19, point 58 (a)).
+    // `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 58 (a)).
     let mut registry = qx_waiting();
     for tried in qx_auto_dry_runs(&mut registry, t3dd_settings::Source::User) {
         let Ok(outcome) = tried else {
@@ -799,7 +799,7 @@ fn a_dry_run_of_a_global_field_is_judged_in_each_world() {
     // The scene of `main` gives its rate 5. A cap of 4, a field common to every world, is
     // right in common (over the rate of 1) but not in `main`: the write is refused, and its
     // dry run too, outside the task and inside a pass, judged in `main` with its own rate; a
-    // cap of 6 is admitted by both (`docs/design/reglages.md`, amendment 19, points 57 (a) and
+    // cap of 6 is admitted by both (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 57 (a) and
     // 58 (b)).
     let mut registry = freeze(with(&[("gx", GxSettings::DECL)]));
     let main = TrackId::MAIN;
@@ -991,7 +991,7 @@ fn a_write_right_with_a_waiting_value_is_not_refused() {
     // The low bound of 8 runs; a low bound of 2 waits for its reload. A high bound of 5 is
     // right on the structure the write resolves (2 under 5), though not against the value that
     // runs (8): the write is judged on the resolved structure alone, and passes
-    // (`docs/design/reglages.md`, amendment 19, point 55 (a)).
+    // (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 55 (a)).
     let mut registry = freeze(with(&[("rx", RxSettings::DECL)]));
     let reload = || {
         t3dd_settings::SettingsEntry::Reloaded(t3dd_settings::Reloaded {
@@ -1920,7 +1920,7 @@ fn a_world_that_leaves_its_authority_keeps_nothing_of_it() {
     // the next pass. The pace of the session comes back, over the default cap, and no line
     // mends `lean`: no value imposed before may come back to a world without an authority, and
     // the series says what a registry where nothing was imposed says, its state the same
-    // (`docs/design/reglages.md`, amendment 19, point 55 (g)).
+    // (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 55 (g)).
     let (mut registry, unmended) = leaning();
     assert_eq!(unmended.len(), 1, "{unmended:?}");
     impose_on_main(&mut registry, &[("lean.rate", UNDER_THE_CAP)]);
@@ -2079,7 +2079,7 @@ fn state_of(registry: &SettingsRegistry) -> Vec<Option<t3dd_settings::Provenance
 }
 
 /// The state of `after` is that of `fresh`, where only the impositions that stay were posed
-/// (`docs/design/reglages.md`, amendment 19, point 54 (a)).
+/// (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 54 (a)).
 fn same_state(after: &SettingsRegistry, fresh: &SettingsRegistry) {
     assert_eq!(state_of(after), state_of(fresh));
 }
@@ -2311,7 +2311,7 @@ fn a_line_that_left_before_the_imposition_left_comes_back() {
 /// `cx.half` on the value tried, then `cx.low` on `cx.half` recomputed, even posed `auto` by the
 /// session (an `auto` at a position, resolved by its rule as the default is); the check sees 2
 /// under 4 and admits it, outside the task and inside a pass, as the write itself
-/// (`docs/design/reglages.md`, amendment 46). Fault posed: a rule
+/// (`001-socle-du-moteur-et-reglages/224-reglages-decision-046-lessai-a-blanc-recalcule-les-defauts-derives.md`). Fault posed: a rule
 /// that reads another rule given its running value → `cx.low` at 10, refused; or an `auto` of
 /// the session not recomputed → the same.
 #[test]

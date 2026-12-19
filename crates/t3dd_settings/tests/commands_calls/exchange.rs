@@ -287,7 +287,7 @@ fn profile_check_compiles_in_a_job() -> Outcome {
 
 #[test]
 fn coverage_answers_for_the_facts_of_the_moment() -> Outcome {
-    // Computed at each call, at node S2 (`docs/design/reglages.md`, amendment 19, point 48
+    // Computed at each call, at node S2 (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 48
     // (a)): a machine simulated whose units make the rule of `calls.workers` pass its bounds,
     // and the coverage says it at once.
     let mut host = Host::new(Start::default());
@@ -807,7 +807,7 @@ fn a_build_without_author_files_refuses_one_before_any_job() {
 #[test]
 fn a_listed_fact_reads_back() -> Outcome {
     // Each fact the list gives, replayed by `--fact name=value`, gives the same fact back
-    // (`docs/design/reglages.md`, amendment 19, points 55 (b) and 56 (d)): two levels of cores
+    // (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 55 (b) and 56 (d)): two levels of cores
     // with all their keys, a text that looks like a number, a real, a boolean, a count. A fact
     // absent is not held by the registry, so not listed; its text is tested by its writer.
     let mut host = Host::new(Start::default());

@@ -69,7 +69,7 @@ pub enum Bound {
     Float(f64),
 }
 
-/// A bound of `range(a..=b)` named by a constant (ecs.md amendment 19): its value, of the
+/// A bound of `range(a..=b)` named by a constant (`004-monde-entites-et-composants` 19.1): its value, of the
 /// type it is written in, made a `Bound` by `bound`, at compile time. One impl per type of
 /// number, each a widening that loses nothing; a constant of another type does not compile.
 #[derive(Clone, Copy, Debug)]
@@ -170,7 +170,7 @@ pub const fn checked_range(
 }
 
 /// `field` with the bounds `length(min..=max)` named by constants; at compile time, a refusal
-/// that says `refusal` when `min` is above `max` (ecs.md amendment 19). Two numbers written
+/// that says `refusal` when `min` is above `max` (`004-monde-entites-et-composants` 19.1). Two numbers written
 /// are checked at the expansion, and given to `FieldDesc::with_length` directly.
 ///
 /// # Panics

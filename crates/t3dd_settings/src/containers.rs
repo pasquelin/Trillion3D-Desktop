@@ -1,5 +1,5 @@
 //! The two containers a set of settings may hold (`docs/design/reglages.md` §3.3,
-//! amendment 3): a list held in the very form the registry publishes, so that step 1c moves
+//! `001-socle-du-moteur-et-reglages/178-reglages-decision-003-validation.md`): a list held in the very form the registry publishes, so that step 1c moves
 //! it without conversion nor allocation; and a setting per key of a set known at the freeze.
 
 use core::marker::PhantomData;
@@ -254,7 +254,7 @@ impl<T: SettingType + Reflected> Reflect for SettingList<T> {
 /// (`"module.*.initial_state"` gives `("module.", ".initial_state")`): the name of the setting
 /// of one key is the first part, the key, then the second. Constant, so that a caller builds the
 /// name of a key from the `<FIELD>_NAME` of the declaration, never from a copy of its text
-/// (`docs/design/reglages.md` amendment 61).
+/// (`001-socle-du-moteur-et-reglages/241-reglages-decision-061-zero-doublon-tout-verifier-sans-exception.md`).
 ///
 /// # Panics
 ///

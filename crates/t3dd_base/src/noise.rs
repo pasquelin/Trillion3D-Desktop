@@ -5,7 +5,7 @@
 //! them apart, and nothing is read. A mean of many reads falls between the steps of the
 //! clock: it has no such case. The two factors are a `NoiseRule`, the settings
 //! `task.noise.iqrs` and `task.noise.clock_steps` of the scheduler, which reads the rule
-//! while it runs (`docs/design/core.md`, amendment 24 point 8); their defaults live here, the
+//! while it runs (`001-socle-du-moteur-et-reglages/amendements/023-l-audit-tout-est-reglable-du-socle-et-du-projet.md` point 8); their defaults live here, the
 //! one place a crate of the foundation can hold them. The median and the interquartile range
 //! the rule compares are read here too, by the interpolation of the benches. It holds as well
 //! the one conversion of a whole number to a real of the engine (`real`).

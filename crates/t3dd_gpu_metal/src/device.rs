@@ -93,13 +93,13 @@ pub(crate) struct MetalDevice {
     /// The largest side of a 2D texture of the adapter, in texels.
     pub(crate) max_texture_side: u32,
     /// The steps of the copies between a buffer and a texture its profile gives
-    /// (`docs/design/gpu.md` amendment 29 line 2), each at least 1.
+    /// (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 2), each at least 1.
     pub(crate) texel_copy_steps: TexelCopySteps,
     /// The identifier of the registry of its adapter, by which the system names the device that
-    /// drives a display (`docs/design/gpu.md` amendment 50).
+    /// drives a display (`010-carte-graphique/amendements/049-le-crochet-d-essai-d-un-appareil-sans-veilleur.md`).
     pub(crate) registry: u64,
     /// Whether the process was launched with the layer of validation of Metal, read once at the
-    /// opening (`gpu.validate.api`, amendment 77 line 12).
+    /// opening (`gpu.validate.api`, `010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` line 12).
     pub(crate) api_validation: bool,
     /// Whether its boundary judges the declared accesses of each submission
     /// (`gpu.validate.declared_accesses`), its records reserved at the opening.
@@ -272,7 +272,7 @@ pub(crate) fn open(
         })
         .collect::<Result<Box<[_]>, _>>()?;
     // The check of the declared accesses, reserved before any buffer or texture (§3.9, F2;
-    // amendment 62 line 5 (d)): the native queue under each logical queue given once.
+    // `010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 5 (d)): the native queue under each logical queue given once.
     let check = if options.validate.declared_accesses {
         let native_of = |role: QueueRole| {
             let native = map.native(role);
@@ -404,7 +404,7 @@ pub(crate) const fn blocked(capability: &'static str) -> GpuError {
 /// forms here are what is left without a caller's word, and name no value.
 ///
 /// The boundary gives each code as its constant of `t3dd_gpu_words::codes` (`docs/design/gpu.md`
-/// amendment 68): those the layer declares, and those of the boundary alone, declared there once
+/// `010-carte-graphique/amendements/067-les-mots-du-gpu-ecrits-une-fois-la-crate-t3dd-gpu-words.md`): those the layer declares, and those of the boundary alone, declared there once
 /// outside the registry of the layer, each turned here into an error of the layer.
 pub(crate) fn refusal(error: bridge::BridgeError) -> GpuError {
     use bridge::BridgeError as B;
@@ -495,7 +495,7 @@ pub(crate) fn refusal(error: bridge::BridgeError) -> GpuError {
         B::ButtonRowInvalid => GpuError::InvalidDescription {
             reason: "the row of the buttons of the system",
         },
-        // The check of the declared accesses (`docs/design/gpu.md` §3.9, amendment 65 line 18):
+        // The check of the declared accesses (`docs/design/gpu.md` §3.9, `010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md` line 18):
         // the boundary names the slot of the resource, which only it reads; the encoding, which
         // knows the handle, names it in the command it skips.
         B::AccessUndeclared { .. } => GpuError::AccessUndeclared { resource: None },

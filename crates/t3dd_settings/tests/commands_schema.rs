@@ -1,4 +1,4 @@
-//! The schema of the settings (`docs/design/reglages.md` §3.14; amendment 16, point 11): built
+//! The schema of the settings (`docs/design/reglages.md` §3.14; `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`, point 11): built
 //! once, it says what the validation does; the page of the manual is drawn from it; every file
 //! of settings shipped validates against it; a setting of development is absent from a
 //! production.
@@ -1335,7 +1335,7 @@ fn a_name_key_goes_round_and_refuses_what_is_no_key() {
 #[test]
 fn auto_refused_for_an_optional_text_is_a_text_refused() {
     // For an optional text, `auto` is a text: refused here for its length, the refusal says
-    // nothing of an empty value (`docs/design/reglages.md`, amendment 19, point 48 (d)).
+    // nothing of an empty value (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 48 (d)).
     let registry = registry(HostProfile::Development, true);
     let parsed = player_file_of(
         &registry,
@@ -1382,7 +1382,7 @@ pub struct CountedSettings {
 fn no_host_computes_the_coverage_at_its_start() {
     // A server, the CI, a bench (a host without a screen): its catalogue and its search are
     // frozen without the coverage of the declarations, which `setting.coverage.check`
-    // computes when called (`docs/design/reglages.md`, amendment 19, point 48 (a)).
+    // computes when called (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 48 (a)).
     for profile in HostProfile::ALL {
         let mut builder = SettingsBuilder::new(&[], HostKind::Game, profile);
         if let Err(error) = declare_sets(&mut builder) {

@@ -6,7 +6,7 @@
 //! at a time; `setting.user.remove` takes its file away in a job, its last version kept, then
 //! the profile out at S2 once the file is gone.
 //!
-//! A replayed call writes no file (`docs/design/frame.md`, amendment 7, point 7): its writes
+//! A replayed call writes no file (`002-boucle-d-image` A7.7): its writes
 //! mark nothing, and a `setting.user.save` it makes answers « not written » without a job.
 
 use t3dd_command::{
@@ -210,7 +210,7 @@ pub(crate) fn save_to_user(
         .with_module_state::<SettingsService, _>(|service| {
             let keys = session_keys(service.registry(), args)?;
             // All or nothing: every value checked by the registry before one is posed
-            // (`docs/design/reglages.md`, amendment 18, point 5).
+            // (`001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`, point 5).
             // Each request beside the name it clears from the session.
             let mut requests = Vec::with_capacity(keys.len());
             // A write of the user source under a value of the session is masked by it, and
@@ -269,7 +269,7 @@ pub(crate) fn save_to_user(
                 }
             }
             // What the values saved say once the session gave them up, as any write
-            // (`docs/design/reglages.md`, amendment 45): masked when the session keeps them.
+            // (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`): masked when the session keeps them.
             // Judged on the common row alone, no state of another row built.
             let registry = service.registry();
             let mut texts = ValueTexts::new(registry.decl_index());
@@ -368,7 +368,7 @@ fn user_source(
 /// `setting.user.save`, prepared at S2: the copy of the source of the profile, and its count of
 /// changes; a replayed call answers « not written » without a job. Every write holds the file
 /// of its profile until its end applied, whoever calls it (`docs/design/reglages.md`,
-/// amendment 18, point 3): while another work holds it, the call waits. The service's own call
+/// `001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`, point 3): while another work holds it, the call waits. The service's own call
 /// that cannot start is due again later, or not before the next change when the place of the
 /// files is not published (a cause that does not change by itself).
 pub(crate) fn user_save_prepare(
@@ -481,7 +481,7 @@ pub(crate) fn user_save_run(
     let read = match read_settings_text(&mut ctx.files(), &path, &limits) {
         Ok(read) => read,
         // A file that cannot be read (too big, not UTF-8) is set aside, as at the start
-        // (`docs/design/reglages.md` §3.13, amendment 18, point 4), then written anew.
+        // (`docs/design/reglages.md` §3.13, `001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`, point 4), then written anew.
         Err(SettingsFileError::Invalid(_)) if !dry_run => {
             set_aside_unreadable(&mut ctx.files(), &path, &suffix, &stamp_of_today())
                 .map_err(|error| settings_file_error(&error))?;
@@ -530,7 +530,7 @@ pub(crate) fn user_save_run(
     write_player_file(index, &write.source, &kept, &game_version, &mut text)
         .map_err(|error| settings_file_error(&error))?;
     // A file that already says it is kept as it is: no temporary, no copy kept
-    // (`docs/design/reglages.md`, amendment 18, point 8).
+    // (`001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`, point 8).
     let (written, content) = match &read {
         Some(read) if read.text == text => (false, Some(read.content)),
         _ => {
@@ -605,10 +605,10 @@ pub(crate) struct UserRemoval {
 
 /// `setting.user.remove`, prepared at S2: the profile must be alive; nothing changes yet. Its
 /// file goes first, in the job; the profile leaves the registry at the end applied, once the
-/// file is gone (`docs/design/reglages.md`, amendment 17, point 7): a profile never leaves its
+/// file is gone (`001-socle-du-moteur-et-reglages/192-reglages-decision-017-validation.md`, point 7): a profile never leaves its
 /// file behind, which would bring it back at the next start. Its file is held meanwhile, so
 /// that no write of it starts; a write that runs is waited for. A replayed call removes
-/// nothing (`docs/design/frame.md`, amendment 7, point 7).
+/// nothing (`002-boucle-d-image` A7.7).
 pub(crate) fn user_remove_prepare(
     args: &UserArgs,
     result: &mut UserSaved,

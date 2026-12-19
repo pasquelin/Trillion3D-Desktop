@@ -1,11 +1,11 @@
 //! The commands that write or read again the files of settings the registry holds, in three
-//! times (`docs/design/reglages.md` §3.11, §9, amendment 16, point 8): `setting.project.*`,
+//! times (`docs/design/reglages.md` §3.11, §9, `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`, point 8): `setting.project.*`,
 //! `setting.platform.*`, `setting.profile.*` that write, `setting.save {to: project|platform}`,
 //! `setting.file.migrate`, `setting.file.reload`.
 //!
 //! The file for all the projects (shown « Global », `setting.all_projects.*`, `setting.save {to:
 //! all_projects}`) goes the same way, under the root `user`, on a host of development alone
-//! (`docs/design/reglages.md`, amendment 26): it names no schema.
+//! (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`): it names no schema.
 //!
 //! 1. **At S2, the preparation**: the full validation by the registry (§3.8), the list of the
 //!    changes, the hash of the content the registry holds for each file and the settings it
@@ -116,7 +116,7 @@ pub(crate) enum FileChange {
     },
     /// Writes values to a file of the author, posed or removed, keeping its form
     /// (`author_values_text`); makes it when it does not exist and `create`
-    /// (`docs/design/reglages.md`, amendment 52, point 7).
+    /// (`001-socle-du-moteur-et-reglages/230-reglages-decision-052-validation.md`, point 7).
     #[cfg(feature = "author-files")]
     Values {
         /// The values, in the order of the call.
@@ -135,7 +135,7 @@ pub(crate) enum FileChange {
 
 impl FileChange {
     /// Whether the call reads the file again, migrated or not, and edits nothing of it: a file
-    /// that did not change swaps nothing (`docs/design/reglages.md`, amendment 18, point 8).
+    /// that did not change swaps nothing (`001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`, point 8).
     fn reads_again(&self) -> bool {
         matches!(self, Self::Reload | Self::Migrate)
     }
@@ -171,15 +171,15 @@ pub(crate) struct FileWork {
     /// work was prepared (0: none). Not 0, the file is read again or migrated whole, whatever
     /// its hash, present or not; once read, its write is forgotten. If the count rose
     /// meanwhile, 0 at the start or not, the file is not taken in (`docs/design/reglages.md`,
-    /// amendment 18, point 13).
+    /// `001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`, point 13).
     pub(crate) pending: u64,
     /// Whether the registry holds the file refused whole, no text of it: read again, it is
     /// swapped whatever it gives, an absent file included, never taken as unchanged
-    /// (`docs/design/reglages.md`, amendment 49, point 20).
+    /// (`001-socle-du-moteur-et-reglages/227-reglages-decision-049-la-source-global-telle-que-le-lot-lecrit.md`, point 20).
     pub(crate) held_unreadable: bool,
     /// The values the registry holds for it, copied at S2 when it holds a file, which a text read
     /// is compared to rather than taking every setting as changed: the file for all the projects,
-    /// values only, a few dozen lines (`docs/design/reglages.md`, amendments 26 point 12 and
+    /// values only, a few dozen lines (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md` point 12 and
     /// 49 point 6). Given back to be freed off the frame at the end applied.
     pub(crate) held_source: Option<SourceSnapshot>,
 }
@@ -302,7 +302,7 @@ pub(crate) struct AuthorWork {
     /// The settings whose entries the call writes: refused once written, the answer says so.
     written: Vec<SettingKey>,
     /// What the call fills of them, for what its answer says (`docs/design/reglages.md`,
-    /// amendment 45).
+    /// `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`).
     aim: Aim,
     /// The entries of the session to clear once the files are in (`setting.save`), each with
     /// the value written: an entry the session changed meanwhile stays.
@@ -377,7 +377,7 @@ pub(crate) fn is_all_projects_path(registry: &SettingsRegistry, path: &StoragePa
 
 /// The file for all the projects where this host has that source: a host whose profile reads it
 /// (`Source::read_by`) and whose `setting.all_projects_file` names a file
-/// (`docs/design/reglages.md`, amendment 26, points 5 and 8). A build without the files of the
+/// (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, points 5 and 8). A build without the files of the
 /// author refuses first (`setting.author_files_absent`), then a host without the source
 /// (`setting.all_projects_absent`, its profile named): nothing is written, read or swapped.
 pub(crate) fn all_projects_place(registry: &SettingsRegistry) -> Result<StoragePath, CommandError> {
@@ -431,7 +431,7 @@ pub fn project_path_fits(text: &str) -> Result<(), CommandError> {
 /// it breaks said: longer than a path of the engine, empty, with a control character, with
 /// another separator than `/`, with an empty folder (a `/` at its start or its end, `//`), or
 /// with a folder `.` or `..`. Every text the path of the engine would read otherwise is
-/// refused: what is written is the path, as it is (`docs/design/reglages.md`, amendment 19,
+/// refused: what is written is the path, as it is (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`,
 /// point 48 (c)). The one check of a path of the project: `setting.schema_path` at its write,
 /// the `path` of `setting.schema.generate` at its call (point 41 (a)).
 pub(crate) fn project_path_refusal(text: &str) -> Option<&'static str> {
@@ -511,7 +511,7 @@ pub(crate) fn prepare(
             }
             if !dry_run {
                 // A file of the player is held while the work runs on it, as a write of it is
-                // (`docs/design/reglages.md`, amendment 18, point 3); held elsewhere, the call
+                // (`001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`, point 3); held elsewhere, the call
                 // waits.
                 for profile in work.files.iter().filter_map(FileWork::player_file) {
                     if !service.hold_user_file(profile) {
@@ -591,7 +591,7 @@ fn edited(
 /// The directive a new file of the author at `path`, of the source `layer`, names on its first
 /// line: the path of `schema` from the file, when the directive is on (`schema`). The file for
 /// all the projects names none: the schema is a project's, and that file is no project's
-/// (`docs/design/reglages.md`, amendment 26, point 4). The one rule, for an edit and for values.
+/// (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, point 4). The one rule, for an edit and for values.
 #[cfg(feature = "author-files")]
 fn new_file_directive(
     path: &StoragePath,
@@ -722,7 +722,7 @@ fn run_work(
     // Every text first: a file that cannot be read writes nothing of the call.
     // The file for all the projects read again that cannot be read at all is taken in refused
     // whole, as at the start: the other files of the call are read again all the same
-    // (`docs/design/reglages.md`, amendment 49). Every other fault stops the call.
+    // (`001-socle-du-moteur-et-reglages/227-reglages-decision-049-la-source-global-telle-que-le-lot-lecrit.md`). Every other fault stops the call.
     // A call holds one file for all the projects at most: its place, when it is read again.
     let all_projects_reload = work.files.iter().position(|file| {
         file.layer == FileLayer::AllProjects && matches!(file.change, FileChange::Reload)
@@ -983,7 +983,7 @@ pub(crate) fn apply(
             // was read (its count of changes rose, from 0 or not), it is not taken in: the most
             // recent change wins and its write stays due. Otherwise a change not written yet
             // goes, and nothing is due for it any more (`docs/design/reglages.md`,
-            // amendment 18, point 13).
+            // `001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`, point 13).
             if finished {
                 let AuthorWork {
                     files,
@@ -1038,7 +1038,7 @@ pub(crate) fn apply(
         ctx.site().warn(codes::warnings::CHANGED_DURING_READ);
     }
     // A value written that a stronger position masks, or that another setting of its set
-    // outweighs, or that outweighs another (`docs/design/reglages.md` §3.8, amendment 45): never
+    // outweighs, or that outweighs another (`docs/design/reglages.md` §3.8, `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`): never
     // without effect in silence (REG-14).
     for code in said.codes() {
         ctx.site().warn(code);
@@ -1051,7 +1051,7 @@ pub(crate) fn apply(
 
 /// The refusal of a write whose values, `refused` by name, are in the file but refused by the
 /// registry once read back (`setting.written_not_applied`): what the host answers, and a tool
-/// that reads its file back (`docs/design/reglages.md`, amendment 54). A name refused by several
+/// that reads its file back (`001-socle-du-moteur-et-reglages/232-reglages-decision-054-la-reponse-du-schema-et-les-listes-de-codes-d.md`). A name refused by several
 /// entries is said once, in the order of its first refusal.
 pub fn written_not_applied(refused: &[String]) -> CommandError {
     let mut seen = HashSet::with_capacity(refused.len());
@@ -1122,7 +1122,7 @@ fn pose(
     // Looked up once per setting below: a set, never a walk of the list.
     let refused_set: HashSet<SettingKey> = refused.iter().copied().collect();
     // The session gives up only what was written, not refused, and still as written: an entry
-    // the session changed during the job stays (`docs/design/reglages.md`, amendment 18,
+    // the session changed during the job stays (`001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`,
     // point 5).
     for (key, value) in core::mem::take(&mut work.clear_session) {
         let registry = service.registry();
@@ -1136,7 +1136,7 @@ fn pose(
         }
         let name = Box::from(registry.name(key));
         // What its judgment refuses is the answer of the call, as the refusals of its swaps
-        // (`docs/design/reglages.md`, amendment 19, point 51 (c)).
+        // (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 51 (c)).
         if let Some(cleared) = clear_one(service, call, name, Source::Session) {
             let index = service.registry().decl_index();
             result.refused.extend(
@@ -1162,7 +1162,7 @@ fn pose(
 /// The states of the settings `written` read back after a write of a file that fills `aim`, and
 /// what they say (`Said`), a setting `refused` (written, then refused once read back) saying
 /// nothing: the end of every write of a file of the host (`pose`) and of a tool
-/// ([`written_states`]; `docs/design/reglages.md`, amendment 52, point 10).
+/// ([`written_states`]; `001-socle-du-moteur-et-reglages/230-reglages-decision-052-validation.md`, point 10).
 fn states_written(
     registry: &SettingsRegistry,
     aim: Aim,
@@ -1191,7 +1191,7 @@ fn states_written(
 // ----- the answers of a write of a file of the author, on a registry alone ------------------
 
 /// The files of the author a call writes values to by name, outside the platforms and the
-/// profiles (`docs/design/reglages.md`, amendment 52).
+/// profiles (`001-socle-du-moteur-et-reglages/230-reglages-decision-052-validation.md`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AuthorTarget {
     /// `settings/project.toml`.
@@ -1217,7 +1217,7 @@ impl AuthorTarget {
         }
     }
 
-    /// What a write of values to the file fills, for what its answer says (amendment 45).
+    /// What a write of values to the file fills, for what its answer says (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`).
     #[cfg(feature = "author-files")]
     pub(crate) fn written_aim(self) -> Aim {
         Aim::Direct(Position::direct(self.source(), false))
@@ -1282,9 +1282,9 @@ impl AuthorWrite<'_> {
     }
 }
 
-/// The plan of a write of the file `target` (`docs/design/reglages.md`, amendment 52, point 4),
+/// The plan of a write of the file `target` (`001-socle-du-moteur-et-reglages/230-reglages-decision-052-validation.md`, point 4),
 /// read on `registry`, `catalog` and `search`: the summary, what each value written leaves
-/// (masked, outweighed or outweighing, amendment 45), then the settings marked `admin` it touches
+/// (masked, outweighed or outweighing, `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`), then the settings marked `admin` it touches
 /// and their value before and after. What the host plans with the service lent, and what a tool
 /// plans on a registry it froze.
 pub fn file_write_plan(
@@ -1361,7 +1361,7 @@ pub(crate) fn author_plan(
 /// The states of the settings `written` read back after a write of the file `target`, and the
 /// warnings of what does not act (`setting.masked`, `setting.outweighs`), a setting `refused`
 /// saying nothing: what the answer of the host says once its write is applied
-/// (`docs/design/reglages.md`, amendment 52, point 10).
+/// (`001-socle-du-moteur-et-reglages/230-reglages-decision-052-validation.md`, point 10).
 #[cfg(feature = "author-files")]
 pub struct WrittenStates {
     /// The state of each setting written, read back.
@@ -1372,7 +1372,7 @@ pub struct WrittenStates {
 
 /// The states `registry`, read again after a write of the file `target`, gives the settings
 /// `written`, and the warnings of what does not act; `refused`: the settings written whose entry
-/// the registry refused once read back (`docs/design/reglages.md`, amendment 52, point 10).
+/// the registry refused once read back (`001-socle-du-moteur-et-reglages/230-reglages-decision-052-validation.md`, point 10).
 #[cfg(feature = "author-files")]
 pub fn written_states(
     registry: &SettingsRegistry,
@@ -1393,7 +1393,7 @@ pub fn written_states(
 }
 
 /// A file of the author a tool writes values to: where it lives on a registry, and the directive
-/// a new file names (`docs/design/reglages.md`, amendment 52, point 8).
+/// a new file names (`001-socle-du-moteur-et-reglages/230-reglages-decision-052-validation.md`, point 8).
 #[cfg(feature = "author-files")]
 pub struct AuthorFile {
     path: StoragePath,
@@ -1442,13 +1442,13 @@ pub struct AuthorValuesWritten {
 }
 
 /// Writes `values` to the file of the author `file` from a command `persist` of a tool, which has
-/// nothing to do between the reading and the writing (`docs/design/reglages.md`, amendment 52,
+/// nothing to do between the reading and the writing (`001-socle-du-moteur-et-reglages/230-reglages-decision-052-validation.md`,
 /// point 8): the bounded reading (`limits`), the text (`author_values_text`), then, when it
 /// changed, one write by the one way of a command (temporary file, kept copy, resume record,
 /// rename). Given a context in a dry run, nothing is touched and the answer says what would be
 /// written (`WrittenFiles::dry_run`); no tool gives it one today: the command of a tool runs at
 /// once, and its dry run answers its plan without running it (`docs/design/reglages.md`,
-/// amendment 56, point 2). The host takes the same three steps in its job, every file read before
+/// `001-socle-du-moteur-et-reglages/234-reglages-decision-056-ce-que-le-lot-de-lamendement-52-a-trouve-en-l.md`, point 2). The host takes the same three steps in its job, every file read before
 /// one is edited.
 #[cfg(feature = "author-files")]
 pub fn write_author_values(

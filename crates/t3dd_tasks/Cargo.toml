@@ -46,8 +46,8 @@ allocation-probe = ["t3dd_alloc/counting"]
 # `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds it
 # (docs/regles/07-conventions-rust.md), but for `SchedulerConfig::for_tests`, exception (1) of
 # that rule: under `cfg(any(test, feature = "test-support"))` alone, because the tests of
-# `t3dd_gpu_metal` call it under the profile `bridge-alloc` (ordonnanceur.md amendment 40
-# point 1; gpu.md amendment 34 line 4).
+# `t3dd_gpu_metal` call it under the profile `bridge-alloc` (`005-ordonnanceur-de-taches/amendements/040-l-audit-du-code-de-t3dd-tasks-et-de-t3dd-topology.md`
+# point 1; `010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md` line 4).
 test-support = []
 
 [dependencies]
@@ -98,7 +98,7 @@ t3dd_reflect = { path = "../t3dd_reflect", features = ["descriptions"] }
 # The harness of the programs of allocation without the standard one (`l3_no_allocation`,
 # `switch_no_allocation`): the runner written once in `t3dd_base` (`tests/common/`) reads their
 # arguments with
-# it and runs their tests one after the other on the main thread (ordonnanceur.md amendment 77).
+# it and runs their tests one after the other on the main thread (`005-ordonnanceur-de-taches/amendements/077-les-fenetres-sans-allocation-seules-dans-leur-programme.md`).
 libtest-mimic = { workspace = true }
 
 [lints]
@@ -110,7 +110,7 @@ required-features = ["allocation-probe"]
 
 # The programs whose windows count every allocation of the process, without the standard harness:
 # their tests run one after the other on the main thread, with no other test and no warning of the
-# harness written while a window is open (ordonnanceur.md amendment 77).
+# harness written while a window is open (`005-ordonnanceur-de-taches/amendements/077-les-fenetres-sans-allocation-seules-dans-leur-programme.md`).
 [[test]]
 name = "l3_no_allocation"
 path = "tests/l3_no_allocation.rs"

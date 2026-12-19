@@ -96,14 +96,14 @@ Les relectures complètes notaient depuis le 2026-12-10 des « cas rares » sans
 
 ## Après l'étape 5 — le reste de P1, P2, P3, dans l'ordre du plan (pas encore trié en vagues)
 ### P1 cœur
-- [ ] [`ecs-L8b-valeurs`](P1-coeur-du-moteur/067-monde-valeurs-des-commandes-du-monde) — le point 1 de ecs.md amendement 52 (les valeurs des commandes du monde en ValueText : enti
+- [ ] [`ecs-L8b-valeurs`](P1-coeur-du-moteur/067-monde-valeurs-des-commandes-du-monde) — le point 1 de `004-monde-entites-et-composants` 52.1 (les valeurs des commandes du monde en ValueText : enti
 - [ ] [`commandes-pour-le-monde`](P1-coeur-du-moteur/069-commandes-pour-le-monde) — points 1 à 7 de commandes.md [`004-commandes-la-declaration-d-une-commande.md` §3.3.1](P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md) : ValueText (les valeurs d'un type nommé à l'ex
 - [ ] [`ecs-L12`](P1-coeur-du-moteur/077-monde-fenetre-de-rangs) — la fenêtre de rangs : un paramètre restreint, à son plan, la première requête de son nœud
-- [ ] [`frame-L9`](P1-coeur-du-moteur/094-boucle-d-image-retour-en-arriere) — frame-L6b ; de tout ecs-L10, ecs-L10a et ecs-L10b seulement (frame.md amendement 62 point
+- [ ] [`frame-L9`](P1-coeur-du-moteur/094-boucle-d-image-retour-en-arriere) — frame-L6b ; de tout ecs-L10, ecs-L10a et ecs-L10b seulement (`002-boucle-d-image` A62 point
 - [ ] [`frame-L11`](P1-coeur-du-moteur/096-boucle-d-image-noeud-parallele) — un nœud de famille redevient parallèle : la part d'un nœud est une fenêtre de rangs de sa
-- [ ] [`frame-systemes`](P1-coeur-du-moteur/097-boucle-d-image-table-des-systemes) — point 1 de frame.md amendement 40 : la table des systèmes d'une piste (StepSystems) et les
-- [ ] [`frame-mondes-pretes`](P1-coeur-du-moteur/098-boucle-d-image-mondes-pretes) — points 2 et 3 de frame.md amendement 40 : les mondes prêtés d'un passage (ServiceLent impl
-- [ ] [`frame-regel`](P1-coeur-du-moteur/099-boucle-d-image-regel-des-types) — point 4 de frame.md amendement 40 (ecs.md amendement 44 point 1 (b)) : world.types.reload
+- [ ] [`frame-systemes`](P1-coeur-du-moteur/097-boucle-d-image-table-des-systemes) — point 1 de `002-boucle-d-image` A40 : la table des systèmes d'une piste (StepSystems) et les
+- [ ] [`frame-mondes-pretes`](P1-coeur-du-moteur/098-boucle-d-image-mondes-pretes) — points 2 et 3 de `002-boucle-d-image` A40 : les mondes prêtés d'un passage (ServiceLent impl
+- [ ] [`frame-regel`](P1-coeur-du-moteur/099-boucle-d-image-regel-des-types) — point 4 de `002-boucle-d-image` A40 (`004-monde-entites-et-composants` 44.1 (b)) : world.types.reload
 - [ ] [`frame-etalonnage-photo`](P1-coeur-du-moteur/100-boucle-d-image-etalonnage-de-la-photo) — l'appel de l'étalonnage de la photo du monde (t3dd_ecs::rollback, écrit par ecs-L10c) au m
 - [ ] [`reglages-L6`](P1-coeur-du-moteur/107-socle-reglages-integration-sur-l-exemple) — intégration sur l'exemple : réglages du projet (dont ceux de frame-L7), test de bout en bo
 - [ ] [`scene-L4b`](P1-coeur-du-moteur/116-scenes-projection-incrementale) — ce que scene-L4 laisse, avec un porteur : (a) la projection incrémentale et les paquets ve
@@ -197,7 +197,7 @@ Les relectures complètes notaient depuis le 2026-12-10 des « cas rares » sans
 - [ ] [`ordonnanceur-L6`](P1-coeur-du-moteur/039-ordonnanceur-banc-de-mesure) — banc bench/ordonnanceur, partie « canaux » comprise (DEC-136) ; seconde passe : parties «
 - [ ] [`ecs-L9`](P1-coeur-du-moteur/074-monde-bancs-de-mesure) — six bancs (dont, DEC-136, bench/ecs-structure sur des lots du jeu de lignes de 16 octets à
 - [ ] [`ecs-L11`](P1-coeur-du-moteur/076-monde-banc-des-instantanes) — DEC-136 : banc bench/ecs-instantane, dans les deux portées (all, marked) ; seconde passe :
-- [ ] [`frame-L8`](P1-coeur-du-moteur/093-boucle-d-image-bancs-de-mesure) — bancs ; seconde passe : B6, B7, B8, cas à 480 Hz, profils de cœurs ; frame.md amendement 1
+- [ ] [`frame-L8`](P1-coeur-du-moteur/093-boucle-d-image-bancs-de-mesure) — bancs ; seconde passe : B6, B7, B8, cas à 480 Hz, profils de cœurs ; `002-boucle-d-image` A1
 - [ ] [`frame-L10`](P1-coeur-du-moteur/095-boucle-d-image-bancs-resimulation) — DEC-136 : bancs bench/resimulation, bench/session-solo (« accord » entre le build solo et
 - [ ] [`reglages-L7`](P1-coeur-du-moteur/108-socle-reglages-banc-de-mesure) — banc bench/reglages
 - [ ] [`scene-L9`](P1-coeur-du-moteur/121-scenes-bancs-de-mesure) — bancs ; seconde passe : fusion de 10⁶ objets ; troisième passe (demandes d'ecs.md, scene.m
@@ -242,8 +242,8 @@ Les relectures complètes notaient depuis le 2026-12-10 des « cas rares » sans
 - [x] `010-carte-graphique` (gpu, 125 décisions) — rangé en §15.1 à §15.79, fusion fine à faire
 - [x] `007-commandes-et-pilotage` (143 décisions) — rangé en §15.1 à §15.114, fusion fine à faire
 - [x] `001-socle-du-moteur-et-reglages` (core, 216 décisions) — rangé en §15.1 à §15.114, fusion fine à faire
-- [ ] les renvois « amendement N » des autres specs, de la liste et des règles
-- [ ] les renvois « amendment N » des commentaires du code (après la fusion de `metal-dessin` et de `frame-L7-suite`)
+- [ ] les renvois « amendement N » des autres specs, de la liste et des règles — script `repointer.py` passé (les renvois sans étiquette pointent vers la spec entière) ; reste : les renvois nus (sans nom de fichier) des fichiers à plusieurs documents, et les plages
+- [ ] les renvois « amendment N » des commentaires du code (après la fusion de `metal-dessin` et de `frame-L7-suite`) — reste t3dd_ecs, t3dd_frame, t3dd_command, t3dd_engine, après l'étape 1
 
 ## Specs restantes (DEC-323) — toutes VALIDÉES le 2026-12-19
 > Chaque sujet : étude d'Unreal finie, recherche sourcée, questions au mainteneur, spec au format de P1, relectures, statut RELUE ; VALIDÉ par le mainteneur. Une case se coche à VALIDÉ.
@@ -328,7 +328,7 @@ Les relectures complètes notaient depuis le 2026-12-10 des « cas rares » sans
 - [x] [`ecs-entretien`](P1-coeur-du-moteur/063-monde-entretien-du-stockage) — l'entretien du stockage ne tient pas le monde lié : StorageBinding::upkeep_share, que seul (P1 cœur)
 - [x] [`ecs-commutateurs`](P1-coeur-du-moteur/064-monde-lecture-des-commutateurs) — deux accès de requête lisent le commutateur d'un type avec la ligne : Switch<T> (lecture) (P1 cœur)
 - [x] [`ecs-L8`](P1-coeur-du-moteur/065-monde-commandes-et-reglages) — commandes, WorldRead/WorldAccess implémentés, réglages (dont ecs.authority.check ; DEC-236 (P1 cœur)
-- [x] [`ecs-L8b`](P1-coeur-du-moteur/066-monde-commandes-du-monde-deuxieme-partie) — points 2, 3, 4, 5, 6 (a), 8 et 10 de ecs.md amendement 52 (la part du monde ; celle de la (P1 cœur)
+- [x] [`ecs-L8b`](P1-coeur-du-moteur/066-monde-commandes-du-monde-deuxieme-partie) — points 2, 3, 4, 5, 6 (a), 8 et 10 de `004-monde-entites-et-composants` 52.1 (la part du monde ; celle de la (P1 cœur)
 - [x] [`ecs-L8c`](P1-coeur-du-moteur/068-monde-demonstration-de-l-exemple) — la démonstration de l'exemple (demo.move, types et systèmes prédits, écrivains structurels (P1 cœur)
 - [x] [`projet-module-du-jeu`](P1-coeur-du-moteur/071-modules-module-propre-au-jeu) — point 4 de core.md amendement [`047-ce-que-la-facade-doit-aux-commandes-du-monde-le-module`](P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/047-ce-que-la-facade-doit-aux-commandes-du-monde-le-module.md) : une crate de jeu déclare son propre module dans son man (P1 cœur)
 - [x] [`tasks-interrupteur-systemes`](P1-coeur-du-moteur/072-ordonnanceur-interrupteur-des-systemes) — vérifiées par git diff --name-only develop...<branche> le 2026-12-09 : doublons-9-en-jeu e (P1 cœur)
@@ -372,7 +372,7 @@ Les relectures complètes notaient depuis le 2026-12-10 des « cas rares » sans
 - [x] [`prep-pistes`](P1-coeur-du-moteur/133-boucle-d-image-bancs-pistes) — neuf (P1 cœur)
 - [x] [`prep-commandes-recherche`](P1-coeur-du-moteur/134-commandes-bancs-recherche-de-commandes) — neuf (P1 cœur)
 - [x] [`prep-reglages-lecture`](P1-coeur-du-moteur/135-socle-reglages-bancs-lecture) — neuf (P1 cœur)
-- [x] [`core-LT5`](P1-coeur-du-moteur/139-socle-admission-des-points-de-reglages) — l'admission des points 1, 5, 7, 9 et 10 de reglages.md amendement 19 ; la liste des consta (P1 cœur)
+- [x] [`core-LT5`](P1-coeur-du-moteur/139-socle-admission-des-points-de-reglages) — l'admission des points 1, 5, 7, 9 et 10 de `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md` ; la liste des consta (P1 cœur)
 - [x] [`levee-restes`](P1-coeur-du-moteur/140-outillage-valeurs-en-dur-restes-du-code-fusionne) — ce que la règle resserrée du contrôle refuse dans le code déjà fusionné : la macro reflect (P1 cœur)
 - [x] [`levee-base`](P1-coeur-du-moteur/141-socle-valeurs-en-dur-de-base) — t3dd_base : 104 constantes Fixed ; 70 refus de structure ; les unités communes publiques ( (P1 cœur)
 - [x] [`base-horloge-hote`](P1-coeur-du-moteur/142-socle-horloge-de-l-hote) — l'étape web-target repasse, sans aucune permission dans le code : l'analyse du web pose un (P1 cœur)

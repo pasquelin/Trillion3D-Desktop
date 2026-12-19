@@ -30,7 +30,7 @@ pub enum CallingThread {
     /// between two runs, nothing.
     FrameWorker,
     /// A thread that holds a live attachment of role `Conductor` (`AttachedRole::Conductor`).
-    /// One exception (`frame.md` amendment 34): while that thread plays, as the conductor's
+    /// One exception (`002-boucle-d-image` A34): while that thread plays, as the conductor's
     /// player, a task of the service and no task of the image runs inside it, it reads `Other`,
     /// as a worker of the service does. `on_conductor_thread` still says it is the conductor's
     /// thread, so that a blocking wait stays refused to it.
@@ -65,7 +65,7 @@ impl CallingThread {
 
 /// What the calling thread is to the image (§3.11), the first that holds in this order: a
 /// worker of the frame family; a thread attached as the conductor, unless it plays now a task of
-/// service and none of the image (`frame.md` amendment 34); a thread that runs a task of a band
+/// service and none of the image (`002-boucle-d-image` A34); a thread that runs a task of a band
 /// of the image; anything else. Reads only: the plain mark of a worker, and for a worker
 /// one borrow of what it is and one atomic read of the band its place runs; for another thread,
 /// the plain count of the attachments it ever made, and for a thread that attached, one borrow
@@ -117,7 +117,7 @@ pub fn calling_thread() -> CallingThread {
             if conductor && other_task && !frame_task {
                 // The conductor's thread that plays now a task of service, `Service` or
                 // `Deferred`, as its player while that family has no worker: read as a worker of
-                // service that plays it, which holds no image (`frame.md` amendment 34).
+                // service that plays it, which holds no image (`002-boucle-d-image` A34).
                 CallingThread::Other
             } else if conductor {
                 CallingThread::Conductor
@@ -131,7 +131,7 @@ pub fn calling_thread() -> CallingThread {
 }
 
 /// Whether the calling thread holds a live attachment of role `Conductor`, whatever it plays
-/// now (`frame.md` amendment 34): what refuses a blocking wait on the conductor's thread even
+/// now (`002-boucle-d-image` A34): what refuses a blocking wait on the conductor's thread even
 /// while it plays a task of service, which `calling_thread` reads `Other` so that a submission
 /// passes. A worker is never attached. Reads only: the plain mark of a worker, the plain count
 /// of the attachments the thread ever made, and for a thread that attached, one borrow of its
@@ -167,7 +167,7 @@ fn running_band(shared: &Shared, place: usize) -> Option<Band> {
 
 /// The worker a thread is, for `calling_thread`: its family, its scheduler and its place.
 struct WorkerAt {
-    /// Its family; `None` for a helper of preparation (`ordonnanceur.md` amendment 72), which
+    /// Its family; `None` for a helper of preparation (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md`), which
     /// holds no image, as a worker of service outside the bands of the image.
     family: Option<Family>,
     /// Its scheduler.

@@ -52,7 +52,7 @@ pub(crate) struct PlainVisitor {
     open: Vec<Open>,
     done: Option<Plain>,
     /// An empty optional value met where a file has no form for it: an item of a list, a
-    /// field by rank (amendment 14, point 9).
+    /// field by rank (`001-socle-du-moteur-et-reglages/189-reglages-decision-014-validation.md`, point 9).
     refused: bool,
 }
 

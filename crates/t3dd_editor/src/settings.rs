@@ -381,7 +381,7 @@ pub(crate) struct ProjectSettings {
 }
 
 /// The files of the scenes the editor opens and saves (`editor.scene_file.*`,
-/// docs/design/editeur.md, amendment 27 point 9).
+/// `009-editeur`).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(
     name = "editor.scene_file_settings",
@@ -639,7 +639,7 @@ pub(crate) struct PresentSettings {
     pub(crate) busy_wait_most_us: u64,
 
     /// The rectangles an image of a window sends to the GPU at most: past them, the pair whose
-    /// union adds the fewest pixels is joined (docs/design/editeur.md, amendment 11). Read when
+    /// union adds the fewest pixels is joined (`009-editeur`). Read when
     /// the presenter of a window is made.
     #[reflect(range(1..=64), unit = "count(rectangles)", editor(title = "Rectangles sent at most", category = "rendering"))]
     #[setting(default = 16, machine = none,

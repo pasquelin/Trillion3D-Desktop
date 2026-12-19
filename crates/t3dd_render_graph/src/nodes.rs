@@ -1,6 +1,6 @@
 //! The graph of the image of an output (§3.5): the head of its owner, then the three nodes of this
 //! crate — the plan (exclusive), the recording (parallel), the gathering (exclusive) — then the
-//! nodes of the card in the order of `gpu.md` amendment 47 (lend, encode, submit, take back), the
+//! nodes of the card in the order of `010-carte-graphique/amendements/046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image.md` (lend, encode, submit, take back), the
 //! node of the lock of the camera just before the submission, the notice just after.
 //!
 //! What the three nodes share lives in one `OutputImage`, made off the image with its form: the

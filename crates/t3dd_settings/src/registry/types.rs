@@ -247,7 +247,7 @@ pub enum Refusal {
         error: CombinationError,
     },
     /// `setting.invalid_combination`: the line written left at the judgment of its set, on
-    /// the structure its change resolved (`docs/design/reglages.md`, amendment 19, point 47
+    /// the structure its change resolved (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 47
     /// (b)); every line the judgment of the change refused, each with the path of its file,
     /// the line written among them.
     Judged {
@@ -326,7 +326,7 @@ pub(crate) fn line_refusal_note(path: &str, error: &FileError) -> Note {
 }
 
 /// What a line the judgment of a change refused says: its file and its place when a file holds
-/// it, then why (`docs/design/reglages.md`, amendment 19, point 47 (c)); then each further fault
+/// it, then why (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 47 (c)); then each further fault
 /// of the same sort, at its own place. The one text of such a line, in an answer as in a note.
 pub(crate) fn line_refusal_text(path: &str, error: &FileError) -> String {
     let mut text = String::new();
@@ -387,7 +387,7 @@ pub struct WriteOutcome {
     pub dry_run: bool,
     /// The lines of other sources refused at the cap of every list or by the judgment of the
     /// change, each with the path of its file and the layer it feeds
-    /// (`docs/design/reglages.md`, amendment 19, point 47 (c); amendment 49, point 14). Empty in
+    /// (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 47 (c); `001-socle-du-moteur-et-reglages/227-reglages-decision-049-la-source-global-telle-que-le-lot-lecrit.md`, point 14). Empty in
     /// the common case, and then nothing is allocated.
     pub refused: Vec<(Box<str>, FileLayer, FileError)>,
 }
@@ -398,8 +398,8 @@ pub struct ClearOutcome {
     /// The entries removed.
     pub removed: u32,
     /// The lines refused at the cap of every list or by the judgment of the change, each with the
-    /// path of its file and the layer it feeds (`docs/design/reglages.md`, amendment 19, point
-    /// 47 (c); amendment 49, point 14). Empty in the common case, and then nothing is allocated.
+    /// path of its file and the layer it feeds (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point
+    /// 47 (c); `001-socle-du-moteur-et-reglages/227-reglages-decision-049-la-source-global-telle-que-le-lot-lecrit.md`, point 14). Empty in the common case, and then nothing is allocated.
     pub refused: Vec<(Box<str>, FileLayer, FileError)>,
 }
 
@@ -417,7 +417,7 @@ pub struct SwapOutcome {
     pub read_errors: usize,
     /// The lines refused at the cap of every list or by the judgment of the swap, each with the
     /// path of its file, which may be another file than the one swapped in, and the layer it
-    /// feeds (`docs/design/reglages.md`, amendment 19, point 47 (c); amendment 49, point 14).
+    /// feeds (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 47 (c); `001-socle-du-moteur-et-reglages/227-reglages-decision-049-la-source-global-telle-que-le-lot-lecrit.md`, point 14).
     /// Empty in the common case, and then nothing is allocated.
     pub refused: Vec<(Box<str>, FileLayer, FileError)>,
 }
@@ -474,7 +474,7 @@ pub struct ProvenanceRow {
 }
 
 /// What another setting of the same set does to the value of a setting (REG-14,
-/// `docs/design/reglages.md`, amendment 45): the one whose value outweighs it — a floor that
+/// `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`): the one whose value outweighs it — a floor that
 /// lifts it, a ceiling that lowers it —, and those whose value it outweighs, each with its value
 /// in the set. Empty for a set that declares no rule, and then nothing is allocated.
 #[derive(Clone, Debug, PartialEq, Default)]

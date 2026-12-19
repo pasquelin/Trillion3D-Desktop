@@ -1,7 +1,7 @@
 //! The settings `setting.*` that the files and the player's profiles read
-//! (`docs/design/reglages.md` §9, table « Réglages »; amendments 3 point 8, 13 point 4, 14
+//! (`docs/design/reglages.md` §9, table « Réglages »; `001-socle-du-moteur-et-reglages/178-reglages-decision-003-validation.md` point 8, 13 point 4, 14
 //! points 9 and 13, 16 point 12): declared by the derivation, as `own.rs` declares the
-//! settings of the registry (amendment 19, point 17). Two sets: the files (domain `setting`,
+//! settings of the registry (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 17). Two sets: the files (domain `setting`,
 //! global) and the user profiles (domain `setting.user`, one value per profile).
 //!
 //! Every default is written once: in the attributes of its set, or as a rule on the facts.
@@ -30,25 +30,25 @@ pub const DEV_USER_FOLDER: &str = t3dd_base::joined_text!(ENGINE_USER_FOLDER, "/
 
 /// Fixed (format): the file, in the storage of the user, that holds the values of the person for
 /// all the projects on this computer (shown « Global », `setting.all_projects_file`), beside the
-/// folder of the files of the user per project (`docs/design/reglages.md`, amendment 26).
+/// folder of the files of the user per project (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`).
 pub const ALL_PROJECTS_FILE_PATH: &str =
     t3dd_base::joined_text!(ENGINE_USER_FOLDER, "/all-projects", AUTHOR_EXTENSION);
 
 /// Setting default (setting.schema_directive): an author's file the engine makes names its schema
 /// on its first line; read by the declaration and by a tool whose registry does not declare
-/// `setting.*` (`docs/design/reglages.md`, amendment 54).
+/// `setting.*` (`001-socle-du-moteur-et-reglages/232-reglages-decision-054-la-reponse-du-schema-et-les-listes-de-codes-d.md`).
 pub const SCHEMA_DIRECTIVE_DEFAULT: bool = true;
 
 /// Setting default (setting.schema_path): the schema an author's file names, relative to the
 /// project; read by the declaration and by a tool whose registry does not declare `setting.*`
-/// (`docs/design/reglages.md`, amendment 54).
+/// (`001-socle-du-moteur-et-reglages/232-reglages-decision-054-la-reponse-du-schema-et-les-listes-de-codes-d.md`).
 pub const SCHEMA_PATH_DEFAULT: &str = ".t3dd/schema/settings.schema.json";
 
 /// The path of the file for all the projects that `text`, the value of
 /// `setting.all_projects_file`, names under the root `user`, whatever the profile of the host:
 /// how a path is known as that file. None when the text is empty (no such source), or no path
 /// of the storage. A value the registry holds is one the pattern of the field admitted
-/// (`docs/design/reglages.md`, amendment 49, point 12).
+/// (`001-socle-du-moteur-et-reglages/227-reglages-decision-049-la-source-global-telle-que-le-lot-lecrit.md`, point 12).
 pub(crate) fn all_projects_path(text: &str) -> Option<StoragePath> {
     if text.is_empty() {
         return None;
@@ -97,7 +97,7 @@ const GIB: u32 = t3dd_base::exact_u32_of_u64(t3dd_base::GIB);
 /// Setting bound (setting.file_max_bytes): the smallest file a project may set as the largest,
 /// 64 KiB: a file of the player of some hundreds of settings fits. Visible in the crate only:
 /// `pub` in this private module, as the check of the values written in code reads a bound, and
-/// given out by no `use` (`docs/design/reglages.md`, amendment 19, point 55 (f)).
+/// given out by no `use` (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 55 (f)).
 pub const FILE_BYTES_LEAST: u32 = 64 * KIB;
 
 /// Setting bound (setting.file_max_bytes): the greatest, 1 GiB: past any file of settings.
@@ -346,7 +346,7 @@ mod tests {
 
     /// The place of the file for all the projects decides where values come from: an agent that
     /// moved it would make every project of the person read another file
-    /// (`docs/design/reglages.md`, amendment 26, point 6).
+    /// (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, point 6).
     #[test]
     fn the_all_projects_file_setting_is_marked_admin() {
         all_marked_admin(&[FileSettings::ALL_PROJECTS_FILE.decl()]);

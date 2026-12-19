@@ -1,5 +1,5 @@
 //! The files of the author as the first review of L4b settled them (`docs/design/reglages.md`,
-//! amendment 18): each file checked or compared read as the source it feeds, a save to the
+//! `001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`): each file checked or compared read as the source it feeds, a save to the
 //! project that leaves a newer value of the session, the profiles and platforms checked before
 //! anything is written, a file read again unchanged that swaps nothing.
 
@@ -68,7 +68,7 @@ fn top_over_ultra() -> Host {
 /// A value and its floor, written by the project.
 const FLOORED: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"floor.wanted\" = 4\n";
 
-/// The warnings of a write to the project, as the two of amendment 45: `setting.masked`,
+/// The warnings of a write to the project, as the two of `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`: `setting.masked`,
 /// `setting.outweighs`.
 fn project_set(host: &mut Host, name: &str, value: &str) -> (bool, bool) {
     let written = host.run(
@@ -88,7 +88,7 @@ fn project_plan(host: &mut Host, name: &str, value: &str) -> Vec<String> {
 }
 
 /// A write to the file of the project says what masks it or what it outweighs
-/// (`docs/design/reglages.md` §3.8, amendment 45): under its floor, `setting.masked`, which
+/// (`docs/design/reglages.md` §3.8, `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`): under its floor, `setting.masked`, which
 /// its plan says first; a floor the session holds over the one written, `setting.masked` and
 /// no `setting.outweighs` — the floor that acts is the session's, not the one written; a value
 /// the session holds over the one written, `setting.masked`, and its plan says the session
@@ -122,7 +122,7 @@ fn a_file_write_says_what_masks_or_outweighs_it() -> Outcome {
     Ok(())
 }
 
-/// The warnings of a call, as the two of amendment 45: `setting.masked`, `setting.outweighs`.
+/// The warnings of a call, as the two of `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`: `setting.masked`, `setting.outweighs`.
 fn warned(host: &mut Host, name: &str, args: &str) -> (bool, bool) {
     let answer = host.run(name, args);
     assert_eq!(answer.status, Status::Done, "{name}: {answer:?}");
@@ -137,7 +137,7 @@ fn warned(host: &mut Host, name: &str, args: &str) -> (bool, bool) {
 const TIERED: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.quality\" = 3\n\n[profiles.\"calls.tier\".high]\n\"calls.quality\" = 6\n";
 
 /// A write of a profile is judged at the place it fills, the profile its selector chooses
-/// (`docs/design/reglages.md`, amendment 45, point 15 (a), review round 2): a value of the profile the
+/// (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`, point 15 (a), review round 2): a value of the profile the
 /// session chooses wins over the value of the project, and says nothing; a direct value of the
 /// session over that profile masks it, `setting.masked`. Faults seen failing: the profile said
 /// masked by the source of its selector; the direct value of the session over it said nothing.
@@ -168,7 +168,7 @@ fn a_profile_write_is_judged_at_its_place() -> Outcome {
 const LINEAGE: &str = "format = \"t3dd.settings.v1\"\n\n[profiles.\"calls.tier\".high]\n\"calls.quality\" = 6\n\n[profiles.\"calls.tier\".ultra]\nextends = \"high\"\n\"calls.detail\" = 5\n\n[profiles.\"calls.tier\".low]\n\"calls.quality\" = 1\n";
 
 /// A profile is placed where a source chooses it, or a profile that extends it
-/// (`docs/design/reglages.md`, amendment 45, point 16, review round 3): (a) the session
+/// (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`, point 16, review round 3): (a) the session
 /// chooses `ultra`, which extends `high`, and holds a direct value over it: a write of `high`
 /// is masked; (b) the project chooses `high`, the session `low`: a write of `high` is masked by
 /// the choice of the session. Faults seen failing: `high` placed only when it is the profile
@@ -209,7 +209,7 @@ fn a_profile_reached_by_extends_or_by_another_choice_is_masked() -> Outcome {
     Ok(())
 }
 
-/// A write to a platform is judged at its own place (`docs/design/reglages.md`, amendment 45,
+/// A write to a platform is judged at its own place (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`,
 /// point 15 (a), review round 2): a platform whose conditions do not hold says nothing, never what the
 /// value of another source does; of two platforms that hold, the one the order puts under the
 /// other is masked by it, `setting.masked`, and outweighs nothing. Faults seen failing: the
@@ -873,7 +873,7 @@ fn a_schema_path_of_another_form_is_refused() -> Outcome {
     // A line break, which would write a second line under `#:schema`; a path that climbs out
     // of the project; an absolute path; every text the path of the engine would read
     // otherwise: refused by the check of the set, each saying the rule it breaks
-    // (`docs/design/reglages.md`, amendment 19, point 48 (c)).
+    // (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 48 (c)).
     for (wrong, rule) in [
         ("a\n\"calls.count\" = 99", "no control character"),
         ("../x.json", "names no folder `.` or `..`"),
@@ -934,7 +934,7 @@ fn the_session_given_up_after_a_save_to_the_project_says_its_refusals() -> Outco
     // The player gives a low bound of 3; the session masks it with 1 and lowers the high bound
     // to 2. Saving the low bound to the project gives the session up: the player's 3 comes back
     // over a high bound of 2, a line leaves, and the answer of the save says it
-    // (`docs/design/reglages.md`, amendment 19, point 51 (c)).
+    // (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 51 (c)).
     let mut host = Host::new(Start {
         project: Some(SHAPED),
         files: FILES,
@@ -975,7 +975,7 @@ fn a_project_value_the_session_masks_is_written() -> Outcome {
     // The session holds the low bound; the project is given one over the default high bound,
     // which the session masks: checked as its dry run checks it, the value posed in the
     // project, it is no wrong combination, and the file is written (`docs/design/reglages.md`,
-    // amendment 19, point 56 (b)).
+    // `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 56 (b)).
     let mut host = Host::new(Start::default());
     let set = host.run(SetCommand::NAME, r#"{"name":"duo.low","value":"2"}"#);
     assert_eq!(set.status, Status::Done, "{set:?}");
@@ -1048,7 +1048,7 @@ fn a_platform_value_the_session_masks_is_written() -> Outcome {
     // The platform the program runs on is given a low bound over the default high bound,
     // which the session masks: checked as its dry run checks it, posed at the place of that
     // platform, it is no wrong combination, and its file is written (`docs/design/reglages.md`,
-    // amendment 19, points 56 (b) and 57 (c)).
+    // `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 56 (b) and 57 (c)).
     let mut host = two_platforms();
     let set = host.run(SetCommand::NAME, r#"{"name":"duo.low","value":"2"}"#);
     assert_eq!(set.status, Status::Done, "{set:?}");
@@ -1088,7 +1088,7 @@ fn a_value_for_another_platform_is_judged_alone() -> Outcome {
     // A high bound of 0 for a platform the program does not run on would break the pair here;
     // there it takes no part in the structure resolved: the value is checked alone, its kind
     // and its bounds, and the set is judged where the file is read (`docs/design/reglages.md`,
-    // amendment 19, point 57 (c)).
+    // `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 57 (c)).
     let mut host = two_platforms();
     let written = host.run(
         PlatformSetCommand::NAME,
@@ -1119,7 +1119,7 @@ const RISEN: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"rise.base\" = 
 fn a_project_auto_whose_rule_breaks_its_set_is_refused_before_the_file() -> Outcome {
     // The project holds a base of 4 and the session a step of 6: `auto` for the base of the
     // project would give it 12, over the top of 10. Judged by the value its rule gives, it is
-    // refused before the file is written (`docs/design/reglages.md`, amendment 19, point 58
+    // refused before the file is written (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 58
     // (a)).
     let mut host = project_host(RISEN);
     let set = host.run(SetCommand::NAME, r#"{"name":"rise.step","value":"6"}"#);
@@ -1133,7 +1133,7 @@ fn a_project_value_wrong_in_a_world_is_refused_before_the_file() -> Outcome {
     // The main world holds a high bound of 3 of its own; a low bound of 5 for the project is
     // right in common (under 8) but not in that world. Judged in the common context and in
     // each world that holds a copy of the pair, it is refused before the file is written
-    // (`docs/design/reglages.md`, amendment 19, point 58 (b)).
+    // (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 58 (b)).
     let mut host = Host::new(Start::default());
     host.main_world_born();
     let set = host.run(SetCommand::NAME, r#"{"name":"ridge.high@0","value":"3"}"#);
@@ -1148,7 +1148,7 @@ fn a_project_value_common_to_every_world_is_judged_in_each_world() -> Outcome {
     // common to every world, is right in common (over the high bound of 8) but not in that
     // world: judged there with its own high bound, it is refused before the file is written,
     // the cap named. A cap of 12 is right in both, and written (`docs/design/reglages.md`,
-    // amendment 19, points 57 (a) and 58 (b)).
+    // `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 57 (a) and 58 (b)).
     let mut host = Host::new(Start::default());
     host.main_world_born();
     let set = host.run(SetCommand::NAME, r#"{"name":"ridge.high@0","value":"12"}"#);
@@ -1176,7 +1176,7 @@ fn a_project_value_common_to_every_world_is_judged_in_each_world() -> Outcome {
 fn a_save_to_a_platform_of_a_wrong_name_says_the_name() -> Outcome {
     // A platform name that is no name, for a value of the session that a platform file takes:
     // the wrong name is said, by its text, once the setting is admitted for such a file
-    // (`docs/design/reglages.md`, amendment 19, point 58 (e)).
+    // (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 58 (e)).
     let mut host = two_platforms();
     let set = host.run(SetCommand::NAME, r#"{"name":"duo.low","value":"2"}"#);
     assert_eq!(set.status, Status::Done, "{set:?}");
@@ -1196,7 +1196,7 @@ fn a_save_to_a_platform_of_a_wrong_name_says_the_name() -> Outcome {
 #[test]
 fn a_save_to_a_platform_says_an_unknown_setting_before_the_platform() -> Outcome {
     // A setting no module declares, and no platform named: the settings named are said before
-    // the platform name (`docs/design/reglages.md`, amendment 19, point 58 (e)).
+    // the platform name (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 58 (e)).
     let mut host = two_platforms();
     let refused = host.run(
         SaveCommand::NAME,
@@ -1210,7 +1210,7 @@ fn a_save_to_a_platform_says_an_unknown_setting_before_the_platform() -> Outcome
 fn a_save_to_a_platform_says_a_source_refused_before_the_platform() -> Outcome {
     // A setting of the session that no platform file takes, and no platform named: what the
     // settings named admit, their source, is said before the platform name; only the judgment
-    // of the values comes after it (`docs/design/reglages.md`, amendment 19, point 58 (e)).
+    // of the values comes after it (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 58 (e)).
     let mut host = two_platforms();
     let set = host.run(
         SetCommand::NAME,
@@ -1268,7 +1268,7 @@ fn a_text_that_cannot_be_read_is_found_at_its_place_its_message_alone() -> Outco
 }
 
 /// A write to a profile that the chosen one extends, when the chosen one gives the value
-/// itself, is masked by it (`docs/design/reglages.md`, amendment 45, point 17, conformity):
+/// itself, is masked by it (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`, point 17, conformity):
 /// the session chooses `ultra`, which extends `high` and gives `calls.detail` itself. Fault seen
 /// failing: the chain followed without its values, the write said acting.
 #[test]
@@ -1293,7 +1293,7 @@ fn a_profile_under_a_closer_one_that_gives_the_value_is_masked() -> Outcome {
 }
 
 /// A clear of the file of the project says what it removed, and only that
-/// (`docs/design/reglages.md`, amendment 45, points 14 (d) and 16 (b)): a name the file does not
+/// (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`, points 14 (d) and 16 (b)): a name the file does not
 /// hold says nothing, though its value outweighs another; the floor of the project cleared
 /// brings back its default over the value it bounds, `setting.outweighs`. Faults seen failing:
 /// every name judged, held or not; the clear of the project judged nowhere.
@@ -1319,7 +1319,7 @@ fn a_file_clear_says_what_it_removed() -> Outcome {
 }
 
 /// A clear of a platform whose conditions do not hold says nothing (`docs/design/reglages.md`,
-/// amendment 45, point 16 (a)), though the value that shows outweighs another. Fault seen
+/// `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`, point 16 (a)), though the value that shows outweighs another. Fault seen
 /// failing: the platform judged at its source, the floor of the project said outweighing.
 #[test]
 fn a_clear_of_a_platform_that_does_not_hold_says_nothing() -> Outcome {

@@ -1763,7 +1763,7 @@ impl ReferenceDevice {
     /// The rows `rows` of a buffer checked to hold `extent` texels of `texel` bytes, and the
     /// shape of the buffer: the range inside the buffer, each row as long as a row of the region,
     /// the rows inside the range, their start and their step on a texel; then the steps of the
-    /// limits of its profile (`docs/design/gpu.md` amendment 29 line 2), as a realization checks
+    /// limits of its profile (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 2), as a realization checks
     /// them, at the same rank: the offset on the step of the copy `way`, the rows on the step of
     /// the rows.
     fn native_rows(

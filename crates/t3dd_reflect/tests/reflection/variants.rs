@@ -1,5 +1,5 @@
 //! A variant without fields named by a text is read whole (docs/design/ecs.md §3.14,
-//! amendment 33): made from its rank (`ChosenVariant`) in a list, a list that lends no item
+//! `004-monde-entites-et-composants` 33.1): made from its rank (`ChosenVariant`) in a list, a list that lends no item
 //! included, and in an empty optional value, without a starting value. A variant that cannot be
 //! selected is refused, the value left as it was. The enumerations here are derived, but the one
 //! that refuses its variants, written by hand like the list that lends nothing.

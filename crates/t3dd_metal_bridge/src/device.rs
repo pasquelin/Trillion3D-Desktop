@@ -612,10 +612,10 @@ pub struct BridgeDevice {
     /// The multiple Metal rounds the size of a heap up to: the page of the system.
     heap_round: u64,
     /// The check of the declared accesses: whether it is reserved, and its table of records
-    /// (§3.9; `docs/design/gpu.md` amendment 62 lines 3 (f) and 5 (d)).
+    /// (§3.9; `010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` lines 3 (f) and 5 (d)).
     access: crate::access::AccessHome,
     /// What the making of pipelines keeps: the capabilities the device carries, read once here
-    /// (P119), and the compiler of Metal 4, made at the first pipeline (amendment 62 line 3 (a)).
+    /// (P119), and the compiler of Metal 4, made at the first pipeline (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 3 (a)).
     pipelines: crate::pipeline::PipelineHome,
 }
 
@@ -626,7 +626,7 @@ pub(crate) enum ObjectKind {
     Texture,
     Heap,
     /// A pipeline of render or of compute, or a state of depth and stencil, which goes with the
-    /// pipelines (`gpu.objects.max_pipelines`; amendment 62 line 3 (b)).
+    /// pipelines (`gpu.objects.max_pipelines`; `010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 3 (b)).
     Pipeline,
 }
 
@@ -752,7 +752,7 @@ impl BridgeDevice {
 
     /// The value the GPU reached on `queue` (F19 `completed`), with Metal done with it: under
     /// Metal 4, the lower of its event and the floor of the returns of its commits, so that a
-    /// value reached says its reserves free (P38; `docs/design/gpu.md` amendment 27 line 6);
+    /// value reached says its reserves free (P38; `010-carte-graphique/amendements/027-la-surface-et-la-premiere-fenetre-de-metal-l1-coupure.md` line 6);
     /// under Metal 3, its event. One message to its event and one atomic read.
     #[inline]
     pub fn completed(&self, queue: NativeQueue) -> u64 {
@@ -816,7 +816,7 @@ impl BridgeDevice {
     }
 
     /// The table, held weakly by a surface, which inscribes the textures of its layer in it
-    /// without the device (`docs/design/gpu.md` amendment 16 line 16 (b)): it goes with the
+    /// without the device (`010-carte-graphique/amendements/016-la-forme-de-la-surface-et-le-contrat-que-sa-realisation.md` line 16 (b)): it goes with the
     /// device, never kept by a surface that outlives it (P194).
     pub(crate) fn weak_table(&self) -> std::sync::Weak<NativeTable<NativeObject>> {
         Arc::downgrade(&self.table)
@@ -899,7 +899,7 @@ impl BridgeDevice {
     }
 
     /// Notes the instant of the stop of the device, read here on the monotonic clock (F3,
-    /// `docs/design/gpu.md` amendment 26 line 1): its destruction counts `close_wait` from it,
+    /// `010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md` line 1): its destruction counts `close_wait` from it,
     /// so that a stop holds at most `close_wait` from its cut, whatever comes between the cut and
     /// the destruction. Once: the first note wins, a note more changes nothing (a cut is final).
     /// From any thread, without a wait, an allocation or a lock: one read of the clock and one
@@ -947,7 +947,7 @@ impl BridgeDevice {
     }
 
     /// Publishes a pipeline or a state `make` makes, counted against `gpu.objects.max_pipelines`
-    /// (amendment 62 line 3 (b)): an object of the table, given back in one step once retired,
+    /// (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 3 (b)): an object of the table, given back in one step once retired,
     /// never in the residency set.
     pub(crate) fn publish_pipeline(
         &self,
@@ -1044,7 +1044,7 @@ impl BridgeDevice {
         })
     }
 
-    /// Gives back a heap made and never made resident (F5; `docs/design/gpu.md` amendment 21 line
+    /// Gives back a heap made and never made resident (F5; `010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md` line
     /// 1), at once: no batch ever named it (nothing is placed in it without its [`HeapCreator`],
     /// which it never had) and the residency set never held it, so no epoch nor service point is
     /// awaited. Its anchor leaves the table in one step (its slot free for a creation to come), its
@@ -1120,7 +1120,7 @@ impl BridgeDevice {
         let resident = self.table.is_ready(desc.resource)?;
         let (view, case, value) = self.table.with_object(desc.resource.rank(), |resource| {
             let resource = resource.ok_or(BridgeError::NotLive)?;
-            // A texture of a layer has no view (`docs/design/gpu.md` amendment 16 line 15 (i)):
+            // A texture of a layer has no view (`010-carte-graphique/amendements/016-la-forme-de-la-surface-et-le-contrat-que-sa-realisation.md` line 15 (i)):
             // refused before any count is taken.
             if matches!(resource, NativeObject::LayerTexture(_)) {
                 return Err(BridgeError::UsageMismatch);
@@ -1861,7 +1861,7 @@ pub(crate) mod tests {
         moved::<crate::encode::SpentBatch>();
     }
 
-    /// `the_adapter_says_its_limits` (F1; `docs/design/gpu.md` amendment 20 line 8): the adapter
+    /// `the_adapter_says_its_limits` (F1; `010-carte-graphique/amendements/020-le-second-temps-de-metal-l1-reserves-d-image-copies-reveil.md` line 8): the adapter
     /// at the floor says each limit the backend fills `GpuLimits` with, none of them zero nor the
     /// largest number its field holds; the largest side is the one its creations are checked
     /// against. Fault seen failing: a field left at `u32::MAX`.
@@ -3492,7 +3492,7 @@ pub(crate) mod tests {
         given_back(&a.device, second);
     }
 
-    /// `a_refused_new_heap_is_given_back_whole` (F5; `docs/design/gpu.md` amendment 21 line 1): a
+    /// `a_refused_new_heap_is_given_back_whole` (F5; `010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md` line 1): a
     /// heap made on A, refused by the service point of B, is refused by B's `give_back_new_heap`
     /// too and comes back; A takes it back: its count of heaps goes back to zero, its anchor's
     /// slot is stale and is the next one taken, a generation further, and A makes as many heaps
@@ -3533,7 +3533,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// `a_new_heap_says_the_bytes_metal_made` (F5; `docs/design/gpu.md` amendment 21 line 8 (d)):
+    /// `a_new_heap_says_the_bytes_metal_made` (F5; `010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md` line 8 (d)):
     /// heaps of one byte, of a page less one, of a page and one, of 64 MiB and one: each says the
     /// bytes it asked rounded up to `heap_round_bytes`, the page of the system, which is the rule
     /// Metal keeps on this machine. On each path.
@@ -3594,7 +3594,7 @@ pub(crate) mod tests {
                 .table()
                 .with_object(slot.rank(), |object| object.map(NativeObject::holds_native))
         };
-        // A texture of a layer is its layer's: not counted in `kept_at_close` (amendment 46 line
+        // A texture of a layer is its layer's: not counted in `kept_at_close` (`010-carte-graphique/amendements/045-la-part-compose-de-la-frontiere-metal-chemin-jusqu.md` line
         // 2). Fault seen failing: the texture of a layer said to hold a native object.
         assert_eq!(
             [
@@ -3617,8 +3617,8 @@ pub(crate) mod tests {
         );
     }
 
-    /// `a_texture_of_a_layer_has_no_view_and_takes_no_count` (`docs/design/gpu.md` amendment 16
-    /// line 15 (i), amendment 46 line 2): on a device whose textures are at their limit, a view of
+    /// `a_texture_of_a_layer_has_no_view_and_takes_no_count` (`010-carte-graphique/amendements/016-la-forme-de-la-surface-et-le-contrat-que-sa-realisation.md`
+    /// line 15 (i), `010-carte-graphique/amendements/045-la-part-compose-de-la-frontiere-metal-chemin-jusqu.md` line 2): on a device whose textures are at their limit, a view of
     /// a texture of a layer is refused by `gpu.usage_mismatch`, before any count is taken. Fault
     /// seen failing: the refusal left to the making of the view, after the count, which refuses
     /// first by `gpu.table_full`.
@@ -4078,7 +4078,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// `the_memory_the_card_holds_rises_with_a_buffer` (F25, `docs/design/gpu.md` amendment 10 line
+    /// `the_memory_the_card_holds_rises_with_a_buffer` (F25, `010-carte-graphique/amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md` line
     /// 211), on the machine of measure: after a buffer of 16 MiB of its own, what the device holds
     /// rose by at least 16 MiB, and comes down by as much once it is given back; the budget is
     /// read. Fault seen failing: what is held read on the recommended working set, which does not
@@ -4117,7 +4117,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// `close_counts_its_wait_from_the_stop_noted` (F3, `docs/design/gpu.md` amendment 26 line 1),
+    /// `close_counts_its_wait_from_the_stop_noted` (F3, `010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md` line 1),
     /// on the machine of measure: a device opened with `close_wait` at 150 ms, its GPU held past
     /// the wait by a batch that copies its buffers. The stop noted, then 100 ms, the destruction
     /// ends within 50 ms and a step of the close (and a slack of the machine), the objects kept
@@ -4977,12 +4977,12 @@ pub(crate) mod tests {
     }
 
     /// `opening_cost_follows_the_objects_made` (§6, §10 invariant 5; `docs/design/gpu.md`
-    /// amendment 20 line 9 (b), amendment 33 line 6, amendment 70): the time of an opening then a
+    /// `010-carte-graphique/amendements/020-le-second-temps-de-metal-l1-reserves-d-image-copies-reveil.md` line 9 (b), `010-carte-graphique/amendements/033-les-tables-plates-de-metal-mesurees-et-le-retrait-de-gpu.md` line 6, `010-carte-graphique/amendements/069-les-ensembles-de-ressources-declarees-demandes-a-zero.md`): the time of an opening then a
     /// closing of a device whose `gpu.objects.*` are at their defaults is no more than that of a
     /// device whose `gpu.objects.*` are at their low bound, past the noise of DEC-103 (twice the
     /// larger interquartile range of the series) and one allowance alone: the flat table of the
     /// native objects, its places of 16 bytes written (a word and an empty object) and its arrays
-    /// at zero (amendment 33 line 6 (a) and (c), DEC-306). The allowance is measured, in turn with
+    /// at zero (`010-carte-graphique/amendements/033-les-tables-plates-de-metal-mesurees-et-le-retrait-de-gpu.md` line 6 (a) and (c), DEC-306). The allowance is measured, in turn with
     /// the openings: the making and closing of a table of as many places as it holds more at the
     /// defaults (the opening at the low bound makes its own table inside its own time). The series
     /// take their turns one round at a time, in an order that turns from one round to the next,
@@ -4993,14 +4993,14 @@ pub(crate) mod tests {
     /// a round alike. Anything else that follows the capacity, out of the table, still fails: the
     /// capacity is a reserve of names, never made. A cost added inside the table is excused here
     /// with it: openings made one after another in one process pay for the arrays at zero too
-    /// (measured in `docs/design/gpu.md` amendment 35), so the allowance cannot be the places
+    /// (measured in `010-carte-graphique/amendements/035-la-part-admise-de-la-couche-bornee-aux-places-de-la-table.md`), so the allowance cannot be the places
     /// alone; the measure of the layer (`t3dd_gpu_metal`, `tests/opening_cost.rs`), each opening
     /// the first of a fresh process, excuses the places alone. The medians and the ranges are
     /// said, for the report. Run in the step `bridge-alloc` of `tools/check.sh`, without debug
     /// assertions, as a game shipped. Faults seen failing: at the chunks of the table before it
     /// was flat, every chunk of the table made at the opening; flat, an array more that follows
     /// the capacity, written at the opening out of the table; the words of the sets of declared
-    /// resources written at zero by the bridge (amendment 70), past the noise of the moment.
+    /// resources written at zero by the bridge (`010-carte-graphique/amendements/069-les-ensembles-de-ressources-declarees-demandes-a-zero.md`), past the noise of the moment.
     #[test]
     #[ignore = "run by the step bridge-alloc of tools/check.sh, without debug assertions"]
     fn opening_cost_follows_the_objects_made() {
@@ -5630,7 +5630,7 @@ pub(crate) mod tests {
         drop(service);
     }
 
-    /// `metal4_completion_waits_for_the_commit_feedback` (P38; `docs/design/gpu.md` amendment 27
+    /// `metal4_completion_waits_for_the_commit_feedback` (P38; `010-carte-graphique/amendements/027-la-surface-et-la-premiere-fenetre-de-metal-l1-coupure.md`
     /// line 6): under Metal 4, the return of a commit held by the test, the event reaches the value
     /// and `completed` stays under it, the parts awaited by the watcher; the return let go, it
     /// rejoins the value and rings the bell of the watcher, asleep on it. Then a return of a
@@ -5796,7 +5796,7 @@ pub(crate) mod tests {
             pool.recycle(done).must();
         }
         // The value reached on the queue's event, as by the GPU; the GPU still held: the queue is
-        // not done for the layer before the feedback (`docs/design/gpu.md` amendment 27 line 6).
+        // not done for the layer before the feedback (`010-carte-graphique/amendements/027-la-surface-et-la-premiere-fenetre-de-metal-l1-coupure.md` line 6).
         device.events().event(queue).must().setSignaledValue(value);
         assert!(device.completed_parts(queue).0 >= value);
         assert!(device.completed(queue) < value);

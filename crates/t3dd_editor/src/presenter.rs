@@ -1411,7 +1411,7 @@ impl Screen for WindowScreen {
     }
 
     /// The queue busy (`gpu.queue_busy`, another window submitting at the same moment), the batch
-    /// is kept and [`Shown::Busy`] said: the thread sends it again (editeur.md, amendment 5).
+    /// is kept and [`Shown::Busy`] said: the thread sends it again (`009-editeur`).
     ///
     /// Cost: one look at the output image; one batch opened; the image of the update taken, never
     /// waiting under the link; two copies and a presentation encoded; one submission
@@ -1555,8 +1555,8 @@ impl WindowScreen {
 }
 
 /// Lets go the images `surface` holds, acquired and not presented, and gives how many: the one
-/// place the editor does it, after an image put off by a busy queue (editeur.md, amendment 5,
-/// point 4), through the bridge's `BridgeSurface::let_go_held` (gpu.md, amendment 37). The image
+/// place the editor does it, after an image put off by a busy queue (`009-editeur`,
+/// point 4), through the bridge's `BridgeSurface::let_go_held` (`010-carte-graphique/amendements/037-lacher-les-seules-images-tenues.md`). The image
 /// of the newest update, the updates waiting and the generation of the surface are kept.
 ///
 /// Cost: one receive per image held, and one more. No allocation.

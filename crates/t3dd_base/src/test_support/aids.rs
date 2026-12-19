@@ -1,5 +1,5 @@
 //! The aids of the tests behind the barrier of the debug assertions: everything [`super`] gives
-//! but the bound of a wait, which it holds itself (core.md amendment 69 point 7).
+//! but the bound of a wait, which it holds itself (`001-socle-du-moteur-et-reglages/amendements/067-les-aides-d-essai-du-socle-de-la-facade-et-de-l-hote.md` point 7).
 
 use core::fmt::Debug;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -9,11 +9,11 @@ use crate::mix::xorshift;
 
 /// The outcome of a test, or of a step of one that gives a value: a failure says what went
 /// wrong. Generic for that value alone, `()` by default: an alias makes no code (no
-/// monomorphisation), so it costs nothing to the crates that name it (core.md amendment 69).
+/// monomorphisation), so it costs nothing to the crates that name it (`001-socle-du-moteur-et-reglages/amendements/067-les-aides-d-essai-du-socle-de-la-facade-et-de-l-hote.md`).
 pub type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// The key `text`; a failure of the test when it is not one. The one writing of a key of the
-/// tests of every crate (core.md amendment 71).
+/// tests of every crate (`001-socle-du-moteur-et-reglages/amendements/069-les-aides-d-essai-restantes-ecrites-une-fois-nom-de-la-piste.md`).
 pub fn name_key(text: &str) -> crate::NameKey {
     match crate::NameKey::new(text) {
         Ok(key) => key,
@@ -30,7 +30,7 @@ static FOLDERS: AtomicU64 = AtomicU64::new(0);
 const NAME_TRIES: u32 = 64;
 
 /// A folder of a test, its own, removed with what it holds when the test ends, failed or not. The
-/// one writing of the folder of a test of every crate (core.md amendment 69): what has no
+/// one writing of the folder of a test of every crate (`001-socle-du-moteur-et-reglages/amendements/067-les-aides-d-essai-du-socle-de-la-facade-et-de-l-hote.md`): what has no
 /// dependency on the engine (the benches, `tools/conformity`) takes that of `bench-runner`,
 /// `bench_runner::test_support::TestFolder`.
 #[must_use = "the folder is removed when the value goes"]
@@ -151,18 +151,18 @@ impl Draws {
     }
 }
 
-/// The name of the module that owns the nodes and works of a test (core.md amendment 104).
+/// The name of the module that owns the nodes and works of a test (`001-socle-du-moteur-et-reglages/amendements/102-le-repertoire-vide-et-le-module-d-un-essai-ecrits-une-fois.md`).
 pub const TEST_MODULE: crate::ModuleName = crate::ModuleName("test");
 
 /// The handle of slot `index`, of its first generation: what a test names when it needs a handle
-/// and no table gave it one (core.md amendment 108).
+/// and no table gave it one (`001-socle-du-moteur-et-reglages/amendements/106-une-seule-mesure-des-allocations-des-essais-et-la-poignee.md`).
 pub const fn handle_at(index: u32) -> crate::RawHandle {
     handle_at_generation(index, 1)
 }
 
 /// The handle of slot `index`, of generation `generation` (1 or more; 0 is read as 1): what a test
 /// names when the generation it writes and reads back must be another than the first (core.md
-/// amendment 108).
+/// `001-socle-du-moteur-et-reglages/amendements/106-une-seule-mesure-des-allocations-des-essais-et-la-poignee.md`).
 pub const fn handle_at_generation(index: u32, generation: u32) -> crate::RawHandle {
     crate::RawHandle::new(
         index,
@@ -171,7 +171,7 @@ pub const fn handle_at_generation(index: u32, generation: u32) -> crate::RawHand
 }
 
 /// The allocations `work` makes on this thread, counted by `allocation-counter`: the one measure of
-/// the allocations of the tests (core.md amendment 108). A macro, not a function: the crate of the
+/// the allocations of the tests (`001-socle-du-moteur-et-reglages/amendements/106-une-seule-mesure-des-allocations-des-essais-et-la-poignee.md`). A macro, not a function: the crate of the
 /// counter replaces the global allocator of every program it is linked into, so this crate never
 /// names it; the expansion names it in the test that measures, whose `[dev-dependencies]` declare
 /// `allocation-counter` (a program of tests that installs its own allocator never links it).
@@ -248,7 +248,7 @@ pub fn until_within(
 /// A flag of a test set to a value when the guard falls: a hold, a gate or a block the test
 /// placed is lifted at its place in the test, or as the test unwinds after a failure, a panic or
 /// a `?`, so that it never holds a thread past the test. The one writing of that guard of the
-/// tests of every crate (core.md amendment 71 point 2): what a hold waits for at most is
+/// tests of every crate (`001-socle-du-moteur-et-reglages/amendements/069-les-aides-d-essai-restantes-ecrites-une-fois-nom-de-la-piste.md` point 2): what a hold waits for at most is
 /// [`TEST_RUN_LIMIT`], a bound of last resort, the guard letting it go.
 #[must_use = "the flag is set when the guard falls"]
 pub struct Lift<'a> {
@@ -276,7 +276,7 @@ impl Drop for Lift<'_> {
 }
 
 /// Holds the calling thread while the hold `flag` is raised ([`Lift::holding`]). The one wait of
-/// a hold of the tests of every crate, with [`held_until`] (core.md amendment 71 point 2): the
+/// a hold of the tests of every crate, with [`held_until`] (`001-socle-du-moteur-et-reglages/amendements/069-les-aides-d-essai-restantes-ecrites-une-fois-nom-de-la-piste.md` point 2): the
 /// pause between two looks is [`TEST_PAUSE`], the bound of last resort [`TEST_RUN_LIMIT`], above
 /// every wait of the test, so that a hold never lets go by itself before the test saw what it
 /// must.
@@ -397,7 +397,7 @@ pub fn within_limit<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static
 /// is a `match` without a wildcard, written by the test, that gives each variant the one that
 /// follows it and the last `None`: a variant added stops the compilation there until it is
 /// given an arm. The guard of the `ALL` of a set of members (`define_flags!`,
-/// `docs/design/core.md` amendment 67 point 1 (b)), the one writing of that chain for every
+/// `001-socle-du-moteur-et-reglages/amendements/065-un-ensemble-de-drapeaux-ecrit-une-fois.md` point 1 (b)), the one writing of that chain for every
 /// enumeration that has one.
 ///
 /// What it does not hold: a variant added whose arm says `None` while the last before it still

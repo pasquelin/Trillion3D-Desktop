@@ -372,7 +372,7 @@ pub(crate) enum Label {
     MenuTools,
     MenuBuild,
     MenuHelp,
-    // The calibrator of the test scenes (docs/design/mires.md, amendment 1).
+    // The calibrator of the test scenes (`011-affichage-a-l-ecran-et-latence`).
     /// The submenu of the tools of debugging and of the test scenes, under Tools.
     MenuDebug,
     /// The tab of the calibrator of the test scenes, and its row of Tools › Debug.
@@ -5986,7 +5986,7 @@ mod tests {
     }
 
     /// An explanation says what its setting does, never its default, its bounds or its unit
-    /// written by hand (rule 4: a value is declared once; editeur.md amendment 18): the line takes
+    /// written by hand (rule 4: a value is declared once; `009-editeur`): the line takes
     /// them from the declaration — its field writes the unit, the bubble of its button says the
     /// default that comes back. So the English of an explanation holds no number, but for the few
     /// whose numbers say what one value does; no language speaks of a default, nor names a unit,

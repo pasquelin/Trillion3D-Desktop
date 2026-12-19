@@ -929,7 +929,7 @@ fn file_value_refused_by_its_set_check() {
 fn profile_value_refused_by_its_set_check() {
     // The free profile `bench` asks a release past the slowdown: off, it gives nothing and
     // nothing is judged; turned on by the session, the choice is the cause and is refused
-    // (`docs/design/reglages.md`, amendment 19, point 47 (a), (b)): the write answers the
+    // (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 47 (a), (b)): the write answers the
     // refusal, which names the selector, its profile, the settings in cause and why; the
     // selector stays off, and the value stays in its profile.
     let probe = names();

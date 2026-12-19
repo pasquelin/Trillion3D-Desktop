@@ -1,11 +1,11 @@
-//! The pass of compute and its dispatches (`docs/design/gpu.md` amendment 62 line 3 (e); F16g of
+//! The pass of compute and its dispatches (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 3 (e); F16g of
 //! the audit: P19, P45, P52, P68, P138, P139, P214).
 //!
 //! A pass of compute poses, at its start, the addresses the boundary owns (P138), then takes its
 //! pipeline, its block of push data, and its dispatches, direct or indirect (the GPU reads the
 //! three counts of groups at an address). A cut given while it is open stays in it: under Metal 4,
 //! the barrier of the queue then the barrier of the encoder before the next dispatch; under Metal
-//! 3, the wait for the fence of the queue then a barrier of memory (amendment 5 line 1), the
+//! 3, the wait for the fence of the queue then a barrier of memory (`010-carte-graphique/amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md` line 1), the
 //! dispatches before the cut keeping their overlap.
 
 use objc2::rc::Retained;

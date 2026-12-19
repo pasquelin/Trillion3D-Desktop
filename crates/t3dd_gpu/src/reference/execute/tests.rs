@@ -38,7 +38,7 @@ const MAIN: NativeQueue = NativeQueue(0);
 const HEADER: PassHeader<'static> = PassHeader::main(3, PassRegion::image(0));
 
 /// A batch of a generation past, given back after its case was taken again, leaves the case
-/// to its new holder (`docs/design/gpu.md` amendment 51 (c2)): what two batches naming one
+/// to its new holder (`010-carte-graphique/amendements/050-les-cases-de-lots-de-la-reference-reprises-dans-l-ordre.md` (c2)): what two batches naming one
 /// case in one submission meet when a worker takes the case between their two give backs. A
 /// batch opens a case and gives it back; a second takes it again, the case given back last;
 /// the first is given back once more: the case stays filled at the generation of the second,
@@ -1512,7 +1512,7 @@ fn every_ring_has_its_native_object_once_the_tables_of_the_layer_are_full() {
     let device = device(&options);
     let reference = reference(&device);
     let objects = &device.objects;
-    // The native objects of the pipelines are slots of the same table (amendment 78 line 2).
+    // The native objects of the pipelines are slots of the same table (`010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md` line 2).
     let room = [
         (objects.buffers.capacity(), objects.buffers.held_count()),
         (objects.textures.capacity(), objects.textures.held_count()),
@@ -2423,7 +2423,7 @@ fn indirect_draws(device: &GpuDevice, args: BufferId, count: BufferId) -> Comman
 }
 
 /// Fixed (test): the steps of the copies between a buffer and a texture under Metal, the offset
-/// from a texture, the offset to a texture, the rows (`docs/design/gpu.md` amendment 29 line 2).
+/// from a texture, the offset to a texture, the rows (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 2).
 const METAL_TEXEL_STEPS: [u32; 3] = [16, 1, 1];
 /// Fixed (test): the bytes of the buffer of rows of these copies, past every step.
 const STEPPED_ROWS_BYTES: u64 = 2048;
@@ -2435,7 +2435,7 @@ fn texel_copy_fault(device: &GpuDevice, copy: TextureCopy) -> Option<GpuError> {
     run(device, &[&copied]).first_skip
 }
 
-/// `the_reference_refuses_what_its_profile_refuses` (`docs/design/gpu.md` amendment 29 line 2):
+/// `the_reference_refuses_what_its_profile_refuses` (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 2):
 /// the reference opened at the steps of Metal, then at those of Direct3D 12 without unrestricted
 /// pitches: a copy from a texture to a buffer at an offset of one texel, a copy from a buffer to
 /// a texture at the same offset, a copy whose rows are a texel past a row, each refused by the
@@ -2503,7 +2503,7 @@ fn the_reference_refuses_what_its_profile_refuses() {
     }
 }
 
-/// `readback_slots_start_on_the_texture_copy_step` (`docs/design/gpu.md` amendment 29 line 2):
+/// `readback_slots_start_on_the_texture_copy_step` (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 2):
 /// on the reference at its own profile, at the steps of Metal and at those of Direct3D 12
 /// without unrestricted pitches, every case of a ring of cases of four bytes starts on a
 /// multiple of the step of the offset of a copy from a texture. Fault seen failing: the step of
@@ -2532,7 +2532,7 @@ fn readback_slots_start_on_the_texture_copy_step() {
     }
 }
 
-/// `a_read_back_row_follows_the_row_pitch` (`docs/design/gpu.md` amendment 29 line 2): on the
+/// `a_read_back_row_follows_the_row_pitch` (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 2): on the
 /// reference at the steps of Direct3D 12 without unrestricted pitches, a reading of 3 × 2 texels
 /// of `rgba8_unorm` takes rows of 256 bytes, and its second row arrives a row further. Fault seen
 /// failing: the step of the rows on the copy step alone, rows of 16 bytes.
@@ -2673,7 +2673,7 @@ fn a_command_at_fault_is_refused_by_its_own_fault_first() {
 }
 
 /// `undeclared_direct_access_is_skipped` (`docs/design/gpu.md` §3.9, "Ce que l'encodage vérifie
-/// en plus", and §12; amendment 10 line 222 (9) (b)), on the reference first: a pass that declares
+/// en plus", and §12; `010-carte-graphique/amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md` line 222 (9) (b)), on the reference first: a pass that declares
 /// a source read and a target written encodes its copy between them; a copy into a buffer it did
 /// not declare, and a fill of the source it declared read alone, are skipped and said
 /// (`gpu.access_undeclared`, naming the resource), nothing written to them. A pass that declares

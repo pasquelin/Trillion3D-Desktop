@@ -120,7 +120,7 @@ fn every_task_set_enters_the_registry() {
     ] {
         assert!(declared(&registry, name), "{name} is declared");
     }
-    // The cache of the graphs is no setting (amendment 16 point 5).
+    // The cache of the graphs is no setting (`001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md` point 5).
     assert!(!declared(&registry, "task.graph_cache_entries"));
 }
 
@@ -422,7 +422,7 @@ fn eight_and_four() -> CpuTopology {
         .unwrap_or_else(|error| panic!("{error}"))
 }
 
-/// `task.rule.*` (amendment 26 point 4): the derived numbers of workers read them, and the
+/// `task.rule.*` (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md` point 4): the derived numbers of workers read them, and the
 /// scheduler receives them.
 #[test]
 fn the_values_of_the_rule_change_the_numbers_of_workers() {
@@ -458,7 +458,7 @@ fn the_values_of_the_rule_change_the_numbers_of_workers() {
     assert!(config.worker_rules.count_hardware_threads);
 }
 
-/// The three other shares of `task.rule.*` (amendment 26 point 16 (j)): each, at a value other
+/// The three other shares of `task.rule.*` (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md` point 16 (j)): each, at a value other
 /// than its default, changes what the rule gives, and the derived default that reads it.
 #[test]
 fn the_shares_of_the_rule_change_what_it_gives() {
@@ -522,7 +522,7 @@ fn the_shares_of_the_rule_change_what_it_gives() {
     assert!(fast(0.4) > fast(defaults.fast_level_min_capacity));
 }
 
-/// `task.job_slots.*`, `task.global_queue_slots.*`, `task.fixed_task_slots.*` (amendment 26
+/// `task.job_slots.*`, `task.global_queue_slots.*`, `task.fixed_task_slots.*` (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`
 /// point 4): the derived places of each reserve read its rule, and the scheduler receives it.
 #[test]
 fn the_rules_of_the_reserves_change_their_places() {
@@ -570,7 +570,7 @@ fn the_rules_of_the_reserves_change_their_places() {
     assert_eq!(config.fixed_task_rule.least, 8_192);
 }
 
-/// The settings of amendment 26 point 4 that the scheduler reads as they are: each reaches
+/// The settings of `001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md` point 4 that the scheduler reads as they are: each reaches
 /// its configuration.
 #[test]
 fn the_new_settings_reach_the_scheduler() {
@@ -632,7 +632,7 @@ fn the_combinations_of_the_new_settings_are_checked() {
     hint.wake_fill_fraction = one_place;
     assert!(check(TaskPerfHintSettings::DECL, &hint).is_ok());
     // One place exactly, a hair under one in reals: taken, as the engine takes it after the
-    // tolerance of its rounding (amendment 26 point 19 (e)).
+    // tolerance of its rounding (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md` point 19 (e)).
     let edge = TaskPerfHintSettings {
         queue_slots: 49,
         wake_fill_fraction: 1.0 / 49.0,
@@ -648,7 +648,7 @@ fn the_combinations_of_the_new_settings_are_checked() {
     assert!(check(TaskThrottleSettings::DECL, &throttle).is_ok());
 }
 
-/// Amendment 26 point 22 (d): the one table of the values of the tests of `t3dd_topology`,
+/// `001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md` point 22 (d): the one table of the values of the tests of `t3dd_topology`,
 /// which cannot read the declarations above it, is the declared defaults and bounds.
 #[test]
 fn the_values_of_the_tests_of_the_topology_are_the_defaults() {
@@ -710,7 +710,7 @@ fn machine_of(units: u32) -> FactSet {
 
 /// No rule of `task.*` reads `CpuLevel::frame_workers`: a fact pushed again where only the frame
 /// workers of its levels change gives every setting of the domain the same value, so it never
-/// starts the plan of the workers again (docs/design/reglages.md amendment 38 point 1).
+/// starts the plan of the workers again (`001-socle-du-moteur-et-reglages/217-reglages-decision-038-les-workers-de-frame-de-chaque-niveau-de-curs.md` point 1).
 #[test]
 fn frame_workers_change_no_task_setting() {
     let with_frame_workers = |frame_workers: u32| {
@@ -748,7 +748,7 @@ fn count_of(registry: &SettingsRegistry, name: &str) -> u64 {
     }
 }
 
-/// `task.max_participants` reads `task.frame_workers` (amendment 26 point 19 (d)): frame
+/// `task.max_participants` reads `task.frame_workers` (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md` point 19 (d)): frame
 /// workers written past the units of the machine are taken, the participants rising to one
 /// more than them; here, only two values written in disagreement are refused (frame workers
 /// written past the most places less the service retained are refused alone, point 22 (g)).
@@ -796,7 +796,7 @@ fn written_frame_workers_raise_the_participants() {
     assert_eq!((frame, participants), (8, 9));
 }
 
-/// Amendment 26 point 22 (g): on a machine past the most places of participant, a service
+/// `001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md` point 22 (g): on a machine past the most places of participant, a service
 /// count written alone, more than the rule gives, is taken: the frame workers of the rule
 /// leave it their places.
 #[test]
@@ -826,7 +826,7 @@ fn a_written_service_past_the_most_places_is_taken() {
     assert_eq!(participants, most);
 }
 
-/// Amendment 26 point 22 (g), its last sentence: the service does not yield to frame workers
+/// `001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md` point 22 (g), its last sentence: the service does not yield to frame workers
 /// written; past the most places less the service retained, the registry refuses them, the
 /// three keys named, and the frame workers fall back to their rule.
 #[test]
@@ -861,7 +861,7 @@ fn frame_workers_written_past_the_places_left_are_refused() {
 }
 
 /// Without a registry, a combination one side of which is left to its rule is judged once
-/// the rules are resolved, by the functions of the registry (amendment 26 point 19 (d)): the
+/// the rules are resolved, by the functions of the registry (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md` point 19 (d)): the
 /// start refuses what the registry would refuse.
 #[test]
 fn a_combination_left_to_a_rule_is_judged_at_start() {
@@ -887,7 +887,7 @@ fn a_combination_left_to_a_rule_is_judged_at_start() {
     config.throttle.release_factor = ProbeValue::Set(3.0);
     refused_naming(&config, TaskThrottleSettings::RELEASE_FACTOR_NAME);
     // The workers of service of the rule past the places written, the frame workers leaving
-    // one (amendment 26 point 22 (g)): refused, not raised.
+    // one (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md` point 22 (g)): refused, not raised.
     let plan = plan_workers(&eight_and_four(), 0, &TaskRuleSettings::default().rules());
     let config = SchedulerConfig {
         frame_workers: Count::Set(1),
@@ -898,7 +898,7 @@ fn a_combination_left_to_a_rule_is_judged_at_start() {
 }
 
 /// On a machine that tells nothing of its cores, the registry at its defaults passes the
-/// checks of its sets (amendment 26 point 18 (b)): the least machine, one frame worker and
+/// checks of its sets (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md` point 18 (b)): the least machine, one frame worker and
 /// two participants.
 #[test]
 fn the_defaults_on_a_mute_machine_pass_the_checks() {
@@ -916,7 +916,7 @@ fn the_defaults_on_a_mute_machine_pass_the_checks() {
     assert!(check(TaskSettings::DECL, &task).is_ok());
 }
 
-/// A derived reserve stays within the range of its setting (amendment 26 point 19 (c)): at
+/// A derived reserve stays within the range of its setting (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md` point 19 (c)): at
 /// the top, the most places the setting admits; the least of the global queues starts at the
 /// floor of the queues; and the places per participant move the places derived.
 #[test]
@@ -1037,7 +1037,7 @@ fn a_write_of_the_participants_moves_the_reserves_shown() {
     assert!(after > before, "{before} then {after}");
 }
 
-/// Amendment 26 point 20 (b): on a machine whose levels sum past `task.max_participants`,
+/// `001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md` point 20 (b): on a machine whose levels sum past `task.max_participants`,
 /// the registry and the scheduler give the reserves the same places, counted on the
 /// participants of the scheduler and its attached threads.
 #[test]

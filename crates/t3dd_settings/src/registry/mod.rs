@@ -291,7 +291,7 @@ pub struct SettingsRegistry {
     /// session.
     pub(crate) session_list_files: Vec<(SettingKey, Box<str>)>,
     /// The file of the person for all the projects (shown « Global »): empty on a host that
-    /// is not of development, or without the file (`docs/design/reglages.md`, amendment 26).
+    /// is not of development, or without the file (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`).
     pub(crate) all_projects: SourceSnapshot,
     /// The faults of the last reading of the file for all the projects, which never stop a
     /// start: `setting.file.list` says them on its row.
@@ -901,7 +901,7 @@ impl SettingsRegistry {
             return None;
         };
         // A profile the file for all the projects chooses gives no value to a setting that does
-        // not take that source (`docs/design/reglages.md`, amendment 49, point 15).
+        // not take that source (`001-socle-du-moteur-et-reglages/227-reglages-decision-049-la-source-global-telle-que-le-lot-lecrit.md`, point 15).
         let source = state.position.source();
         if source == Source::AllProjects && !info.decl.sources.contains(Source::AllProjects) {
             return None;

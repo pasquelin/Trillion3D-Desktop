@@ -249,7 +249,7 @@ impl GamePoint {
     /// The constants the declarations of the games name, for the join of the constants of
     /// settings, once the point has read them: none while it is not run. The games register the
     /// sets of their hosts only: the join fails for a constant joined by none once the
-    /// declarations of every set are given too (reglages.md, amendment 19, point 59 (c);
+    /// declarations of every set are given too (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 59 (c);
     /// commandes.md, §3.12.1).
     pub fn declarations_named(&self) -> Option<&[NamedConstant]> {
         match self {
@@ -682,7 +682,7 @@ const KIND_OPENING: &str = " (";
 const KIND_CLOSING: &str = ")";
 
 /// A constant the declaration of a setting names for its default or a bound, as the declaration
-/// writes it (reglages.md, amendment 19, point 15).
+/// writes it (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 15).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NamedConstant {
     /// The setting declared.
@@ -766,7 +766,7 @@ pub fn declared_names(passed: bool, printed: &[String]) -> Result<Vec<NamedConst
 /// name, the same type of its `impl` (the part before the name, when it starts with a capital),
 /// and the same crate when the path starts with one of `crates`. A constant listed by its module
 /// (`t3dd_reflect::pattern_syntax::MOST`) and read through the re-export at the root of its
-/// crate (`t3dd_reflect::MOST`) is the same constant (workspace.md, amendment 16, point 6 (d));
+/// crate (`t3dd_reflect::MOST`) is the same constant (`008-modules-et-compilation/amendements/015-ce-que-le-code-de-lt5-valeurs-en-dur-couverture-des-reglages.md`, point 6 (d));
 /// a path the declaration writes from within the crate (`crate::…`, a name it imported) names
 /// no crate, and the setting the constant cites tells it apart.
 fn names(written: &str, listed: &crate::hardcoded::ListedConstant, crates: &[&str]) -> bool {
@@ -796,7 +796,7 @@ fn crate_of(listed: &crate::hardcoded::ListedConstant) -> Option<&str> {
 /// declaration of the setting it cites names it, for what it holds, by any path that names it
 /// (`named`, the texts of the declarations the test reads, the bounds the checks of the sets
 /// name and the texts the games read give, and `every_set`, those of the declarations of every
-/// set of every host once a game gives them; reglages.md amendment 19 points 15, 16, 46 and 59
+/// set of every host once a game gives them; `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md` points 15, 16, 46 and 59
 /// (c)); each other one as `<key> (<kind>) <- <path> (<file>:<line>)`, unverified while the
 /// declarations of every set are not given, a failure once they are. A path that names two
 /// constants listed, of one name, setting and kind in two modules, fails the point: it joins
@@ -1250,7 +1250,7 @@ mod tests {
     /// A constant is joined when the declaration of the setting it cites names it, for what it
     /// holds, by any path: through the re-export at the root of its crate, by its whole path,
     /// or from within its crate; the join compares the constant, never the path written
-    /// (workspace.md, amendment 16, point 6 (d); reglages.md, amendment 19, point 16).
+    /// (`008-modules-et-compilation/amendements/015-ce-que-le-code-de-lt5-valeurs-en-dur-couverture-des-reglages.md`, point 6 (d); `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 16).
     #[test]
     fn the_join_compares_the_constant_not_the_path() -> Result<()> {
         let constant =

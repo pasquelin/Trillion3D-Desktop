@@ -10,7 +10,7 @@
 | **Études et références** | `docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/028-etudes-trillion3d-interface.md` (§4.12, §7.6, §7.6bis) ; les écarts voulus au web (`.claude/worktrees/comptes-rendus/interface/ecarts-voulus-au-web.md`, hors de git) |
 | **Décisions qui l'encadrent** | DEC-063, DEC-072, DEC-080, DEC-101, DEC-131, DEC-145, DEC-236, DEC-264, DEC-265, DEC-266, DEC-275, DEC-277, DEC-285 ; la demande du mainteneur du 2026-12-03 (ci-dessous) ; DEC-315 point 7 (la page « Développement », décision intégrée 6, brouillon) |
 | **Crates concernées** | `t3dd_editor` (la fenêtre Réglages, son lien à l'hôte du moteur) ; aucune crate neuve par ce design ; rien de neuf dans `t3dd_settings` sans les deux demandes du §13.5 ; par la page « Développement » (décision intégrée 6), la feature `dev-tools` de `t3dd_editor`, et, chacune par son design, `t3dd_settings` (demande O), `t3dd_command` (demande P), la crate que `core.md` choisira pour `project.*` et `t3dd_project` (demande S), la crate du transport par processus enfant que `core.md` crée (demande T ; l'éditeur la lie, avec l'option `federation` de `t3dd_command`, dès qu'il fédère l'outil `t3dd`, à partir du lot de la fenêtre des modules, `commandes.md` §3.2.2, livré compris ; `dev-tools` ne gouverne que le fournisseur `dev`, la page et la recherche du dépôt) et l'outillage `xtask` (demandes Q et T) |
-| **Designs dont celui-ci dépend** | validés : `reglages.md` (amendements jusqu'au 25), `commandes.md`, `core.md`, `scene.md` ; en brouillon : `editeur.md` (l'éditeur tel qu'il est, ses pas du §14.2), `mires.md` amendement 1 (le calibreur, A1.2 E et F) |
+| **Designs dont celui-ci dépend** | validés : `reglages.md` (amendements jusqu'au 25), `commandes.md`, `core.md`, `scene.md` ; en brouillon : `editeur.md` (l'éditeur tel qu'il est, ses pas du §14.2), `011-affichage-a-l-ecran-et-latence` (le calibreur, A1.2 E et F) |
 | **Code d'où il part** | `examples/p2-apercu/src/engine_settings.rs`, `config.rs`, `sample_data.rs`, `command.rs`, `session.rs`, branche `apercu/relecture`, tête `e018a112` (lus le 2026-12-03) ; `crates/t3dd_settings`, `crates/t3dd_engine` sur `develop` (`2e51dc7b`) |
 
 **La demande du mainteneur** (2026-12-03, ses mots) : « faire la partie reglage du moteur dans leditor, pour
@@ -19,7 +19,7 @@ savoir comment ca fonctionne il y a un fichier de config par projet ? un fichier
 on regle le moteur ? et comment on le save. et comment on fait des modif de reglage pour tel ou tel projet ?
 […] il y a quoi comme bonne pratique optimiser, performante et robuste sur ce sujet ? ». Plus tôt, confirmé
 par lui : l'éditeur modifie **tous** les réglages du moteur **en temps réel** (règles 09 et 10, REG-7) ; les
-mires servent à en voir l'effet (`mires.md` amendement 1). Puis, transmis par l'agent qui conduit : « il
+mires servent à en voir l'effet (`011-affichage-a-l-ecran-et-latence`). Puis, transmis par l'agent qui conduit : « il
 faudra aussi pouvoir regler les modules egalement hlod, lod..... par exemple les sonde pour la lumiere
 reflets ..... tu vois de quoi je parle, on l'a pas encore mais on doit le prevoir ».
 
@@ -142,7 +142,7 @@ tranchées (§13.4).
 |------------------------------|-----|
 | Le registre, ses sources, ses fichiers, ses commandes | `reglages.md` (validé) : ce design n'en est qu'un client ; deux demandes au §13.5 |
 | Les réglages propres à l'éditeur (`editor.*`, `controls.look.*`) : leur liste et leurs défauts | `editeur.md` §9, déclarés aux lots E1 et E2 (DEC-236), la disposition au pas 5 (`editeur-disposition`) ; ils apparaissent ici d'eux-mêmes par §3.6 |
-| Appliquer chaque valeur aussitôt, Annuler et OK au pied de la fenêtre | `mires.md` amendement 1, A1.2 F, lot `calibreur` temps 0 (`editeur.md` §14.2, pas 7) : ce design le reprend sans le refaire |
+| Appliquer chaque valeur aussitôt, Annuler et OK au pied de la fenêtre | `011-affichage-a-l-ecran-et-latence`, A1.2 F, lot `calibreur` temps 0 (`editeur.md` §14.2, pas 7) : ce design le reprend sans le refaire |
 | Envoyer les valeurs aux mires qui tournent dans leur propre programme | `mires.md` A1.2 E (2) et (3) ; ce design ne change que E (1), A1.4 et la part « fichiers » du temps 1 du calibreur, par demande (§13.5, demande D) |
 | Les niveaux de rendu eux-mêmes (leurs noms, leurs groupes, leurs valeurs) | `niveaux-de-rendu.md` (P3) ; la page « Niveaux » du lot L8 les montre par les commandes de profils |
 | L'inspecteur des objets (panneau Détails) | `editeur.md` pas 11 (P3b) et T-EDI-5 ; ce design n'en fixe que la frontière (§3.7) |
@@ -163,7 +163,7 @@ images**, fenêtre fermée ou ouverte au repos (aucune image demandée, aucun ap
 plus une écriture de séance par lot de service de l'hôte, jamais une écriture de fichier ; la mire
 `editor-cadence` (`mires.md` §3.5, jouée dans l'éditeur au seul pas 3b d'`editeur.md`) jouée fenêtre ouverte, curseur tiré, ne doit montrer aucun écart d'image
 au-delà de 1,5 période. Sa part de C-11 : laisser régler **toute** valeur qui touche l'image, en direct, à
-côté de son effet (le calibreur, `mires.md` amendement 1) ; elle n'abaisse aucune valeur d'elle-même.
+côté de son effet (le calibreur, `011-affichage-a-l-ecran-et-latence`) ; elle n'abaisse aucune valeur d'elle-même.
 
 ## 2. Exigences reprises des specs
 

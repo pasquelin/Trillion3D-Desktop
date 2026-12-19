@@ -1,5 +1,5 @@
 //! The grouped wait of the ends of many leaders, by one thread, without polling
-//! (docs/design/core.md, amendment 90, point 8 (f)), written once:
+//! (`007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md`, point 8 (f)), written once:
 //!
 //! - **Linux**: a descriptor of each leader (`pidfd_open`), readable once the leader ended, all
 //!   awaited by one `epoll` with the nearest deadline for a delay;

@@ -36,7 +36,7 @@ const EDITOR_FAMILY: &str = "editor";
 const EDITOR_REFUSED_SOURCES: &[SourceWord] =
     &[SourceWord::Project, SourceWord::Platform, SourceWord::Scene];
 /// The beginnings of the names of the settings that never come from the file for all the
-/// projects (`docs/design/reglages.md`, amendment 26, point 7), each with why: the settings of the
+/// projects (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, point 7), each with why: the settings of the
 /// registry itself say how the files are read, and those of the tooling run on hosts that never
 /// read that file.
 const NEVER_ALL_PROJECTS: &[(&str, &str)] = &[
@@ -58,7 +58,7 @@ const SIMULATION_NOT_ALL_PROJECTS: &str = "a simulation setting never comes from
 /// The beginnings of the names of the settings that take the file for all the projects without
 /// the project: the preferences of the editor, its first use, and the looks of the controls, the
 /// light and the compact ones too, the same preferences of appearance
-/// (`docs/design/reglages.md`, amendments 26 point 7 and 49).
+/// (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md` point 7 and 49).
 const ALL_PROJECTS_WITHOUT_PROJECT: &[&str] = &[
     "editor.",
     "controls.look.",
@@ -827,7 +827,7 @@ fn cut_name(text: &str) -> NameCut<'_> {
 /// The full name of the setting `field_name` of the set `owner` in `domain`, and the segments
 /// it writes between the domain and the field: `domain.field` and `domain.field.*` per key
 /// write none; the name `written` by `name = "…"`, which places the key of a setting per key
-/// elsewhere (`docs/design/reglages.md`, amendment 20, point 4), may. A written name that
+/// elsewhere (`001-socle-du-moteur-et-reglages/198-reglages-decision-020-validation.md`, point 4), may. A written name that
 /// breaks its rule is refused, and the setting keeps the name it has without it, which its
 /// other refusals say.
 fn setting_name(
@@ -991,7 +991,7 @@ fn segments_condition<S: ToTokens>(segments: impl IntoIterator<Item = S>) -> Opt
 }
 
 /// The check that `text`, a name of one segment, follows the grammar of a name whole: a dot
-/// in it is refused (amendment 11, point 10).
+/// in it is refused (`001-socle-du-moteur-et-reglages/186-reglages-decision-011-validation.md`, point 10).
 fn segment_check(text: &LitStr, refusal: &str) -> TokenStream {
     let r = reflect_crate();
     check_at(
@@ -1060,7 +1060,7 @@ fn default_type<'a>(field: &SettingField<'a>) -> &'a Type {
 
 /// Whether `expr` holds an operator anywhere: what a constant computes for a number or a
 /// boolean only, the operators of the other types admitted (a vector of the maths) being no
-/// constant functions (`docs/design/reglages.md`, amendment 19, point 42 (c)). An index or a
+/// constant functions (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 42 (c)). An index or a
 /// field of a constant is no operator: a constant reads it for any type
 /// (`ColorSpace::KNOWN[0]`).
 fn has_operator(expr: &Expr) -> bool {
@@ -1081,7 +1081,7 @@ fn has_operator(expr: &Expr) -> bool {
 /// Whether `ty` is a number of the language a setting admits, or a boolean.
 fn number_or_bool(ty: &Type) -> bool {
     // An optional one too: `Some(-4)` holds in a constant of an `Option<i16>`
-    // (`docs/design/reglages.md`, amendment 19, point 48 (b)).
+    // (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 48 (b)).
     if let Some((ident, Some(inner))) = last_segment(ty)
         && ident == OPTION
     {
@@ -1127,7 +1127,7 @@ fn range_bound(expr: &Expr, ty: &Type, number: &str) -> Option<TokenStream> {
     let float = FLOAT_TYPES.contains(&number);
     match expr {
         // A written integer the type does not hold gives no constant: the refusal of the
-        // reflection is said first (amendment 19, point 42 (c)).
+        // reflection is said first (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 42 (c)).
         Expr::Lit(syn::ExprLit {
             lit: syn::Lit::Int(int),
             ..
@@ -1186,7 +1186,7 @@ fn range_bound(expr: &Expr, ty: &Type, number: &str) -> Option<TokenStream> {
 
 /// The written integer `int` without the suffix of its type (`8u64` is `8`): a number, as the
 /// reflection reads it, which the constant writes in the type of its field
-/// (`docs/design/reglages.md`, amendment 19, point 55 (c)). Without a suffix, it stays as it
+/// (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 55 (c)). Without a suffix, it stays as it
 /// is written, `_` and base included.
 fn unsuffixed_int(int: &syn::LitInt) -> syn::LitInt {
     if int.suffix().is_empty() {

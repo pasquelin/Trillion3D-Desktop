@@ -1,4 +1,4 @@
-//! The depots of loading (`docs/design/core.md` amendment 90 point 3): a bounded box, by name
+//! The depots of loading (`007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` point 3): a bounded box, by name
 //! declared, where a module posts values another takes at its service point, neither depending on
 //! the other.
 //!

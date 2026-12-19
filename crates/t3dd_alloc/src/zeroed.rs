@@ -1,11 +1,11 @@
 //! Arrays of atomics, and of plain words, made at zero by the allocator (`docs/design/core.md`
-//! amendments 33 point 1 and 98): the memory is asked of the installed allocator already zeroed
+//! `001-socle-du-moteur-et-reglages/amendements/032-deux-outils-communs-du-socle-demandes-par-gpu.md` point 1 and 98): the memory is asked of the installed allocator already zeroed
 //! (`alloc_zeroed`), never written by the engine, so that a large table whose cases start at zero
 //! costs nothing that follows its capacity at its making, when the allocator serves fresh memory
 //! from the system without writing it. Whether it writes it depends on the allocator and the size:
 //! mimalloc version 3 does not for a page fresh from the system, and does for one it takes back
 //! before its purge; the allocator of the system writes a block of middle size at every request,
-//! fresh or taken back (measured on macOS, `docs/design/core.md` amendment 98; the other systems
+//! fresh or taken back (measured on macOS, `001-socle-du-moteur-et-reglages/amendements/096-des-mots-simples-a-zero-zeroed-u64-a-cote-des-atomiques.md`; the other systems
 //! not measured). Pages never written at any size are those of a `DirectBuffer`.
 
 use core::mem::size_of;

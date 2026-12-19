@@ -84,7 +84,7 @@ pub(crate) use command_line::fact_text;
 pub(crate) use meaning::{ListCapText, ValueReader};
 pub(crate) use text::json_value;
 // The one writer of a text quoted in JSON, which a window of settings that writes a value as the
-// command line gives it reads too (docs/design/editeur.md, amendment 19).
+// command line gives it reads too (`009-editeur`).
 pub use text::json_string;
 
 /// The identifier of the format of every file of settings, in its first key `format`.
@@ -106,7 +106,7 @@ pub(crate) const SELECT: &str = "select";
 /// format.
 pub(crate) const AUTO: &str = "auto";
 
-/// A fact written as an integer, from `--fact` as from `[match]` (amendment 15, point 6):
+/// A fact written as an integer, from `--fact` as from `[match]` (`001-socle-du-moteur-et-reglages/190-reglages-decision-015-validation.md`, point 6):
 /// within ±2⁵³, which a float holds exactly, so that it compares without loss; a count as
 /// such, a negative one as a real. `None` past.
 fn exact_fact_integer(value: i128) -> Option<FactValue> {
@@ -274,7 +274,7 @@ impl fmt::Display for SettingsFileError {
 
 impl std::error::Error for SettingsFileError {}
 
-/// The limits of a file of settings read as text (amendment 14, point 9): what a reader
+/// The limits of a file of settings read as text (`001-socle-du-moteur-et-reglages/189-reglages-decision-014-validation.md`, point 9): what a reader
 /// accepts before it reads a value, whatever the text. Their values are the settings
 /// `setting.file_max_depth` and `setting.file_max_bytes`, which the commands declare; these
 /// defaults are theirs.
@@ -479,7 +479,7 @@ fn unknown_name_message(index: &DeclIndex, own: &RegistrySettings, name: &str) -
 /// column counts characters, as an editor shows them; a byte-order mark that begins the text
 /// is no column. The readers ask the places in the order of the text: a cursor takes the count
 /// up where the last place left it, so that a text written on one line is read in a time
-/// linear in its size (amendment 15, point 1).
+/// linear in its size (`001-socle-du-moteur-et-reglages/190-reglages-decision-015-validation.md`, point 1).
 pub(crate) struct LineIndex<'t> {
     text: &'t str,
     starts: OnceCell<Vec<usize>>,

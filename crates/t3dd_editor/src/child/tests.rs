@@ -1,4 +1,4 @@
-//! The tests of the programs of the test images, time 1 and 2 (docs/design/mires.md, amendment 1,
+//! The tests of the programs of the test images, time 1 and 2 (`011-affichage-a-l-ecran-et-latence`,
 //! A1.12): each launches a program of its own, a short script that does what the program of the
 //! test image does (writes a PNG file at `--project`/`--file`) or fails as it may, and says the
 //! fault it catches.

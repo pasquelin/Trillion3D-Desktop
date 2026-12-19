@@ -19,7 +19,7 @@ pub const FORMS: [&str; 5] = [
 ];
 /// The wakes of part B: B1 to B3, then B1 on a flag (`B1F`) and the write of the flag alone
 /// (`B1F-store`, read by no comparison of Q-W4), measured in the same launches as B1
-/// (`frame.md` amendment 32 point 3).
+/// (`002-boucle-d-image` A32.3).
 pub const WAKES: [&str; 5] = [
     fields::B1,
     fields::B2,

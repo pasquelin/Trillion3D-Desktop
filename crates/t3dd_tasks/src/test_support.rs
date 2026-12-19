@@ -1,6 +1,6 @@
 //! What the tests of the crates that run work on a scheduler share, and nothing the crate ships
 //! (docs/regles/07-conventions-rust.md, the section on the test aids shared between crates;
-//! docs/design/ordonnanceur.md amendment 40 points 1 and 2, amendment 41 point 4; core.md
+//! `005-ordonnanceur-de-taches/amendements/040-l-audit-du-code-de-t3dd-tasks-et-de-t3dd-topology.md` points 1 and 2, amendment 41 point 4; core.md
 //! amendment 39 point 1): the configuration and the scheduler of the tests, the scheduler without
 //! workers, the port of end that keeps what comes back, the exclusive node of a closure and the
 //! one that finishes, the parallel nodes that do nothing, always panic or panic as they bind, a
@@ -8,12 +8,12 @@
 //! bound graph once installed, the traits of a task of the background of the frame family, and
 //! the threads without the timekeeper, each written once.
 //!
-//! Exception (1) of the rule, named by ordonnanceur.md amendment 40 point 1: the module is
+//! Exception (1) of the rule, named by `005-ordonnanceur-de-taches/amendements/040-l-audit-du-code-de-t3dd-tasks-et-de-t3dd-topology.md` point 1: the module is
 //! declared under `cfg(any(test, feature = "test-support"))` alone, and
 //! [`SchedulerConfig::for_tests`] with the constants it reads has only that condition, because
 //! the tests of `t3dd_gpu_metal` build their configuration by it under the profile
 //! `bridge-alloc`, which turns the debug assertions off to count the allocations, as they build
-//! the graph of the images themselves (docs/design/gpu.md amendment 34 line 4). Every other
+//! the graph of the images themselves (`010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md` line 4). Every other
 //! aid lives in `aids`, declared under the two barriers of the rule, and is re-exported here.
 
 use crate::{Count, SchedulerConfig, TaskSettings};
@@ -33,9 +33,9 @@ const TEST_STACK_BYTES: usize = 256 << 10;
 /// Fixed (structure): the first arena of a task of a scheduler of the tests.
 const TEST_ARENA_BYTES: usize = 64 << 10;
 
-// Exception (1) of the rule (ordonnanceur.md amendment 40 point 1): under the barrier of the
+// Exception (1) of the rule (`005-ordonnanceur-de-taches/amendements/040-l-audit-du-code-de-t3dd-tasks-et-de-t3dd-topology.md` point 1): under the barrier of the
 // module alone, for the profile `bridge-alloc`, without debug assertions, under which the tests
-// of `t3dd_gpu_metal` build their scheduler by it (gpu.md amendment 34 line 4).
+// of `t3dd_gpu_metal` build their scheduler by it (`010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md` line 4).
 impl SchedulerConfig {
     /// The configuration of a scheduler of the tests: the speed probe off, `frame` workers of
     /// frame and `service` of service and no waited worker (`task.waited_workers`, a test of

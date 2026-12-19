@@ -1166,7 +1166,7 @@ fn present_reload_recreates_surfaces_in_kept_windows() {
 /// A new value of `present.layer_images` waits for the surfaces (`docs/design/core.md`
 /// amendment 52 point 9): the thread makes its surface again with the images asked at a turn
 /// without an image waiting, which may come while the card still holds an image in flight (the
-/// rule looks at the image waiting only, `docs/design/presentation.md` amendment 25 line 12 (g));
+/// rule looks at the image waiting only, `011-affichage-a-l-ecran-et-latence/amendements/025-ce-que-le-premier-resultat-visible-exemple-l1-demande.md` line 12 (g));
 /// only once the surface is made again does the module say the surfaces reloaded, the value
 /// running from the next lot. At each lot, the card held or free: the value that runs runs on a
 /// surface of three images; the value that waits waits on a surface of two or three. The value
@@ -1871,7 +1871,7 @@ fn resize_never_waits_for_gpu_idle() {
 }
 
 /// `the_card_of_the_display_is_read_with_the_surface` (`docs/design/presentation.md` §3.8,
-/// amendment 24; `gpu.md` amendment 50): as the surface of a window is made, the card of the
+/// amendment 24; `010-carte-graphique/amendements/049-le-crochet-d-essai-d-un-appareil-sans-veilleur.md`): as the surface of a window is made, the card of the
 /// display the system gives the window is read by the identifier of that display: a card whose
 /// listing says it drives the display of the tests says `this_device`; one that cannot say,
 /// `not_said`. Faults seen failing: the card never read (`unread`); the display of the mode of

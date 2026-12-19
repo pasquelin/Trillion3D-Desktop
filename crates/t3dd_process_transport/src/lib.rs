@@ -1,4 +1,4 @@
-//! The transport of a command provider by a child process (docs/design/core.md, amendment 74).
+//! The transport of a command provider by a child process (`001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md`).
 //!
 //! A program that federates a provider outside it (the tool `t3dd`, the editor) launches it as a
 //! child process for each call: `provider_declaration` makes the provider, served by a
@@ -14,13 +14,13 @@
 //! - **The settings are read again at each call**, through `LaunchSource`; the crate declares
 //!   none, and publishes their bounds, written once.
 //!
-//! The option `runs` adds the one-shot launches of a program (`ToolRuns`, amendment 90, point 8):
+//! The option `runs` adds the one-shot launches of a program (`ToolRuns`, `007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md`, point 8):
 //! a compiler of shaders, a program launched in the foreground; over the same tree and wait, each
 //! launch returns at once, its whole tree stopped at its deadline, at its cancel, at the end of its
 //! leader and with its owner, its end seen by one thread for every end.
 //!
 //! Without an option, only the wait without reaping (`wait_for_end_unreaped`, under Unix) and the
-//! search of a program in the path (`programs_on_path`, amendment 90, point 11) are built, which
+//! search of a program in the path (`programs_on_path`, `007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md`, point 11) are built, which
 //! the tooling takes.
 //!
 //! A crate of the tools (`kind = "tool"`): no game links it.

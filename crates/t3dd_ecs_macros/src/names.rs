@@ -9,7 +9,7 @@ use syn::spanned::Spanned;
 use syn::{DeriveInput, GenericArgument, Lifetime, PathArguments, Type, TypeParamBound};
 
 // A key given once and a key without value, read as every crate of macros reads them, with
-// the same message for the same fault (docs/design/workspace.md amendment 33).
+// the same message for the same fault (`008-modules-et-compilation/amendements/032-audit-des-macros-et-des-aides-d-outillage.md`).
 pub(crate) use t3dd_macro_support::{flag, flag_at, refuse_twice};
 
 /// Whether `text` is one segment of a name: `[a-z][a-z0-9_]*`, the engine's own rule

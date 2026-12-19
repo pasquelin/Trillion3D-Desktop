@@ -1,5 +1,5 @@
 //! Where a worker is placed (docs/design/ordonnanceur.md §3.4, `task.pin_workers`;
-//! amendment 5, point 10): the units each worker is given by the rule, a pure function, and
+//! `005-ordonnanceur-de-taches/amendements/005-ce-que-l-ecriture-de-l2-a-trouve.md`, point 10): the units each worker is given by the rule, a pure function, and
 //! the call that fixes the calling thread to them. Under Linux and Android, by `rustix`
 //! (`sched_setaffinity` of the calling thread); under Windows, by `gdt-cpus`, the only safe
 //! interface that crosses the groups of 64 processors (soft affinity). macOS, iOS and the

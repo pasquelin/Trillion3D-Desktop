@@ -1,10 +1,10 @@
-//! The worlds whose graph of steps the host builds (`docs/design/ecs.md` amendment 57,
-//! `docs/design/core.md` amendment 54): the main world, held from the recipe of the launch, and
+//! The worlds whose graph of steps the host builds (`004-monde-entites-et-composants` 57.1,
+//! `001-socle-du-moteur-et-reglages/amendements/052-un-seul-circuit-de-recette-de-compilation-d-installation.md`): the main world, held from the recipe of the launch, and
 //! each world other than the main one held since its birth. One circuit for every world: node S3
 //! fills one kind of recipe (`GraphRecipe`) for any of them and posts it in the one place of the
 //! board; the facade compiles it, carries its graphs to the lot of the track of its world, and
 //! tells the host their fate by the identity of the recipe, which names the world. A world other
-//! than the main one runs no system of a module (amendment 25 point 74): its recipe holds none,
+//! than the main one runs no system of a module (`001-socle-du-moteur-et-reglages/amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md` point 74): its recipe holds none,
 //! and only its graph of steps is compiled.
 
 use core::sync::atomic::Ordering;
@@ -56,7 +56,7 @@ pub(super) struct HeldWorld {
     /// Held at its birth with the target its graphs were compiled for, maybe some time before:
     /// node S3 compares it once with the registry — the counts of passes, and the mode of
     /// authority its track resolves, a named track's own files included — and makes its recipe
-    /// due if either moved since (`docs/design/core.md` amendment 59).
+    /// due if either moved since (`001-socle-du-moteur-et-reglages/amendements/057-la-facade-fait-naitre-le-monde-d-une-piste-et-le-lache.md`).
     pub(super) check: bool,
 }
 
@@ -187,7 +187,7 @@ impl ModuleHost {
     /// compiled for `target`: from now on, a wait for a new graph of steps of its track, or a
     /// common value that changes a count of passes it reads, compiles its graph again by the
     /// circuit of the main world, and no common value is said in force before its graph holds it
-    /// (`docs/design/ecs.md` amendment 57). Called again for the same track, the target is
+    /// (`004-monde-entites-et-composants` 57.1). Called again for the same track, the target is
     /// replaced: a world made again at that place. By the facade, at the birth of a world, with
     /// the target of the graphs of its birth (the lot `mondes-naissances`); off the frame: the
     /// room of its counts and of its place among the worlds is made here, once.
@@ -239,7 +239,7 @@ impl ModuleHost {
     }
 
     /// The target of the graphs of a world being born of the identity `world`, under the mode of
-    /// authority `authority` its rules give it (`docs/design/core.md` amendment 59): the types
+    /// authority `authority` its rules give it (`001-socle-du-moteur-et-reglages/amendements/057-la-facade-fait-naitre-le-monde-d-une-piste-et-le-lache.md`): the types
     /// and the index of the settings of the main world, and the counts of passes its last recipe
     /// read — a world born runs no system of a module, so the counts of the systems every world
     /// brings are among them. The facade compiles the graphs of the birth for it, then holds the
@@ -259,7 +259,7 @@ impl ModuleHost {
 
     /// Lets go of the world of `track`, its track ended: its waits hold back no `Reloaded` any
     /// more, and the fate of its recipes out reaches nothing. The facade drops its graphs
-    /// (`docs/design/core.md` amendment 54 point 1). Nothing for a world not held.
+    /// (`001-socle-du-moteur-et-reglages/amendements/052-un-seul-circuit-de-recette-de-compilation-d-installation.md` point 1). Nothing for a world not held.
     pub fn release_world_graph(&mut self, track: TrackId) {
         self.worlds.retain(|world| world.track != Some(track));
         self.worlds_version = self.worlds_version.wrapping_add(1);

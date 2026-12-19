@@ -573,7 +573,7 @@ impl Document {
     ) -> Result<(), DocumentError> {
         match self.row_of(at, key) {
             // Over a value of the type, written in place: no value made, a text or a list
-            // keeping its room (docs/design/ecs.md amendment 80); the references it names are
+            // keeping its room (`004-monde-entites-et-composants` 80.1); the references it names are
             // read again.
             Some(old)
                 if self
@@ -2482,7 +2482,7 @@ pub(crate) mod tests {
 
     /// A column keeps, from the freeze, whether a value of its type can hold a reference: yes
     /// for a type that holds a handle, no for a type of numbers; and a copy of a subtree, which
-    /// reads it in the column, points the reference to the copy (amendment 23 point 2).
+    /// reads it in the column, points the reference to the copy (`004-monde-entites-et-composants` 23.2).
     #[test]
     fn a_column_knows_from_the_freeze_whether_it_holds_references() -> Outcome {
         let types = things()?;
@@ -2529,7 +2529,7 @@ pub(crate) mod tests {
 
     /// A field that holds the handle of an entity is a reference as a `RawHandle` is: its
     /// value enters the index of who refers to whom, and a retargeting finds and changes it
-    /// (amendment 25 point 6).
+    /// (`004-monde-entites-et-composants` 25.6).
     #[test]
     fn an_entity_handle_field_is_seen_by_the_referrers() -> Outcome {
         let types = types_of(&[&HOLDERS])?;
@@ -2582,7 +2582,7 @@ pub(crate) mod tests {
     const STRAND_SAMPLES: u16 = 1_000;
 
     /// A copy of a subtree renumbers the handle of a value that holds a thousand numbers
-    /// beside it, through the judged walk, and leaves the numbers as they were (amendment 23
+    /// beside it, through the judged walk, and leaves the numbers as they were (`004-monde-entites-et-composants` 23.1
     /// point 3).
     #[test]
     fn a_subtree_copy_renumbers_a_handle_beside_a_list_of_numbers() -> Outcome {
@@ -2648,7 +2648,7 @@ pub(crate) mod tests {
     }
 
     /// A value whose reference lies deeper than a path can name is refused whole by
-    /// `set_component`, before anything changes (`ecs.md` amendment 34 point 13): 16 values
+    /// `set_component`, before anything changes (`004-monde-entites-et-composants` 34.13): 16 values
     /// down, 33 bytes, refused, the object without the component; 15 values down, 31 bytes,
     /// taken, and its reference counted in the index.
     #[test]
@@ -2683,7 +2683,7 @@ pub(crate) mod tests {
     }
 
     /// A retargeting reads every value it would change before it writes one (`ecs.md`
-    /// amendment 34 point 13, the promise of `retarget_references`): a value whose reference
+    /// `004-monde-entites-et-composants` 34.13, the promise of `retarget_references`): a value whose reference
     /// lies deeper than a path can name, put in the document past `set_component` between two
     /// values that name the same target (so that one of them comes first, in whatever order
     /// the index gives them), refuses the whole retargeting, and both still name the target.

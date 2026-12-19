@@ -4420,7 +4420,7 @@ mod measure {
     /// and its ground may take, drawn on one thread band after band as the view draws it, in
     /// milliseconds, its kernel that of the settings: plain, then tinted by the faded lines. A
     /// guard of this test run by its name, not a measure: not measured in calm, to be measured by
-    /// the conductor before the merge (docs/design/editeur.md, amendment 26, point 6), and these
+    /// the conductor before the merge (`009-editeur`), and these
     /// bounds set from that measure.
     const FLOOR_FULL_SCREEN_MOST_MS: f64 = 7.0;
     const FLOOR_TINTED_FULL_SCREEN_MOST_MS: f64 = 9.0;

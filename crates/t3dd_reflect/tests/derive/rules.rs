@@ -1,5 +1,5 @@
 //! The rules of the derivation that the review of `ecs-L2` set (docs/design/ecs.md,
-//! amendment 9): bounds through a wrapper, starting values field by field, variants of
+//! `004-monde-entites-et-composants` 9.1): bounds through a wrapper, starting values field by field, variants of
 //! several fields without a starting value, names in `snake_case`, defaults that name `Self`.
 
 use t3dd_base::RawHandle;
@@ -154,7 +154,7 @@ fn a_variant_of_several_fields_without_starting_values_is_adopted() -> Outcome {
     let (a, b) = (handle_at(1), handle_at(2));
     let pair = Tie::Pair { a, b };
     // The reader enters a variant at the starting values of its fields, and refuses this one,
-    // `NoDefault` (the rule of the reader, docs/design/ecs.md amendment 2, point 11); the
+    // `NoDefault` (the rule of the reader, `004-monde-entites-et-composants` 2.11); the
     // value read into, a variant that holds data, is left as it was.
     let (a_text, b_text) = (a.to_string(), b.to_string());
     let mut tie = Tie::Counted(7);

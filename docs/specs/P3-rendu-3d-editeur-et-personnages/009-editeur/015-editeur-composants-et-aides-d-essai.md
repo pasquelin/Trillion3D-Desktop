@@ -82,7 +82,7 @@ La ligne E1b du §14.1 renvoie à ce point ; son critère de fin gagne les cinq 
 
 ## Les trois composants du calibreur : les volets d'un onglet, le volet d'une image reçue, la courbe d'un compte
 
-**1. Ce que le lot livre, et d'où il vient.** Les trois composants que `mires.md`, amendement 1, A1.12
+**1. Ce que le lot livre, et d'où il vient.** Les trois composants que `011-affichage-a-l-ecran-et-latence`, A1.12
 (« Composants ») demande à `t3dd_controls` avant le temps 0 du calibreur, et que le §3.12 et la ligne
 `composants-calibreur` de la file unique (§14.2, rang 3) donnent à ce lot : la division d'un onglet en
 un à quatre volets (A1.2 C), le volet qui montre une image reçue (A1.2 D et H), la courbe d'un compte sur
@@ -347,8 +347,7 @@ valeurs en dur n'admet que les sortes `math`, `format`, `standard` et `structure
 réglage, et la doc de `PaneSplit::new` le dit ; chaque conversion `as` qui reste porte sa phrase
 d'invariant ; le tableau de `widgets.rs` cite `prepare`, `set_layout`, `set_share` et `focus` ; la doc
 des deux modules dit qu'un « volet » est ici une part d'un onglet, pas une fenêtre du système
-(`t3dd_editor/src/panes.rs`). Le lot attendait, pour sa fusion, l'accord du mainteneur sur `mires.md`
-amendement 1 (dit par la conformité, porté par l'agent qui conduit) : il est donné, questionnaire du
+(`t3dd_editor/src/panes.rs`). Le lot attendait, pour sa fusion, l'accord du mainteneur sur `011-affichage-a-l-ecran-et-latence` (dit par la conformité, porté par l'agent qui conduit) : il est donné, questionnaire du
 2026-12-12 (DEC-315).
 
 **Repris à la reprise du lot (2026-12-12).** `develop` fusionné dans la branche (les décision intégrée 16 et

@@ -896,7 +896,7 @@ impl PassSetBuilder {
     }
 
     /// Opens the declaration of the pass `name`; its code is given last, by `PassDecl::record`
-    /// (`render-graph.md` amendment 1 point 1: the code knows the tokens of its uses).
+    /// (`012-graphe-de-rendu`: the code knows the tokens of its uses).
     pub fn pass(&mut self, name: NameKey) -> PassDecl<'_> {
         let taken = self.set.passes.iter().any(|pass| pass.name == name);
         let rank = self.next_rank(name, taken, self.set.passes.len());

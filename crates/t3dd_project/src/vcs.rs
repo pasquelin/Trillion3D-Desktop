@@ -28,7 +28,7 @@ use crate::programs::{finished, program_failed};
 use crate::writer::ProjectWriter;
 
 // The settings of the preparation for git, declared with the form of a pattern they check
-// (docs/design/core.md, amendment 73, point 3).
+// (`001-socle-du-moteur-et-reglages/amendements/071-les-reglages-project-declares-dans-une-crate-qu-un-hote-lie.md`, point 3).
 pub(crate) use t3dd_project_settings::VcsSettings;
 
 /// Fixed (format): the documents a merge driver of the engine merges, wherever they are in
@@ -80,7 +80,7 @@ const CONFIG_SEPARATOR: char = ' ';
 /// which ends a pattern, or a double quote or the mark of a comment at its head), between
 /// double quotes, the quote and the backslash escaped in the manner of C (git reads a
 /// pattern that starts with a double quote so, `gitattributes(5)`, git 2.54;
-/// docs/design/core.md, amendment 24, point 40). A backslash or a double quote elsewhere is
+/// `001-socle-du-moteur-et-reglages/amendements/023-l-audit-tout-est-reglable-du-socle-et-du-projet.md`, point 40). A backslash or a double quote elsewhere is
 /// read as it is: such a pattern is written as before. A pattern holds no control character:
 /// none other needs an escape.
 fn attribute_pattern(pattern: &str) -> Cow<'_, str> {
@@ -111,7 +111,7 @@ static PATTERN_TEMPLATE: MessageTemplate = MessageTemplate::checked(
 
 /// Refuses, as the check of the set does, a pattern of git empty or of more than one line,
 /// or a pattern git would not read as written, for code that hands these values in without a
-/// registry: nothing is written with it (docs/design/core.md, amendment 73, point 4).
+/// registry: nothing is written with it (`001-socle-du-moteur-et-reglages/amendements/071-les-reglages-project-declares-dans-une-crate-qu-un-hote-lie.md`, point 4).
 pub(crate) fn check_vcs_settings(settings: &VcsSettings) -> Result<(), EngineError> {
     match settings.pattern_fault() {
         None => Ok(()),
@@ -326,7 +326,7 @@ impl Git<'_> {
 
     /// Whether the project is in a repository: its own, or one that holds it and does not
     /// ignore it. A project that the repository around it ignores is in none: it gets its
-    /// own (docs/design/core.md, amendment 14, point 18).
+    /// own (`001-socle-du-moteur-et-reglages/amendements/013-ce-que-core-l8-le-projet-a-precise.md`, point 18).
     fn is_in_repository(&self) -> Result<bool, EngineError> {
         let Some(top) = self.ask(&["rev-parse", "--show-toplevel"])? else {
             return Ok(false);

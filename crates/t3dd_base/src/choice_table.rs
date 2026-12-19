@@ -1,4 +1,4 @@
-//! The one writing of the table of a closed choice (`docs/design/core.md` amendment 78): its
+//! The one writing of the table of a closed choice (`001-socle-du-moteur-et-reglages/amendements/076-les-choix-fermes-d-une-crate-basse-tenus-par-leur-crate.md`): its
 //! variants listed once, and the rank of each, checked against the enumeration by the compiler.
 
 /// Fixed (structure): the most variants a closed choice holds, so that every rank fits a byte

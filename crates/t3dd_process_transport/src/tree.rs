@@ -2,7 +2,7 @@
 //! 74, point 7): a group of its own under Unix, a job object under Windows; its last signal, its
 //! reaping, and the guard (`TreeHeld`) whose destruction stops and reaps a tree a fallen thread
 //! left in flight. Without a group or a job, nothing is launched. The one-shot launches of the
-//! option `runs` take the same tree under Unix (amendment 90, point 8 (i)); under Windows, theirs
+//! option `runs` take the same tree under Unix (`007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md`, point 8 (i)); under Windows, theirs
 //! is the job of `process-wrap` over `tokio` (`crate::runs`).
 
 #[cfg(unix)]

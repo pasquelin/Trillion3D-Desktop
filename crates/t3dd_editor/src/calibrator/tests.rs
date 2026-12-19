@@ -1,4 +1,4 @@
-//! The tests of the calibrator, time 0 and 2 (docs/design/mires.md, amendment 1, A1.12): each says
+//! The tests of the calibrator, time 0 and 2 (`011-affichage-a-l-ecran-et-latence`, A1.12): each says
 //! the fault it catches.
 
 use super::*;

@@ -43,7 +43,7 @@ pub enum SettingValue {
     /// (`named:<key>`). Its text is made only when a command reads it.
     Key(PackedKey),
     /// A name key of the foundation (`NameKey`), kept in place the same way: what names a
-    /// stage or an output (`docs/design/reglages.md`, amendment 19, point 45 (b)).
+    /// stage or an output (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 45 (b)).
     NameKey(PackedKey),
     /// A text.
     Text(Box<str>),
@@ -238,7 +238,7 @@ impl std::error::Error for KindMismatch {}
 
 /// A type a field of a set of settings may have: the closed list of `docs/design/reglages.md`
 /// §3.3. The derivation writes a field through it; no other type is admitted, a structure of
-/// settings nested in a set neither (amendment 19, points 45 (a), 55 (e)).
+/// settings nested in a set neither (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 45 (a), 55 (e)).
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a type a setting may have",
     label = "a field of a set of settings",

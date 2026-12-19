@@ -1,4 +1,4 @@
-//! The calibrator of the test scenes (docs/design/mires.md, amendment 1; docs/design/editeur.md
+//! The calibrator of the test scenes (`011-affichage-a-l-ecran-et-latence`; docs/design/editeur.md
 //! §3.12, step 7): the submenu Tools › Debug, the tab « Test scene calibrator » among the
 //! documents, split in one to four panes, and the windows of their own of the views past them.
 //!
@@ -296,7 +296,7 @@ const VIEWS_ROOM: usize = MOST_PANES * crate::numbers::TWICE_USIZE;
 /// Fixed (structure): the tools of the head of a pane, before the button that closes it: launch
 /// again (a test image only), the settings it judges. The button that puts a view in a window of
 /// its own comes with that window (its command, `editor.calibrator.view.move`, is there already:
-/// docs/design/editeur.md, amendment 23).
+/// `009-editeur`).
 const PANE_TOOLS: usize = 2;
 
 /// Fixed (structure): the order the columns of the list of the test scenes are let go in when it
@@ -754,7 +754,7 @@ pub(crate) struct CalibratorShown {
     pub(crate) layouts: Segmented,
     /// Its words, measured once for a language and a look.
     measured: Option<Measured>,
-    /// The views waiting for their window of their own (docs/design/editeur.md, amendment 23,
+    /// The views waiting for their window of their own (`009-editeur`,
     /// point 10): the first of them and how many, and the line that says so, written when they
     /// change.
     waiting: Option<(u32, usize)>,

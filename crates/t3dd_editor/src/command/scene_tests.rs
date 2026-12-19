@@ -1,5 +1,5 @@
 //! The commands of the document of the scene, called as a terminal calls them
-//! (docs/design/editeur.md, amendment 27 point 10): open, save, save under a name, read its state,
+//! (`009-editeur`): open, save, save under a name, read its state,
 //! and the refusals of what would lose changes not saved.
 
 use super::codes;

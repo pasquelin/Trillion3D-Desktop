@@ -165,15 +165,15 @@ rien par image. **Suivi** : `bench/pacing` (C-6) relève les intervalles affich�
 
 **Ce qui compte comme « quelque chose de neuf à montrer »**, et **une seule route pour la
 demande d'image du système**. **Ce qui est neuf se décide au conducteur, à un seul endroit**
-(`frame.md` amendement 22 point 2, à partir du critère de `conductor/cycle.rs`) : une demande
+(`002-boucle-d-image` A22.2, à partir du critère de `conductor/cycle.rs`) : une demande
 (`redraw`), une piste montrée éveillée, un instant affiché qui n'a pas rejoint le dernier pas
-publié **qui a changé quelque chose** (`frame.md` amendement 22 point 10 (b) : une piste éveillée qui
+publié **qui a changé quelque chose** (`002-boucle-d-image` A22.10 (b) : une piste éveillée qui
 ne change rien de publié ne fait plus dessiner), une entrée pour l'image, une activité de sortie tenue
 (`OutputActivity`). `image_due` de `PresentStage` ne juge pas la nouveauté : **tant que son signal
 tourne**, il rend une demande d'image à **chaque** rafraîchissement que l'écran et la borne des images
 en vol permettent, et le conducteur ne la lance que s'il y a du neuf (amendement [`010-les-retouches-demandees-par-la-conformite-du-controle`](amendements/010-les-retouches-demandees-par-la-conformite-du-controle.md)) ; au premier refus
 faute de neuf, le conducteur met l'étage au repos et le signal s'arrête (« Le repos de l'étage »,
-ci-dessous, amendement [`011-les-retouches-de-la-seconde-conformite-du-controle-des-specs`](amendements/011-les-retouches-de-la-seconde-conformite-du-controle-des-specs.md)). Un jeu à 120 pas par seconde sur un écran à 240 Hz dessine donc à 240. La route est **celle de `frame.md`**, écrite par son amendement 13, point 91 (la
+ci-dessous, amendement [`011-les-retouches-de-la-seconde-conformite-du-controle-des-specs`](amendements/011-les-retouches-de-la-seconde-conformite-du-controle-des-specs.md)). Un jeu à 120 pas par seconde sur un écran à 240 Hz dessine donc à 240. La route est **celle de `frame.md`**, écrite par son `002-boucle-d-image` A13.91 (la
 demande de ce design, tenue ; lot `frame-demande-image`), et aucune autre :
 
 1. **Qui demande, et par quel appel.** `frame.md` tient la table des demandes (`ImageRequests` :
@@ -189,7 +189,7 @@ demande de ce design, tenue ; lot `frame-demande-image`), et aucune autre :
      rend `add_output_stage`), depuis le fil principal (une
      exposition après une occultation, un changement de taille ou d'échelle, un changement d'écran)
      ou depuis le fil de présentation (une surface recréée) ;
-   - **la carte graphique** (`gpu.md`, amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](../010-carte-graphique/amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md), ligne 11, et amendement 3, ligne 5) :
+   - **la carte graphique** (`gpu.md`, amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](../010-carte-graphique/amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md), ligne 11, et `002-boucle-d-image` A3, ligne 5) :
      `ImageRequestHandle::request_all()`, appelée par `gpu-L3` depuis le point de service qui a
      rendu prête une ressource, **au plus une fois par point de service** ;
    - **la présentation elle-même** (amendement [`010-les-retouches-demandees-par-la-conformite-du-controle`](amendements/010-les-retouches-demandees-par-la-conformite-du-controle.md)) : `request(stage)` à chaque changement de
@@ -233,7 +233,7 @@ d'affichage et le chorégraphe sont **mis en pause** quand l'étage est au repos
 réveille encore au repos, et pourquoi, est la table « Les réveils au repos » du §6 ; tout le reste dort.
 
 **Le repos de l'étage : qui l'y met, qui l'en sort, par quel signal** (amendement [`011-les-retouches-de-la-seconde-conformite-du-controle-des-specs`](amendements/011-les-retouches-de-la-seconde-conformite-du-controle-des-specs.md) ; la part du
-conducteur est `frame.md` amendement 22 point 10 (a)).
+conducteur est `002-boucle-d-image` A22.10 (a)).
 1. **Le conducteur décide seul.** Il juge le neuf ; quand il refuse faute de neuf une image que
    `image_due` rendait due, il appelle une fois `PresentStage::rest(true)` ; au premier neuf qu'il voit
    pour un étage au repos (un pas publié qui a changé quelque chose pour une piste montrée, une entrée
@@ -252,7 +252,7 @@ conducteur est `frame.md` amendement 22 point 10 (a)).
    lien d'affichage ; ailleurs, l'échéance qu'il visait) : la première image après le repos attend
    le signal repris et un départ calculé sur lui, jamais un drapeau levé avant la pause ni une heure
    du lien d'avant ; **une heure datée tenue n'est jamais retirée par `rest(true)`** : l'étage la
-   garde, et son signal reste en `dated` (`frame.md` amendement 22 point 13) (amendement 12, point 23 ; `frame.md` amendement 22 point 10 (a) ; essai
+   garde, et son signal reste en `dated` (`002-boucle-d-image` A22.13) (amendement 12, point 23 ; `002-boucle-d-image` A22.10 (a) ; essai
    `first_image_after_rest_within_one_period`, qui pose un drapeau levé juste avant la pause et
    vérifie que la première image part sur le signal repris).
 3. **Le fil applique, le fil principal pose.** En `running`, le fil lève le drapeau de départ à chaque
@@ -271,9 +271,9 @@ conducteur est `frame.md` amendement 22 point 10 (a)).
 5. **Coût.** Au repos : rien (le conducteur dort, le fil est garé sans délai, le lien en pause).
    À chaque passage : un appel, une écriture atomique, un `unpark`, et sous Apple une demande au fil
    principal. La reprise réelle passe par le fil principal puis par le prochain rappel du lien : son
-   délai est `[à vérifier : B6, « première image après repos »]` (`frame.md` amendement 22 point 4).
+   délai est `[à vérifier : B6, « première image après repos »]` (`002-boucle-d-image` A22.4).
 
-**L'image d'une heure donnée** (`frame.md` amendement 22 point 10 (c) ; une vidéo, un curseur qui
+**L'image d'une heure donnée** (`002-boucle-d-image` A22.10 (c) ; une vidéo, un curseur qui
 clignote). `PresentStage::system_image_requested_at(display_at)` garde l'heure la plus proche, dans son
 état et dans le mot d'état. Le rafraîchissement dû est **le premier dont l'heure d'affichage visée V
 vérifie V ≥ display_at − la moitié de la période** : `image_due` y rend une demande avec `redraw`, et

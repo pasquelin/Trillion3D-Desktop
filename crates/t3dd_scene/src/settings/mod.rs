@@ -1,7 +1,7 @@
 //! The settings of the scene, each declared once with its default and its bounds, by the
-//! derivation of `t3dd_settings` (docs/design/scene.md §9, amendment 19).
+//! derivation of `t3dd_settings` (docs/design/scene.md §9, `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`).
 //!
-//! One file per lot that declares (docs/design/reglages.md amendment 19 point 13): a
+//! One file per lot that declares (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md` point 13): a
 //! declaration is born with its reader, and no file is shared between two lots.
 //!
 //! - `document`: the settings the merged lots read (lot levee-scene), `SceneDocumentSettings`;

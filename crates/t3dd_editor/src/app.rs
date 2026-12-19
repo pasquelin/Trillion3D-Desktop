@@ -376,7 +376,7 @@ pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
     };
     // The host of the engine, started first, on its thread: it reads the machine and the files of
     // the project while the loop, the journal and the window open; joined before the first image
-    // (docs/design/editeur-reglages.md, amendment 1 point 5). The command line is one of the
+    // (`009-editeur`). The command line is one of the
     // sources of its settings (`--set`).
     let wake = crate::engine_host::HostWake::new();
     // The self-test never reads nor writes the files of the person: the folders of the person given
@@ -1179,7 +1179,7 @@ struct Running {
     project_seen: u64,
     project_reading: Option<ProjectReading>,
     /// The thread that reads and writes the files of the scenes, started at the first file asked
-    /// (docs/design/editeur.md, amendment 27), and what is followed of one gone.
+    /// (`009-editeur`), and what is followed of one gone.
     scenes: crate::scene_thread::SceneThread,
     /// What is held for a close: the calls sent for it, the saving it waits for, the questions
     /// asked first.
@@ -3526,7 +3526,7 @@ impl Running {
 
     /// What the thread that reads the folder of a project answered, if it did: the file browser
     /// shows the project, and `editor.project.path` is written for it (the host starts on it at
-    /// the next opening, docs/design/editeur-reglages.md amendment 2 point 13); or the log says
+    /// the next opening, `009-editeur`); or the log says
     /// why it is refused; a folder no longer there leaves the projects opened, by its command, as
     /// the menus « Open Recent » of the systems forget it. A thread that ended without an answer (a
     /// panic) is refused in the log, and the next ask is read.
@@ -9093,7 +9093,7 @@ impl App {
         // The window of the system and the device, opened hidden while the host of the engine
         // starts, at the size the command line gives (else the declared one); its size, its state
         // and its title as the host gives them are put once it is joined, before it shows: nothing
-        // moves on the screen (docs/design/editeur-reglages.md, amendment 2 point 4).
+        // moves on the screen (`009-editeur`).
         let attributes = opening_size(Window::default_attributes(), &self.options)
             .with_title(TITLE.text(self.options.language.unwrap_or_else(Language::of_system)))
             .with_resizable(true)
@@ -11476,7 +11476,7 @@ impl App {
         };
         let files = std::mem::take(&mut running.scenes);
         ClosingFiles::begin(&mut running.session, files, start);
-        // The last boundaries of the main track first (core.md amendment 68, point 6 (iv)): the calls
+        // The last boundaries of the main track first (`001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md`, point 6 (iv)): the calls
         // of a terminal or an agent still waiting are played on the session, a panel opened among
         // them, before the layout and the preferences are written; what still waits past the bound
         // is answered by the closing of the track.
@@ -11521,7 +11521,7 @@ impl App {
         }
         // The host of the engine stopped in its order: what the files of the person wait for is
         // written before it returns (`engine.stop.user_files_budget_ms`). The main track the
-        // session holds is let go first (core.md amendment 68, point 6 (iv)): played on no world
+        // session holds is let go first (`001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md`, point 6 (iv)): played on no world
         // while the window waits, what it asked of the host crosses it (docs/design/editeur.md,
         // step 3); then it is closed, before the host is told to stop.
         let host_wait = self.options.host_wait();
@@ -12555,7 +12555,7 @@ impl ApplicationHandler<Wake> for App {
         // The calls that reached the main track from another thread (a terminal, an agent, the
         // service, whose call woke the loop) or that the window deposited outside of an image:
         // played at once, without waiting for an image nor asking one; an image is asked only when
-        // a call was applied or answered, for what it changed to show (core.md amendment 68,
+        // a call was applied or answered, for what it changed to show (`001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md`,
         // point 6 (iii)). One atomic read when none waits.
         if let Some(running) = self.running.as_mut()
             && !running.woken

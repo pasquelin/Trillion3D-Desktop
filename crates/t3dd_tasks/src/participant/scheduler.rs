@@ -1362,7 +1362,7 @@ fn wait_for_service_workers(shared: &Shared, count: u32) -> Option<Nanos> {
 /// left since (`waited_entered_gone`) —, or left: those still alive at most (`waited_live`); a
 /// worker that came then left never stands for one that has not come yet. In what is left of
 /// the bound of the wait begun at `started`
-/// (`ordonnanceur.md` amendment 56, which precises amendment 53). The first work a person waits
+/// (`005-ordonnanceur-de-taches/amendements/056-les-preparations-du-lancement-sont-du-travail-attendu.md`, which precises amendment 53). The first work a person waits
 /// for — the preparations of the launch — then finds a waited worker in its turns. Past the
 /// bound, the start goes on and says so once to the journal; a waited worker that left is no
 /// reason to say anything.
@@ -1503,12 +1503,12 @@ impl Scheduler {
         )?;
         let counts = resolved.counts;
         // The participants judged are taken as they are: nothing raises them. The waited workers
-        // asked each hold a place of their own beside them (`ordonnanceur.md` amendment 46), as
+        // asked each hold a place of their own beside them (`005-ordonnanceur-de-taches/amendements/046-l-ouvrier-de-l-attente-tel-que-le-lot-15-l-ecrit.md`), as
         // the places kept below: never one the rule of the numbers gives to the two families.
         let families = participants as usize + config.waited_workers as usize;
         // The places of the helpers of preparation, after them: two sets of the most helpers
         // `task.preparation.max_helpers` asks, `P` at least — none where no thread can be made
-        // (`ordonnanceur.md` amendment 72 point 4).
+        // (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 4).
         let helpers_per_set = if provider.max_threads() == 0 {
             0
         } else {
@@ -1993,7 +1993,7 @@ impl Scheduler {
     }
 
     /// Attaches the calling thread, which holds the attachment of a conductor, a second time as a
-    /// `Participant` named `name`, to play what has no worker (`frame.md` amendment 34): on the
+    /// `Participant` named `name`, to play what has no worker (`002-boucle-d-image` A34): on the
     /// place of participant kept for it, out of the count of `task.attached_participants_max`,
     /// so that a conductor without a worker of a family always finds one; that place taken (a
     /// second conductor on the same scheduler), on a place of the attached threads.
@@ -2023,7 +2023,7 @@ impl Scheduler {
         crate::threads::spawn_dedicated(&self.shared, spec, body)
     }
 
-    /// Opens a window of preparation of `kind` (`ordonnanceur.md` amendment 72 point 2): while one
+    /// Opens a window of preparation of `kind` (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 2): while one
     /// is open, the steps of preparation are taken by the workers of service and by the helpers
     /// of preparation, every hardware thread at the screen of loading. A second opening during an
     /// open window counts one more on the same window, the strictest kind winning; the window
@@ -2541,7 +2541,7 @@ pub(crate) fn close_frame_run(shared: &Shared) {
         crate::preparation::at_run_end(shared);
     }
     // Without a worker of service, the indivisible steps posted during the run are an attached
-    // participant's again (`core.md` amendment 88 point 1): after the same barrier, facing the
+    // participant's again (`001-socle-du-moteur-et-reglages/amendements/086-les-choix-du-lot-core-travail-de-fond-une-etagere-reservee.md` point 1): after the same barrier, facing the
     // post of such a step (its token pushed, a barrier, the runs read), one of the two wakes it.
     // So are the steps of preparation, within the bound of memory (amendment 76 point 6 (c)).
     if before == Ok(1)
@@ -3613,7 +3613,7 @@ mod tests {
     const STOP_STILL_WAITS: core::time::Duration = core::time::Duration::from_millis(50);
 
     /// A timer due at the stop never fires after it, on the thread of the timekeeper
-    /// (`ordonnanceur.md` amendment 38): the timekeeper is held as it finds the deadline passed,
+    /// (`005-ordonnanceur-de-taches/amendements/038-le-gardien-du-temps-sur-un-fil-a-lui.md`): the timekeeper is held as it finds the deadline passed,
     /// the stop read before it; the stop comes and waits for it — it has not returned while the
     /// timekeeper is held —; let go, the timekeeper takes what is due, reads the stop, lets it
     /// go and leaves; the stop returns, the place of the timekeeper given back, nothing fired.

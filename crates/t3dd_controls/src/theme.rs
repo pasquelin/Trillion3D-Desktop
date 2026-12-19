@@ -702,7 +702,7 @@ pub const CHIP_PADDING: f64 = 8.0;
 
 /// Setting default (controls.look.panel_title_least_share): the least share of the room of the
 /// title of a head that holds a note the title keeps, the note taking the rest: half, so that in
-/// a narrow head both are cut and neither is lost (docs/design/editeur.md, amendment 24).
+/// a narrow head both are cut and neither is lost (`009-editeur`).
 pub const PANEL_TITLE_LEAST_SHARE: f64 = 0.5;
 
 /// Setting default (controls.look.segment_inset): the space inside the trough of a run of

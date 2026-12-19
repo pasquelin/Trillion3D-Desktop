@@ -1,4 +1,4 @@
-//! The one-shot launches under Windows (docs/design/core.md, amendment 90, point 8 (f)): one
+//! The one-shot launches under Windows (`007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md`, point 8 (f)): one
 //! thread, `tool-runs-wait`, carries a runtime of `tokio` on one thread. It launches each program
 //! in a job of its own (`process-wrap`, its `JobObject` and `KillOnDrop` over `tokio`), nested in
 //! the job of the caller when it has one; it waits for the leader alone, by the `Child` of `tokio`

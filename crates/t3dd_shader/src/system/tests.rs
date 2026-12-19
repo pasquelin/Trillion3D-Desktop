@@ -173,7 +173,7 @@ fn wait_offline_refused_on_real_time_clock() {
     );
 }
 
-/// A device the module does not serve (`shaders-et-pipelines.md` amendment 4 line 2): a request
+/// A device the module does not serve (`013-shaders-et-pipelines` line 2): a request
 /// is refused (`shader.no_device`), a release gives back nothing, and its gate waits for nothing,
 /// while the gate of the device served waits for what entered it. Fault seen failing: the state of
 /// the device served given for any device named.

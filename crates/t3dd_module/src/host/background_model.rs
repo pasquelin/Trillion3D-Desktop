@@ -1,7 +1,7 @@
 //! The model of the shelf of the works of the background, explored by the model checker (`loom`):
 //! it calls the engine's own protocol (`Shelf` of `background.rs`) over the checker's atomics,
 //! locks and queues; what a fault does instead is a reconstruction, written here and named so,
-//! kept to show the checker finds it (`docs/design/core.md` amendment 86 point 13).
+//! kept to show the checker finds it (`001-socle-du-moteur-et-reglages/amendements/084-un-module-pose-un-travail-de-fond-en-boite-sa-fin-redemande.md` point 13).
 //!
 //! The games: an end pushed against the publication of the state on (B1: no end waits without
 //! its service); a cancel against the end of the work (B2: a ticket cancelled never gives
@@ -14,9 +14,9 @@
 //! the drain of the end of a life against an end pushed (B7: every end is dropped once, its case
 //! given back, at the drain or at the first pass of the next life); a list that holds a case
 //! against the end of a life (B8: the work of the case is cancelled all the same); a cancel at
-//! rest against the first step of the work (B9, `docs/design/core.md` amendment 100 point 5: one
+//! rest against the first step of the work (B9, `001-socle-du-moteur-et-reglages/amendements/098-annuler-un-travail-de-fond-seulement-s-il-est-au-repos-lire.md` point 5: one
 //! of the two wins the gate of the case, never both); a cancel at rest against a job that falls
-//! without its end, during its post or out of it (B10, amendment 100 point 1: a cancel at rest that
+//! without its end, during its post or out of it (B10, `001-socle-du-moteur-et-reglages/amendements/098-annuler-un-travail-de-fond-seulement-s-il-est-au-repos-lire.md` point 1: a cancel at rest that
 //! answers true always ends `Cancelled` with the work). B1 calls the look of `BoardEntry::publish`
 //! itself (`look_at_ends_on`).
 

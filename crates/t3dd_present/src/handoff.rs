@@ -1,5 +1,5 @@
 //! The line of the main thread of the module `present` (`docs/design/presentation.md` §3.6, §3.7;
-//! amendment 22 points 9 and 10): registered once with the loop of the windows, kept by the host
+//! `011-affichage-a-l-ecran-et-latence/amendements/022-ce-que-le-code-de-fenetre-l1-a-demande-et-que-le-design.md` points 9 and 10): registered once with the loop of the windows, kept by the host
 //! from one life of the module to the next, so that the case of the loan of a window outlives the
 //! thread that presents on it — two surfaces never live on one window.
 //!
@@ -81,7 +81,7 @@ impl SurfaceThread {
 }
 
 /// Which card drives the display of a window, read on the main thread when its surface is made
-/// (`docs/design/presentation.md` §3.8, amendment 24): the display the system gives the window,
+/// (`docs/design/presentation.md` §3.8, `011-affichage-a-l-ecran-et-latence/amendements/024-ce-que-le-premier-temps-de-presentation-l1-a-code-autrement.md`): the display the system gives the window,
 /// by the identifier the system gives the display, asked of the device of the surface
 /// (`GpuDevice::drives_display`), which the window and the card each read on their side.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -367,7 +367,7 @@ pub struct Handoff {
     layer_awaited: AtomicBool,
     /// The class the threads of presentation hold (`present.thread_class`, by its rank): the
     /// value that waits for the threads if one does, else the one that runs; a thread that holds
-    /// another poses it on itself at a turn without an image waiting (amendment 28).
+    /// another poses it on itself at a turn without an image waiting (`011-affichage-a-l-ecran-et-latence/amendements/028-present-thread-class-et-present-fallback-refresh-hz-pris.md`).
     thread_class: AtomicU16,
     /// Whether a value of `present.thread_class` waits for the threads and is not said yet: each
     /// thread that poses it then asks the service of the module, which looks whether all hold it.
@@ -926,7 +926,7 @@ impl SurfaceLine for PresentLine {
 
     /// The displays changed past the brightness (a cadence, a range, a display plugged in or
     /// out): the module is served, where it reads the list of the displays for the cadence of its
-    /// outputs (`presentation.md` amendment 29). Each thread of presentation sees the version of
+    /// outputs (`011-affichage-a-l-ecran-et-latence/amendements/029-la-liste-des-fenetres-dit-une-fenetre-sautee-la-liste.md`). Each thread of presentation sees the version of
     /// the list move at its next turn, before any image it presents, and reads the high range of
     /// its display again (`hdr_of`) then.
     fn displays_changed(&mut self, _windows: &mut dyn LineWindows) {

@@ -709,7 +709,7 @@ fn a_command_job_paused_for_energy_and_cancelled_by_its_registry_gives_its_place
 
 /// The places of the jobs of the commands: `job.max_running` plus one per participant that
 /// may play a step at once (amendment 23 point 1) — never a helper of preparation, which takes
-/// the steps of preparation alone (`ordonnanceur.md` amendment 76 point 13).
+/// the steps of preparation alone (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md` point 13).
 #[test]
 fn the_places_of_the_commands_hold_one_more_per_participant() {
     /// The places of the helpers on the machine of the test: two sets of its four threads.
@@ -1242,7 +1242,7 @@ fn a_panicking_command_job_answers_its_caller() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// The traits of an indivisible job in steps of `priority` (`ordonnanceur.md` amendment 70).
+/// The traits of an indivisible job in steps of `priority` (`005-ordonnanceur-de-taches/amendements/070-un-travail-en-pas-indivisible-et-les-etats-d-un-travail.md`).
 fn indivisible(priority: JobPriority) -> JobTraits {
     JobTraits {
         indivisible: true,
@@ -1290,7 +1290,7 @@ fn indivisible_waits_for_the_service(priority: JobPriority) -> Result<(), TaskEr
 }
 
 /// An indivisible job never runs on a frame worker (amendment 70 point 1): its step goes to the
-/// shelf of the indivisible steps of the band `Deferred` (`core.md` amendment 88 point 1), never to
+/// shelf of the indivisible steps of the band `Deferred` (`001-socle-du-moteur-et-reglages/amendements/086-les-choix-du-lot-core-travail-de-fond-une-etagere-reservee.md` point 1), never to
 /// the shelf of steps the frame workers take between two runs.
 #[test]
 fn an_indivisible_job_never_runs_on_a_frame_worker() {
@@ -1299,7 +1299,7 @@ fn an_indivisible_job_never_runs_on_a_frame_worker() {
 }
 
 /// An indivisible job of priority `Interactive` without a waited worker goes to the shelf of the
-/// indivisible steps of the band `Deferred` (amendment 70 point 1, `core.md` amendment 88 point 1),
+/// indivisible steps of the band `Deferred` (amendment 70 point 1, `001-socle-du-moteur-et-reglages/amendements/086-les-choix-du-lot-core-travail-de-fond-une-etagere-reservee.md` point 1),
 /// never back to the shelf of steps.
 #[test]
 fn an_indivisible_interactive_job_without_waited_worker_goes_to_the_deferred_band() {
@@ -1320,7 +1320,7 @@ fn an_indivisible_job_without_service_worker_waits_for_no_open_run() {
         scheduler.open_frame_run();
         let (job, ran, families) = steps(1);
         let handle = spawner.spawn_job(job, indivisible(JobPriority::Normal))?;
-        // The rest of the band `Deferred` is never held back by it (`core.md` amendment 88): a
+        // The rest of the band `Deferred` is never held back by it (`001-socle-du-moteur-et-reglages/amendements/086-les-choix-du-lot-core-travail-de-fond-une-etagere-reservee.md`): a
         // task posted on its global shelf by a thread outside runs during the run.
         let deferred = std::thread::scope(|scope| {
             scope
@@ -1721,7 +1721,7 @@ fn a_job_paused_at_the_stop_reads_finished_and_leaves_the_paused_count() {
 }
 
 /// Without a worker of service no waited worker starts, however many are asked
-/// (`ordonnanceur.md` amendment 42): the promise « `Interactive`: the waited workers first » has
+/// (`005-ordonnanceur-de-taches/amendements/042-les-commandes-declarees-interactive-ont-leur-ouvrier.md`): the promise « `Interactive`: the waited workers first » has
 /// no waited worker to keep there, and an indivisible step a person waits for goes to the shelf of
 /// the indivisible steps, which an attached participant takes between two runs (`core.md`
 /// amendment 88 point 1). The premise the routing stands on, kept.

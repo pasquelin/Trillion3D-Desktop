@@ -1,5 +1,5 @@
 //! The wait of the threads of presentation for the submission token of the queue they share
-//! (`docs/design/editeur.md`, amendment 6).
+//! (`009-editeur`).
 //!
 //! Every window of the editor submits through one queue, whose token only one submission holds at
 //! a time; another is refused at once by `gpu.queue_busy` (`docs/design/gpu.md` §10, invariant 6).

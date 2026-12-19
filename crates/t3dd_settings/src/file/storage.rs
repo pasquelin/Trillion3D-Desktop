@@ -82,7 +82,7 @@ pub fn read_settings_text(
     path: &StoragePath,
     limits: &FileLimits,
 ) -> Result<Option<SettingsText>, SettingsFileError> {
-    // A bounded read (amendment 16, point 13): a file past the limit is known as such from its
+    // A bounded read (`001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`, point 13): a file past the limit is known as such from its
     // first bytes, never read whole. A byte-order mark is not counted by the limit: it may
     // come on top, so that a file just at the limit is still read to its end.
     let bytes =
@@ -129,7 +129,7 @@ pub fn origin_of(layer: FileLayer, path: &StoragePath, read: &SettingsText) -> F
 
 /// The file of `layer` at `path` that could not be read at all, refused whole with `refused`: the
 /// one writing of it, for the start and for a reading again by command
-/// (`docs/design/reglages.md`, amendment 49). Its hash is no hash of a text read.
+/// (`001-socle-du-moteur-et-reglages/227-reglages-decision-049-la-source-global-telle-que-le-lot-lecrit.md`). Its hash is no hash of a text read.
 pub fn unread_file(
     layer: FileLayer,
     path: &StoragePath,

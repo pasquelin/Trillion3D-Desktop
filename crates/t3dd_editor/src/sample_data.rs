@@ -1796,7 +1796,7 @@ t3dd_base::define_choice_table!(pub(crate) SceneFamily {
 } read);
 
 /// A test scene of the catalogue, as the calibrator shows it before the engine lists them
-/// (docs/design/mires.md, amendment 1, A1.3, time 0: a table of example drawn from §3.5 and §3.7;
+/// (`011-affichage-a-l-ecran-et-latence`, A1.3, time 0: a table of example drawn from §3.5 and §3.7;
 /// `test_scenes.list` takes its place at time 3): its stable name, its family (its two sentences
 /// and what it measures, in every language, are [`scene_words`]), the lots it waits for before it
 /// plays, the domains of settings of the systems it judges (`concerns`, A1.5), and whether it
@@ -2289,7 +2289,7 @@ mod tests {
 
     /// A field of example measured in a unit — of the character, of the sky, of the world —
     /// holds the symbol of that unit, the same in every language, resolved once where the field is
-    /// declared: no form reads it again at each image (editeur.md amendment 18). Fault caught: a
+    /// declared: no form reads it again at each image (`009-editeur`). Fault caught: a
     /// unit written as the schemas write it (« m/s2 ») and read back into words at each image and
     /// each move of the pointer; the sun's height and heading, whose unit only their names said.
     #[test]
@@ -2317,7 +2317,7 @@ mod tests {
     }
 
     /// The window of the licences names the set the outlines of the icons come from, its version
-    /// and its licence (lot E1b, editeur.md amendment 2, point 3.4).
+    /// and its licence (lot E1b, `009-editeur`.4).
     #[test]
     fn the_window_of_the_licences_names_the_set_of_the_icons() {
         assert!(

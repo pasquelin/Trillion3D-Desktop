@@ -78,7 +78,7 @@ pub struct OutputDesc {
 /// The nodes of the owner of an output, placed in the graph of each of its images: its head
 /// first, its node of the lock just before the submission, its notice after the taking back
 /// (§3.5). Made again at each form, the nodes of a graph being owned by it
-/// (`render-graph.md` amendment 1 point 9).
+/// (`012-graphe-de-rendu`).
 pub trait OutputHooks: Send + Sync {
     /// The head: the nodes before the plan, the settings of the stage applied first.
     fn head(&self) -> Vec<NodeSpec>;

@@ -1,18 +1,18 @@
 //! The reading of one file of Rust: every numeric literal in the position of an expression that
-//! the rule of the hard-coded values refuses (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md §3.15, amendment 19), the
+//! the rule of the hard-coded values refuses (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md §3.15, `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`), the
 //! constants of a default or a bound of a setting it holds, the numeric build settings it
 //! declares (each call of `build_setting!`, its key and its variable), the modules of tests the
 //! file declares in other files, which the check leaves out, and, when it is asked, the sets
 //! with a check and what each function names, for the join of the constants of settings: one
 //! pass over the tree.
 //!
-//! What is admitted, in the order of §3.15 and of amendment 19: the attributes (a declaration
+//! What is admitted, in the order of §3.15 and of `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`: the attributes (a declaration
 //! of a setting, of a range, of a length, and the name of a constant they read, point 9), never
 //! read; the item of a `const` or a `static` whose documentation starts with `Fixed (<kind>):`,
 //! one of the four kinds of rule n°4, and a reason, and so the written numbers of the variants
 //! of an enumeration documented so (point 31); the item of a constant whose documentation
 //! starts with `Setting default (<key>):` or `Setting bound (<key>):` (points 7 and 10), seen as
-//! far as its kind asks (amendment 20, point 8), listed; the literals of the list admitted (the setting
+//! far as its kind asks (`001-socle-du-moteur-et-reglages/198-reglages-decision-020-validation.md`, point 8), listed; the literals of the list admitted (the setting
 //! `dev.hardcoded.allowed_literals`), but in a `const` or a `static` of a type of number whose
 //! initializer is that one literal: such a constant always says what it is, by its phrase
 //! (point 59 (f)); what is only structure (point 1): an index between
@@ -21,7 +21,7 @@
 //! on bits, the base of a conversion of a number; the code of tests (`#[cfg(test)]`,
 //! `#[test]`), the aids of the tests a crate shares with other crates among it
 //! (`#[cfg(any(test, all(feature = "test-support", debug_assertions)))]`, and
-//! `#[cfg(any(test, feature = "test-support"))]` of the exceptions the rule names; amendment 29,
+//! `#[cfg(any(test, feature = "test-support"))]` of the exceptions the rule names; `001-socle-du-moteur-et-reglages/208-reglages-decision-029-validation.md`,
 //! point 2). The body of a `macro_rules!` is read (point 5).
 //!
 //! What this reading adds where the rule is silent: a literal in a pattern (`3 =>`, `0..=9`)
@@ -34,7 +34,7 @@
 //! `format!`, `vec!`), or as `vec!`'s `[value; count]`, or, for `matches!`, its value and the
 //! guard of its pattern; any other invocation (`json!`, `thread_local!`, `quote!`) is read
 //! token by token, every number in it refused unless the list admits it, never skipped
-//! (reglages.md, amendment 19, point 59 (a)). The body of a `macro_rules!` is read with its
+//! (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 59 (a)). The body of a `macro_rules!` is read with its
 //! fragments named as identifiers and its repetitions unrolled once, as statements, or as an
 //! expression; a body that reads as neither is read token by token, every number in it
 //! refused unless the list admits it.
@@ -65,13 +65,13 @@ pub const FIXED_CONSTANT_WITHOUT_KIND: &str = "fixed-constant-without-kind";
 
 /// A constant of a setting seen less far than its kind admits, whatever it holds, refused at
 /// its name: a default `pub`, read by the declaration of the setting in another crate; a bound
-/// `pub` or `pub(crate)`, read by a check of its crate too (reglages.md, amendment 19, point 7;
-/// amendment 20, point 8).
+/// `pub` or `pub(crate)`, read by a check of its crate too (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 7;
+/// `001-socle-du-moteur-et-reglages/198-reglages-decision-020-validation.md`, point 8).
 pub const SETTING_CONSTANT_NOT_PUBLIC: &str = "setting-constant-not-public";
 
 /// A constant or a static of a type of number whose initializer is one literal of the list
 /// admitted, without the phrase that says what it is: a constant always says it (reglages.md,
-/// amendment 19, point 59 (f)).
+/// `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 59 (f)).
 pub const CONSTANT_WITHOUT_PHRASE: &str = "constant-without-phrase";
 
 /// Every reason of a refusal, the stable identifiers of the check: each has its case in the
@@ -95,7 +95,7 @@ const NUMBER_TYPES: &[&str] = &[
 /// The kinds of a constant that rule n°4 keeps a constant (docs/regles/10-tout-reglable.md,
 /// « Ce qui reste une constante »): a mathematical or physical constant, the identifier or the
 /// version of a format, a value a standard, an interface or the hardware imposes, an invariant
-/// of structure. No fifth kind (reglages.md, amendment 19, point 3).
+/// of structure. No fifth kind (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 3).
 pub const FIXED_KINDS: &[&str] = &["math", "format", "standard", "structure"];
 
 /// What starts the documentation of a constant kept a constant, before its kind.
@@ -123,7 +123,7 @@ const EXPRESSION_KEYWORDS: &[&str] = &[
 const MACRO_RULES: &str = "macro_rules";
 
 /// The macro that declares a numeric build setting, its key then its variable written first
-/// (reglages.md, amendment 19, point 34): each call is listed.
+/// (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 34): each call is listed.
 const BUILD_SETTING_MACRO: &str = "build_setting";
 
 /// What a fragment of a body of a macro is named as, before its name, so that the body reads as
@@ -184,7 +184,7 @@ impl SettingConstantKind {
 }
 
 /// A constant of the default or a bound of a setting, seen as far as its kind asks: a default
-/// `pub`, a bound `pub` or `pub(crate)` (reglages.md, amendment 19, points 7 and 10; amendment
+/// `pub`, a bound `pub` or `pub(crate)` (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 7 and 10; amendment
 /// 20, point 8).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SettingConstant {
@@ -231,7 +231,7 @@ pub struct Read {
 
 /// Reads the tree `file` against the list admitted `allowed`, in one pass; the sets with a check
 /// and the functions too when `bounds` asks for them, for the join of the constants of settings
-/// (reglages.md, amendment 19, point 46).
+/// (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 46).
 pub fn read(file: &syn::File, allowed: &[i64], bounds: bool) -> Read {
     let mut reader = Reader {
         allowed,
@@ -284,7 +284,7 @@ fn seen(visibility: &syn::Visibility) -> Seen {
 }
 
 /// Whether a constant of a setting of the kind `kind`, seen as far as `seen`, is admitted: a
-/// default `pub`, a bound `pub` or `pub(crate)` (reglages.md, amendment 20, point 8).
+/// default `pub`, a bound `pub` or `pub(crate)` (`001-socle-du-moteur-et-reglages/198-reglages-decision-020-validation.md`, point 8).
 fn seen_enough(kind: SettingConstantKind, seen: Seen) -> bool {
     match kind {
         SettingConstantKind::Default => seen == Seen::Everywhere,
@@ -844,7 +844,7 @@ impl Reader<'_> {
 
     /// Reads the index between brackets: a literal is structure; any other expression is read,
     /// a literal bound of a range with it, a length rather than an index (reglages.md,
-    /// amendment 19, point 59 (b)).
+    /// `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 59 (b)).
     fn index(&mut self, index: &Expr) {
         if literal_under(index).is_some() {
             return;
@@ -1130,7 +1130,7 @@ impl<'ast> Visit<'ast> for Reader<'_> {
                 self.in_constant(&described, |reader| visit::visit_item(reader, item));
             }
             // The written numbers of the variants of an enumeration that is a format, a
-            // standard or a structure: admitted as a constant is (reglages.md, amendment 19,
+            // standard or a structure: admitted as a constant is (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`,
             // point 31).
             Item::Enum(enumeration)
                 if !test_only(&enumeration.attrs) && justified(&enumeration.attrs) =>

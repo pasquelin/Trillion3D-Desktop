@@ -49,7 +49,7 @@ struct Planned {
 }
 
 /// One key of a set of keys (`SettingsBuilder::declare_keys`), with the default its module
-/// gives it, if any (`docs/design/reglages.md`, amendment 20).
+/// gives it, if any (`001-socle-du-moteur-et-reglages/198-reglages-decision-020-validation.md`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeclaredKey {
     /// The key.
@@ -168,10 +168,10 @@ pub struct DeclIndex {
     directory: &'static [KnownModule],
     present: Vec<ModuleName>,
     /// The host the registry is built for: the defaults a value read from a text starts from
-    /// (`docs/design/reglages.md`, amendment 14, point 10).
+    /// (`001-socle-du-moteur-et-reglages/189-reglages-decision-014-validation.md`, point 10).
     host: Option<DefaultContext>,
     /// The deepest value a declared setting holds, in nested tables and lists: computed once,
-    /// as each set is declared, for the readers of the files (amendment 14, point 8).
+    /// as each set is declared, for the readers of the files (`001-socle-du-moteur-et-reglages/189-reglages-decision-014-validation.md`, point 8).
     value_depth: usize,
     /// The sets of keys, each with its keys in order and the defaults its modules give them:
     /// kept after the freeze, for the commands that describe and for a registry made again.

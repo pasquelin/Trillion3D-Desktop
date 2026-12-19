@@ -351,7 +351,7 @@ pub(crate) fn read_fact(
 }
 
 /// The text of `value` that `read_fact` reads back to the same value, after `--fact name=`
-/// (`docs/design/reglages.md`, amendment 19, points 55 (b) and 56 (d)): `null` for a fact
+/// (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 55 (b) and 56 (d)): `null` for a fact
 /// absent, as it is read; a boolean, a count, a real that reads back as a real, a text quoted
 /// in JSON (a text that looks like a number stays a text); the levels of cores, an array of
 /// objects with every key of a level. A real that is no number (infinite, not a number) has
@@ -445,7 +445,7 @@ fn read_levels(text: &str) -> Result<FactValue, String> {
 /// array, not a slice: the reading of a level takes it apart, one name per key, so that a key
 /// added here is a key the reading reads (point 29). The last, `frame_workers`, the frame
 /// workers the scheduler puts on the level, is the one key that may be left out: it reads as 0
-/// (docs/design/reglages.md amendment 38 point 1, docs/design/ecs.md amendment 52 point 8), and
+/// (`001-socle-du-moteur-et-reglages/217-reglages-decision-038-les-workers-de-frame-de-chaque-niveau-de-curs.md` point 1, `004-monde-entites-et-composants` 52.8), and
 /// a fact written before it stays valid; written, it is at most `max`.
 const LEVEL_KEY_NAMES: [&str; 7] = [
     "name",
@@ -468,7 +468,7 @@ fn level_keys_text() -> String {
 }
 
 /// The level of the object at `index` of `document`, each key once, none other; the key and
-/// its fault otherwise (`docs/design/reglages.md`, amendment 19, point 42 (b)).
+/// its fault otherwise (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 42 (b)).
 fn read_level(document: &JsonDocument, index: usize) -> Result<CpuLevel, String> {
     if document.tokens.get(index).map(|token| token.kind) != Some(JsonKind::Object) {
         return Err(format!("a level is an object with {}", level_keys_text()));

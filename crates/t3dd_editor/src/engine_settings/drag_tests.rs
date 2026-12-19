@@ -22,7 +22,7 @@ const WARM: u64 = 4;
 /// read as the window does: no allocation once the first are sent. (The slider of the window of
 /// settings itself sends at its release and at Apply, `config.rs`; this is the path of every such
 /// sending.) The events of the topics the window follows are read at a wake apart, with a page of
-/// their own (docs/design/editeur-reglages.md, amendment 6, point 10), outside the count.
+/// their own (`009-editeur`), outside the count.
 ///
 /// What is counted is the thread of the window, the counter of allocations being a counter of
 /// the thread that measures: the gate, the copy of the arguments into the journal of the session

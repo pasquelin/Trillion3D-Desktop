@@ -90,8 +90,7 @@ Cargo d'un module marqué y est **facultative** et rattachée à une option du j
 Deux options : **`t3dd-development`**, active pour tout build de développement ;
 **`t3dd-test`**, que `t3dd-development` implique et que la préparation en
 sortie « test » active seule. La sortie « production » n'active aucune des deux. **Où le build
-de développement l'active** (amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md) point 270, demandé par `workspace.md` amendement
-32) : `project.create` écrit `t3dd-development` parmi les options par défaut du manifeste du jeu
+de développement l'active** (amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md) point 270, demandé par `008-modules-et-compilation/amendements/031-liaison-dynamique-en-developpement-et-ecarts-du-build.md`) : `project.create` écrit `t3dd-development` parmi les options par défaut du manifeste du jeu
 (`[features] default`) : `cargo run` et `cargo build` dans le dossier du jeu construisent la
 sortie de développement, sans outil entre Cargo et le développeur (et `dev-dynamic` s'y pose au
 même endroit, `workspace.md` amendement [`031-liaison-dynamique-en-developpement-et-ecarts-du-build`](../008-modules-et-compilation/amendements/031-liaison-dynamique-en-developpement-et-ecarts-du-build.md)) ; la préparation des sorties « test » et

@@ -1,6 +1,6 @@
 //! The settings of the registry itself, `setting.*`, those its own code reads
 //! (`docs/design/reglages.md` §9, table « Réglages »). Declared by the derivation, as any
-//! crate declares its settings (amendment 19, point 17): defaults and bounds are written once,
+//! crate declares its settings (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 17): defaults and bounds are written once,
 //! in the attributes. The registry resolves them like any other set and reads their values
 //! from its own resolution.
 

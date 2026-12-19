@@ -388,8 +388,7 @@ redémarrage, dans la borne de `persist.backups_kept`. L'aller-retour est vérif
 `no_way_back`, que l'essai à blanc et le résultat affichent (« ne peut pas être annulée ») et que
 `check_decl` exige ; l'accord d'une personne d'abord, qu'une IA ne donne jamais, pour ce qui fait
 perdre le travail d'une personne (`loses_work`) ; un retour donné quand il coûte peu (le
-rembobinage d'une partie de test garde ce qu'il abandonne et le rejoue, `frame.md` amendement
-24). **Le recensement** des commandes sans retour par nature est le tableau ci-dessous ; chaque design écrit le retour des autres dans sa colonne « Destructrice ? ». `history.clear` garde ce qu'il
+rembobinage d'une partie de test garde ce qu'il abandonne et le rejoue, `002-boucle-d-image` A24). **Le recensement** des commandes sans retour par nature est le tableau ci-dessous ; chaque design écrit le retour des autres dans sa colonne « Destructrice ? ». `history.clear` garde ce qu'il
 retire (§3.8.2, sujet `history.changed`), `journal.clear` ne fait que poser une marque de
 lecture (§9.2, `core.md`). Le chemin de confirmation est éprouvé par une commande `destroy`
 qui n'existe que dans l'hôte de test (`destroy_from_mcp_needs_confirmation`, §12).

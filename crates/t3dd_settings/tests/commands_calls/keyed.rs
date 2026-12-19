@@ -1,5 +1,5 @@
 //! A setting per key whose keys may each have a default of their own, given by a module
-//! (`docs/design/reglages.md`, amendment 20): resolved and explained key by key, refused at
+//! (`001-socle-du-moteur-et-reglages/198-reglages-decision-020-validation.md`): resolved and explained key by key, refused at
 //! the freeze when it breaks a rule, kept by a registry made again for another machine, named
 //! for the check of the constants, and free after the freeze.
 

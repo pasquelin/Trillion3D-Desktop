@@ -1,5 +1,5 @@
 //! A list of choices and a list of known color spaces read by name from every file
-//! (`docs/design/reglages.md` §3.3, §3.11, amendment 25): the file of the player, a file of the
+//! (`docs/design/reglages.md` §3.3, §3.11, `001-socle-du-moteur-et-reglages/204-reglages-decision-025-ecs-reflect-no-default-grants-0.md`): the file of the player, a file of the
 //! author and the command line; and a list refused at `setting.max_list_items` while it is
 //! read.
 

@@ -150,7 +150,7 @@ pub(crate) fn command_type(
         }
     );
     let r = reflect_crate();
-    // The derivation names the reflection through this crate too (`ecs.md`, amendment 18
+    // The derivation names the reflection through this crate too (`004-monde-entites-et-composants` 18.1
     // point 6): the crate of the type depends on `t3dd_command` alone.
     let path = LitStr::new(MACRO_SUPPORT, Span::call_site());
     let check = check_at(

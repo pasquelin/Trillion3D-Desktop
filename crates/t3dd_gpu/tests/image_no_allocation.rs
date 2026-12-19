@@ -4,14 +4,14 @@
 //! the case read and taken; the objects served, as the module serves them each image. Warmed by
 //! as few images as the cases of the upload ring and of the ring of reading back ask, never by a
 //! round of every batch case of the realization: the cases an image takes are those the images
-//! before it warmed (`docs/design/gpu.md` amendment 51). The counting allocator of t3dd_alloc
+//! before it warmed (`010-carte-graphique/amendements/050-les-cases-de-lots-de-la-reference-reprises-dans-l-ordre.md`). The counting allocator of t3dd_alloc
 //! sees every allocation of the process, the workers' too; one test in this program, so that no
 //! other test allocates while its window is open. Each tape declares its access to the buffer and
 //! begins with the cut of the copies, the strict verifier on: the declared entry of each list is
-//! filled and judged inside the window (`docs/design/gpu.md` amendment 77, the test
+//! filled and judged inside the window (`010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md`, the test
 //! `verifier_allocates_nothing_once_warm`). A second buffer, made before the warming and declared
 //! by none of its images, is declared by the first image of the window: the verifier sees it for
-//! the first time there, its place taken in the room reserved (`docs/design/gpu.md` amendment 79
+//! the first time there, its place taken in the room reserved (`010-carte-graphique/amendements/078-le-verificateur-strict-fin-de-gpu-l5-depot-de-fond-faits.md`
 //! line 15).
 
 #[path = "common/adapter.rs"]

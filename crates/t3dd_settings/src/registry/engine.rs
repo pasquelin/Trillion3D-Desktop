@@ -111,7 +111,7 @@ pub(crate) enum WaitStep {
 /// Whether a value at `position` follows its rule, so the facts of the platform: its derived
 /// default, or `"auto"` from a source the person does not write (the project, a platform
 /// file). What the person or the session chose is theirs, never posed for them: the file for
-/// all the projects is the person's choice too (`docs/design/reglages.md`, amendment 49).
+/// all the projects is the person's choice too (`001-socle-du-moteur-et-reglages/227-reglages-decision-049-la-source-global-telle-que-le-lot-lecrit.md`).
 fn follows_rule(position: Position) -> bool {
     match position {
         Position::Default { derived } => derived,
@@ -2047,7 +2047,7 @@ impl SettingsRegistry {
     }
 
     /// What the other settings of the set of `key` do to it in `ctx`, `value` being its
-    /// effective value (REG-14, `docs/design/reglages.md`, amendment 45): the setting whose
+    /// effective value (REG-14, `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`): the setting whose
     /// value outweighs it, and those whose value it outweighs, by the rule its set declares
     /// (`SettingSetDecl::outweighs`). Read on the reference of the set for `ctx`, what the
     /// consumers read, `value` posed in a copy of the set only when it differs from the value
@@ -2078,7 +2078,7 @@ impl SettingsRegistry {
 
     /// What the other settings of its set do to each value of `posed` in `ctx`, in the order of
     /// `posed`, the values of one set standing together (a write of several values of a file of
-    /// the author, `docs/design/reglages.md`, amendment 52): the values are grouped by set once,
+    /// the author, `001-socle-du-moteur-et-reglages/230-reglages-decision-052-validation.md`): the values are grouped by set once,
     /// each set with a rule posed in one copy, and each value judged on it as
     /// [`Self::outweighing`] judges one. `posed` names each setting once.
     pub(crate) fn outweighing_together(
@@ -2272,7 +2272,7 @@ impl SettingsRegistry {
 
     /// The settings `request` would remove an entry of, nothing removed, each with the address
     /// its states are read back at: its own for a name; the common one, which reads every
-    /// context, for a prefix or every entry (`docs/design/reglages.md`, amendment 45). A
+    /// context, for a prefix or every entry (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`). A
     /// command's read, before the clear: never on the path of a frame.
     pub(crate) fn cleared_keys(&self, request: &ClearRequest) -> Vec<(SettingKey, Address)> {
         match &request.what {
@@ -2837,7 +2837,7 @@ impl SettingsRegistry {
         );
         // The file for all the projects, on a host without that source (`Source::read_by`), is
         // never swapped in, so that no reading makes it enter (`docs/design/reglages.md`,
-        // amendment 26, point 5). Nothing of it is posed; the refusal is its one error.
+        // `001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, point 5). Nothing of it is posed; the refusal is its one error.
         if layer == FileLayer::AllProjects && !Source::AllProjects.read_by(self.profile) {
             out.released_prepared.push(prepared);
             let errors = vec![FileError::at_start(
@@ -4510,7 +4510,7 @@ impl SettingsRegistry {
     /// Makes a context, resolves its settings in the order of the dependencies, and gives
     /// its copies. `errors` are the lines its own file `own` lost at its reading and at its
     /// check (`validate_snapshot`). A reload of the same file answers them apart from what its
-    /// judgment refuses (`SwapOutcome::errors` and `SwapOutcome::refused`, amendment 19 point
+    /// judgment refuses (`SwapOutcome::errors` and `SwapOutcome::refused`, `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md` point
     /// 49 (c)); a birth has one list, `PublishedCopies::refused`, which holds both: these
     /// lines first, then those the judgment takes out.
     fn born(
@@ -5939,7 +5939,7 @@ mod tests {
     /// rule (`auto`), checked before the file is written: the `auto` tried is computed on the
     /// other value tried (2, half of 4), and `cx.low`, which reads it, after it, in the order
     /// of the dependencies; the check sees 2 under 4 and admits them (`docs/design/reglages.md`,
-    /// amendment 46). Fault posed: the `auto` tried computed on the running `cx.top` (10, half
+    /// `001-socle-du-moteur-et-reglages/224-reglages-decision-046-lessai-a-blanc-recalcule-les-defauts-derives.md`). Fault posed: the `auto` tried computed on the running `cx.top` (10, half
     /// of 20) → `cx.low` at 10, not under 4, refused.
     #[cfg(feature = "author-files")]
     #[test]

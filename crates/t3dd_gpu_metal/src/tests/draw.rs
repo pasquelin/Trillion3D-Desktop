@@ -450,7 +450,7 @@ pub(crate) const fn range(buffer: BufferId, offset: u64, bytes: u64) -> BufferRa
 }
 
 /// `undeclared_direct_access_is_skipped` on Metal (`gpu.md` §3.9, "Ce que l'encodage vérifie en
-/// plus"; amendment 10 line 222 (9) (b); `010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (d)), as on
+/// plus"; `010-carte-graphique/amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md` line 222 (9) (b); `010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (d)), as on
 /// the reference: a pass that declares a source read and a target written encodes its copy
 /// between them; a copy into a buffer it did not declare, and a fill of the source it declared
 /// read alone, are skipped and said (`gpu.access_undeclared`, naming the resource), nothing

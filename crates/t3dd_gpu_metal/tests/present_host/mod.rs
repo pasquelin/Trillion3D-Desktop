@@ -1,6 +1,6 @@
 //! What the tests of the module `gpu` installed by a host share (`tests/presents_alone.rs`,
 //! `tests/readiness.rs`, and `sealed_tests` of the library, which includes this file;
-//! `docs/design/gpu.md` amendment 30 line 1, amendment 47 line 14): the module on the realization
+//! `010-carte-graphique/amendements/030-l-essai-presents-alone-give-their-reserves-back-sur-la-carte.md` line 1, `010-carte-graphique/amendements/046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image.md` line 14): the module on the realization
 //! of Metal alone, presented to an editor, declared by a host of the modules whose commands are
 //! registered, prepared with the settings of the test, and the world of its state. The crate that
 //! includes it names the realization `REALIZATION` at its root.

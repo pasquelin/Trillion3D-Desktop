@@ -20,7 +20,7 @@ pub struct HeldResource {
 impl HeldResource {
     /// The resource of type `T` a module placed in the world under `name`, taken out by
     /// `World::remove_resource`: the one writing of the removal of a module's state
-    /// (docs/design/core.md amendment 107). Generic as the resources of the world are, by their
+    /// (`001-socle-du-moteur-et-reglages/amendements/105-le-retrait-de-l-etat-d-un-module-le-pas-d-un-rang.md`). Generic as the resources of the world are, by their
     /// type; made once per module, at its installation, never in a frame.
     pub fn of<T: Resource>(name: &'static str) -> Self {
         Self {

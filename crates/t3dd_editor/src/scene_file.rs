@@ -1,4 +1,4 @@
-//! The file of a scene (docs/design/editeur.md, amendment 27): read into a document of the engine
+//! The file of a scene (`009-editeur`): read into a document of the engine
 //! (`t3dd_scene`), its objects made the entities of the world of the view, and written back with
 //! what the person changed, by the engine's one safe writing of a file
 //! (`t3dd_command::persist::replace_files`: a file beside it, synced, renamed over it, its folder
@@ -54,7 +54,7 @@ const BACKUPS_KEPT: u32 = 1;
 
 /// Fixed (name): the code of the refusal of a saving into another file whose copy could not be
 /// given an identity of its own (the head of its text holds none the editor can replace); the
-/// engine's documents will set it (docs/design/editeur.md, amendment 27).
+/// engine's documents will set it (`009-editeur`).
 const IDENTITY_NOT_SET: &str = "editor.identity_not_set";
 
 /// `path` lies in the folder `project` once every link is followed (none: no project, any path):

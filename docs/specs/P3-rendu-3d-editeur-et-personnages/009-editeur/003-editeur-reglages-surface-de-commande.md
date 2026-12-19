@@ -31,7 +31,7 @@ E, versée dans `editeur.md` §9). Ce qu'elle appelle :
 | `module.enable`, `module.disable` (L3) | `name` ; `cascade` (vrai pour « Recharger le module ») | | « Allumer », « Recharger le module » | `enable` : non ; `disable` : oui, retour `module.enable` (`core.md`) | `module.*` |
 | `confirmation.list`, `confirmation.approve`, `confirmation.reject` (L9) | `token` | | les demandes d'un agent sur un réglage `admin` | `list` : non ; `approve` : selon la commande confirmée ; `reject` : oui, retour par le résultat (`commandes.md`) | `confirmation.resolved` |
 
-La colonne reprend `reglages.md` amendement 23, `commandes.md`, `scene.md` et `core.md` ; la personne
+La colonne reprend `001-socle-du-moteur-et-reglages/201-reglages-decision-023-destructrice.md`, `commandes.md`, `scene.md` et `core.md` ; la personne
 devant l'éditeur n'a pas d'accord à donner pour une commande dont le retour est gardé.
 
 **États lisibles sans la fenêtre** : la cible choisie (`setting.get {names: ["editor.settings.save_target"]}`),

@@ -1,5 +1,5 @@
 //! The tests of the drawing of the boundary that read the package of test shaders the tooling seals
-//! (`docs/design/gpu.md` amendment 62 lines 6 and 7; `docs/design/workspace.md` amendments 49 and
+//! (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` lines 6 and 7; `008-modules-et-compilation/amendements/048-le-sceau-des-shaders-d-essai-dev-test-shaders-seal-la-cle.md` and
 //! 50): `crates/t3dd_metal_bridge/tests/shaders/{triangle,depth_pair,write_args}.slang`, compiled
 //! by `slangc` into `metallib`, their table signed by the key of development of the machine, and
 //! verified here for real, under the key of the build. Each is ignored by default and run by the
@@ -41,11 +41,11 @@ use crate::table::NativeSlot;
 use crate::test_support::Must;
 use t3dd_gpu_words::{PrimitiveKind, WRITE_ALL, WRITE_RED};
 
-/// Fixed (format): the variable that names the folder of the package (`workspace.md` amendment 49
+/// Fixed (format): the variable that names the folder of the package (`008-modules-et-compilation/amendements/048-le-sceau-des-shaders-d-essai-dev-test-shaders-seal-la-cle.md`
 /// point 5).
 const PACKAGE_VARIABLE: &str = "T3DD_TEST_SHADERS";
 
-/// Fixed (format): what a sealed test says without the package (`workspace.md` amendment 50
+/// Fixed (format): what a sealed test says without the package (`008-modules-et-compilation/amendements/049-ce-que-le-lot-outils-sceau-essai-a-trouve-en-codant-le-15-68.md`
 /// point 1).
 pub(crate) const NO_PACKAGE: &str = "skipped: no sealed test shaders (run cargo xtask call \
                                      dev.test_shaders.generate and export what it says)";
@@ -526,7 +526,7 @@ const TWO_TRIANGLES: DrawCall = DrawCall {
     ..ONE_TRIANGLE
 };
 
-/// `sealed_metallib_draws_the_triangle_it_describes` (amendment 62 line 6; F8, F16a to F16d): a
+/// `sealed_metallib_draws_the_triangle_it_describes` (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 6; F8, F16a to F16d): a
 /// pipeline made from the sealed `triangle.metallib`, verified for real, draws its triangle in the
 /// color its push data gives, over the whole target, read back by a copy into a readback slot. On
 /// each path.
@@ -623,7 +623,7 @@ fn forged_table_is_refused() {
 /// package that says they need a path no device of Metal carries (`dxr`), are refused by
 /// `gpu.artifact_needs_unsupported`, which names it, before their hash is even compared. The
 /// package is made by the test: a table signed by the tooling cannot name such a need without
-/// breaking the other artifacts of the one package of the tests (amendment 65 line 9); what is
+/// breaking the other artifacts of the one package of the tests (`010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md` line 9); what is
 /// tested is the comparison that follows the verification. On each path.
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
@@ -659,7 +659,7 @@ fn artifact_needing_what_the_device_lacks_is_refused() {
     }
 }
 
-/// `depth_test_keeps_the_nearest_surface` (amendment 62 line 6; F16b, P44): the pair of triangles,
+/// `depth_test_keeps_the_nearest_surface` (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 6; F16b, P44): the pair of triangles,
 /// the near red one drawn first, the far green one after: with the state "nearer passes" every
 /// texel is red; without a state, green. On each path.
 #[test]
@@ -715,7 +715,7 @@ const WRITE_TO_INDIRECT: CutEntry = CutEntry {
     after_access: ACCESS_INDIRECT,
 };
 
-/// `indirect_draw_reads_what_the_gpu_wrote` (amendment 62 line 6; F16v, P214, P215): a kernel of
+/// `indirect_draw_reads_what_the_gpu_wrote` (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 6; F16v, P214, P215): a kernel of
 /// `write_args.slang` writes the four words of one draw of the triangle (three vertices, one
 /// instance) into a buffer it names by its case; a cut from the dispatches to the render passes;
 /// then `draw_indirect_one` reads them: every texel takes the color of the triangle. Declared
@@ -935,7 +935,7 @@ fn indirect_dispatch_runs_the_groups_it_reads() {
     }
 }
 
-/// `compute_cut_orders_every_pass_before_it` (amendment 5 line 1; F16g, F16j, P139): a buffer
+/// `compute_cut_orders_every_pass_before_it` (`010-carte-graphique/amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md` line 1; F16g, F16j, P139): a buffer
 /// filled by a pass of copy, then, after a cut, written by a first dispatch, then, after a cut given
 /// inside the open pass of compute, by a second: the second's words stay, the bytes past them keep
 /// the fill. The cut inside the pass is written in it, the pass kept open: two messages (Metal 4:

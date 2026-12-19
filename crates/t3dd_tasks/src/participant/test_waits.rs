@@ -1,5 +1,5 @@
 //! The waits of the tests of the scheduler, written once: those of the tests of this crate, and
-//! the holds the aids shared with other crates give a worker (`ordonnanceur.md` amendment 62).
+//! the holds the aids shared with other crates give a worker (`005-ordonnanceur-de-taches/amendements/062-le-demarrage-rend-la-main-apres-la-premiere-prise.md`).
 //! Under `cfg(any(test, all(feature = "test-support", debug_assertions)))`: no shipped build
 //! holds them (docs/regles/07-conventions-rust.md).
 
@@ -12,7 +12,7 @@ use crate::test_support::TEST_POLL;
 /// whole test, `t3dd_base::test_support::TEST_RUN_LIMIT`, written here: under the option
 /// `test-support` alone, which `wait_let_go` serves, the aids of `t3dd_base` are not there. Above
 /// every wait of the test, so that a hold never lets go by itself before the test saw what it
-/// must (core.md amendment 71 point 2).
+/// must (`001-socle-du-moteur-et-reglages/amendements/069-les-aides-d-essai-restantes-ecrites-une-fois-nom-de-la-piste.md` point 2).
 const HOLD_LIMIT: Duration = Duration::from_secs(120);
 
 // The bound stays the value of `t3dd_base`: checked where its aids are there.

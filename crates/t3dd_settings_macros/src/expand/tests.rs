@@ -197,7 +197,7 @@ fn constants_and_texts_of_defaults_and_bounds_are_written() -> Result<(), String
 #[test]
 fn a_bound_written_with_the_suffix_of_its_type_is_a_number() -> Result<(), String> {
     // `0u64`, `0.5f64`, `-4i64`: numbers, as the reflection reads them, written in the type
-    // of their field (`docs/design/reglages.md`, amendment 19, point 55 (c)).
+    // of their field (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 55 (c)).
     let input: DeriveInput = parse_quote! {
         #[settings(domain = "kit", group = none)]
         struct KitSettings {
@@ -242,7 +242,7 @@ fn a_bound_written_with_the_suffix_of_its_type_is_a_number() -> Result<(), Strin
 #[test]
 fn a_bound_without_a_suffix_is_written_as_it_is() -> Result<(), String> {
     // `_`, a base, a negative bound, a float: copied byte for byte, as before the bounds with
-    // a suffix were read (`docs/design/reglages.md`, amendment 19, point 55 (c)).
+    // a suffix were read (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 55 (c)).
     let input: DeriveInput = parse_quote! {
         #[settings(domain = "kit", group = none)]
         struct KitSettings {
@@ -711,7 +711,7 @@ fn editor_settings_refuse_project_source() -> Result<(), String> {
 }
 
 /// The file for all the projects written on a setting of the simulation, of the registry or of
-/// the tooling: refused, each with its reason (`docs/design/reglages.md`, amendment 26,
+/// the tooling: refused, each with its reason (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`,
 /// point 7). Elsewhere, written by hand: accepted.
 #[test]
 fn all_projects_refused_on_simulation_registry_and_tooling() -> Result<(), String> {
@@ -780,7 +780,7 @@ fn all_projects_refused_on_simulation_registry_and_tooling() -> Result<(), Strin
 /// The rule of the derivation, by the whole name: the file for all the projects is added to a
 /// setting that admits `project`, and to the preferences of the editor (`editor.*`,
 /// `controls.look.*`) without it; never to a setting of the simulation, of the registry or of
-/// the tooling, nor to one that admits neither (`docs/design/reglages.md`, amendment 26,
+/// the tooling, nor to one that admits neither (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`,
 /// point 7).
 #[test]
 fn the_rule_adds_all_projects_by_the_whole_name() -> Result<(), String> {
@@ -918,7 +918,7 @@ fn containers_outside_the_closed_list_refused() -> Result<(), String> {
             &format!("the setting `kit.value`: {refusal}"),
         )?;
     }
-    // A setting per key holds one scalar per key, never a container (amendment 12).
+    // A setting per key holds one scalar per key, never a container (`001-socle-du-moteur-et-reglages/187-reglages-decision-012-validation.md`).
     for ty in [
         parse_quote!(KeyedSetting<Option<u8>>),
         parse_quote!(KeyedSetting<SettingList<u8>>),
@@ -1396,7 +1396,7 @@ fn a_set_checks_its_combinations_and_selects() -> Result<(), String> {
 }
 
 /// A set that says which of its settings outweighs another gives the rule to its declaration
-/// (`docs/design/reglages.md`, amendment 45).
+/// (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`).
 #[test]
 fn a_set_gives_its_rule_of_outweighing() -> Result<(), String> {
     let input: DeriveInput = parse_quote! {
@@ -1578,7 +1578,7 @@ fn choice_shapes_refused() -> Result<(), String> {
 #[test]
 fn keyed_former_name_holds_its_key_once() -> Result<(), String> {
     // Without its `*`, every key would read the same former name, and the freeze would refuse
-    // the set for a name given twice (amendment 11, point 9).
+    // the set for a name given twice (`001-socle-du-moteur-et-reglages/186-reglages-decision-011-validation.md`, point 9).
     let keyed = |renamed: &str, replaced_by: &str| -> DeriveInput {
         parse_quote! {
             #[settings(domain = "kit", group = none)]
@@ -1630,7 +1630,7 @@ fn former_name_with_a_key_only_per_key() -> Result<(), String> {
 #[test]
 fn one_segment_names_are_checked_whole() -> Result<(), String> {
     // A group, a set of keys, a rebuilt part, a selected profile, a reloaded resource: one
-    // segment each, a dot refused (amendment 11, point 10).
+    // segment each, a dot refused (`001-socle-du-moteur-et-reglages/186-reglages-decision-011-validation.md`, point 10).
     let input: DeriveInput = parse_quote! {
         #[settings(domain = "shadow", group = "shadow.budget")]
         struct ShadowSettings {

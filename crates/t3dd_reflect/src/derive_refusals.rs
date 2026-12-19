@@ -33,7 +33,7 @@
 mod derived_type_compiles {}
 
 /// A field marked `untrusted`, `trusted` or `path` carries the very flag a descriptor written
-/// by hand sets with `FieldFlags` (docs/design/ecs.md, amendments 8 and 13), beside the flags
+/// by hand sets with `FieldFlags` (`004-monde-entites-et-composants` 8.1 and `004-monde-entites-et-composants`), beside the flags
 /// of the other keys, on a field of a structure as on a field of a variant.
 ///
 /// ```
@@ -353,7 +353,7 @@ mod refused_examples_have_twins {}
 mod named_bounds_equal_written_ones {}
 
 /// A type derived through a crate that re-exports the reflection, which names it by
-/// `crate = "…"` (docs/design/ecs.md, amendment 18, point 6): it compiles through that
+/// `crate = "…"` (`004-monde-entites-et-composants` 18.6): it compiles through that
 /// path. That the code written never names `t3dd_reflect` is proven by the test
 /// `the_reflection_is_named_by_the_path_the_type_gives` of `t3dd_reflect_macros`, which reads
 /// the code itself; this example still derives with `t3dd_reflect` at hand.
@@ -775,7 +775,7 @@ mod empty_path_of_the_reflection_refused {
 
 mod named_range_in_reverse_refused {
     //! A range named by constants whose least is above its greatest, refused at compile time,
-    //! where their values are known (docs/design/ecs.md, amendment 19):
+    //! where their values are known (`004-monde-entites-et-composants` 19.1):
     //!
     //! ```compile_fail,E0080
     //! const LEAST: u8 = 9;
@@ -823,7 +823,7 @@ mod named_length_in_reverse_refused {
 
 mod flattened_field_with_a_description_refused {
     //! A flattened field described by another key than `default`: the fields of its type
-    //! describe themselves (docs/design/ecs.md, amendment 66):
+    //! describe themselves (`004-monde-entites-et-composants`):
     //!
     //! ```compile_fail
     //! #[derive(Default, t3dd_reflect::Reflect)]

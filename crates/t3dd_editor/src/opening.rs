@@ -1,5 +1,5 @@
 //! What the first image of the main window needs, made at the opening on a thread of its own
-//! (`editeur.md`, amendment 7): the text, its fonts read and its lines and glyphs made for the
+//! (`009-editeur`): the text, its fonts read and its lines and glyphs made for the
 //! density of the window, and the two images of the window (the layer and the image composed),
 //! their memory taken at the size of the window. All of it is made while the window, the device,
 //! the surface and the session open on the thread of the window, so that the first image finds it

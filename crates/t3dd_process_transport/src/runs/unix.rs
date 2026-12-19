@@ -1,4 +1,4 @@
-//! The one-shot launches under Unix (docs/design/core.md, amendment 90, point 8): each launch in a
+//! The one-shot launches under Unix (`007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md`, point 8): each launch in a
 //! group of its own (`TreeHeld`, the tree of the transport), its end seen by the one thread
 //! `tool-runs-wait` through the grouped wait (`crate::wait::grouped`), or, when the launcher
 //! ignores `SIGCHLD` or Linux gives no descriptor of a process, by a thread per launch

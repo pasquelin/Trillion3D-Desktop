@@ -1,5 +1,5 @@
 // A triangle that covers its whole target, of the color its push data gives: the test shader of
-// the drawing of the boundary of Metal (docs/design/gpu.md amendment 62, lines 6 and 7). The three
+// the drawing of the boundary of Metal (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md`, lines 6 and 7). The three
 // buffers of the form of the shaders of the engine (§3.7): the identifiers of the resources at
 // binding 0, the samplers at binding 1, the block of push data at binding 2.
 

@@ -74,7 +74,7 @@ pub(crate) fn cut_header(text: &str) -> usize {
 
 /// The start of the last block of `text` — the last object, or the header when it has none —
 /// as `cut_blocks` would cut it, without keeping the others: where the tables that end a file
-/// lie (written by the lot scene-L8, docs/design/scene.md amendment 18 point 9).
+/// lie (written by the lot scene-L8, `006-scenes-et-sauvegarde` A18.9).
 /// It searches from the end, so that it costs the last block, not the whole file.
 #[cfg(feature = "engine")]
 pub(crate) fn last_block_start(text: &str) -> usize {

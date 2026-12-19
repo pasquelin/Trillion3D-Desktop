@@ -65,7 +65,7 @@ impl Edit {
     }
 }
 
-/// A state of the scene, as its history names it (docs/design/editeur.md, amendment 27 point 6):
+/// A state of the scene, as its history names it (`009-editeur`):
 /// the state after the edit of a stamp at the top of the pile (stamps are never given twice), or
 /// the pile empty in an epoch. What an empty pile stands for changes each time edits are forgotten
 /// (the oldest past the room, the pile cleared, a world made again, a new document): each such

@@ -1,5 +1,5 @@
 //! The judgment of a set with a check, on its resolved structure (`docs/design/reglages.md`
-//! §3.8, step 7; amendment 19, points 35, 38 and 40): the lines of a file judged together in
+//! §3.8, step 7; `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 35, 38 and 40): the lines of a file judged together in
 //! the context of the file, a line the session masks judging nothing, the line that leaves
 //! chosen among the settings the refusal names, the source that arrives first, then the
 //! strongest, the last written in it; and every change that touches such a set judged: a
@@ -1139,7 +1139,7 @@ fn a_birth_gives_the_lines_its_file_refuses_at_its_reading() {
 fn a_source_that_goes_or_a_selector_that_changes_is_judged() {
     // The session holds the slowdown at 4, the project a release of 3 under it; the session
     // cleared, the release of the project leaves, said in the answer of the clear with its
-    // file and its place (`docs/design/reglages.md`, amendment 19, point 47 (c)).
+    // file and its place (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 47 (c)).
     let mut registry = freeze(rule_builder());
     run(
         &mut registry,
@@ -1548,7 +1548,7 @@ fn a_dry_run_of_a_common_value_is_judged_in_each_world() {
     // The scene of `main` holds a high bound of 1.5; a common low bound of 1.8 passes the
     // common pair (under 2) but not that of `main`. The series judges it in each world that
     // holds a copy of the pair, and refuses it; its dry run answers the same, outside the task
-    // and inside a pass (`docs/design/reglages.md`, amendment 19, point 58 (b)).
+    // and inside a pass (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 58 (b)).
     let mut registry = freeze(judged_builder());
     let probe = registry.decl_index().clone();
     let main = TrackId::MAIN;

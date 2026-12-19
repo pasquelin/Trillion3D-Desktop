@@ -333,7 +333,7 @@ pub(crate) struct Editor {
     /// by the window alone, read by `editor.calibrator.status`.
     pub(crate) calibrator_states: Vec<(u32, crate::calibrator::ViewState)>,
     /// The document of the scene the view shows: its file, what its commands asked of the window
-    /// (docs/design/editeur.md, amendment 27).
+    /// (`009-editeur`).
     pub(crate) scene: SceneDocument,
     /// How many times what is kept was written (a command, a world carried over): none, nothing
     /// was written and a file may give it back ([`Self::restore_kept`]); what follows it
@@ -341,7 +341,7 @@ pub(crate) struct Editor {
     version: u64,
 }
 
-/// The document of the scene the view shows (docs/design/editeur.md, amendment 27): the file it
+/// The document of the scene the view shows (`009-editeur`): the file it
 /// was opened from or last saved to, and what its commands asked of the window, which reads and
 /// writes the files off the images. Written by the commands, and by the window once a file is
 /// read or written.
@@ -463,7 +463,7 @@ impl SceneDocument {
     }
 }
 
-/// What the editor keeps for the person beyond a gesture (docs/design/editeur.md, amendment 16,
+/// What the editor keeps for the person beyond a gesture (`009-editeur`,
 /// point 2): **written in the application of a command alone**, through
 /// [`Editor::kept_mut`], which wants a [`crate::command::Writ`] that only the handlers of the
 /// commands make. The compiler keeps the rule: a write anywhere else does not build.
@@ -967,7 +967,7 @@ pub(crate) struct Session {
     pub(crate) names: crate::swarm::GivenNames,
     pub(crate) editor: Editor,
     /// The source of the identities of the objects made in the scene, its seed drawn at the
-    /// launch (docs/design/editeur.md, amendment 27 point 2).
+    /// launch (`009-editeur`).
     pub(crate) ids: t3dd_base::IdSource,
     pub(crate) settings: EngineSettings,
     /// The values of the lines of example of the window of settings.
@@ -1307,7 +1307,7 @@ impl Host {
             reads_left: false,
         };
         // The session holds the track: the entry point of the host opens, and a terminal or an
-        // agent reaches the commands of the editor (core.md amendment 68, point 6 (i)).
+        // agent reaches the commands of the editor (`001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md`, point 6 (i)).
         if let MainTrack::Held(held) = &mut host.track {
             held.open_link();
         }
@@ -1508,7 +1508,7 @@ impl Host {
         }
     }
 
-    /// The last boundaries of the main track at the close of the editor (core.md amendment 68,
+    /// The last boundaries of the main track at the close of the editor (`001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md`,
     /// point 6 (iv)), played on `session` before anything of the session is written: one, then
     /// again while calls wait on the track or reads are left, `turns` at most
     /// (`editor.engine_host.close_boundaries`), each held by its budget; so a call of a terminal or
@@ -1526,7 +1526,7 @@ impl Host {
         self.calls_waiting() || self.reads_left
     }
 
-    /// Lets go of the main track at the close of the editor, in the order of core.md amendment 68,
+    /// Lets go of the main track at the close of the editor, in the order of `001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md`,
     /// point 6 (iv), once its last boundaries are played ([`Self::play_waiting`]): `wait`, while the
     /// host is still served (the settings of its stop read, the track played alone); then the
     /// track closed for good, every call it holds answered. The host is told to stop only after:
