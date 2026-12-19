@@ -2745,7 +2745,7 @@ impl FrameConductor {
                 fell_back = true;
             }
         }
-        let _said = say_step_mode_refused(&sim);
+        say_step_mode_refused(&sim);
         let anchor = sim.clock.anchor();
         let step = sim.clock.step();
         let pending = usize::try_from(settings.limits.max_pending_ticks).unwrap_or(usize::MAX);
@@ -8813,7 +8813,7 @@ fn take_clock_mode(
     rest.wake(sim, now);
     sim.clock.set_mode(mode, now);
     entry.lockstep_done = false;
-    let _said = say_step_mode_refused(sim);
+    say_step_mode_refused(sim);
     true
 }
 
@@ -8909,7 +8909,7 @@ fn follow_clock(
     // The step mode at the boundary; the rate with a reload of the clock, at the service point
     // (`frame.md` amendment 14 point 134).
     if let Some(step_mode) = clock.step_mode {
-        let _said = take_step_mode(sim, rest, step_mode, now);
+        take_step_mode(sim, rest, step_mode, now);
     }
     let rate = clock.rate_hz.unwrap_or_else(|| sim.clock.rate());
     let wanted = clock.clock_settings(mode, rate, master);

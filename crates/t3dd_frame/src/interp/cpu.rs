@@ -229,8 +229,7 @@ impl CpuInterpolation {
     /// left as it was.
     pub fn carry_on_from(&mut self, before: &Self) {
         self.ranks.clear();
-        self.ranks
-            .extend(before.ranks.iter().map(|(&key, &rank)| (key, rank)));
+        self.ranks.extend(&before.ranks);
         copy_into(&mut self.instances, &before.instances);
         copy_into(&mut self.alive, &before.alive);
         copy_into(&mut self.previous, &before.previous);
@@ -239,12 +238,11 @@ impl CpuInterpolation {
         self.free.clear();
         self.free.extend_from_slice(&before.free);
         self.queued.clear();
-        self.queued.extend(before.queued.iter().copied());
+        self.queued.extend(&before.queued);
         self.records.clear();
-        self.records.extend(before.records.iter().copied());
+        self.records.extend(&before.records);
         self.pending.clear();
-        self.pending
-            .extend(before.pending.iter().map(|(&key, &count)| (key, count)));
+        self.pending.extend(&before.pending);
         self.complete_queued = before.complete_queued;
         self.last_queued = before.last_queued;
         self.shown = before.shown;
