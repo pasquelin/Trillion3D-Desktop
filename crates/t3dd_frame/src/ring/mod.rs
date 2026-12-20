@@ -31,13 +31,14 @@
 
 use std::collections::VecDeque;
 
+use t3dd_alloc::MemoryAccount;
 use t3dd_base::{TickIndex, TrackId};
 
 use crate::clock::{RealAnchor, SimClock};
 use crate::conductor::{count_out_of_range, wide};
 use crate::publish::{
-    KeptLanes, PublishCursor, PublishedSteps, Reserved, SegmentEnds, SlotPublication, SlotSettings,
-    TrimShare,
+    FamilyShape, KeptLanes, PublishCursor, PublishReserves, PublishedSteps, Reserved, SegmentEnds,
+    SlotPublication, SlotSettings, TrimShare,
 };
 use crate::settings::FramePipelineSettings;
 use crate::track::FrameError;
@@ -256,9 +257,13 @@ impl FrameSlot {
                 // Nothing applied: a second trim at a share as high, or the whole share.
                 return (given, None, None);
             }
+            let share = TrimShare::OfRoom {
+                keep_permille,
+                kept_permille: trimmed_before.unwrap_or(t3dd_base::PERMILLE_U32),
+            };
             let kept = (
-                self.publication.transforms().kept_room(had.0),
-                self.publication.sets().kept_room(had.1),
+                self.publication.transforms_mut().kept_room(had.0, share),
+                self.publication.sets_mut().kept_room(had.1, share),
             );
             return (
                 given,
@@ -277,9 +282,9 @@ impl FrameSlot {
         let width = |lanes: u32| usize::try_from(lanes).unwrap_or(usize::MAX);
         let needed = (
             self.publication
-                .transforms()
+                .transforms_mut()
                 .needed(width(transforms), share),
-            self.publication.sets().needed(width(sets), share),
+            self.publication.sets_mut().needed(width(sets), share),
         );
         self.trimmed_at = Some(keep_permille);
         self.steps.clear();
@@ -442,7 +447,19 @@ pub struct FrameRing {
     /// within a search.
     newest_of: Vec<Option<usize>>,
     kept_of: Vec<Option<usize>>,
+    /// The lanes of the last slot a lot of steps gave back: what a slot added is made with.
+    like: BornLanes,
+    /// What the slots past the first `born_from` were made with, all of them.
+    born: BornLanes,
+    born_from: usize,
 }
+
+/// What the two families of lanes of a slot added to a ring are made with: the placements, then
+/// the display sets (`Lanes::born_as`).
+type BornLanes = (
+    Option<(FamilyShape, MemoryAccount)>,
+    Option<(FamilyShape, MemoryAccount)>,
+);
 
 /// What slots freed unread had published (`FrameRing::take_skipped`): the latest version one
 /// published through, none when none published, and whether the slot a lot took back was kept
@@ -498,6 +515,9 @@ impl FrameRing {
             passed_spare: Vec::with_capacity(usize::from(order.stages())),
             newest_of: vec![None; usize::from(order.stages())],
             kept_of: vec![None; usize::from(order.stages())],
+            like: BornLanes::default(),
+            born: BornLanes::default(),
+            born_from: 0,
         })
     }
 
@@ -506,20 +526,40 @@ impl FrameRing {
         self.slots
     }
 
+    /// The shapes every slot past the first `slots` was made with, by family; none when they were
+    /// not all made alike (the ring grew twice, its steps publishing more in between).
+    #[inline]
+    pub(crate) fn born_past(&self, slots: usize) -> (Option<FamilyShape>, Option<FamilyShape>) {
+        if self.born_from > slots {
+            return (None, None);
+        }
+        let shape = |born: Option<(FamilyShape, MemoryAccount)>| born.map(|(shape, _)| shape);
+        (shape(self.born.0), shape(self.born.1))
+    }
+
     /// The order of the stages its slots pass through.
     pub fn order(&self) -> RingOrder {
         self.order
     }
 
     /// Grows the ring to `slots` slots, new ones free and reserved now, and the lists of free
-    /// and of published slots with them, so that a slot coming back from a lot or an image
+    /// and of published slots with them, their lanes made as those of the last slot a lot of steps
+    /// gave back, so that no step makes them, and so that a slot coming back from a lot or an image
     /// never grows them: when a stage is added, off the steady state (amendment 9, points 27
     /// and 29). Never shrinks.
     pub fn grow_to(&mut self, slots: usize) {
         let total = slots.max(self.slots);
         self.free.reserve(total.saturating_sub(self.free.len()));
+        if self.slots < slots && self.born != self.like {
+            self.born = self.like;
+            self.born_from = self.slots;
+        }
         while self.slots < slots {
-            self.free.push(FrameSlot::new(self.track, self.capacity));
+            let mut slot = FrameSlot::new(self.track, self.capacity);
+            let publication = slot.publication_mut();
+            publication.transforms_mut().make_as(self.like.0);
+            publication.sets_mut().make_as(self.like.1);
+            self.free.push(slot);
             self.slots += 1;
         }
         self.waiting
@@ -668,8 +708,11 @@ impl FrameRing {
     /// they move into the list the ring keeps for it (`Vec::append`, within its room), which then
     /// changes places with `into`, the empty list of the lot. Off a step: while the lot is out the
     /// track plays no lot of steps; a slot an image gives back meanwhile goes to the free ones,
-    /// reserved for every slot. No allocation, no memory given back here.
-    pub(crate) fn lend_free(&mut self, into: &mut Vec<FrameSlot>) {
+    /// reserved for every slot. `reserves`, the lanes the lot brings down, follow the ring first
+    /// (`PublishReserves::follow_ring`): the trim counts the slots out from all of them, those
+    /// added since the last lot of steps too. No allocation, no memory given back here.
+    pub(crate) fn lend_free(&mut self, into: &mut Vec<FrameSlot>, reserves: &mut PublishReserves) {
+        reserves.follow_ring(self);
         self.lent_count = self.free.len();
         self.lent.append(&mut self.free);
         core::mem::swap(&mut self.lent, into);
@@ -834,6 +877,10 @@ impl FrameRing {
     /// that changes nothing never fills its ring for a stage that will not draw it.
     #[inline]
     pub fn publish(&mut self, mut slot: FrameSlot, news_only: &[bool]) {
+        let publication = slot.publication();
+        if let Some(like) = publication.transforms().born_as() {
+            self.like = (Some(like), publication.sets().born_as());
+        }
         if self.order.stages == 0 || slot.ticks() == 0 {
             Self::count(&mut self.pending_ticks, &mut slot, false);
             self.free.push(slot);
@@ -1737,6 +1784,29 @@ mod tests {
         assert_eq!(ring.free_slots(), 4);
     }
 
+    /// A ring grown twice between two lots, its steps having published more in between, never says
+    /// the slots of the first growth were made as those of the second: the reserve makes their part
+    /// (`LaneReserve::follow_ring`). Grown twice alike, it says what they were made with.
+    #[test]
+    fn slots_added_before_a_rise_are_never_said_made_at_it() {
+        let Ok(account) = t3dd_alloc::declare_account("test.frame.ring_born") else {
+            panic!("an account");
+        };
+        let shape = FamilyShape {
+            lanes: 4,
+            kept: 1,
+            room: 64,
+        };
+        let mut ring = ring_of(3, ONE);
+        ring.grow_to(4);
+        ring.like = (Some((shape, account)), None);
+        ring.grow_to(5);
+        assert_eq!(ring.born_past(3), (None, None), "the fourth was made bare");
+        assert_eq!(ring.born_past(4), (Some(shape), None));
+        ring.grow_to(6);
+        assert_eq!(ring.born_past(4), (Some(shape), None), "two made alike");
+    }
+
     /// No slot free nor to continue, a slot waiting for the second stage: it is taken back,
     /// the second stage skips its steps (`frame.md` amendment 9, point 28); its steps never
     /// counted as pending (point 29).
@@ -1869,7 +1939,7 @@ mod tests {
         let mut ring = ring_of(3, ONE);
         publish_lot(&mut ring, 0, 1);
         let mut lent = Vec::new();
-        ring.lend_free(&mut lent);
+        ring.lend_free(&mut lent, &mut PublishReserves::default());
         assert_eq!((ring.free_slots(), lent.len()), (0, 2));
         assert_eq!(image(&mut ring, 0), vec![0], "the newest slot is shown");
         ring.take_back_lent(&mut lent);

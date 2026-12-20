@@ -20,7 +20,7 @@ use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_settings::{DeclIndex, PublishTarget, PublishedCopies, SettingValue, SettingsVersion};
 use t3dd_tasks::{GraphSlot, PlanInput, RunInput, RunOutcome, VersionBase};
 
-use super::{Publication, PublishCursor, PublishFeed, PublishNode};
+use super::{Publication, PublishCursor, PublishFeed, PublishNode, PublishReserves};
 use crate::conductor::TrackLot;
 use crate::publish::{CpuInterpolated, DISPLAY_SET_TYPES, LatePresented, TransformRecord, flags};
 use crate::ring::FrameSlot;
@@ -684,7 +684,7 @@ fn the_trim_raises_only_the_cases_a_plan_writes() -> Outcome {
     feed.last_parts.store(1, Ordering::Relaxed);
     let mut reserves = crate::publish::PublishReserves::default();
     reserves.transforms.note_step(1, 100, account);
-    let bytes = feed.bring_cases(&reserves, true, false);
+    let bytes = feed.bring_cases(&reserves);
     feed.output.begin(4).map_err(|_| "a round")?;
     let mut rooms = Vec::new();
     for part in 0..4 {
@@ -1562,3 +1562,107 @@ fn display_sets_follow_toggles() -> Outcome {
 
 /// What is gone is said: the disappearances and the exits by removal, read in the structure log.
 mod disappearances;
+
+/// The trim of the lot of service lent only a slot no step wrote measures no need: the reserve
+/// keeps the share asked of the need the steps marked, the slots in agreement, and at 0 gives
+/// everything back.
+#[test]
+fn a_trim_of_slots_never_written_keeps_the_share_asked() {
+    /// Fixed (test): the steps a slot of the test holds.
+    const STEPS: usize = 4;
+    let Ok(account) = t3dd_alloc::declare_account("test.frame.trim_never_written") else {
+        panic!("an account");
+    };
+    let mut reserves = PublishReserves::default();
+    let mut slots = [FrameSlot::new(TrackId::MAIN, STEPS)];
+    reserves.transforms.follow_ring(2, None);
+    slots[0]
+        .publication_mut()
+        .transforms_mut()
+        .settle(&mut reserves.transforms, STEPS);
+    slots[0].restart(TickIndex(0));
+    reserves.transforms.note_step(1, 1_000, account);
+    let _made = reserves.transforms.fill(STEPS - 1);
+    for (keep_permille, room) in [(1_000, 1_024), (500, 512), (500, 512), (0, 0)] {
+        let (_, transforms, sets) = slots[0].trim_measured(keep_permille, reserves.reserved());
+        assert!(transforms.is_none(), "nothing measured");
+        let _bytes = reserves.trim((transforms, sets), keep_permille, &mut slots, None);
+        assert_eq!(reserves.transforms.room(), room, "at {keep_permille}");
+    }
+    assert_eq!(account.stats().reserved_bytes, 0, "everything given back");
+}
+
+/// Plays in `slot`, started again, a lot of one step that publishes `case`, as node 10 does.
+fn lot_of_one_step(
+    slot: &mut FrameSlot,
+    case: &mut t3dd_alloc::FrameBuffer<TransformRecord>,
+    reserves: &mut PublishReserves,
+) {
+    slot.restart(TickIndex(0));
+    let steps = slot.capacity();
+    let (need, account) = (case.len(), case.account());
+    let reserve = &mut reserves.transforms;
+    let lanes = slot.publication_mut().transforms_mut();
+    lanes.settle(reserve, steps);
+    lanes.exchange_reserved(case, reserve);
+    reserve.note_step(1, need, account);
+    let _made = reserve.fill(steps - 1);
+    assert!(slot.close_tick(crate::clock::SimClock::default()).is_ok());
+}
+
+/// A slot out while the marks rose keeps its part through a trim played after the ring grew, no
+/// step in between: taken then, it allocates nothing. The slots added are made at the marks (the
+/// steps published twice) or below them (once).
+#[test]
+fn a_slot_out_keeps_its_part_when_a_stage_is_added_before_a_trim() {
+    /// Fixed (test): the steps a slot of the test holds.
+    const STEPS: usize = 8;
+    let Ok(account) = t3dd_alloc::declare_account("test.frame.trim_after_growth") else {
+        panic!("an account");
+    };
+    let case_of = |count: usize| {
+        let mut case = t3dd_alloc::FrameBuffer::new(account, 1_024);
+        for _ in 0..count {
+            case.push(TransformRecord::default());
+        }
+        case
+    };
+    for risen_lots in [2, 1] {
+        let order = crate::ring::RingOrder::new(0, 0);
+        let Ok(mut ring) = crate::ring::FrameRing::new(TrackId::MAIN, 3, STEPS, order) else {
+            panic!("a ring");
+        };
+        let mut reserves = PublishReserves::default();
+        reserves.follow_ring(&ring);
+        let Some(mut out) = ring.take_for_steps(TickIndex(0)) else {
+            panic!("a slot");
+        };
+        lot_of_one_step(&mut out, &mut case_of(60), &mut reserves);
+        for _ in 0..risen_lots {
+            let Some(mut slot) = ring.take_for_steps(TickIndex(0)) else {
+                panic!("a slot");
+            };
+            lot_of_one_step(&mut slot, &mut case_of(1_000), &mut reserves);
+            ring.publish(slot, &[]);
+        }
+        ring.grow_to(4);
+        let mut lent = Vec::new();
+        ring.lend_free(&mut lent, &mut reserves);
+        assert_eq!(lent.len(), 3, "every slot but the one out");
+        let mut kept = None;
+        for slot in &mut lent {
+            let (_, transforms, _) = slot.trim_measured(1_000, reserves.reserved());
+            kept = crate::publish::KeptLanes::join(kept, transforms);
+        }
+        let _bytes = reserves.trim((kept, None), 1_000, &mut lent, None);
+        assert_eq!(reserves.transforms.room(), 1_024);
+        let mut case = case_of(1_000);
+        let counted = t3dd_base::test_support::allocations_of!(|| {
+            lot_of_one_step(&mut out, &mut case, &mut reserves);
+        });
+        assert_eq!(
+            counted, 0,
+            "the slot out allocated ({risen_lots} lots at the rise)"
+        );
+    }
+}
