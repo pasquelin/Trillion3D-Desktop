@@ -99,7 +99,7 @@ pub fn play(grain: &Grain, topology: &CpuTopology) -> Result<Played, String> {
     common::fits(u64::from(grain.workers) + 1, topology, fields::FINE_GRAIN)?;
     let config = config(grain);
     let scheduler = common::started(&config, topology, grain.workers, fields::FINE_GRAIN)?;
-    let scheduler_config = format!("{config:?}");
+    let scheduler_config = common::settings_in_force(&config, &scheduler);
     let played = (|| {
         let mut conductor =
             common::attach_conductor(&scheduler, AttachedRole::Participant(CONDUCTOR))?;

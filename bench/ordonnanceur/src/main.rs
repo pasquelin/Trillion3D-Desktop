@@ -110,6 +110,10 @@ impl Bench for Ordonnanceur {
         result_file_of(self.part.unwrap_or(Part::DEFAULT)).get()
     }
 
+    fn full_output(&self) -> &'static str {
+        result_file_of(self.part.unwrap_or(Part::DEFAULT)).published()
+    }
+
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
         let read = settings::read(root, trial)?;
         self.part = Some(read.part);

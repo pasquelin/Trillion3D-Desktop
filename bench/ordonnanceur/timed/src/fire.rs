@@ -148,7 +148,12 @@ pub fn play(path: Path, fire: &Fire, topology: &CpuTopology) -> Result<Played, S
     let config = config(fire.timers);
     let scheduler = Scheduler::start(&config, topology)
         .map_err(|e| format!("the scheduler of {}: {e}", path.name()))?;
-    let played = play_on(&scheduler, path, fire, format!("{config:?}"));
+    let played = play_on(
+        &scheduler,
+        path,
+        fire,
+        common::settings_in_force(&config, &scheduler),
+    );
     scheduler.stop();
     played
 }
@@ -290,7 +295,8 @@ mod tests {
                 "frame_workers: Set(0)",
                 "service_workers: Set(0)",
                 "probe: false",
-                "max_timers: 16",
+                "max_timers: 16,",
+                "; resolved: ",
                 "tolerance_fraction:",
             ] {
                 assert!(written.contains(set), "{set} in {written}");

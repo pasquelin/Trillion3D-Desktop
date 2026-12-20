@@ -35,9 +35,9 @@ pub const LAUNCH_FIELDS: &[&str] = &[
     fields::SCHEDULER_CONFIG,
 ];
 
-/// The settings in force of the scheduler of each build, as its launches wrote them for every
-/// path (`scheduler_config`, every setting, those the bench changes and those left at the
-/// default of the crate built): the distinct ones of each build, and whether the two builds ran
+/// The settings of the scheduler of each build, as its launches wrote them for every path
+/// (`scheduler_config`, every setting, those the bench changes and those left at the default of
+/// the crate built, then the values the scheduler resolved from them and lets read): the distinct ones of each build, and whether the two builds ran
 /// with the same, which the bench, where only the crate changes, expects.
 pub fn scheduler_configs(launches: &[Launch]) -> Value {
     let of = |build: Build| -> Vec<Value> {

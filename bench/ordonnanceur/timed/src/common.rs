@@ -185,8 +185,21 @@ pub struct Played {
     pub refused: Option<RefusedLot>,
     /// What the path checked besides its counts: a control, not a measure.
     pub table: Value,
-    /// The settings in force of its scheduler: its `Debug` form.
+    /// The settings of its scheduler, asked for and resolved ([`settings_in_force`]).
     pub scheduler_config: String,
+}
+
+/// The settings `config` a scheduler was started with, in their `Debug` form, then what
+/// `scheduler` resolved from them and lets read: its workers, the places of its arena, of a global
+/// shelf and of its participants. A setting left to the crate (`Auto`, `None`) is written the same
+/// by two builds whose rules resolve it apart: these values part them.
+pub fn settings_in_force(config: &SchedulerConfig, scheduler: &Scheduler) -> String {
+    let status = scheduler.status();
+    format!(
+        "{config:?}; resolved: {:?}, pool_capacity: {}, global_queue_slots: {}, \
+         participant_places: {}",
+        status.counts, status.pool_capacity, status.global_queue_slots, status.participant_places
+    )
 }
 
 impl Played {

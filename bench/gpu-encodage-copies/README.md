@@ -288,7 +288,7 @@ construction) et **passe** quand aucun chemin n'y lit un écart au-delà du brui
 qui tient toutes les conditions écrites dans `bench/shared/README.md` (« Les treize conditions
 d'un contrôle »), avec les variables de ce banc (`T3DD_GPU_COPIES_CONTROL` ; la tête du contrôle
 égale à celle de la mesure ; tous les autres réglages égaux, sauf la référence et le fichier du
-contrôle). Le résultat de la mesure garde son contrôle entier (`decision.control.control`).
+contrôle). Le résultat de la mesure garde de son contrôle ce sur quoi sa décision repose (`decision.control.control`).
 
 ## Réglages
 

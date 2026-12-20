@@ -289,7 +289,7 @@ variable valent ceux de la mesure, sauf `T3DD_GPU_PLAN_REFERENCE` et `T3DD_GPU_P
 « machine » valent ceux de la mesure ; du même jour UTC ; sur la même machine
 (`bench_runner::machine_facts`). Le tout comparé sous le masquage de l'enveloppe
 (`hide_personal`). Sinon la mesure s'écrit issue 3 et le résultat donne toutes les raisons. **Le
-résultat de la mesure garde son contrôle entier** (`decision.control.control`). Un essai
+résultat de la mesure garde de son contrôle ce sur quoi sa décision repose** (`decision.control.control`). Un essai
 (`--trial`) n'est jamais au repos : il ne sert jamais de contrôle.
 
 ## Réglages
