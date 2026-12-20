@@ -3008,8 +3008,8 @@ impl ModuleHost {
         if !self.board.loading.take_moved() {
             return;
         }
-        // A start of a taker owed for a take of an earlier life that ended: that take asked this
-        // service point.
+        // A start of a taker owed for a take of an earlier life that ended, or a value a post left
+        // as the life of its taker ended: that take, or that post, asked this service point.
         self.board.finish_owed_starts();
         let Some((epoch, open_rank)) = self.board.loading.open() else {
             return;

@@ -1,7 +1,7 @@
 //! The table of the declarations of one kind (resources, events), frozen with the types of
 //! components: each declaration with the module that made it, in their order, found by its
-//! type. A type or a stable name declared twice is refused, naming the module of the first and
-//! of the second.
+//! type and by its names. A type, a stable name or a former name declared twice is refused,
+//! naming the module of the first and of the second.
 
 use core::any::TypeId;
 
@@ -10,7 +10,9 @@ use t3dd_reflect::TypeDesc;
 
 use crate::registry::KeyTable;
 use crate::registry::error::{EcsError, RekeyRefusal};
-use crate::registry::frozen::{check_identity, match_by_name, matched_by_name, same_shape};
+use crate::registry::frozen::{
+    check_identity, match_by_name, matched_by_name, ranks_by_name, same_shape,
+};
 
 /// What a frozen table reads of a declaration.
 pub(crate) trait Declared: 'static {
@@ -29,6 +31,8 @@ pub(crate) struct FrozenTable<D: 'static> {
     entries: Vec<(&'static D, &'static str)>,
     /// The rank of each type.
     by_type: FastMap<TypeId, u16>,
+    /// The rank of each stable name and of each former name.
+    by_name: FastMap<&'static str, u16>,
 }
 
 impl<D> Clone for FrozenTable<D> {
@@ -36,6 +40,7 @@ impl<D> Clone for FrozenTable<D> {
         Self {
             entries: self.entries.clone(),
             by_type: self.by_type.clone(),
+            by_name: self.by_name.clone(),
         }
     }
 }
@@ -45,30 +50,26 @@ impl<D> Default for FrozenTable<D> {
         Self {
             entries: Vec::new(),
             by_type: FastMap::default(),
+            by_name: FastMap::default(),
         }
     }
 }
 
 impl<D: Declared> FrozenTable<D> {
-    /// The declarations of `entries` (declaration, module), in this order. A type or a stable
-    /// name met twice is refused (`DuplicateType`), each found in a table filled on the way.
+    /// The declarations of `entries` (declaration, module), in this order. A type met twice is
+    /// refused, and a name as for the components (`ranks_by_name`): `DuplicateType`.
     pub(crate) fn new(entries: Vec<(&'static D, &'static str)>) -> Result<Self, EcsError> {
         let mut by_type: FastMap<TypeId, u16> = FastMap::default();
         by_type.reserve(entries.len());
-        let mut by_name: FastMap<&'static str, u16> = FastMap::default();
-        by_name.reserve(entries.len());
         for (rank, &(decl, module)) in entries.iter().enumerate() {
             let at = u16::try_from(rank).map_err(|_| EcsError::Full)?;
             let desc = decl.desc();
-            let name = desc.stable_name;
             let value_type = decl.value_type();
             check_identity(desc, value_type, module)?;
             // Inserted at once: a refusal ends the table, the rank left in it does not matter.
-            let same_type = by_type.insert(value_type, at);
-            let same_name = by_name.insert(name, at);
-            if let Some(first) = same_type.or(same_name) {
+            if let Some(first) = by_type.insert(value_type, at) {
                 return Err(EcsError::DuplicateType {
-                    name,
+                    name: desc.stable_name,
                     first: entries
                         .get(usize::from(first))
                         .map_or("", |(_, module)| module),
@@ -76,7 +77,12 @@ impl<D: Declared> FrozenTable<D> {
                 });
             }
         }
-        Ok(Self { entries, by_type })
+        let by_name = ranks_by_name(entries.iter().map(|&(decl, module)| (decl.desc(), module)))?;
+        Ok(Self {
+            entries,
+            by_type,
+            by_name,
+        })
     }
 
     /// The count of declarations.
@@ -125,29 +131,29 @@ impl<D: Declared> FrozenTable<D> {
             (self.entries.len(), |at| named(self, at)),
             |at| named(new, at),
             |name| new.find_by_name(name),
+            |old_at, new_at| self.same_type(old_at, new, new_at),
         );
         matched.is_none().then_some(name)
     }
 
-    /// The rank of the declaration of `name`, its stable name, else the first in order that has
-    /// it as a former name: the table of the names `ranks_in` makes, read by a walk.
+    /// The rank of the declaration of `name`, its stable name or a former name: of one type
+    /// only, the freeze made sure of it.
     fn find_by_name(&self, name: &str) -> Option<usize> {
-        let desc = |(decl, _): &(&'static D, &'static str)| decl.desc();
-        self.entries
-            .iter()
-            .position(|entry| desc(entry).stable_name == name)
-            .or_else(|| {
-                self.entries
-                    .iter()
-                    .position(|entry| desc(entry).aliases.contains(&name))
-            })
+        self.by_name.get(name).map(|&rank| usize::from(rank))
+    }
+
+    /// Whether the declaration of rank `at` and that of rank `new_at` in `new` are of one type of
+    /// value.
+    fn same_type(&self, at: usize, new: &Self, new_at: usize) -> bool {
+        self.decl(at)
+            .zip(new.decl(new_at))
+            .is_some_and(|(was, is)| was.value_type() == is.value_type())
     }
 
     /// The rank in `new` of each declaration of `self`, by its rank, and the rank in `self` of
     /// each of `new`: found by stable name, then by a former name (`World::rekey`). A type
     /// found of another type of value, shape or version is refused (`LayoutChanged`), one
-    /// declared otherwise too (`DeclarationChanged`). Out of a frame: the table of the names of
-    /// `new` is made for the call.
+    /// declared otherwise too (`DeclarationChanged`). Out of a frame: it allocates.
     pub(crate) fn ranks_in(&self, new: &Self) -> Result<KeyTable<usize>, EcsError> {
         let names = |table: &Self| -> Vec<&'static str> {
             table
@@ -156,18 +162,11 @@ impl<D: Declared> FrozenTable<D> {
                 .map(|(decl, _)| decl.desc().stable_name)
                 .collect()
         };
-        let mut found: FastMap<&'static str, usize> = FastMap::default();
-        for (at, (decl, _)) in new.entries.iter().enumerate() {
-            let desc = decl.desc();
-            found.insert(desc.stable_name, at);
-            for alias in desc.aliases {
-                found.entry(alias).or_insert(at);
-            }
-        }
         match_by_name(
             &names(self),
             &names(new),
-            |name| found.get(name).copied(),
+            |name| new.find_by_name(name),
+            |old_at, new_at| self.same_type(old_at, new, new_at),
             |old_at, new_at| {
                 let (Some(&(was, _)), Some(&(is, _))) =
                     (self.entries.get(old_at), new.entries.get(new_at))

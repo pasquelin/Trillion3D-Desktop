@@ -187,7 +187,8 @@ le jeu livré est statique (DEC-203). P1 rend le monde **regelable** (§3.4) san
 
 - **Un type se désigne par son nom stable, jamais par `TypeId`** : c'est déjà la règle des clés (§3.4,
   §3.16) ; un rechargement regèle les types, donne de nouvelles clés et fait correspondre l'ancien et
-  le nouveau registre **par nom stable**. Les seuls `TypeId` du design servent dans un même binaire
+  le nouveau registre **par nom stable** ou ancien nom ; le type Rust départage seulement des types
+  déjà trouvés par leur nom (précision 85 point 9). Les seuls `TypeId` du design servent dans un même binaire
   (les ressources du lot de service, §4) et sont relus après l'échange.
 - **Disposition inchangée** (même empreinte de forme pour un type) : les colonnes changent de clé,
   pas de place ; aucune entité ne bouge ; les requêtes et les liaisons de graphe sont recompilées

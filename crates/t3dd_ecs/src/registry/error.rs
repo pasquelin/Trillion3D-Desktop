@@ -331,15 +331,24 @@ impl RekeyRefusal {
     }
 }
 
-/// A value in a refusal of a range: the value received or a bound of the range. A real compared
-/// by its bits, so that a refusal stays comparable whole (`Eq`), a value received that is not a
-/// number included.
+/// A value in a refusal of a range: the value received or a bound of the range, as it is, never
+/// rounded. A real compared by its bits, so that a refusal stays comparable whole (`Eq`), a value
+/// received that is not a number included.
 #[derive(Clone, Copy, Debug)]
-pub struct BoundValue(pub f64);
+pub enum BoundValue {
+    /// A value of a whole setting.
+    Whole(u64),
+    /// A value of a real setting.
+    Real(f64),
+}
 
 impl PartialEq for BoundValue {
     fn eq(&self, other: &Self) -> bool {
-        self.0.to_bits() == other.0.to_bits()
+        match (self, other) {
+            (Self::Whole(one), Self::Whole(two)) => one == two,
+            (Self::Real(one), Self::Real(two)) => one.to_bits() == two.to_bits(),
+            _ => false,
+        }
     }
 }
 
@@ -347,7 +356,10 @@ impl Eq for BoundValue {}
 
 impl fmt::Display for BoundValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
+        match self {
+            Self::Whole(value) => value.fmt(f),
+            Self::Real(value) => value.fmt(f),
+        }
     }
 }
 
@@ -1144,9 +1156,9 @@ mod tests {
             EcsError::UiTypePredicted { ty: "ui.b" },
             EcsError::RulesOutOfRange {
                 setting: crate::settings::EcsChunkSettings::MIN_ROWS_NAME,
-                value: BoundValue(0.0),
-                min: BoundValue(1.0),
-                max: BoundValue(64.0),
+                value: BoundValue::Whole(0),
+                min: BoundValue::Whole(1),
+                max: BoundValue::Whole(64),
             },
             EcsError::PassesRefused {
                 system: "a.b",
@@ -1246,9 +1258,9 @@ mod tests {
         // range of a request, not of the setting.
         let window = EcsError::WindowOutOfRange {
             setting: crate::settings::EcsLogSettings::RETAINED_TICKS_NAME,
-            value: BoundValue(65_537.0),
-            min: BoundValue(0.0),
-            max: BoundValue(65_536.0),
+            value: BoundValue::Whole(65_537),
+            min: BoundValue::Whole(0),
+            max: BoundValue::Whole(65_536),
         };
         assert_eq!(window.code(), codes::RULES_OUT_OF_RANGE);
         let said = window.to_string();
@@ -1263,9 +1275,9 @@ mod tests {
         // A refusal of the rules names the setting, the value received and the range.
         let said = EcsError::RulesOutOfRange {
             setting: crate::settings::EcsChunkSettings::MIN_ROWS_NAME,
-            value: BoundValue(65.0),
-            min: BoundValue(1.0),
-            max: BoundValue(64.0),
+            value: BoundValue::Whole(65),
+            min: BoundValue::Whole(1),
+            max: BoundValue::Whole(64),
         }
         .to_string();
         for part in [

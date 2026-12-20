@@ -65,7 +65,8 @@ pub(crate) enum PooledTask {
     Boxed(BoxedBody),
 }
 
-/// The mark of a slot nobody cancelled: a cancel writes the generation cancelled, plus one.
+/// Fixed (structure): the mark of a slot nobody cancelled; a cancel writes the generation
+/// cancelled, plus one.
 const NOT_CANCELLED: u64 = 0;
 
 /// Fixed (structure): the bits of the mark of a waiter that hold the participant, plus one; the

@@ -23,7 +23,7 @@ use t3dd_base::{EngineError, MessageTemplate};
 use t3dd_project_settings::{GIT_COMMENT_MARK, GIT_ESCAPE, PATTERN_END};
 
 use crate::codes;
-use crate::error::{fail, path, read_optional_text, text, texts};
+use crate::error::{fail, io_failed, path, read_optional_text, text, texts};
 use crate::programs::{finished, program_failed};
 use crate::writer::ProjectWriter;
 
@@ -621,7 +621,24 @@ pub(crate) fn write_vcs_files(
 ) -> Result<(), EngineError> {
     for (file, head, tail) in wanted_lines(settings) {
         let at = root.join(file);
-        if let Some(text) = completed(read_optional_text(&at)?.as_deref(), &head, &tail) {
+        let mut held = read_optional_text(&at)?;
+        if held.is_none()
+            && !dry_run
+            && let Some(text) = completed(None, &head, &tail)
+        {
+            if writer.create_file(&at, text.as_bytes())? {
+                files.push(at);
+                continue;
+            }
+            // It appeared since it was read: completed, never written over. Still not read, the
+            // name is a broken link's.
+            held = read_optional_text(&at)?;
+            if held.is_none() {
+                let taken = std::io::Error::from(std::io::ErrorKind::AlreadyExists);
+                return Err(io_failed("create", &at, &taken));
+            }
+        }
+        if let Some(text) = completed(held.as_deref(), &head, &tail) {
             if !dry_run {
                 writer.replace_file(&at, text.as_bytes())?;
             }

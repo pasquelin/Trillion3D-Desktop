@@ -1168,3 +1168,15 @@ Questionnaire sur `docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-
 **Question.** Le contrôle de conformité refuse un fichier C ou C++ d'après neuf fins de nom. Il en oublie : un fichier `.tpp`, `.cppm` ou `.cu` passe sans être vu. Seul le mainteneur change cette liste.
 
 **Décision.** Le mainteneur accepte d'allonger la liste : sources, en-têtes, corps de gabarits et de fonctions en ligne, unités de module, variantes pour cartes graphiques. La règle « tout en Rust » ne change pas, elle est mieux gardée. Le lot `outils-bugs-vus` l'applique.
+
+## DEC-369 — au lancement, les services demandés passent avant la première image (2026-12-20)
+
+**Question.** Au lancement, des modules demandent un travail de préparation. Ce travail passe-t-il en entier avant la première image, ou petit à petit, dans le budget de service de chaque image ?
+
+**Décision.** Tout passe avant la première image : chaque module est prêt quand elle s'affiche. Le prix : elle peut arriver un peu plus tard. Le lot `taches-service-sous-charge` l'applique.
+
+## DEC-370 — sous Windows, priorité normale pour les fils de service (2026-12-20)
+
+**Question.** Sous Windows, un fil sous la priorité normale attend tant que des fils normaux occupent tous les cœurs. Quelle priorité donner aux fils de service ?
+
+**Décision.** La priorité normale par défaut, pour les fils de service et pour les fils qu'une personne attend. Elle suit la demande du 2026-12-09 : une classe que le système ne retarde pas. Le prix : un peu plus d'énergie, non mesuré. La valeur reste réglable. Le lot `taches-service-sous-charge` l'applique.

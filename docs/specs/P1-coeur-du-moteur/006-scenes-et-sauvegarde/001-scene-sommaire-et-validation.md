@@ -526,6 +526,7 @@ ok, sources ok` (refaite à la seconde passe avec `toml_edit`, `toml_writer` et 
 | `zmij` (retenu, règle 4 ; les `f64`, DEC-221) | 1.0.23 (publiée le 2026-07-13) | défaut | MIT | aucune dépendance | admise ; déjà dans la chaîne de `serde_json` |
 | `ryu` (retenu, DEC-221 : les `f32` de scène) | 1.0.23 (publiée le 2026-02-08, relue sur crates.io le 2026-11-19 ; la version mesurée par le banc) | sans option (la seule, `small`, n'est pas prise) | Apache-2.0 OR BSL-1.0 | aucune dépendance | admise (les deux branches sont dans la liste blanche de `deny.toml`) ; `cargo deny` au lot le confirme |
 | `memchr` (retenu, règle 7 : `memmem` pour le découpage) | 2.8.3 | défaut | Unlicense OR MIT | aucune | admise (MIT) ; déjà dans `Cargo.lock`, et tirée par l'option `simd` de `toml_parser` |
+| `unicode-normalization` (la forme NFC des chemins de l'index) | 0.1.26 | sans défaut | (MIT OR Apache-2.0) AND Unicode-3.0 | `tinyvec` 1.13.3 : Zlib OR Apache-2.0 OR MIT | admise (`cargo deny` du lot : `licenses ok`) ; déjà dans `Cargo.lock` |
 
 Écartés par la mesure : la bibliothèque standard pour les flottants (règle 4) ; `toml` en arbre, `ron`, `kdl` et `serde_json` comme
 forme de scène (règles 1 et 2, Q-SC3) ; `rustix` dans `t3dd_command` (règle 6 : `persist.sync`

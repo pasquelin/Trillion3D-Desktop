@@ -19,10 +19,12 @@
 //! neither the filling nor the application allocates (amendment 56).
 
 use core::any::Any;
+use core::num::NonZeroUsize;
+use std::sync::Arc;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::ThreadStopwatch;
-use t3dd_collections::BitSet;
+use t3dd_collections::{BitSet, BoundedQueue};
 use t3dd_reflect::{Reflect, value_as};
 
 use crate::deferred::lanes::{MOST_SECTIONS, local_handle, local_place};
@@ -294,7 +296,47 @@ impl BatchProgress {
     }
 }
 
-/// Entities to create in bulk, under a budget (`World::apply_creation_batch`).
+/// Fixed (structure): the lists of handles that wait in an `Abandoned`. A batch dropped past
+/// them joins a list that waits already: nothing is lost, whatever their number.
+const LISTS_ABANDONED_MAX: NonZeroUsize = NonZeroUsize::MIN.saturating_add(63);
+
+/// Reserved handles of batches dropped, on their way back to their world, given from any thread
+/// without a lock.
+pub(crate) struct Abandoned(BoundedQueue<Vec<EntityHandle>>);
+
+impl Abandoned {
+    pub(crate) fn new() -> Self {
+        Self(BoundedQueue::new(LISTS_ABANDONED_MAX))
+    }
+
+    /// Gives `handles`; when the queue is full, a list that waits is taken out and given with
+    /// them, in its place.
+    pub(crate) fn give(&self, mut handles: Vec<EntityHandle>) {
+        while let Err(refused) = self.0.push(handles) {
+            handles = refused;
+            if let Some(mut waiting) = self.0.pop() {
+                handles.append(&mut waiting);
+            }
+        }
+    }
+
+    /// Every handle that waits, in the order of the handles, never that of the drops, which the
+    /// threads decide: what the world gives out next is the same on every machine. Empty,
+    /// nothing allocated, when none waits.
+    pub(crate) fn take(&self) -> Vec<EntityHandle> {
+        let mut handles = Vec::new();
+        while let Some(mut waiting) = self.0.pop() {
+            handles.append(&mut waiting);
+        }
+        handles.sort_unstable();
+        handles
+    }
+}
+
+/// Entities to create in bulk, under a budget (`World::apply_creation_batch`). Dropped between
+/// its first application and its end, it gives the handles reserved for its rows not applied
+/// back to its world, at the next step or the next batch applied there; the handles given to a
+/// batch never applied stay with the code that reserved them (`World::cancel_reserved`).
 pub struct CreationBatch {
     types: FrozenTypes,
     sections: Vec<Section>,
@@ -309,7 +351,7 @@ pub struct CreationBatch {
     sorting: Vec<ComponentKey>,
     /// Each group, its spans `spans[start..start + count]`.
     groups: Vec<(u32, u32)>,
-    spans: Vec<(SectionId, u32, u32)>,
+    spans: Vec<GroupSpan>,
     /// The links not made yet.
     links: Vec<BatchLink>,
     /// The payloads of the links, one detached column per type of link.
@@ -325,6 +367,38 @@ pub struct CreationBatch {
     prepared: bool,
     /// The types a world of arrival did not have, removed (`World::extract`).
     pub(crate) absent: Vec<&'static str>,
+    /// Where the handles reserved for its rows go back when it is dropped: the world of its
+    /// first application, when a section holds some.
+    abandoned: Option<Arc<Abandoned>>,
+}
+
+/// The rows `first..first + rows` of `section`, in a group.
+#[derive(Clone, Copy, Debug)]
+struct GroupSpan {
+    section: SectionId,
+    first: u32,
+    rows: u32,
+    /// Those of them in no span before it: the rows its application creates, what the bounds of
+    /// a step count. Known once the batch is prepared (`check_covered`).
+    fresh: u32,
+}
+
+impl Drop for CreationBatch {
+    fn drop(&mut self) {
+        let Some(world) = self.abandoned.take() else {
+            return;
+        };
+        // The handles of the rows left alone: those applied are live, those refused given back.
+        let reserved = || self.sections.iter().filter(|section| section.reserved);
+        let left = reserved().map(|section| section.origin.len()).sum();
+        let mut handles = Vec::with_capacity(left);
+        for section in reserved() {
+            handles.extend(section.origin.iter().map(|&row| section.handle(row)));
+        }
+        if !handles.is_empty() {
+            world.give(handles);
+        }
+    }
 }
 
 impl CreationBatch {
@@ -345,6 +419,7 @@ impl CreationBatch {
             local_references: false,
             prepared: false,
             absent: Vec::new(),
+            abandoned: None,
         }
     }
 
@@ -433,6 +508,7 @@ impl CreationBatch {
         self.local_references = false;
         self.prepared = false;
         self.absent.clear();
+        self.abandoned = None;
         Ok(forgotten)
     }
 
@@ -586,7 +662,13 @@ impl CreationBatch {
         self.filling()?;
         let start = u32::try_from(self.spans.len()).map_err(|_| EcsError::Full)?;
         let count = u32::try_from(spans.len()).map_err(|_| EcsError::Full)?;
-        self.spans.extend_from_slice(spans);
+        self.spans
+            .extend(spans.iter().map(|&(section, first, rows)| GroupSpan {
+                section,
+                first,
+                rows,
+                fresh: rows,
+            }));
         self.groups.push((start, count));
         Ok(())
     }
@@ -826,17 +908,13 @@ impl World {
             &self.cells.tally.oversized_groups,
             u64::from(progress.oversized_groups),
         );
-        if !records.is_empty() {
-            self.notify(
-                &records,
-                AppliedFrom::Batch {
-                    origin,
-                    births: (first_birth, batch.births),
-                },
-            );
-        }
-        records.clear();
-        self.records = records;
+        self.notify_list(
+            records,
+            AppliedFrom::Batch {
+                origin,
+                births: (first_birth, batch.births),
+            },
+        );
         outcome.map(|()| progress)
     }
 
@@ -883,6 +961,7 @@ impl World {
         if !same_types {
             return Err(EcsError::WrongType);
         }
+        self.take_abandoned();
         // Every check first, before anything changes.
         for section in &mut batch.sections {
             let mut lengths = section.columns.iter().map(|column| column.len());
@@ -989,6 +1068,10 @@ impl World {
             section.origin.clear();
             section.origin.extend(0..section.count);
         }
+        // Before the first handle is reserved: a refusal on the way leaves none without a holder.
+        if reserve_all || batch.sections.iter().any(|section| section.reserved) {
+            batch.abandoned = Some(Arc::clone(&self.cells.abandoned));
+        }
         if reserve_all {
             for section in &mut batch.sections {
                 if section.reserved {
@@ -1017,7 +1100,13 @@ impl World {
         let start = usize::try_from(start).map_err(|_| EcsError::Full)?;
         let end = start.saturating_add(usize::try_from(count).map_err(|_| EcsError::Full)?);
         for at in start..end {
-            let Some(&(section, first, rows)) = batch.spans.get(at) else {
+            let Some(&GroupSpan {
+                section,
+                first,
+                rows,
+                ..
+            }) = batch.spans.get(at)
+            else {
                 continue;
             };
             self.apply_span(batch, section, (first, rows), records, progress)?;
@@ -1383,8 +1472,22 @@ fn apply_row<const COMPANIONS: bool>(
         refuse_row(section, row_index, position)?;
         return Ok(RowDone::ValueRefused);
     }
-    let new_row = change.allocate_row(span.archetype, span.columns, group, handle)?;
+    let allocated = change.allocate_row(span.archetype, span.columns, group, handle);
     let section = sections.get_mut(span.index).ok_or(EcsError::NoSuchRow)?;
+    let new_row = match allocated {
+        Ok(row) => row,
+        Err(error) => {
+            // The handle taken for this try alone goes back: the next call takes another, and
+            // one reserved in advance stays with its row.
+            if !span.reserved {
+                cells.entities_mut()?.release(handle)?;
+                if let Some(slot) = section.handles.get_mut(row_index) {
+                    *slot = EntityHandle::DANGLING;
+                }
+            }
+            return Err(error);
+        }
+    };
     let Section {
         columns,
         placing,
@@ -1540,7 +1643,8 @@ fn settle(section: &mut Section, row: usize, position: u32) -> Result<(), EcsErr
     Ok(())
 }
 
-/// Whether every row of `batch` belongs to a group, each span within its section: the rows
+/// Whether every row of `batch` belongs to a group, each span within its section, and the rows
+/// each span is the first to hold (`GroupSpan::fresh`): the rows
 /// numbered one section after the other (`Section::first`), each row a group covers set in
 /// `covered`, empty, and counted once. A span within its section sets bits of that section
 /// only: every row is covered when the bits set are as many as the rows of the batch.
@@ -1554,15 +1658,17 @@ fn check_covered(batch: &mut CreationBatch, covered: &mut BitSet) -> Result<(), 
             .ok_or(EcsError::Full)?;
     }
     let mut set = 0_usize;
-    for &(section, first, rows) in &batch.spans {
-        let section = section_at(&batch.sections, section.0).ok_or(EcsError::NoSuchRow)?;
-        let end = span_end(section, first, rows).ok_or(EcsError::NoSuchRow)?;
-        for row in first..end {
+    for span in &mut batch.spans {
+        let section = section_at(&batch.sections, span.section.0).ok_or(EcsError::NoSuchRow)?;
+        let end = span_end(section, span.first, span.rows).ok_or(EcsError::NoSuchRow)?;
+        span.fresh = 0;
+        for row in span.first..end {
             let bit = section
                 .first
                 .saturating_add(usize::try_from(row).map_err(|_| EcsError::Full)?);
-            set = set.saturating_add(usize::from(covered.insert(bit)));
+            span.fresh += u32::from(covered.insert(bit));
         }
+        set = set.saturating_add(usize::try_from(span.fresh).map_err(|_| EcsError::Full)?);
     }
     if set != next {
         return Err(EcsError::NoSuchRow);
@@ -1579,7 +1685,13 @@ fn span_end(section: &Section, first: u32, rows: u32) -> Option<u32> {
 /// of the spans within their section, the only ones it may have set. The cost follows the rows
 /// of the batch, never the room of the set.
 fn forget_covered(batch: &CreationBatch, covered: &mut BitSet) {
-    for &(section, first, rows) in &batch.spans {
+    for &GroupSpan {
+        section,
+        first,
+        rows,
+        ..
+    } in &batch.spans
+    {
         let Some(section) = batch.sections.get(section.index()) else {
             continue;
         };
@@ -1594,19 +1706,20 @@ fn forget_covered(batch: &CreationBatch, covered: &mut BitSet) {
     }
 }
 
-/// The rows and the bytes of the group of spans `spans[start..start + count]`.
+/// The rows and the bytes the group of spans `spans[start..start + count]` creates: a row of two
+/// groups, or twice in one, counts in the first span that holds it.
 fn group_size(batch: &CreationBatch, start: u32, count: u32) -> (u64, u64) {
     let start = usize::try_from(start).unwrap_or(usize::MAX);
     let end = start.saturating_add(usize::try_from(count).unwrap_or(0));
     batch.spans.get(start..end).unwrap_or(&[]).iter().fold(
         (0_u64, 0_u64),
-        |(rows, bytes), &(section, _, count)| {
+        |(rows, bytes), &GroupSpan { section, fresh, .. }| {
             let row_bytes = batch.sections.get(section.index()).map_or(0, |section| {
                 section.row_bytes.saturating_add(section.companion_bytes)
             });
             (
-                rows.saturating_add(u64::from(count)),
-                bytes.saturating_add(u64::from(count).saturating_mul(row_bytes)),
+                rows.saturating_add(u64::from(fresh)),
+                bytes.saturating_add(u64::from(fresh).saturating_mul(row_bytes)),
             )
         },
     )
@@ -1625,9 +1738,37 @@ pub(crate) fn batch_budget_of(rules: &EcsRules) -> u64 {
 mod tests {
     use t3dd_base::KIB;
 
-    use super::batch_budget_of;
+    use super::{CreationBatch, batch_budget_of};
     use crate::settings::{EcsApplySettings, EcsSettings};
-    use crate::{EcsFacts, EcsRules};
+    use crate::{BatchOrigin, EcsError, EcsFacts, EcsRules, TypeRegistry, World};
+
+    /// A batch dropped at its last row gives back the handle of that row alone: the world never
+    /// sorts nor walks those of the rows applied.
+    #[test]
+    fn a_batch_dropped_gives_back_the_handles_of_the_rows_left_alone() -> Result<(), EcsError> {
+        const ROWS: u32 = 8;
+        let mut rules = crate::test_support::test_rules();
+        rules.world_batch_rows_per_step = ROWS - 1;
+        let mut world = World::new(&TypeRegistry::new().freeze()?, &rules)?;
+        let mut batch = CreationBatch::new(world.types());
+        let section = batch.section(&[])?;
+        batch.rows(section, ROWS)?;
+        // A handle is reserved for every row.
+        batch.local_reference(section, 0)?;
+        for row in 0..ROWS {
+            batch.group(&[(section, row, 1)])?;
+        }
+        assert_eq!(
+            world
+                .apply_creation_batch(&mut batch, BatchOrigin::World)?
+                .groups_left,
+            1
+        );
+        let left = batch.sections[0].handle(ROWS - 1);
+        drop(batch);
+        assert_eq!(world.cells.abandoned.take(), [left]);
+        Ok(())
+    }
 
     /// The budget of the clock of a batch `Service` follows `ecs.apply.batch_budget_fraction`:
     /// two shares of the step, two budgets, each the share of the step the rules were made of.

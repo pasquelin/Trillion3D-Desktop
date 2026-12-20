@@ -189,6 +189,11 @@ mémoire dédiée, écran à 360 Hz…).
 - **Aperçu d'un autre appareil** : `setting.get {facts: {...}}` résout sans rien appliquer
   (lecture seule) ; `setting.fact.simulate` remplace des faits pour la session, en mode
   développement, et `setting.fact.clear` les rend. Aucune source de plus.
+- **Une cause déjà dite** (un quota de processeur inconnu) ne se redit que si elle change, même
+  quand le lancement donne `cpu.levels` : les niveaux donnés gardent la cause lue au départ.
+- **Une relecture de la machine** dit aussi le quota lu (`cpu.quota`) : les réglages qui en
+  dérivent suivent un conteneur dont le quota change. Un fait donné par la personne gagne sur
+  toute relecture, même sur une relecture qui ne connaît plus ce fait.
 
 ### 3.7 Résolution et provenance
 

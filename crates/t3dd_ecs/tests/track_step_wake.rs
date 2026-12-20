@@ -25,7 +25,7 @@ use std::sync::Mutex;
 
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{NS_PER_MS, NS_PER_SECOND, Rate, RateAnchor, SimInstant, TickIndex, tick_start};
-use t3dd_ecs::{EcsError, GraphSlot, GraphSystems, StepTime, TestWorld, WakeAt, World, system};
+use t3dd_ecs::{EcsError, GraphSlot, StepTime, TestWorld, WakeAt, World, system};
 
 use crate::track::{RATE, at, on, open_only, track_step};
 
@@ -627,8 +627,7 @@ fn a_deadline_back_in_a_prepared_graph_follows_the_change_of_rate() -> Outcome {
     let moved = first.moved_to(TickIndex(RETURN_CHANGE_AT), RETURN_RATE_AFTER);
     track_step(&mut world, on(first, 0))?;
     world.run(&RETURNING_WAIT)?;
-    let empty = GraphSystems::new(world.id(), world.types());
-    world.prepare_systems(GraphSlot::TESTS, &empty)?;
+    world.prepare_without_systems()?;
     for tick in 1..RETURN_CHANGE_AT {
         track_step(&mut world, on(first, tick))?;
     }

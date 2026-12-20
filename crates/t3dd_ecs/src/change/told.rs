@@ -4,28 +4,31 @@
 //! per boundary at most (`component.changed`: one per type that changed). Nothing is read when
 //! nothing moved (three reads), nothing of a topic without a reader (one atomic read), and
 //! nothing is allocated but the heads of the names of the types, made once per freeze of the
-//! types.
+//! types; on a track paused that changed parents, also the set of the entities counted, for the
+//! time of the telling.
 //!
 //! An event carries fixed words, never a list: the list itself is read by a command
 //! (`world.change.list`, `entity.list {changed_since}`), from the first version the event
-//! names. A window whose records the log lost says it (`gap` at 1): never a silence.
+//! names. A window whose records the log lost says it (`gap` at 1), once: never a silence.
 //!
 //! A boundary may write again at the version it said already (a track paused, whose commands
 //! are applied at the version of its last step; the end of a lot of service): the write is
 //! noted where every write passes (`Stores::note_written`), type by type, the next telling says
 //! it, and its window opens one version earlier so that the lists find it; a type is said again
 //! only when it was written again; the records of the log are counted from the exact position
-//! said last, never twice, a log borrowed at a telling keeping that position. The first telling
+//! said last, never twice, a log borrowed at a telling keeping that position, and so are the
+//! links to a parent written again at the version said. The first telling
 //! says what the version 0 holds too: the records from the making of the world, the types
 //! written at the version 0 (docs/design/ecs.md amendment 79 point 2).
 
 use core::sync::atomic::Ordering;
 
 use t3dd_base::{TickIndex, TrackId};
+use t3dd_collections::BitSet;
 use t3dd_command::{EventPayload, InvocationId, Registry, TopicDecl, TopicId};
 
 use crate::change::WorldVersion;
-use crate::change::log::LogPosition;
+use crate::change::log::LogMark;
 use crate::commands::{
     COMPONENT_CHANGED, ENTITY_CREATED, ENTITY_DESTROYED, ENTITY_RELATED, ENTITY_REPARENTED,
     ENTITY_UNRELATED, IDENTITY_REFUSED, TYPES_RELOADED,
@@ -34,6 +37,7 @@ use crate::entity::EntityHandle;
 use crate::entity::observer::{StructureKind, StructureRecord};
 use crate::entity::world::World;
 use crate::registry::ComponentKey;
+use crate::registry::error::EcsError;
 use crate::spatial::ParentLink;
 
 /// The topics of the structure, in the order of `Told::topics`.
@@ -69,11 +73,11 @@ const RANK_IDENTITY_REFUSED: usize = 6;
 /// Fixed (format): the rank of `world.types_reloaded`.
 const RANK_TYPES_RELOADED: usize = 7;
 
-/// The topics found in one registry: its address and its generation say it, so that a world
+/// The topics found in one registry: its number and its generation say it, so that a world
 /// told to another registry looks them up again.
 #[derive(Clone, Copy, Debug)]
 struct FoundTopics {
-    registry: usize,
+    registry: u64,
     generation: u64,
     topics: [Option<TopicId>; TOPICS],
 }
@@ -87,9 +91,9 @@ pub(crate) struct Told {
     /// changes made at the version 0 of a world just made (a loader before its first step) are
     /// said too.
     version: Option<u64>,
-    /// The position in the log just past the last record said: the records a boundary adds
-    /// later at the version said are counted from it, never twice.
-    position: Option<LogPosition>,
+    /// The mark in the log past the last record said: the records a boundary adds later at the
+    /// version said are counted from it, never twice, and a loss is said once.
+    position: LogMark,
     /// The news of its tally said last (`told_news`).
     news: u64,
     /// The outcomes of the reloads of its types said.
@@ -157,14 +161,16 @@ fn log_topic(kind: StructureKind) -> Option<usize> {
 impl Told {
     /// The topics of `registry`: those found already when it is the registry told to last.
     fn topics(&mut self, registry: &Registry) -> [Option<TopicId>; TOPICS] {
-        let at = core::ptr::from_ref(registry).addr();
+        let number = registry.number();
         let generation = registry.generation();
         match self.found {
-            Some(found) if found.registry == at && found.generation == generation => found.topics,
+            Some(found) if found.registry == number && found.generation == generation => {
+                found.topics
+            }
             _ => {
                 let topics = TOPIC_DECLS.map(|decl| registry.topic(decl.name));
                 self.found = Some(FoundTopics {
-                    registry: at,
+                    registry: number,
                     generation,
                     topics,
                 });
@@ -184,7 +190,8 @@ impl World {
     /// written at the version said since it was said; one atomic read per topic without a
     /// reader; with readers, the records of the window once, the marks of the rows of
     /// `spatial.parent` when its version moved, one version per type. Nothing allocated but
-    /// the heads of the names of the types, made at the first call after a freeze.
+    /// the heads of the names of the types, made at the first call after a freeze, and the set
+    /// of the entities counted when parents were written again at the version said.
     pub fn tell_structure(&mut self, registry: &Registry, track: TrackId, tick: TickIndex) -> u32 {
         let version = self.version;
         let news = self.cells.tally.news.load(Ordering::Relaxed);
@@ -207,15 +214,12 @@ impl World {
             }
         };
         if self.told.version != Some(version) || again {
-            let at = self.told.position.unwrap_or(LogPosition {
-                version: WorldVersion(0),
-                rank: 0,
-            });
+            let at = self.told.position;
             self.tell_log(&read, (from, at), version, &mut emit);
             self.tell_reparented(
                 read[RANK_REPARENTED],
                 (from, said, again),
-                version,
+                (at, version),
                 &mut emit,
             );
             self.tell_components(
@@ -231,8 +235,8 @@ impl World {
         self.told.news = news;
         // A log read elsewhere, which the boundary never meets: the position said before is
         // kept, its records said at the next telling rather than lost.
-        if let Ok(log) = self.cells.log.try_borrow() {
-            self.told.position = Some(log.end_at(version));
+        if let Ok(mark) = self.cells.log_mark() {
+            self.told.position = mark;
         }
         self.cells.stores.mark_told(version);
         emitted
@@ -244,7 +248,7 @@ impl World {
     fn tell_log(
         &mut self,
         read: &[Option<TopicId>; TOPICS],
-        (from, at): (u64, LogPosition),
+        (from, at): (u64, LogMark),
         to: u64,
         emit: &mut impl FnMut(Option<TopicId>, EventPayload),
     ) {
@@ -258,13 +262,10 @@ impl World {
         {
             self.told.walks.log += 1;
         }
-        let Ok(log) = self.cells.log.try_borrow() else {
-            return;
-        };
         let mut kinds = [KindTally::default(); LOG_TOPICS];
         // From the record past the last said; the first call from the version 0, the making
         // of the world included.
-        let walked = log.read_from_while(at, &mut |_, record: &StructureRecord| {
+        let walked = self.cells.log_past(at, &mut |_, record: &StructureRecord| {
             if let Some(rank) = log_topic(record.kind())
                 && let Some(kind) = kinds.get_mut(rank)
                 && wanted.get(rank).is_some_and(Option::is_some)
@@ -273,7 +274,10 @@ impl World {
             }
             true
         });
-        let gap = u64::from(walked.gap.is_some());
+        let Ok(lost) = walked else {
+            return;
+        };
+        let gap = u64::from(lost);
         for (kind, &topic) in kinds.iter().zip(wanted) {
             if kind.count > 0 || gap > 0 {
                 emit(topic, kind.words(from, to, gap));
@@ -281,14 +285,16 @@ impl World {
         }
     }
 
-    /// `entity.reparented`: the rows whose link to their parent changed in the window, found
-    /// by their marks; nothing read when the version of `spatial.parent` did not pass the
-    /// version `said` and the type was not written again since it was said.
+    /// `entity.reparented`: the rows whose link to their parent changed since it was last said,
+    /// each once: those past the version `said` by their marks; those written again at that
+    /// version, whose marks do not tell them from the rows said already, by the records of the
+    /// log past `at`. Nothing read when the version of `spatial.parent` did not pass `said` and
+    /// the type was not written again since it was said.
     fn tell_reparented(
         &mut self,
         topic: Option<TopicId>,
         (from, said, again): (u64, u64, bool),
-        to: u64,
+        (at, to): (LogMark, u64),
         emit: &mut impl FnMut(Option<TopicId>, EventPayload),
     ) {
         if topic.is_none() {
@@ -306,13 +312,62 @@ impl World {
             self.told.walks.parents += 1;
         }
         let mut rows = KindTally::default();
+        let mut gap = 0;
+        if again && self.cells.stores.type_written_again(parent) {
+            // A log read elsewhere, which the boundary never meets, is a gap: never a silence.
+            gap = self
+                .note_reparented_again(parent, (said, at), &mut rows)
+                .unwrap_or(1);
+        }
         let walked = self
             .cells
-            .changed_rows(parent, WorldVersion(from))
+            .changed_rows(parent, WorldVersion(said))
             .for_each(&mut |entity, _| rows.note(entity));
-        if walked.is_ok() && rows.count > 0 {
-            emit(topic, rows.words(from, to, 0));
+        if walked.is_ok() && (rows.count > 0 || gap > 0) {
+            emit(topic, rows.words(from, to, gap));
         }
+    }
+
+    /// Counts in `rows` the rows whose link to their parent, of the key `parent`, was written
+    /// at the version `said` by a record of the log from `at` on, each once, but those written
+    /// after it too, which their marks give. 1 when the log lost records given since.
+    fn note_reparented_again(
+        &self,
+        parent: ComponentKey,
+        (said, at): (u64, LogMark),
+        rows: &mut KindTally,
+    ) -> Result<u64, EcsError> {
+        let cells = &self.cells;
+        let store = cells.stores.borrow_store(parent)?;
+        let layouts = cells.stores.read_layouts()?;
+        let entities = cells.entities()?;
+        let holds_at_most_said = |entity: EntityHandle| -> Result<bool, EcsError> {
+            let place = entities.locate(entity)?;
+            let (block, offset) = layouts.block_of(place.archetype, place.row)?;
+            let meta = store.chunk_meta(place.archetype, block)?;
+            let row = usize::try_from(offset).map_err(|_| EcsError::NoSuchRow)?;
+            Ok(meta.marks().row_version(row) <= said)
+        };
+        // Made on a track paused only, and for the time of this walk.
+        let mut counted = BitSet::new();
+        let lost = cells.log_past(at, &mut |version, record: &StructureRecord| {
+            let links = match record.kind() {
+                StructureKind::Create => true,
+                StructureKind::Add | StructureKind::Replace => record.key() == Some(parent),
+                _ => false,
+            };
+            let entity = record.entity();
+            if links
+                && version.0 == said
+                // An entity gone since, or without a parent, has no link to say.
+                && holds_at_most_said(entity).unwrap_or(false)
+                && usize::try_from(entity.raw().index()).is_ok_and(|index| counted.insert(index))
+            {
+                rows.note(entity);
+            }
+            version.0 <= said
+        })?;
+        Ok(u64::from(lost))
     }
 
     /// `component.changed`: one event per type written since the version `said` was said, named
@@ -541,6 +596,131 @@ mod tests {
             0
         );
         Ok(())
+    }
+
+    /// A registry made where another one was, of the same generation, is another registry: its
+    /// topics are looked up again. Fault caught: the ranks of the first told in the second.
+    #[test]
+    fn a_registry_made_in_the_place_of_another_is_looked_up_again() -> Outcome {
+        let (world, first) = bench()?;
+        // The topics of the world in another order than in the first.
+        let second = t3dd_command::test_support::test_registry(
+            &[&crate::commands::SET, &t3dd_command::CORE_SET],
+            Vec::new(),
+        )?;
+        let of = |registry: &Registry| TOPIC_DECLS.map(|decl| registry.topic(decl.name));
+        let (before, after) = (of(&first), of(&second));
+        assert_ne!(
+            before, after,
+            "the two registries must number the topics otherwise"
+        );
+        assert_eq!(first.generation(), second.generation());
+        let mut told = world.told;
+        let mut place = first;
+        let at = core::ptr::from_ref(&place).addr();
+        assert_eq!(told.topics(&place), before);
+        place = second;
+        assert_eq!(core::ptr::from_ref(&place).addr(), at);
+        assert_eq!(told.topics(&place), after);
+        Ok(())
+    }
+
+    /// A track paused reparents again and again at one version: each event counts the rows
+    /// changed since the one before, once each, whether they are born under a parent, given one,
+    /// or given another twice; and the list read from its window holds them.
+    #[test]
+    fn reparented_counts_each_change_once() -> Outcome {
+        let (mut world, registry) = bench()?;
+        let (topic, mut sorter) = reader(&registry, RANK_REPARENTED)?;
+        step(&mut world)?;
+        let root = spawn(&mut world, None)?;
+        let other = spawn(&mut world, None)?;
+        world.tell_structure(&registry, TrackId::MAIN, TickIndex(0));
+        let key = world
+            .types()
+            .key_of_decl(ParentLink::DECL)
+            .ok_or("the link")?;
+        let mut last = 0;
+        for round in 0..3 {
+            let changed = match round {
+                0 => vec![spawn(&mut world, Some(root))?],
+                1 => {
+                    world.insert_now(other, ParentLink { parent: root })?;
+                    vec![other, spawn(&mut world, Some(root))?]
+                }
+                _ => {
+                    let third = spawn(&mut world, None)?;
+                    world.insert_now(other, ParentLink { parent: third })?;
+                    world.insert_now(other, ParentLink { parent: root })?;
+                    vec![other]
+                }
+            };
+            world.tell_structure(&registry, TrackId::MAIN, TickIndex(0));
+            let (events, read) = said(&registry, &mut sorter, topic, last);
+            last = read;
+            let [[from, to, rows, first, last_row, gap]] = events[..] else {
+                return Err("one event per telling".into());
+            };
+            let words = |at: Option<&EntityHandle>| at.map(|entity| entity.raw().to_word());
+            assert_eq!(rows, u64::try_from(changed.len())?, "round {round}");
+            assert_eq!((to, gap), (world.version().0, 0));
+            assert_eq!(Some(first), words(changed.first()));
+            assert_eq!(Some(last_row), words(changed.last()));
+            let mut listed = Vec::new();
+            world
+                .changed_rows(key, crate::change::WorldVersion(from))
+                .for_each(&mut |entity, _| listed.push(entity))?;
+            assert!(changed.iter().all(|entity| listed.contains(entity)));
+        }
+        // The track plays again: what the pause said is not said once more, a row written again
+        // at the version said and one of the step are.
+        let parent = spawn(&mut world, None)?;
+        world.insert_now(other, ParentLink { parent })?;
+        step(&mut world)?;
+        spawn(&mut world, Some(root))?;
+        world.tell_structure(&registry, TrackId::MAIN, TickIndex(0));
+        let (events, _) = said(&registry, &mut sorter, topic, last);
+        assert_eq!(events.iter().map(|words| words[2]).collect::<Vec<_>>(), [2]);
+        Ok(())
+    }
+
+    /// On a track paused, what the log could not take, read elsewhere, is a gap of the topic of
+    /// rank `rank`, said once: the change after it is counted without one, and a second loss at
+    /// the same version is said again.
+    fn a_loss_is_a_gap_said_once(rank: usize) -> Outcome {
+        let (mut world, registry) = bench()?;
+        let (topic, mut sorter) = reader(&registry, rank)?;
+        step(&mut world)?;
+        let root = spawn(&mut world, None)?;
+        world.tell_structure(&registry, TrackId::MAIN, TickIndex(0));
+        let (_, mut last) = said(&registry, &mut sorter, topic, 0);
+        for lost in [true, false, false, true, false] {
+            let cells = std::sync::Arc::clone(&world.cells);
+            let held = lost.then(|| cells.log.try_borrow().map_err(|_| "the log"));
+            let held = held.transpose()?;
+            spawn(&mut world, Some(root))?;
+            drop(held);
+            world.tell_structure(&registry, TrackId::MAIN, TickIndex(0));
+            let (events, read) = said(&registry, &mut sorter, topic, last);
+            last = read;
+            let counted: Vec<_> = events.iter().map(|words| (words[2], words[5])).collect();
+            assert_eq!(counted, [(u64::from(!lost), u64::from(lost))]);
+        }
+        Ok(())
+    }
+
+    /// Fault caught: `entity.created` silent about creations lost, or saying their gap again at
+    /// each change until the next step.
+    #[test]
+    fn creations_the_log_could_not_take_are_a_gap_said_once() -> Outcome {
+        a_loss_is_a_gap_said_once(RANK_CREATED)
+    }
+
+    /// Fault caught: `entity.reparented` silent about parents lost, or saying their gap again at
+    /// each change until the next step.
+    #[test]
+    fn parents_the_log_could_not_take_are_a_gap_said_once() -> Outcome {
+        a_loss_is_a_gap_said_once(RANK_REPARENTED)
     }
 
     /// The first telling says what the version 0 holds: a type written by a loader before the

@@ -267,7 +267,7 @@ envelope in a file, redirect standard output.
 | `profile` | Cargo profile of the measured build | `dev` |
 | `modified_crate` | crate changed before each trial; `incremental` only | the leaf on top of the crate graph, read at each measure (see below) |
 | `allow_dependents` | accept a modified crate that other crates depend on; `incremental` only | `false` |
-| `seed` | what prepares each tree of `fresh_tree`, untimed: `none`, nothing; `clone:<DIR>`, the build directory `<DIR>` of a tree already built, cloned into the new tree; or `wrapper`, a compiler wrapper with a cache, which the priming build fills (give it in `cargo_args`: `["--config", "build.rustc-wrapper=<program>"]`). `fresh_tree` only | `none` |
+| `seed` | what prepares each tree of `fresh_tree`, untimed: `none`, nothing; `clone:<DIR>`, the build directory `<DIR>` of a tree already built, cloned into the new tree; or `wrapper`, a compiler wrapper with a cache, which the priming build fills (give it in `cargo_args`: `["--config", "build.rustc-wrapper=\"<program>\""]`, the value a text of TOML, between quotes). `fresh_tree` only | `none` |
 | `cargo_color` | the color Cargo writes the timed builds in: `never`, `always` or `auto` (the setting `dev.build_time.cargo_color`) | that of the setting |
 | `trial_timeout_seconds` | longest time of a timed build; a build past it is stopped, with what it started, and the measure fails: a build stopped gives no figure. `0` for none (the setting `dev.build_time.trial_timeout_seconds`) | that of the setting |
 | `build_dir` | where the measure copies and builds the workspace | `<target directory>/xtask/build-time` |
@@ -341,6 +341,11 @@ would cost time.
 Progress goes to standard error, one line per step, and each trial is announced with its
 time when it passes its check, and as the event `dev.build_time.trial_done`.
 
+A trial that waited for another Cargo (one that held the cache of the packages, or the build
+directory) holds that wait in its time: the tool warns, and the trial says it in the result,
+`waited_for_another_cargo`. Do not publish such a figure: measure again with no other Cargo
+running.
+
 ### What is checked after each trial
 
 A trial must have done the work its measure is about. The tool tells what a build
@@ -362,8 +367,10 @@ compare.
 
 A measure stops and tells you what to do. These refusals come from its arguments, and exit
 with status `2` (`command.invalid_arguments`), for a measure alone as for a series; another
-measure holding the same build directory exits with status `3` (`command.unavailable`), its
-reason `build_directory_in_use` in `details.reason`. The refusals are:
+measure, a series or a bench running on the machine, from whatever working tree, makes it exit
+with status `3` (`command.unavailable`), its reason `machine_locked` in `details.reason`; a
+build directory held by another program gives the reason `build_directory_in_use`. The refusals
+are:
 
 | Refusal | What to do |
 |---------|------------|
@@ -381,10 +388,13 @@ reason `build_directory_in_use` in `details.reason`. The refusals are:
 | the working tree holds an entry that is not a regular file, such as a link | the copy carries regular files only |
 | the seed `clone:<DIR>` names no directory | name the build directory of a tree already built |
 | the seed `clone:<DIR>` holds the directory of the measure, or lies in it (`clone:target`, for example): the measure deletes that directory when it starts, and makes its trees there | name a build directory elsewhere |
-| the seed `wrapper` and no compiler wrapper given | give one in `cargo_args` (`--config build.rustc-wrapper=<program>`), or by `RUSTC_WRAPPER` |
+| the seed `wrapper` and no compiler wrapper given | give one in `cargo_args` (`--config 'build.rustc-wrapper="<program>"'`), by `RUSTC_WRAPPER` or `CARGO_BUILD_RUSTC_WRAPPER`, or in a configuration file of Cargo |
+| `cold`, or `fresh_tree` with another seed than `wrapper`, and a wrapper of the compiler given anywhere Cargo reads one (a variable, a `--config`, a configuration file and those it includes): its cache may serve what the measure says it compiles | take the wrapper away (an empty `RUSTC_WRAPPER` does), or measure it with the seed `wrapper`. `incremental` and `no_change` only warn |
 | `--color` in `cargo_args` | give the color of the timed builds with `cargo_color` |
-| `-q` or `--quiet` in `cargo_args`, alone or among other short options (`-vq`): it would silence the log the measure reads (the packages each build compiles, the linker) | leave it out |
-| another measure holds the same build directory | wait for it, or give another `build_dir` |
+| `-q` or `--quiet` in `cargo_args`, alone or among other short options (`-vq`): it would silence the log the measure reads (the packages each build compiles, the linker); so would a `--config` that turns `term.quiet` on | leave it out |
+| `--target-dir` in `cargo_args`, or a `--config` that gives `build.build-dir` | leave it out: the measure sets both, and empties the directory it builds in |
+| another measure, a series or a bench holds the machine (`machine_locked`) | wait for it to end |
+| another program holds the same build directory (`build_directory_in_use`) | wait for it, or give another `build_dir` |
 
 ### The build directory, the logs and the lock
 
@@ -405,10 +415,10 @@ The measure works in `<build directory>/<measure>/`, for example
 - When a measure succeeds, it deletes its whole directory, logs included, unless
   `keep_build_dir` is set. If the directory cannot be deleted, you get a warning and the
   result is still answered.
-- A lock file in the build directory keeps two measures apart. A second measure in the
-  same build directory is refused. The system releases the lock when the process ends,
-  however it ends. Measures with different `build_dir` values do not share a lock, but
-  see [When a figure can be published](#when-a-figure-can-be-published).
+- The lock of the machine, the one the benches take, keeps two measures apart: a second
+  measure is refused on the whole machine, whatever its `build_dir` and its working tree. A
+  lock file in the build directory also keeps that directory for one measure. The system
+  releases both when the process ends, however it ends.
 
 ### The result: `t3dd.build-time.v2`
 
@@ -533,7 +543,8 @@ Each object of `trials`:
 | `seconds` | the time of the build, to the microsecond |
 | `compiled_units` | number of units the build compiled. For `cold`, it is every unit |
 | `rebuilt_units` | the labels of the units the build compiled. Not written for `cold` nor `fresh-tree`. For `no-change` it is always empty |
-| `compiled_packages` | the packages the build compiled, as its log names them. **`fresh-tree` only**, in place of the two above |
+| `waited_for_another_cargo` | `true` when the build waited for a lock another Cargo held: the wait is in `seconds`. Written only then |
+| `compiled_packages` | the packages the build compiled, as its log names them. **`fresh-tree` only**, in place of `compiled_units` and `rebuilt_units` |
 
 #### How the median is taken
 
@@ -588,7 +599,7 @@ The tool records these conditions in the result, but does not enforce all of the
 | mains power | records `power_source`; prints a warning before the measure if it is not mains, and goes on |
 | highest-performance energy mode | records `energy_mode_setting`; prints a warning if the low-power mode is on, and goes on. It does not check that the highest-performance mode is the one in use |
 | nothing else running | not checked. `thermal_state` shows whether the system recorded a thermal warning |
-| one measure at a time | only measures in the same build directory are refused, by the lock |
+| one measure at a time | a second measure, series or bench on the machine is refused, by the lock of the machine |
 | committed tree | records `tree_changes`; no warning, no refusal |
 
 Do not publish a figure whose result does not meet them. A series
@@ -1113,8 +1124,13 @@ The graph of a game is the one Cargo resolves for it on each of the three system
 `cargo metadata --locked`: the lock file must be up to date. It holds the crates a build of
 the game links: its normal dependencies, without those of a build script or of a crate of
 procedural macros, built for the machine that compiles. A crate of procedural macros the
-game takes is in it; what that crate takes is not. Cargo resolves the features of
-the whole workspace at once, so a dependency another member turns on counts too.
+game takes is in it; what that crate takes is not. `cargo metadata` resolves the features of
+the whole workspace at once: the links are those `cargo tree --locked --package <game>` gives
+for the game alone, so that a dependency only another member turns on does not count.
+
+The justification of a build script, and the `design` of a feature tied to a platform, name a file
+of the repository by its path from the root, never an absolute path nor one that holds `..`; a line
+within a block of code of that file is no heading.
 
 A value given by `--config` on the command line of a build is not seen by the check of the
 `paths` key.
@@ -1177,8 +1193,8 @@ machine, only the targets whose installation is agreed are installed, by `rustup
 is refused by its name
 before anything is compiled (status `3`, `details.reason` = `target_missing`), with the
 command that installs it. When no crate is
-selected, the result says so (no crate in `crates`, no target in `targets`) and the command
-succeeds. Each target is compiled on its own, so that what is refused belongs to its target.
+selected, the result says so (no crate in `crates`, no target in `targets`), a line on standard
+error too, and the command succeeds. Each target is compiled on its own, so that what is refused belongs to its target.
 The result gives the `crates` selected and, in `targets`, one entry per target: the `target`,
 the `failed_step` when one failed (`check`, the compilation, or `clippy`, the analysis, for
 the web and for `apple_mobile`), the `failed_options` of the pass that failed first (for
@@ -1254,11 +1270,13 @@ does not turn on fails it too, and so does an option of the list that is none of
 The options of a module are read in the condition written before each `mod <name>` of it, or
 of a module that holds it (back to the item before), and in the inner attributes at the head
 of the file (`#![cfg(feature = "…")]`); an option inside a `not(…)`, at any depth, must be off
-and gates nothing. Nor does an option inside an `any(…)` that holds `test` among its own
-operands, at any depth (`any(test, all(feature = "x", debug_assertions))`, the condition of the
-aids of a crate's tests): the pass with the default options compiles every target, the tests
-among them, so it compiles that code already. Under `all(test, feature = "x")`, or alone, the
-option still gates. The crates of the tools are left out: they never run on a phone. Apple TV
+and gates nothing. Nor does the option `test-support` inside an `any(…)` that holds `test` among
+its own operands, at any depth (`any(test, all(feature = "test-support", debug_assertions))`, the
+condition of the aids of a crate's tests): the pass with the default options compiles every
+target, the tests among them, so it compiles that code already, and no shipped library holds it.
+Any other option there still gates, as does one under `all(test, feature = "x")`, or alone: the
+code it opens in a library, without the tests, is compiled by no other pass. Comments are left out
+before the conditions are read. The crates of the tools are left out: they never run on a phone. Apple TV
 and Apple Vision Pro are not compiled by this selection for now.
 
 The test reads the code as text, not as the compiler does. What it does not see:
@@ -1267,8 +1285,7 @@ The test reads the code as text, not as the compiler does. What it does not see:
   script sets for a group of systems, used as `#[cfg(<name>)]`), it is no mark;
 - a condition on an option written elsewhere in a file, around an item rather than a module;
 - in an inner attribute at the head of a file, a raw string holding `"` (`r#"…"#`) or ending
-  with `\`, a character between apostrophes such as `'"'`, `'['` or `']'`, or a comment
-  holding `"` or a bracket: the head is read to the bracket that closes each attribute,
+  with `\`, or a character between apostrophes such as `'"'`, `'['` or `']'`: the head is read to the bracket that closes each attribute,
   skipping ordinary strings only, so it ends too soon (a condition after it is not read) or
   too late (a condition further down the file is read as the file's);
 - a module whose file is named by `#[path = "…"]`: the condition before its `mod` is not
@@ -1280,12 +1297,9 @@ The test reads the code as text, not as the compiler does. What it does not see:
 - an option on by default (`default = ["x"]`) under which a module sits behind `not(feature =
   "x")`: neither pass compiles that module, and the test does not read the default options;
 - an option that turns on another one: only the option written in the condition is asked for;
-- a comment holding `;`, `{` or `}` between a condition and its `mod`: the condition is cut
-  there and lost;
 - two modules of the same name in one crate: each lends its condition to the other's file;
-- code under an option inside an `any(…)` that holds `test` (`any(test, all(feature = "x",
-  debug_assertions))`): the option is not asked for, so that code is compiled for iOS only in
-  the form where `test` holds, with the tests, never in a library build with `x` on.
+- code under `test-support` inside an `any(…)` that holds `test`: the option is not asked for, so
+  that code is compiled for iOS only in the form where `test` holds, with the tests.
 
 What it refuses, or asks for, that the compiler would not:
 
@@ -1294,7 +1308,7 @@ What it refuses, or asks for, that the compiler would not:
   to the crate in the list to lift the refusal;
 - an option named in any inner attribute at the head of a marked file, not only in
   `#![cfg(…)]` (in `#![cfg_attr(feature = "x", …)]`, for instance), is read as a condition
-  of the file and asked for, unless it sits under an `any(…)` that holds `test`;
+  of the file and asked for, unless it is `test-support` under an `any(…)` that holds `test`;
 - a mark in a comment or a string of a Rust file, or a target named in a comment of a
   manifest, makes the crate one with code of iPhone and iPad: it must then be in the list;
 - `target_vendor = "apple"` holds on macOS as well: a crate that guards code of macOS by that
@@ -1340,9 +1354,8 @@ names one of them:
   not: what it brings cannot be followed.
 
 An implementation of a trait the crate keeps to itself is seen by no other crate: it is left
-out. A name brought by `use` or a type alias of the same file is followed, in its module and
-the modules written inside it; a name brought from another file, by `extern crate … as` or by
-a macro, is not: it is a reading of the text. An item marked `pub` counts as public wherever
+out. A name brought by `use`, by `extern crate … as` or by a type alias is followed, through the
+modules of every file of the crate; one a macro brings is not: it is a reading of the text. An item marked `pub` counts as public wherever
 it is; what only the tests compile is left out.
 
 The result: the `files` read and each `exposed` signature (its file, the item, the line the item starts on, the library).
@@ -1390,7 +1403,9 @@ would leave everything out and the check would pass reading nothing; and a folde
 list that no longer exists is refused (status `2`, the path named), so that the list keeps
 nothing dead. The list is closed: a test of the
 tool fails when a folder of it is none of the sixteen, or when a folder of `bench/` that holds
-sources is read by no path; a new bench lifts its numbers, it never enters the list. To check a
+sources is read by no path; a new bench lifts its numbers, it never enters the list. A path writes each
+name as the disk does: one that differs by its case, which a disk may open all the same, is
+refused, since the files read would never match it. To check a
 preparatory bench all the same, give the argument `excluded_paths` (`[]` reads them all). It
 reads the files in parallel on the threads of `dev.hardcoded.threads` (one per core the machine has by default,
 never more than the cores nor than the files; set it to `1` while a bench holds the machine, or give the argument
@@ -1456,7 +1471,9 @@ never more than the cores nor than the files; set it to `1` while a bench holds 
   parentheses and a cast;
 - the code of tests: an item marked `#[test]`, or `#[cfg(test)]` (and a `cfg` that holds only
   in tests, `all(test, …)`), and the files of a module of tests declared `#[cfg(test)] mod
-  name;`, with the folder of its own modules;
+  name;`, with the folder of its own modules. The modules of the root of a crate lie beside it,
+  at the places Cargo looks at by itself as in a file the manifest names (`path` of a target,
+  `build` of the package);
 - the aids of the tests a crate shares with other crates, under
   `#[cfg(any(test, all(feature = "test-support", debug_assertions)))]` (the two barriers in
   either order), and under `#[cfg(any(test, feature = "test-support"))]`, the form of the
@@ -1666,7 +1683,9 @@ paths of `dev.hardcoded.paths`, as `dev.hardcoded.check` reads them, and, for ea
 the variable, and the crate: the member of the workspace whose folder holds the file. A member
 that compiles that file as one of its own, by a `#[path]` on a module (plain or under
 `cfg_attr`) or an `include!` of a literal path, in its folders `src`, `tests`, `benches` and
-`examples` or its `build.rs`, compiles the setting too: its tests are played with the same
+`examples`, its `build.rs`, or the file one of its targets starts from wherever its manifest puts
+it, compiles the setting too, and so does one whose file so compiled declares it as a module in
+its turn (`mod name;`), at any depth: its tests are played with the same
 variables (the macros of the reflection compile the file of the tables of the patterns of the
 reflection). An `include!` of anything but a literal path fails the command
 (`dev.build_settings.check_failed`), its file named, with what to write instead: the tool could
@@ -1761,7 +1780,10 @@ makes it, before they are built.
   place: a second seal waits, then finds it made; under that lock, the folders a stopped seal
   left beside the package (`.new-*`, `.old-*`) are removed. With no source yet, the
   package holds none, and the command says so on its error stream. Two sources whose names differ
-  only by their case are refused: they would make one artifact on a system that ignores case.
+  only by their case are refused: they would make one artifact on a system that ignores case; so
+  are two names the system at hand reads as one (an accent written as one character or as two). A
+  source that changes while it is compiled fails the seal (`dev.test_shaders.sources_invalid`)
+  and no package is kept: run the command again.
 - **What a shader needs.** The table names, for each artifact, the capabilities of the device it
   needs: the first lines of comment of its source (a mark of the order of the bytes and the empty
   lines skipped) may hold `// t3dd-needs: <name>, <name>` (a lowercase letter, then lowercase
@@ -1800,7 +1822,7 @@ the count of the artifacts, whether the package was made again, the numbers of t
 message, the source), `dev.test_shaders.key_unreadable` when the folder or the file of the key is
 unreadable, damaged or open to others, `dev.test_shaders.write_failed` when the package cannot be
 written or its lock taken, `dev.test_shaders.target_dir_refused` when `dev.test_shaders.target_dir`
-names no folder under the target directory, `dev.test_shaders.sources_invalid` when a source cannot be read, two make one artifact,
+names no folder under the target directory, `dev.test_shaders.sources_invalid` when a source cannot be read or changed while it was compiled, two make one artifact,
 or a line `// t3dd-needs:` is refused, `dev.test_shaders.slangc_missing` when the `slangc` named
 is not a file, `dev.test_shaders.workspace_unreadable` when Cargo does not give the workspace,
 and `dev.settings.project_file_invalid` when the project file does not read. Its dry run says
@@ -1954,7 +1976,8 @@ extension, whatever the case) is never run:
   `command.unavailable`, `details.reason` = `shell_missing`), with a message that says
   whether it saw the launcher, and to install Git Bash or to name its bash with `shell`; a
   bash that does not start (a path that leads nowhere, a file the system does not run) is
-  refused the same way;
+  refused the same way; any other failure to start it (a machine out of processes or of open
+  files, for instance) says nothing of the shell, and answers `command.internal`;
 - named by its path, it is refused as an argument (status `2`), as an empty `shell` is.
 
 A problem of the shell is never `dev.check.step_failed`: no step ran. Nor is a
@@ -1998,7 +2021,9 @@ cargo xtask call dev.conformity.check --args '{"sections": ["gate"], "threads": 
 ```
 
 The check reads every file git lists in the repository that holds the current folder (what
-`git ls-files` gives, the files git would add included, the files it ignores left out). It
+`git ls-files` gives, the files git would add included, the files it ignores left out). Only the
+`.gitignore` files of the repository hide a file: `.git/info/exclude` and the personal exclusions
+of git hide none. It
 compiles nothing of the repository, so it runs on a lot whose code does not build. It reads
 the repository in one pass: each file is read once, given to every section that reads it, then
 let go, so that its memory stays that of a few files, however large the repository grows. The
@@ -2022,9 +2047,9 @@ checks them all. Name a section by its name or its number.
 | 2 | `languages` | a source file in a language other than Rust or Slang: Objective-C, Swift, Metal, WGSL, HLSL, GLSL and its stages, effects, and the scripting languages (Python, JavaScript, TypeScript, Ruby, Perl, Lua, PHP, PowerShell, the command files of Windows, the shells); `tools/check.sh` is the one script allowed. A Rust or Slang extension not in lower case. A `.mesh` or `.task` file whose first useful line is a version directive of a shading language |
 | 3 | `documentation` | in `docs/`: a C, C++ or shader code block, a marker of the studied engine's C++ (`#include`, its reflection macros), a path or a file name of its source tree; in `docs/specs/`, any code block. In every file: a local path under the home of a user, on macOS, Linux or Windows. An identifier in the form of the studied engine's in a spec or a design is a warning, to check by hand |
 | 4 | `structure` | a spec of `docs/specs/` or a design of `docs/design/` without one of its required sections, a design without one of the rows D1 to D16 of its defaults; a study of Trillion3D (`docs/references/trillion3d-*.md`) without its note `Notions, pas plafond (DEC-057)`, or with a former reference (the former name of the rule on Trillion3D, the former number of the duty to read it again in its head) |
-| 5 | `gate` | code (Rust or Slang) in a crate of `crates/` whose design is missing or not `Statut : VALIDÉ`; a crate missing from `tools/crates.tsv`, listed twice, or whose manifest says another work package or design; a crate moved to `P0` outside the crates exempt from the gate. The table is the authority |
+| 5 | `gate` | code (Rust or Slang) in a crate of `crates/` whose design is missing or not `Statut : VALIDÉ` (the line counts only in the section « Validation » of the design); a crate missing from `tools/crates.tsv`, listed twice, or whose manifest says another work package or design; a crate moved to `P0` outside the crates exempt from the gate. The table is the authority |
 | 6 | `vocabulary` | a name of the studied engine in the code (Rust, Slang, TOML, and the files of the languages section 2 refuses), in the user documentation, in a file or folder name, in the name of a package, in the table of the crates |
-| 7 | `clean-code` | in all the Rust of the repository, outside the boundary crates of `tools/frontieres-autorisees.txt`: `unsafe` in any of its uses, `transmute`, an item `static mut`, a function of ours named `…_unchecked`, `UnsafeCell`, `mem::forget`, `ManuallyDrop`, raw pointers, `#[allow]` in any of its forms, `#[expect]` without `reason = "…"`, an `#[expect]` of a lint of the lists of the web (`clippy::disallowed_methods`, `clippy::disallowed_types`), or of a group that holds one (`clippy::all`, `clippy::style`), under no condition false on the web target, an `include!` or a `#[path]` aimed at a file that is not Rust, a file that does not read as Rust. A lint level lowered in a configuration of Cargo. A member of the workspace whose lints are not the workspace's alone; a project outside the workspace whose lints do not keep `unsafe_code` at `forbid` or `deny`; a byte order mark in front of a manifest. A boundary crate listed that does not exist |
+| 7 | `clean-code` | in all the Rust of the repository, outside the boundary crates of `tools/frontieres-autorisees.txt`: `unsafe` in any of its uses, `transmute`, an item `static mut`, a function of ours named `…_unchecked`, `UnsafeCell`, `mem::forget`, `ManuallyDrop`, raw pointers, `#[allow]` in any of its forms, `#[expect]` without `reason = "…"`, an `#[expect]` of a lint of the lists of the web (`clippy::disallowed_methods`, `clippy::disallowed_types`), or of a group that holds one (`clippy::all`, `clippy::style`), under no condition false on the web target, an `include!` or a `#[path]` aimed at a file that is not Rust, a file of Rust brought in from outside the repository, a file that does not read as Rust. A lint level lowered in a configuration of Cargo. A member of the workspace whose lints are not the workspace's alone; a project outside the workspace whose lints do not keep `unsafe_code` at `forbid` or `deny`; a byte order mark in front of a manifest. A boundary crate listed that does not exist |
 
 The program writes each section, then `ok` or what it found, one line each: the file, the
 line when the finding has one, what is wrong, and its identifier between brackets. With
@@ -2069,8 +2094,9 @@ Cargo is read as TOML: every form of a key is the same key (`[lints] workspace =
 header, and a table `workspace` in any form makes a workspace. The Rust is read as tokens:
 comments and the text of literals are never code, a lifetime `'static` is no item, and the
 tokens inside a macro are read like the rest; each attribute is read as a meta item, the
-forms of `cfg_attr` unfolded. The file an `include!` brings in is read as code, even when git
-ignores it.
+forms of `cfg_attr` unfolded. The file an `include!`, a `#[path]` or a `mod` brings in is read as
+code, and those it brings in turn, at any depth, even when git ignores it or when it lies in a
+boundary crate; one outside the repository is refused.
 
 **Where the lists live.** The patterns that name the engine studied live in one file,
 `tools/conformity/src/vocabulary_patterns.rs`, the one file the vocabulary does not read. The
@@ -2093,6 +2119,7 @@ this check.
 | `unsafe-code`, `transmute`, `static-mut`, `unchecked-function`, `unsafe-cell`, `mem-forget`, `manually-drop`, `raw-pointer`, `allow-attribute`, `expect-without-reason` | 7 | what gets around the compiler, one identifier each |
 | `web-expectation-unguarded` | 7 | an expectation of a lint of the lists of the web, or of a group that holds one, that no condition of its attribute makes false on the web target: it would silence the refusal on the web itself. A condition is read for what it says of `wasm32-unknown-unknown` (its `target_arch`, `target_os` and `target_family`, the families `unix` and `windows`, `not`, `all`, `any`); a condition written on the item or on a module around it, rather than on the attribute, is not read, and the expectation is refused |
 | `include-not-rust`, `path-not-rust`, `rust-unreadable` | 7 | an `include!` or a `#[path]` aimed at a file that is not Rust, or whose path is not written out; a file that does not read as Rust |
+| `rust-outside-repository` | 7 | an `include!`, a `#[path]` or a `mod` that brings in a file of Rust from outside the repository |
 | `lowered-lint`, `cargo-configuration-unreadable` | 7 | a lint level lowered in a configuration of Cargo; a configuration that is not TOML |
 | `lints-not-inherited`, `own-lints`, `own-workspace-lints`, `bom-in-manifest`, `manifest-unreadable` | 7 | a member without the workspace's lints, or with lints of its own; a project outside the workspace whose lints let `unsafe` through; a byte order mark; a manifest that is not TOML |
 | `unknown-boundary-crate` | 7 | a boundary crate listed that does not exist |
@@ -2100,6 +2127,7 @@ this check.
 
 **Limits.**
 
+- A local path whose user name is followed by a space, with no separator after it, passes.
 - A finding in an attribute says the line of its `#`, even when the attribute spans several
   lines; a file that does not read as Rust says the line where the reading stopped.
 - A mesh or task stage written without a version directive passes (a file included by
@@ -2195,7 +2223,7 @@ Without an argument, the script runs these steps in this order:
 | `bridge-alloc` | the boundary crates and the realizations on them allocate nothing on the path of an image, without debug assertions; and, one test at a time, off the load of the whole suite: their medians and bounds of time, and the memory the card holds for the process; then, with the debug assertions the brake of the boundary needs, the bounds of time of a stop of the watcher of Metal waiting by slices: three tests on a host of Apple's systems (the line `host:` of `rustc -vV` names `apple`), none elsewhere, where the library of the realization of Metal is empty. The first command shows the output of every test, and fails on a line `skipped:` but the one of a machine without an adapter at the floor (`skipped: no adapter of this machine meets the floor`, read from `NO_ADAPTER_AT_THE_FLOOR`). On a host of Apple where the seal found no `slangc`, it leaves out `tests::draw::encoding_draws_allocates_nothing_once_warm` of the realization and `draw::tests::drawing_allocates_nothing_once_warm` of the boundary, which both read the package, and says so | `cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1 --show-output --skip ::by_hand:: --skip sealed_tests::`; then `cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices::`, which must say "3 passed" on a host of Apple's systems and "0 passed" elsewhere |
 | `sealed-draw` | the sealed tests of drawing of the boundary of Metal and of its realization, each in a module `sealed_tests`, which read the package of the test shaders: for each crate, their count N, listed, then their run one at a time, under the profile `test`, which must say "N passed" and no line `skipped:`; N is never written in the script, so a lot that adds a sealed test does not touch it. Off Apple's systems the modules are empty: N is 0, said, and the step passes. On a host of Apple where the seal found no `slangc`, nothing runs: the step says "sealed-draw: not run, slangc is missing on this Apple host (install it, or set dev.test_shaders.slangc)" and passes; it never claims the tests ran. Each crate the script lists in `sealed_crates` must have sealed tests: on a host of Apple where the seal compiled, one with none fails the step. The list holds `t3dd_metal_bridge`, `t3dd_gpu_metal` and `t3dd_shader` | for `t3dd_metal_bridge` and `t3dd_gpu_metal`: `cargo test -p <crate> --lib -- --ignored --list sealed_tests::`, then `cargo test -p <crate> --lib -- --ignored --test-threads=1 --show-output sealed_tests::` |
 | `hardcoded` | no value of behaviour written as a literal in the code of the engine, of the tooling, of the examples and of the benches but the sixteen preparatory ones, blocking | `cargo xtask call dev.hardcoded.check` |
-| `release` | the release profile compiles, without the key of development of the test shaders | `env -u T3DD_GPU_SHADER_TRUST_KEY -u T3DD_TEST_SHADERS cargo build --workspace --release` |
+| `release` | the release profile compiles, the bench targets of the crates linked too, without the key of development of the test shaders | `env -u T3DD_GPU_SHADER_TRUST_KEY -u T3DD_TEST_SHADERS cargo build --workspace --release`, then the same with `--bench '*'` when a crate has a bench target |
 | `shipped-build` | no shipped program holds a test or an aid of the tests, the test pattern excepted, nor trusts the key of development of the machine: the graph Cargo resolves for each, then the files its own analysis in the release profile read | `env -u T3DD_GPU_SHADER_TRUST_KEY -u T3DD_TEST_SHADERS cargo xtask call dev.shipped_build.check` |
 | `test-optimized` | the tests of the workspace compile in the optimised profile that keeps the debug assertions, behind which the test aids sit (`cargo test --profile test-optimized` runs them) | `cargo check --workspace --tests --profile test-optimized` |
 
@@ -2206,7 +2234,8 @@ Every step, named or by default, but `fmt`, `conformity`, `deny`, `advisories`, 
 [Seal the test shaders](#seal-the-test-shaders-devtest_shadersgenerate)). When the seal fails,
 each of them fails, saying `seal of the test shaders failed: <code>`, without being run.
 
-`deny` needs `cargo-deny`. If it is missing, the step fails and prints the command that
+`deny` needs `cargo-deny`, found by Cargo itself, on the `PATH` or in its own folder of programs.
+If it is missing, the step fails and prints the command that
 installs the pinned version. To print that command:
 
 ```
@@ -2225,7 +2254,7 @@ Nine steps are left out of a plain run:
 | `web-target` | `dev.target.check` with the selection `web`, then the test that shows the analysis refuses a crate that reads the clock or a file (`dev.ignored_test.run`) | it needs the `wasm32-unknown-unknown` target, which the tooling does not install: the CI installs it; on another machine, only where its installation is agreed, by `rustup target add`; a target that is missing is refused by its name |
 | `mobile-targets` | `dev.target.check` with the selection `socle`, then the test that shows the compilation refuses a call of one system left unguarded; then `dev.target.check` with the selection `apple_mobile`, then the test that shows it refuses such a call, in a library as in its tests, and a warning of the analysis, and goes on past a crate that fails (`dev.ignored_test.run`); the four run, each whatever the others give (the tests compile witnesses of their own, so they run even when their selection fails on the workspace), and the step fails if one does, naming each part that failed (`socle`, `socle-test`, `apple_mobile`, `apple_mobile-test`) | it needs the phone targets, which the tooling does not install (the CI installs them; on another machine, only those whose installation is agreed, by `rustup target add`; a target that is missing is refused by its name), and, for the foundation, the C compiler and archiver of the Android kit, named by `CC_aarch64_linux_android` and `AR_aarch64_linux_android`, which the CI sets: without them, the part of the foundation says so and names both, and the part of iOS runs all the same |
 | `profiler-capture` | in a build of the example of P0 that records on demand, a capture by `tracy-capture` started once the run is under way receives `frame` zones, and fewer than the run had: what came before the capture is not kept | it needs `tracy-capture` and `tracy-csvexport` on the PATH, which the tooling does not install |
-| `frame-realtime` | first, its list of tests is counted against the tests the sources of `t3dd_frame` leave out of a plain run (`#[ignore]`): a difference fails the step, before any test runs; then the tests of the frame conductor that bound a duration of real time (lots of steps on time under long images, the waits of the loop, the waiters), each alone; the ordinary tests prove the logic of the conductor in simulated time, and only this step shows the timing: the steps on time on a real machine, the master leaving its newest slot when its images come back late, the waiters keeping their deadlines | a loaded machine makes them fail for no fault of the code: run it on a machine at rest |
+| `frame-realtime` | first, its list of tests is counted against the tests the sources of `t3dd_frame` leave out of a plain run (`#[ignore]`), then compared name for name with those Cargo lists: a difference fails the step, before any test runs; then the tests of the frame conductor that bound a duration of real time (lots of steps on time under long images, the waits of the loop, the waiters), each alone; the ordinary tests prove the logic of the conductor in simulated time, and only this step shows the timing: the steps on time on a real machine, the master leaving its newest slot when its images come back late, the waiters keeping their deadlines | a loaded machine makes them fail for no fault of the code: run it on a machine at rest |
 | `gpu-metal` | the conformance suite and the tests on the graphics card of the Metal realization (`cargo test -p t3dd_gpu_metal`), under the validation layer of Metal (`MTL_DEBUG_LAYER=1`, set by the step); each test says "skipped" on a machine without an adapter at the floor, and off Apple's systems the crate is empty | the validation layer slows every call of Metal, and the step needs a Mac with a graphics card of Apple at the floor; it does not run in the CI |
 | `build-settings` | the tests of each crate that reads a numeric build setting, every one of its build settings at the least value it admits, then at the most: `cargo xtask call dev.build_settings.check` | it builds those crates, and what their tests take, twice more, in a build directory of its own; the CI runs it in a job of its own |
 

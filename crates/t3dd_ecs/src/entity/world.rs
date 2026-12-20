@@ -17,6 +17,8 @@ use core::any::Any;
 use core::mem;
 use core::ops::Deref;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::borrow::Cow;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Arc, OnceLock};
 
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
@@ -30,7 +32,7 @@ use crate::change::log::{LOG_ACCOUNT, LastRemoval, StructureLog, is_removal};
 use crate::change::step::{NodeWrites, RunVersions};
 use crate::change::{VersionRange, WorldVersion};
 use crate::deferred::AuthorityCheck;
-use crate::deferred::batch::batch_budget_of;
+use crate::deferred::batch::{Abandoned, batch_budget_of};
 use crate::deferred::hooks::{Hooks, IndexFate, SinkTarget};
 use crate::deferred::lanes::{DeferredCells, RekeyedDeferred};
 use crate::deferred::plan::{ApplyRoom, ApplyState, MovedEntities};
@@ -191,6 +193,9 @@ pub(crate) struct WorldCells {
     /// The versions under this one may miss records the log could not take while it was read
     /// elsewhere: a gap for a reader older than it, never a silence.
     pub(crate) log_unwritten_until: AtomicU64,
+    /// The applications whose records the log could not take: what a reader that goes on from
+    /// its mark (`LogMark`) compares, so that each loss is said once while the version stays.
+    pub(crate) log_refusals: AtomicU64,
     /// The versions of the step open, or of the boundary out of a step: what a run of a share
     /// is checked against.
     pub(crate) run_versions: RunVersions,
@@ -220,13 +225,15 @@ pub(crate) struct WorldCells {
     /// room of its own gives it back at the first plan that sees the count move
     /// (`StorageShare::trims`).
     pub(crate) trims: AtomicU64,
+    /// The reserved handles of the creation batches dropped before their end
+    /// (`CreationBatch::drop`), given back at the next step or the next batch
+    /// (`World::take_abandoned`).
+    pub(crate) abandoned: Arc<Abandoned>,
     /// "A trim is asked" (`World::set_trim_requested`): raised by the conductor when it launches
     /// a lot of service that trims where memory returns to the system, with the nodes of the
     /// step `trim` made present, out of any step; let down by it when that lot comes back or is
     /// refused (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md, A37.1 and A37.3). The plan of each of these
-    /// nodes reads it first, and without it walks nothing; the trim of node S5 reads it, with
-    /// the stores the nodes ended (`Stores::take_all_node_trims`), to leave the stores of
-    /// columns to them (`World::trim_after_store_nodes`).
+    /// nodes reads it first, and without it walks nothing.
     pub(crate) trim_requested: AtomicBool,
     /// What `world.status` counts and says, written where it changes, read on the world and on
     /// a share alike (docs/design/ecs.md amendment 52 point 2).
@@ -682,9 +689,7 @@ impl WorldCells {
     }
 
     /// Whether the nodes of the step `trim` give back the chunks of their stores: a trim is asked
-    /// and memory given back returns to the system. The first two reads of their plan; with the
-    /// stores the nodes ended, what tells `World::trim_after_store_nodes` to leave the stores of
-    /// columns to them.
+    /// and memory given back returns to the system. The first two reads of their plan.
     pub(crate) fn store_nodes_trim(&self) -> bool {
         self.trim_requested.load(Ordering::Relaxed)
             && self.returns_to_system.load(Ordering::Relaxed)
@@ -832,9 +837,8 @@ pub struct World {
     pub(crate) adding: Vec<ComponentKey>,
     /// The types an insertion of several gives (amendment 27 point 20).
     inserting: Vec<Inserting>,
-    /// The entities a destruction destroys in cascade, taken out of the world while it runs:
-    /// an observer that destroys works on its own list. One destroyed is no longer live, so
-    /// that a second mention of it is skipped.
+    /// The entities a destruction destroys in cascade, taken out of the world while it runs and
+    /// back in it before the observers are called.
     cascade: Vec<EntityHandle>,
     /// The types of link whose store holds something when a destruction or a passage starts:
     /// the only ones it asks about its entities.
@@ -850,6 +854,11 @@ pub struct World {
     /// The records of a destruction or of a batch, taken out of the world while the observers
     /// read them.
     pub(crate) records: Vec<StructureRecord>,
+    /// The list in the place of `records` while the observers read that one, for the changes
+    /// they make: its room kept from one notice to the next.
+    nested_records: Vec<StructureRecord>,
+    /// The notices under way, and the new keys given since the first started.
+    notices: Notices,
     /// The entities of the cascade being destroyed, by index: each once.
     doomed: BitSet,
     /// What the applications of the deferred changes keep between two (lot L5).
@@ -879,6 +888,76 @@ struct Registered {
     observer: Box<dyn StructureObserver>,
     /// Whether it receives the entities that changed place.
     asks_moves: bool,
+}
+
+/// The notices under way (`World::call_observers`): an observer may give the world new types
+/// while the others are set aside, where `World::rekey` does not reach them.
+#[derive(Default)]
+struct Notices {
+    /// The notices open, one inside another.
+    open: usize,
+    /// The maps of the new keys given since the first notice open started, in order; emptied
+    /// with the last one closed.
+    maps: Vec<KeyMap>,
+}
+
+impl Notices {
+    /// Opens a notice; returns the count of the maps its observers know: all of them, told as
+    /// they were given.
+    fn open(&mut self) -> usize {
+        self.open += 1;
+        self.maps.len()
+    }
+
+    /// Closes the last notice open.
+    fn close(&mut self) {
+        self.open = self.open.saturating_sub(1);
+        if self.open == 0 {
+            self.maps.clear();
+        }
+    }
+
+    /// Keeps `map` for the observers set aside; nothing out of a notice.
+    fn rekeyed(&mut self, map: &KeyMap) {
+        if self.open > 0 {
+            self.maps.push(map.clone());
+        }
+    }
+
+    /// Tells `observers` the new keys given past the `told` first, and returns them; the first
+    /// panic of an observer once each was told.
+    fn tell(
+        &self,
+        observers: &mut [Registered],
+        told: &mut usize,
+    ) -> Result<&[KeyMap], PanicPayload> {
+        let maps = self.maps.get(*told..).unwrap_or_default();
+        *told = self.maps.len();
+        for (at, map) in maps.iter().enumerate() {
+            if let Err(panic) = tell_keys(observers, map) {
+                // The maps after it are told all the same; a later panic is dropped for the first.
+                for map in maps.get(at + 1..).unwrap_or_default() {
+                    let _ = tell_keys(observers, map);
+                }
+                return Err(panic);
+            }
+        }
+        Ok(maps)
+    }
+}
+
+/// What a panic carries to the caller that resumes it.
+type PanicPayload = Box<dyn Any + Send>;
+
+/// Gives `map`, new keys, to every one of `observers`, whatever one of them does: an observer
+/// that panics never leaves the others at the old keys. The first panic, to resume.
+fn tell_keys(observers: &mut [Registered], map: &KeyMap) -> Result<(), PanicPayload> {
+    let mut outcome = Ok(());
+    for registered in observers {
+        let told = catch_unwind(AssertUnwindSafe(|| registered.observer.rekeyed(map)));
+        outcome = outcome.and(told);
+    }
+    outcome
 }
 
 /// Where an entity is: its archetype, its chunk and its row in the chunk.
@@ -1124,6 +1203,7 @@ impl World {
             last_removal: LastRemoval::default(),
             log_gaps: AtomicU64::new(0),
             log_unwritten_until: AtomicU64::new(0),
+            log_refusals: AtomicU64::new(0),
             run_versions: RunVersions::new(),
             shares: AtomicU32::new(0),
             upkeep_shares: AtomicU32::new(0),
@@ -1136,6 +1216,7 @@ impl World {
             settings_version: AtomicU64::new(0),
             trimmed_by_nodes: AtomicU64::new(0),
             trims: AtomicU64::new(0),
+            abandoned: Arc::new(Abandoned::new()),
             trim_requested: AtomicBool::new(false),
             tally: WorldTally::new(rules.chunk_rule_read_the_cache()),
             apply_held: AtomicU64::new(0),
@@ -1161,6 +1242,8 @@ impl World {
             adding: Vec::with_capacity(types.len()),
             inserting: Vec::with_capacity(types.len()),
             cascade: Vec::new(),
+            nested_records: Vec::new(),
+            notices: Notices::default(),
             // Of the types of link and the keyed types at most: room made once, made again
             // by `rekey`.
             live_relations: Vec::with_capacity(relation_count),
@@ -1243,18 +1326,24 @@ impl World {
         // The version of the last removal is set once the records are in the log, or their gap
         // said: a reader of the removals that sees it borrows the log and finds them, or the
         // gap.
-        match self.cells.log.exclusive() {
-            Ok(mut log) => {
-                if log.append(self.version, records, bound) {
+        let appended = self
+            .cells
+            .log
+            .exclusive()
+            .and_then(|mut log| log.append(self.version, records, bound));
+        match appended {
+            Ok(removed) => {
+                if removed {
                     self.cells.last_removal.note(self.version);
                 }
             }
-            // Read elsewhere: never inside an exclusive node, but said to the readers as a gap
-            // rather than lost in silence.
+            // Read elsewhere, never inside an exclusive node, or its room refused by the memory:
+            // said to the readers as a gap rather than lost in silence.
             Err(_) => {
                 self.cells
                     .log_unwritten_until
                     .fetch_max(self.version.saturating_add(1), Ordering::AcqRel);
+                self.cells.log_refusals.fetch_add(1, Ordering::AcqRel);
                 if records.iter().any(is_removal) {
                     self.cells.last_removal.note(self.version);
                 }
@@ -1271,17 +1360,74 @@ impl World {
             }
             return;
         }
-        let mut observers = mem::take(&mut self.observers);
-        for registered in &mut observers {
-            registered.observer.applied(self, records, &from);
-        }
-        self.give_moves(&mut observers);
-        observers.append(&mut self.observers);
-        self.observers = observers;
+        let mut records = Cow::Borrowed(records);
+        self.call_observers(|world, observers, told| {
+            for at in 0..observers.len() {
+                if let Some(registered) = observers.get_mut(at) {
+                    registered.observer.applied(world, &records, &from);
+                }
+                // Those after it read the records at the keys the types have now.
+                match world.notices.tell(observers, told) {
+                    Ok(maps) => {
+                        for map in maps {
+                            for record in records.to_mut() {
+                                *record = record.rekeyed(map);
+                            }
+                        }
+                    }
+                    Err(panic) => resume_unwind(panic),
+                }
+            }
+            world.give_moves(observers);
+        });
         // The values the graveyards took in the change and in what its observers changed,
         // judged once, at its end (docs/design/ecs.md amendment 82, draft).
         #[cfg(feature = "rollback")]
         self.judge_graves();
+    }
+
+    /// Calls `call` with the observers, set aside from the world for the time of the notice so
+    /// that each may change it, and with the count of the new keys they know (`Notices::tell`).
+    /// They come back before those registered meanwhile, whether an observer panicked or not: a
+    /// panic stops one notice, never the observers of the world. So does the report of the
+    /// caller (`last_apply_report`), which an observer that applies changes of its own replaced.
+    fn call_observers(&mut self, call: impl FnOnce(&mut Self, &mut [Registered], &mut usize)) {
+        let mut observers = mem::take(&mut self.observers);
+        let applied = self.apply.last;
+        let mut told = self.notices.open();
+        let called = catch_unwind(AssertUnwindSafe(|| {
+            call(self, &mut observers, &mut told);
+        }));
+        self.apply.last = applied;
+        let own = observers.len();
+        observers.append(&mut self.observers);
+        self.observers = observers;
+        // The new keys given since the last told, those of a notice a panic stopped included.
+        let own = self.observers.get_mut(..own).unwrap_or_default();
+        let last_keys = self.notices.tell(own, &mut told).map(|_| ());
+        self.notices.close();
+        if let Err(panic) = called.and(last_keys) {
+            resume_unwind(panic);
+        }
+    }
+
+    /// Tells the observers the changes `records` gives, the list of the world taken out for
+    /// them, or the entities moved when there is none; then puts the list back, emptied. A
+    /// second list takes its place meanwhile: an observer that destroys fills that one, whose
+    /// room is kept like the first's. A trim an observer asks for empties both.
+    pub(crate) fn notify_list(&mut self, mut records: Vec<StructureRecord>, from: AppliedFrom) {
+        let trims = self.trims();
+        self.records = mem::take(&mut self.nested_records);
+        if records.is_empty() {
+            self.notify_moves();
+        } else {
+            self.notify(&records, from);
+        }
+        self.nested_records = mem::take(&mut self.records);
+        records.clear();
+        if self.trims() == trims {
+            self.records = records;
+        }
     }
 
     /// Gives the observers that ask the entities that changed place in a change that writes no
@@ -1289,10 +1435,7 @@ impl World {
     /// called: what they move is given with the application they follow.
     pub(crate) fn notify_moves(&mut self) {
         if !self.apply.moved.is_empty() && !self.observers.is_empty() {
-            let mut observers = mem::take(&mut self.observers);
-            self.give_moves(&mut observers);
-            observers.append(&mut self.observers);
-            self.observers = observers;
+            self.call_observers(|world, observers, _| world.give_moves(observers));
         }
         // The room the change took (the entities moved, the lists of a destruction): counted
         // once, only when it moved, so that `world.status` reads the bytes of a change made at
@@ -1447,6 +1590,16 @@ impl World {
             }
         }
         Ok(given_back)
+    }
+
+    /// Gives back the handles of the creation batches dropped with rows not applied, as
+    /// `cancel_creation_batch` would have: one look when there is none. While the entities
+    /// are read elsewhere they wait for the next call: a step opens all the same.
+    pub(crate) fn take_abandoned(&mut self) {
+        let handles = self.cells.abandoned.take();
+        if !handles.is_empty() && self.cancel_reserved(&handles).is_err() {
+            self.cells.abandoned.give(handles);
+        }
     }
 
     /// Whether `entity` is a live entity of the world.
@@ -1641,9 +1794,7 @@ impl World {
                 .iter()
                 .filter_map(|inserted| inserted.record(entity)),
         );
-        self.notify_inserted(&records);
-        records.clear();
-        self.records = records;
+        self.notify_list(records, AppliedFrom::Immediate);
         Ok(())
     }
 
@@ -1671,18 +1822,12 @@ impl World {
             *slot = record;
             made += 1;
         }
-        self.notify_inserted(records.get(..made).unwrap_or_default());
-        Ok(())
-    }
-
-    /// The records of an insertion of several types given to the observers, or, when it
-    /// writes none (a change of group alone), the entities that changed place.
-    fn notify_inserted(&mut self, records: &[StructureRecord]) {
-        if records.is_empty() {
-            self.notify_moves();
-        } else {
-            self.notify(records, AppliedFrom::Immediate);
+        match records.get(..made) {
+            Some(said) if made > 0 => self.notify(said, AppliedFrom::Immediate),
+            // A change of group alone: the entities that changed place.
+            _ => self.notify_moves(),
         }
+        Ok(())
     }
 
     /// `insert_all_now`, its records left to the caller: what it inserted, in `inserting`.
@@ -1848,9 +1993,7 @@ impl World {
         let mut records = mem::take(&mut self.records);
         records.clear();
         records.extend(keys.iter().map(|&key| removal_record(entity, key)));
-        self.notify(&records, AppliedFrom::Immediate);
-        records.clear();
-        self.records = records;
+        self.notify_list(records, AppliedFrom::Immediate);
         Ok(())
     }
 
@@ -1945,13 +2088,15 @@ impl World {
         for doomed in &cascade {
             self.doomed.remove(index_of(*doomed));
         }
-        if outcome.is_ok() {
-            self.notify(&records, AppliedFrom::Immediate);
-        }
+        // Back in the world before the observers are called: one that destroys fills it again.
         cascade.clear();
-        records.clear();
         self.cascade = cascade;
-        self.records = records;
+        if outcome.is_ok() {
+            self.notify_list(records, AppliedFrom::Immediate);
+        } else {
+            records.clear();
+            self.records = records;
+        }
         outcome
     }
 
@@ -2475,36 +2620,32 @@ impl World {
     /// Where memory never returns to the system (`memory.returns_to_system` false), the
     /// reserve is kept and only what passes the memory budget is given back, never the room
     /// kept between two calls: giving more would return nothing. Each trim that succeeds moves
-    /// the count of the trims (`trims`); one that fails does not. It forgets the stores the
-    /// nodes of the step `trim` ended before it: a later `trim_after_store_nodes` walks them.
+    /// the count of the trims (`trims`); one that fails does not.
     pub fn trim(&mut self, scope: TrimScope, report: &mut TrimReport) -> Result<(), EcsError> {
-        self.cells.stores.forget_node_trims();
         self.trim_columns(scope, ColumnTrim::Walk, report)
     }
 
     /// The trim of node S5, after the nodes of the step `trim` of the same lot of service: as
-    /// `trim`, but when those nodes ended every store of columns under the request of the world
-    /// (each node counts its store, by its plan that found nothing past the reserve or by its
-    /// run that gave the store back to the end), the stores of columns are theirs, and this
+    /// `trim`, but when those nodes ended every store of columns (each marks its own, by its
+    /// plan that found nothing past the reserve or by its run that gave the store back to the
+    /// end), the stores of columns are theirs, and this
     /// trim neither takes nor walks any of them again; it gives back the lists the layouts hold
     /// for the slots the nodes emptied, the pages of the keyed stores and of the links, the
     /// index and the rest. Otherwise it walks the columns as `trim` does: no request, memory
     /// that never returns to the system (the nodes give nothing), a lot without these nodes or
     /// with them absent, a lot that failed before every node ended its store.
     ///
-    /// It reads what the nodes did, not the request alone: the count of the stores they ended,
-    /// forgotten when the request is raised or let down (`set_trim_requested`), by `trim`, by a
-    /// change of the types, and by this call itself. Call it right after the lot of these
-    /// nodes, under the same request, with no row nor rule changed in between: the count says
-    /// what the nodes ended then, not what a later change emptied.
+    /// It reads what the nodes did, never the request: the mark of a store says the reserve it was
+    /// ended for and the layouts it was ended in. A store whose node did not run, or that a row
+    /// moved, a chunk reserved or another `ecs.chunk.spare_per_column` came after, is walked with
+    /// the others, whatever the caller did in between.
     pub fn trim_after_store_nodes(
         &mut self,
         scope: TrimScope,
         report: &mut TrimReport,
     ) -> Result<(), EcsError> {
-        // Both reads, always: the count is forgotten whatever the request says.
-        let ended = self.cells.stores.take_all_node_trims();
-        let columns = if ended && self.cells.store_nodes_trim() {
+        let keep = self.rules.chunk_spare_per_column;
+        let columns = if self.cells.stores.all_ended(keep) {
             ColumnTrim::LeftToNodes
         } else {
             ColumnTrim::Walk
@@ -2605,14 +2746,15 @@ impl World {
     /// creation never allocates it.
     fn trim_buffers(&mut self) -> Result<u64, EcsError> {
         let handle = size_of::<EntityHandle>();
-        let mut given_back = bytes_of(self.cascade.capacity(), handle).saturating_add(bytes_of(
-            self.records.capacity(),
-            size_of::<StructureRecord>(),
-        ));
+        let mut given_back = bytes_of(self.cascade.capacity(), handle);
+        for list in [&mut self.records, &mut self.nested_records] {
+            let room = bytes_of(list.capacity(), size_of::<StructureRecord>());
+            given_back = given_back.saturating_add(room);
+            *list = Vec::new();
+        }
         given_back =
             given_back.saturating_add(bytes_of(self.covered_rows.capacity() / BYTE_BITS, 1));
         self.cascade = Vec::new();
-        self.records = Vec::new();
         self.covered_rows = BitSet::new();
         let mut order = self.cells.identity_order.exclusive()?;
         given_back = given_back.saturating_add(bytes_of(
@@ -2786,8 +2928,9 @@ impl World {
 
     /// The step period and the backlog the track now runs at (its rate changed at the
     /// service lot): the budget of the batches of a service and the window `auto` of the log
-    /// follow at once. Refused inside a step (`StepOpen`), and when the memory refuses the room
-    /// of the log, the world left whole (`Full`). Nothing allocated, but the room of a window
+    /// follow at once. Refused inside a step (`StepOpen`), for a step that lasts nothing
+    /// (`RulesOutOfRange`), and when the memory refuses the room of the log (`Full`), the world
+    /// left whole. Nothing allocated, but the room of a window
     /// of the log that grows, made here, at the boundary (`follow_log_window`).
     pub fn apply_step_facts(
         &mut self,
@@ -2800,6 +2943,7 @@ impl World {
         let mut rules = self.rules;
         rules.facts.step_nanos = step.0;
         rules.facts.max_backlog_ticks = max_backlog_ticks;
+        rules.facts.check()?;
         self.follow_log_window(&rules)?;
         let applied = RulesApplied::between(&self.rules, &rules);
         self.given.facts = rules.facts;
@@ -4555,8 +4699,8 @@ impl World {
     /// Two phases: the first checks everything and makes every table at the new keys beside
     /// the world, without touching it; the second only exchanges the tables, nothing that can
     /// fail. A refusal therefore leaves the world as it was: `StepOpen`, `BindingOpen`, and
-    /// `ecs.rekey_refused` (`RekeyRefused`) while a share of its storage lives
-    /// (`SharesAlive`), while a deferred change or command waits (`DeferredPending`), for a
+    /// `ecs.rekey_refused` (`RekeyRefused`) while a deferred change or command waits
+    /// (`DeferredPending`), while a share of its storage lives (`SharesAlive`), for a
     /// type of another shape, version or type of value (`LayoutChanged`), declared otherwise
     /// (`DeclarationChanged`), or that `types` forgets while the world holds it (`TypeGone`).
     /// Out of a frame: linear in the types, the archetypes, the lanes and the records of the
@@ -4574,8 +4718,21 @@ impl World {
         self.apply_rekey(prepared)
     }
 
+    /// The refusal of new keys while a deferred change or a command sent waits: also for a
+    /// command that asks for them while the drain runs it (`World::drain_sent_commands`).
+    fn check_nothing_waits(&self) -> Result<(), EcsError> {
+        if self.apply.planned || self.cells.deferred.pending() {
+            return Err(EcsError::RekeyRefused {
+                ty: None,
+                reason: RekeyRefusal::DeferredPending,
+            });
+        }
+        Ok(())
+    }
+
     /// The refusals of the exchange of the tables at new keys: a step open, a graph bound, a
-    /// share of the storage alive.
+    /// deferred change that waits, a share of the storage alive. The changes before the shares:
+    /// the drain of the commands sent holds the cells twice, and no share is then to let go.
     fn check_exchange(&mut self) -> Result<(), EcsError> {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
@@ -4583,6 +4740,7 @@ impl World {
         if self.cells.bindings.load(Ordering::Acquire) > 0 {
             return Err(EcsError::BindingOpen);
         }
+        self.check_nothing_waits()?;
         let shares = self.cells.shares_alive();
         if shares > 0 || Arc::get_mut(&mut self.cells).is_none() {
             // Every holder of the storage but the world is a share: the count says them.
@@ -4609,12 +4767,7 @@ impl World {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
         }
-        if self.apply.planned || self.cells.deferred.pending() {
-            return Err(EcsError::RekeyRefused {
-                ty: None,
-                reason: RekeyRefusal::DeferredPending,
-            });
-        }
+        self.check_nothing_waits()?;
         let map = self.cells.types.key_map_to(types)?;
         let made = Rekeyed::made(self, types, &map)?;
         Ok(PreparedRekey {
@@ -4652,9 +4805,6 @@ impl World {
             return Err(refused(RekeyRefusal::RollbackWindowOpen));
         }
         self.check_exchange()?;
-        if self.apply.planned || self.cells.deferred.pending() {
-            return Err(refused(RekeyRefusal::DeferredPending));
-        }
         self.cells.refuse_held_gone(Forgotten::ByMap(&map))?;
         let made = *made;
         // The photos of the types `predicted`, made again for the new types: the window is
@@ -4725,9 +4875,8 @@ impl World {
             .apply_steps_bytes
             .store(self.apply.steps_held(), Ordering::Relaxed);
         self.note_apply_held();
-        for registered in &mut self.observers {
-            registered.observer.rekeyed(&map);
-        }
+        let told = tell_keys(&mut self.observers, &map);
+        self.notices.rekeyed(&map);
         // The rules of the links follow their copy at the new keys; the copies read elsewhere,
         // which the service of a reload never meets, leave the rules the types declare.
         if let Err(refused) = self.take_relation_rules() {
@@ -4737,6 +4886,10 @@ impl World {
                 "{}: the rules of the links were not taken from their setting after the new keys: each keeps the rule its type declares",
                 refused.code().as_str()
             );
+        }
+        // Every observer told and the world whole at its new keys: a panic of one goes on.
+        if let Err(panic) = told {
+            resume_unwind(panic);
         }
         let (types_kept, types_added, types_forgotten) = map.counts();
         Ok(RekeyReport {
@@ -5234,10 +5387,12 @@ impl<T> core::ops::DerefMut for BlockWrite<'_, T> {
 
 #[cfg(test)]
 mod tests {
-    use core::sync::atomic::Ordering;
+    use core::sync::atomic::{AtomicU32, Ordering};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::Arc;
 
     use crate::change::step::{NodeRewind, next_test_time};
+    use crate::entity::observer::{AppliedFrom, StructureObserver, StructureRecord};
     use crate::registry::error::RekeyRefusal;
     use crate::test_support::world_of_sets;
     use crate::{
@@ -5455,6 +5610,234 @@ mod tests {
         Ok(())
     }
 
+    /// Handles of a batch dropped, met while a share reads the entities: they wait, whole, for the
+    /// next call.
+    #[test]
+    fn handles_abandoned_wait_for_the_entities_read_elsewhere() -> Result<(), EcsError> {
+        let mut world = move_world()?;
+        let mut handles = [EntityHandle::DANGLING; 3];
+        world.reserve_entities(&mut handles)?;
+        world.cells.abandoned.give(handles.to_vec());
+        let cells = Arc::clone(&world.cells);
+        let reading = cells.entities()?;
+        world.take_abandoned();
+        drop(reading);
+        assert_eq!(world.status()?.reserved, 3);
+        world.take_abandoned();
+        assert_eq!(world.status()?.reserved, 0);
+        Ok(())
+    }
+
+    /// A step that lasts nothing is refused, given with the rate or with the rules: the world
+    /// keeps its step and the budget of its batches.
+    #[test]
+    fn a_step_that_lasts_nothing_is_refused() -> Result<(), EcsError> {
+        let mut world = move_world()?;
+        let (rules, budget) = (*world.rules(), world.batch_budget);
+        let refused = |outcome: Result<crate::RulesApplied, EcsError>| {
+            matches!(outcome, Err(EcsError::RulesOutOfRange { value, .. })
+                if value == crate::BoundValue::Whole(0))
+        };
+        assert!(refused(world.apply_step_facts(
+            t3dd_base::NanoDuration(0),
+            rules.facts.max_backlog_ticks
+        )));
+        let mut stopped = rules;
+        stopped.facts.step_nanos = 0;
+        assert!(refused(world.apply_rules(&stopped)));
+        assert_eq!(*world.rules(), rules);
+        assert_eq!(world.batch_budget, budget);
+        Ok(())
+    }
+
+    /// An observer that, at each destruction told, destroys the next entity of its list, and
+    /// trims the world when it is told to.
+    struct DestroysNext {
+        next: Vec<EntityHandle>,
+        trims: bool,
+    }
+
+    impl StructureObserver for DestroysNext {
+        fn applied(&mut self, world: &mut World, _: &[StructureRecord], _: &AppliedFrom) {
+            if let Some(entity) = self.next.pop() {
+                assert_eq!(world.destroy_now(entity), Ok(()));
+            }
+            if self.trims {
+                let mut report = t3dd_alloc::TrimReport::new();
+                let trimmed = world.trim(t3dd_alloc::TrimScope::Buffers, &mut report);
+                assert_eq!(trimmed, Ok(()));
+            }
+        }
+    }
+
+    /// A world of `count` rows destroyed at once, of as many its observer destroys in its
+    /// notices; the rows destroyed at once.
+    fn destroying_world(count: usize, trims: bool) -> Result<(World, Vec<EntityHandle>), EcsError> {
+        let mut world = move_world()?;
+        let make = |world: &mut World| -> Result<Vec<_>, EcsError> {
+            (0..count)
+                .map(|_| world.create_now(&mut ReflectedValues(&[(Spot::DECL, &Spot(1.0))])))
+                .collect()
+        };
+        // As many made and destroyed first: the list of the free indexes has its room.
+        for entity in [make(&mut world)?, make(&mut world)?].concat() {
+            world.destroy_now(entity)?;
+        }
+        let (own, next) = (make(&mut world)?, make(&mut world)?);
+        world.add_structure_observer(Box::new(DestroysNext { next, trims }));
+        Ok((world, own))
+    }
+
+    /// What an observer destroys in a notice is written in a list of its own, whose room is
+    /// kept: past the first notice, nothing is allocated.
+    #[test]
+    fn an_observer_that_destroys_allocates_nothing_once_warm() -> Result<(), EcsError> {
+        const WARM: usize = 2;
+        let (mut world, own) = destroying_world(10, false)?;
+        // The log has its room: what is counted is the lists of the notices.
+        world.reserve_log(1000)?;
+        for entity in &own[..WARM] {
+            world.destroy_now(*entity)?;
+        }
+        let allocated = t3dd_base::test_support::allocations_of!(|| {
+            for entity in &own[WARM..] {
+                assert_eq!(world.destroy_now(*entity), Ok(()));
+            }
+        });
+        assert_eq!(allocated, 0);
+        assert_eq!(world.status()?.entities, 0);
+        Ok(())
+    }
+
+    /// A trim an observer asks for in a notice gives back the list it is reading too.
+    #[test]
+    fn a_trim_in_a_notice_keeps_no_list() -> Result<(), EcsError> {
+        let (mut world, own) = destroying_world(1, true)?;
+        world.destroy_now(*own.first().ok_or(EcsError::Stale)?)?;
+        assert_eq!(world.records.capacity(), 0);
+        assert_eq!(world.nested_records.capacity(), 0);
+        Ok(())
+    }
+
+    /// An observer that panics at its first notice, then counts those it receives.
+    struct PanicsOnce(Option<Arc<AtomicU32>>, Arc<AtomicU32>);
+
+    impl StructureObserver for PanicsOnce {
+        fn applied(&mut self, _: &mut World, _: &[StructureRecord], _: &AppliedFrom) {
+            let first = self.0.take();
+            assert!(first.is_none(), "an observer of the test panics");
+            self.1.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    /// An observer that panics stops one notice: the world keeps its observers, told the next.
+    #[test]
+    fn an_observer_that_panics_stays_registered() -> Result<(), EcsError> {
+        let mut world = move_world()?;
+        let count = Arc::new(AtomicU32::new(0));
+        world.add_structure_observer(Box::new(PanicsOnce(
+            Some(Arc::clone(&count)),
+            Arc::clone(&count),
+        )));
+        let caught = catch_unwind(AssertUnwindSafe(|| {
+            world.create_now(&mut ReflectedValues(&[]))
+        }));
+        assert!(caught.is_err(), "the panic reaches the caller");
+        world.create_now(&mut ReflectedValues(&[]))?;
+        assert_eq!(count.load(Ordering::Acquire), 1);
+        Ok(())
+    }
+
+    /// The trim of node S5 after any run of the nodes of the step `trim`, drawn: one node or
+    /// another, some twice, some never, the reserve changed, rows made and destroyed, in any
+    /// order. The model is a twin of the world that plays the same changes and no node, trimmed
+    /// by a walk of every store: the world never holds more than it after S5, so no chunk is kept
+    /// (it may hold less: a node gave back what a reserve raised since would have kept).
+    /// And S5 walks no store again once every node ended its own with nothing changed since.
+    #[test]
+    fn the_trim_after_the_nodes_keeps_no_chunk_whatever_came_before() -> Result<(), EcsError> {
+        // Fixed (structure): the rounds drawn, and the most operations of each.
+        const ROUNDS: usize = 300;
+        const OPERATIONS: u64 = 8;
+        // Rows of two chunks and more, so that a reserve of one leaves some to give back.
+        const ROWS: u64 = 12_000;
+        let mut seed = 7;
+        let mut draw = |most: u64| t3dd_base::mix::next(&mut seed) % most;
+        let set_reserve = |world: &mut World, reserve: u32| {
+            let mut rules = *world.rules();
+            rules.facts.returns_to_system = true;
+            rules.chunk_spare_per_column = reserve;
+            world.apply_rules(&rules).map(drop)
+        };
+        let (mut world, mut twin) = (move_world()?, move_world()?);
+        let mut alive: Vec<(EntityHandle, EntityHandle)> = Vec::new();
+        let walks = |world: &World| world.cells.stores.trim_walks.load(Ordering::Relaxed);
+        let (mut left, mut given) = (0_u32, 0_u64);
+        for world in [&mut world, &mut twin] {
+            set_reserve(world, 0)?;
+        }
+        for round in 0..ROUNDS {
+            for _ in 0..draw(OPERATIONS) {
+                let keep = world.rules().chunk_spare_per_column;
+                let keys: Vec<_> = world
+                    .types()
+                    .keys()
+                    .filter(|&key| world.cells.stores.has_store(key))
+                    .collect();
+                match draw(6) {
+                    0 => {
+                        for _ in 0..draw(ROWS) {
+                            let make = |world: &mut World| {
+                                world.create_now(&mut ReflectedValues(&[(Spot::DECL, &Spot(1.0))]))
+                            };
+                            alive.push((make(&mut world)?, make(&mut twin)?));
+                        }
+                    }
+                    1 => {
+                        for (here, there) in alive.drain(..) {
+                            world.destroy_now(here)?;
+                            twin.destroy_now(there)?;
+                        }
+                    }
+                    2 => {
+                        let reserve = u32::from(draw(2) == 0);
+                        set_reserve(&mut world, reserve)?;
+                        set_reserve(&mut twin, reserve)?;
+                    }
+                    3 => {
+                        // One node alone, as a lot cut or played again runs it.
+                        let key = keys[usize::try_from(draw(64)).unwrap_or(0) % keys.len()];
+                        if world.cells.stores.spare_or_ended(key, keep)? {
+                            world.cells.stores.trim_store(key, keep)?;
+                        }
+                    }
+                    _ => {
+                        for key in keys {
+                            if world.cells.stores.spare_or_ended(key, keep)? {
+                                world.cells.stores.trim_store(key, keep)?;
+                            }
+                        }
+                    }
+                }
+            }
+            let before = walks(&world);
+            let mut report = t3dd_alloc::TrimReport::new();
+            world.trim_after_store_nodes(t3dd_alloc::TrimScope::Pools, &mut report)?;
+            left += u32::from(walks(&world) == before);
+            let mut walked = t3dd_alloc::TrimReport::new();
+            twin.trim(t3dd_alloc::TrimScope::Pools, &mut walked)?;
+            given += walked.total_bytes();
+            let held = [&world, &twin].map(|world| world.cells.stores.resident_bytes());
+            assert!(
+                held[0] <= held[1],
+                "chunks kept after the round {round}: {held:?}"
+            );
+        }
+        assert!(given > 0, "a walk gave chunks back at least once");
+        assert!(left > 0, "S5 left the columns to the nodes at least once");
+        Ok(())
+    }
+
     /// A node bound before the types took new keys, and kept, is forgotten by the world: a
     /// step abandoned after tells it nothing (what it gives back is of the old keys), and it
     /// cannot be bound again (`ecs.types_changed`).
@@ -5495,7 +5878,7 @@ mod tests {
                 reason: RekeyRefusal::DeferredPending,
             })
         );
-        world.end_application(false)?;
+        world.end_application(crate::deferred::plan::Ending::Boundary)?;
         world.rekey(&types)?;
         Ok(())
     }

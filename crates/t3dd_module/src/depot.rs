@@ -74,6 +74,9 @@ pub(crate) struct Depot {
     owed_life: AtomicU32,
     /// The places of the start owed.
     owed_slots: AtomicUsize,
+    /// Whether a post whose life of the taker ended under it left its value in a queue: the host
+    /// drops it at its next service point (`drop_late`).
+    left_late: AtomicBool,
 }
 
 impl core::fmt::Debug for Depot {
@@ -104,6 +107,7 @@ impl Depot {
             takes_in: AtomicU32::new(0),
             owed_life: AtomicU32::new(0),
             owed_slots: AtomicUsize::new(0),
+            left_late: AtomicBool::new(false),
         }
     }
 
@@ -192,6 +196,57 @@ impl Depot {
                 drop_left(value);
             }
         }
+    }
+
+    /// Posts `value` for the life `life` of its taker, read before, in `queue`, for its poster of
+    /// rank `poster`: the value given back when the queue is full, else whether the host must drop
+    /// what the post left (`drop_late`). The value pushed, then the life read again — sequentially
+    /// consistent, facing the host that ends the life, then empties the queues (`end_taker`) —:
+    /// either the host pops the value, or this post sees the life ended and says it.
+    fn post_for(
+        &self,
+        poster: usize,
+        life: u32,
+        queue: &BoundedQueue<Posted>,
+        value: Box<dyn Any + Send>,
+    ) -> Result<bool, Box<dyn Any + Send>> {
+        if let Err((_, value)) = queue.push((life, value)) {
+            // The flag before the second try: a take that pops after it sees the flag.
+            if let Some(flag) = self.found_full.get(poster) {
+                flag.store(true, Ordering::SeqCst);
+            }
+            self.any_full.store(true, Ordering::SeqCst);
+            if let Err((_, value)) = queue.push((life, value)) {
+                self.full.fetch_add(1, Ordering::Relaxed);
+                return Err(value);
+            }
+        }
+        let late = self.taker_life() != life;
+        if late {
+            self.left_late.store(true, Ordering::SeqCst);
+        }
+        Ok(late)
+    }
+
+    /// Drops through `drop_left` what the posts whose life ended under them left, when some did:
+    /// by the host, which alone starts and ends the lives, at a service point. Without a taker,
+    /// every queue; under a later life, the queues not in use, and `true`: a value left in the
+    /// queue in use is dropped by the next take of that life, whose service the caller asks.
+    pub(crate) fn drop_late(&self, drop_left: &mut dyn FnMut(Box<dyn Any + Send>)) -> bool {
+        if !self.left_late.swap(false, Ordering::SeqCst) {
+            return false;
+        }
+        let taken = self.taker_life() != 0;
+        let in_use = self.queue().filter(|_| taken);
+        for (_, queue) in &self.queues {
+            if in_use.is_some_and(|in_use| core::ptr::eq(in_use, queue)) {
+                continue;
+            }
+            while let Some((_, value)) = queue.pop() {
+                drop_left(value);
+            }
+        }
+        taken
     }
 
     /// Takes for the life `instance` of its taker: the oldest value posted for it, and whether
@@ -298,7 +353,8 @@ impl LoadingDepot {
 
     /// Posts `value` for the taker that runs, then asks its service: a few atomic operations,
     /// nothing allocated. Gives the value back (`module.loading_depot_full`) when the box is full
-    /// or no taker runs; a poster that found the box full is woken when a take makes room.
+    /// or no taker runs; a poster that found the box full is woken when a take makes room. A life
+    /// of the taker that ends during the post drops the value, as it drops those posted before.
     ///
     /// # Errors
     ///
@@ -312,22 +368,17 @@ impl LoadingDepot {
             depot.full.fetch_add(1, Ordering::Relaxed);
             return Err(DepotFull(value));
         };
-        let posted = match queue.push((life, value)) {
-            Ok(()) => Ok(()),
-            Err((_, value)) => {
-                // The flag before the second try: a take that pops after it sees the flag.
-                if let Some(flag) = depot.found_full.get(self.poster) {
-                    flag.store(true, Ordering::SeqCst);
-                }
-                depot.any_full.store(true, Ordering::SeqCst);
-                queue.push((life, value)).map_err(|(_, value)| {
-                    depot.full.fetch_add(1, Ordering::Relaxed);
-                    DepotFull(value)
-                })
-            }
-        };
+        let posted = depot.post_for(self.poster, life, queue, value);
         self.board.request_service(taker, life);
-        posted
+        match posted {
+            Ok(late) => {
+                if late {
+                    self.board.loading_moved();
+                }
+                Ok(())
+            }
+            Err(value) => Err(DepotFull(value)),
+        }
     }
 
     /// Whether a taker runs and takes: a poster posts nothing otherwise.
@@ -552,6 +603,52 @@ mod tests {
         let (taken, popped) = depot.take_for(4, &mut |_| {}, &mut || {});
         assert!(taken.is_none() && !popped);
         assert_eq!(depot.waiting(), 1);
+    }
+
+    /// A life of the taker that ends between its reading by a post and the push leaves no value
+    /// held: the post says it, and the host drops the value at its next service point (fault
+    /// planted: the life not read again after the push; the value stays until the next life). Under
+    /// a later life of another size, the queue not in use is emptied all the same, and the queue in
+    /// use is left to its taker.
+    #[test]
+    fn a_value_posted_as_its_life_ends_is_dropped() {
+        let depot = depot();
+        let mut dropped = 0;
+        assert!(depot.start_taker(1, places(16), &mut |_| dropped += 1));
+        let Some(queue) = depot.queue() else {
+            panic!("a taker started has its queue");
+        };
+        let posted = depot.post_for(0, 1, queue, Box::new(1_u64));
+        assert!(
+            matches!(posted, Ok(false)),
+            "its life runs: nothing to drop"
+        );
+        assert!(!depot.drop_late(&mut |_| dropped += 1));
+        depot.end_taker(1, &mut |_| dropped += 1);
+        assert_eq!(
+            dropped, 1,
+            "the end of the life drops what was posted before"
+        );
+        let posted = depot.post_for(0, 1, queue, Box::new(2_u64));
+        assert!(matches!(posted, Ok(true)), "its life ended under it");
+        assert!(!depot.drop_late(&mut |_| dropped += 1), "no life takes");
+        assert_eq!((depot.waiting(), dropped), (0, 2));
+        // A later life runs, on a queue of another size.
+        assert!(depot.start_taker(2, places(32), &mut |_| dropped += 1));
+        let posted = depot.post_for(0, 1, queue, Box::new(3_u64));
+        assert!(matches!(posted, Ok(true)));
+        let Some(in_use) = depot.queue() else {
+            panic!("a taker started has its queue");
+        };
+        assert!(matches!(
+            depot.post_for(0, 2, in_use, Box::new(4_u64)),
+            Ok(false)
+        ));
+        assert!(
+            depot.drop_late(&mut |_| dropped += 1),
+            "the life that runs takes its own queue"
+        );
+        assert_eq!((queue.len(), depot.waiting(), dropped), (0, 1, 3));
     }
 
     /// A start owed of a life that ended before it was made is forgotten.

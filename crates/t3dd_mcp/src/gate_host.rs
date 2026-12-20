@@ -45,7 +45,7 @@
 
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
 
@@ -1083,12 +1083,15 @@ impl Drop for RouterEnded {
     }
 }
 
-/// What the registry calls when envelopes wait for the endpoint: wakes the router.
-struct RouterWaker(Arc<Answers>);
+/// What the registry calls when envelopes wait for the endpoint: wakes the router. The registry
+/// keeps it for its life: the answers of the gate are not held by it, and go with the gate.
+struct RouterWaker(Weak<Answers>);
 
 impl OutboundWaker for RouterWaker {
     fn wake(&self) {
-        self.0.wake_router();
+        if let Some(answers) = self.0.upgrade() {
+            answers.wake_router();
+        }
     }
 }
 
@@ -1132,15 +1135,47 @@ struct Gate {
     answers: Arc<Answers>,
 }
 
-impl Drop for Gate {
+impl Gate {
     /// The end of the connection: every call that waits hears it and the router ends, then the
     /// source ends with the registry (`Registry::end_source`): its subscriptions, its calls
-    /// waiting for a person and its waits go with it. No call holds the source any more: the
-    /// last handle is gone, and the router ended before `close` returned.
-    fn drop(&mut self) {
+    /// waiting for a person and its waits go with it. Called again, it ends what is ended
+    /// already. A call that holds the source is never waited for: it ends the source itself
+    /// ([`Gate::source_back`]).
+    fn close(&self) {
         self.answers.close();
-        let mut source = self.source.locked();
-        self.commands.end_source(&mut source);
+        // Since the table is closed, whoever holds the source has not looked at the table yet, or
+        // gives the source back under the lock this closing has had already.
+        if let Some(mut source) = self.source.try_locked() {
+            self.commands.end_source(&mut source);
+        }
+    }
+
+    /// The table, for a call that holds the source and gives it back: once the gate closed, the
+    /// source is ended first, again if it was already — the call may have opened a subscription
+    /// or a wait since —, since the closing found it held. The source goes under the lock of the
+    /// table, for the router (see [`Answers::second_look`]) as for a closing: one that comes
+    /// later finds the source free.
+    fn source_back<'t>(
+        &'t self,
+        mut source: MutexGuard<'_, CallSource>,
+        mut table: MutexGuard<'t, Table>,
+    ) -> MutexGuard<'t, Table> {
+        if table.closed {
+            // Out of the lock of the table: the end of the waits goes to their modules.
+            drop(table);
+            self.commands.end_source(&mut source);
+            table = self.answers.table();
+        }
+        drop(source);
+        self.answers.source_given_back(&mut table);
+        table
+    }
+}
+
+impl Drop for Gate {
+    /// The last handle goes: no call holds the source any more.
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -1201,7 +1236,7 @@ impl GateHost {
             }),
         )?;
         // A wake before the router is let go only raises its flag, which its first round covers.
-        if !commands.set_waker(Box::new(RouterWaker(Arc::clone(&answers)))) {
+        if !commands.set_waker(Box::new(RouterWaker(Arc::downgrade(&answers)))) {
             answers.set_life(Life::Refused);
             answers.router_ended();
             return Err(io::Error::new(
@@ -1220,10 +1255,12 @@ impl GateHost {
     }
 
     /// Answers every waiting call with `link.interrupted`, and every call that comes after; the
-    /// router ends, and this returns once it has. Called again, or while a call goes through
-    /// the gate, it neither blocks nor panics.
+    /// router ends, and this returns once it has. The connection ends with it, whoever keeps
+    /// another handle: what it holds in the engine (its subscriptions, its calls waiting for a
+    /// person) is given back now, or, when a call is going through the gate, as that call leaves
+    /// it. Called again, or while a call goes through the gate, it neither blocks nor panics.
     pub fn close(&self) {
-        self.gate.answers.close();
+        self.gate.close();
     }
 
     /// The envelopes no call waited for (the end of a job already answered `pending`, a call
@@ -1274,9 +1311,7 @@ impl GateHost {
         }
         let mut source = self.gate.source.locked();
         source.drop_wait(invocation);
-        let mut table = answers.table();
-        drop(source);
-        answers.source_given_back(&mut table);
+        let mut table = self.gate.source_back(source, answers.table());
         answers.free(&mut table, rank);
     }
 
@@ -1382,8 +1417,7 @@ impl GateHost {
         taken.rank = None;
         let deposited = answers.deposited(commands, &mut table, rank, gave, &mut source);
         // The source is free for the next call before this one waits.
-        drop(source);
-        answers.source_given_back(&mut table);
+        let table = self.gate.source_back(source, table);
         // A wait that brought the nearest deadline earlier: the router reads it again, which it
         // may have read before this wait came. A later one wakes nothing: the router sleeps until
         // an earlier deadline, or is awake and reads the word again before it sleeps.
@@ -1533,6 +1567,19 @@ mod tests {
         // `GateHost::left`, once the wait left the source.
         answers.free(&mut answers.table(), 0);
         assert!(!awaited(&answers.table(), invocation));
+    }
+
+    /// The registry keeps the waker of a gate for its life, never the answers of the gate.
+    #[test]
+    fn the_waker_kept_by_the_registry_holds_nothing_of_a_gate_gone() {
+        let answers = Arc::new(Answers::new(1));
+        let waker = RouterWaker(Arc::downgrade(&answers));
+        waker.wake();
+        assert!(answers.router.woken.load(Ordering::SeqCst));
+        assert_eq!(Arc::strong_count(&answers), 1);
+        drop(answers);
+        // A wake after the gate: nothing to wake.
+        waker.wake();
     }
 
     /// The `pending` of `invocation` that came by the boundary, marked that its answer follows.

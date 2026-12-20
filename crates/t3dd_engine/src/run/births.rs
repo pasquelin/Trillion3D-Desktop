@@ -26,8 +26,9 @@ use t3dd_frame::track::TrackSpec;
 use t3dd_module::{ModuleBoard, ModuleDemand, ModuleHost};
 
 use super::source::RecipeCompiler;
-use crate::engine_commands::tracks::codes::TRACK_NAME_TAKEN;
+use crate::engine_commands::tracks::codes::{TRACK_NAME_TAKEN, TRACK_NAMES_FULL};
 use crate::engine_commands::tracks::{CLOSED, OPENED, OpenAsk, TrackAsks};
+use crate::settings::foundation::EngineSettings;
 
 /// Fixed (structure): one preparation of a birth in flight, its end in one place.
 const ONE_PREPARATION: core::num::NonZeroUsize = core::num::NonZeroUsize::MIN;
@@ -140,6 +141,12 @@ pub(crate) struct WorldBirths {
     main_name: NameKey,
     /// The name a track born without one shows in the table of the tracks.
     unnamed: NameId,
+    /// The names new to the process the births may still give (`engine.track_names`): the table
+    /// of names keeps each for the process.
+    names_left: u32,
+    /// Whether the journal said that a new name was refused for want of one left: once in the life
+    /// of a host.
+    names_full_said: bool,
     /// The birth taken from the asks whose preparation was not posted: a post refused for a
     /// while keeps it for the next.
     waiting: Option<OpenAsk>,
@@ -160,12 +167,14 @@ pub(crate) struct WorldBirths {
 
 impl WorldBirths {
     /// The births `asks` asks, of worlds of `rules`, on tracks described by `spec`, beside the
-    /// main track named `main_name`; `unnamed` the name a track born without one shows.
+    /// main track named `main_name`; `unnamed` the name a track born without one shows;
+    /// `names_left` new names given at most.
     pub(crate) fn new(
         asks: Arc<TrackAsks>,
         (rules, spec): (EcsRules, TrackSpec),
         main_name: NameKey,
         unnamed: NameId,
+        names_left: u32,
     ) -> Self {
         Self {
             asks,
@@ -173,6 +182,8 @@ impl WorldBirths {
             spec,
             main_name,
             unnamed,
+            names_left,
+            names_full_said: false,
             waiting: None,
             preparing: None,
             names: Vec::new(),
@@ -362,10 +373,39 @@ impl WorldBirths {
                 .any(|carried| carried.name == Some(name))
     }
 
+    /// The name a track born under `name` shows. A name the process does not know yet is written
+    /// in the table of names for good, even if its birth is refused later, and counts among those
+    /// the births may give; one it knows does not. The first one refused is said in the journal,
+    /// with the setting that bounds them.
+    fn shown(&mut self, name: Option<NameKey>) -> Result<NameId, ErrorCode> {
+        let Some(name) = name else {
+            return Ok(self.unnamed);
+        };
+        if let Some(known) = t3dd_collections::find_name(name.as_str()) {
+            return Ok(known);
+        }
+        let Some(left) = self.names_left.checked_sub(1) else {
+            if !std::mem::replace(&mut self.names_full_said, true) {
+                t3dd_journal::journal!(
+                    warn,
+                    crate::CHANNEL,
+                    "the track asked under the new name {} is refused: the births gave every new name {} allows, and the next ones are refused without a word here",
+                    name.as_str(),
+                    EngineSettings::TRACK_NAMES_NAME
+                );
+            }
+            return Err(TRACK_NAMES_FULL);
+        };
+        let shown = t3dd_collections::intern(name.as_str()).map_err(|refused| refused.code())?;
+        self.names_left = left;
+        Ok(shown)
+    }
+
     /// The preparation of the next birth asked that may be prepared, when none is in flight, the
     /// host home: its identity reserved and the target of its graphs taken now, the preparation
     /// in flight from here. `None` when nothing waits. A birth refused — its name held by a
-    /// living track, a name the table of names refuses, a host that builds no graph — is said,
+    /// living track, a host that builds no graph, a name past `engine.track_names` or that the
+    /// table of names refuses — is said,
     /// and the next one taken: no birth waits behind a refusal.
     pub(crate) fn next_job(
         &mut self,
@@ -389,19 +429,6 @@ impl WorldBirths {
                 );
                 continue;
             }
-            let shown = match ask.name.map(|name| t3dd_collections::intern(name.as_str())) {
-                Some(Ok(shown)) => shown,
-                Some(Err(refused)) => {
-                    opened(
-                        &recipes.commands,
-                        ask.ticket,
-                        NO_TRACK,
-                        Some(refused.code()),
-                    );
-                    continue;
-                }
-                None => self.unnamed,
-            };
             let reserved = WorldId::reserve();
             let Some(target) = host.birth_target(reserved.id(), self.rules.authority_check) else {
                 opened(
@@ -411,6 +438,20 @@ impl WorldBirths {
                     Some(t3dd_module::codes::WORLD_NOT_HELD),
                 );
                 continue;
+            };
+            // Last: a birth refused before writes no name.
+            let full_said = self.names_full_said;
+            let shown = match self.shown(ask.name) {
+                Ok(shown) => shown,
+                Err(code) => {
+                    // Said once in the journal, where these refusals may come without end; the
+                    // event tells each.
+                    if !(full_said && code == TRACK_NAMES_FULL) {
+                        birth_refused(ask.ticket, code);
+                    }
+                    tell_opened(&recipes.commands, ask.ticket, NO_TRACK, Some(code));
+                    continue;
+                }
             };
             self.preparing = Some(ask.name);
             return Some(PrepareJob {
@@ -459,17 +500,28 @@ pub(super) fn code_head(code: Option<ErrorCode>) -> u64 {
     code.map_or(0, |code| name_head(code.as_str()))
 }
 
-/// Says the end of the birth `ticket`: the track born, or `NO_TRACK`, and the code of a refusal.
+/// Says the end of the birth `ticket`, in the journal when it is refused and by its event: the
+/// track born, or `NO_TRACK`, and the code of a refusal.
 fn opened(commands: &Registry, ticket: u64, track: u64, refused: Option<ErrorCode>) {
     if let Some(code) = refused {
-        t3dd_journal::journal!(
-            warn,
-            crate::CHANNEL,
-            "the birth {} asked by world.track.open was refused: {}",
-            ticket,
-            code.as_str()
-        );
+        birth_refused(ticket, code);
     }
+    tell_opened(commands, ticket, track, refused);
+}
+
+/// Says in the journal that the birth `ticket` was refused, with its code.
+fn birth_refused(ticket: u64, code: ErrorCode) {
+    t3dd_journal::journal!(
+        warn,
+        crate::CHANNEL,
+        "the birth {} asked by world.track.open was refused: {}",
+        ticket,
+        code.as_str()
+    );
+}
+
+/// Tells by its event the end of the birth `ticket`, as `opened` says it.
+fn tell_opened(commands: &Registry, ticket: u64, track: u64, refused: Option<ErrorCode>) {
     tell(
         commands,
         OPENED.name,

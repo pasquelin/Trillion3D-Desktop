@@ -2124,10 +2124,18 @@ impl ModuleBoard {
         }
     }
 
-    /// Makes each start of a taker owed whose takes of an earlier life ended, its posters woken:
-    /// at each service point that reads the window. A walk of the depots, nothing allocated.
+    /// Drops, caught, the values that posts left as the life of their taker ended under them, and
+    /// makes each start of a taker owed whose takes of an earlier life ended, its posters woken: at
+    /// each service point that reads the window. A walk of the depots, nothing allocated.
     pub(crate) fn finish_owed_starts(&self) {
         for depot in self.depots.iter() {
+            if let Some(place) = depot.taker
+                && depot.drop_late(&mut |value| {
+                    drop_caught(&self.counts, self.name_at(place), value);
+                })
+            {
+                self.request_living_service(place);
+            }
             let Some(place) = depot.taker.filter(|_| depot.start_is_owed()) else {
                 continue;
             };
