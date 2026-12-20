@@ -846,22 +846,24 @@ impl FacadeServices {
 
     /// Posts the task of the pump of the scheduler, unless one is in flight or the stop began:
     /// a refusal is tried again at the next return of a lot. A rereading that ended is taken by
-    /// the pump posted, and no longer asks a lot; while a pump in flight may have looked before
-    /// it ended, it still asks one.
+    /// the pump posted, or by the pump in flight, which passes once more; it asks a lot again
+    /// only when the post was refused. A pump in flight that waits for a worker of the service —
+    /// the lowest class, which a loaded machine may starve — never makes each return ask the
+    /// next lot.
     fn post_pump(&mut self) {
         let Some(out) = self.upkeep.as_ref().filter(|_| !self.stopping) else {
             return;
         };
         let reread = out.take_reread_wait();
         #[cfg(test)]
-        let posted = if self.trial.refuse_pump() {
+        let passes = if self.trial.refuse_pump() {
             crate::tasks::upkeep::post_pump_by(|| false)
         } else {
             crate::tasks::upkeep::post_pump(&self.scheduler)
         };
         #[cfg(not(test))]
-        let posted = crate::tasks::upkeep::post_pump(&self.scheduler);
-        if reread && !posted {
+        let passes = crate::tasks::upkeep::post_pump(&self.scheduler);
+        if reread && !passes {
             out.reread_still_waits();
         }
     }
@@ -3372,6 +3374,43 @@ mod tests {
             "the post tried again ran and ended",
             MARGIN,
         );
+    }
+
+    /// A rereading that waits for the pump asks a lot again only when the post of the pump is
+    /// refused: a pump in flight passes once more and takes it, so that a pump that waits for a
+    /// worker of the service — the lowest class, starved on a loaded machine — never makes each
+    /// return of a lot ask the next one. Fault posed: a pump found in flight taken for a post
+    /// refused → the rereading still asks a lot, and the conductor at rest launches a lot at
+    /// each cycle until the pump runs.
+    #[test]
+    fn a_pump_in_flight_asks_no_lot_for_a_rereading() {
+        let mut harness = harness();
+        let Some(upkeep) = harness.services.upkeep.clone() else {
+            panic!("the passage of the pump");
+        };
+        wait_until(
+            || !crate::tasks::upkeep::pump_posted(),
+            "the pump is free",
+            MARGIN,
+        );
+        // A pump taken as posted, which no worker plays: in flight for the whole test.
+        let _first = crate::tasks::upkeep::post_pump_by(|| true);
+        upkeep.reread_still_waits();
+        let bundle = harness.services.take(TrackId::MAIN, ServiceDemand::NONE);
+        harness.services.give_back(bundle);
+        let in_flight_asks = upkeep.take_reread_wait();
+        crate::tasks::upkeep::trial_posted_ended();
+        // The same rereading, the post of the pump refused.
+        harness.services.trial.pumps_refused = 1;
+        upkeep.reread_still_waits();
+        let bundle = harness.services.take(TrackId::MAIN, ServiceDemand::NONE);
+        harness.services.give_back(bundle);
+        let refused_asks = upkeep.take_reread_wait();
+        assert!(
+            !in_flight_asks,
+            "a pump in flight made the rereading ask a lot"
+        );
+        assert!(refused_asks, "a post refused leaves the rereading asking");
     }
 
     /// A topology read again that the scheduler refused goes with the values of a changed set

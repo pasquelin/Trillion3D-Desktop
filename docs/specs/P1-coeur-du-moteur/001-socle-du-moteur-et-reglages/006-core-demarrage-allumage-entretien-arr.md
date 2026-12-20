@@ -130,7 +130,12 @@ attente d'une scène, installation d'un graphe — tourne dans un **lot de servi
 (`run_graph_owned` de `ordonnanceur.md`), sur les workers de frame (bande `Frame`). Le vidage du
 journal et la relecture de la topologie **n'y sont pas** : ce sont des tâches à charge fixe de la
 bande `Service`, sans monde, que le conducteur poste à un cycle qui a lieu de toute façon
-(`frame.md` §3.8, `ordonnanceur.md` §3.12 ; passe de cohérence du 2026-11-19). Le vidage des caches
+(`frame.md` §3.8, `ordonnanceur.md` §3.12 ; passe de cohérence du 2026-11-19). Précision du
+2026-12-20 (issue #42) : une demande de la pompe de l'ordonnanceur (relecture, application de
+`task.*`) ne demande un lot de plus que si le poste de la pompe est refusé. Une pompe déjà postée
+passe une fois de plus et prend la demande. Sans cette règle, une machine chargée affame la
+pompe (classe la plus basse) et le conducteur au repos lance un lot à chaque cycle ; l'essai
+`a_pump_in_flight_asks_no_lot_for_a_rereading` le tient. Le vidage des caches
 (`trim`), lui, est dans le lot : c'est son nœud S5. Ses nœuds sont ceux que nomme `frame.md` (§3.8),
 dans cet ordre :
 
