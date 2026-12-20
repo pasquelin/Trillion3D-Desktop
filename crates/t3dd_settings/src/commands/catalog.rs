@@ -1017,7 +1017,7 @@ fn pointer_escaped(name: &str) -> String {
 
 /// Fixed (text): the abbreviations of English that a word always follows, so that their full
 /// stop never ends a sentence; one of single letters (`e.g.`, `i.e.`) is told by its form.
-const ABBREVIATIONS: [&str; 4] = ["vs", "cf", "approx", "resp"];
+const ABBREVIATIONS: &[&str] = &["vs", "cf", "approx", "resp"];
 /// Fixed (text): the abbreviation that may end a sentence: a capital after it begins the next.
 const AND_OTHERS: &str = "etc";
 
