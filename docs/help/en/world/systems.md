@@ -276,6 +276,7 @@ structure (a `&mut DeferredWriter`) without `touches(…)`, or with a `touches(�
 client would create doubles of what the server sends); or when it is exclusive (what it writes
 is not declared). In a world whose authority is elsewhere
 (`World::set_authority_check(AuthorityCheck::Remote)`) it is left out of the graph:
+a system ordered after it then follows what it was to follow itself, and
 `BuiltSystem::authority_only` says it is one, `TestWorld::left_out` and
 `GraphSystems::left_out` list those left out, and `TestWorld::run` of one runs nothing. A
 system that writes only local types (an effect, the interface), and says so with `touches(…)`

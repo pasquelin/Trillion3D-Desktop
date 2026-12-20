@@ -8,7 +8,9 @@ use core::num::NonZeroU32;
 
 use t3dd_base::ErrorCode;
 use t3dd_base::test_support::name_key;
-use t3dd_ecs::{EcsError, Query, system};
+use t3dd_ecs::{
+    AuthorityCheck, Component, DeferredWriter, EcsError, Query, ReflectedValues, system,
+};
 use t3dd_frame::family::{Families, FamilyCadence, StepQuota, codes as family_codes};
 use t3dd_frame::step::{StepGraph, StepSystem, StepTarget, StepTemplate, codes};
 use t3dd_frame::test_support::declare_test_family;
@@ -65,6 +67,23 @@ fn v(mut marks: Query<'_, &Mark>) -> Result<(), EcsError> {
 
 #[system(module = "trial", before = "trial.stray")]
 fn w(mut marks: Query<'_, &Mark>) -> Result<(), EcsError> {
+    marks.for_each_chunk(|_| {})
+}
+
+/// Left out by a world whose authority is elsewhere: changes of structure that say nothing of what
+/// they touch.
+#[system(module = "trial", after = "trial.u")]
+fn gone(deferred: &mut DeferredWriter<'_>) {
+    deferred.create(&mut ReflectedValues(&[(Mark::DECL, &Mark { value: 0 })]));
+}
+
+#[system(module = "trial", after = "trial.gone")]
+fn gone_too(deferred: &mut DeferredWriter<'_>) {
+    deferred.create(&mut ReflectedValues(&[(Mark::DECL, &Mark { value: 0 })]));
+}
+
+#[system(module = "trial", after = "trial.gone_too")]
+fn behind(mut marks: Query<'_, &Mark>) -> Result<(), EcsError> {
     marks.for_each_chunk(|_| {})
 }
 
@@ -155,6 +174,34 @@ fn before_a_substep_system_precedes_its_first_pass() {
         let first_pass = place(&graph, "trial.sa", 0);
         assert!(z < first_pass);
         assert!(follows(&graph, first_pass, z));
+    });
+}
+
+/// The systems on the two sides of systems left out keep their order: `behind`, after `gone_too`,
+/// after `gone`, after `u`, follows `u` in a world that leaves out the two between.
+#[test]
+fn a_system_left_out_keeps_the_order_of_its_two_sides() {
+    within(|| {
+        let mut world = trial_world();
+        assert!(world.set_authority_check(AuthorityCheck::Remote).is_ok());
+        let graph = StepTemplate::ordinary()
+            .assemble(
+                &StepTarget::of(&world),
+                &[
+                    StepSystem::core(&BEHIND),
+                    StepSystem::core(&GONE_TOO),
+                    StepSystem::core(&GONE),
+                    StepSystem::core(&U),
+                ],
+            )
+            .unwrap_or_else(|error| panic!("the step is assembled: {error}"));
+        let names: Vec<_> = graph.spec().nodes.iter().map(|node| node.name).collect();
+        assert!(!names.contains(&"trial.gone") && !names.contains(&"trial.gone_too"));
+        let (u, behind) = (
+            place(&graph, "trial.u", 0),
+            place(&graph, "trial.behind", 0),
+        );
+        assert!(follows(&graph, behind, u));
     });
 }
 
