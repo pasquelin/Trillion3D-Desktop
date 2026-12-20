@@ -664,9 +664,9 @@ the track, within the bounds of `frame.sim.rate_hz`; outside them the call is re
 (`world.track_rate_out_of_bounds`); without it, the track takes the rate of the main track.
 `name` gives the name its settings are resolved under, and that `frame.track.list` shows; a name
 a living track holds is refused (`world.track_name_taken`), and so is a name new to the process
-once the births gave `engine.track_names` of them (4 096 by default, `world.track_names_full`); without it, the track has no name
-and the list shows `track`. It answers at once with the number of the birth (`ticket`). The
-world is then prepared in the background: it gets the types and the rules of the main world,
+once the births gave `engine.track_names` of them (4 096 by default, `world.track_names_full`);
+without it, the track has no name and the list shows `track`. It answers at once with the number
+of the birth (`ticket`). The world is then prepared in the background: it gets the types and the rules of the main world,
 and its graphs are compiled off the loop. The next lot of service of the main track makes the
 track, paused, in the step mode of the main track. As many births may wait as
 `frame.tracks.limit`; past that the call is refused (`world.track_asks_full`). The event `world.track.opened` gives the

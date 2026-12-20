@@ -4696,6 +4696,8 @@ mod tests {
             |text| t3dd_journal::test_support::count_after(before, Some(crate::CHANNEL), text).0;
         let setting = crate::settings::foundation::EngineSettings::TRACK_NAMES_NAME;
         assert_eq!((said(past), said(setting)), (1, 1), "said once");
+        // The line of every birth refused too, which names the code.
+        assert_eq!(said(TRACK_NAMES_FULL.as_str()), 1, "its code said once");
         let told: Vec<_> = heard_words(&mut heard, &commands)
             .into_iter()
             .map(|words| (words[1], words[2]))

@@ -374,8 +374,8 @@ impl WorldBirths {
     }
 
     /// The name a track born under `name` shows. A name the process does not know yet is written
-    /// in the table of names for good, and counts among those the births may give; one it knows
-    /// does not. The first one refused is said in the journal, with the setting that bounds them.
+    /// in the table of names for good, even if its birth is refused later, and counts among those
+    /// the births may give; one it knows does not. The first one refused is said in the journal, with the setting that bounds them.
     fn shown(&mut self, name: Option<NameKey>) -> Result<NameId, ErrorCode> {
         let Some(name) = name else {
             return Ok(self.unnamed);
@@ -439,10 +439,16 @@ impl WorldBirths {
                 continue;
             };
             // Last: a birth refused before writes no name.
+            let full_said = self.names_full_said;
             let shown = match self.shown(ask.name) {
                 Ok(shown) => shown,
                 Err(code) => {
-                    opened(&recipes.commands, ask.ticket, NO_TRACK, Some(code));
+                    // Said once in the journal, where these refusals may come without end; the
+                    // event tells each.
+                    if !(full_said && code == TRACK_NAMES_FULL) {
+                        birth_refused(ask.ticket, code);
+                    }
+                    tell_opened(&recipes.commands, ask.ticket, NO_TRACK, Some(code));
                     continue;
                 }
             };
@@ -493,17 +499,28 @@ pub(super) fn code_head(code: Option<ErrorCode>) -> u64 {
     code.map_or(0, |code| name_head(code.as_str()))
 }
 
-/// Says the end of the birth `ticket`: the track born, or `NO_TRACK`, and the code of a refusal.
+/// Says the end of the birth `ticket`, in the journal when it is refused and by its event: the
+/// track born, or `NO_TRACK`, and the code of a refusal.
 fn opened(commands: &Registry, ticket: u64, track: u64, refused: Option<ErrorCode>) {
     if let Some(code) = refused {
-        t3dd_journal::journal!(
-            warn,
-            crate::CHANNEL,
-            "the birth {} asked by world.track.open was refused: {}",
-            ticket,
-            code.as_str()
-        );
+        birth_refused(ticket, code);
     }
+    tell_opened(commands, ticket, track, refused);
+}
+
+/// Says in the journal that the birth `ticket` was refused, with its code.
+fn birth_refused(ticket: u64, code: ErrorCode) {
+    t3dd_journal::journal!(
+        warn,
+        crate::CHANNEL,
+        "the birth {} asked by world.track.open was refused: {}",
+        ticket,
+        code.as_str()
+    );
+}
+
+/// Tells by its event the end of the birth `ticket`, as `opened` says it.
+fn tell_opened(commands: &Registry, ticket: u64, track: u64, refused: Option<ErrorCode>) {
     tell(
         commands,
         OPENED.name,
