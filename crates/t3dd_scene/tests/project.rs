@@ -1791,6 +1791,7 @@ fn scene_node_follows_the_modules_and_precedes_the_trim() -> Outcome {
     assert_eq!(
         names,
         [
+            "frame.service.answers",
             "module.service",
             SCENE_NODE,
             "frame.service.trim",
