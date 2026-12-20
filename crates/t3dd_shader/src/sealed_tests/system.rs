@@ -4,14 +4,18 @@
 //! with, and the order of the gate across packages.
 
 use core::num::NonZeroUsize;
+use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use t3dd_base::test_support::{TEST_WAIT_LIMIT, allocations_of, until_within};
+use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, allocations_of, held_until, until_within};
+use t3dd_command::{JobPriority, JobStep};
 use t3dd_gpu::{GpuDevice, PipelineId};
 use t3dd_module::ServiceContext;
 use t3dd_module::test_support::types_of;
 use t3dd_shader_package::format::{CullRecord, DrawSlot, InventoryEntry, Recipe};
+use t3dd_tasks::{JobSpawner, JobTraits, SteppedJob, TaskContext};
 
 use super::TestShaders;
 use super::load::{
@@ -148,6 +152,17 @@ pub(super) fn on_device_with(
     extra: Vec<Box<dyn t3dd_settings::SettingSetValue>>,
     test: impl FnOnce(&TestShaders, &GpuDevice, &mut dyn FnMut()),
 ) {
+    on_device_spawning(extra, |shaders, device, host, _spawner| {
+        test(shaders, device, host);
+    });
+}
+
+/// `on_device_with`, the test given what starts a job on the one worker of service, which makes
+/// the creations.
+fn on_device_spawning(
+    extra: Vec<Box<dyn t3dd_settings::SettingSetValue>>,
+    test: impl FnOnce(&TestShaders, &GpuDevice, &mut dyn FnMut(), &JobSpawner),
+) {
     let Some(shaders) = TestShaders::read() else {
         return;
     };
@@ -169,9 +184,69 @@ pub(super) fn on_device_with(
     else {
         panic!("the module gpu opened its device");
     };
-    test(&shaders, &device, &mut || serve(&mut host, &mut ctx));
+    test(
+        &shaders,
+        &device,
+        &mut || serve(&mut host, &mut ctx),
+        &scheduler.job_spawner(),
+    );
     drop(host);
     scheduler.stop();
+}
+
+/// The one worker of service of a test, which makes the creations, kept from them once `hold` is
+/// called, until `go` is raised: a creation asked meanwhile stays pending.
+#[derive(Clone, Default)]
+struct HeldWorker {
+    held: Arc<AtomicBool>,
+    go: Arc<AtomicBool>,
+}
+
+impl HeldWorker {
+    /// Holds the worker, and waits until it is.
+    fn hold(&self, spawner: &JobSpawner) {
+        let posted = spawner.spawn_job(
+            Box::new(self.clone()),
+            JobTraits {
+                priority: JobPriority::Normal,
+                blocking: true,
+                indivisible: false,
+                preparation: false,
+            },
+        );
+        assert!(posted.is_ok(), "the holder is posted: {posted:?}");
+        let held = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            self.held.load(Ordering::Acquire)
+        });
+        assert!(held, "the worker of service takes the holder");
+    }
+}
+
+impl SteppedJob for HeldWorker {
+    fn step(&mut self, _ctx: &TaskContext<'_>) -> JobStep {
+        self.held.store(true, Ordering::Release);
+        held_until(&self.go);
+        JobStep::Done
+    }
+}
+
+/// Waits until the layer has no creation pending.
+fn until_none_pending(device: &GpuDevice) {
+    let ended = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+        device.pipeline_counts().pending == 0
+    });
+    assert!(ended, "the creation asked ends");
+}
+
+/// When the first creation handed to the layer ends, beside the point of service that asks it.
+#[derive(Clone, Copy, Debug)]
+enum FirstEnd {
+    /// Before its state is first read, within its asking.
+    WithinItsAsking,
+    /// After that point of service, its end never read.
+    Unread,
+    /// Never before the unloading.
+    Never,
 }
 
 /// Serves `system` and the host until the gate is open.
@@ -1031,28 +1106,63 @@ fn a_shape_admitted_sees_a_failure_made_before() {
 }
 
 /// A package unloaded while a creation of the gate is pending leaves the count of the pipelines
-/// asked equal to those ready plus those failed, under every need. Fault seen failing: the pipeline
-/// forgotten still counted as asked, its end never read.
+/// asked equal to those ready plus those failed, under every need, whenever the first creation
+/// ends: within its asking (its place in flight is free at once, and the same point of service
+/// hands the triangle with its variant with branches), after it but unread, or not at all. Fault
+/// seen failing: the pipeline forgotten still counted as asked, its end never read; and, by the
+/// first order, a test that took the first creation for one always in flight.
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn an_unloading_keeps_asked_equal_to_ended() {
-    on_device(|shaders, device, _host| {
-        let mut system = system_of(config());
-        let package = load(&mut system, device, package_of(shaders));
-        assert_eq!(system.prepare_inventory(), 3);
-        let _ = system.serve(device, &[], true);
-        assert_eq!(system.waiting(), (2, 1));
-        assert_eq!(system.counts().per_need[Need::ForLoad.rank()].requested, 1);
-        assert_eq!(system.unload_package(package), Ok(()));
-        for need in Need::ALL {
-            let counted = system.counts().per_need[need.rank()];
+    for (first_end, waiting, asked, ready) in [
+        (FirstEnd::WithinItsAsking, (0, 2), 3, 1),
+        (FirstEnd::Unread, (2, 1), 1, 0),
+        (FirstEnd::Never, (2, 1), 1, 0),
+    ] {
+        on_device_spawning(Vec::new(), |shaders, device, _host, spawner| {
+            let worker = HeldWorker::default();
+            let _let_go = Lift::releasing(&worker.go);
+            let mut system = system_of(config());
+            let package = load(&mut system, device, package_of(shaders));
+            assert_eq!(system.prepare_inventory(), 3);
+            match first_end {
+                FirstEnd::WithinItsAsking => {
+                    let (worker, spawner) = (worker.clone(), spawner.clone());
+                    let mut first = true;
+                    system.run_after_asked(Box::new(move |device| {
+                        // The first ends before it is read; the worker makes none of the others.
+                        if core::mem::take(&mut first) {
+                            until_none_pending(device);
+                            worker.hold(&spawner);
+                        }
+                    }));
+                }
+                // Held while it is asked, so that the point of service never reads its end.
+                FirstEnd::Unread | FirstEnd::Never => worker.hold(spawner),
+            }
+            let _ = system.serve(device, &[], true);
+            if matches!(first_end, FirstEnd::Unread) {
+                worker.go.store(true, Ordering::Release);
+                until_none_pending(device);
+            }
+            assert_eq!(system.waiting(), waiting, "{first_end:?}");
+            let counted = system.counts().per_need[Need::ForLoad.rank()];
             assert_eq!(
-                counted.requested,
-                counted.ready + counted.failed,
-                "{need:?}"
+                (counted.requested, counted.ready, counted.failed),
+                (asked, ready, 0),
+                "{first_end:?}"
             );
-        }
-    });
+            assert_eq!(system.unload_package(package), Ok(()));
+            for need in Need::ALL {
+                let counted = system.counts().per_need[need.rank()];
+                assert_eq!(
+                    counted.requested,
+                    counted.ready + counted.failed,
+                    "{first_end:?}, {need:?}"
+                );
+            }
+        });
+    }
 }
 
 /// After the loading, with the pause on, a request for the loading is outside the gate and waits
