@@ -510,7 +510,7 @@ fn check_step(
         Entry::External(_) | Entry::Persist(_) | Entry::Background { .. } | Entry::Play(_) => false,
     };
     // Atomic, a batch with a long edit fails whatever: refused here, before any step applies.
-    if atomic && decl.takes_several_boundaries {
+    if atomic && decl.is_long_edit() {
         return Err(too_long_in_batch(decl.name, decl.name));
     }
     // A confirmation and `command.call` are refused by their phase, `immediate`, which
@@ -649,7 +649,7 @@ fn run_step(
         .find(&step.name)
         .and_then(|id| registry.decl(id))
         .ok_or_else(|| registry.unknown(&step.name))?;
-    if decl.takes_several_boundaries {
+    if decl.is_long_edit() {
         return Err(too_long_in_batch(decl.name, decl.name));
     }
     let text = cited_args(step, &mut |cited, pointer| {
@@ -678,8 +678,8 @@ fn run_step(
         .ok_or_else(crate::gate::internal)?)();
     let mut warnings = Warnings::default();
     // No deadline: a step of a batch ends at the boundary of the batch. An edit that says it may
-    // take several boundaries is refused above; one that says no and reads the deadline anyway
-    // runs to its end, never stopped halfway then refused.
+    // take several boundaries is refused above, before any effect; one that says no runs to its
+    // end, never stopped halfway then refused: it reads no deadline, and its `again` does nothing.
     let site = CallSite::plain(
         registry,
         ctx.site.track,
@@ -713,8 +713,11 @@ fn run_step(
                 world: Some(&mut *ctx.world),
             },
         ),
-        Entry::Edit(handler) => {
-            let mut inner = EditCtx {
+        // What the edit asks by `again` is not read: the step is over at the boundary of the batch.
+        Entry::Edit(handler) => handler(
+            args.as_ref(),
+            result.as_mut(),
+            &mut EditCtx {
                 site,
                 world: &mut *ctx.world,
                 steps: &mut *ctx.steps,
@@ -724,20 +727,8 @@ fn run_step(
                 gesture: None,
                 undo: None,
                 again: false,
-            };
-            let applied = handler(args.as_ref(), result.as_mut(), &mut inner);
-            // Only an edit said to end at one boundary that goes on all the same comes here.
-            if inner.again {
-                return Err(built(
-                    codes::INVALID_ARGUMENTS,
-                    format!(
-                        "{} goes on over several boundaries: it is not a step of a batch",
-                        decl.name
-                    ),
-                ));
-            }
-            applied
-        }
+            },
+        ),
         _ => Err(crate::gate::internal()),
     }?;
     for code in warnings.codes() {

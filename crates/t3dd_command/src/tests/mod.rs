@@ -545,7 +545,8 @@ pub(crate) static DEMO_EDIT: CommandDecl = CommandDecl::new(
 }])
 .plan(plan)
 .gesture("drag")
-.undo(crate::decl::UndoKind::Step);
+.undo(crate::decl::UndoKind::Step)
+.takes_several_boundaries(false);
 pub(crate) static DEMO_RENDER: CommandDecl = CommandDecl::new(
     "demo.run",
     "Render three images, a checkpoint at each.",

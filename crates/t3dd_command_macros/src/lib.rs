@@ -115,7 +115,7 @@
 //! | `destructive` | an `external` command that may lose data outside the engine |
 //! | `connection_state` | an `observe` command that opens or ends a state of its own connection (a subscription): said to MCP as no read only, idempotent only with `idempotent` |
 //! | `play = input`, `rate = <n> per second` | a game action (DEC-136), and its quota per player; the quota of the settings without `rate` |
-//! | `takes_several_boundaries` | an `edit` that may go on at the next boundary (it reads `EditCtx::past_deadline`): refused as a step of a batch, before any effect; an edit that cannot know says it |
+//! | `takes_several_boundaries = true` or `= false` | required on every `edit` of the boundary: whether it may go on at the next boundary (it reads `EditCtx::past_deadline` or calls `EditCtx::again`); `true` is refused as a step of a batch, before any effect; an edit that cannot know says `true` |
 //! | `gesture = "drag"` | an `edit` whose argument `phase`, a choice of `begin`, `update`, `end` in this order, opens, feeds and closes one step |
 //! | `priority = interactive`, `normal` or `background`; `resumable = none`, `in_process` or `checkpoint` | a background job: its band, and whether it pauses or resumes from a checkpoint |
 //! | `applied_at_boundary = path` | a background job whose end is applied at the boundary of its track: `fn(&Args, &mut Result, &mut EditCtx<'_>) -> Result<JobStep, CommandError>` |
@@ -156,7 +156,8 @@
 //!
 //! At the expansion, each refusal naming the command and the rule:
 //!
-//! - a command without name, class, description or example;
+//! - a command without name, class, description or example; an edit of the boundary without
+//!   `takes_several_boundaries`;
 //! - a class other than `observe` without its plan; a plan without its command;
 //! - a context that is not the one of its class; a handler of another shape, generic (a named
 //!   lifetime too) or `async`;

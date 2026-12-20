@@ -96,6 +96,7 @@ pub mod garden {
 
     /// Move a plant.
     #[command(name = "garden.plant.move", effect = edit, undo = step,
+              takes_several_boundaries = false,
               example(args = r#"{"plant": "rose", "meters": 2.5, "seed": "18446744073709551615",
                                    "place": [3, 4], "path": [[1, 1], [2, 3]]}"#))]
     fn move_plant(_args: &MoveArgs, _ctx: &mut EditCtx<'_>) -> Result<NoResult, CommandError> {

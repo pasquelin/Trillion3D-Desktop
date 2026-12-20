@@ -986,6 +986,9 @@ fn dry_runs_keep_the_budget_of_the_boundary() -> Outcome {
     Ok(())
 }
 
+/// Fixed (test): the arguments that name the document of test `open_document` opens.
+const DOCUMENT: &str = r#"{"document":"0v1"}"#;
+
 /// Fixed (test): the objects of the long edit and of the long undo of the tests of the deadline,
 /// more than a budget of a few reads of the clock lets through.
 const OBJECTS: i64 = 100;
@@ -997,44 +1000,86 @@ fn objects_done(past: impl Fn() -> bool) -> i64 {
         .fold(0, |done, _| done + 1)
 }
 
+/// Writes `value` in the document the arguments `raw` name, a revision later.
+fn write_in_document(
+    raw: &dyn t3dd_reflect::Reflect,
+    ctx: &mut EditCtx<'_>,
+    value: impl FnOnce(i64) -> i64,
+) -> HandlerResult {
+    let named = &value_as::<EditArgs>(raw)
+        .ok_or_else(crate::gate::internal)?
+        .document;
+    let document =
+        crate::ids::DocumentId::parse(named).map_err(|_| crate::history::unknown_document())?;
+    ctx.with_module_state::<OpenDocuments, _>(|documents| {
+        let written = test_document(
+            documents
+                .get_mut(document)
+                .ok_or_else(crate::history::unknown_document)?,
+        )?;
+        written.value = value(written.value);
+        written.revision += 1;
+        Ok(Applied::Done)
+    })?
+}
+
+/// Edits objects until the deadline, and writes in its document how many it did.
 fn long_edit(
-    _: &dyn t3dd_reflect::Reflect,
+    raw: &dyn t3dd_reflect::Reflect,
     out: &mut dyn t3dd_reflect::Reflect,
     ctx: &mut EditCtx<'_>,
 ) -> HandlerResult {
+    let done = objects_done(|| ctx.past_deadline());
     value_as_mut::<ValueResult>(out)
         .ok_or_else(crate::gate::internal)?
-        .value = objects_done(|| ctx.past_deadline());
-    Ok(Applied::Done)
+        .value = done;
+    write_in_document(raw, ctx, |_| done)
 }
 
-/// An edit of many objects under the name `name`, said to end at one boundary.
-const fn reads_the_deadline(name: &'static str) -> CommandDecl {
+/// Adds one to its document, then asks to run again at the next boundary, though it says it ends
+/// at one.
+fn again_edit(
+    raw: &dyn t3dd_reflect::Reflect,
+    _out: &mut dyn t3dd_reflect::Reflect,
+    ctx: &mut EditCtx<'_>,
+) -> HandlerResult {
+    let applied = write_in_document(raw, ctx, |value| value + 1)?;
+    ctx.again();
+    Ok(applied)
+}
+
+/// An edit of a document under the name `name`, by `handler`.
+const fn edit_of_document(name: &'static str, handler: crate::decl::EditFn) -> CommandDecl {
     CommandDecl::new(
         name,
-        "Edit many objects until the budget of the boundary is spent.",
-        desc!(crate::commands::NoArgs),
+        "Edit the document of test.",
+        desc!(EditArgs),
         desc!(ValueResult),
-        Entry::Edit(long_edit),
+        Entry::Edit(handler),
     )
     .plan(plan)
     .undo(crate::decl::UndoKind::Step)
     .examples(&[Example {
-        args: "{}",
+        args: "{\"document\":\"0v1\"}",
         result: None,
     }])
 }
 
 /// The long edit, said to take several boundaries.
 static LONG_EDIT: CommandDecl =
-    reads_the_deadline("demo.long.set_many_objects").takes_several_boundaries();
+    edit_of_document("demo.long.set_many_objects", long_edit).takes_several_boundaries(true);
 
 /// The same edit, said to end at one boundary all the same.
-static UNSAID_LONG_EDIT: CommandDecl = reads_the_deadline("demo.unsaid.set");
+static UNSAID_LONG_EDIT: CommandDecl =
+    edit_of_document("demo.unsaid.set", long_edit).takes_several_boundaries(false);
+
+/// An edit said to end at one boundary that asks to run again all the same.
+static UNSAID_AGAIN_EDIT: CommandDecl =
+    edit_of_document("demo.again.set", again_edit).takes_several_boundaries(false);
 
 static LONG_SET_OF: CommandSet = CommandSet {
     module: Some(ModuleName("demo")),
-    commands: &[&LONG_EDIT, &UNSAID_LONG_EDIT],
+    commands: &[&LONG_EDIT, &UNSAID_LONG_EDIT, &UNSAID_AGAIN_EDIT],
     topics: &[],
 };
 
@@ -1137,11 +1182,11 @@ fn assert_stops_at_the_deadline(
 /// its effect left.
 #[test]
 fn edit_reads_the_deadline_of_its_boundary() -> Outcome {
-    assert_stops_at_the_deadline(("demo.long.set_many_objects", "{}"), true, |_, answer| {
+    assert_stops_at_the_deadline(("demo.long.set_many_objects", DOCUMENT), true, |_, answer| {
         Ok(answer.result_as::<ValueResult>().ok_or("a result")?.value)
     })?;
-    let steps = r#"{"steps":[{"name":"demo.unsaid.set","args":{}}]}"#;
-    assert_stops_at_the_deadline(("command.run_batch", steps), false, |_, answer| {
+    let steps = format!(r#"{{"steps":[{{"name":"demo.unsaid.set","args":{DOCUMENT}}}]}}"#);
+    assert_stops_at_the_deadline(("command.run_batch", &steps), false, |_, answer| {
         let result = answer
             .result_as::<crate::batch::BatchResult>()
             .ok_or("a result")?;
@@ -1170,8 +1215,8 @@ fn undo_reads_the_deadline_of_its_boundary() -> Outcome {
 /// A batch refuses an edit said to take several boundaries before any effect, all or nothing or
 /// not, and says to call it alone, its long name whole; a short edit stays a step of the same
 /// batch, and an atomic batch is refused before its first step. Faults caught: the long edit run
-/// in the boundary of the batch, to its end or stopped halfway; its name cut in the answer; the
-/// steps of an atomic batch applied, then undone.
+/// in the boundary of the batch, to its end or stopped halfway, its writes left in the document;
+/// its name cut in the answer; the steps of an atomic batch applied, then undone.
 #[test]
 fn a_batch_refuses_a_long_edit_before_any_effect() -> Outcome {
     let registry = registry_with(&settings(), host(true), |builder| {
@@ -1180,37 +1225,45 @@ fn a_batch_refuses_a_long_edit_before_any_effect() -> Outcome {
     let mut track = Track::open(&registry, TrackId::MAIN)?;
     let document = open_document(&mut track)?;
     let mut source = interface();
-    let value = |track: &mut Track| -> Outcome<i64> {
+    // The value and the revision of the document.
+    let read = |track: &mut Track| -> Outcome<(i64, crate::ids::Revision)> {
         let documents = track.world.resource::<OpenDocuments>().ok_or("documents")?;
-        Ok(test_document(documents.get_mut(document).ok_or("the document")?)?.value)
+        let access = documents.get_mut(document).ok_or("the document")?;
+        let revision = access.revision();
+        Ok((test_document(access)?.value, revision))
     };
-    let long = r#"{"name":"demo.long.set_many_objects","args":{}}"#;
+    let long = format!(r#"{{"name":"demo.long.set_many_objects","args":{DOCUMENT}}}"#);
     let short = |value: i64| {
         format!(r#"{{"name":"demo.set_value","args":{{"document":"{document}","value":{value}}}}}"#)
     };
-    let steps = format!(r#"{{"steps":[{long},{}]}}"#, short(3));
+    let refused = |said: &str| {
+        assert_eq!(
+            said,
+            crate::envelope::message_text(&crate::batch::too_long_in_batch(
+                "demo.long.set_many_objects",
+                "demo.long.set_many_objects"
+            )),
+            "the one text of the refusal, the long name whole"
+        );
+    };
+    let (_, first) = read(&mut track)?;
+    let steps = format!(r#"{{"steps":[{},{long}]}}"#, short(3));
     let request = CallRequest::json(crate::RUN_BATCH, &steps);
     let answer = call_on_track(&registry, &mut track, &mut source, request)?;
     let result = answer
         .result_as::<crate::batch::BatchResult>()
         .ok_or("a result")?;
     assert_eq!(result.status, "partial", "{result:?}");
-    assert_eq!(result.steps[0].status, "failed", "{result:?}");
-    let said = &result.steps[0].message;
-    assert!(
-        said.contains("call demo.long.set_many_objects alone, out of the batch"),
-        "{said}"
+    assert_eq!(result.steps[0].status, "done", "{result:?}");
+    assert_eq!(result.steps[1].status, "failed", "{result:?}");
+    refused(&result.steps[1].message);
+    let (value, before) = read(&mut track)?;
+    assert_eq!(value, 3, "the short edit is a step, the long one wrote nothing");
+    assert_eq!(
+        before,
+        crate::ids::Revision(first.0 + 1),
+        "the revision of the short step alone"
     );
-    assert_eq!(result.steps[1].status, "done", "{result:?}");
-    assert_eq!(value(&mut track)?, 3, "the short edit is a step");
-    let revision = |track: &mut Track| -> Outcome<crate::ids::Revision> {
-        let documents = track.world.resource::<OpenDocuments>().ok_or("documents")?;
-        Ok(documents
-            .get_mut(document)
-            .ok_or("the document")?
-            .revision())
-    };
-    let before = revision(&mut track)?;
     let steps = format!(r#"{{"atomic":true,"steps":[{},{long}]}}"#, short(4));
     let request = CallRequest::json(crate::RUN_BATCH, &steps);
     let answer = call_on_track(&registry, &mut track, &mut source, request)?;
@@ -1220,11 +1273,39 @@ fn a_batch_refuses_a_long_edit_before_any_effect() -> Outcome {
         said.contains("call demo.long.set_many_objects alone, out of the batch"),
         "{said}"
     );
-    assert_eq!(value(&mut track)?, 3, "all or nothing");
     assert_eq!(
-        revision(&mut track)?,
-        before,
-        "refused before the first step"
+        read(&mut track)?,
+        (3, before),
+        "all or nothing, refused before the first step"
     );
+    Ok(())
+}
+
+/// An edit said to end at one boundary that asks to run again all the same, as a step of a batch:
+/// its asking does nothing, the step is done once, and the batch says no other refusal than that
+/// of a long edit. Fault caught: the step refused after its effect, in a text of its own.
+#[test]
+fn a_short_edit_that_asks_again_ends_in_its_batch() -> Outcome {
+    let registry = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&LONG_SET_OF).map(|_| ())
+    })?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    let document = open_document(&mut track)?;
+    let steps = format!(r#"{{"steps":[{{"name":"demo.again.set","args":{DOCUMENT}}}]}}"#);
+    let request = CallRequest::json(crate::RUN_BATCH, &steps);
+    let answer = call_on_track(&registry, &mut track, &mut interface(), request)?;
+    assert_eq!(answer.status, Status::Done, "{answer:?}");
+    let result = answer
+        .result_as::<crate::batch::BatchResult>()
+        .ok_or("a result")?;
+    assert_eq!(result.status, "done", "{result:?}");
+    assert_eq!(result.steps[0].status, "done", "{result:?}");
+    // Nothing more at the next boundaries: the step did not run again.
+    for _ in 0..2 {
+        track.step(&registry);
+    }
+    let documents = track.world.resource::<OpenDocuments>().ok_or("documents")?;
+    let access = documents.get_mut(document).ok_or("the document")?;
+    assert_eq!(test_document(access)?.value, 1, "written once");
     Ok(())
 }

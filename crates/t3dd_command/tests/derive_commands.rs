@@ -160,7 +160,8 @@ mod quiet {
     use t3dd_command::{CommandError, EditCtx, NoArgs, NoResult, ObserveCtx, Plan};
 
     /// Rename the quiet document.
-    #[command(name = "quiet.name.set", effect = edit, undo = step, example(args = "{}"))]
+    #[command(name = "quiet.name.set", effect = edit, undo = step,
+              takes_several_boundaries = false, example(args = "{}"))]
     fn rename(_args: &NoArgs, _ctx: &mut EditCtx<'_>) -> Result<NoResult, CommandError> {
         Ok(NoResult::default())
     }

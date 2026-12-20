@@ -542,11 +542,13 @@ pub struct CommandDecl {
     /// `update`, `end`), which opens, feeds and closes one step.
     pub gesture: Option<&'static str>,
     /// Whether an `edit` command may take several boundaries: whether it reads
-    /// `EditCtx::past_deadline` and goes on at the next boundary. Said before any effect: a batch
-    /// refuses such a step, which ends at the boundary of the batch, and says to call it alone. An
-    /// edit that cannot know says `true`, the safe side. One that says `false` and reads the
-    /// deadline runs to its end at the boundary of a batch.
-    pub takes_several_boundaries: bool,
+    /// `EditCtx::past_deadline` or calls `EditCtx::again` and goes on at the next boundary. Said by
+    /// every edit, with no default: `None` on an edit is refused by the registry, as `Some` off an
+    /// edit. Said before any effect: a batch refuses such a step, which ends at the boundary of the
+    /// batch, and says to call it alone. An edit that cannot know says `Some(true)`, the safe side.
+    /// One that says `Some(false)` runs to its end at the boundary of a batch: it reads no deadline
+    /// there, and its `again` does nothing.
+    pub takes_several_boundaries: Option<bool>,
     /// The rank of a background job.
     pub priority: JobPriority,
     /// Whether a background job pauses and resumes.
@@ -578,7 +580,8 @@ pub struct CommandDecl {
 
 impl CommandDecl {
     /// A declaration with every optional field at its default: phase `frame_boundary`,
-    /// scope `track`, no example, no error, nothing required, level of API 1.
+    /// scope `track`, no example, no error, nothing required, level of API 1. An edit says
+    /// besides whether it takes several boundaries, which has no default.
     pub const fn new(
         name: &'static str,
         summary: &'static str,
@@ -608,7 +611,7 @@ impl CommandDecl {
             play: PlayKind::None,
             play_rate: 0,
             gesture: None,
-            takes_several_boundaries: false,
+            takes_several_boundaries: None,
             priority: JobPriority::Normal,
             resumable: Resumable::None,
             since: 1,
@@ -637,12 +640,18 @@ impl CommandDecl {
         }
     }
 
-    /// An edit that may take several boundaries: see [`CommandDecl::takes_several_boundaries`].
-    pub const fn takes_several_boundaries(self) -> Self {
+    /// Says whether an edit may take several boundaries: see
+    /// [`CommandDecl::takes_several_boundaries`].
+    pub const fn takes_several_boundaries(self, several: bool) -> Self {
         Self {
-            takes_several_boundaries: true,
+            takes_several_boundaries: Some(several),
             ..self
         }
+    }
+
+    /// Whether the command is an edit said to take several boundaries: a batch refuses it.
+    pub const fn is_long_edit(&self) -> bool {
+        matches!(self.takes_several_boundaries, Some(true))
     }
 
     /// With the application of the end of its job at the boundary of its track: the job

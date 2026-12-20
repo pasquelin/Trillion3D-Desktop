@@ -2085,6 +2085,9 @@ mod declared {
     #[command(
         name = "history.undo",
         effect = edit,
+        // A long undo or redo is said by its entry (`UndoEntry::takes_several_boundaries`), which a
+        // batch reads before any effect; the command stays a step of a batch for a short one.
+        takes_several_boundaries = false,
         example(args = "{\"document\":\"0v1\"}"),
         errors(
             codes::SELECTIVE_UNDO_BLOCKED,
@@ -2119,6 +2122,7 @@ mod declared {
     #[command(
         name = "history.redo",
         effect = edit,
+        takes_several_boundaries = false,
         example(args = "{\"document\":\"0v1\"}"),
         errors(codes::NOTHING_TO_REDO, codes::STEP_FAILED),
     )]
@@ -2145,6 +2149,7 @@ mod declared {
     #[command(
         name = "history.clear",
         effect = edit,
+        takes_several_boundaries = false,
         example(args = "{\"document\":\"0v1\"}"),
         undo = recoverable,
         errors(codes::NOTHING_TO_CLEAR),
@@ -2172,6 +2177,7 @@ mod declared {
     #[command(
         name = "history.restore",
         effect = edit,
+        takes_several_boundaries = false,
         example(args = "{\"document\":\"0v1\"}"),
         errors(codes::NOTHING_TO_RESTORE),
     )]
@@ -2930,6 +2936,7 @@ mod declared {
     #[command(
         name = "command.run_batch",
         effect = edit,
+        takes_several_boundaries = false,
         example(args = "{\"steps\":[{\"name\":\"command.list\",\"args\":{}}],\"atomic\":true}"),
         errors(codes::REF_DANGLING, codes::LIMIT_EXCEEDED),
         checked_by = crate::batch::check_batch,

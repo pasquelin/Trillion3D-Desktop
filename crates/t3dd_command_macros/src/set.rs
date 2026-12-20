@@ -1008,7 +1008,21 @@ fn check_keys_in_place(command: &Command, refusals: &mut Refusals) {
         );
     }
     let background = command.phase == PhaseWord::Background;
-    if let Some(several) = attrs.takes_several_boundaries
+    if attrs.takes_several_boundaries.is_none()
+        && command.effect == EffectWord::Edit
+        && command.phase == PhaseWord::FrameBoundary
+    {
+        refusals.at(
+            command.name.span(),
+            format!(
+                "the edit `{name}` does not say whether it may go on at the next boundary: write \
+                 `takes_several_boundaries = true` when it reads `EditCtx::past_deadline` or \
+                 calls `EditCtx::again` (or cannot know), `takes_several_boundaries = false` \
+                 otherwise; a batch refuses a long edit before any effect"
+            ),
+        );
+    }
+    if let Some(several) = attrs.takes_several_boundaries.map(|several| several.span)
         && (background || command.effect != EffectWord::Edit)
     {
         let class = if background {
@@ -1737,13 +1751,13 @@ fn write_decl(command: &Command, entry: TokenStream, shim_fields: TokenStream) -
         (attrs.connection_state, quote!(connection_state)),
         (attrs.idempotent, quote!(idempotent)),
         (attrs.alloc_free, quote!(alloc_free)),
-        (
-            attrs.takes_several_boundaries,
-            quote!(takes_several_boundaries),
-        ),
     ];
     for (_, field) in flags.iter().filter(|(given, _)| given.is_some()) {
         fields.extend(quote!(#field: true,));
+    }
+    if let Some(several) = attrs.takes_several_boundaries {
+        let several = several.value;
+        fields.extend(quote!(takes_several_boundaries: ::core::option::Option::Some(#several),));
     }
     if command.play == PlayWord::Input {
         fields.extend(quote!(play: #c::PlayKind::Input,));

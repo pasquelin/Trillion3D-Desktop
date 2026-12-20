@@ -6,7 +6,7 @@
 use proc_macro2::Span;
 use syn::meta::ParseNestedMeta;
 use syn::spanned::Spanned;
-use syn::{Attribute, Ident, LitInt, LitStr, Path, Token};
+use syn::{Attribute, Ident, LitBool, LitInt, LitStr, Path, Token};
 
 use t3dd_macro_support::{
     TextOrPath, attributes_named, doc_line, flag_at, pass_over, set_once, text_or_path, text_value,
@@ -213,7 +213,8 @@ pub(crate) struct CommandAttrs {
     pub(crate) idempotent: Option<Span>,
     pub(crate) alloc_free: Option<Span>,
     pub(crate) gesture: Option<LitStr>,
-    pub(crate) takes_several_boundaries: Option<Span>,
+    /// Whether an edit may go on at the next boundary: said by every edit of the boundary.
+    pub(crate) takes_several_boundaries: Option<At<bool>>,
     pub(crate) priority: Option<At<PriorityWord>>,
     pub(crate) resumable: Option<At<ResumableWord>>,
     pub(crate) since: Option<u32>,
@@ -298,6 +299,28 @@ fn number_value(meta: &ParseNestedMeta, least: u32, expected: &str) -> syn::Resu
     Ok(At {
         value,
         span: number.span(),
+    })
+}
+
+/// Reads `takes_several_boundaries = true` or `= false`: whether an edit may go on at the next
+/// boundary.
+fn several_value(meta: &ParseNestedMeta) -> syn::Result<At<bool>> {
+    let span = meta.path.span();
+    let said = if meta.input.peek(Token![=]) {
+        meta.value()?.parse::<LitBool>().ok()
+    } else {
+        None
+    };
+    said.map(|said| At {
+        value: said.value,
+        span,
+    })
+    .ok_or_else(|| {
+        meta.error(
+            "an edit says `takes_several_boundaries = true` when it may go on at the next \
+             boundary (it reads `EditCtx::past_deadline` or calls `EditCtx::again`, or cannot \
+             know), `takes_several_boundaries = false` otherwise",
+        )
     })
 }
 
@@ -502,7 +525,8 @@ impl CommandAttrs {
         } else if path.is_ident("gesture") {
             set_once(&mut self.gesture, text_value(meta)?, meta)
         } else if path.is_ident("takes_several_boundaries") {
-            flag_at(&mut self.takes_several_boundaries, meta)
+            let several = several_value(meta)?;
+            set_once(&mut self.takes_several_boundaries, several, meta)
         } else if path.is_ident("priority") {
             let priority = word_value(meta, PriorityWord::WORDS, "a rank")?;
             set_once(&mut self.priority, priority.into(), meta)

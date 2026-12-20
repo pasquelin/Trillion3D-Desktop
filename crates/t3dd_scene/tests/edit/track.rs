@@ -80,6 +80,7 @@ mod weighing {
 
     /// Set the mass of a crate.
     #[command(name = "test.crate.mass.set", effect = edit, undo = step,
+              takes_several_boundaries = false,
               example(args = r#"{"document": "1v1", "second": false, "along": false, "label": "", "mass": 3.0}"#))]
     fn weigh(args: &WeighArgs, ctx: &mut EditCtx<'_>) -> Result<NoResult, CommandError> {
         let object = if args.second { CRATE_2 } else { CRATE };

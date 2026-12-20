@@ -992,17 +992,18 @@ fn context_follows_the_class() -> Result<(), String> {
             ),
         )?;
     }
-    for (effect, variant) in [
-        (quote!(edit), "Edit"),
-        (quote!(persist), "Persist"),
-        (quote!(destroy), "Destroy"),
-        (quote!(external), "External"),
+    // An edit says besides whether it may go on at the next boundary.
+    for (effect, variant, said) in [
+        (quote!(edit), "Edit", quote!(takes_several_boundaries = false,)),
+        (quote!(persist), "Persist", TokenStream::new()),
+        (quote!(destroy), "Destroy", TokenStream::new()),
+        (quote!(external), "External", TokenStream::new()),
     ] {
         let context = syn::Ident::new(&format!("{variant}Ctx"), proc_macro2::Span::call_site());
         let code = written(
             module(),
             one_command(
-                quote!(name = "demo.sim.step", effect = #effect, example(args = "{}")),
+                quote!(name = "demo.sim.step", effect = #effect, #said example(args = "{}")),
                 quote! {
                     /// Advance.
                     fn step(args: &StepArgs, ctx: &mut #context<'_>) -> Result<StepDone, CommandError> {
@@ -1141,7 +1142,7 @@ fn keys_stand_in_their_place() -> Result<(), String> {
              connection; the command `demo.sim.step` is `control`",
         ),
         (
-            quote!(takes_several_boundaries),
+            quote!(takes_several_boundaries = true),
             "`takes_several_boundaries` says that an edit may go on at the next boundary, refused \
              as a step of a batch; the command `demo.sim.step` is `control`",
         ),
@@ -1250,10 +1251,11 @@ fn keys_stand_in_their_place() -> Result<(), String> {
     Ok(())
 }
 
-/// An edit says it may take several boundaries, and the declaration says it; unsaid, the field
-/// keeps its default; a background job of class `edit` is refused the key. Faults caught: the key
-/// read but not written into the declaration; the key let through on a job, refused only at its
-/// registration.
+/// An edit says whether it may take several boundaries, and the declaration says it, `true` or
+/// `false`; unsaid, the edit is refused, the saying has no default; a value of another form is
+/// refused; a background job of class `edit` is refused the key. Faults caught: the key read but
+/// not written into the declaration; an edit let through without saying, at a default; the key
+/// let through on a job, refused only at its registration.
 #[test]
 fn long_edit_says_it_takes_several_boundaries() -> Result<(), String> {
     let edit = |key: TokenStream| {
@@ -1267,10 +1269,30 @@ fn long_edit_says_it_takes_several_boundaries() -> Result<(), String> {
             },
         )
     };
-    let said = written(module(), edit(quote!(, takes_several_boundaries)))?;
-    holds(&said, "takes_several_boundaries : true")?;
-    let unsaid = written(module(), edit(TokenStream::new()))?;
-    lacks(&unsaid, "takes_several_boundaries")?;
+    for said in [true, false] {
+        let code = written(module(), edit(quote!(, takes_several_boundaries = #said)))?;
+        holds(
+            &code,
+            &format!("takes_several_boundaries : :: core :: option :: Option :: Some ({said})"),
+        )?;
+    }
+    let unsaid = refused(module(), edit(TokenStream::new()))?;
+    holds(
+        &unsaid,
+        "the edit `demo.many.set` does not say whether it may go on at the next boundary: write \
+         `takes_several_boundaries = true` when it reads `EditCtx::past_deadline` or calls \
+         `EditCtx::again` (or cannot know), `takes_several_boundaries = false` otherwise",
+    )?;
+    for form in [
+        quote!(, takes_several_boundaries),
+        quote!(, takes_several_boundaries = "yes"),
+    ] {
+        let text = refused(module(), edit(form))?;
+        holds(
+            &text,
+            "an edit says `takes_several_boundaries = true` when it may go on at the next boundary",
+        )?;
+    }
     // A background job of class `edit` is no edit of the boundary: the key is refused there too.
     let job = refused(
         module(),
@@ -1279,7 +1301,7 @@ fn long_edit_says_it_takes_several_boundaries() -> Result<(), String> {
                 name = "demo.bake.run",
                 effect = edit,
                 phase = background,
-                takes_several_boundaries,
+                takes_several_boundaries = false,
                 example(args = "{}")
             ),
             quote! {
@@ -1308,6 +1330,7 @@ fn gesture_command_names_its_phase() -> Result<(), String> {
                 effect = edit,
                 undo = step,
                 gesture = "drag",
+                takes_several_boundaries = false,
                 example(args = "{}")
             ),
             quote! {
@@ -2001,6 +2024,7 @@ fn rules_are_written_once_in_t3dd_command() -> Result<(), String> {
                 name = "demo.drag.run",
                 effect = edit,
                 gesture = "drag",
+                takes_several_boundaries = false,
                 example(args = "{}")
             ),
             quote! {
@@ -2332,6 +2356,7 @@ fn expansion_names_only_t3dd_command() -> Result<(), String> {
                     name = "demo.drag.run",
                     effect = edit,
                     gesture = "drag",
+                    takes_several_boundaries = false,
                     deprecated(replaced_by = "demo.drag.set", until = "P3"),
                     example(args = "{}")
                 ),

@@ -614,7 +614,9 @@ impl<'a> EditCtx<'a> {
 
     /// The call is not over: it runs again at the next boundary of its track, under the same
     /// scope (one step), before any other call of that track. Its result is written by the
-    /// run that ends it.
+    /// run that ends it. An edit that calls it says `takes_several_boundaries = true`. In a step
+    /// of a batch it does nothing: the step is over at the boundary of the batch, and an edit said
+    /// to take several boundaries is refused there before any effect.
     pub fn again(&mut self) {
         self.again = true;
     }

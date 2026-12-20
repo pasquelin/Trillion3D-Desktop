@@ -2098,10 +2098,21 @@ fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
             "only an external command is declared destructive; a destroy command always is",
         ));
     }
-    if decl.takes_several_boundaries && !matches!(decl.entry, crate::decl::Entry::Edit(_)) {
-        return Err(invalid(
-            "only an edit command is declared to take several boundaries, read by a batch before its step",
-        ));
+    match (
+        decl.takes_several_boundaries,
+        matches!(decl.entry, crate::decl::Entry::Edit(_)),
+    ) {
+        (Some(_), false) => {
+            return Err(invalid(
+                "only an edit command says whether it takes several boundaries, read by a batch before its step",
+            ));
+        }
+        (None, true) => {
+            return Err(invalid(
+                "an edit says whether it takes several boundaries (it reads the deadline of its boundary or goes on at the next one), read by a batch before its step: true when it cannot know",
+            ));
+        }
+        _ => {}
     }
     if matches!(decl.entry, crate::decl::Entry::Edit(_))
         && decl.phase == crate::decl::Phase::Immediate
