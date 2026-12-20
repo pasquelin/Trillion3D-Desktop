@@ -977,6 +977,90 @@ fn sliced_undo_finishes_alone() -> Outcome {
 
 // --- Events ----------------------------------------------------------------------------------
 
+/// Undoing a group that fails in its second document leaves the first undone: the error names it,
+/// and `history.changed` says it, as of the one left halfway, each at its own revision. Called
+/// again once the rest can be undone, the group goes on with what is left.
+#[test]
+fn a_group_whose_undo_fails_says_what_it_undid() -> Outcome {
+    let registry = registry()?;
+    let (changed, mut sorter, mut track) = subscribed_rig(&registry, ["history.changed"])?;
+    let second = DocumentId::from_raw(handle_at(1));
+    let revision = 40;
+    track
+        .world
+        .resource::<OpenDocuments>()
+        .ok_or("documents")?
+        .open(
+            second,
+            Box::new(TestDocument {
+                value: 10,
+                revision,
+            }),
+        );
+    let group = super::history::scope(1, StepGroup::Batch(crate::ids::BatchId(7)));
+    let set = SetValue {
+        before: 0,
+        after: 5,
+    };
+    track.history.record(&group, doc(), Box::new(set))?;
+    let mended = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
+    let half = super::history::ByHalves {
+        undo: None,
+        mended: std::sync::Arc::clone(&mended),
+    };
+    track.history.record(&group, second, Box::new(half))?;
+    let mut source = interface();
+    let undo = || CallRequest::json("history.undo", r#"{"document":"0v1","group":7}"#);
+    let CallTicket::Queued(_) = registry.call(&mut source, undo()) else {
+        return Err("queued".into());
+    };
+    track.step(&registry);
+    registry.sort_events(&mut sorter);
+    assert!(
+        registry.read_events(&changed, 0, 64).events.is_empty(),
+        "it goes on"
+    );
+    track.step(&registry);
+    let answers = drain(&registry);
+    assert_eq!(answers[0].error_code(), Some(codes::STEP_FAILED));
+    let error = answers[0].error.as_ref().ok_or("the error")?;
+    let said = crate::envelope::message_text(error);
+    assert!(said.contains("the rest of the step"), "{said}");
+    assert!(
+        said.contains(&format!("document {} down to step 1", doc())),
+        "{said}"
+    );
+    assert!(!said.contains(&format!("document {second}")), "{said}");
+    registry.sort_events(&mut sorter);
+    let told: Vec<(u64, u64, u64)> = registry
+        .read_events(&changed, 0, 64)
+        .events
+        .iter()
+        .map(|event| (event.payload[0], event.payload[1], event.payload[2]))
+        .collect();
+    let of = |document: DocumentId, revision| (document.raw().to_word(), 1, revision);
+    assert_eq!(told, [of(doc(), 1), of(second, revision + 1)]);
+    let applied = |id| track.history.steps(id).map(|(_, applied)| applied);
+    assert_eq!((applied(doc()), applied(second)), (Some(0), Some(1)));
+    // The same call, once the rest can be undone: the second document alone.
+    mended.store(true, core::sync::atomic::Ordering::Relaxed);
+    let CallTicket::Queued(_) = registry.call(&mut source, undo()) else {
+        return Err("queued again".into());
+    };
+    track.step(&registry);
+    track.step(&registry);
+    let answers = drain(&registry);
+    assert_eq!((answers.len(), answers[0].error_code()), (1, None));
+    let applied = |id| track.history.steps(id).map(|(_, applied)| applied);
+    assert_eq!((applied(doc()), applied(second)), (Some(0), Some(0)));
+    registry.sort_events(&mut sorter);
+    let told = registry.read_events(&changed, 0, 64).events;
+    let last = told.last().ok_or("the event of the rest")?;
+    assert_eq!((told.len(), last.payload[0]), (3, second.raw().to_word()));
+    assert_eq!(doc_value(&mut track), Some(0), "the first is undone once");
+    Ok(())
+}
+
 #[test]
 fn history_and_job_events_are_emitted() -> Outcome {
     let mut small = settings();

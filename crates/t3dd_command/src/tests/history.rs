@@ -1156,7 +1156,7 @@ fn a_step_stopped_halfway_is_not_saved_and_starts_over() -> Outcome {
     };
     let failed = undo(&mut store).err().ok_or("stopped by the bound")?;
     assert_eq!(failed.code(), codes::STEP_FAILED);
-    let said = crate::envelope::message_text(&failed);
+    let said = crate::envelope::message_text(&failed.error);
     assert!(said.contains("halfway"), "{said}");
     assert!(!store.is_clean(id), "halfway, not what was saved");
     assert_eq!(store.steps(id).map(|(_, applied)| applied), Some(1));
@@ -1181,6 +1181,139 @@ fn a_step_stopped_halfway_is_not_saved_and_starts_over() -> Outcome {
         .is_ok_and(|outcome| outcome.unfinished)
     {}
     assert!(!store.is_sliced(id) && !store.is_clean(id));
+    Ok(())
+}
+
+/// An edit of a value from 0 to 10 whose undo and redo pass by 5: the undo takes `undo` slices;
+/// `None`, it fails at its second one, the document left at 5, until it is `mended`.
+pub(crate) struct ByHalves {
+    pub(crate) undo: Option<u32>,
+    pub(crate) mended: std::sync::Arc<core::sync::atomic::AtomicBool>,
+}
+
+impl ByHalves {
+    fn set(target: &mut dyn DocumentAccess, to: i64) -> Result<(), CommandError> {
+        let document = crate::tests::test_document(target)?;
+        document.value = to;
+        document.revision += 1;
+        Ok(())
+    }
+}
+
+impl UndoEntry for ByHalves {
+    fn label(&self) -> &'static str {
+        "demo.set_value"
+    }
+    fn bytes(&self) -> usize {
+        8
+    }
+    fn keys(&self) -> &[ChangeKey] {
+        &[]
+    }
+    fn revert(
+        &self,
+        target: &mut dyn DocumentAccess,
+        ctx: &mut UndoCtx,
+    ) -> Result<UndoProgress, CommandError> {
+        match self.undo {
+            None if ctx.slice > 0 && !self.mended.load(core::sync::atomic::Ordering::Relaxed) => {
+                Err(CommandError::new(
+                    codes::STEP_FAILED,
+                    t3dd_base::message!("the rest of the step could not be put back"),
+                ))
+            }
+            slices if ctx.slice + 1 >= slices.unwrap_or(2) => {
+                Self::set(target, 0)?;
+                Ok(UndoProgress::Done)
+            }
+            _ => {
+                Self::set(target, 5)?;
+                Ok(UndoProgress::Continue)
+            }
+        }
+    }
+    fn reapply(
+        &self,
+        target: &mut dyn DocumentAccess,
+        _ctx: &mut UndoCtx,
+    ) -> Result<UndoProgress, CommandError> {
+        Self::set(target, 10)?;
+        Ok(UndoProgress::Done)
+    }
+    fn absorb(&mut self, _next: &dyn UndoEntry) -> bool {
+        false
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// A document saved halfway through an undo that failed is saved as long as it stays so; once the
+/// undo ended and was redone, it holds the whole step, which is not what was saved.
+#[test]
+fn a_document_saved_halfway_is_not_saved_once_whole() -> Outcome {
+    let (mut store, mut documents, id, most) = few_slices();
+    set(&mut documents, id, 10);
+    let undo = Some(most + 1);
+    store.record(
+        &scope(1, StepGroup::Call),
+        id,
+        Box::new(ByHalves {
+            undo,
+            mended: Default::default(),
+        }),
+    )?;
+    let undo = |store: &mut HistoryStore, documents: &mut OpenDocuments| loop {
+        match store.undo(id, UndoRequest::Last, documents, TickIndex(0)) {
+            Ok(outcome) if outcome.unfinished => assert!(!store.is_clean(id), "cut"),
+            ended => break ended,
+        }
+    };
+    store.mark_saved(id);
+    let failed = undo(&mut store, &mut documents).err().ok_or("the bound")?;
+    assert_eq!(failed.halfway, Some((id, StepNumber(1))));
+    assert_eq!(value(&mut documents, id), Some(5));
+    store.mark_saved(id);
+    assert!(store.is_clean(id), "saved as it is, at 5");
+    store.set_bounds(HistoryBounds {
+        max_slices: most + 1,
+        ..store.bounds()
+    });
+    assert_eq!(undo(&mut store, &mut documents)?.steps.len(), 1);
+    assert!(!store.is_clean(id), "at 0, saved at 5");
+    store.redo(id, &mut documents, TickIndex(0))?;
+    assert_eq!(value(&mut documents, id), Some(10));
+    assert!(!store.is_clean(id), "at 10, saved at 5");
+    Ok(())
+}
+
+/// A document saved whole is saved again once a step that failed halfway was undone then redone.
+#[test]
+fn a_document_saved_whole_is_saved_again_once_whole() -> Outcome {
+    let (mut store, mut documents, id, most) = few_slices();
+    let undo = Some(most + 1);
+    store.record(
+        &scope(1, StepGroup::Call),
+        id,
+        Box::new(ByHalves {
+            undo,
+            mended: Default::default(),
+        }),
+    )?;
+    store.mark_saved(id);
+    for max_slices in [most, most + 1] {
+        store.set_bounds(HistoryBounds {
+            max_slices,
+            ..store.bounds()
+        });
+        while store
+            .undo(id, UndoRequest::Last, &mut documents, TickIndex(0))
+            .is_ok_and(|outcome| outcome.unfinished)
+        {}
+        assert!(!store.is_clean(id));
+    }
+    store.redo(id, &mut documents, TickIndex(0))?;
+    assert!(store.is_clean(id), "at 10 again, what was saved");
     Ok(())
 }
 

@@ -69,6 +69,11 @@ again. The slices already done stay: the document is halfway through that undo, 
 as saved. Raise the setting and call `history.undo` again: it starts over and goes to its end. Then
 `history.redo` brings back the document as it was before the undo. The same holds for a redo.
 
+`history.undo {document, group}` undoes a batch or a gesture in every document it touched. When a
+step fails there, or in an undo with `cascade`, the steps undone before it stay undone. The error
+names each document already undone and how far; `history.changed` says the same documents, and the
+one left halfway. Call it again to undo what is left, or `history.redo` to put a step back.
+
 Not available yet: the world of the edit track follows an undo or a redo at the next edit of
 that document, not at once.
 

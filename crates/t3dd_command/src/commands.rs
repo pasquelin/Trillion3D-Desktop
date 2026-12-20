@@ -80,7 +80,9 @@ mod declared {
     use crate::decl::{Applied, CommandDecl, HandlerResult, JobStep, Plan};
     use crate::envelope::Status;
     use crate::error::{CommandError, built};
-    use crate::history::{OpenDocuments, UndoRequest, selective_blocked, unknown_document};
+    use crate::history::{
+        HistoryFailed, OpenDocuments, UndoRequest, selective_blocked, unknown_document,
+    };
     use crate::ids::{DocumentId, JobId, StepNumber};
     use crate::persist::{self, StoragePath};
     use crate::play::{PlayerKnown, PlayerTable};
@@ -1988,41 +1990,50 @@ mod declared {
         Ok(Applied::Done)
     }
 
+    /// What a command of the history does to its document.
+    type HistoryAct = fn(
+        &mut crate::history::HistoryStore,
+        DocumentId,
+        &HistoryArgs,
+        &mut OpenDocuments,
+        t3dd_base::TickIndex,
+    ) -> Result<crate::history::HistoryOutcome, Box<HistoryFailed>>;
+
     fn history_edit(
         args: &HistoryArgs,
         page: &mut HistoryPage,
         ctx: &mut EditCtx<'_>,
         nothing: t3dd_base::ErrorCode,
-        act: fn(
-            &mut crate::history::HistoryStore,
-            DocumentId,
-            &HistoryArgs,
-            &mut OpenDocuments,
-            t3dd_base::TickIndex,
-        ) -> Result<crate::history::HistoryOutcome, CommandError>,
+        act: HistoryAct,
     ) -> HandlerResult {
         let document = document_of(&args.document)?;
         let tick = ctx.site.tick;
         let EditCtx { world, steps, .. } = ctx;
         let store = steps.store().ok_or_else(unknown_document)?;
-        let outcome =
+        let (outcome, changed) =
             crate::context::with_resource_mut::<OpenDocuments, _>(&mut **world, |documents| {
-                act(store, document, args, documents, tick)
-            })??;
+                let outcome = act(store, document, args, documents, tick);
+                // The documents it changed, each at its own revision; none while it goes on.
+                let changed = match &outcome {
+                    Ok(done) if done.unfinished => Vec::new(),
+                    Ok(done) => documents.revisions_of(&done.steps),
+                    Err(failed) => {
+                        let mut changed = documents.revisions_of(&failed.steps);
+                        changed.extend(documents.revisions_of(failed.halfway.as_slice()));
+                        changed
+                    }
+                };
+                (outcome, changed)
+            })?;
+        ctx.site
+            .registry
+            .history_changed(ctx.site.track, tick, ctx.scope.invocation, &changed);
+        let outcome = outcome.map_err(|failed| failed.said())?;
         if outcome.unfinished {
             // An entry goes on over several boundaries: the call runs again at the next one,
             // still one step; its result is written by the run that ends it.
             ctx.again();
             return Ok(Applied::Done);
-        }
-        if !outcome.steps.is_empty() {
-            ctx.site.registry.history_changed(
-                ctx.site.track,
-                tick,
-                ctx.scope.invocation,
-                &outcome.steps,
-                outcome.revision,
-            );
         }
         if let Some(trimmed) = &outcome.trimmed {
             ctx.site
@@ -2143,7 +2154,7 @@ mod declared {
             out,
             ctx,
             codes::NOTHING_TO_CLEAR,
-            |store, document, _, _, _| store.clear(document),
+            |store, document, _, _, _| Ok(store.clear(document)?),
         )
     }
     /// What `history.clear` would change.
@@ -2169,7 +2180,7 @@ mod declared {
             out,
             ctx,
             codes::NOTHING_TO_RESTORE,
-            |store, document, _, _, _| store.restore(document),
+            |store, document, _, _, _| Ok(store.restore(document)?),
         )
     }
     /// What `history.restore` would change.

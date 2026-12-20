@@ -720,22 +720,18 @@ impl Registry {
         }
     }
 
-    /// `history.changed {document, step, revision}`, once per document of `steps`.
+    /// `history.changed {document, step, revision}`, once for each of `changed`.
     pub(crate) fn history_changed(
         &self,
         track: TrackId,
         tick: TickIndex,
         invocation: InvocationId,
-        steps: &[(crate::ids::DocumentId, crate::ids::StepNumber)],
-        revision: crate::ids::Revision,
+        changed: &[crate::history::ChangedDocument],
     ) {
         let Some(topic) = self.events.core.history_changed else {
             return;
         };
-        for (rank, (document, step)) in steps.iter().enumerate() {
-            if steps[..rank].iter().any(|(seen, _)| seen == document) {
-                continue;
-            }
+        for (document, step, revision) in changed {
             self.emit(
                 topic,
                 track,
