@@ -414,6 +414,7 @@ Une ligne par décision, rangées par époque, dans l'ordre. Pour une décision 
 - **DEC-369** : 2026-12-20, le mainteneur (questionnaire) : au lancement, tous les travaux de service demandés par les modules passent avant la première image. Elle peut arriver un peu plus tard. Détail : archive.
 - **DEC-370** : 2026-12-20, le mainteneur (questionnaire) : sous Windows, les fils de service et les fils attendus par une personne ont la priorité normale par défaut ; cela reste réglable. Détail : archive.
 - **DEC-371** : 2026-12-20, le mainteneur : `A-FAIRE-DANS-L-ORDRE.md` est un tableau, une ligne par spec, faite ou non. Les bugs vont dans les issues GitHub, traitées quand la base (les specs) est finie. Détail : archive.
+- **DEC-372** : 2026-12-20, le mainteneur : une spec faite perd sa ligne dans `A-FAIRE-DANS-L-ORDRE.md`, au lieu d'une coche, pour économiser les tokens. Remplace la coche de DEC-371. Détail : archive.
 
 ## Décisions de préparation
 

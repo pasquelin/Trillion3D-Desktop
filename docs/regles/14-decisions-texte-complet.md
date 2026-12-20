@@ -1186,3 +1186,9 @@ Questionnaire sur `docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-
 **Question.** Où suivre l'avancement et les bugs ?
 
 **Décision.** Le mainteneur : « une ligne = une spec et un check, no check ». Les bugs vont dans des issues GitHub. Les specs sont la base de l'application : on les finit d'abord, puis on passe aux issues. Les corrections déjà en cours ce jour-là se terminent.
+
+## DEC-372 — une spec faite perd sa ligne (2026-12-20)
+
+**Question.** Que devient la ligne d'une spec codée et fusionnée ?
+
+**Décision.** Le mainteneur : « au lieu de mettre un check je veux qu'on supprime la ligne pour économiser les token ». Le tableau ne garde que les specs à faire. La ligne part dans le commit de fusion. La liste des 228 lignes déjà faites reste dans l'historique de git (`cbb95339a`).
