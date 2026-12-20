@@ -113,9 +113,10 @@ impl core::fmt::Debug for JoinRoom {
 
 impl JoinRoom {
     /// Gives back every vector it holds below the whole share, `keep_permille` under 1 000, pool by
-    /// pool (`trim_pool`); keeps them all at the whole share. The vectors given up wait in `gone`. On the worker of the
-    /// lot of service that trims, the room lent to it (`FrameRing::lend_room`), after the free
-    /// slots it trims gave it their room (`FrameSlot::give_room_to`). The bytes given back.
+    /// pool (`trim_pool`); keeps them all at the whole share. The vectors given up wait in `gone`.
+    /// On the worker of the lot of service that trims, the room lent to it (`FrameRing::lend_room`),
+    /// after the free slots it trims gave it their room (`FrameSlot::give_room_to`). The bytes
+    /// given back.
     pub(crate) fn trim(&mut self, keep_permille: u32, gone: &mut GoneLanes) -> usize {
         trim_pool(&mut self.steps, keep_permille, gone)
             .saturating_add(self.publication.trim(keep_permille, gone))
@@ -3093,18 +3094,25 @@ mod tests {
         }
     }
 
-    /// A free slot a long delay was joined into keeps a large index; the trim of the lot of
-    /// service at 0 takes it to the room of the joins, the slot back to its own, and gives it all
-    /// back, though the room kept for the joins under way held nothing to trade with.
-    #[test]
-    fn a_trim_at_nothing_reaches_the_join_room_of_the_free_slots() {
+    /// A ring where a launch set room apart to join a late view, and the view then read the slot
+    /// joined: that slot is free again, and no slot the room was set apart for still waits.
+    fn ring_with_a_free_joined_slot() -> FrameRing {
         let mut ring = ring_of(4, SKIPPING);
         publish_written(&mut ring, 0, 10);
         assert_eq!(image(&mut ring, 0), [0]);
         publish_written(&mut ring, 10, 10);
         ring.ready_joins(TickIndex(20), &mut PublishReserves::default());
         assert_eq!(image(&mut ring, 0), [10]);
-        assert_eq!(image(&mut ring, 1), [0], "the slot joined is free");
+        assert_eq!(image(&mut ring, 1), [0], "the view read the slot joined: it is free");
+        ring
+    }
+
+    /// A free slot a long delay was joined into keeps a large index; the trim of the lot of
+    /// service at 0 takes it to the room of the joins, the slot back to its own, and gives it all
+    /// back, though the room kept for the joins under way held nothing to trade with.
+    #[test]
+    fn a_trim_at_nothing_reaches_the_join_room_of_the_free_slots() {
+        let mut ring = ring_with_a_free_joined_slot();
         let mut reserves = PublishReserves::default();
         let mut slots = Vec::new();
         ring.lend_free(&mut slots, &mut reserves);
@@ -3159,13 +3167,7 @@ mod tests {
     /// slots and of the joins together, never raises it.
     #[test]
     fn a_trim_at_half_lowers_the_join_room_of_the_free_slots() {
-        let mut ring = ring_of(4, SKIPPING);
-        publish_written(&mut ring, 0, 10);
-        assert_eq!(image(&mut ring, 0), [0]);
-        publish_written(&mut ring, 10, 10);
-        ring.ready_joins(TickIndex(20), &mut PublishReserves::default());
-        assert_eq!(image(&mut ring, 0), [10]);
-        assert_eq!(image(&mut ring, 1), [0], "the slot joined is free");
+        let mut ring = ring_with_a_free_joined_slot();
         let room = |ring: &FrameRing| {
             let slots: usize = ring.free.iter().map(|slot| slot.steps.capacity()).sum();
             slots + ring.room.steps.iter().map(Vec::capacity).sum::<usize>()
@@ -3196,13 +3198,7 @@ mod tests {
     /// that trims takes the whole room of the joins, and at 0 gives it all back.
     #[test]
     fn a_trim_once_the_joins_are_read_takes_the_whole_room() {
-        let mut ring = ring_of(4, SKIPPING);
-        publish_written(&mut ring, 0, 10);
-        assert_eq!(image(&mut ring, 0), [0]);
-        publish_written(&mut ring, 10, 10);
-        ring.ready_joins(TickIndex(20), &mut PublishReserves::default());
-        assert_eq!(image(&mut ring, 0), [10]);
-        assert_eq!(image(&mut ring, 1), [0], "the view read the slot joined");
+        let mut ring = ring_with_a_free_joined_slot();
         let mut lent = JoinRoom::default();
         ring.lend_room(&mut lent);
         assert!(
