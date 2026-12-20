@@ -412,7 +412,7 @@ impl<T> LaneFamily<T> {
     /// it keeps past those in use, while it has one, moved past them otherwise, into a vector of
     /// `room` when its own is short (`fit_from`); it grows only when `room` has none. No value
     /// copied. `newer` is left to start again, short of the lanes moved.
-    pub(crate) fn append(&mut self, newer: &mut Self, room: &mut Vec<Vec<FrameBuffer<T>>>) {
+    pub(crate) fn append(&mut self, newer: &mut Self, room: &mut [Vec<FrameBuffer<T>>]) {
         for family in [&mut *self, &mut *newer] {
             // A consumer may have taken the lanes for a shorter vector: the place of each stays.
             let account = family
@@ -432,7 +432,7 @@ impl<T> LaneFamily<T> {
         self.used += at;
         if at < added {
             let total = self.lanes.len().saturating_add(added - at);
-            let _fits = fit_from(&mut self.lanes, total, room);
+            fit_from(&mut self.lanes, total, room);
             self.lanes.extend(newer.lanes.drain(at..added));
             self.used = self.lanes.len();
         }
@@ -488,11 +488,11 @@ impl<T> LaneFamily<T> {
     }
 
     /// Gives back to `room` the room of its vector past the lanes of the shape it keeps
-    /// (`give_room_back`): a free slot, at the launch of a lot. Whether it still holds room past
-    /// them.
-    pub(crate) fn give_room_back(&mut self, room: &mut Vec<Vec<FrameBuffer<T>>>) -> bool {
-        self.shape
-            .is_some_and(|shape| give_room_back(&mut self.lanes, shape.lanes, room))
+    /// (`give_room_back`): a free slot, at the launch of a lot.
+    pub(crate) fn give_room_back(&mut self, room: &mut [Vec<FrameBuffer<T>>]) {
+        if let Some(shape) = self.shape {
+            give_room_back(&mut self.lanes, shape.lanes, room);
+        }
     }
 
     /// The vector of lanes it needs to hold `steps` more steps of the width of `reserve`, past
@@ -2067,15 +2067,13 @@ impl SlotPublication {
     }
 
     /// Gives back to `room` what its vectors hold past their own room (`LaneFamily::give_room_back`,
-    /// `SlotChannels::give_room_back`): a free slot, at the launch of a lot. Whether one still
-    /// holds more.
-    pub(crate) fn give_room_back(&mut self, room: &mut PublicationRoom) -> bool {
+    /// `SlotChannels::give_room_back`): a free slot, at the launch of a lot.
+    pub(crate) fn give_room_back(&mut self, room: &mut PublicationRoom) {
         self.roomy = false;
-        self.transforms.family.give_room_back(&mut room.transforms)
-            | self.sets.family.give_room_back(&mut room.sets)
-            | self
-                .channels
-                .give_room_back(&mut room.ends, &mut room.channels)
+        self.transforms.family.give_room_back(&mut room.transforms);
+        self.sets.family.give_room_back(&mut room.sets);
+        self.channels
+            .give_room_back(&mut room.ends, &mut room.channels);
     }
 
     /// Whether a join or a consumer left one of its vectors with room past its own, to give back

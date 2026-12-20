@@ -15,51 +15,35 @@ use super::record::TransformRecord;
 
 /// Room in `vector` for `total` elements: kept when it has it; otherwise the smallest vector of
 /// `pool` that has it takes its elements, moved, and `vector`, emptied, goes to `pool` in its
-/// place. Whether `vector` has the room now: when not, the caller grows it. A walk of `pool`,
-/// no allocation.
-pub(crate) fn fit_from<X>(vector: &mut Vec<X>, total: usize, pool: &mut Vec<Vec<X>>) -> bool {
-    if vector.capacity() >= total {
-        return true;
+/// place. When `pool` has none, the caller grows `vector`. A walk of `pool`, no allocation.
+pub(crate) fn fit_from<X>(vector: &mut Vec<X>, total: usize, pool: &mut [Vec<X>]) {
+    if vector.capacity() < total {
+        trade_for_smallest(vector, total, usize::MAX, pool);
     }
-    let found = pool
-        .iter()
-        .enumerate()
-        .filter(|(_, room)| room.capacity() >= total)
-        .min_by_key(|(_, room)| room.capacity())
-        .map(|(at, _)| at);
-    let Some(at) = found else {
-        return false;
-    };
-    let mut room = pool.swap_remove(at);
-    room.append(vector);
-    core::mem::swap(vector, &mut room);
-    pool.push(room);
-    true
 }
 
 /// Gives back to `pool` the room of `vector` past `kept`, what a slot holds of its own: the
 /// smallest vector of `pool` that holds `kept` and the elements of `vector`, smaller than it,
-/// takes them, moved, and `vector`, emptied, goes to `pool` in its place. Whether `vector` still
-/// holds room past `kept`: no smaller vector was left. A walk of `pool`, no allocation.
-pub(crate) fn give_room_back<X>(vector: &mut Vec<X>, kept: usize, pool: &mut Vec<Vec<X>>) -> bool {
-    if vector.capacity() <= kept {
-        return false;
+/// takes them, moved, and `vector`, emptied, goes to `pool` in its place. A walk of `pool`, no
+/// allocation.
+pub(crate) fn give_room_back<X>(vector: &mut Vec<X>, kept: usize, pool: &mut [Vec<X>]) {
+    if vector.capacity() > kept {
+        let need = kept.max(vector.len());
+        trade_for_smallest(vector, need, vector.capacity(), pool);
     }
-    let need = kept.max(vector.len());
+}
+
+/// The smallest vector of `pool` of `need` elements at least and of fewer than `below` takes the
+/// elements of `vector`, moved, and the two trade places. Nothing when `pool` has none.
+fn trade_for_smallest<X>(vector: &mut Vec<X>, need: usize, below: usize, pool: &mut [Vec<X>]) {
     let found = pool
-        .iter()
-        .enumerate()
-        .filter(|(_, room)| room.capacity() >= need && room.capacity() < vector.capacity())
-        .min_by_key(|(_, room)| room.capacity())
-        .map(|(at, _)| at);
-    let Some(at) = found else {
-        return true;
-    };
-    let mut room = pool.swap_remove(at);
-    room.append(vector);
-    core::mem::swap(vector, &mut room);
-    pool.push(room);
-    false
+        .iter_mut()
+        .filter(|room| room.capacity() >= need && room.capacity() < below)
+        .min_by_key(|room| room.capacity());
+    if let Some(room) = found {
+        room.append(vector);
+        core::mem::swap(vector, room);
+    }
 }
 
 /// Makes sure `pool` holds `count` vectors of `total` elements at least: those missing made

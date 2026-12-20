@@ -188,8 +188,8 @@ trait ChannelLane: Any + Send {
     /// Whether a family holds room past its shape (`LaneFamily::room_past_shape`).
     fn room_past_shape(&self) -> bool;
     /// Gives back to `room`, a `ChannelRoom` of the same type, the room of each family past its
-    /// shape (`LaneFamily::give_room_back`). Whether one still holds room past it.
-    fn give_room_back(&mut self, room: Option<&mut (dyn Any + Send)>) -> bool;
+    /// shape (`LaneFamily::give_room_back`).
+    fn give_room_back(&mut self, room: Option<&mut (dyn Any + Send)>);
     /// Empty families of the same type and account.
     fn empty_like(&self) -> Box<dyn ChannelLane>;
     /// Starts both families again, their lanes kept with their capacity.
@@ -246,11 +246,11 @@ impl<T: Send + 'static> ChannelLane for ChannelFamilies<T> {
         self.head.room_past_shape() || self.blocks.room_past_shape()
     }
 
-    fn give_room_back(&mut self, room: Option<&mut (dyn Any + Send)>) -> bool {
-        let Some(room) = room.and_then(|room| room.downcast_mut::<ChannelRoom<T>>()) else {
-            return false;
-        };
-        self.head.give_room_back(&mut room.head) | self.blocks.give_room_back(&mut room.blocks)
+    fn give_room_back(&mut self, room: Option<&mut (dyn Any + Send)>) {
+        if let Some(room) = room.and_then(|room| room.downcast_mut::<ChannelRoom<T>>()) {
+            self.head.give_room_back(&mut room.head);
+            self.blocks.give_room_back(&mut room.blocks);
+        }
     }
 
     fn empty_like(&self) -> Box<dyn ChannelLane> {
@@ -716,7 +716,7 @@ impl SlotChannels {
     pub(crate) fn join(
         &mut self,
         newer: &mut Self,
-        ends: &mut Vec<Vec<LaneEnds>>,
+        ends: &mut [Vec<LaneEnds>],
         rooms: &mut [Option<Box<dyn Any + Send>>],
     ) {
         let (held, added) = (self.closed, newer.closed);
@@ -730,7 +730,7 @@ impl SlotChannels {
                 (None, None) => {}
                 (Some(kept), None) => {
                     let end = kept.ends.last().copied().unwrap_or_default();
-                    let _fits = fit_from(&mut kept.ends, total, ends);
+                    fit_from(&mut kept.ends, total, ends);
                     kept.ends.resize(total, end);
                 }
                 (Some(kept), Some(other)) => {
@@ -738,7 +738,7 @@ impl SlotChannels {
                     let room = rooms.get_mut(rank).and_then(Option::as_mut);
                     kept.values
                         .append(&mut *other.values, room.map(|room| &mut **room));
-                    let _fits = fit_from(&mut kept.ends, total, ends);
+                    fit_from(&mut kept.ends, total, ends);
                     kept.ends.extend(other.ends.iter().map(|ends| LaneEnds {
                         head: base.head.saturating_add(ends.head),
                         blocks: base.blocks.saturating_add(ends.blocks),
@@ -753,7 +753,7 @@ impl SlotChannels {
                         lent_to: 0,
                     };
                     let mut taken = core::mem::replace(other, empty);
-                    let _fits = fit_from(&mut taken.ends, total, ends);
+                    fit_from(&mut taken.ends, total, ends);
                     taken
                         .ends
                         .splice(0..0, core::iter::repeat_n(LaneEnds::default(), held));
@@ -767,22 +767,20 @@ impl SlotChannels {
 
     /// Gives back to the room of the track (`ends`, `rooms`, by rank) the room of each index past
     /// the steps of the slot and of each vector of lanes past its shape: a free slot, at the
-    /// launch of a lot. Whether one still holds room past its own.
+    /// launch of a lot.
     pub(crate) fn give_room_back(
         &mut self,
-        ends: &mut Vec<Vec<LaneEnds>>,
+        ends: &mut [Vec<LaneEnds>],
         rooms: &mut [Option<Box<dyn Any + Send>>],
-    ) -> bool {
+    ) {
         self.roomy = false;
-        let mut left = false;
         for (rank, kept) in self.lanes.iter_mut().enumerate() {
             if let Some(kept) = kept {
-                left |= give_room_back(&mut kept.ends, self.steps, ends);
+                give_room_back(&mut kept.ends, self.steps, ends);
                 let room = rooms.get_mut(rank).and_then(Option::as_mut);
-                left |= kept.values.give_room_back(room.map(|room| &mut **room));
+                kept.values.give_room_back(room.map(|room| &mut **room));
             }
         }
-        left
     }
 
     /// Starts every channel again, its lanes kept with their capacity, and forgets who took them.

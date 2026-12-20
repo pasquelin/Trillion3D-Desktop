@@ -627,7 +627,7 @@ impl PublishFeed {
         self.published.store(cursor.raw(), Ordering::Relaxed);
     }
 
-    /// Node 1, at the first step of a lot that carries a resume (`TrackLot::resume`): a run of
+    /// Node 1, at the first step of a lot that carries a resume (`TrackLot::add_resume`): a run of
     /// publications broken, which the conductor repairs (`frame.md` amendment 21 point 4). The
     /// next walk keeps the rows changed after `resume`, or every placed row for « never ».
     /// Merged with the cursor by `PublishCursor::older`, so that a complete publication waiting
@@ -649,7 +649,7 @@ impl PublishFeed {
     }
 
     /// Node 1, at one of the last steps of a lot that leaves while a view is late
-    /// (`TrackLot::rejoin`): the next walk keeps the rows changed after `since`, what the steps
+    /// (`TrackLot::set_rejoin`): the next walk keeps the rows changed after `since`, what the steps
     /// that wait for the view were published after, so that it says all they said
     /// (`FrameSlot::fold`). Kept for the next step whose types moved (`plan_at`): while nothing
     /// changes, nothing is said again. The cursor of the channels stays: their values all reach the

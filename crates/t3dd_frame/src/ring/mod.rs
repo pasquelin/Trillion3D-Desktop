@@ -430,7 +430,7 @@ impl FrameSlot {
     fn join(&mut self, newer: &mut Self, room: &mut JoinRoom) {
         let held = self.steps.len();
         let base = self.steps.last().map(|step| step.ends).unwrap_or_default();
-        let _fits = fit_from(
+        fit_from(
             &mut self.steps,
             held.saturating_add(newer.steps.len()),
             &mut room.steps,
@@ -1271,8 +1271,8 @@ impl FrameRing {
     #[inline]
     fn push_free(free: &mut Vec<FrameSlot>, room: &mut JoinRoom, mut slot: FrameSlot) {
         if slot.publication.roomy() || slot.steps.capacity() > slot.capacity {
-            let _left = give_room_back(&mut slot.steps, slot.capacity, &mut room.steps);
-            let _left = slot.publication.give_room_back(&mut room.publication);
+            give_room_back(&mut slot.steps, slot.capacity, &mut room.steps);
+            slot.publication.give_room_back(&mut room.publication);
         }
         free.push(slot);
     }
