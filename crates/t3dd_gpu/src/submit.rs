@@ -33,7 +33,7 @@
 //! submission never passes a deposit made before it on its queue. Its batch left during its own
 //! drain, the call gives its point; otherwise its ticket, which `background_state` reads.
 //!
-//! **The cuts owed** (§3.9, `010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 1). A list publishes the cuts
+//! **The cuts owed** (§3.9). A list publishes the cuts
 //! it leaves owed to its native queue once it took its place there, submitted or its deposit in
 //! the queue of deposits, never before; a deposit keeps in its case the bits its plan read, and
 //! a deposit refused at its drain gives them back before its case is freed and its count goes
@@ -197,7 +197,7 @@ struct TicketCase {
     /// The code of its refusal, its rank in `codes::ALL`, written before the word says
     /// `REFUSED`: one atomic word, which no reader can hold against a later writer.
     refusal: AtomicU32,
-    /// The declared entry of its submission (`010-carte-graphique/amendements/078-le-verificateur-strict-fin-de-gpu-l5-depot-de-fond-faits.md` line 1): filled
+    /// The declared entry of its submission: filled
     /// by the thread that took the case, exchanged with the list of its queue as it leaves.
     /// Reserved only when something reads it.
     entry: AtomicRefCell<DeclaredEntry>,
@@ -672,8 +672,8 @@ impl GpuDevice {
     }
 
     /// Sends `list` on `queue` after `waits`, the one path every list takes to its native queue:
-    /// judged first by the strict verifier when it tracks (`010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md`
-    /// line 6 (a)), then sent, then written into its state with the value received, or its
+    /// judged first by the strict verifier when it tracks,
+    /// then sent, then written into its state with the value received, or its
     /// state given back as it was. A list that left, sent or discarded, arms the service for the
     /// rings of reading back given back while it wrote into them (`serve_after_list`).
     ///
@@ -755,8 +755,8 @@ impl GpuDevice {
         }
     }
 
-    /// Writes into the entry of `list` its waits by logical queue (`docs/design/gpu.md`
-    /// `010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` line 4): for each logical queue with a pass in it, each queue it waits for
+    /// Writes into the entry of `list` its waits by logical queue (`docs/design/gpu.md`):
+    ///for each logical queue with a pass in it, each queue it waits for
     /// by value, or in this image at the value its list received (`values`, per native queue);
     /// a queue folded on the same native queue, `SAME_QUEUE`; a list of this image deposited
     /// elsewhere, its value left at zero, read when the deposit leaves (`finish_case_waits`).
@@ -1282,7 +1282,7 @@ impl GpuDevice {
             return false;
         };
         let waits = all.get(..count).unwrap_or(&[]);
-        // The waits by case of its entry, read now (`010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` line 4).
+        // The waits by case of its entry, read now.
         self.finish_case_waits(list, waits);
         let submitted = self.submit_list(queue, list, waits);
         // Submitted or discarded: the epoch holds the objects its forms name, and each part is
@@ -1556,8 +1556,8 @@ impl GpuDevice {
         } else {
             HeadCuts::NONE
         };
-        // The cuts owed to its queue, at its encoding (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 1
-        // (c)): its first tape marked towards the sorts owed; nothing erased.
+        // The cuts owed to its queue, at its encoding:
+        // its first tape marked towards the sorts owed; nothing erased.
         let owed = self.image.owed_now(self, queue);
         // One rank at most: never full.
         let _ = cuts.add(0, owed);
@@ -1636,7 +1636,7 @@ impl GpuDevice {
     }
 
     /// Checks that the entry of the case of ticket `case` holds the passes of `tapes`, marked by
-    /// `cuts`, before they are encoded (`010-carte-graphique/amendements/078-le-verificateur-strict-fin-de-gpu-l5-depot-de-fond-faits.md` line 1 (d)): counted at
+    /// `cuts`, before they are encoded: counted at
     /// most, never written. Nothing when the entry is not reserved.
     ///
     /// # Errors
@@ -1665,8 +1665,8 @@ impl GpuDevice {
     }
 
     /// Declares in the entry of the case of ticket `case` the passes of `tapes`, a background
-    /// submission on `role` after `waits`, once encoded, its tapes marked by `cuts`
-    /// (`010-carte-graphique/amendements/078-le-verificateur-strict-fin-de-gpu-l5-depot-de-fond-faits.md` line 1 (b)), and its waits by logical queue: each queue
+    /// submission on `role` after `waits`, once encoded, its tapes marked by `cuts`,
+    ///and its waits by logical queue: each queue
     /// it waits for at its value, `SAME_QUEUE` for one folded on its native queue. Nothing when
     /// the entry is not reserved. Never full: `background_fits` counted it first.
     fn declare_background(
@@ -1860,7 +1860,7 @@ impl GpuDevice {
     }
 
     /// The sorts of the cuts owed the images deposited on `queue` and not submitted read, as a
-    /// reader reads them before the word (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 1 (c), order
+    /// reader reads them before the word (order
     /// (3)): the count of the images deposited (`Acquire`), then, when it is not zero, the case of
     /// each region (`Acquire`). One atomic load when none is deposited.
     pub(crate) fn owed_in_deposits(&self, queue: NativeQueue) -> PassKinds {

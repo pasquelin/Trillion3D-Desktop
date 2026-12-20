@@ -1,5 +1,5 @@
-//! The `main` of a test program without the harness that holds one test of a window, written once
-//! (`011-affichage-a-l-ecran-et-latence/amendements/032-le-harnais-d-un-essai-en-fenetre-ne-lit-plus-les-arguments.md` line 2): included by path, as the module
+//! The `main` of a test program without the harness that holds one test of a window, written once:
+//!included by path, as the module
 //! `one_test_on_main`, with `#[macro_use]`, by each such program, which then writes
 //! `one_test_on_main!(NAME, <where its test runs>, <its body>)`. Each program takes `libtest-mimic`
 //! as a test dependency, so that the option `test-support` of this crate turns on none.

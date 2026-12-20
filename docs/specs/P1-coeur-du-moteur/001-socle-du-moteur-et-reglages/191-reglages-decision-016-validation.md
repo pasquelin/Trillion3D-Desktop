@@ -54,7 +54,7 @@ impl SettingsService {
     pub fn apply(&mut self, invocation: u64, entry: SettingsEntry) -> ReplyOutcome;   // S2, inside the pass
     pub fn close_pass(&mut self, commands: &Registry) -> Option<SettingsVersion>;     // end of S2
     pub fn take_changed_sets(&mut self) -> &[usize];                // S3
-    pub fn set_count(&self) -> usize;                               // the sets of the frozen registry, read once by the host at launch_recipe (`001-socle-du-moteur-et-reglages/amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md` point 199)
+    pub fn set_count(&self) -> usize;                               // the sets of the frozen registry, read once by the host at launch_recipe
     pub fn free_released(&mut self);                                // S5
     pub fn next_due(&self) -> Option<Nanos>;                        // facts that mature, player files to write
     pub fn start_due_saves(&mut self, commands: &Registry, now: Nanos);   // S1: calls setting.user.save

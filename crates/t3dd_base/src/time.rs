@@ -109,7 +109,7 @@ impl TrackId {
     pub const NUMBERS: usize = 1 << TrackNumber::BITS;
 
     /// The main track: the first a host opens, the one that accepts the global commands. The one
-    /// writing of its number (`001-socle-du-moteur-et-reglages/amendements/067-les-aides-d-essai-du-socle-de-la-facade-et-de-l-hote.md` point 8).
+    /// writing of its number.
     pub const MAIN: Self = Self(0);
 
     /// A track from its number, as handed out by the frame loop.

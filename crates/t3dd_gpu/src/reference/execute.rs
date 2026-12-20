@@ -998,8 +998,8 @@ impl ReferenceExecution {
     }
 
     /// The execution, its encoding testing the declaration of each pass against `room` live
-    /// buffers and textures, the accesses of the declared entry of a list, which its passes share
-    /// (`010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` line 8), or testing nothing for `None`
+    /// buffers and textures, the accesses of the declared entry of a list, which its passes share,
+    ///or testing nothing for `None`
     /// (`gpu.validate.declared_accesses` off). The list of the declaration of each case is
     /// reserved now to `room` entries, off the image: one pass may take the whole place.
     pub(super) fn checking_declared(mut self, room: Option<u32>) -> Self {
@@ -1763,7 +1763,7 @@ impl ReferenceDevice {
     /// The rows `rows` of a buffer checked to hold `extent` texels of `texel` bytes, and the
     /// shape of the buffer: the range inside the buffer, each row as long as a row of the region,
     /// the rows inside the range, their start and their step on a texel; then the steps of the
-    /// limits of its profile (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 2), as a realization checks
+    /// limits of its profile, as a realization checks
     /// them, at the same rank: the offset on the step of the copy `way`, the rows on the step of
     /// the rows.
     fn native_rows(
@@ -2004,8 +2004,8 @@ impl ReferenceDevice {
                 sink.word(stride);
                 Ok(())
             }
-            // One draw whose arguments the card reads (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8
-            // (b); spec `331-carte-graphique-metal-dessin-et-calcul` point 12): its range inside
+            // One draw whose arguments the card reads (
+            // spec `331-carte-graphique-metal-dessin-et-calcul` point 12): its range inside
             // its buffer, the use `INDIRECT`, its offset on a word, its four words inside the
             // range; then its buffer declared read by the pass.
             Opcode::DrawOneIndirect => {

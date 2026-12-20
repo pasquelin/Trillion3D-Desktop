@@ -936,7 +936,7 @@ impl GraphRuntime {
     }
 
     /// The stop that waited frees, on its own thread, the bodies retired that no participant
-    /// still in place holds (`005-ordonnanceur-de-taches/amendements/036-l-arret-de-l-ordonnanceur-et-le-registre-des-commandes.md` point 1 (a)): the frame workers gone, the workers of
+    /// still in place holds: the frame workers gone, the workers of
     /// service at rest clean of every installation or gone, the attached threads detached. By
     /// the same function as the task of retirement; a body some participant still holds — a
     /// worker the wait did not see leave — stays for it.
@@ -1498,8 +1498,7 @@ mod tests {
 
     /// A body replaced, its task of retirement posted and never run (no worker): the stop that
     /// waits — the threads of the system, which let the caller wait — frees it on its own
-    /// thread, before it returns, the scheduler still held (`005-ordonnanceur-de-taches/amendements/036-l-arret-de-l-ordonnanceur-et-le-registre-des-commandes.md`
-    /// point 1 (e)).
+    /// thread, before it returns, the scheduler still held.
     #[test]
     fn stop_here_frees_the_retired_graphs_on_its_thread() {
         let topology = one_level_machine(1);
@@ -1591,9 +1590,9 @@ mod tests {
 
     /// A worker of service ran a node of a graph and sleeps; the graph is replaced: the worker
     /// holds the body in its cache, behind the installation. The stop that waits wakes it, waits
-    /// until it gives its place back, its cache emptied, then frees the body on its own thread
-    /// (`005-ordonnanceur-de-taches/amendements/036-l-arret-de-l-ordonnanceur-et-le-registre-des-commandes.md` point 1 (e)). The thread of the timekeeper, behind the
-    /// installation too, is waited for until it gave its place back (`005-ordonnanceur-de-taches/amendements/038-le-gardien-du-temps-sur-un-fil-a-lui.md`): the body is
+    /// until it gives its place back, its cache emptied, then frees the body on its own thread.
+    ///The thread of the timekeeper, behind the
+    /// installation too, is waited for until it gave its place back: the body is
     /// freed whenever that thread leaves.
     #[test]
     fn stop_here_frees_a_body_a_sleeping_service_worker_cached() {
@@ -1607,8 +1606,8 @@ mod tests {
 
     /// A worker of service behind an installation retired while it slept keeps its hold of life
     /// past the mark of rest it poses at the stop, until it gives its place back
-    /// (`ParticipantSlot::life`): the stop does not count it gone on its mark (`005-ordonnanceur-de-taches/amendements/036-l-arret-de-l-ordonnanceur-et-le-registre-des-commandes.md`
-    /// point 1 (b)), and waits on the hold — lending it its class — while the worker empties its
+    /// (`ParticipantSlot::life`): the stop does not count it gone on its mark,
+    /// and waits on the hold — lending it its class — while the worker empties its
     /// cache and leaves. The worker is held just after that mark, the stop waiting: the hold is
     /// still taken. Fault posed: the hold let go at the mark whenever the stop is written — the
     /// stop parks without lending its class while the worker still has its way out to make.

@@ -66,7 +66,7 @@ fn tasks_of_every_band_run_on_the_workers() {
                 "band {at}"
             );
         }
-        // The waited workers of the default (`005-ordonnanceur-de-taches/amendements/042-les-commandes-declarees-interactive-ont-leur-ouvrier.md`) live beside: the
+        // The waited workers of the default live beside: the
         // count applied and the threads alive, read until they agree — a waited worker counted
         // before its thread is made, or gone before its count is lowered, reads apart a moment.
         assert!(until(
@@ -75,7 +75,7 @@ fn tasks_of_every_band_run_on_the_workers() {
         let status = scheduler.status();
         assert!(status.counters.iter().sum::<u64>() > 0);
         // At most the workers of service are left, those at rest, which leave on their own.
-        // The waited workers rest as those of service do (`005-ordonnanceur-de-taches/amendements/042-les-commandes-declarees-interactive-ont-leur-ouvrier.md`).
+        // The waited workers rest as those of service do.
         let now = scheduler.worker_counts();
         assert!(scheduler.stop().workers_left <= now.service + now.waited);
         Ok::<(), TaskError>(())
@@ -86,7 +86,7 @@ fn tasks_of_every_band_run_on_the_workers() {
 /// Fixed (test): how long the clock given runs before the scheduler starts on it.
 const BEFORE_THE_START: core::time::Duration = core::time::Duration::from_millis(20);
 
-/// A scheduler started on a clock reads it (`005-ordonnanceur-de-taches/amendements/037-une-seule-origine-d-horloge-par-hote.md` point 2): a clock
+/// A scheduler started on a clock reads it: a clock
 /// started 20 ms before the start, `Scheduler::clock` at least 20 ms past its origin.
 #[test]
 fn a_scheduler_started_on_a_clock_reads_it() {
@@ -173,7 +173,7 @@ fn a_full_global_queue_refuses_outside_and_runs_inline_for_a_participant() {
         let mut me = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
         // A participant's frame tasks, posted outside a task: the global queue, then here —
-        // never its own queue, which it may never come back to (`005-ordonnanceur-de-taches/amendements/025-l-ecriture-de-l5.md` point 16).
+        // never its own queue, which it may never come back to.
         for _ in 0..=global {
             me.spawn_fixed(&COUNT, TaskPayload([6, 0, 0, 0]), Band::Frame)?;
         }
@@ -230,7 +230,7 @@ fn workers_come_and_leave_without_restarting() {
         config.frame_workers = Count::Set(2);
         config.service_workers = Count::Set(1);
         let scheduler = Scheduler::start(&config, &topology)?;
-        // The waited workers of the default (`005-ordonnanceur-de-taches/amendements/042-les-commandes-declarees-interactive-ont-leur-ouvrier.md`) live beside the
+        // The waited workers of the default live beside the
         // two families, whatever their count.
         let waited = scheduler.worker_counts().waited;
         assert_eq!(scheduler.status().live_workers, 3 + waited);
@@ -499,7 +499,7 @@ fn a_family_shrunk_then_grown_at_once_keeps_its_workers() {
         config.frame_workers = Count::Set(4);
         let report = scheduler.apply(&config, &topology)?;
         assert_eq!(report.after.frame, 4);
-        // The waited workers of the default (`005-ordonnanceur-de-taches/amendements/042-les-commandes-declarees-interactive-ont-leur-ouvrier.md`) live beside.
+        // The waited workers of the default live beside.
         let waited = scheduler.worker_counts().waited;
         assert!(until(|| scheduler.status().live_workers == 5 + waited));
         assert_eq!(scheduler.worker_counts().frame, 4);
@@ -519,7 +519,7 @@ fn the_shelf_of_steps_is_taken_by_the_service_while_a_run_is_open() {
         let topology = one_level(4);
         let scheduler = Scheduler::start(&config, &topology)?;
         // A run is open: the frame workers leave the shelf of steps, the service takes it at
-        // any time (`005-ordonnanceur-de-taches/amendements/021-le-branchement-de-l4-voies-minuteurs-travaux-de-fond-sur-l2.md` point 7), whether the frame helps the background or not.
+        // any time, whether the frame helps the background or not.
         scheduler.open_frame_run();
         for helps in [
             FrameHelpsBackground::BetweenRuns,

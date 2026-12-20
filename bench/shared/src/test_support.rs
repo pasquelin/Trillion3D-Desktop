@@ -119,7 +119,7 @@ const NAME_TRIES: u32 = 64;
 /// A folder of its own for one test, new and empty, under the system's temporary folder, named
 /// `t3dd-bench-test-<test>-<token>`, the token drawn for it; removed when it goes, the test passed
 /// or failed. The one writing of the folder of a test of this crate, of the benches and of
-/// `tools/conformity` (`001-socle-du-moteur-et-reglages/amendements/107-le-dossier-d-un-essai-la-racine-du-depot-et-git-isole.md`), made as the engine's is (`001-socle-du-moteur-et-reglages/amendements/067-les-aides-d-essai-du-socle-de-la-facade-et-de-l-hote.md` point 7 (b)):
+/// `tools/conformity`, made as the engine's is:
 /// `create_dir` refuses a name already there, and nothing is removed before.
 #[must_use = "the folder is removed when the value goes"]
 pub struct TestFolder(PathBuf);

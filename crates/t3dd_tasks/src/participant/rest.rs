@@ -1,4 +1,4 @@
-//! The mark of rest of a worker of service, and the stop (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 17): a worker of
+//! The mark of rest of a worker of service, and the stop: a worker of
 //! service at rest runs no task before it takes its mark off and reads the stop again, so the
 //! stop does not wait for it. Both sides have the one form the model checker verifies: a
 //! write, a barrier, a read — the stop writes the stop, then reads the marks; the worker takes
@@ -63,8 +63,8 @@ pub(crate) fn at_rest<A: Atomics>(resting: &A::Bool) -> bool {
     resting.load(Ordering::Acquire)
 }
 
-/// Whether the stop counts a worker of service it reads at rest as gone (`005-ordonnanceur-de-taches/amendements/036-l-arret-de-l-ordonnanceur-et-le-registre-des-commandes.md` point 1
-/// (b)): its mark posed, and its cache said clean up to the newest installation (`announced`
+/// Whether the stop counts a worker of service it reads at rest as gone:
+/// its mark posed, and its cache said clean up to the newest installation (`announced`
 /// at least `newest`). A place behind may hold a body retired after its last rest: it is
 /// awaited until it gives its place back, its cache emptied before — never counted gone on its
 /// mark alone, which it poses before it empties its cache as it leaves.
@@ -293,8 +293,8 @@ mod tests {
     /// retired after its last rest; woken by the stop, it empties its cache, then gives its
     /// place back. The thread that stops poses its wait, writes the stop and looks: whenever it
     /// counts the place gone, the cache is empty — the waiter ends after the place given back,
-    /// never before; and it either counts it gone or is woken (`005-ordonnanceur-de-taches/amendements/036-l-arret-de-l-ordonnanceur-et-le-registre-des-commandes.md`
-    /// point 1 (e), `a_lagging_service_place_is_awaited`).
+    /// never before; and it either counts it gone or is woken (
+    /// `a_lagging_service_place_is_awaited`).
     #[test]
     fn a_lagging_service_place_is_awaited() {
         checker().check(|| {

@@ -267,7 +267,7 @@ lit les trois réflexions et compare ; repli écrit au §13.2.
 
 **Le bloc des données poussées, et la convention de liaison (M10).** La frontière lie trois choses,
 et seulement elles : **les ressources à la liaison 0, les échantillonneurs à la liaison 1, les données
-poussées à la liaison 2** (`gpu.md` amendement [`064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md) ligne 4 (c)). Une source n'écrit jamais une liaison
+poussées à la liaison 2**. Une source n'écrit jamais une liaison
 elle-même : elle importe le module Slang du moteur **`t3dd_binding.slang`** (une seule écriture, rangée
 dans `crates/t3dd_shader_build/shaders/`, mise sur le chemin d'import de chaque compilation par la
 chaîne), qui déclare les trois. **Exception nommée** : les shaders d'essai de la frontière
@@ -309,7 +309,7 @@ sous Metal, un `float3` occupe 16 octets : vérifié le 2026-12-14 avec `slangc`
 sa taille ne franchit jamais une frontière de 16 octets, d'où les mêmes décalages partout. La chaîne
 **refuse** tout autre bloc à la préparation, en nommant le champ (`shader_build.push_block_shape`) ;
 la structure Rust générée est identique, son `LAYOUT_HASH` comparé au chargement ; sa taille est le
-`push_bytes` de la description (≤ `gpu.push_data_bytes`, `gpu.md` amendement [`064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md) ligne 4 (d)). Les
+`push_bytes` de la description (≤ `gpu.push_data_bytes`). Les
 structures plus riches (paramètres de matière, objets de la scène, arguments de noyaux) ne passent pas
 par ce bloc : elles sont **lues par indice** dans des tampons structurés, où la règle scalaire du §3.3
 s'applique (`-fvk-use-scalar-layout` sous Vulkan). La chaîne lit aussi, dans la réflexion de chaque

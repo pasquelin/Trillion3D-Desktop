@@ -11,7 +11,7 @@ Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du
 - **Lot** : `bancs-L1`
 - **Design** : `presentation.md` §12 et §14 (C-6, C-7 avec son seuil, la part de C-5 ; le cas « garde contre sans garde » sous Metal)
 - **Fichiers accordés en plus de la ligne du design** : —
-- **État** : **pas lancé** : attend `exemple-L2`, `presentation-L3` ; écrit par un agent de mesures ; un cas de plus pour C-7 : en plein écran, `system_ui.full_screen.hold_head` vrai puis faux, si son exemple a notre en-tête ; sinon, au premier banc qui mesure C-7 sur une fenêtre à notre en-tête (`presentation.md` amendement [`016-le-plein-ecran-du-systeme-l-en-tete-entier-ses-trois-boutons`](../011-affichage-a-l-ecran-et-latence/amendements/016-le-plein-ecran-du-systeme-l-en-tete-entier-ses-trois-boutons.md), 16.10)
+- **État** : **pas lancé** : attend `exemple-L2`, `presentation-L3` ; écrit par un agent de mesures ; un cas de plus pour C-7 : en plein écran, `system_ui.full_screen.hold_head` vrai puis faux, si son exemple a notre en-tête ; sinon, au premier banc qui mesure C-7 sur une fenêtre à notre en-tête (16.10)
 
 ## Rapport
 

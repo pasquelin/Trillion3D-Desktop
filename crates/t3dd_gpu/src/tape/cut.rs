@@ -18,8 +18,8 @@ use crate::tape::format::{
 };
 use crate::tape::recorder::PassRecorder;
 
-/// What a command of `opcode` and of words `words` serves and owes (`docs/design/gpu.md` §3.9,
-/// `010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 1 (a)): the table of the sorts of every command, the one of the layer, read
+/// What a command of `opcode` and of words `words` serves and owes (`docs/design/gpu.md` §3.9):
+///the table of the sorts of every command, the one of the layer, read
 /// by the recorder, never copied by a realization. A command serves the sort of the native pass
 /// the boundary encodes it in, not the one of its tape: a reading back, a copy, a fill, the
 /// copies; a `BeginRender` that clears an attachment, a draw, the render passes; a dispatch, a

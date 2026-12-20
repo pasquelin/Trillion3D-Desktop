@@ -1,4 +1,4 @@
-//! The works of the background a module posts in a box (`001-socle-du-moteur-et-reglages/amendements/084-un-module-pose-un-travail-de-fond-en-boite-sa-fin-redemande.md`): the
+//! The works of the background a module posts in a box: the
 //! end of a work comes back to its module at node S3 (`RunningModule::background_done`), its
 //! service asked as it ends, at rest too; a work that ends while its module starts, waits
 //! blocked or stops is handed once the module runs; a life that ends cancels its works, and no
@@ -564,7 +564,7 @@ static P_UNPLAYED: PresentModule = present("bg_unplayed", &[], &UNPLAYED);
 
 /// A work never stepped when its life ends — the one worker of service held — is let go by the
 /// scheduler unplayed, cancelled; its job pushes an end let go all the same, and its case comes
-/// back: the next life posts in the one case of its shelf (`001-socle-du-moteur-et-reglages/amendements/084-un-module-pose-un-travail-de-fond-en-boite-sa-fin-redemande.md` point 6 (d);
+/// back: the next life posts in the one case of its shelf (
 /// fault planted: the fall of a life ended that pushes nothing; the case stays taken and the next
 /// life is refused `module.background_busy`).
 #[test]
@@ -1258,7 +1258,7 @@ static P_DROPPED_HOST: PresentModule = present("bg_dropped_host", &[], &DROPPED_
 
 /// A host dropped without its stop cancels the works still running: a work that would go on for
 /// ever reads its cancel and ends, its job lets the board go, and the module is handed nothing
-/// (`001-socle-du-moteur-et-reglages/amendements/086-les-choix-du-lot-core-travail-de-fond-une-etagere-reservee.md` point 5; fault planted: the close that only drops the ends waiting; the
+/// (fault planted: the close that only drops the ends waiting; the
 /// work runs on and holds the board).
 #[test]
 fn a_host_dropped_cancels_its_works_running() -> Outcome {
@@ -1310,7 +1310,7 @@ static IDLE_QUEUED: Poster = Poster {
 static P_IDLE_QUEUED: PresentModule = present("bg_idle_queued", &[], &IDLE_QUEUED);
 
 /// A cancel at rest of a work in queue — the one worker of service held — answers true: the work
-/// never steps, and its end comes back `Cancelled`, whole (`001-socle-du-moteur-et-reglages/amendements/098-annuler-un-travail-de-fond-seulement-s-il-est-au-repos-lire.md` point 1; fault
+/// never steps, and its end comes back `Cancelled`, whole (fault
 /// planted: the gate never closed, the cancel answering false; the work in queue runs and ends
 /// `Finished`).
 #[test]
@@ -1344,7 +1344,7 @@ static P_IDLE_RAN: PresentModule = present("bg_idle_ran", &[], &IDLE_RAN);
 
 /// A cancel at rest of a work whose step began answers false, and the work goes to its end
 /// `Finished`: an indivisible step that runs, held by a gate; a work that gives way whose first
-/// step answered `Continue` and waits for its next (`001-socle-du-moteur-et-reglages/amendements/098-annuler-un-travail-de-fond-seulement-s-il-est-au-repos-lire.md` point 1; fault
+/// step answered `Continue` and waits for its next (fault
 /// planted: the gate taken out, the cancel of `cancel_background`; both end `Cancelled`).
 #[test]
 fn an_idle_cancel_leaves_a_work_whose_step_ran() -> Outcome {
@@ -1398,7 +1398,7 @@ static P_IDLE_OTHER_LIFE: PresentModule = present("bg_idle_other_life", &[], &ID
 
 /// A cancel at rest by the opener of a life that ended, of a ticket of the case and number of
 /// post the living life holds, answers false: the work of the living life is not touched and
-/// ends `Finished` (`001-socle-du-moteur-et-reglages/amendements/098-annuler-un-travail-de-fond-seulement-s-il-est-au-repos-lire.md` point 5; fault planted: the comparison of the life
+/// ends `Finished` (fault planted: the comparison of the life
 /// taken out of the cancel at rest; the gate of the living work closed, it ends `Cancelled`).
 #[test]
 fn an_idle_cancel_of_another_life_is_false() -> Outcome {
@@ -1449,7 +1449,7 @@ static TICKET_READ: Poster = Poster {
 static P_TICKET_READ: PresentModule = present("bg_ticket_read", &[], &TICKET_READ);
 
 /// A ticket reads the case and the number of post its line of `module.background.list` shows
-/// (`001-socle-du-moteur-et-reglages/amendements/098-annuler-un-travail-de-fond-seulement-s-il-est-au-repos-lire.md` point 2; fault planted: the two reads crossed, `case` giving the
+/// (fault planted: the two reads crossed, `case` giving the
 /// number of post).
 #[test]
 fn a_ticket_reads_the_case_and_sequence_of_the_list() -> Outcome {

@@ -1,5 +1,5 @@
 //! The cuts owed to a native queue, carried from a batch to the next of the same queue
-//! (`docs/design/gpu.md` §3.9, `010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 1 (g)): on the reference, which counts the marks
+//! (`docs/design/gpu.md` §3.9): on the reference, which counts the marks
 //! of a head cut it receives, per native queue, and the sorts they hold back.
 
 use core::sync::atomic::AtomicU8;

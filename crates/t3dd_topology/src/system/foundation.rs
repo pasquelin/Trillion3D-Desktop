@@ -1,4 +1,4 @@
-//! Every Apple system (`005-ordonnanceur-de-taches/amendements/001-les-dependances-propres-a-macos-et-le-mode-d-economie.md`): the class of the calling thread read back, and the
+//! Every Apple system: the class of the calling thread read back, and the
 //! energy state, through the safe functions of `objc2-foundation` (`NSThread`,
 //! `NSProcessInfo`). macOS measured; iOS, iPadOS, tvOS, visionOS, watchOS designed.
 

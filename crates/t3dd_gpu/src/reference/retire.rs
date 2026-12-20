@@ -851,7 +851,7 @@ mod tests {
     /// Fixed (test): the bytes of the buffer of the test.
     const BYTES: u64 = 256;
 
-    /// `spent_slots` of `native_table` (`010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md` line 9 (d)): a slot
+    /// `spent_slots` of `native_table`: a slot
     /// led to the end of its generations, then released, is counted once and never given back.
     /// Fault seen failing: the counter never written, `spent_slots` stays 0.
     #[test]

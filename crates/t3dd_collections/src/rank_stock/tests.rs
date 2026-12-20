@@ -181,7 +181,7 @@ fn model() -> loom::model::Builder {
     model
 }
 
-/// Under the model checker (`001-socle-du-moteur-et-reglages/amendements/032-deux-outils-communs-du-socle-demandes-par-gpu.md` point 2). (1) Two ranks, the rank 0
+/// Under the model checker. (1) Two ranks, the rank 0
 /// held at the setup; three threads: A takes, B gives back 0 then takes, C takes. In every
 /// interleaving: never a rank given to two takers, the count held never above the capacity nor
 /// below zero, the link a pop reads always the one the push it undoes wrote (a link read before

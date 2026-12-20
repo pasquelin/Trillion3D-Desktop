@@ -212,7 +212,7 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   `create_dir`, qui refuse un nom déjà là, rien d'effacé avant), retiré quand il part, l'essai
   passé ou non ; `isolated_git(dossier)`, git tel que les outils le lancent, sans la
   configuration de la personne qui lance les essais (`ABSENT_GIT_CONFIGURATION`), pour les
-  essais de `xtask` et de `tools/conformity` (`001-socle-du-moteur-et-reglages/amendements/107-le-dossier-d-un-essai-la-racine-du-depot-et-git-isole.md`).
+  essais de `xtask` et de `tools/conformity`.
 - **Le générateur pseudo-aléatoire** (`SplitMix64`, `src/split_mix.rs`) : SplitMix64, la même
   suite pour une graine sur toute machine, écrit une fois. `new(état)` part de l'état donné (la
   graine, ou la graine mêlée à la façon du banc) ; `labelled(graine, étiquette)` donne un flux à
@@ -690,8 +690,7 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
 
 ## Ce qu'un banc n'écrit plus lui-même (lot `doublons-42-bancs`)
 
-Ce que plusieurs bancs écrivaient chacun, écrit une fois ici (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`,
-`001-socle-du-moteur-et-reglages/amendements/050-un-module-dit-qu-une-de-ses-ressources-est-rechargee.md`) :
+Ce que plusieurs bancs écrivaient chacun, écrit une fois ici (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`):
 
 - **Le nom d'un banc vient de son paquet.** `bench_identity!` écrit les méthodes de `Bench`
   qui ne font que nommer le banc : `name` (`env!("CARGO_PKG_NAME")`, que `main` tient égal au

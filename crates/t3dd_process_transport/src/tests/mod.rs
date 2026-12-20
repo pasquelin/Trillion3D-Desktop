@@ -1,4 +1,4 @@
-//! The tests of the transport (`001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md`, point 16). They go through a real
+//! The tests of the transport. They go through a real
 //! registry (`t3dd_command`, options `federation` and `test-support`): the provider is declared by
 //! `provider_declaration`, its answers and its progress read from the registry; the program of the
 //! provider is this test binary, launched again in a role (`roles`). The states awaited are

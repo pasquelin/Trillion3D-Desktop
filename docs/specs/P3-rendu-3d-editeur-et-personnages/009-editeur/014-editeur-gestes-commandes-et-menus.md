@@ -387,14 +387,14 @@ couvre aussi le cas sans hôte, où ce registre unique est celui de la fenêtre.
 
 **3. `link` reste un module déclaré de l'éditeur, avec son interrupteur.** Le module `link` est dans
 `MODULES` de l'éditeur : ses réglages (`link.*`), ses codes, `journal.level.link` et
-`module.link.initial_state` entrent par sa déclaration, comme `core.md` amendement [`066-un-seul-registre-de-commandes-par-processus`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md) point 7 le dit.
+`module.link.initial_state` entrent par sa déclaration, comme le dit.
 Le programme lit les valeurs résolues de `link.*` et suit leurs changements, et lit l'interrupteur du
-module, par l'accès que `core.md` amendement [`108-le-programme-lit-et-suit-les-reglages-d-un-module`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/108-le-programme-lit-et-suit-les-reglages-d-un-module.md) ajoute (`ServedBy::resolved`, `ServedBy::follow`,
+module, par l'accès que ajoute (`ServedBy::resolved`, `ServedBy::follow`,
 `ServedBy::module_initially_on`). Le point d'entrée s'ouvre une fois la piste tenue et seulement si
 `module.link.initial_state` dit allumé ; éteint, rien n'est fait : ni fil, ni prise, ni fichier, ni
 sonnette dans le registre (règle 10, DEC-101). Essai : `the_entry_point_opens_only_when_its_module_is_on`
 (éteint, rien ne s'ouvre ; allumé, il s'ouvre, et sert). Les codes `link.*` entrent dans la table de
-l'hôte avec la déclaration du module (`core.md` amendement [`108-le-programme-lit-et-suit-les-reglages-d-un-module`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/108-le-programme-lit-et-suit-les-reglages-d-un-module.md), point 2b) : `error.list` les nomme,
+l'hôte avec la déclaration du module : `error.list` les nomme,
 ce que l'essai du lien vérifie. Les lignes de `link.*` et de `module.link.initial_state` ne se disent
 pas sans effet dans la fenêtre des réglages : l'hôte de l'éditeur les met en œuvre (essai
 `the_lines_of_link_and_its_switch_are_put_in_force`). Aucune demande à `core.md` ne reste ouverte.
@@ -417,7 +417,7 @@ demande avant.
 attend l'arrêt de l'hôte ; l'hôte peut attendre, lui, qu'une commande de la piste principale soit
 jouée. `stop_wait` reçoit donc un tour à jouer avant chaque lecture (`Host::play_alone`, sur un
 monde vide qui refuse tout) : rien ne reste en suspens. À la fermeture, l'ordre est celui de
-`core.md` amendement [`066-un-seul-registre-de-commandes-par-processus`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md), point 6 (iv) : les dernières frontières jouées sur la session
+les dernières frontières jouées sur la session
 (`Host::play_waiting`), avant d'écrire la disposition et les préférences, une puis de nouveau tant
 que des appels attendent ou que des lectures restent (`reads_left`), au plus `editor.engine_host.close_boundaries` (réglage déclaré, 1 à 1 024,
 défaut 64), chacune tenue par son budget : les appels `editor.*` d'un terminal encore en attente, une
@@ -450,7 +450,7 @@ le lève à l'ouverture et sa boucle le baisse quand elle s'arrête, sur un bool
 de la fenêtre, qui réveille la boucle ; la fenêtre repeint alors la seule barre d'état. Essais :
 `the_bridge_says_whether_the_link_of_the_host_serves` (le libellé et l'encre) et l'essai du lien
 (coupé avant la piste, ouvert pendant qu'il sert, coupé après l'arrêt). Et, par exception du lot
-demandée par l'agent qui conduit, le code de `core.md` amendement [`108-le-programme-lit-et-suit-les-reglages-d-un-module`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/108-le-programme-lit-et-suit-les-reglages-d-un-module.md) dans `t3dd_engine`
+demandée par l'agent qui conduit, le code de dans `t3dd_engine`
 (`host/mod.rs`, `host/serve.rs`, `boot/mod.rs`, `run/mod.rs`, `run/modules.rs`, `run/start.rs`,
 `service_only/mod.rs`, `tests/l7a_declaring.rs`) ; `Cargo.toml` de l'éditeur (`t3dd_utcp` pour les
 essais seulement, point 9) ; `settings.rs` (le réglage `editor.engine_host.close_boundaries`, point 5) ; `config.rs` (les lignes de `link.*` et de `module.link.initial_state`, mises en œuvre par l'hôte, ne sont plus grisées : point 3) ; `tests/fixtures/declared-names.txt` de l'éditeur (le nom du réglage neuf, épinglé avec les autres) ; `Cargo.lock` (la dépendance d'essai `t3dd_utcp`) ; l'aide `docs/help/en/editor/editor.md` (« From a terminal », et la fermeture au chapitre de l'hôte).

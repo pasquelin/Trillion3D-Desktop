@@ -1,4 +1,4 @@
-//! Which device of Metal drives a display (`010-carte-graphique/amendements/049-le-crochet-d-essai-d-un-appareil-sans-veilleur.md`): asked display by
+//! Which device of Metal drives a display: asked display by
 //! display, by the identifier Core Graphics gives the display, the one a window reads of its
 //! display. Under macOS, the one safe question of Core Graphics,
 //! `CGDirectDisplayCopyCurrentMetalDevice`, whose device is compared by the identifier of its
@@ -41,7 +41,7 @@ mod tests {
 
     use super::drives_display;
 
-    /// `one_adapter_drives_the_main_display` (`010-carte-graphique/amendements/049-le-crochet-d-essai-d-un-appareil-sans-veilleur.md`): of the adapters
+    /// `one_adapter_drives_the_main_display`: of the adapters
     /// the boundary lists, exactly one is said to drive the main display; a key past 32 bits and
     /// the null display are driven by none. Skipped without a display. Faults seen failing: the
     /// registry compared to something else (none drives it); the null display asked of the system

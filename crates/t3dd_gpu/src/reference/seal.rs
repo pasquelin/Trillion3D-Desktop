@@ -1,21 +1,21 @@
 //! The seal of the artifacts of shaders, on the reference backend (`docs/design/gpu.md` §3.14,
-//! `010-carte-graphique/amendements/066-ce-que-shaders-et-pipelines-md-demande-a-la-couche-gpu-g-s1.md` line 9, G-S9): the reference verifies a package as the boundaries do, so that a
+//! G-S9): the reference verifies a package as the boundaries do, so that a
 //! test of the reference proves the road of the game. It never runs the bytes of an artifact: it
 //! hashes them.
 //!
 //! - **The signature** of the table, Ed25519, under the key of the build `gpu.shader.trust_key`,
 //!   read from `T3DD_GPU_SHADER_TRUST_KEY` when `t3dd_gpu` is built (`option_env!`, DEC-094),
 //!   by `t3dd_gpu_words::build_trust_key!`, which the boundary of Metal calls too, never at run
-//!   time (`010-carte-graphique/amendements/071-le-sceau-des-shaders-le-mot-des-attaches-d-une-passe.md` line 1); without it, no key is trusted and every package is refused.
+//!   time; without it, no key is trusted and every package is refused.
 //! - **At the creation**, the BLAKE3 hash of each artifact, computed on the bytes given, compared
 //!   with its table; the capabilities it needs, by the names of the table of paths, compared with
 //!   what the device turned on at its opening.
 //!
-//! **The form of the signed table** (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 13 (b)): a word of 32 bits little-endian,
+//! **The form of the signed table**: a word of 32 bits little-endian,
 //! the version `1`; the count of the artifacts; then, per artifact in the order of the package,
 //! its BLAKE3 hash (32 bytes), the count of the capabilities it needs and each of them, its length
-//! before its bytes of UTF-8. Written once, reader and writer, in `t3dd_gpu_words` (`010-carte-graphique/amendements/071-le-sceau-des-shaders-le-mot-des-attaches-d-une-passe.md`
-//! line 1), which the boundary of Metal and the writer of the tooling take too; its bytes are held
+//! before its bytes of UTF-8. Written once, reader and writer, in `t3dd_gpu_words`,
+//! which the boundary of Metal and the writer of the tooling take too; its bytes are held
 //! there by one test, and `reference_reads_the_table_form_of_the_writer` holds this reading
 //! against what the writer writes.
 

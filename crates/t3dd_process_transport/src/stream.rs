@@ -1,4 +1,4 @@
-//! The error stream of a call (`001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md`, points 6 and 8): a pipe read
+//! The error stream of a call: a pipe read
 //! by a thread of its own (`provider-read`), as the call runs, without polling; its lines cut in
 //! the buffer of the reading, the event lines of the provider passed to `ProviderReply::event`
 //! borrowed from it, every line kept in the bounded end of the stream (`Tail`). The end of a call

@@ -1353,7 +1353,7 @@ impl Host {
             reads_left: false,
         };
         // The session holds the track: the entry point of the host opens, and a terminal or an
-        // agent reaches the commands of the editor (`001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md`, point 6 (i)).
+        // agent reaches the commands of the editor.
         if let MainTrack::Held(held) = &mut host.track {
             held.open_link();
         }
@@ -1554,8 +1554,8 @@ impl Host {
         }
     }
 
-    /// The last boundaries of the main track at the close of the editor (`001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md`,
-    /// point 6 (iv)), played on `session` before anything of the session is written: one, then
+    /// The last boundaries of the main track at the close of the editor,
+    /// played on `session` before anything of the session is written: one, then
     /// again while calls wait on the track or reads are left, `turns` at most
     /// (`editor.engine_host.close_boundaries`), each held by its budget; so a call of a terminal or
     /// an agent still waiting (`editor.*` among them, a burst too) is played, not refused. Whether
@@ -1572,8 +1572,8 @@ impl Host {
         self.calls_waiting() || self.reads_left
     }
 
-    /// Lets go of the main track at the close of the editor, in the order of `001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md`,
-    /// point 6 (iv), once its last boundaries are played ([`Self::play_waiting`]): `wait`, while the
+    /// Lets go of the main track at the close of the editor,
+    /// once its last boundaries are played ([`Self::play_waiting`]): `wait`, while the
     /// host is still served (the settings of its stop read, the track played alone); then the
     /// track closed for good, every call it holds answered. The host is told to stop only after:
     /// what `wait` gave is returned for it. Without a host, `wait` alone.

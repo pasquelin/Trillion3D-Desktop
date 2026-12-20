@@ -134,7 +134,7 @@ Exemple : l'export de `examples/p7-jeu`.
 
 ## Engagements reçus d'autres designs
 
-- **L'entropie du navigateur, avant toute graine** (`core.md` amendement [`035-l-audit-du-code-du-socle-defauts-et-fusions`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/035-l-audit-du-code-du-socle-defauts-et-fusions.md) point 1, amendement
+- **L'entropie du navigateur, avant toute graine** (amendement
   40 ligne 9, décision du conducteur, DEC-090) : sur `wasm32-unknown-unknown`, la bibliothèque
   standard de Rust n'a pas de source du système, et `t3dd_collections::drawn_bits` y rend les
   mêmes tirages d'une exécution à l'autre d'une préparation (mesuré le 2026-12-07). Le programme

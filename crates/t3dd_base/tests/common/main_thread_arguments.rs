@@ -1,5 +1,5 @@
 //! The reading of the arguments of a test program without the standard harness, before
-//! `libtest-mimic` reads the rest, written once (`010-carte-graphique/amendements/054-les-programmes-d-essai-sans-le-harnais-standard-lisent-leurs.md`): a module of
+//! `libtest-mimic` reads the rest, written once: a module of
 //! the runner (`main_thread_runner.rs`), and included by path by its tests
 //! (`tests/main_thread_arguments.rs`), which run under the standard harness on every system.
 //!

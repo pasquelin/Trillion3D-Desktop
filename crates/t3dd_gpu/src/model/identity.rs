@@ -230,7 +230,7 @@ pub struct GpuAdapterInfo {
     /// the frame, where the realization lists them (DXGI by its outputs). Empty under Metal: the
     /// module `gpu` does not know the displays and no module gives them to it; the card of a
     /// display is asked display by display, when a surface is made
-    /// (`GpuDevice::drives_display`; `010-carte-graphique/amendements/049-le-crochet-d-essai-d-un-appareil-sans-veilleur.md`).
+    /// (`GpuDevice::drives_display`).
     pub displays: Box<[DisplayKey]>,
     /// What it carries, read without opening a device where the API allows it.
     pub profile: CapabilityProfile,

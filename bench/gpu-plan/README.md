@@ -22,7 +22,7 @@ comment le chiffre se prend et se lit.
 | | |
 |---|---|
 | **Critères couverts** | aucun critère chiffré de `05-criteres-chiffres.md` ; la mesure « avant et après » des lignes 7 et 8 de l'amendement 34 de `gpu.md`, lue par la règle du bruit (DEC-103, DEC-130), et DEC-080 (une perte relevée se corrige) |
-| **Chantier d'introduction** | P2, avant le code des lignes 7 et 8, que porte le lot `P2-audit-gpu-plan` (ligne 12 bis de l'ordre de `001-socle-du-moteur-et-reglages/amendements/035-l-audit-du-code-du-socle-defauts-et-fusions.md` ; `010-carte-graphique/amendements/042-ce-que-le-lot-p2-audit-gpu-a-code-de-15-34.md` point (4)) |
+| **Chantier d'introduction** | P2, avant le code des lignes 7 et 8, que porte le lot `P2-audit-gpu-plan` (ligne 12 bis de l'ordre de point (4)) |
 | **Commande** | depuis la racine du dépôt, arbre propre : `T3DD_GPU_PLAN_HEAD=<révision> cargo run --locked --manifest-path bench/gpu-plan/Cargo.toml --target-dir target/bench/gpu-plan --` ; le résultat écrit cette commande sans les variables, et les variables à part (`bench_settings`) (voir « Jouer la mesure ») |
 | **Sortie** | `bench/resultats/P2/gpu-plan.json` aux réglages par défaut ; un contrôle « A contre A » prend `gpu-plan-control.json`, une variante un autre nom (voir « Réglages ») ; les sorties de chaque lancement dans `bench/resultats/brut/gpu-plan/<date>/launch-<rang>-<bâti>.json`, ignoré par git |
 | **Durée** | voir « Durée » |
@@ -403,7 +403,7 @@ s'il ne passe pas (`decision.control.passed` faux), la règle ne tient pas sur l
 jour-là, et il se rejoue au calme.
 
 **Après le code des lignes 7 et 8**, sur la tête du lot `P2-audit-gpu-plan` (ligne 12 bis de
-l'ordre de `001-socle-du-moteur-et-reglages/amendements/035-l-audit-du-code-du-socle-defauts-et-fusions.md` ; `010-carte-graphique/amendements/042-ce-que-le-lot-p2-audit-gpu-a-code-de-15-34.md` point (4)), **avant sa fusion**
+l'ordre de point (4)), **avant sa fusion**
 (fusionné, la base commune serait la tête elle-même), **dans la même séance, le contrôle d'abord,
 puis la mesure** :
 

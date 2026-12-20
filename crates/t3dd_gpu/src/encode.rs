@@ -222,7 +222,7 @@ impl ImageTapes {
     }
 
     /// The value of `of` that `on` waits for, already submitted; 0 for none (`gpu-L5`, the
-    /// declared waits of a list, `010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` line 4).
+    /// declared waits of a list).
     pub(crate) fn wait_value(&self, on: QueueRole, of: QueueRole) -> u64 {
         wait_place(on, of)
             .and_then(|place| self.waits.values.get(place).copied())
@@ -634,7 +634,7 @@ impl ImageBlock {
 
     /// Calls `each` with every tape of `tapes` the block encodes, in the order of its encoding
     /// (group by group, in the order of the image within a group), and the sorts of the cut at
-    /// its head (`gpu-L5`, the declared entry of a list, `010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` line
+    /// its head (`gpu-L5`, the declared entry of a list
     /// 5 (a)): a tape of a lease, without a word, or whose kept form the plan chose on `device`
     /// (its entry made with its form) is passed over, its mark moving on to the next.
     pub(crate) fn each_tape(
@@ -917,7 +917,7 @@ impl ImageWork {
     }
 
     /// The sorts owed to `queue` now, read in the order that loses no cut (`docs/design/gpu.md`
-    /// `010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 1 (c), order (3)): the bits of the images deposited on it and not
+    /// order (3)): the bits of the images deposited on it and not
     /// submitted first, then the word (`Acquire`). What a background batch reads at its
     /// encoding; it never erases anything.
     pub(crate) fn owed_now(&self, device: &GpuDevice, queue: NativeQueue) -> PassKinds {
@@ -1019,8 +1019,8 @@ impl ImageWork {
             })
     }
 
-    /// The fold of the cuts owed of the image in progress (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md`
-    /// line 1 (b)), before the choice of the forms, without allocation: the tapes that enter
+    /// The fold of the cuts owed of the image in progress,
+    /// before the choice of the forms, without allocation: the tapes that enter
     /// folded per logical queue into the sorts they serve and owe, the groups composed in the
     /// order of each native queue from the sorts `owed` the plan read, then one byte per tape that
     /// enters, the sorts owed before it; the sorts each native queue leaves owed kept for the
@@ -1531,7 +1531,7 @@ impl ImageWork {
     /// their groups and their marks: the first tape of each logical queue `order` marks, in the
     /// block that holds it, towards every sort; the first tape that enters each batch (the first
     /// of a block, or the first after a kept form resubmitted) towards the sorts owed before it,
-    /// read in the byte the fold left (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 1 (c)), nothing
+    /// read in the byte the fold left, nothing
     /// folded again. A pass over the blocks and their tapes.
     fn mark(
         &self,
@@ -3657,8 +3657,8 @@ pub(crate) mod tests {
         drop(leased);
     }
 
-    /// `an_encoded_tape_pushed_again_keeps_the_order_of_its_queue` (`docs/design/gpu.md`
-    /// `010-carte-graphique/amendements/028-le-second-temps-de-metal-l1-une-part-partagee.md` line 7): queues folded, `Main` waits for `Compute` by `wait_this_image`; the
+    /// `an_encoded_tape_pushed_again_keeps_the_order_of_its_queue` (`docs/design/gpu.md`):
+    ///queues folded, `Main` waits for `Compute` by `wait_this_image`; the
     /// first tape of `Main` is a tape that reads back, encoded at the image before and pushed
     /// again, alone in its block: it is skipped and said, and the mark moves to the rank 0 of the
     /// next block of the native queue, whose pass begins with a cut; the copy of `Main` reads what

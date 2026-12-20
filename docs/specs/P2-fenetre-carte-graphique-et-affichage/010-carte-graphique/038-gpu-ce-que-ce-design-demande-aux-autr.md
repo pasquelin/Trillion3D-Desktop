@@ -57,7 +57,7 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
     tient ; `gpu.queue_busy` si le jeton est tenu, l'appel se refait sur `t3dd-xr-frame`) et la
     surface du runtime ; FX4 de `t3dd_openxr_bridge` garde l'attente d'image et ne reçoit
     plus le flot de la crate ; une crate-frontière n'employant aucune crate du moteur, c'est
-    `t3dd_xr` qui commence et finit l'image sur `XrFrameGate` (`presentation.md` amendement [`002-l-accord-avec-les-retouches-de-gpu-md-sur-le-puits-du-lien`](../011-affichage-a-l-ecran-et-latence/amendements/002-l-accord-avec-les-retouches-de-gpu-md-sur-le-puits-du-lien.md),
+    `t3dd_xr` qui commence et finit l'image sur `XrFrameGate` (
     §3.17) ;
   - l'instance d'OpenXR active `XR_KHR_vulkan_enable` quand le runtime l'offre, et
     `XR_KHR_vulkan_enable2` sinon (FX2) : la première laisse la frontière Vulkan créer seule son
@@ -88,7 +88,7 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
   `xr-L2`) : boucle sur `t3dd-xr-frame`, heures et vues en simples valeurs ; comment une
   application en Rust reçoit la couche n'y est **pas établi** (Apple ne documente qu'une scène
   SwiftUI), et le chemin est bloqué par son nom d'ici là ;
-- (amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md), ligne 11 : deux demandes de `presentation.md` amendement [`002-l-accord-avec-les-retouches-de-gpu-md-sur-le-puits-du-lien`](../011-affichage-a-l-ecran-et-latence/amendements/002-l-accord-avec-les-retouches-de-gpu-md-sur-le-puits-du-lien.md), §13.6, reçues ;
+- (amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md), ligne 11 : deux demandes de.6, reçues ;
   leurs lignes d'audit s'écrivent au lot `metal-pont-xr`, `non vérifiées`, bloquées par leur
   nom comme P204 à P206) **la couche reçue** : la couche que donne la scène va tout droit à
   `t3dd_metal_bridge`, qui l'enveloppe (`CompositorRenderer`) et la tient ; le point d'entrée
@@ -222,7 +222,7 @@ dépendance `rustversion` est à vérifier par `cargo deny` au premier lot de `t
 - lire les temps par nœud (`task.node_timing`) depuis le répartiteur, au point de service,
   sans allocation ;
 - le fil de veille passe par `spawn_dedicated` (rôle `Service`, `Sleeping`) : rien à ajouter.
-- *(ajout du 2026-12-02, amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 214 ; écrit par l'architecte, validé par DEC-233 après sa conformité)* **la lecture du fil appelant** : `t3dd_tasks::calling_thread() -> CallingThread` (un worker de frame, le conducteur, une tâche des bandes de l'image jouée par un autre fil, ou un autre fil), sans écriture ni verrou ni allocation ni appel au système après le premier accès du fil à ses cases locales (`ordonnanceur.md` amendement [`035-la-lecture-publique-du-fil-appelant-pour-l-image`](../../P1-coeur-du-moteur/005-ordonnanceur-de-taches/amendements/035-la-lecture-publique-du-fil-appelant-pour-l-image.md) point 4 ; retouche du 2026-12-02, m1), rien par tâche ; **demande tenue** par `ordonnanceur.md` amendement [`035-la-lecture-publique-du-fil-appelant-pour-l-image`](../../P1-coeur-du-moteur/005-ordonnanceur-de-taches/amendements/035-la-lecture-publique-du-fil-appelant-pour-l-image.md), lot `tasks-fil-image`.
+- *(ajout du 2026-12-02, amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 214 ; écrit par l'architecte, validé par DEC-233 après sa conformité)* **la lecture du fil appelant** : `t3dd_tasks::calling_thread() -> CallingThread` (un worker de frame, le conducteur, une tâche des bandes de l'image jouée par un autre fil, ou un autre fil), sans écriture ni verrou ni allocation ni appel au système après le premier accès du fil à ses cases locales (retouche du 2026-12-02, m1), rien par tâche ; **demande tenue** par lot `tasks-fil-image`.
 
 **`frame.md`** (P1) :
 

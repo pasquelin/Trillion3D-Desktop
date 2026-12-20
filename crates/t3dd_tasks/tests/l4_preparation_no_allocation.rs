@@ -1,4 +1,4 @@
-//! No allocation per step of preparation (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md`, the test
+//! No allocation per step of preparation (the test
 //! `preparation_window_allocates_nothing_per_step`): a window open and its helpers born, the post of
 //! a step of preparation, its admission under the bound of memory, its take by a helper or a worker
 //! of service, its run, the end of the creation and the wake of the next taker allocate nothing on
@@ -57,7 +57,7 @@ const IMAGE_WORK: NanoDuration = NanoDuration(4_000_000);
 const IMAGE_PERIOD: NanoDuration = NanoDuration(16_000_000);
 /// The stage of output late each round, past its period and the slack: the guard never climbs,
 /// `H` stays at 0, and every report — the first of each track included — reaches its trend
-/// « helpers off » (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md`, round 5 point 13).
+/// « helpers off » (round 5 point 13).
 const LATE_WORK: NanoDuration = NanoDuration(40_000_000);
 
 #[test]
@@ -65,7 +65,7 @@ fn preparation_window_allocates_nothing_per_step() {
     within(|| {
         // In play, the guard of the image judging: the reports of the conductor are counted too,
         // and the first report of a track, which takes its place of trend, allocates nothing
-        // (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md`, round 4 G3); `H` held at 0, the steps go to the worker of service.
+        // (round 4 G3); `H` held at 0, the steps go to the worker of service.
         let mut config = SchedulerConfig::for_tests(1, 1);
         config.preparation.in_play_mode = InPlayMode::GuardedAll;
         let scheduler = Scheduler::start(&config, &one_level(4))?;

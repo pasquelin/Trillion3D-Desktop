@@ -1,5 +1,5 @@
-//! The check of a configuration written by hand (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md`
-//! points 3 and 15): `Scheduler::start` and `Scheduler::apply` refuse a value outside the
+//! The check of a configuration written by hand:
+//! `Scheduler::start` and `Scheduler::apply` refuse a value outside the
 //! range its declaration admits, and a combination the declaration refuses, by
 //! `task.setting_out_of_range`; they never bring a value back. The ranges are the associated
 //! constants of the declarations, the combinations the rules the checks of the sets call:
@@ -237,7 +237,7 @@ pub(crate) fn check_config(config: &SchedulerConfig) -> Result<(), TaskError> {
         config.attached_inbox_slots,
         T::ATTACHED_INBOX_SLOTS_RANGE,
     )?;
-    // The waited workers (`005-ordonnanceur-de-taches/amendements/042-les-commandes-declarees-interactive-ont-leur-ouvrier.md` point 10): their class is checked with the classes.
+    // The waited workers: their class is checked with the classes.
     within(
         T::WAITED_WORKERS,
         config.waited_workers,
@@ -653,7 +653,7 @@ fn check_tables(config: &SchedulerConfig) -> Result<(), TaskError> {
 }
 
 /// The combinations of `config` judged once its rules are resolved, by the functions of the
-/// registry (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` points 19 (d) and 22 (g)): `frame` frame workers and `service`
+/// registry: `frame` frame workers and `service`
 /// service workers against `participants` participants, and the factor of the probe against
 /// its threshold of return, the ratio of the levels `measured` known. Where a side is left to
 /// its rule, the registry judges its derived value: so does this, and both verdicts are the
@@ -790,7 +790,7 @@ fn check_choices(config: &SchedulerConfig) -> Result<(), TaskError> {
     )
 }
 
-/// The settings `task.preparation.*` (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 7): each within its
+/// The settings `task.preparation.*`: each within its
 /// range; the class of the screen of loading never above the class of the workers of service, the
 /// class of play never above it.
 fn check_preparation(config: &SchedulerConfig) -> Result<(), TaskError> {
@@ -899,8 +899,8 @@ fn check_preparation(config: &SchedulerConfig) -> Result<(), TaskError> {
 
 /// The classes of the helpers of preparation against `service`, the class of the workers of
 /// service resolved — the one written, or the rule of the host —: neither the class of the screen
-/// of loading nor that of play above it, the class of play not above that of the screen of loading
-/// (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 4 (b); `005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md` point 10). A value higher is refused, never brought
+/// of loading nor that of play above it, the class of play not above that of the screen of loading.
+///A value higher is refused, never brought
 /// back.
 pub(super) fn preparation_classes(
     config: &SchedulerConfig,
@@ -1092,7 +1092,7 @@ const fn every_field_is_judged(config: &SchedulerConfig) {
         climb_permille: _,
         load_change_permille: _,
     } = guard;
-    // The structures within, to their last field (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 19 (f)).
+    // The structures within, to their last field.
     let t3dd_topology::WorkerRules {
         frame_min_share: _,
         service_min_share: _,
@@ -1168,7 +1168,7 @@ mod tests {
                 if settings.contains(&TaskSettings::MAX_PARTICIPANTS_NAME)
         ));
         // The workers of the two families past the places written, the three keys named; as
-        // many workers as places are taken (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 22 (g)).
+        // many workers as places are taken.
         let workers = |frame, service| SchedulerConfig {
             frame_workers: Count::Set(frame),
             service_workers: Count::Set(service),
@@ -1215,7 +1215,7 @@ mod tests {
         let mut config = SchedulerConfig::default();
         config.jobs.command_places = most;
         assert_eq!(check_config(&config), Ok(()));
-        // The least length of the loop of the probe past the most (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 22).
+        // The least length of the loop of the probe past the most.
         let range = crate::commands::TaskThrottleSettings::PROBE_ITERATIONS_RANGE;
         let mut config = SchedulerConfig::default();
         config.throttle.least_iterations = *range.end();
@@ -1230,7 +1230,7 @@ mod tests {
     }
 
     /// Each setting the scheduler once brought back to its range is refused out of it, by
-    /// its name (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 15 (d)).
+    /// its name.
     #[test]
     fn each_setting_once_brought_back_is_refused() {
         type T = TaskSettings;
@@ -1279,7 +1279,7 @@ mod tests {
     }
 
     /// A class or a choice its declaration does not offer is refused, by the name of the
-    /// setting and of the value (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 19 (f)).
+    /// setting and of the value.
     #[test]
     fn a_class_or_a_choice_out_of_the_declaration_is_refused() {
         use t3dd_topology::ThreadClass;

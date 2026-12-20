@@ -12,7 +12,7 @@ Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du
 - **Lot** : `fenetre-L1`
 - **Chantier** : P2
 - **Ce qu'il attend** : `entrees-L1`, `facade-fil-principal`
-- **État** : **prêt** (`facade-fil-principal` fusionné, `141257d14`) ; doit aussi les obligations (a) à (e) de `core.md` amendement [`044-la-remise-du-fil-principal-la-porte-le-fil-du-conducteur`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/044-la-remise-du-fil-principal-la-porte-le-fil-du-conducteur.md) point 10 (la porte, la préparation qui ne touche pas au fil principal, la boucle qui sert pendant l'arrêt, `LoopLeave`, le refus `module.blocked { capability: "window.main_thread" }` sans porte) ; porte aussi `presentation.md` 16.17 (n) (3), validé par DEC-233 le 2026-12-03
+- **État** : **prêt** (`facade-fil-principal` fusionné, `141257d14`) ; doit aussi les obligations (a) à (e) de (la porte, la préparation qui ne touche pas au fil principal, la boucle qui sert pendant l'arrêt, `LoopLeave`, le refus `module.blocked { capability: "window.main_thread" }` sans porte) ; porte aussi `presentation.md` 16.17 (n) (3), validé par DEC-233 le 2026-12-03
 
 ## Rapport
 

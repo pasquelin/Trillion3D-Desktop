@@ -1,4 +1,4 @@
-//! The bounds of the settings, written once (`001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md`, point 14).
+//! The bounds of the settings, written once.
 
 use crate::{
     CALL_WAIT_MS_LEAST, CALL_WAIT_MS_MOST, ERROR_TAIL_BYTES_LEAST, ERROR_TAIL_BYTES_MOST,

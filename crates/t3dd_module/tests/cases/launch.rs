@@ -230,13 +230,13 @@ impl ModuleDefinition for NotesWhere {
 static NOTES_WHERE: NotesWhere = NotesWhere(witness("notes_where", &NOTES_WHERE_LOG));
 static P_NOTES_WHERE: PresentModule = present("notes_where", &[], &NOTES_WHERE);
 
-/// A person waits for the launch (`001-socle-du-moteur-et-reglages/amendements/056-une-personne-attend-le-lancement-ses-preparations-vont.md`, `005-ordonnanceur-de-taches/amendements/056-les-preparations-du-lancement-sont-du-travail-attendu.md`): with
+/// A person waits for the launch: with
 /// one worker of service and no help of the thread of the launch, the preparation is played by
 /// the waited worker, at its class (`standard`, where the class reads back): the start of the scheduler
-/// returns once the first take of the waited worker ended, that worker counted free
-/// (`005-ordonnanceur-de-taches/amendements/062-le-demarrage-rend-la-main-apres-la-premiere-prise.md`), and a worker of service never takes a waited token while a
-/// waited worker is free (`001-socle-du-moteur-et-reglages/amendements/054-ce-que-fait-le-module-du-jeu-ecrit-en-entier.md` point 3). The worker of service is held before it poses
-/// its class until the preparation ran (`001-socle-du-moteur-et-reglages/amendements/060-ce-que-les-deux-premieres-relectures-completes-de-core-l6b.md`): it never searches while the waited worker
+/// returns once the first take of the waited worker ended, that worker counted free,
+///and a worker of service never takes a waited token while a
+/// waited worker is free. The worker of service is held before it poses
+/// its class until the preparation ran: it never searches while the waited worker
 /// takes the token, the instant that worker reads busy (T1 to T3), when a worker of service that
 /// searched could take it. The test no longer waits for it to sleep, which a machine under load
 /// never gave the worker posed `idle`, kept runnable in its pose of class from its birth (seen

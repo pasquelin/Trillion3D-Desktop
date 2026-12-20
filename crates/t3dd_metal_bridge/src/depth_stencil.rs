@@ -1,4 +1,4 @@
-//! The states of depth and stencil (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 3 (b); F16b, P44 of the
+//! The states of depth and stencil (F16b, P44 of the
 //! audit): objects of the table, made off the image, counted with the pipelines
 //! (`gpu.objects.max_pipelines`), posed with a pipeline at the start of a draw
 //! ([`crate::NativeBatch::set_render_pipeline`]).
@@ -7,8 +7,8 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLCompareFunction, MTLDepthStencilDescriptor, MTLDepthStencilState, MTLDevice};
 
-// The comparisons and the actions of a stencil are the words of the layer (`t3dd_gpu_words`,
-// `010-carte-graphique/amendements/071-le-sceau-des-shaders-le-mot-des-attaches-d-une-passe.md` line 4), turned into their native value at the making.
+// The comparisons and the actions of a stencil are the words of the layer (`t3dd_gpu_words`),
+//turned into their native value at the making.
 pub use t3dd_gpu_words::{CompareOp, StencilOp};
 
 use crate::BridgeError;
@@ -91,7 +91,7 @@ fn new_state(
 }
 
 impl BridgeDevice {
-    /// Makes a state of depth and stencil (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 3 (b)): an object of the table,
+    /// Makes a state of depth and stencil: an object of the table,
     /// counted with the pipelines (`gpu.table_full` past `gpu.objects.max_pipelines`), given back
     /// in one step once retired. Off the image, on a worker of service; what Metal gives to be
     /// released later goes in the pool of the call (P181). A test of stencil is refused

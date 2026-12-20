@@ -1,4 +1,4 @@
-//! The wait without reaping, the one the tooling shares (`001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md`, point 5).
+//! The wait without reaping, the one the tooling shares.
 
 use std::process::{Command, Stdio};
 

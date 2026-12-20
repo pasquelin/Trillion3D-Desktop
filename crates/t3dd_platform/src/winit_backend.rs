@@ -9,7 +9,7 @@
 //! HID; the motion of the mouse is the raw motion of the device (`DeviceEvent::MouseMotion`, W6),
 //! never the position of the pointer.
 //!
-//! **The cursor held by the engine** (`011-affichage-a-l-ecran-et-latence/amendements/022-ce-que-le-code-de-fenetre-l1-a-demande-et-que-le-design.md`): where the system refuses
+//! **The cursor held by the engine**: where the system refuses
 //! to lock the cursor, it is confined, hidden and put back at the centre after each move; where
 //! it refuses to confine it (macOS), the engine keeps it inside the window, putting it back on
 //! the inner edge after each move out, and at its last position inside when the system tells

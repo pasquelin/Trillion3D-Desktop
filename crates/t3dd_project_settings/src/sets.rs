@@ -1,6 +1,5 @@
 //! The settings `project.*` of the build mark, of the proof of presence, of the creation and
-//! of each program of the toolchain (docs/design/core.md §9, `001-socle-du-moteur-et-reglages/amendements/023-l-audit-tout-est-reglable-du-socle-et-du-projet.md` points 13 to 15,
-//! `001-socle-du-moteur-et-reglages/amendements/071-les-reglages-project-declares-dans-une-crate-qu-un-hote-lie.md`): declared here, by the derivation of `t3dd_settings`, each default and each
+//! of each program of the toolchain (docs/design/core.md §9): declared here, by the derivation of `t3dd_settings`, each default and each
 //! bound written once, in the attributes of its field (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 8). A
 //! set has one domain, and a field one segment of a name (`001-socle-du-moteur-et-reglages/186-reglages-decision-011-validation.md`, point 2):
 //! each is a set of its own. The host that inscribes them takes them all ([`SETTING_SETS`]).

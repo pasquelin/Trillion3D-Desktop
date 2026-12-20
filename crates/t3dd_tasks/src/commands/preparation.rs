@@ -1,4 +1,4 @@
-//! What `task.preparation.status` answers (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 8):
+//! What `task.preparation.status` answers:
 //! the window of preparation, its kind and since when; the tracks that play; the width, `H` and
 //! `M`; the estimate of memory and its source; the mode of play, the priority taken in play and
 //! what is blocked; the state of the guard; the helpers born, allowed and busy, per set; the steps

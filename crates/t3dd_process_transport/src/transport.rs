@@ -1,5 +1,5 @@
-//! The transport of a provider by a child process (`001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md`, points 4,
-//! 7, 9, 10 and 11): `ChildTransport`, made by `provider_declaration`, implements
+//! The transport of a provider by a child process:
+//! `ChildTransport`, made by `provider_declaration`, implements
 //! `ProviderTransport`; its three dedicated threads, born together at the first request and
 //! living until `close` or its destruction:
 //!

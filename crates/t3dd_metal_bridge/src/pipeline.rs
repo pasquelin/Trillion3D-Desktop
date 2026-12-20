@@ -1,6 +1,5 @@
 //! The pipelines of render and of compute, made from sealed bytes of `metallib`
-//! (`docs/design/gpu.md` §3.14; F8 "render and compute", P18, P20, P21, P94, P119 of the audit;
-//! `010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 3 (a)).
+//! (`docs/design/gpu.md` §3.14; F8 "render and compute", P18, P20, P21, P94, P119 of the audit;).
 //!
 //! A pipeline is made off the image, on a worker of service, never on a worker of an image: the
 //! library of each artifact by [`crate::BridgeDevice::sealed_library`] (the seal checked before
@@ -137,7 +136,7 @@ pub struct RenderPipelineDesc<'a> {
     /// How its vertices are put together.
     pub primitive: PrimitiveKind,
     /// The bytes of the block of push data its shaders read (`gpu.push_data_bytes`): a draw with a
-    /// longer block is refused (P45; `010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md` line 4).
+    /// longer block is refused (P45).
     pub push_bytes: u32,
     /// Its name, for the tools of the system.
     pub label: &'a str,

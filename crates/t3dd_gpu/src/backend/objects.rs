@@ -149,8 +149,8 @@ pub struct ServiceNote {
     pub made_ready: bool,
 }
 
-/// The epochs of a realization held back by batches open (`docs/design/gpu.md` §3.12 point 3,
-/// `010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md` line 2): since `held`, measured by the realization from the instant it saw them
+/// The epochs of a realization held back by batches open (`docs/design/gpu.md` §3.12 point 3):
+///since `held`, measured by the realization from the instant it saw them
 /// stop, they have not advanced past `epoch`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct EpochHold {
@@ -369,7 +369,7 @@ pub trait ObjectBackend: Send + Sync {
     fn native_table(&self) -> NativeTableReading;
 
     /// The word its boundary names the live object `slot` by in a declared entry, resolved once,
-    /// when the entry is filled (`010-carte-graphique/amendements/078-le-verificateur-strict-fin-de-gpu-l5-depot-de-fond-faits.md`): the boundary reads the
+    /// when the entry is filled: the boundary reads the
     /// object again by its generation as it judges, so a word of an object gone since is refused
     /// there. 0 for a realization whose boundary judges nothing, or an object it has no word for.
     fn boundary_word(&self, _slot: NativeSlot) -> u64 {

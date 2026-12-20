@@ -1,4 +1,4 @@
-//! The transport of a command provider by a child process (`001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md`).
+//! The transport of a command provider by a child process.
 //!
 //! A program that federates a provider outside it (the tool `t3dd`, the editor) launches it as a
 //! child process for each call: `provider_declaration` makes the provider, served by a

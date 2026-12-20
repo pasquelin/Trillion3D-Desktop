@@ -59,7 +59,7 @@ pub struct ServeReport {
     /// The calls of `facts_changed` for facts read that changed.
     pub facts_told: u32,
     /// The calls of `settings_waiting` for a value that waits for the reload of a target of a
-    /// module, or waits no more (`001-socle-du-moteur-et-reglages/amendements/050-un-module-dit-qu-une-de-ses-ressources-est-rechargee.md`).
+    /// module, or waits no more.
     pub waits_told: u32,
     /// The targets the modules said reloaded, pushed to the settings.
     pub reloads_said: u32,
@@ -150,8 +150,8 @@ fn unit_measured(
 }
 
 /// Hands `running`, the module at `place` on `board` whose living life is `living`, the ends of
-/// its works of the background, one by one, before its `serve` (`docs/design/core.md`
-/// `001-socle-du-moteur-et-reglages/amendements/084-un-module-pose-un-travail-de-fond-en-boite-sa-fin-redemande.md` point 5 (d)): an end of another life, or let go, gives its case back without a
+/// its works of the background, one by one, before its `serve` (`docs/design/core.md`):
+///an end of another life, or let go, gives its case back without a
 /// word, as work the units do not measure; an end of its life gives its case back, then is
 /// handed (`background_done`), under the guard of its other steps, one unit of the share each —
 /// one at least per pass. The lock of a case held, the end goes back to its queue for the next
@@ -550,7 +550,7 @@ impl ModuleHost {
     /// `graphs_in_force`, of the recipe `recipe` when the facade knows it: the graphs of the
     /// generation of the last recipe built make its set the set in force — every recipe of a
     /// generation holds the same set of modules —; the main world runs the mode of authority
-    /// their recipe was built for (`001-socle-du-moteur-et-reglages/amendements/049-le-nud-s3-et-la-facade-pour-les-valeurs-qui-attendent.md` and `001-socle-du-moteur-et-reglages/amendements/052-un-seul-circuit-de-recette-de-compilation-d-installation.md`). Without the
+    /// their recipe was built for. Without the
     /// recipe, the graphs of the generation of the last recipe built are taken for its graphs.
     pub(super) fn graphs_of_recipe_in_force(&mut self, generation: u64, recipe: Option<RecipeId>) {
         let before = self.board.raise_in_force(generation);
@@ -561,8 +561,7 @@ impl ModuleHost {
         }
         // The main world runs the mode of authority those graphs were built for, known by the
         // identity of their recipe: a mode waited is reached by any graphs built for it, the
-        // recipes that follow carry it no more and are built for it (`docs/design/core.md`
-        // `001-socle-du-moteur-et-reglages/amendements/052-un-seul-circuit-de-recette-de-compilation-d-installation.md` point 5).
+        // recipes that follow carry it no more and are built for it (`docs/design/core.md`).
         self.world_takes_mode(landed);
         if generation <= before {
             return;
@@ -617,8 +616,8 @@ impl ModuleHost {
 
     /// `graphs_refused`, of the recipe `recipe` when the facade knows it: the refusal of the
     /// graphs of an older recipe of the same generation as the last built changes nothing but
-    /// its flight — the last recipe, which holds the same set, is still to come
-    /// (`001-socle-du-moteur-et-reglages/amendements/049-le-nud-s3-et-la-facade-pour-les-valeurs-qui-attendent.md`); that of a recipe of a lower generation fails the
+    /// its flight — the last recipe, which holds the same set, is still to come;
+    ///that of a recipe of a lower generation fails the
     /// switch-ons that wait for it, as before, the mode of authority waited aside (the last
     /// recipe carries it). Without the recipe, the refusal is that of the graphs of
     /// `generation`.
@@ -1204,7 +1203,7 @@ impl ModuleHost {
                 return false;
             }
             // Both flags taken: the service a request asked, and the ends a work that ended
-            // asked (`001-socle-du-moteur-et-reglages/amendements/086-les-choix-du-lot-core-travail-de-fond-une-etagere-reservee.md` point 8).
+            // asked.
             let service = entry.take_service();
             let ends = entry.take_ends_asked();
             if !service && !ends {
@@ -1676,7 +1675,7 @@ impl ModuleHost {
     /// Posts the preparation of the module at `place`, with `inputs`, for a new life, or `again`
     /// for its living one, blocked. A person waits for every preparation — the launch, a module
     /// switched on in play, a life prepared again —: it is posted `Interactive`, played by the
-    /// waited workers of the service at their class (`001-socle-du-moteur-et-reglages/amendements/048-ce-qu-on-attend-en-jeu-va-a-l-ouvrier-de-l-attente.md` and `001-socle-du-moteur-et-reglages/amendements/056-une-personne-attend-le-lancement-ses-preparations-vont.md`).
+    /// waited workers of the service at their class.
     /// What it reads of the facts is noted as seen. A refusal is the error with its own code —
     /// the code of the scheduler for a job refused —: at the launch as while the host runs, the
     /// switch-on fails with it, whatever the length of its message.
@@ -2504,8 +2503,8 @@ impl ModuleHost {
         let instance = self.modules.get(place).map_or(0, |module| module.instance);
         self.board.loading_life_ended(place, instance);
         // Its works of the background, after the revocation and the box of its facts emptied:
-        // each cancelled, the ends waiting dropped, their cases given back (`001-socle-du-moteur-et-reglages/amendements/084-un-module-pose-un-travail-de-fond-en-boite-sa-fin-redemande.md` point 6
-        // (c)). Never a wait: what a list or a cancel held is tried again at the next pass.
+        // each cancelled, the ends waiting dropped, their cases given back.
+        // Never a wait: what a list or a cancel held is tried again at the next pass.
         // Every life left before is tried with it: none is ever overwritten.
         let left = self.board.end_life_works(place, self.opener.as_ref());
         if let Some(module) = self.modules.get_mut(place) {
@@ -2960,7 +2959,7 @@ impl ModuleHost {
             switches.close();
         }
         // No end of a work of the background is handed any more: those waiting drop caught, as
-        // those that come later (`001-socle-du-moteur-et-reglages/amendements/084-un-module-pose-un-travail-de-fond-en-boite-sa-fin-redemande.md` point 6 (e)).
+        // those that come later.
         self.board.close_background();
         self.refuse_deposited();
         for place in (0..self.modules.len()).rev() {
@@ -2989,7 +2988,7 @@ impl ModuleHost {
 
 impl ModuleHost {
     /// The window of loading at a pass that worked, at `now` (core decision 090,
-    /// `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/088-la-fenetre-de-chargement-de-la-facade-toolruns-et-programs.md`
+    ///
     /// point 2): the first window opened once every module asked on runs, or failed and is asked
     /// no more — a module that prepares, waits for its installation, waits to start or waits
     /// blocked keeps it shut —; then, when something moved, the window open said to the relay once, its
@@ -3317,7 +3316,7 @@ mod tests {
     }
 
     /// The facts the core sink is told moved: node S3 calls `facts_moved` once when the facts
-    /// of the registry moved, never when they did not (`001-socle-du-moteur-et-reglages/amendements/029-les-arrets-ouverts-de-core-l7b-apres-son-temps-4.md` point 2 (f)).
+    /// of the registry moved, never when they did not.
     #[test]
     fn facts_moved_reaches_the_core_sink() -> Outcome {
         use std::sync::Arc;

@@ -303,7 +303,7 @@ pub(crate) const PROJECT_VALUE: (&str, t3dd_settings::SettingValue) = (
 /// that no test reads or writes the person's own; removed with it. Not
 /// `t3dd_base::test_support::TestFolder`, which it does more than: a lock held beside it while
 /// its program lives, so that the folder of a host that lives until the end of its process is
-/// cleaned by the next program of tests once that lock is free (`001-socle-du-moteur-et-reglages/amendements/069-les-aides-d-essai-restantes-ecrites-une-fois-nom-de-la-piste.md`).
+/// cleaned by the next program of tests once that lock is free.
 pub(crate) struct HostTestFolder {
     root: std::path::PathBuf,
     /// The lock of the folder, held while it lives.

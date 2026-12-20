@@ -822,7 +822,7 @@ fn a_frame_shelf_post_while_an_attached_thread_waits_reaches_the_frame_worker() 
             });
             let asleep = until(|| scheduler.status().counter(Counter::BlockingWaits) >= 1);
             // Each step goes to the shelf of steps: the worker of service is busy, so the post
-            // wakes a worker of frame between two runs (`005-ordonnanceur-de-taches/amendements/021-le-branchement-de-l4-voies-minuteurs-travaux-de-fond-sur-l2.md` point 7); a wake that
+            // wakes a worker of frame between two runs; a wake that
             // reaches the waiter, which does not take it, is passed on.
             let mut all_ran = asleep;
             for _ in 0..SHELF_STEPS {
@@ -1104,8 +1104,7 @@ fn an_attached_thread_sleeps_before_blocking_tasks_it_does_not_take() {
 
 /// A step waits on the shelf of steps — a run open, so the frame does not take it; the worker
 /// of service held — when the frame family goes to zero: the shelf stays the service's, and
-/// the step runs once the service is free, never waiting for a frame worker that is gone
-/// (`005-ordonnanceur-de-taches/amendements/021-le-branchement-de-l4-voies-minuteurs-travaux-de-fond-sur-l2.md` point 7).
+/// the step runs once the service is free, never waiting for a frame worker that is gone.
 #[test]
 fn a_frame_family_gone_never_leaves_a_step_waiting() {
     within(|| {
@@ -1262,7 +1261,7 @@ static HELPED_TASK: TaskKind = TaskKind {
 /// Two tasks of a frame posted while the frame worker is busy, from outside (`own_queue`
 /// false) or by an attached participant in its own queue: the slow helper takes one of two
 /// under the tail rule, so the post wakes it, and a task runs before the frame worker is let
-/// go (`005-ordonnanceur-de-taches/amendements/011-le-septieme-passage-de-conformite-de-l2.md` point 3).
+/// go.
 fn two_frame_tasks_wake_the_helper(own_queue: bool) -> Result<(), TaskError> {
     let at = usize::from(own_queue);
     let scheduler = tail_scheduler()?;
@@ -1333,7 +1332,7 @@ const REDUCED_TIMER_NS: u64 = 1_000_000_000;
 const REDUCED_LATE: Duration = Duration::from_secs(5);
 
 /// A keeper of time that leaves on a reduction gives its role back: the worker of service
-/// that stays keeps the timer, which goes off at its hour (`005-ordonnanceur-de-taches/amendements/011-le-septieme-passage-de-conformite-de-l2.md` point 1).
+/// that stays keeps the timer, which goes off at its hour.
 #[test]
 fn a_keeper_that_leaves_on_a_reduction_gives_its_timer_back() {
     within(|| {
@@ -1380,8 +1379,7 @@ fn a_keeper_that_leaves_on_a_reduction_gives_its_timer_back() {
 }
 
 /// While the period of the image is unknown, the session of the performance hint does not
-/// open; the first period given opens it, with that period as its target (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point
-/// 16 (h)).
+/// open; the first period given opens it, with that period as its target.
 #[test]
 fn perf_hint_opens_with_the_first_period() {
     within(|| {
@@ -1768,7 +1766,7 @@ fn thread_count_constant_under_load() {
         config.service_helps_frame = t3dd_tasks::Choice::Off;
         let scheduler = Scheduler::start(&config, &one_level(8))?;
         let (live, workers, threads) = threads_of(&scheduler);
-        // The waited workers of the default (`005-ordonnanceur-de-taches/amendements/042-les-commandes-declarees-interactive-ont-leur-ouvrier.md`) live beside the
+        // The waited workers of the default live beside the
         // two families, listed apart.
         let waited = scheduler.worker_counts().waited;
         assert_eq!((live, workers), (4 + waited, 4));

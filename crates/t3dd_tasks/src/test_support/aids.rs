@@ -53,8 +53,8 @@ pub fn growing(start: (u32, u32), most: (u32, u32)) -> SchedulerConfig {
 /// The scheduler of `config` on the machine `topology`, its threads given by `threads`, whose
 /// workers of service, waited ones aside, are held once they made what they keep, before they
 /// pose their class, while `hold` is set — at most the bound of the waits of the tests: they
-/// search nothing meanwhile, as a worker a loaded machine keeps off the cores from its birth
-/// (`005-ordonnanceur-de-taches/amendements/062-le-demarrage-rend-la-main-apres-la-premiere-prise.md`). The start waits for them as for any worker of service.
+/// search nothing meanwhile, as a worker a loaded machine keeps off the cores from its birth.
+///The start waits for them as for any worker of service.
 ///
 /// # Errors
 ///
@@ -102,7 +102,7 @@ pub(crate) fn threadless_on_one_core(config: &SchedulerConfig) -> Scheduler {
 
 /// Starts `job`, a job in steps, as the job of a command of `priority`: in a place of the jobs
 /// of the commands, its steps blocking as those of a store that answers at once. What the steps
-/// of a command declared `interactive` do to the scheduler (`005-ordonnanceur-de-taches/amendements/042-les-commandes-declarees-interactive-ont-leur-ouvrier.md`),
+/// of a command declared `interactive` do to the scheduler,
 /// without a registry, so that a test of the waited workers counts the allocations of the
 /// scheduler alone. Its handle reads by `Scheduler::job_spawner`.
 ///
@@ -259,10 +259,10 @@ impl CompletionPort for KeptRuns {
 
 /// Fixed (test): the pause between two looks of a wait of the tests of the scheduler, those of
 /// the crate (`until`, the hold of a worker) and those of its test programs (`tests/poll`): the
-/// test leaves the cores to what it waits for. Written once (`005-ordonnanceur-de-taches/amendements/066-le-jeu-d-un-lot-depuis-le-fil-d-un-essai-ecrit-une-fois.md`). The
+/// test leaves the cores to what it waits for. Written once. The
 /// value of `t3dd_base::test_support::TEST_PAUSE`, the pause of the tests of every crate, written
 /// here: under the option `test-support` alone, which the hold of a worker serves, the aids of
-/// `t3dd_base` are not there (`001-socle-du-moteur-et-reglages/amendements/069-les-aides-d-essai-restantes-ecrites-une-fois-nom-de-la-piste.md`).
+/// `t3dd_base` are not there.
 pub const TEST_POLL: core::time::Duration = core::time::Duration::from_millis(1);
 
 // The two pauses stay one value: checked where the aids of `t3dd_base` are there.
@@ -280,7 +280,7 @@ const IDLE_PAUSE: core::time::Duration = core::time::Duration::from_micros(50);
 /// The thread of a test `me` takes part in the work of its scheduler — pumps of a fixed budget,
 /// a short sleep when one found nothing to run — until `done` says so, at most `limit`: whether
 /// it came, `done` read a last time past the bound. The one wait of the thread of a test on the
-/// work of a scheduler (`005-ordonnanceur-de-taches/amendements/066-le-jeu-d-un-lot-depuis-le-fil-d-un-essai-ecrit-une-fois.md`): never a sleep without a bound, so a lot
+/// work of a scheduler: never a sleep without a bound, so a lot
 /// that hangs fails the test instead of holding it. `done` is given the thread, to read what
 /// it holds (`AttachedThread::is_done`). Allocates nothing.
 ///
@@ -307,8 +307,8 @@ pub fn pumped_until(
 /// Plays one lot of `slot` in `band` from `base` with `input`, posted by the attached thread
 /// `me`, which takes part in it ([`pumped_until`]) until it ends, then takes its return from
 /// `keep`, the port `port`, which the worker that ended the run calls right after: the return,
-/// or, refused or past `limit`, what went wrong. The one play of a lot from the thread of a test
-/// (`005-ordonnanceur-de-taches/amendements/066-le-jeu-d-un-lot-depuis-le-fil-d-un-essai-ecrit-une-fois.md`). Its waits are written here: an option of the tests turns on
+/// or, refused or past `limit`, what went wrong. The one play of a lot from the thread of a test.
+///Its waits are written here: an option of the tests turns on
 /// no other (`t3dd_base::test_support::until_within` is out of its reach).
 pub fn played_lot(
     me: &mut AttachedThread,
@@ -348,7 +348,7 @@ type WholeRun = dyn Fn(&TaskContext<'_>, &mut dyn RunInput) -> Result<ExclusiveO
     + Send
     + Sync;
 
-/// The exclusive task of a closure (`005-ordonnanceur-de-taches/amendements/040-l-audit-du-code-de-t3dd-tasks-et-de-t3dd-topology.md` point 2 (c)): it
+/// The exclusive task of a closure: it
 /// runs its closure and gives back what the closure gives back. [`exclusive_task`] and
 /// [`exclusive_node`] make one; a test that builds its task itself writes
 /// `ExclusiveClosure(Box::new(|ctx, input| …))`.

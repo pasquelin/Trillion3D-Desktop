@@ -58,8 +58,8 @@ impl GpuBackend for MetalBackend {
 }
 
 /// The identity and the profile of an adapter the boundary read. A name longer than
-/// `name.max_bytes` is cut and marked before it is interned, the adapter kept
-/// (`010-carte-graphique/amendements/024-ce-que-le-conducteur-a-tranche-pendant-gpu-metal-accords.md` line 2): only a full table of names refuses it.
+/// `name.max_bytes` is cut and marked before it is interned, the adapter kept:
+///only a full table of names refuses it.
 fn adapter_info(read: &bridge::AdapterInfo) -> Result<GpuAdapterInfo, GpuError> {
     let name = intern_adapter_name(&read.name).map_err(|error| GpuError::NameRefused {
         what: "the name of an adapter",
@@ -165,8 +165,8 @@ fn family_name(family: Option<bridge::AppleFamily>) -> &'static str {
 /// its cell, the links of Metal 4 only on an adapter that takes Metal 4, but for what its family
 /// lacks: the 64-bit atomics, whole from Apple9 on (§3.5, table of paths); the session of a
 /// headset, whose option the realization does not take; the copies into and out of a texture of
-/// depth, which the boundary does not carry before its states of depth (`docs/design/gpu.md`
-/// `010-carte-graphique/amendements/022-ce-que-les-ajouts-du-premier-temps-de-metal-l1-ont-tranche.md` line 6), until `metal-L2` opens them.
+/// depth, which the boundary does not carry before its states of depth (`docs/design/gpu.md`),
+///until `metal-L2` opens them.
 fn links_of(read: &bridge::AdapterInfo) -> [LinkSet; Technique::COUNT] {
     Technique::ALL.map(|technique| {
         let lacks = match technique {
@@ -192,7 +192,7 @@ fn links_of(read: &bridge::AdapterInfo) -> [LinkSet; Technique::COUNT] {
 }
 
 /// The step of the offset in the buffer of a copy from a texture to a buffer, the one the
-/// boundary checks (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 2).
+/// boundary checks.
 const TEXTURE_TO_BUFFER_STEP: u32 =
     t3dd_base::exact_u32_of_u64(bridge::APPLE_TEXTURE_TO_BUFFER_ALIGNMENT);
 
@@ -204,12 +204,11 @@ const COLOR_TARGETS: u32 = {
 };
 
 /// Fixed (standard): the step of the offset of a copy from a buffer to a texture and of its
-/// rows, under Metal: the texel alone, which the format gives (*Metal Feature Set Tables*;
-/// `010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 2).
+/// rows, under Metal: the texel alone, which the format gives (*Metal Feature Set Tables*;).
 const TEXEL_STEP_ALONE: u32 = 1;
 
 /// The profile of an adapter: the Metal column, its family, its links, its memory and the
-/// limits the boundary reads (`010-carte-graphique/amendements/020-le-second-temps-de-metal-l1-reserves-d-image-copies-reveil.md` line 8). A GPU of Apple renders
+/// limits the boundary reads. A GPU of Apple renders
 /// by tiles; one without an Apple family is a card of a Mac with an Intel processor under macOS,
 /// which renders at once, and a GPU of Apple under its floor elsewhere. Metal has no heap of
 /// descriptors: its size is none.
@@ -237,8 +236,7 @@ fn profile_of(read: &bridge::AdapterInfo) -> CapabilityProfile {
             copy_row_pitch_align_bytes: TEXEL_STEP_ALONE,
             color_targets: COLOR_TARGETS,
             // The encoder of a pass sets the depth, the faces and the bias, but no command of a
-            // tape carries them yet: none is folded out of the key of a pipeline
-            // (`010-carte-graphique/amendements/066-ce-que-shaders-et-pipelines-md-demande-a-la-couche-gpu-g-s1.md` line 2 (c)).
+            // tape carries them yet: none is folded out of the key of a pipeline.
             dynamic_states: DynamicStates::NONE,
         },
     }
@@ -292,8 +290,8 @@ mod tests {
         assert_eq!(listed.profile.family, "mac2");
     }
 
-    /// `the_profile_says_the_steps_of_the_copies_of_texels` (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md`
-    /// line 2): the offset of a copy from a texture on the step the boundary checks, the other
+    /// `the_profile_says_the_steps_of_the_copies_of_texels`:
+    /// the offset of a copy from a texture on the step the boundary checks, the other
     /// offset and the rows on the texel alone; the step of a slice of the upload ring a multiple of
     /// the offset of a copy to a texture, a slice being its source. Fault seen failing: the step
     /// from a texture left at 1, a copy at one texel passes the layer and the boundary refuses it.
@@ -328,7 +326,7 @@ mod tests {
         assert_eq!(listed.profile.family == "mac2", macos);
     }
 
-    /// `only_a_gpu_of_apple_renders_by_tiles` (`docs/design/gpu.md` §3.6, `010-carte-graphique/amendements/022-ce-que-les-ajouts-du-premier-temps-de-metal-l1-ont-tranche.md` line 9
+    /// `only_a_gpu_of_apple_renders_by_tiles` (`docs/design/gpu.md` §3.6
     /// (a)): an adapter of an Apple family renders by tiles; one without, under macOS a card of
     /// Intel or AMD, at once. Fault posed: every adapter of Metal said to render by tiles, the
     /// test falls under macOS.
@@ -433,8 +431,7 @@ mod tests {
         fn gap(&mut self, _: &t3dd_journal::JournalGap) {}
     }
 
-    /// `the_floor_line_holds_every_metal_verdict` (`010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md` line 8 (e),
-    /// `010-carte-graphique/amendements/023-ce-que-gpu-metal-accords-a-trouve-la-borne-des-cases-d-image.md` and `010-carte-graphique/amendements/024-ce-que-le-conducteur-a-tranche-pendant-gpu-metal-accords.md` line 2): for each pair (`missing`, `reason`) an adapter of Metal may
+    /// `the_floor_line_holds_every_metal_verdict`: for each pair (`missing`, `reason`) an adapter of Metal may
     /// be refused with, the record of the verdict `say_refused_adapter` writes, read in the
     /// history of the journal, is whole (no value cut, none dropped); a name of 256 bytes goes in
     /// its own record, interned cut at a character and marked; a record of another site that

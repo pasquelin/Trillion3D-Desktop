@@ -283,18 +283,18 @@ pub(crate) enum NativeObject {
     BufferView { case: u32 },
     /// The anchor of a heap: no object, only the count of the resources placed in it.
     HeapAnchor,
-    /// A texture of the layer of a surface on the path `compose`, inscribed by its surface
-    /// (`010-carte-graphique/amendements/016-la-forme-de-la-surface-et-le-contrat-que-sa-realisation.md` line 16 (b)): named by a batch as any texture, a render
+    /// A texture of the layer of a surface on the path `compose`, inscribed by its surface:
+    ///named by a batch as any texture, a render
     /// target only. The layer makes it and the boundary never destroys it: its slot holds one
     /// count of it. Counted against no limit of the device, and never in the residency set of the
     /// device (under Metal 4, the layer's own set holds the images of the layer, P180). No view of
     /// it is made: a view would name it past the presentation of its image.
     LayerTexture(TextureObject),
-    /// A pipeline of render (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 3 (a)).
+    /// A pipeline of render.
     RenderPipeline(crate::pipeline::RenderPipelineObject),
     /// A pipeline of compute.
     ComputePipeline(crate::pipeline::ComputePipelineObject),
-    /// A state of depth and stencil (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 3 (b)).
+    /// A state of depth and stencil.
     DepthStencil(crate::depth_stencil::DepthStencilObject),
 }
 
@@ -581,8 +581,7 @@ pub struct NewHeap {
 
 impl NewHeap {
     /// The bytes Metal made for the heap (`allocatedSize`, read once at its making): at least the
-    /// bytes asked, Metal rounding the size of a heap (`010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md` line 8
-    /// (d)).
+    /// bytes asked, Metal rounding the size of a heap.
     pub fn bytes(&self) -> u64 {
         self.made_bytes
     }
@@ -828,7 +827,7 @@ pub(crate) fn place_texture(
 }
 
 /// Fixed (structure): the bindings a pass poses at its start: the resources, the samplers, the
-/// push data (`010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md` line 4 (c)).
+/// push data.
 const PASS_BINDINGS: usize = 3;
 
 /// The table of resources the shaders read by index (§3.7, Metal 4: a buffer of identifiers),
@@ -862,13 +861,13 @@ pub(crate) struct BindTable {
     neutral_buffer_object: SharedBuffer,
     /// The block of push data a pass binds until a block is bound: [`PUSH_DATA_HIGHEST`]
     /// bytes of zeros, made at the opening, which no case names and nothing writes, so that no
-    /// pipeline reads past it whatever the size of the neutral buffer (`010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md` line 4 (d)).
+    /// pipeline reads past it whatever the size of the neutral buffer.
     push_zero: SharedBuffer,
     /// Its address on the GPU.
     push_zero_address: u64,
     /// The block of samplers a pass binds until the table of the samplers exists:
     /// [`SAMPLER_SLOTS_LOWEST`] cases of zeros, made at the opening, which no case names and
-    /// nothing writes, whatever the size of the neutral buffer (`010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md` line 4 (e)).
+    /// nothing writes, whatever the size of the neutral buffer.
     sampler_zero: SharedBuffer,
     /// Its address on the GPU.
     sampler_zero_address: u64,
@@ -951,8 +950,8 @@ impl BindTable {
 
     /// What a pass of render or of compute binds at its start (§3.7, P138), the buffer and its
     /// address: at the binding of the resources, the buffer of the cases; at the binding of the
-    /// samplers until the table of the samplers exists (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 3
-    /// (c)), the block of zeros of [`SAMPLER_SLOTS_LOWEST`] cases; at the binding of the push data
+    /// samplers until the table of the samplers exists,
+    /// the block of zeros of [`SAMPLER_SLOTS_LOWEST`] cases; at the binding of the push data
     /// until a block is bound, the block of zeros of [`PUSH_DATA_HIGHEST`] bytes.
     pub(crate) fn pass_bindings(
         &self,
@@ -1334,7 +1333,7 @@ mod tests {
         }
     }
 
-    /// `pass_binds_blocks_of_zeros_of_their_own` (`010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md` line 4 (d) and (e); 15 of the third
+    /// `pass_binds_blocks_of_zeros_of_their_own` ((e); 15 of the third
     /// round): with a neutral buffer smaller than both, a pass binds at the samplers a block of
     /// zeros of [`SAMPLER_SLOTS_LOWEST`] cases, and at the push data one of
     /// [`PUSH_DATA_HIGHEST`] bytes, neither the neutral buffer. Fault seen failing: the neutral

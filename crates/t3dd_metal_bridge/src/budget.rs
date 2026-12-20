@@ -1,5 +1,4 @@
-//! The memory of the card, as Metal says it (F25, `010-carte-graphique/amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md` line 211,
-//! `010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md` line 3): the budget the system recommends to the device, and what the device holds
+//! The memory of the card, as Metal says it (F25): the budget the system recommends to the device, and what the device holds
 //! now. Two safe messages of the binding, read at the service point, never in an image.
 
 use objc2_metal::MTLDevice;

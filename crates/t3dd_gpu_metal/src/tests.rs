@@ -36,8 +36,7 @@ use t3dd_topology::test_support::one_level_machine;
 use crate::device::MetalDevice;
 use crate::table::{BufferShape, Found, Native};
 
-// Bounds of time on the card, the brake of the boundary built with the debug assertions alone
-// (`010-carte-graphique/amendements/030-l-essai-presents-alone-give-their-reserves-back-sur-la-carte.md` line 6).
+// Bounds of time on the card, the brake of the boundary built with the debug assertions alone.
 #[cfg(debug_assertions)]
 mod stop_in_slices;
 // The drawing and the compute through the layer: the aids the sealed tests share, the check of the
@@ -92,7 +91,7 @@ pub(crate) const AFTER_COPY: SyncCut = SyncCut::Stages {
 
 /// `chosen`, the adapter `auto` chose, or `None` when no adapter of this machine meets the floor,
 /// said on the error output as the tests of the boundary say it: a test of the card is then
-/// skipped, never failed (`010-carte-graphique/amendements/022-ce-que-les-ajouts-du-premier-temps-de-metal-l1-ont-tranche.md` line 2 (b)).
+/// skipped, never failed.
 fn skipped_without_card<T>(chosen: Result<T, GpuError>) -> Option<T> {
     match chosen {
         Ok(chosen) => Some(chosen),
@@ -463,7 +462,7 @@ fn a_read_back_skipped_reads_unwritten() {
     drop((reads, abandoned));
 }
 
-/// `readback_slots_start_on_the_texture_copy_step` (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 2):
+/// `readback_slots_start_on_the_texture_copy_step`:
 /// on the card, a ring of three cases a texel past a row of a reading, then a reading of one texel
 /// into each: each arrives, the boundary refusing a copy from a texture into a case that starts
 /// off the step of its offset. Fault seen failing: the step of the cases of the boundary at 4, the
@@ -575,7 +574,7 @@ fn a_refused_pass_clears_nothing(refused_format: TextureFormat, refused_usage: T
     );
 }
 
-/// `a_pass_past_the_colour_targets_clears_nothing` (P40; `010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md` line
+/// `a_pass_past_the_colour_targets_clears_nothing` (P40
 /// 4): a pass of nine colour attachments, the first eight valid, is a fault, and none of them is
 /// cleared, read back. Fault posed: the bound taken away, the first eight cleared, the test
 /// fails.
@@ -621,8 +620,8 @@ fn a_pass_past_the_colour_targets_clears_nothing() {
     );
 }
 
-/// `a_row_step_past_the_largest_side_is_a_fault_before_a_blocked_path` (P53; `docs/design/gpu.md`
-/// `010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md` line 5): a copy of rows into a texture of depth, a path blocked, whose step is a
+/// `a_row_step_past_the_largest_side_is_a_fault_before_a_blocked_path` (P53; `docs/design/gpu.md`):
+///a copy of rows into a texture of depth, a path blocked, whose step is a
 /// texel past a row of the largest side, is a fault `gpu.out_of_bounds`, not the path blocked.
 /// Fault posed: the check taken away, or the limit left at the widest number, the copy says
 /// `gpu.path_blocked`, the test fails.
@@ -670,8 +669,8 @@ fn a_row_step_past_the_largest_side_is_a_fault_before_a_blocked_path() {
     );
 }
 
-/// `the_copies_of_a_depth_texture_are_blocked_under_metal` (`010-carte-graphique/amendements/022-ce-que-les-ajouts-du-premier-temps-de-metal-l1-ont-tranche.md`
-/// line 6): on the card, `depth_texture_copy` and `depth_texture_read` are blocked, not carried,
+/// `the_copies_of_a_depth_texture_are_blocked_under_metal`:
+/// on the card, `depth_texture_copy` and `depth_texture_read` are blocked, not carried,
 /// until `metal-L2`. Fault posed: a lack taken out of `links_of`, its state taken, the test fails.
 #[test]
 fn the_copies_of_a_depth_texture_are_blocked_under_metal() {
@@ -821,8 +820,8 @@ fn a_copy_into_a_part_of_a_texture_checks_its_rows_first() {
     }
 }
 
-/// `a_copy_of_rows_into_a_depth_texture_is_a_blocked_path` (`010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md`
-/// line 6, `010-carte-graphique/amendements/022-ce-que-les-ajouts-du-premier-temps-de-metal-l1-ont-tranche.md` line 6): a copy of rows into a texture of depth is a path blocked named
+/// `a_copy_of_rows_into_a_depth_texture_is_a_blocked_path`:
+/// a copy of rows into a texture of depth is a path blocked named
 /// `depth_texture_copy`; a copy out of one, into a buffer, a slot or another texture of depth, a
 /// path blocked named `depth_texture_read`; each only once its faults are checked: the same copy
 /// without its use is a fault. Fault posed: the depth refused by `copy_uses`, the first copy
@@ -928,7 +927,7 @@ fn a_copy_of_rows_into_a_depth_texture_is_a_blocked_path() {
 /// region, its use `copy_source`, its format. Fault posed: the format checked first, and the test
 /// falls. The two checks of the encoding that come after (the step of the rows, the case of the
 /// ring) are out of reach of a tape recorded: the recording computes the step and checks the
-/// case (`010-carte-graphique/amendements/022-ce-que-les-ajouts-du-premier-temps-de-metal-l1-ont-tranche.md` line 9 (d)); the encoding keeps them as a defense.
+/// case; the encoding keeps them as a defense.
 #[test]
 fn a_read_of_a_texture_says_its_faults_in_the_order_of_the_reference() {
     let Some(mut card) = Card::open() else {
@@ -984,7 +983,7 @@ fn a_read_of_a_texture_says_its_faults_in_the_order_of_the_reference() {
 /// where it names a buffer, are each skipped at fault by the refusal of the reference, a range or
 /// a place outside its resource (`OUTSIDE_ITS_RESOURCE`); each read as its command names it
 /// holds. Fault seen failing: a misuse of the layer in its own words (`gpu.usage_mismatch`), as
-/// Metal answered before `010-carte-graphique/amendements/055-la-commande-sautee-a-l-encodage-un-seul-type.md` line 2 bis.
+/// Metal answered before.
 #[test]
 fn a_handle_of_another_sort_is_refused_as_on_the_reference() {
     let Some(mut card) = Card::open() else {
@@ -1334,7 +1333,7 @@ fn a_switch_back_to_a_retired_ring_is_refused() {
     assert!(metal.upload_write(0, 1, &mut |_| {}).is_ok());
 }
 
-/// `a_heap_footprint_is_what_metal_makes` (`010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md` line 8 (d), amendment
+/// `a_heap_footprint_is_what_metal_makes` (amendment
 /// 25 line 1), through the layer: for heaps of one byte, a page less one, a page more one and
 /// 64 MiB more one, the footprint is the bytes Metal made, the budget takes them and gets them back
 /// at the release, and no heap is made past its footprint. Fault seen failing: the footprint
@@ -1381,8 +1380,8 @@ fn heap_desc(bytes: u64) -> HeapDesc {
     }
 }
 
-/// `a_heap_creation_sleeps_while_the_service_point_is_held` (`010-carte-graphique/amendements/022-ce-que-les-ajouts-du-premier-temps-de-metal-l1-ont-tranche.md`
-/// line 7): a thread holds the service point for 200 ms, another makes a heap: the heap is made
+/// `a_heap_creation_sleeps_while_the_service_point_is_held`:
+/// a thread holds the service point for 200 ms, another makes a heap: the heap is made
 /// at most two slices after the point comes back, and the time a loaded machine takes to run a
 /// thread woken; the wait turns at most once per slice of the time it really waited, and twice
 /// more. Fault posed: the wait that yields instead of sleeping, thousands of turns, the test
@@ -1435,7 +1434,7 @@ fn a_heap_creation_sleeps_while_the_service_point_is_held() {
     );
 }
 
-/// `a_heap_dropped_before_its_residency_comes_back` (`010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md` line 1):
+/// `a_heap_dropped_before_its_residency_comes_back`:
 /// a panic between the making of a heap and its residency gives the heap back to its device at
 /// once, its count of heaps with it: every heap of `gpu.objects.max_heaps` is made after. Fault
 /// posed: the guard taken away, the heap counted for ever, the last creation refused by
@@ -1739,7 +1738,7 @@ fn refusals_say_what_only_their_caller_knows() {
     );
 }
 
-/// `a_refusal_without_its_caller_names_no_value` (`010-carte-graphique/amendements/022-ce-que-les-ajouts-du-premier-temps-de-metal-l1-ont-tranche.md` line 9 (a)): a
+/// `a_refusal_without_its_caller_names_no_value`: a
 /// full table, an unknown queue and an exhausted reservoir refused by the boundary are said
 /// without a size, a rank or a table when no call says them, and with them by the call that
 /// knows them. Fault posed: `refusal` saying a full table with a size made up, the test falls.
@@ -1911,7 +1910,7 @@ fn never_reached(device: &GpuDevice) -> [NativeWait; 1] {
     }]
 }
 
-/// `a_cut_wait_returns_at_once` (`010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md` line 8 (c)), the form of the
+/// `a_cut_wait_returns_at_once`, the form of the
 /// reference: a deadline of a minute, cut from another thread: `Cut` within a second; a cut with
 /// no wait in progress: the next wait, and each one after, returns `Cut` at once. Fault posed: a
 /// cut the wait does not read (its mark posed without the bell, or never read), the wait lasts
@@ -1942,7 +1941,7 @@ fn a_cut_wait_returns_at_once() {
     assert!(started.elapsed() < WOKEN_WITHIN, "{:?}", started.elapsed());
 }
 
-/// `a_wake_wait_returns_at_once` (`010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md` line 8 (c)): a wake from
+/// `a_wake_wait_returns_at_once`: a wake from
 /// another thread ends a wait of a minute: `Woken` within a second; a wake with no wait in
 /// progress: the one next wait returns `Woken`, the one after waits for its deadline. Fault
 /// posed: the wake kept after it is read, the second wait returns `Woken`, the test fails.
@@ -1976,8 +1975,8 @@ fn a_wake_wait_returns_at_once() {
     );
 }
 
-/// `a_second_waiter_arms_then_the_bound_thread_takes_its_notification` (`docs/design/gpu.md`
-/// `010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md` line 10 (c)): the watcher bound to this thread, a wait from another thread reads
+/// `a_second_waiter_arms_then_the_bound_thread_takes_its_notification` (`docs/design/gpu.md`):
+///the watcher bound to this thread, a wait from another thread reads
 /// the values, arms the notification of the next value of the main queue, then is refused at its
 /// sleep: `Woken` at once, its notification armed. Once that value is reached, the notification
 /// wakes the bound thread, which takes it and arms its own value, the one after, again; that one
@@ -2126,7 +2125,7 @@ fn metal_watch_wakes_on_first_queue() {
     );
 }
 
-/// `a_late_feedback_never_spins_the_watcher` (`010-carte-graphique/amendements/027-la-surface-et-la-premiere-fenetre-de-metal-l1-coupure.md` line 6, amendment
+/// `a_late_feedback_never_spins_the_watcher` (amendment
 /// 28 line 2), on Metal 4 (skipped under Metal 3, which has no return): a value submitted and
 /// reached by the event of its queue, the floor of the returns held under it on the side of the
 /// realization; during the hold, at most two turns of the wait, and the value awaited at a return
@@ -2203,8 +2202,8 @@ fn a_late_feedback_never_spins_the_watcher() {
     );
 }
 
-/// `background_wait_on_its_own_queue_begins_with_a_cut` (`010-carte-graphique/amendements/027-la-surface-et-la-premiere-fenetre-de-metal-l1-coupure.md` line
-/// 1 (g), `010-carte-graphique/amendements/028-le-second-temps-de-metal-l1-une-part-partagee.md` line 3), on Metal 4 and on Metal 3 forced: a background submission on a
+/// `background_wait_on_its_own_queue_begins_with_a_cut`,
+/// on Metal 4 and on Metal 3 forced: a background submission on a
 /// logical queue folded on the main queue (the main queue itself when none is), its first command
 /// a copy, waiting for a value of the main queue; its first pass begins with a cut, which the
 /// boundary lets the wait go for: the waits kept on their own queue stay at zero. Fault seen
@@ -2272,7 +2271,7 @@ fn background_wait_on_its_own_queue_begins_with_a_cut() {
     }
 }
 
-/// `export_after_a_fresh_ring_is_read_whole` (`010-carte-graphique/amendements/027-la-surface-et-la-premiere-fenetre-de-metal-l1-coupure.md` line 7): a
+/// `export_after_a_fresh_ring_is_read_whole`: a
 /// hundred reads of a texture, each by a ring made fresh, recorded and submitted as soon as the
 /// realization says the ring may be named (`ReadbackRing::is_ready`, its `ring_ready`), the way
 /// the read of a tool does, its only waits the service points it asks while the ring is not
@@ -2345,7 +2344,7 @@ const OWED_FILL_BYTES: u64 = 16 << 20;
 /// The images each path of `a_cut_owed_orders_the_next_image` plays.
 const OWED_ROUNDS: u8 = 32;
 
-/// `a_cut_owed_orders_the_next_image` (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 1 (g)), on the
+/// `a_cut_owed_orders_the_next_image`, on the
 /// card, Metal 4 and Metal 3: image N fills a large buffer, then cuts towards the copies at the
 /// end of its tape; image N + 1 reads the last word of the buffer back. The word read is right,
 /// thirty-two rounds, and the cuts a tape begins with the realization wrote rise by one at each
@@ -2590,8 +2589,7 @@ impl Folded {
     }
 }
 
-/// `folded_queue_wait_orders_the_tape_that_waits` (`010-carte-graphique/amendements/027-la-surface-et-la-premiere-fenetre-de-metal-l1-coupure.md` line 1 (g),
-/// `010-carte-graphique/amendements/028-le-second-temps-de-metal-l1-une-part-partagee.md` line 4: render and copy here; its cases of compute, which read the sealed test
+/// `folded_queue_wait_orders_the_tape_that_waits` (: render and copy here; its cases of compute, which read the sealed test
 /// shaders, in the test of the same name of `sealed_tests`), on the card,
 /// Metal 4 and Metal 3, the compute queue folded on the main one, `Main` waiting for the
 /// submission of `Compute` of the image, its tapes pushed first: (a) render then copy, the queue
@@ -2657,13 +2655,13 @@ fn folded_queue_wait_orders_the_tape_that_waits() {
 /// buffers, a copy of rows into a texture, a read back, each encoded (none skipped, the read
 /// comes back written), their submission, the value read, a wait reached; then the reading
 /// taken (`read_slot`), and a region of the upload ring opened again and a slice written into it
-/// (`open_upload_region`, `upload_write`; `010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md` line 9).
+/// (`open_upload_region`, `upload_write`).
 ///
 /// With debug assertions on, `objc2` checks the signature of every message it sends, and that
 /// check allocates for a message that takes a structure (a size, an origin, a colour): what is
 /// counted then is `objc2`'s, the submission's one included. As the test of the boundary, it runs
-/// without them, in the step `bridge-alloc` of `tools/check.sh`, under the profile of that name
-/// (`010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md` lines 8 (a) and 9); run with debug assertions on, it falls
+/// without them, in the step `bridge-alloc` of `tools/check.sh`, under the profile of that name;
+///run with debug assertions on, it falls
 /// rather than count nothing.
 #[test]
 #[ignore = "run by the step bridge-alloc of tools/check.sh, without debug assertions"]
@@ -2815,7 +2813,7 @@ fn a_background_round_allocates_nothing() {
     assert_eq!(counted.count_total, 0, "the allocations of an upload");
 }
 
-/// `a_test_without_a_card_says_skipped` (`010-carte-graphique/amendements/022-ce-que-les-ajouts-du-premier-temps-de-metal-l1-ont-tranche.md` line 2 (b)): an
+/// `a_test_without_a_card_says_skipped`: an
 /// adapter absent, as `auto` finds it on a machine without a card at the floor, gives `None` and
 /// the line "skipped", never a panic.
 #[test]
@@ -2828,7 +2826,7 @@ fn a_test_without_a_card_says_skipped() {
     assert_eq!(skipped_without_card(absent), None);
 }
 
-/// `metal_memory_says_what_the_card_holds` (`010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md` line 3): through the
+/// `metal_memory_says_what_the_card_holds`: through the
 /// layer, `gpu.memory.status` reads what the card holds under Metal; a buffer of 16 MiB of its own
 /// (`gpu.heap.dedicated_min_bytes` at its low bound, its share at 1) raises it by at least 16 MiB,
 /// and it comes down by as much at the latest at the service point that gives the buffer back.
@@ -2880,8 +2878,8 @@ fn metal_memory_says_what_the_card_holds() {
     );
 }
 
-/// `own_allocation_ready_is_noted_by_its_service_point` (`010-carte-graphique/amendements/027-la-surface-et-la-premiere-fenetre-de-metal-l1-coupure.md` line
-/// 2 (a)): a texture of its own allocation, read `AwaitingResidency`; the service point that
+/// `own_allocation_ready_is_noted_by_its_service_point`:
+/// a texture of its own allocation, read `AwaitingResidency`; the service point that
 /// makes it ready says so (`made_ready`) and leaves it `Ready`; the next one says nothing; a ring
 /// of reading back made alone says nothing either. Faults seen failing: the note never set; every
 /// addition setting it.
@@ -2928,7 +2926,7 @@ fn own_allocation_ready_is_noted_by_its_service_point() {
     assert_eq!(device.destroy(DeviceObject::Texture(texture)), Ok(()));
 }
 
-/// `the_native_table_follows_the_epochs` (`010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md` line 9 (d)), on the
+/// `the_native_table_follows_the_epochs`, on the
 /// card: the reading of the table of the native objects (`native_table` of `gpu.status`) says the
 /// capacity of the table of the boundary, its slots spent and the epoch it reached; that epoch
 /// rises after a retirement and service points, and a reading says the epoch the boundary reached
@@ -2990,7 +2988,7 @@ fn a_refused_service_point_leaves_its_resources_to_the_next() {
     assert_eq!(awaiting.load(Ordering::SeqCst), 0, "said once");
 }
 
-/// `the_realization_says_which_display_it_drives` (`010-carte-graphique/amendements/049-le-crochet-d-essai-d-un-appareil-sans-veilleur.md`): under
+/// `the_realization_says_which_display_it_drives`: under
 /// macOS, the device answers through the layer what the boundary asks the system, display by
 /// display, rather than leaving the answer to the displays of the listing, empty under Metal: a key
 /// no display has and the null display are driven by none. Fault seen failing: the realization
@@ -3019,8 +3017,7 @@ fn submitted_on_main(device: &GpuDevice) -> u64 {
         .map_or(0, |entry| entry.submitted)
 }
 
-/// `default_metal_device_refuses_a_missing_cut` (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 16 (a),
-/// `010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` line 7): a device opened with the defaults, Metal 4 and Metal 3, refuses an image
+/// `default_metal_device_refuses_a_missing_cut`: a device opened with the defaults, Metal 4 and Metal 3, refuses an image
 /// whose second pass reads on the main queue a buffer the first wrote without the cut of the
 /// copies at its border: nothing submitted. The same image with the cut is submitted. The refusal
 /// comes from the boundary, through `submit_declared` and the translation of the entry. Fault
@@ -3144,7 +3141,7 @@ fn tracked_folded(api: t3dd_gpu::MetalApi) -> DeviceOptions {
 }
 
 /// `a_head_cut_counts_as_the_border_cut` and the folded side of
-/// `verifier_sees_a_folded_wait_forgotten` (`010-carte-graphique/amendements/078-le-verificateur-strict-fin-de-gpu-l5-depot-de-fond-faits.md`), on the card,
+/// `verifier_sees_a_folded_wait_forgotten`, on the card,
 /// Metal 4 and Metal 3, the verifier on and the compute queue folded by the options: the compute
 /// queue fills a buffer, the main queue copies it in a tape without a cut of its own, waiting for
 /// the compute queue in this image. The plan marks its head and declares the wait on the folded

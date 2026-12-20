@@ -1,4 +1,4 @@
-//! The answers that flatten a reading of the scheduler (`005-ordonnanceur-de-taches/amendements/069-les-lectures-d-un-nud-et-d-une-voie-tenues-une-fois.md`) keep the
+//! The answers that flatten a reading of the scheduler keep the
 //! form they had when they wrote every field themselves: the same schema, documentation
 //! included, the same fingerprint, the same JSON for the same values. Each form is kept in
 //! `forms/`: the form of the structures as `develop` held them at `c1b2614e5`, before the

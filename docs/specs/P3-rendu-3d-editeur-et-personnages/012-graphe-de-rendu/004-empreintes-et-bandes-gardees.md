@@ -155,8 +155,8 @@ bloc a donc, à chaque image, **une adresse dans l'anneau** (`ImageBlockAddress`
 4. reçoit la forme liée à son point de service et la dépose (`add_stage`), ou la remplace
    (`replace_graph`, demande F1).
 
-La reprise d'une faute de la liste des bandes reste celle de `gpu.md` amendement [`047-ce-que-le-code-de-gpu-porte-image-a-appris-de-15-46`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/047-ce-que-le-code-de-gpu-porte-image-a-appris-de-15-46.md) et de
-`presentation.md` amendement [`023-comment-present-pose-ses-etages-et-atteint-l-appareil`](../../P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/amendements/023-comment-present-pose-ses-etages-et-atteint-l-appareil.md) ligne 5 : le premier nœud de l'image qui touche la case est ici
+La reprise d'une faute de la liste des bandes reste celle de et de
+le premier nœud de l'image qui touche la case est ici
 `GatherTapesTask`, qui la prend par `take_for_new_image`.
 
 **La vue 3D de l'éditeur** (`editeur.md` §3.10, pas 10). Le renderer contribue, à la sortie de la

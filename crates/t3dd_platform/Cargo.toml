@@ -107,7 +107,7 @@ libtest-mimic = { workspace = true }
 t3dd_platform = { path = ".", features = ["test-support"] }
 
 # The two tests of the loop that need the real loop of winit on the main thread, without the
-# harness (`011-affichage-a-l-ecran-et-latence/amendements/022-ce-que-le-code-de-fenetre-l1-a-demande-et-que-le-design.md` point 9): built with the option of the tests only, and run
+# harness: built with the option of the tests only, and run
 # only when `T3DD_WINDOW_LOOP_TESTS=1` asks it, on a machine with a screen; otherwise said ignored.
 [[test]]
 name = "winit_wait"

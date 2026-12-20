@@ -184,8 +184,7 @@ fn module_status_reads_the_host() -> Outcome {
     assert_eq!(before, HostStatus::default());
     ask(&host, "top_part", true, 4)?;
     // The pass applies the request: the generation wanted rises; no scheduler is given, so the
-    // switch-on fails there, which asks a set without it: the generation wanted rises again
-    // (`001-socle-du-moteur-et-reglages/amendements/049-le-nud-s3-et-la-facade-pour-les-valeurs-qui-attendent.md` point 3b (d)).
+    // switch-on fails there, which asks a set without it: the generation wanted rises again.
     let mut world = world()?;
     let mut ctx = ServiceContext::main(&mut world);
     serve(&mut host, &mut ctx);

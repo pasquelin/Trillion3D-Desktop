@@ -419,8 +419,7 @@ pub(crate) struct RetireStatus {
     pub(crate) exhausted_slots: u32,
 }
 
-/// The epochs of the device, as `gpu.status` says them (`010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md` line
-/// 2).
+/// The epochs of the device, as `gpu.status` says them.
 #[t3dd_command::command_result]
 #[reflect(name = "gpu.epochs_status", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -618,7 +617,7 @@ pub(crate) struct GpuState {
 }
 
 /// The devices of the module `gpu` in a world, each by its number in the module and a weak
-/// reference that keeps nothing alive (`010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md` line 4): what
+/// reference that keeps nothing alive: what
 /// `module_devices` gives. A concrete type, read from the state of the module, without an
 /// allocation; one device today, several with the lot of the several GPUs.
 #[derive(Debug)]
@@ -939,7 +938,7 @@ mod tests {
     use crate::queue::QueueRole;
     use crate::retire::tests::device;
 
-    /// `native_table` of `gpu.status` (`010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md` line 9 (d)), on the
+    /// `native_table` of `gpu.status`, on the
     /// reference: its slots, none spent, no epochs. Fault seen failing: the field not filled,
     /// the command says 0 slots.
     #[test]
@@ -958,7 +957,7 @@ mod tests {
         );
     }
 
-    /// `timing` of `gpu.status` (`010-carte-graphique/amendements/074-le-temps-de-la-carte-contrat-etalonnage-appariement.md` line 5): the size of the
+    /// `timing` of `gpu.status`: the size of the
     /// history of the ranges, and a ceiling that cuts it said and counted. Fault seen failing:
     /// the cut said by `gpu.timing.get` alone.
     #[test]
@@ -993,7 +992,7 @@ mod tests {
         );
     }
 
-    /// `pools.background` of `gpu.status` (`010-carte-graphique/amendements/030-l-essai-presents-alone-give-their-reserves-back-sur-la-carte.md` line 5 (c)): one
+    /// `pools.background` of `gpu.status`: one
     /// entry per native queue, in their order; at rest, the background reservoir of the main
     /// queue of the reference full, every other queue without one. Fault seen failing: the entries
     /// read on the main queue alone, each queue says its reserves.
