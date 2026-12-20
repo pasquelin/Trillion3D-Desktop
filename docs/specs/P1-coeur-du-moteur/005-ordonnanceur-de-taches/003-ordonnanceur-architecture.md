@@ -195,10 +195,10 @@ l'**affinité** (ci-dessous) qui le fait.
 | conducteur de frame (attaché, `frame.md`) | `Critical` | il décide et lance chaque étape ; un retard chez lui retarde toute la frame |
 | worker de frame | `Critical` | travail de frame ; classe que la documentation d'Apple réserve au travail que l'utilisateur voit (§8) ; le mainteneur a choisi de garder cette classe du système (question 2, DEC-108) : `FixedRealtime` reste un réglage que l'auteur peut prendre, jamais le défaut, même si `prep-ordonnanceur` A la trouve meilleure |
 | thread principal (attaché) | `Critical` (le système le lui donne déjà : relu « interactive » dans l'essai) | boucle d'événements (P2) |
-| worker de service | `auto`, relevé au plancher `task.service_class_floor` ([`064-un-plancher-pour-la-classe-des-ouvriers-de-service-sous`](amendements/064-un-plancher-pour-la-classe-des-ouvriers-de-service-sous.md)) : sous les systèmes d'Apple, la classe posée est au moins `Economy`, l'utilitaire du système. La règle, avant le plancher : sur une machine qui a des niveaux plus lents, **`Idle` sous macOS, défaut pris en attendant la remesure** (à trancher par la mesure, TM-1 ; §3.25 point 1, §13) : la règle commune le lit dans la mesure faite ; dans le bruit à la remesure, `Economy`, le repli (la combinaison `Idle` pendant qu'une image calcule et `Economy` sinon reste une candidate, seulement là où elle est mesurée) ; ailleurs, `Economy`, conçu, non mesuré ; `Standard` sur une machine d'un seul niveau, où ses workers aident la frame (§3.6) | la documentation d'Apple : utilitaire = équilibre entre réactivité, vitesse et énergie ; arrière-plan = un thread qui peut ne pas tourner du tout pendant longtemps. Mesuré (partie A, machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`, sous charge étrangère) : un thread seul, de quelque classe, tourne aussi vite qu'un interactif tant que la machine n'est pas occupée ; à N = 4, l'utilitaire n'envoie que 7,3 % du service sur les cœurs efficacité, l'arrière-plan 74 % ; la classe exprime donc une intention, et le système place selon la charge. Sur un seul niveau, il n'y a pas de cœurs lents vers lesquels l'orienter, et une classe basse le ralentirait quand il aide la frame |
+| worker de service | `auto`, relevé au plancher `task.service_class_floor` ([`064-un-plancher-pour-la-classe-des-ouvriers-de-service-sous`](amendements/064-un-plancher-pour-la-classe-des-ouvriers-de-service-sous.md)) : sous les systèmes d'Apple, la classe posée est au moins `Economy`, l'utilitaire du système. La règle, avant le plancher : sur une machine qui a des niveaux plus lents, **`Idle` sous macOS, défaut pris en attendant la remesure** (à trancher par la mesure, TM-1 ; §3.25 point 1, §13) : la règle commune le lit dans la mesure faite ; dans le bruit à la remesure, `Economy`, le repli (la combinaison `Idle` pendant qu'une image calcule et `Economy` sinon reste une candidate, seulement là où elle est mesurée) ; ailleurs, `Economy`, conçu, non mesuré ; `Standard` sur une machine d'un seul niveau, où ses workers aident la frame (§3.6) ; sous Windows, `Prompt` sur tout nombre de niveaux (« Les workers de service sous Windows », ci-dessous) | la documentation d'Apple : utilitaire = équilibre entre réactivité, vitesse et énergie ; arrière-plan = un thread qui peut ne pas tourner du tout pendant longtemps. Mesuré (partie A, machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`, sous charge étrangère) : un thread seul, de quelque classe, tourne aussi vite qu'un interactif tant que la machine n'est pas occupée ; à N = 4, l'utilitaire n'envoie que 7,3 % du service sur les cœurs efficacité, l'arrière-plan 74 % ; la classe exprime donc une intention, et le système place selon la charge. Sur un seul niveau, il n'y a pas de cœurs lents vers lesquels l'orienter, et une classe basse le ralentirait quand il aide la frame |
 | thread dédié du point d'entrée (`commandes.md`) | `Economy` ; `Prompt` sous Windows | demandé par `commandes.md` §5 : il ne doit pas prendre un cœur performance au repos. Il dort au repos, donc `Prompt` ne coûte rien alors (« Les fils qu'une personne attend », ci-dessous) |
 | worker de l'attente, gardien du temps | `Standard` ; `Prompt` sous Windows | une personne attend leur travail (« Les fils qu'une personne attend », ci-dessous) |
-| travail de fond très long et sans attente de l'utilisateur | reste sur les workers de service, à leur classe (`task.service_class`, relevée au plancher : au moins `Economy` sous les systèmes d'Apple ; `Economy` ailleurs) ; aucun thread n'est posé `Idle` en dehors de cette règle | l'exposé technique d'Apple prévient qu'un thread en arrière-plan peut ne pas tourner du tout pendant longtemps (§8) : c'est pourquoi les workers de frame prennent les pas de fond entre deux exécutions (§3.13) et pourquoi TM-1 se tranche au calme, avec le repli `Economy` dans le bruit |
+| travail de fond très long et sans attente de l'utilisateur | reste sur les workers de service, à leur classe (`task.service_class`, relevée au plancher : au moins `Economy` sous les systèmes d'Apple ; `Prompt` sous Windows ; `Economy` ailleurs) ; aucun thread n'est posé `Idle` en dehors de cette règle | l'exposé technique d'Apple prévient qu'un thread en arrière-plan peut ne pas tourner du tout pendant longtemps (§8) : c'est pourquoi les workers de frame prennent les pas de fond entre deux exécutions (§3.13) et pourquoi TM-1 se tranche au calme, avec le repli `Economy` dans le bruit |
 
 **Les fils qu'une personne attend, système par système.** Une personne attend le travail de trois
 fils : le worker de l'attente (une écriture de réglage), le gardien du temps et le point d'entrée.
@@ -211,23 +211,36 @@ Aucun d'eux ne doit rester sans temps de calcul quand d'autres programmes charge
 | Linux, Android | Partage selon un poids : 110 pour une gentillesse de 10, 335 pour 5, 1 024 pour 0. La part est petite, jamais nulle. | Inchangée : `Standard`, et `Economy` pour le point d'entrée. |
 
 Les fils de l'image gardent `Critical`. Sous Windows, ils passent donc toujours avant `Prompt`.
-Les trois défauts viennent d'une règle qui lit le fait `os` : `task.waited_class`,
+Ces trois défauts viennent d'une règle qui lit le fait `os` : `task.waited_class`,
 `task.timekeeper_class` et `task.dedicated_class.link`. Sans registre, l'ordonnanceur applique la même règle.
 L'ordonnanceur ne pose jamais la politique `SCHED_IDLE` de Linux, plus basse qu'une gentillesse de 19.
 
-**Limite sous Windows.** Les workers de service y restent à `Economy` (`THREAD_PRIORITY_LOWEST`).
-Sous une longue charge, une tâche de service n'y avance que par les relèvements du système. C'est aussi
-le cas d'un travail attendu qui revient aux workers de service, et d'un arrêt qui attend leur tâche.
-Les monter à `Prompt` supprimerait le worker de l'attente : la règle `service_class_not_below` n'en crée
-pas quand le service n'est pas plus bas que lui. Une écriture de réglage attendrait alors derrière un
-travail long, même sur une machine libre. Un auteur peut faire ce choix : `task.service_class_floor = prompt`.
-Windows est conçu, non mesuré.
+**Les workers de service sous Windows.** Ils prennent aussi `Prompt`, sur tout nombre de niveaux.
+L'arrêt attend la tâche de service en cours. Un travail attendu trop long revient aussi à ces workers.
+Plus bas que la priorité normale, ce fil n'aurait que les relèvements du système. Il garderait aussi
+les verrous du processus qu'il tient : Chromium remonte ses fils à la normale avant leur fin pour cette raison.
+Sous Windows, une priorité basse n'économise pas d'énergie et n'oriente pas vers un type de cœur.
+Le prix : un long travail de fond prend son tour à égalité avec les autres programmes. L'image passe avant.
+Un auteur garde le choix : `task.service_class = economy`.
+
+**Le worker de l'attente à égalité.** La règle `service_class_not_below` ne crée pas de worker de l'attente
+quand le service n'est pas plus bas que lui. Elle a une exception : les deux à `Prompt`. Aucune classe plus
+haute ne reste sous celle de l'image. Le worker de l'attente garde son rôle : il commence le travail
+qu'une personne attend pendant qu'un long travail occupe le service (`waited_worker_gains`).
+
+**La durée d'une famine sous Windows.** Microsoft dit que le système relève un fil prêt, sans publier de délai.
+*Windows Internals* donne environ quatre secondes d'attente avant chaque relèvement, pour un court tour de calcul.
+Une tâche qui calcule une seconde pouvait donc durer des minutes. Windows est conçu, non mesuré.
 
 Essais : `the_threads_of_service_of_a_game_read_a_class_that_keeps_a_core` (chaque fil lit sa propre
-classe) et `a_thread_a_person_waits_for_takes_its_turn_on_every_system` (la règle de chaque système).
+classe), `a_thread_a_person_waits_for_takes_its_turn_on_every_system` (la règle de chaque système),
+`service_class_follows_system_and_levels`, `the_rules_of_each_system_keep_the_waited_worker` et
+`a_waited_worker_at_prompt_runs_beside_a_service_at_prompt` (le worker de l'attente à égalité).
 Sources, lues le 2026-12-20 :
 [Windows, *Scheduling Priorities*](https://learn.microsoft.com/en-us/windows/win32/procthread/scheduling-priorities),
 [Windows, *Priority Boosts*](https://learn.microsoft.com/en-us/windows/win32/procthread/priority-boosts),
+[Windows, *Priority Inversion*](https://learn.microsoft.com/en-us/windows/win32/procthread/priority-inversion),
+[Chromium, `platform_thread_win.cc`](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/base/threading/platform_thread_win.cc),
 [Linux, `sched(7)`](https://man7.org/linux/man-pages/man7/sched.7.html),
 [Linux, table `sched_prio_to_weight`](https://github.com/torvalds/linux/blob/master/kernel/sched/core.c),
 [Apple, classes de qualité de service](https://developer.apple.com/library/archive/documentation/Performance/Conceptual/power_efficiency_guidelines_osx/PrioritizeWorkAtTheTaskLevel.html).

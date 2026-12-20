@@ -915,8 +915,8 @@ fn resolve_all(
 
 /// The waited workers `config` asks with `service` workers of service at `service_class`
 /// (amendment 42 point 5 (f)): none without a worker of service, none asked, or none when the
-/// workers of service are not under `task.waited_class` — a thread more would gain nothing —;
-/// and why, when none.
+/// workers of service are not under `task.waited_class` — a thread more would gain nothing —,
+/// unless both are at `prompt` (`waited_worker_gains`); and why, when none.
 fn waited_of(
     config: &SchedulerConfig,
     service: u32,
@@ -926,7 +926,7 @@ fn waited_of(
         (0, WaitedAbsence::NoServiceWorker)
     } else if config.waited_workers == 0 {
         (0, WaitedAbsence::NoneAsked)
-    } else if service_class.priority() >= config.waited_class.priority() {
+    } else if !crate::commands::waited_worker_gains(config.waited_class, service_class) {
         (0, WaitedAbsence::ServiceNotBelow)
     } else {
         (config.waited_workers, WaitedAbsence::None)
@@ -3992,10 +3992,11 @@ mod tests {
     }
 
     /// A configuration no registry resolved (a test, a bench) has no class of service: the
-    /// scheduler takes the rules the settings derive, on the kind of its host — `standard` on
-    /// one level; with slower levels, `economy` for every kind: a host that plays no image takes
-    /// it on every system, and a host that plays images (or of a kind unknown) takes `idle` under
-    /// macOS, lifted to its floor, `economy` (amendment 64), and `economy` elsewhere.
+    /// scheduler takes the rules the settings derive, on the kind of its host — `prompt` under
+    /// Windows; elsewhere `standard` on one level; with slower levels, `economy` for every kind: a
+    /// host that plays no image takes it on every system, and a host that plays images (or of a
+    /// kind unknown) takes `idle` under macOS, lifted to its floor, `economy` (amendment 64), and
+    /// `economy` elsewhere.
     #[test]
     fn the_default_config_takes_the_rule_of_its_host() {
         use t3dd_base::HostKind;
@@ -4015,9 +4016,14 @@ mod tests {
                 host_kind,
                 ..SchedulerConfig::default()
             };
-            for (topology, expected) in
+            for (topology, elsewhere) in
                 [(&one, ThreadClass::Standard), (&two, ThreadClass::Economy)]
             {
+                let expected = if cfg!(target_os = "windows") {
+                    ThreadClass::Prompt
+                } else {
+                    elsewhere
+                };
                 let resolved =
                     super::resolve_all(&config, &config.worker_rules, topology, 0, u32::MAX);
                 assert_eq!(
@@ -4045,7 +4051,12 @@ mod tests {
         config.waited_class = SchedulerConfig::default().waited_class;
         let waited_class = config.waited_class;
         let scheduler = Scheduler::start(&config, &topology)?;
-        for (waited, expected) in [(false, ThreadClass::Economy), (true, waited_class)] {
+        let service_class = if cfg!(target_os = "windows") {
+            ThreadClass::Prompt
+        } else {
+            ThreadClass::Economy
+        };
+        for (waited, expected) in [(false, service_class), (true, waited_class)] {
             let read = Arc::new(std::sync::OnceLock::new());
             let told = Arc::clone(&read);
             let _task = scheduler.spawn_boxed(

@@ -555,17 +555,19 @@ pub(crate) fn spawn_worker(
     Ok(())
 }
 
-/// Whether the class `read_back` a waited worker read on itself is above `service`, the class
-/// of the workers of service read in the same word (`005-ordonnanceur-de-taches/amendements/042-les-commandes-declarees-interactive-ont-leur-ouvrier.md` point 5 (f)): a class the
-/// system does not let read counts as taken, unless the system refused it (`refused`, as
-/// `take_class_said` says it).
+/// Whether the class `read_back` a waited worker read on itself still gains beside `service`
+/// (`waited_worker_gains`: above it, or both at `prompt`), the class of the workers of service read
+/// in the same word
+/// (`005-ordonnanceur-de-taches/amendements/042-les-commandes-declarees-interactive-ont-leur-ouvrier.md`
+/// point 5 (f)): a class the system does not let read counts as taken, unless the system refused it
+/// (`refused`, as `take_class_said` says it).
 fn waited_class_holds(
     service: t3dd_topology::ThreadClass,
     (read_back, refused): (t3dd_topology::ReadBack, bool),
 ) -> bool {
     match read_back {
         t3dd_topology::ReadBack::Exact(class) | t3dd_topology::ReadBack::Differs(class) => {
-            class.priority() > service.priority()
+            crate::commands::waited_worker_gains(class, service)
         }
         t3dd_topology::ReadBack::NotReadable => !refused,
     }
@@ -4705,6 +4707,34 @@ mod waited_tests {
         assert_eq!(scheduler.worker_counts().waited, 0);
         assert_eq!(waited_place(&scheduler), None);
         assert_eq!(absent(&scheduler), "service_class_not_below");
+        Ok(())
+    }
+
+    /// The workers of service and `task.waited_class` at `prompt`, the highest class under the
+    /// images: the waited worker runs all the same, keeps the class it reads back, and plays the
+    /// work a person waits for while the only worker of service is held by a long one. Fault seen
+    /// failing: the equality at `prompt` refused, the waited step behind the long one.
+    #[test]
+    fn a_waited_worker_at_prompt_runs_beside_a_service_at_prompt() -> Result<(), TaskError> {
+        let (scheduler, _, _) = waited_scheduler(1, |config| {
+            config.service_class = Some(ThreadClass::Prompt);
+            config.max_blocking = Count::Set(2);
+        })?;
+        assert_eq!(scheduler.worker_counts().waited, 1);
+        let log = Log::default();
+        let latch = Arc::new(AtomicBool::new(false));
+        let (held, latch_released) = hold_the_cap_as(&scheduler, &log, &latch, |_| {})?;
+        let waited = spawn_command_steps(
+            &scheduler,
+            Box::new(Probe::new("test.waited", 1, &log)),
+            JobPriority::Interactive,
+        )?;
+        assert!(until(|| ended(&scheduler, waited)));
+        assert!(!ended(&scheduler, held), "the long work was not held");
+        assert_eq!(roles(&log, "test.waited"), ["waited"]);
+        assert_eq!(absent(&scheduler), "");
+        drop(latch_released);
+        assert!(until(|| ended(&scheduler, held)));
         Ok(())
     }
 

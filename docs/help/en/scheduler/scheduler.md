@@ -324,7 +324,7 @@ Every value is a setting of the domain `task`, read and written with `setting.ge
 |---------|---------|-------------------|
 | `task.frame_workers`, `task.service_workers` | the rule of the machine | to leave cores to another program, or to test the game on fewer cores; `auto` gives back the rule. At 0, the frame loop plays the work of that family itself, on a place of its own that never takes one of the `task.attached_participants_max` places (a second frame loop on the same scheduler finds that place taken and falls back on one of them), by slices of `frame.wait.play_slice_us`, looking for a finished image and for a stop between two; a task it plays may submit work to the graphics card, but never waits for it |
 | `task.frame_class` | `critical` | `fixed_realtime` gives the frame workers a fixed real-time priority: faster under foreign load on some machines, but the system no longer spares them for energy or heat |
-| `task.service_class` | the rule of the machine | the class of the service workers; a class below `task.service_class_floor` is lifted to it, and writing one answers the warning `setting.masked`, naming the floor and its value |
+| `task.service_class` | the rule of the machine; `prompt` under Windows, where a thread below the normal priority waits while other programs fill the cores, and the stop of the engine with it | the class of the service workers; a class below `task.service_class_floor` is lifted to it, and writing one answers the warning `setting.masked`, naming the floor and its value |
 | `task.service_class_floor` | `economy` under macOS and the mobile systems of Apple, for every kind of host; `idle` (no floor) elsewhere | the lowest class the service workers take, whatever `task.service_class` says. On the systems of Apple, the lowest class (`idle`, the quality of service `background`) stays mostly on the efficiency cores: while the machine is busy with other programs, the work of the service workers — saving the journal, reading the cores again, the topics of the scheduler — has waited there at least 600 s, the bound of the test that saw it. So under Apple an `idle` you write for `task.service_class` is lifted to `economy`, in a tool or a server too, and the answer to the write says so; writing the floor above the class set answers `setting.outweighs`; and if you also set `task.waited_class` to `economy`, the host has no waited worker, since it would run no higher than the service workers. Lower the floor to `idle` to have `idle` back, or to measure what it saves |
 | `task.waited_workers` | `1` | the waited workers (see below); `0` runs the commands a person waits for, and the work of the engine a person waits for, on the service workers, as before |
 | `task.waited_class` | `standard`; `prompt` under Windows, where a thread below the normal priority waits while other programs fill the cores | the class of the waited workers; taken at the next wake of each; `prompt` gives them a higher class when a loaded machine still delays the work a person waits for. It also sets the class a dedicated thread marked `waited` is born at |
@@ -359,7 +359,8 @@ A command declared `interactive` — saving a setting, reading one, a read of th
 — runs its background work on a **waited worker**: a worker of the service family at
 `task.waited_class` (`standard`; `prompt` under Windows), asleep while nothing is waited for, so that a save you asked
 for is not held back by the low class the service workers run at to save energy (`economy`
-with slower cores). The work of the engine a person waits for runs there
+with slower cores; under Windows they run at `prompt` too, and the waited worker then starts the
+work you wait for while a long work holds them). The work of the engine a person waits for runs there
 too: the preparations of the modules at the launch, while the thread of the launch helps them
 itself, and in play the preparation of a module switched on, the compilation of its graphs, the
 application of a value of `task.*`. A waited worker never takes work of the image,
@@ -382,7 +383,8 @@ back to the service workers until its end, written once to the journal.
 Each waited worker has a place of its own, beside the places of `task.max_participants`, reserved at start for the `task.waited_workers` of that moment: asking more in play makes none past them (`no_thread`), never one that would take the place of a frame or service worker.
 None runs when the service family has no worker (`no_service_worker`), when
 `task.waited_workers` is 0 (`none_asked`), when the service workers are not below
-`task.waited_class` (`service_class_not_below`: a thread more would gain nothing), when no
+`task.waited_class` (`service_class_not_below`: a thread more would gain nothing; both at
+`prompt`, the highest class under the threads of the image, the waited worker runs), when no
 thread could be made (`no_thread`), when the system read back a class not above that of the
 service workers (`class_refused`: the worker leaves, and the change that wrote that class makes
 no other when the refusal comes before it counts the workers — the journal says so, even while

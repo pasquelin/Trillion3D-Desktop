@@ -443,14 +443,20 @@ pub fn service_class_rule(system: SystemKind, levels: u32) -> ThreadClass {
 }
 
 /// The class of the service family on `system` with `levels` levels in use, for a host that
-/// plays images or not (`plays_images`; TM-1): `standard` on one level; with slower levels,
-/// `economy` for a host that plays no image, on every system — nothing then bounds the wait of
-/// a task of service, and no speed of image is to keep —; for a host that plays images, `idle`
-/// under macOS, where the measure read it, `economy` elsewhere (designed, not measured). The
-/// class posed is this one lifted to `service_class_floor_of_system` (`005-ordonnanceur-de-taches/amendements/064-un-plancher-pour-la-classe-des-ouvriers-de-service-sous.md`): at least
-/// `economy` under the systems of Apple until the floor is lowered.
+/// plays images or not (`plays_images`; TM-1): `prompt`, the normal priority, under Windows, on
+/// any number of levels (`awaited_class`): a person waits for the stop, which waits for the task
+/// of service that runs, and a thread kept off the cores there keeps the locks of the process it
+/// holds. Elsewhere `standard` on one level; with slower levels, `economy` for a host that plays no
+/// image, on every system — nothing then bounds the wait of a task of service, and no speed of
+/// image is to keep —; for a host that plays images, `idle` under macOS, where the measure read it,
+/// `economy` elsewhere (designed, not measured). The class posed is this one lifted to
+/// `service_class_floor_of_system`
+/// (`005-ordonnanceur-de-taches/amendements/064-un-plancher-pour-la-classe-des-ouvriers-de-service-sous.md`):
+/// at least `economy` under the systems of Apple until the floor is lowered.
 pub fn service_class_of_host(system: SystemKind, levels: u32, plays_images: bool) -> ThreadClass {
-    if levels <= 1 {
+    if system == SystemKind::Windows {
+        ThreadClass::Prompt
+    } else if levels <= 1 {
         ThreadClass::Standard
     } else if plays_images && system == SystemKind::MacOs {
         ThreadClass::Idle
@@ -464,8 +470,8 @@ pub fn service_class_of_host(system: SystemKind, levels: u32, plays_images: bool
 /// quality of service `background`, stays mostly on the efficiency cores, where the workers of
 /// service waited at least 600 s (the bound of the test) for a core on a loaded machine, and the
 /// tasks of the band `Service` wait for these workers alone —; `idle`, no floor, elsewhere:
-/// the schedulers of Linux, Android and Windows give a thread of the lowest class its share of
-/// the cores.
+/// the schedulers of Linux and Android give a thread of the lowest class its share of the cores,
+/// and under Windows the rule of the class gives `prompt`, a lower one being a choice written.
 pub(crate) fn service_class_floor_of_system(system: SystemKind) -> ThreadClass {
     if matches!(system, SystemKind::MacOs | SystemKind::AppleMobile) {
         ThreadClass::Economy
@@ -481,6 +487,15 @@ pub(crate) fn lifted_to_floor(class: ThreadClass, floor: ThreadClass) -> ThreadC
     } else {
         class
     }
+}
+
+/// Whether a waited worker at `waited` gains something beside workers of service at `service`: it
+/// is above them, or both are at `prompt`, the highest class under the threads of the image —
+/// nothing higher is left to give it, and it still starts the work a person waits for while a
+/// long work holds the workers of service.
+pub(crate) fn waited_worker_gains(waited: ThreadClass, service: ThreadClass) -> bool {
+    waited.priority() > service.priority()
+        || (waited == ThreadClass::Prompt && service == ThreadClass::Prompt)
 }
 
 /// The class, on `system`, of a role whose threads a person waits for, `elsewhere` on the systems
@@ -962,12 +977,12 @@ pub struct TaskSettings {
               sources = "project", writer = author)]
     pub max_lane_capacity: u32,
 
-    /// The class of the service family: with slower levels, economy for a host that plays no
-    /// image, idle under macOS for one that plays images (TM-1), economy on the other systems;
-    /// standard on one level. Lifted to `task.service_class_floor` when it is below it: the write
-    /// then answers `setting.masked`, naming the floor.
+    /// The class of the service family: prompt under Windows; elsewhere, with slower levels,
+    /// economy for a host that plays no image, idle under macOS for one that plays images (TM-1),
+    /// economy on the other systems; standard on one level. Lifted to `task.service_class_floor`
+    /// when it is below it: the write then answers `setting.masked`, naming the floor.
     #[setting(default = derived(service_class_setting_rule, reads = [OS, CPU_LEVELS, HOST_KIND]),
-              origin = "measure: prep-ordonnanceur A, commit 51bdf39, under foreign load; to be remeasured calm (TM-1)",
+              origin = "measure: prep-ordonnanceur A, commit 51bdf39, under foreign load; to be remeasured calm (TM-1); under Windows, reasoning: below the normal priority a thread waits while normal threads fill the cores (Microsoft, Scheduling Priorities), with the locks it holds (Microsoft, Priority Inversion)",
               sources = "project, platform", writer = author)]
     pub service_class: ServiceClass,
 
@@ -979,7 +994,7 @@ pub struct TaskSettings {
     /// floor, elsewhere. Lowered to idle, the class idle reaches the threads again (the
     /// remeasure of TM-1). Written above the class set, it answers `setting.outweighs`.
     #[setting(default = derived(service_class_floor_setting_rule, reads = [OS]),
-              origin = "reasoning: the quality of service background of the systems of Apple stays mostly on the efficiency cores (The Eclectic Light Company, What is Quality of Service, 2025) and has no scheduling guarantees (jmmv, Darwin's QoS service classes and performance, 2019; Bazel then took utility); under load, system resources may be reallocated away from the lower priority work (Apple, Energy Efficiency Guide, Prioritize Work with Quality of Service Classes); threads of low priority waited from a minute to never (Mozilla bug 1883040), and four workers of service at background waited at least 600 s (the bound of the test) on the machine of measure; the schedulers of Linux and Windows give the lowest class its share",
+              origin = "reasoning: the quality of service background of the systems of Apple stays mostly on the efficiency cores (The Eclectic Light Company, What is Quality of Service, 2025) and has no scheduling guarantees (jmmv, Darwin's QoS service classes and performance, 2019; Bazel then took utility); under load, system resources may be reallocated away from the lower priority work (Apple, Energy Efficiency Guide, Prioritize Work with Quality of Service Classes); threads of low priority waited from a minute to never (Mozilla bug 1883040), and four workers of service at background waited at least 600 s (the bound of the test) on the machine of measure; the scheduler of Linux gives the lowest class its share, and under Windows task.service_class is prompt by default",
               sources = "project, platform", writer = author)]
     pub service_class_floor: ServiceClass,
 
@@ -3179,14 +3194,21 @@ mod tests {
                     .with(HOST_KIND, FactValue::Text(host.as_str().into()));
                 let two = facts(vec![level("p", 4, 4), level("e", 4, 4)], os)
                     .with(HOST_KIND, FactValue::Text(host.as_str().into()));
-                let slower = if images && system == SystemKind::MacOs {
+                let alone = if system == SystemKind::Windows {
+                    ServiceClass::Prompt
+                } else {
+                    ServiceClass::Standard
+                };
+                let slower = if system == SystemKind::Windows {
+                    ServiceClass::Prompt
+                } else if images && system == SystemKind::MacOs {
                     ServiceClass::Idle
                 } else {
                     ServiceClass::Economy
                 };
                 assert_eq!(
                     service_class_setting_rule(&FactView::of_facts(&one, READS)),
-                    ServiceClass::Standard.to_value(),
+                    alone.to_value(),
                     "{os}, {host:?}, one level"
                 );
                 assert_eq!(
@@ -3223,6 +3245,36 @@ mod tests {
                     ThreadClass::Idle,
                     "{system:?}, {levels} levels"
                 );
+            }
+        }
+    }
+
+    /// The classes the rules of each system give leave the waited worker its thread, whatever the
+    /// kind of the host, on a machine with slower levels; under Windows on one level too. Fault
+    /// seen failing: the equality at `prompt` taken off `waited_worker_gains`.
+    #[test]
+    fn the_rules_of_each_system_keep_the_waited_worker() {
+        for system in [
+            SystemKind::MacOs,
+            SystemKind::AppleMobile,
+            SystemKind::Linux,
+            SystemKind::Android,
+            SystemKind::Windows,
+            SystemKind::Web,
+            SystemKind::Other,
+        ] {
+            for levels in 1..=2 {
+                for images in [false, true] {
+                    let service = lifted_to_floor(
+                        service_class_of_host(system, levels, images),
+                        service_class_floor_of_system(system),
+                    );
+                    assert_eq!(
+                        waited_worker_gains(waited_class_of_system(system).class(), service),
+                        levels > 1 || system == SystemKind::Windows,
+                        "{system:?}, {levels} levels, images: {images}"
+                    );
+                }
             }
         }
     }
