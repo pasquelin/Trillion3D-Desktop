@@ -548,8 +548,8 @@ fn trim_world(world: &mut World) -> u64 {
 /// reserve wait in it (`PublishReserves::take_gone`). `after_peak`: the reserve comes down to what
 /// the window of the conductor saw, even with no slot free. None lent otherwise — memory never
 /// returns to the system here. The room of the joins lent with the slots, `room`, takes what the
-/// vectors of the slots hold past their own (`FrameSlot::give_room_to`), then gives back what it
-/// holds past the same share (`JoinRoom::trim`), its vectors given up left in `gone` too. The
+/// vectors of the slots hold past their own (`FrameSlot::give_room_to`), then gives it all back
+/// below the whole share (`JoinRoom::trim`), its vectors given up left in `gone` too. The
 /// bytes given back, by the slots, the room of the joins and the reserve, and made.
 fn trim_slots(
     world: &World,
@@ -575,7 +575,7 @@ fn trim_slots(
     });
     let mut bytes = reserves.trim(kept, (keep, after_peak), slots, feed);
     // The slots trimmed, their lanes brought to the reserve: what their vectors hold past their
-    // own goes to the room of the joins, which then gives back what passes the share kept.
+    // own goes to the room of the joins, which then gives it all back below the whole share.
     let make = keep < t3dd_base::PERMILLE_U32;
     for slot in slots.iter_mut() {
         slot.give_room_to(room, make);

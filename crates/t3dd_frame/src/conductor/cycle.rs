@@ -329,7 +329,10 @@ impl TrackEntry {
     /// A lot of service that trims leaves with `lot`: the free slots lent to it and, when it trims
     /// the world too (`whole`), the nodes of the trim of the stores present and the request of the
     /// world raised; asked by a peak of publication gone, the lot says so to node S5. On the
-    /// thread of the conductor: exchanges of lists and stores of flags, nothing allocated nor given back.
+    /// thread of the conductor: exchanges of lists and stores of flags, nothing given back. The
+    /// lists of the room of the joins the lot carries grow, and the room of a channel is made,
+    /// only when they hold more than ever before (`FrameRing::lend_room`); never at the return of
+    /// an image.
     fn begin_trim(&mut self, lot: &mut TrackLot, whole: bool) {
         lot.service.after_peak = self.peak.due();
         self.ring

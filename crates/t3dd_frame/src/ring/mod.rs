@@ -89,8 +89,8 @@ pub struct SlotStep {
 /// lacks; a slot that starts again gives back there what it holds past its own
 /// (`FrameSlot::give_room_back`); the launch of a lot makes the room the next joins lack
 /// (`FrameRing::ready_joins`), each launch a round of its own; the lot of service that trims
-/// takes what the joins under way do not hold (`FrameRing::lend_room`) and gives back what passes
-/// the share kept (`JoinRoom::trim`).
+/// takes what the joins under way do not hold (`FrameRing::lend_room`) and gives it all back
+/// below the whole share (`JoinRoom::trim`).
 #[derive(Default)]
 pub(crate) struct JoinRoom {
     steps: RoomPool<SlotStep>,
@@ -112,8 +112,8 @@ impl core::fmt::Debug for JoinRoom {
 }
 
 impl JoinRoom {
-    /// Gives back what it holds past `keep_permille` thousandths of its vectors, pool by pool
-    /// (`trim_pool`): at 0, everything. The vectors given up wait in `gone`. On the worker of the
+    /// Gives back every vector it holds below the whole share, `keep_permille` under 1 000, pool by
+    /// pool (`trim_pool`); keeps them all at the whole share. The vectors given up wait in `gone`. On the worker of the
     /// lot of service that trims, the room lent to it (`FrameRing::lend_room`), after the free
     /// slots it trims gave it their room (`FrameSlot::give_room_to`). The bytes given back.
     pub(crate) fn trim(&mut self, keep_permille: u32, gone: &mut GoneLanes) -> usize {
@@ -1179,23 +1179,27 @@ impl FrameRing {
     }
 
     /// Lends to `into`, the empty room of the lot of service that trims, what the room of the joins
-    /// holds past the vectors the last launch set apart for the joins under way (`lend_pool`):
-    /// those stay, so that the images may join the slots that wait while the lot is out, and no
-    /// join grows a vector at the return of an image (A38.2 (h)). Its worker gives back what it
-    /// holds past the share kept (`JoinRoom::trim`). At the launch of that lot, on the conductor;
-    /// the lists of `into` grow the first time only.
+    /// holds past the vectors the last launch set apart for the joins under way (`lend_pool`).
+    /// Those stay while a slot they were set apart for waits, so that the images may join it while
+    /// the lot is out, and no join grows a vector at the return of an image (A38.2 (h)). Once no
+    /// such slot waits, no join is left: the whole room goes. Its worker gives it all back below
+    /// the whole share (`JoinRoom::trim`). At the launch of that lot, on the conductor, a walk of
+    /// the slots that wait: the lists of `into` grow when they hold more than ever before.
     pub(crate) fn lend_room(&mut self, into: &mut JoinRoom) {
-        lend_pool(
-            &mut self.room.steps,
-            &mut into.steps,
-            self.room.publication.round,
-        );
-        self.room.publication.lend_into(&mut into.publication);
+        let round = self.room.publication.round;
+        let held = self
+            .waiting
+            .iter()
+            .any(|waiting| waiting.held == round)
+            .then_some(round);
+        lend_pool(&mut self.room.steps, &mut into.steps, held);
+        self.room.publication.lend_into(&mut into.publication, held);
     }
 
     /// Takes back what the lot of service carried of the room of the joins, `from`, left empty
-    /// with its lists: within the room of the lists of the ring, which held it before. The room
-    /// moved: a slot that found nothing to trade with tries again.
+    /// with its lists. On the conductor, at the return of that lot: the lists of the ring grow
+    /// when they hold more than ever before. The room moved: a slot that found nothing to trade
+    /// with tries again.
     pub(crate) fn take_back_room(&mut self, from: &mut JoinRoom) {
         take_back_pool(&mut self.room.steps, &mut from.steps);
         self.room.publication.take_back(&mut from.publication);
@@ -3048,8 +3052,8 @@ mod tests {
 
     /// The room of the joins lent to the lot of service that trims gives back what it holds past
     /// the share kept: everything at 0, nothing at the whole share, its vectors waiting in the
-    /// list of what the lot frees. The vectors the last launch set apart stay: while the room is
-    /// lent, the slots of the view join in them.
+    /// list of what the lot frees. The vectors the last launch set apart stay while the slot they
+    /// were set apart for waits: while the room is lent, the slots of the view join in them.
     #[test]
     fn the_trim_gives_the_join_room_back() {
         for (keep, kept) in [(t3dd_base::PERMILLE_U32, 1), (0, 0)] {
@@ -3124,6 +3128,91 @@ mod tests {
             largest <= Some(ring.capacity),
             "no free slot keeps the index of the join: {largest:?}"
         );
+    }
+
+    /// Two whole trims of the lot of service at the same share below the whole: the first gives
+    /// the room of the joins back, the second finds nothing more to give.
+    #[test]
+    fn two_trims_at_the_same_share_give_the_room_back_once() {
+        let mut ring = ring_of(4, SKIPPING);
+        for _ in 0..8 {
+            ring.room.steps.push(Vec::with_capacity(4));
+        }
+        let half = t3dd_base::PERMILLE_U32 / 2;
+        let mut lent = JoinRoom::default();
+        let mut gone = GoneLanes::default();
+        let mut trim = |ring: &mut FrameRing| {
+            ring.lend_room(&mut lent);
+            let given = lent.trim(half, &mut gone);
+            ring.take_back_room(&mut lent);
+            given
+        };
+        assert!(trim(&mut ring) > 0, "the first trim gives back");
+        assert_eq!(
+            trim(&mut ring),
+            0,
+            "the second, at the same share, nothing more"
+        );
+    }
+
+    /// The index of a join left in a free slot: the trim at half a share lowers the room of the
+    /// slots and of the joins together, never raises it.
+    #[test]
+    fn a_trim_at_half_lowers_the_join_room_of_the_free_slots() {
+        let mut ring = ring_of(4, SKIPPING);
+        publish_written(&mut ring, 0, 10);
+        assert_eq!(image(&mut ring, 0), [0]);
+        publish_written(&mut ring, 10, 10);
+        ring.ready_joins(TickIndex(20), &mut PublishReserves::default());
+        assert_eq!(image(&mut ring, 0), [10]);
+        assert_eq!(image(&mut ring, 1), [0], "the slot joined is free");
+        let room = |ring: &FrameRing| {
+            let slots: usize = ring.free.iter().map(|slot| slot.steps.capacity()).sum();
+            slots + ring.room.steps.iter().map(Vec::capacity).sum::<usize>()
+        };
+        let before = room(&ring);
+        let half = t3dd_base::PERMILLE_U32 / 2;
+        let mut reserves = PublishReserves::default();
+        let mut slots = Vec::new();
+        ring.lend_free(&mut slots, &mut reserves);
+        let mut lent = JoinRoom::default();
+        ring.lend_room(&mut lent);
+        let mut gone = GoneLanes::default();
+        for slot in &mut slots {
+            slot.trim_measured(half, reserves.reserved(), &mut gone);
+            slot.give_room_to(&mut lent, true);
+        }
+        lent.trim(half, &mut gone);
+        ring.take_back_room(&mut lent);
+        ring.take_back_lent(&mut slots);
+        let after = room(&ring);
+        assert!(
+            after < before,
+            "{before} elements of room before, {after} after"
+        );
+    }
+
+    /// Once the view read the slot a launch set room apart for, no join is left: the lot of service
+    /// that trims takes the whole room of the joins, and at 0 gives it all back.
+    #[test]
+    fn a_trim_once_the_joins_are_read_takes_the_whole_room() {
+        let mut ring = ring_of(4, SKIPPING);
+        publish_written(&mut ring, 0, 10);
+        assert_eq!(image(&mut ring, 0), [0]);
+        publish_written(&mut ring, 10, 10);
+        ring.ready_joins(TickIndex(20), &mut PublishReserves::default());
+        assert_eq!(image(&mut ring, 0), [10]);
+        assert_eq!(image(&mut ring, 1), [0], "the view read the slot joined");
+        let mut lent = JoinRoom::default();
+        ring.lend_room(&mut lent);
+        assert!(
+            ring.room.steps.is_empty(),
+            "no join left: the whole room lent"
+        );
+        let mut gone = GoneLanes::default();
+        assert!(lent.trim(0, &mut gone) > 0, "given back at 0");
+        ring.take_back_room(&mut lent);
+        assert!(ring.room.steps.is_empty(), "at 0, everything");
     }
 
     /// A slot that found nothing in the room of the joins to trade its room with tries again only

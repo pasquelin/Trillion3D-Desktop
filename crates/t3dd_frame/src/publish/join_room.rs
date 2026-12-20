@@ -6,17 +6,17 @@
 //! as one before finds its room, whatever slots it falls in. The conductor makes the room at the
 //! launch of a lot (`FrameRing::ready_joins`): never in a step, nor at the return of an image. The
 //! lot of service that trims takes what the joins under way do not hold (`lend_pool`), with the
-//! room the free slots it trims give back, and gives back what passes the share it keeps
+//! room the free slots it trims give back, and gives it all back below the whole share
 //! (`trim_pool`).
 
 use core::any::Any;
-use core::cmp::Reverse;
 use core::ops::{Deref, DerefMut};
 
 use t3dd_alloc::FrameBuffer;
+use t3dd_base::PERMILLE_U32;
 
 use super::channel::LaneEnds;
-use super::lanes::{GoneLanes, TrimShare};
+use super::lanes::GoneLanes;
 use super::record::TransformRecord;
 
 /// The vectors of `X` kept for the joins of a track, and how many of them, the first ones, the
@@ -27,9 +27,6 @@ pub(crate) struct RoomPool<X> {
     /// The vectors set apart, first in `vectors`, at the launch of round `round`.
     held: usize,
     round: u64,
-    /// The share in thousandths the last trim kept, while nothing came in since: a trim at a share
-    /// as high gives nothing more (`trim_pool`), as a slot trimmed twice (`FrameSlot::trimmed_at`).
-    trimmed_at: Option<u32>,
 }
 
 impl<X> Default for RoomPool<X> {
@@ -38,7 +35,6 @@ impl<X> Default for RoomPool<X> {
             vectors: Vec::new(),
             held: 0,
             round: 0,
-            trimmed_at: None,
         }
     }
 }
@@ -89,14 +85,12 @@ pub(crate) fn give_room_back<X>(
         let mut own = Vec::with_capacity(kept);
         own.append(vector);
         pool.vectors.push(core::mem::replace(vector, own));
-        pool.trimmed_at = None;
     }
     vector.capacity() > kept && vector.len() > kept
 }
 
 /// The smallest vector of `pool` of `need` elements at least and of fewer than `below` takes the
-/// elements of `vector`, moved, and the two trade places: whether one did. A vector came in:
-/// the next trim sees the pool whole.
+/// elements of `vector`, moved, and the two trade places: whether one did.
 fn trade_for_smallest<X>(
     vector: &mut Vec<X>,
     need: usize,
@@ -113,7 +107,6 @@ fn trade_for_smallest<X>(
     };
     room.append(vector);
     core::mem::swap(vector, room);
-    pool.trimmed_at = None;
     true
 }
 
@@ -138,7 +131,6 @@ pub(crate) fn hold_in<X>(pool: &mut RoomPool<X>, total: usize, count: usize, rou
             .map(|(at, _)| at);
         let at = found.unwrap_or_else(|| {
             pool.vectors.push(Vec::with_capacity(total));
-            pool.trimmed_at = None;
             pool.vectors.len() - 1
         });
         pool.vectors.swap(held, at);
@@ -146,53 +138,45 @@ pub(crate) fn hold_in<X>(pool: &mut RoomPool<X>, total: usize, count: usize, rou
     }
 }
 
-/// Moves to `into`, the pool of the lot of service that trims, empty, the vectors of `pool` the
-/// launch of round `round`, the last one, did not set apart: those it set apart stay for the joins
-/// under way, which the images may make while the lot is out (`FrameRing::lend_room`). At the
-/// launch of that lot, on the conductor: the list of `into` grows the first time only.
-pub(crate) fn lend_pool<X>(pool: &mut RoomPool<X>, into: &mut RoomPool<X>, round: u64) {
-    let held = if pool.round == round { pool.held } else { 0 };
-    into.vectors
-        .extend(pool.vectors.drain(held.min(pool.vectors.len())..));
-    into.trimmed_at = pool.trimmed_at;
+/// Moves to `into`, the pool of the lot of service that trims, the vectors of `pool` the joins
+/// under way do not hold. `held`: the round of the last launch while a slot it set room apart for
+/// still waits; its vectors set apart stay then, for the joins the images may make while the lot
+/// is out (`FrameRing::lend_room`). With `None` no join is left: every vector goes. At the launch
+/// of that lot, on the conductor: the list of `into` grows when it holds more than ever before.
+pub(crate) fn lend_pool<X>(pool: &mut RoomPool<X>, into: &mut RoomPool<X>, held: Option<u64>) {
+    let kept = if held == Some(pool.round) {
+        pool.held.min(pool.vectors.len())
+    } else {
+        0
+    };
+    pool.held = kept;
+    into.vectors.extend(pool.vectors.drain(kept..));
 }
 
-/// Takes back what the lot of service carried in `from`, what its trim left, after the vectors it
-/// kept: within the room of its list, which held them before. The note of the trim is that of
-/// `from` unless a join changed `pool` meanwhile.
+/// Takes back what the lot of service carried in `from`, what its trim left, after the vectors
+/// kept. On the conductor, at the return of that lot: the list of `pool` grows when it holds more
+/// than ever before.
 pub(crate) fn take_back_pool<X>(pool: &mut RoomPool<X>, from: &mut RoomPool<X>) {
     pool.vectors.append(&mut from.vectors);
-    pool.trimmed_at = pool.trimmed_at.and(from.trimmed_at);
 }
 
-/// Gives back what `pool` holds past `keep_permille` thousandths of its vectors, the largest
-/// kept, rounded up: at 1 000 nothing, at 0 everything. A trim at a share as high as the last one
-/// since nothing came in gives nothing; a lower one gives back down to that share of what the
-/// last one saw (`TrimShare`). The vectors given up wait in `gone`, freed off the steps. On the
-/// worker of the lot of service that trims; the bytes given back.
+/// Gives back every vector of `pool` below the whole share, `keep_permille` under 1 000; keeps
+/// them all at the whole share. The room of the joins holds no need of the last lot, only room
+/// for a delay to come: the share of no need is nothing. So a second trim at the same share
+/// finds nothing more, and a vector a free slot gave (`give_room_back`) never stays. The vectors
+/// given up wait in `gone`, freed off the steps. On the worker of the lot of service that trims;
+/// the bytes given back.
 pub(crate) fn trim_pool<X: Send + 'static>(
     pool: &mut RoomPool<X>,
     keep_permille: u32,
     gone: &mut GoneLanes,
 ) -> usize {
     pool.held = 0;
-    let share = match pool.trimmed_at {
-        None => TrimShare::OfNeed { keep_permille },
-        Some(kept_permille) if keep_permille < kept_permille => TrimShare::OfRoom {
-            keep_permille,
-            kept_permille,
-        },
-        Some(_) => return 0,
-    };
-    pool.trimmed_at = Some(keep_permille);
-    let count = pool.vectors.len();
-    let kept = share.kept(count, count);
-    if kept >= count {
+    if keep_permille >= PERMILLE_U32 || pool.vectors.is_empty() {
         return 0;
     }
-    pool.vectors
-        .sort_unstable_by_key(|room| Reverse(room.capacity()));
-    let given = pool.vectors.split_off(kept);
+    // The list keeps its room for the next lend; the one given up is made here, on the worker.
+    let given = pool.vectors.split_off(0);
     let bytes = given
         .iter()
         .map(|room| room.capacity().saturating_mul(size_of::<X>()))
@@ -207,7 +191,7 @@ pub(crate) trait ChannelRoomOf: Any + Send {
     /// Itself, to be read as its type (`ChannelRoom`).
     fn as_any_mut(&mut self) -> &mut dyn Any;
     /// `lend_pool` for both families, into `into`, made of its type when none.
-    fn lend_into(&mut self, into: &mut Option<Box<dyn ChannelRoomOf>>, round: u64);
+    fn lend_into(&mut self, into: &mut Option<Box<dyn ChannelRoomOf>>, held: Option<u64>);
     /// `take_back_pool` for both families, from `from`, of its type.
     fn take_back(&mut self, from: &mut dyn ChannelRoomOf);
     /// `trim_pool` for both families; the bytes given back.
@@ -234,11 +218,11 @@ impl<T: Send + 'static> ChannelRoomOf for ChannelRoom<T> {
         self
     }
 
-    fn lend_into(&mut self, into: &mut Option<Box<dyn ChannelRoomOf>>, round: u64) {
+    fn lend_into(&mut self, into: &mut Option<Box<dyn ChannelRoomOf>>, held: Option<u64>) {
         let into = into.get_or_insert_with(|| Box::new(Self::default()));
         if let Some(into) = into.as_any_mut().downcast_mut::<Self>() {
-            lend_pool(&mut self.head, &mut into.head, round);
-            lend_pool(&mut self.blocks, &mut into.blocks, round);
+            lend_pool(&mut self.head, &mut into.head, held);
+            lend_pool(&mut self.blocks, &mut into.blocks, held);
         }
     }
 
@@ -273,30 +257,39 @@ pub(crate) struct PublicationRoom {
 
 impl PublicationRoom {
     /// Lends to `into`, the empty room of the lot of service that trims, what the joins under way
-    /// do not hold (`lend_pool`). At the launch of that lot, on the conductor.
-    pub(crate) fn lend_into(&mut self, into: &mut Self) {
-        let round = self.round;
-        lend_pool(&mut self.transforms, &mut into.transforms, round);
-        lend_pool(&mut self.sets, &mut into.sets, round);
-        lend_pool(&mut self.ends, &mut into.ends, round);
+    /// do not hold (`lend_pool`). At the launch of that lot, on the conductor: the lists of
+    /// `into` grow, and the room of a channel is made, when it holds more than ever before.
+    pub(crate) fn lend_into(&mut self, into: &mut Self, held: Option<u64>) {
+        lend_pool(&mut self.transforms, &mut into.transforms, held);
+        lend_pool(&mut self.sets, &mut into.sets, held);
+        lend_pool(&mut self.ends, &mut into.ends, held);
         if into.channels.len() < self.channels.len() {
             into.channels.resize_with(self.channels.len(), || None);
         }
         for (room, into) in self.channels.iter_mut().zip(&mut into.channels) {
             if let Some(room) = room {
-                room.lend_into(into, round);
+                room.lend_into(into, held);
             }
         }
     }
 
-    /// Takes back what the lot of service carried, `from` (`take_back_pool`).
+    /// Takes back what the lot of service carried, `from` (`take_back_pool`), every rank of
+    /// channel: the room of a channel the ring holds none of goes to it whole. On the conductor,
+    /// at the return of that lot: the list of the ranks grows when the lot holds more.
     pub(crate) fn take_back(&mut self, from: &mut Self) {
         take_back_pool(&mut self.transforms, &mut from.transforms);
         take_back_pool(&mut self.sets, &mut from.sets);
         take_back_pool(&mut self.ends, &mut from.ends);
+        if self.channels.len() < from.channels.len() {
+            self.channels.resize_with(from.channels.len(), || None);
+        }
         for (room, from) in self.channels.iter_mut().zip(&mut from.channels) {
-            if let (Some(room), Some(from)) = (room, from) {
-                room.take_back(&mut **from);
+            if let Some(room) = room.as_mut() {
+                if let Some(from) = from.as_mut() {
+                    room.take_back(&mut **from);
+                }
+            } else {
+                core::mem::swap(room, from);
             }
         }
     }
@@ -328,30 +321,43 @@ impl core::fmt::Debug for PublicationRoom {
 mod tests {
     use super::*;
 
-    /// A trim at a share as high as the last one gives nothing more; a lower one gives back down
-    /// to that share of what the last one saw; a launch that fills the room again lets the next
-    /// trim see it whole.
+    /// A trim keeps every vector at the whole share, and gives them all back below it.
     #[test]
-    fn a_trim_at_the_same_share_gives_nothing_more() {
+    fn a_trim_below_the_whole_share_gives_the_pool_back() {
         let mut pool = RoomPool::<u64>::default();
         for _ in 0..8 {
             pool.push(Vec::with_capacity(4));
         }
-        let half = t3dd_base::PERMILLE_U32 / 2;
         let mut gone = GoneLanes::default();
-        assert!(trim_pool(&mut pool, half, &mut gone) > 0);
-        assert_eq!(pool.len(), 4);
-        assert_eq!(
-            trim_pool(&mut pool, half, &mut gone),
-            0,
-            "nothing more at the same share"
-        );
-        assert_eq!(pool.len(), 4);
-        assert!(trim_pool(&mut pool, half / 2, &mut gone) > 0);
-        assert_eq!(pool.len(), 2, "a lower share of what the last trim saw");
-        hold_in(&mut pool, 16, 3, 1);
-        assert_eq!(pool.len(), 5);
-        assert!(trim_pool(&mut pool, half, &mut gone) > 0);
-        assert_eq!(pool.len(), 3, "the room filled again, seen whole");
+        assert_eq!(trim_pool(&mut pool, PERMILLE_U32, &mut gone), 0);
+        assert_eq!(pool.len(), 8, "all kept at the whole share");
+        assert!(trim_pool(&mut pool, PERMILLE_U32 / 2, &mut gone) > 0);
+        assert!(pool.is_empty(), "all given back below it");
+        assert!(!gone.is_empty(), "the vectors given up wait to be freed");
+    }
+
+    /// The lot of service brings back the room of a channel the room of the ring has no rank
+    /// for, or an empty one: kept at its rank, never left in the room of the lot.
+    #[test]
+    fn the_room_back_keeps_the_channels_the_ring_lacks() {
+        let mut ring = PublicationRoom::default();
+        ring.channels.push(None);
+        let mut from = PublicationRoom::default();
+        for _ in 0..2 {
+            let mut channel = ChannelRoom::<u32>::default();
+            channel.head.push(Vec::with_capacity(8));
+            from.channels.push(Some(Box::new(channel)));
+        }
+        ring.take_back(&mut from);
+        let held: Vec<usize> = ring
+            .channels
+            .iter_mut()
+            .map(|room| {
+                room.as_mut()
+                    .and_then(|room| room.as_any_mut().downcast_mut::<ChannelRoom<u32>>())
+                    .map_or(0, |room| room.head.len())
+            })
+            .collect();
+        assert_eq!(held, [1, 1], "every rank back in the ring");
     }
 }
