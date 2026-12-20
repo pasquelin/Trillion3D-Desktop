@@ -240,7 +240,7 @@ Règles d'un lot :
 
 - Un chemin écrit nomme un fichier une fois : le même chemin deux fois dans un lot est refusé. Un retrait qui nomme deux fois un chemin le retire une fois.
 - Chaque appel d'une même commande ouvre son propre lot : une commande écrit ou retire deux fois le même fichier, en deux appels.
-- Une fiche qui attend sur un des fichiers se règle d'abord, aussi pour une écriture ou un retrait sans copie gardée.
+- Une fiche qui attend sur un des fichiers se règle d'abord, aussi pour une écriture ou un retrait sans copie gardée. Un stockage sans dossier pour la réserve (`StorageBackend::holds_root`) n'a aucune fiche à régler.
 - Le nom du lot écrit dans une fiche est celui de son fichier ; sinon la fiche est abîmée.
 - Quand un lot crée un dossier, le dossier qui le contient est synchronisé aussi, jusqu'au premier qui existait.
 
