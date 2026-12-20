@@ -234,7 +234,8 @@ pub(crate) struct TopicState {
     /// The global number of the newest record its ring let go, 0 before any: a reader
     /// asking for events after an older number is told a gap.
     dropped: AtomicU64,
-    /// The marks of losses pushed in its ring so far: the number of the next one.
+    /// The marks of losses of its ring so far, twice, less one while the sorter pushes the last
+    /// (`MarkCount`).
     marks: AtomicU64,
 }
 
@@ -385,6 +386,58 @@ pub(crate) fn listened_after_outcome<A: EndingAtomics>(count: &A::Count) -> bool
 /// is taken back then: a mark is never an event lost.
 fn is_loss_mark(record: &EventRecord) -> bool {
     record.tick == LOSS_MARK
+}
+
+/// The marks of losses of a topic, as `TopicState::marks` counts them: the sorter, its one
+/// writer, makes it odd before it pushes a mark in the ring and even once it did (the count of
+/// a sequence lock), so that a subscription knows whether the last one is before its birth.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MarkCount(u64);
+
+impl MarkCount {
+    /// The count while the mark numbered `mark` is pushed.
+    const fn pushing(mark: u64) -> Self {
+        Self(2 * mark - 1)
+    }
+
+    /// The count once the mark numbered `mark` is in the ring.
+    const fn pushed(mark: u64) -> Self {
+        Self(2 * mark)
+    }
+
+    /// The number of the last mark, in the ring or on its way there.
+    const fn last(self) -> u64 {
+        self.0.div_ceil(2)
+    }
+
+    /// Whether the last mark is on its way to the ring.
+    const fn is_pushing(self) -> bool {
+        !self.0.is_multiple_of(2)
+    }
+}
+
+impl TopicState {
+    /// Where a subscription born now starts: the newest record of the ring, and the number of
+    /// the last mark of losses at or before it. Read again when the sorter counted a mark
+    /// meanwhile: it went on, and a pass writes one mark of a topic at most.
+    fn birth(&self) -> (u64, u64) {
+        loop {
+            let count = MarkCount(self.marks.load(Ordering::Acquire));
+            let reader = self.reader.get();
+            let cursor = reader.map_or(0, RingReader::newest);
+            if self.marks.load(Ordering::Acquire) != count.0 {
+                continue;
+            }
+            // Nothing follows a mark in the ring before its count is even: on its way still, it
+            // is the newest record, or it is not there yet.
+            let there = !count.is_pushing()
+                || reader.is_some_and(|reader| {
+                    matches!(reader.get(cursor), t3dd_collections::RingRead::Record(record)
+                        if is_loss_mark(&record) && record.payload[2] == count.last())
+                });
+            return (cursor, count.last() - u64::from(!there));
+        }
+    }
 }
 
 /// The number in the ring of `reader` to read after so as to read the events numbered
@@ -955,9 +1008,10 @@ impl Registry {
                 self.subscription_made(source, *topic);
                 // From now on: what came before is not this subscription's, its losses
                 // neither.
-                cursors.push(state.reader.get().map_or(0, RingReader::newest));
+                let (cursor, mark) = state.birth();
+                cursors.push(cursor);
                 losses.push(state.lost.load(Ordering::Acquire));
-                marks.push(state.marks.load(Ordering::Acquire));
+                marks.push(mark);
             }
         }
         let id = SubscriptionId(
@@ -1244,7 +1298,9 @@ impl Registry {
             {
                 let newly = lost - *told;
                 *told = lost;
-                let mark = state.marks.fetch_add(1, Ordering::AcqRel) + 1;
+                let mark = MarkCount(state.marks.load(Ordering::Relaxed)).last() + 1;
+                let count = |count: MarkCount| state.marks.store(count.0, Ordering::Release);
+                count(MarkCount::pushing(mark));
                 number_into(
                     state,
                     &mut sorter.rings[rank],
@@ -1259,6 +1315,7 @@ impl Registry {
                     },
                     &mut sorter.next,
                 );
+                count(MarkCount::pushed(mark));
                 numbered = true;
                 self.gap_numbered_now(sorter, rank, newly);
             }
@@ -1619,6 +1676,44 @@ mod tests {
         assert_eq!(read.last, level);
         let seqs: Vec<u64> = read.events.iter().map(|event| event.seq).collect();
         assert_eq!(seqs, [level]);
+        Ok(())
+    }
+
+    /// A subscription born while the sorter pushes a mark of losses counts that mark before its
+    /// birth only once it is in the ring: overwritten later, it is taken back once.
+    #[test]
+    fn a_subscription_born_during_a_mark_knows_which_side_it_is_on() -> Result<(), String> {
+        let registry = crate::tests::registry().map_err(|error| error.to_string())?;
+        let finished = registry.topic("job.finished").ok_or("a topic")?;
+        let state = registry
+            .events
+            .topics
+            .get(usize::from(finished.0))
+            .ok_or("its state")?;
+        let (mut ring, mut next) = (None, 0);
+        let places = NonZeroUsize::new(8).ok_or("places")?;
+        for mark in 1..=3 {
+            let mut event = EventRecord {
+                seq: 0,
+                topic: finished.0,
+                track: 0,
+                tick: 1,
+                invocation: (0, 0),
+                payload: [mark; 6],
+            };
+            number_into(state, &mut ring, places, event, &mut next);
+            state
+                .marks
+                .store(MarkCount::pushing(mark).0, Ordering::Release);
+            assert_eq!(state.birth(), (2 * mark - 1, mark - 1), "on its way");
+            event.tick = LOSS_MARK;
+            number_into(state, &mut ring, places, event, &mut next);
+            assert_eq!(state.birth(), (2 * mark, mark), "pushed, not counted yet");
+            state
+                .marks
+                .store(MarkCount::pushed(mark).0, Ordering::Release);
+            assert_eq!(state.birth(), (2 * mark, mark), "pushed");
+        }
         Ok(())
     }
 }

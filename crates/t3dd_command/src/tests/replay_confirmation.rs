@@ -101,6 +101,64 @@ fn a_paused_replay_keeps_its_recorded_spacing() -> Outcome {
     Ok(())
 }
 
+/// The person refuses the line once the step 3 gave its calls: the answer comes before the step 4.
+/// The steps the line at each of `lines`, given after the line that waits, is answered at.
+fn played_after_a_refusal(lines: &[&str]) -> Outcome<Vec<u64>> {
+    let (registry, mut person) = person_and_registry()?;
+    let mut script = vec![WRITE_LINE];
+    script.extend(lines);
+    // The refusal fails its line and does not stop the replay.
+    let grants = Grants::NONE
+        .grant(Effect::Observe)
+        .under_confirmation(Effect::Persist);
+    let script = crate::record::Script::parse(&script_text(&script))?;
+    let mut run = ScriptRun::new(script, REPLAY_RUN, grants, false);
+    let mut played = Vec::new();
+    for tick in 0..12 {
+        run.take_approved(&registry);
+        let _ = run.submit_due(&registry, TickIndex(tick));
+        while played.len() + 1 < run.results().len() {
+            played.push(tick);
+        }
+        if tick == 3 {
+            let (token, _) = run.waits_for_person().ok_or("the replay waits")?;
+            let refused = asked_by(
+                &registry,
+                &mut person,
+                "confirmation.reject",
+                &format!("{{\"token\":\"{token:x}\"}}"),
+            )?;
+            assert_eq!(refused["status"], "done", "{refused}");
+            for answer in drain(&registry) {
+                run.collect(&registry, &answer);
+            }
+            assert!(run.waits_for_person().is_none());
+        }
+    }
+    assert!(run.is_done());
+    Ok(played)
+}
+
+/// A pause that ends by an answer ends at the step of that answer: the lines after it keep their
+/// spacing to it, not to the next step.
+#[test]
+fn a_line_refused_at_the_end_of_a_step_shifts_no_line_after_it() -> Outcome {
+    let after = |tick: u64| {
+        format!(r#"{{"call":"demo.read","args":{{"seed":"1","small":2}},"track":0,"tick":{tick}}}"#)
+    };
+    assert_eq!(
+        played_after_a_refusal(&[&after(1), &after(2), &after(4)])?,
+        [4, 5, 7]
+    );
+    // A line of the step of the one refused: that step has begun, the next takes it, and the
+    // lines after it keep their spacing to it.
+    assert_eq!(
+        played_after_a_refusal(&[&after(0), &after(1), &after(3)])?,
+        [4, 5, 7]
+    );
+    Ok(())
+}
+
 #[test]
 fn a_host_driven_replay_takes_its_approved_call() -> Outcome {
     let (registry, mut person) = person_and_registry()?;

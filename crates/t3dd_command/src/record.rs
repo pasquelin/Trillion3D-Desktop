@@ -821,6 +821,51 @@ impl CallsPage {
     }
 }
 
+/// How far a page of a ring of records went: what it read, and what the ring lost before it,
+/// each number counted by one page only.
+pub(crate) struct PageEnd {
+    /// The last number read, or lost before it was: the number to read after next time.
+    next: u64,
+    missed: u64,
+    /// The page was full before the last record visited, left to the next page with what the
+    /// ring lost just before it.
+    full: bool,
+}
+
+impl PageEnd {
+    /// A page that starts after the number `after`.
+    pub(crate) fn after(after: u64) -> Self {
+        Self {
+            next: after,
+            missed: 0,
+            full: false,
+        }
+    }
+
+    /// The record numbered `number` is of this page.
+    pub(crate) fn read(&mut self, number: u64) {
+        self.missed = self
+            .missed
+            .saturating_add(number.saturating_sub(self.next.saturating_add(1)));
+        self.next = number;
+    }
+
+    /// The page is full: the record visited now is the first of the next.
+    pub(crate) fn stop(&mut self) -> core::ops::ControlFlow<()> {
+        self.full = true;
+        core::ops::ControlFlow::Break(())
+    }
+
+    /// The number to read after next time and the records lost, once the ring was read.
+    pub(crate) fn end(self, read: &ReadAfter) -> (u64, u64) {
+        if self.full {
+            (self.next, self.missed)
+        } else {
+            (read.last, read.missed)
+        }
+    }
+}
+
 /// Reads a ring of the record through its reader, after `after`, at most `limit` calls, each
 /// given to `keep` with its number; the number of the ring, the number to read after next
 /// time and the calls lost.
@@ -833,19 +878,18 @@ fn read_page(
     let Some(reader) = reader.load_full() else {
         return (0, after, 0);
     };
-    // `next` is the number of the last call given: the call the read stopped on is the first
-    // of the next page, never skipped.
-    let (mut next, mut kept) = (after, 0_usize);
+    let (mut end, mut kept) = (PageEnd::after(after), 0_usize);
     let read = reader.reader.read_after_while(after, |sequence, record| {
         if kept >= limit {
-            return core::ops::ControlFlow::Break(());
+            return end.stop();
         }
         keep(sequence, record);
         kept += 1;
-        next = sequence;
+        end.read(sequence);
         core::ops::ControlFlow::Continue(())
     });
-    (reader.epoch, next, read.missed)
+    let (next, missed) = end.end(&read);
+    (reader.epoch, next, missed)
 }
 
 /// Reads a ring of the record, as `read_page`, into a page of calls.
@@ -1374,6 +1418,31 @@ struct EndWait {
     since: u64,
 }
 
+/// A pause of a replay that ended.
+#[derive(Clone, Copy)]
+struct PauseEnded {
+    /// The step it began at.
+    since: u64,
+    /// The step the answer that ended it came at; `None` for a call approved, given at the
+    /// step of the next `submit_due`.
+    at: Option<u64>,
+}
+
+impl PauseEnded {
+    /// How long it held the lines back, at the step `tick` that gives them again, the next due
+    /// at the step `due` without it: up to the step its answer came at, so that the lines after
+    /// it keep their recorded spacing to that answer; more only for a line of a step already
+    /// begun then, which goes to `tick` and takes those that follow it along.
+    fn length(self, tick: u64, due: Option<u64>) -> u64 {
+        let whole = tick.saturating_sub(self.since);
+        let held = self
+            .at
+            .map_or(whole, |at| at.saturating_sub(self.since).min(whole));
+        let late = due.map_or(0, |due| tick.saturating_sub(due));
+        held.max(late.min(whole))
+    }
+}
+
 /// A call a replay gave and waits for the answer of.
 struct Awaited {
     /// The call.
@@ -1406,9 +1475,9 @@ pub struct ScriptRun {
     person: Option<PersonWait>,
     /// The line of the end of a job it waits at, if it does.
     end_wait: Option<EndWait>,
-    /// The step a pause that ended began at: the start moves by its length at the next
-    /// `submit_due`, which knows the step.
-    pause_ended: Option<u64>,
+    /// A pause that ended: the start moves by its length at the next `submit_due`, which knows
+    /// the step.
+    pause_ended: Option<PauseEnded>,
     /// The step an answer collected now came at: that of the last `submit_due`, or the one
     /// its host says first (`at_step`).
     now: u64,
@@ -1438,6 +1507,10 @@ impl ScriptRun {
     /// Nor is it the number of a replay ended whose mark of end is still owed: that mark frees
     /// every place of its number, and an answer of the new replay would take one off the old
     /// wait. At the simplest, a number is never taken again while the registry lives.
+    ///
+    /// The host that drives it calls `take_approved` at each step and `end` when it lets it go,
+    /// whatever the end: without them, a call a person approved keeps its place in the table of
+    /// confirmations. One nobody approved leaves it by itself at its time.
     pub fn new(script: Script, run: u32, grants: Grants, stop_on_error: bool) -> Self {
         Self {
             source: CallSource::replay(run, REPLAYED_SOURCE, grants),
@@ -1481,12 +1554,18 @@ impl ScriptRun {
         if self.asap || self.paused() {
             return None;
         }
-        let start = self.start?;
-        match self.script.lines.get(self.next)? {
-            ScriptLine::Call(call) => call.tick.map(|at| start + at),
-            ScriptLine::Checkpoint(checkpoint) => Some(start + checkpoint.at),
-            ScriptLine::JobEnd(end) => Some(start + end.at),
-        }
+        self.next_line_due(self.start?)
+    }
+
+    /// The step the next line is due at for a replay started at `start`; `None` for a line
+    /// without a step, or when there is no line left.
+    fn next_line_due(&self, start: u64) -> Option<u64> {
+        let at = match self.script.lines.get(self.next)? {
+            ScriptLine::Call(call) => call.tick?,
+            ScriptLine::Checkpoint(checkpoint) => checkpoint.at,
+            ScriptLine::JobEnd(end) => end.at,
+        };
+        Some(start.saturating_add(at))
     }
 
     /// Whether nothing is given now: stopped, or paused on a person or on the end of a job.
@@ -1525,8 +1604,8 @@ impl ScriptRun {
             self.ended = ended_named(&self.script);
         }
         let mut start = *self.start.get_or_insert(tick.0);
-        if let Some(since) = self.pause_ended.take() {
-            start = start.saturating_add(tick.0.saturating_sub(since));
+        if let Some(pause) = self.pause_ended.take() {
+            start = start.saturating_add(pause.length(tick.0, self.next_line_due(start)));
             self.start = Some(start);
         }
         let elapsed = tick.0.saturating_sub(start);
@@ -1554,7 +1633,7 @@ impl ScriptRun {
                     if !self.asap && end.at > elapsed {
                         return None;
                     }
-                    let (of, due) = (self.call_rank(end.of), start + end.at);
+                    let (of, due) = (self.call_rank(end.of), start.saturating_add(end.at));
                     self.next += 1;
                     if self.asap {
                         continue;
@@ -1723,7 +1802,7 @@ impl ScriptRun {
             .as_ref()
             .is_some_and(|wait| wait.invocation == envelope.invocation)
         {
-            self.end_pause();
+            self.end_pause(Some(self.now));
         }
         if answer_to_come(envelope) {
             if let Some(job) = envelope.job {
@@ -1734,7 +1813,10 @@ impl ScriptRun {
         let awaited = self.waiting.swap_remove(at);
         // The line of end that waited for this job: the pause ends; its end came at its line.
         if let Some(wait) = self.end_wait.take_if(|wait| wait.of == awaited.rank) {
-            self.pause_ended = Some(wait.since);
+            self.pause_ended = Some(PauseEnded {
+                since: wait.since,
+                at: Some(self.now),
+            });
         } else if awaited.job.is_some()
             && !self.asap
             && let Some(named) = self.ended_of(awaited.rank)
@@ -1756,7 +1838,7 @@ impl ScriptRun {
         }
         let mut answered = Vec::new();
         if registry.service_confirmations(&mut self.source, &mut answered) {
-            self.end_pause();
+            self.end_pause(None);
         }
         for mut envelope in answered {
             let_go_own_wait(&mut self.source, &mut envelope);
@@ -1869,10 +1951,14 @@ impl ScriptRun {
         note_played(&mut self.played_on, plays);
     }
 
-    /// The pause ends: the next `submit_due` moves the start by its length.
-    fn end_pause(&mut self) {
+    /// The pause on a person ends, by an answer that came at the step `at` or by the call
+    /// approved taken again: the next `submit_due` moves the start by its length.
+    fn end_pause(&mut self, at: Option<u64>) {
         if let Some(wait) = self.person.take() {
-            self.pause_ended = Some(wait.since);
+            self.pause_ended = Some(PauseEnded {
+                since: wait.since,
+                at,
+            });
         }
     }
 
@@ -2052,6 +2138,50 @@ mod tests {
         let mut words = [0; CallRecordEntry::WORDS];
         record.to_words(&mut words);
         assert_eq!(CallRecordEntry::from_words(&words), record);
+    }
+
+    /// The writer laps the ring while a page is read: each record is read or said lost by one
+    /// page, never by two.
+    #[test]
+    fn a_record_lost_during_a_page_is_counted_once() -> Outcome {
+        let call = |tick| CallRecordEntry {
+            tick,
+            ..CallRecordEntry::default()
+        };
+        for limit in 1..8 {
+            for lapped_at in 1..=limit {
+                let mut ring = SequencedRing::new(core::num::NonZeroUsize::MIN.saturating_add(7));
+                let slot = PublishedRecord::default();
+                slot.store(Some(std::sync::Arc::new(RecordReader {
+                    epoch: 1,
+                    reader: ring.reader(),
+                })));
+                for tick in 0..8 {
+                    ring.push(call(tick));
+                }
+                let (mut after, mut read, mut lost) = (0, 0, 0);
+                let mut laps = 1;
+                loop {
+                    let mut kept = 0;
+                    let (_, next, missed) = read_page(&slot, after, limit, |_, _| {
+                        kept += 1;
+                        if laps > 0 && kept == lapped_at {
+                            laps -= 1;
+                            for tick in 0..5 {
+                                ring.push(call(tick));
+                            }
+                        }
+                    });
+                    (read, lost) = (read + u64::try_from(kept).unwrap_or(0), lost + missed);
+                    if next == after {
+                        break;
+                    }
+                    after = next;
+                }
+                assert_eq!(read + lost, 13, "limit {limit}, lapped at {lapped_at}");
+            }
+        }
+        Ok(())
     }
 
     #[test]

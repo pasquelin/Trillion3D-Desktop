@@ -917,12 +917,12 @@ mod declared {
         (from, limit): (u64, usize),
         page: &mut CallList,
     ) {
-        let mut next = None;
+        let mut end = crate::record::PageEnd::after(from);
         let read = source.starts.read_after_while(from, |number, start| {
             if page.calls.len() >= limit {
-                return core::ops::ControlFlow::Break(());
+                return end.stop();
             }
-            next = Some(number);
+            end.read(number);
             if track.is_none_or(|track| track.to_raw() == start.track) {
                 page.calls.push(CallEntry {
                     invocation: start.invocation(source.id()).to_string(),
@@ -941,10 +941,7 @@ mod declared {
             }
             core::ops::ControlFlow::Continue(())
         });
-        // No start visited: past what the read passed (never before `from`, the starts lost
-        // included), so that the next page does not count them again.
-        page.next = next.unwrap_or(read.last);
-        page.missed = read.missed;
+        (page.next, page.missed) = end.end(&read);
     }
 
     /// A script, given whole or named by its path, as `script.run` takes it.
@@ -2027,6 +2024,11 @@ mod declared {
                 &outcome.steps,
                 outcome.revision,
             );
+        }
+        if let Some(trimmed) = &outcome.trimmed {
+            ctx.site
+                .registry
+                .history_trimmed(ctx.site.track, tick, ctx.scope.invocation, trimmed);
         }
         page.revision = outcome.revision.0;
         page.bytes = outcome.bytes;

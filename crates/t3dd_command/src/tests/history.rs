@@ -790,3 +790,274 @@ fn cascade_checks_every_step_before_undoing_the_first() -> Outcome {
     assert_eq!(value(&mut documents, id), Some(0));
     Ok(())
 }
+
+/// Records the step `seq` that sets the document of test to `to`.
+fn record_set(
+    store: &mut HistoryStore,
+    documents: &mut OpenDocuments,
+    id: DocumentId,
+    (seq, to): (u32, i64),
+) -> Outcome {
+    let before = set(documents, id, to);
+    store.record(
+        &scope(seq, StepGroup::Call),
+        id,
+        Box::new(SetValue { before, after: to }),
+    )?;
+    Ok(())
+}
+
+#[test]
+fn a_document_back_at_its_saved_step_is_clean_after_a_clear_and_a_restore() -> Outcome {
+    let (mut store, mut documents, id) = one_document_open();
+    record_set(&mut store, &mut documents, id, (1, 10))?;
+    store.mark_saved(id);
+    record_set(&mut store, &mut documents, id, (2, 20))?;
+    store.clear(id)?;
+    assert!(!store.is_clean(id));
+    store.restore(id)?;
+    assert!(!store.is_clean(id));
+    store.undo(id, UndoRequest::Last, &mut documents, TickIndex(0))?;
+    assert_eq!(value(&mut documents, id), Some(10));
+    assert!(store.is_clean(id), "back at the step it was saved at");
+    Ok(())
+}
+
+#[test]
+fn a_document_whose_first_steps_left_is_never_taken_for_the_one_never_edited() -> Outcome {
+    let mut store = HistoryStore::new(HistoryBounds {
+        max_steps: 2,
+        max_bytes: 1 << 20,
+    });
+    let mut documents = OpenDocuments::default();
+    let id = document(0);
+    open(&mut documents, id);
+    for (seq, to) in [(1, 10), (2, 20), (3, 30)] {
+        record_set(&mut store, &mut documents, id, (seq, to))?;
+    }
+    for _ in 0..2 {
+        store.undo(id, UndoRequest::Last, &mut documents, TickIndex(0))?;
+    }
+    // Every step left is undone; the one that left is not: never saved, the document differs.
+    assert_eq!(value(&mut documents, id), Some(10));
+    assert!(!store.is_clean(id));
+    Ok(())
+}
+
+#[test]
+fn a_clear_that_finds_nothing_keeps_the_steps_set_aside() -> Outcome {
+    let (mut store, _documents, id) = first_step_recorded()?;
+    store.clear(id)?;
+    assert_eq!(store.clear(id)?.steps, []);
+    assert_eq!(store.restore(id)?.steps.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_restore_keeps_the_history_under_its_bound_and_says_what_left() -> Outcome {
+    let mut store = HistoryStore::new(HistoryBounds {
+        max_steps: 4,
+        max_bytes: 1 << 20,
+    });
+    let mut documents = OpenDocuments::default();
+    let id = document(0);
+    open(&mut documents, id);
+    for seq in 1..=3 {
+        record_set(&mut store, &mut documents, id, (seq, i64::from(seq)))?;
+    }
+    store.clear(id)?;
+    for seq in 4..=6 {
+        record_set(&mut store, &mut documents, id, (seq, i64::from(seq)))?;
+    }
+    let restored = store.restore(id)?;
+    assert_eq!(restored.trimmed.map(|left| left.removed_steps), Some(2));
+    assert_eq!(
+        store
+            .steps(id)
+            .map(|(steps, applied)| (steps.len(), applied)),
+        Some((4, 4))
+    );
+    // The steps left follow one another: undone, each gives the value before it.
+    for expected in [5, 4, 3, 2] {
+        store.undo(id, UndoRequest::Last, &mut documents, TickIndex(0))?;
+        assert_eq!(value(&mut documents, id), Some(expected));
+    }
+    Ok(())
+}
+
+#[test]
+fn steps_set_aside_go_before_one_that_followed_them() -> Outcome {
+    let mut store = HistoryStore::new(HistoryBounds {
+        max_steps: 2,
+        max_bytes: 1 << 20,
+    });
+    let mut documents = OpenDocuments::default();
+    let id = document(0);
+    open(&mut documents, id);
+    record_set(&mut store, &mut documents, id, (1, 10))?;
+    store.clear(id)?;
+    for seq in 2..=4 {
+        record_set(&mut store, &mut documents, id, (seq, i64::from(seq)))?;
+    }
+    // The step 2 left: step 1 put back under step 3 would undo to a value that never came
+    // before it.
+    assert_eq!(
+        store.restore(id).err().map(|error| error.code()),
+        Some(codes::NOTHING_TO_RESTORE)
+    );
+    Ok(())
+}
+
+#[test]
+fn the_steps_after_a_clear_or_a_restore_find_their_room() -> Outcome {
+    let (mut store, mut documents, id) = one_document_open();
+    let count = 50;
+    for restores in [false, true] {
+        for seq in 0..count {
+            record_set(&mut store, &mut documents, id, (seq, i64::from(seq)))?;
+        }
+        store.clear(id)?;
+        if restores {
+            store.restore(id)?;
+            store.clear(id)?;
+        }
+        for seq in 0..count {
+            let entry = Box::new(SetValue {
+                before: 0,
+                after: 1,
+            });
+            let mut recorded = None;
+            let counted = allocations_of!(|| {
+                recorded = Some(store.record(&scope(seq, StepGroup::Call), id, entry));
+            });
+            recorded.ok_or("recorded")??;
+            assert_eq!(counted, 0, "restores {restores}, step {seq}");
+        }
+        store.clear(id)?;
+    }
+    Ok(())
+}
+
+/// An entry that never says it is done. Past `most` runs it panics: a test without the bound
+/// fails instead of running for ever.
+struct Endless {
+    runs: std::sync::atomic::AtomicU32,
+    most: u32,
+}
+
+impl Endless {
+    fn run(&self) -> Result<UndoProgress, CommandError> {
+        let runs = self.runs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        assert!(runs <= self.most, "an entry without an end runs for ever");
+        Ok(UndoProgress::Continue)
+    }
+}
+
+impl UndoEntry for Endless {
+    fn label(&self) -> &'static str {
+        "demo.set_value"
+    }
+    fn bytes(&self) -> usize {
+        8
+    }
+    fn keys(&self) -> &[ChangeKey] {
+        &[]
+    }
+    fn revert(
+        &self,
+        _target: &mut dyn DocumentAccess,
+        _ctx: &mut UndoCtx,
+    ) -> Result<UndoProgress, CommandError> {
+        self.run()
+    }
+    fn reapply(
+        &self,
+        _target: &mut dyn DocumentAccess,
+        _ctx: &mut UndoCtx,
+    ) -> Result<UndoProgress, CommandError> {
+        self.run()
+    }
+    fn absorb(&mut self, _next: &dyn UndoEntry) -> bool {
+        false
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+#[test]
+fn an_entry_that_never_ends_fails_its_step() -> Outcome {
+    let endless = || {
+        Box::new(Endless {
+            runs: 0.into(),
+            most: 100,
+        })
+    };
+    // The rollback of a batch, every slice at once.
+    let (mut store, mut documents, id) = one_document_open();
+    let batch = scope(1, StepGroup::Batch(BatchId(1)));
+    store.record(&batch, id, endless())?;
+    let failed = store.rollback_scope(&batch, &mut documents);
+    assert_eq!(
+        failed.err().map(|error| error.code()),
+        Some(codes::STEP_FAILED)
+    );
+    // An undo, one slice per boundary: it ends too, and no longer holds its document.
+    let (mut store, mut documents, id) = one_document_open();
+    store.record(&scope(1, StepGroup::Call), id, endless())?;
+    let mut boundaries = 0;
+    let failed = loop {
+        match store.undo(id, UndoRequest::Last, &mut documents, TickIndex(0)) {
+            Ok(outcome) => assert!(outcome.unfinished),
+            Err(error) => break error,
+        }
+        boundaries += 1;
+    };
+    assert_eq!((failed.code(), boundaries), (codes::STEP_FAILED, 8));
+    assert!(!store.is_sliced(id));
+    Ok(())
+}
+
+/// Tiles of which `broken` refuse every write once `left` writes went through.
+struct Breaking {
+    tiles: Vec<u8>,
+    broken: [u32; 2],
+    left: u32,
+}
+
+impl TileTarget for Breaking {
+    fn write_tile(&mut self, tile: u32, bytes: &[u8]) -> Result<(), CommandError> {
+        if self.left == 0 && self.broken.contains(&tile) {
+            return Err(crate::gate::internal());
+        }
+        self.left = self.left.saturating_sub(1);
+        self.tiles[usize::try_from(tile).map_err(|_| crate::gate::internal())?] = bytes[0];
+        Ok(())
+    }
+}
+
+#[test]
+fn a_tile_that_cannot_return_stops_none_of_the_others() {
+    let diffs: Vec<TileDiff> = (0..4)
+        .map(|tile| TileDiff {
+            tile,
+            before: vec![0].into_boxed_slice(),
+            after: vec![1].into_boxed_slice(),
+        })
+        .collect();
+    let mut target = Breaking {
+        tiles: vec![1; 4],
+        broken: [3, 1],
+        left: 3,
+    };
+    let failed = write_tiles_all_or_none(&mut target, &diffs, true).err();
+    assert_eq!(
+        failed.as_ref().map(|error| error.code()),
+        Some(codes::STEP_FAILED)
+    );
+    assert_eq!(target.tiles, [1, 0, 1, 1]);
+    assert!(
+        failed.is_some_and(|error| error.to_string().contains("nor could 1 of")),
+        "the answer says what did not return"
+    );
+}

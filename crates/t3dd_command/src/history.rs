@@ -40,7 +40,9 @@ pub struct UndoCtx {
     /// The step of the boundary.
     pub tick: TickIndex,
     /// The slice: 0 for the first call, then one more at each boundary the entry answered
-    /// `Continue` before.
+    /// `Continue` before. Each slice puts back one byte at least of what the entry holds: an
+    /// entry that goes on past `UndoEntry::bytes` slices never ends, and its step fails
+    /// (`history.step_failed`).
     pub slice: u32,
 }
 
@@ -299,6 +301,11 @@ struct DocumentHistory {
     /// The steps the last `history.clear` set aside, oldest first; they too leave by the
     /// front.
     reserve: VecDeque<Step>,
+    /// The last step that left before the first of `steps`, trimmed or set aside: where the
+    /// document is when none of `steps` is applied. `None`: nothing ever left.
+    base: Option<StepNumber>,
+    /// The same before the first of `reserve`.
+    reserve_base: Option<StepNumber>,
     next: u64,
     saved: Saved,
     bytes: u64,
@@ -310,7 +317,7 @@ struct DocumentHistory {
 /// Where a document was saved.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Saved {
-    /// At this last applied step (none: before any step).
+    /// At this step, the last applied then (none: before any step ever recorded).
     At(Option<StepNumber>),
     /// The saved state is no step any more: a drag changed the saved step.
     Lost,
@@ -325,7 +332,21 @@ impl Default for Saved {
 impl DocumentHistory {
     /// Whether the document is at its saved state.
     fn is_clean(&self) -> bool {
-        self.saved == Saved::At(self.last_applied())
+        self.saved == Saved::At(self.position())
+    }
+
+    /// The step the document is at: the last applied, or the last that left before them all.
+    /// A step set aside or trimmed is still the one a saved document was saved at.
+    fn position(&self) -> Option<StepNumber> {
+        self.last_applied().or(self.base)
+    }
+
+    /// The `count` oldest steps leave.
+    fn drop_oldest(&mut self, count: usize) {
+        if let Some(last) = self.steps.drain(..count).next_back() {
+            self.base = Some(last.number);
+        }
+        self.applied = self.applied.saturating_sub(count);
     }
 
     fn step_bytes(step: &Step) -> u64 {
@@ -380,30 +401,35 @@ impl DocumentHistory {
     }
 
     /// Trims under the bounds: the reserve first, then the oldest steps; a step bigger than
-    /// the bound alone is kept alone. The bytes are counted as the steps leave, once each;
+    /// the bound alone is kept alone; a step that can be redone stays, as its document is
+    /// before it. No step leaves before the whole reserve: put back, the reserve would stand
+    /// under steps that do not follow it. The bytes are counted as the steps leave, once each;
     /// they leave by the front, and the steps that stay do not move.
     fn trim(&mut self, bounds: HistoryBounds) -> (u32, u64) {
         let before = self.bytes;
         let max_steps = usize::try_from(bounds.max_steps).unwrap_or(usize::MAX);
         let mut reserve_out = 0;
-        while self.bytes > bounds.max_bytes && reserve_out < self.reserve.len() {
+        let many = self.steps.len() > max_steps && self.removable() > 0;
+        while (many || self.bytes > bounds.max_bytes) && reserve_out < self.reserve.len() {
             self.bytes = self
                 .bytes
                 .saturating_sub(Self::step_bytes(&self.reserve[reserve_out]));
             reserve_out += 1;
         }
-        self.reserve.drain(..reserve_out);
+        if let Some(last) = self.reserve.drain(..reserve_out).next_back() {
+            self.reserve_base = Some(last.number);
+        }
         let mut steps_out = 0;
+        let removable = self.removable();
         while (self.steps.len() - steps_out > max_steps || self.bytes > bounds.max_bytes)
-            && self.steps.len() - steps_out > 1
+            && steps_out < removable
         {
             self.bytes = self
                 .bytes
                 .saturating_sub(Self::step_bytes(&self.steps[steps_out]));
             steps_out += 1;
         }
-        self.steps.drain(..steps_out);
-        self.applied = self.applied.saturating_sub(steps_out);
+        self.drop_oldest(steps_out);
         let removed = t3dd_base::saturated_u32(reserve_out + steps_out);
         (removed, before.saturating_sub(self.bytes))
     }
@@ -433,6 +459,8 @@ pub struct HistoryOutcome {
     pub revision: Revision,
     /// The bytes set aside or put back.
     pub bytes: u64,
+    /// The oldest steps a restore put past the bounds, gone at once.
+    pub trimmed: Option<RecordedStep>,
     /// Whether an entry answered `Continue`: the call runs again at the next boundary, and
     /// its outcome then holds every step of the call.
     pub unfinished: bool,
@@ -570,8 +598,7 @@ impl HistoryStore {
                 freed = freed.saturating_add(DocumentHistory::step_bytes(&history.steps[count]));
                 count += 1;
             }
-            history.steps.drain(..count);
-            history.applied -= count;
+            history.drop_oldest(count);
             history.bytes = history.bytes.saturating_sub(freed);
             total = total.saturating_sub(freed);
             trimmed_into(
@@ -632,7 +659,7 @@ impl HistoryStore {
     /// current step is that one.
     pub fn mark_saved(&mut self, document: DocumentId) {
         if let Some(history) = self.history(document) {
-            history.saved = Saved::At(history.last_applied());
+            history.saved = Saved::At(history.position());
         }
     }
 
@@ -779,7 +806,13 @@ impl HistoryStore {
             };
             let step = &history.steps[last];
             let first = slice_of(slicing.as_ref(), document, step.number, true);
-            let progress = run_slices(|ctx| step.entry.revert(access, ctx), tick, first, slices)?;
+            let progress = run_slices(
+                |ctx| step.entry.revert(access, ctx),
+                step.entry.bytes(),
+                tick,
+                first,
+                slices,
+            )?;
             if let Some(slice) = progress {
                 self.slicing.push(Slicing {
                     document,
@@ -813,9 +846,14 @@ impl HistoryStore {
         let mut outcome = HistoryOutcome::default();
         if let Some(step) = history.steps.get(history.applied) {
             let first = slice_of(slicing.as_ref(), document, step.number, false);
-            if let Some(slice) =
-                run_slices(|ctx| step.entry.reapply(access, ctx), tick, first, true)?
-            {
+            let progress = run_slices(
+                |ctx| step.entry.reapply(access, ctx),
+                step.entry.bytes(),
+                tick,
+                first,
+                true,
+            )?;
+            if let Some(slice) = progress {
                 self.slicing.push(Slicing {
                     document,
                     step: step.number,
@@ -840,14 +878,19 @@ impl HistoryStore {
         self.slicing.iter().any(|cut| cut.document == document)
     }
 
-    /// Sets every step of `document` aside, in its reserve (the last clear only).
+    /// Sets every step of `document` aside, in its reserve (the last clear only; one that finds
+    /// no step leaves the reserve as it is). Clearing the history changes nothing of the
+    /// document: it stays at the step it is at, saved or not.
     pub fn clear(&mut self, document: DocumentId) -> Result<HistoryOutcome, CommandError> {
         if self.is_sliced(document) {
             return Err(sliced());
         }
         let history = self.history(document).ok_or_else(unknown_document)?;
-        let was_clean = history.is_clean();
         history.drop_redoable();
+        if history.steps.is_empty() {
+            return Ok(HistoryOutcome::default());
+        }
+        let position = history.position();
         let outcome = HistoryOutcome {
             steps: history
                 .steps
@@ -857,20 +900,24 @@ impl HistoryStore {
             bytes: DocumentHistory::bytes_of(&history.steps),
             ..HistoryOutcome::default()
         };
-        history.reserve = core::mem::take(&mut history.steps);
+        // The rings change places: the steps to come find the room of the old reserve, and what
+        // it lacks is taken here, once.
+        history.reserve.clear();
+        core::mem::swap(&mut history.reserve, &mut history.steps);
+        history.steps.reserve(history.reserve.len());
+        history.reserve_base = core::mem::replace(&mut history.base, position);
         history.applied = 0;
         history.recount();
-        // Clearing the history changes nothing of the document.
-        history.saved = if was_clean {
-            Saved::At(None)
-        } else {
-            Saved::Lost
-        };
         Ok(outcome)
     }
 
-    /// Puts the reserve of `document` back under the steps done since.
+    /// Puts the reserve of `document` back under the steps done since, then trims under the
+    /// bounds: what left is in `trimmed`.
     pub fn restore(&mut self, document: DocumentId) -> Result<HistoryOutcome, CommandError> {
+        if self.is_sliced(document) {
+            return Err(sliced());
+        }
+        let bounds = self.bounds;
         let history = self.history(document).ok_or_else(unknown_document)?;
         if history.reserve.is_empty() {
             return Err(CommandError::new(
@@ -878,7 +925,7 @@ impl HistoryStore {
                 t3dd_base::message!("this document has no cleared steps to restore"),
             ));
         }
-        let outcome = HistoryOutcome {
+        let mut outcome = HistoryOutcome {
             steps: history
                 .reserve
                 .iter()
@@ -887,18 +934,20 @@ impl HistoryStore {
             bytes: DocumentHistory::bytes_of(&history.reserve),
             ..HistoryOutcome::default()
         };
-        let was_clean = history.is_clean();
-        let since = core::mem::take(&mut history.steps);
-        history.steps = core::mem::take(&mut history.reserve);
-        let restored = history.steps.len();
-        history.steps.extend(since);
-        history.applied += restored;
+        history.applied += history.reserve.len();
+        history.reserve.append(&mut history.steps);
+        core::mem::swap(&mut history.reserve, &mut history.steps);
+        history.base = history.reserve_base.take();
         history.recount();
-        history.saved = if was_clean {
-            Saved::At(history.last_applied())
-        } else {
-            Saved::Lost
-        };
+        let (removed, bytes) = history.trim(bounds);
+        if removed > 0 {
+            outcome.trimmed = Some(RecordedStep {
+                document,
+                step: history.last_applied().unwrap_or(StepNumber(0)),
+                removed_steps: removed,
+                removed_bytes: bytes,
+            });
+        }
         Ok(outcome)
     }
 
@@ -1134,17 +1183,30 @@ fn slice_of(cut: Option<&Slicing>, document: DocumentId, step: StepNumber, undo:
 
 /// Runs an undo or a redo from slice `first`: one slice when `slices` (the next slice to
 /// run when it answers `Continue`), every slice to its end otherwise (`None`: done). A step
-/// of many slices stays one step.
+/// of many slices stays one step. An entry of `bytes` that goes on past as many slices puts
+/// nothing back any more: its step fails, so that neither a boundary nor the documents it holds
+/// are ever kept by an entry that never ends.
 fn run_slices(
     mut slice: impl FnMut(&mut UndoCtx) -> Result<UndoProgress, CommandError>,
+    bytes: usize,
     tick: TickIndex,
     first: u32,
     slices: bool,
 ) -> Result<Option<u32>, CommandError> {
+    let most = t3dd_base::saturated_u32(bytes);
     let mut ctx = UndoCtx { tick, slice: first };
     loop {
         if slice(&mut ctx)? == UndoProgress::Done {
             return Ok(None);
+        }
+        if ctx.slice >= most {
+            return Err(CommandError::new(
+                codes::STEP_FAILED,
+                t3dd_base::message!(
+                    "the step goes on past {most} slices, one for each byte it holds: it never ends",
+                    most = most
+                ),
+            ));
         }
         ctx.slice += 1;
         if slices {
@@ -1192,7 +1254,8 @@ pub struct TileDiff {
 }
 
 /// Puts the tiles back to one side, all or none: when a tile fails, those already written
-/// go back to the other side, and the step answers `history.step_failed`.
+/// go back to the other side, and the step answers `history.step_failed`. A tile that fails
+/// to go back too stops none of the others; the answer says how many did not.
 pub fn write_tiles_all_or_none(
     target: &mut dyn TileTarget,
     tiles: &[TileDiff],
@@ -1204,8 +1267,20 @@ pub fn write_tiles_all_or_none(
     let pick = |diff, forward: bool| side(diff, forward == undo);
     for (done, diff) in tiles.iter().enumerate() {
         if target.write_tile(diff.tile, pick(diff, true)).is_err() {
-            for back in tiles[..done].iter().rev() {
-                target.write_tile(back.tile, pick(back, false))?;
+            let stuck = tiles[..done]
+                .iter()
+                .rev()
+                .filter(|back| target.write_tile(back.tile, pick(back, false)).is_err())
+                .count();
+            if stuck > 0 {
+                return Err(CommandError::new(
+                    codes::STEP_FAILED,
+                    t3dd_base::message!(
+                        "tile {tile} could not be put back, nor could {stuck} of the tiles written before it return to what they were",
+                        tile = diff.tile,
+                        stuck = stuck
+                    ),
+                ));
             }
             return Err(CommandError::new(
                 codes::STEP_FAILED,
