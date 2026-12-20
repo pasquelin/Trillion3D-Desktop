@@ -146,6 +146,23 @@ l'image suivante ; si la fermeture atteint l'image de sortie, l'image est perdue
 (`ExclusiveOutcome::EndRun` au nœud 4, `present` garde l'image d'avant à l'écran) et comptée ;
 jamais un plantage, jamais une image à moitié faite présentée.
 
+**Ce que la passe en faute dit** (2026-12-20). L'enregistrement rend le code de ce qui l'arrête : la
+faute du code de la passe, le refus de la carte à l'ouverture ou à la fin de la bande, ou
+`render_graph.pass_unbound` pour une passe que la forme ne tient pas. Une liste de bandes pleine est
+aussi une faute (`gpu.tape_full`). Le nœud 4 compte chaque faute et garde la première depuis le
+dernier point de service, son nom et son code, dans une file d'une place : ni verrou, ni allocation,
+et rien de plus quand aucune passe n'est en faute. Le point de service la prend.
+`render_graph.stats.read` la dit (`last_fault_pass`, `last_fault_code`) tant qu'une autre ne la
+remplace pas. Les mots de `render_graph.pass_skipped` disent les passes sautées, puis les passes en
+faute ; la raison se lit par son nom, dans la commande.
+
+**Une passe qui déclare trop est refusée avec sa forme.** Quand l'appareil contrôle les accès déclarés,
+une liste a une place pour eux (`gpu.tape.tapes_per_image` × `gpu.validate.declared_per_pass`). Une
+passe seule qui déclare plus que cette place serait sautée à chaque image. La liaison de la forme la
+refuse donc (`render_graph.pass_over_declared`, la passe nommée, avec sa déclaration, la place et le
+réglage à monter) ; la forme en place reste. Le total des passes d'une image se juge toujours à la
+soumission : il dépend des passes enregistrées à cette image.
+
 ### 3.6 Déclarer : une passe, ses usages, ses jetons (EX-1, EX-11, EX-14, Q-6, Q-7, Q-11, Q-12)
 
 Une contribution (`PassSet`) est faite **hors de l'image** par son auteur, avec un constructeur :

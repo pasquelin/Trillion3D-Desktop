@@ -244,7 +244,11 @@ impl Running {
                     });
                 (&emitters.failed, output, rank, 0)
             }
-            Said::Skipped { output, passes } => (&emitters.skipped, output, passes, 0),
+            Said::Skipped {
+                output,
+                passes,
+                faults,
+            } => (&emitters.skipped, output, passes, faults),
             Said::ImportLost { output, imports } => (&emitters.import_lost, output, imports, 0),
             Said::Unused {
                 output,

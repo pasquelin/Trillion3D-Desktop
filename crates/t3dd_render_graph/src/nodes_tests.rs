@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use t3dd_base::ModuleName;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{allocations_of, handle_at, name_key};
-use t3dd_gpu::conformance::open_reference;
+use t3dd_gpu::conformance::open_reference_with;
 use t3dd_gpu::test_support::watched_device;
 use t3dd_gpu::{
     ApiFamily, BindIndex, GpuDevice, ImageTapesSlot, LoadAction, StoreAction, TextureDesc,
@@ -167,10 +167,15 @@ pub(crate) fn target(device: &GpuDevice) -> (TextureId, BindIndex) {
 
 /// A device of the reference, watched on a scheduler of a machine of the tests.
 pub(crate) fn reference() -> (Scheduler, Arc<GpuDevice>) {
+    reference_with(&t3dd_gpu::DeviceOptions::default())
+}
+
+/// [`reference`], opened with `options`.
+pub(crate) fn reference_with(options: &t3dd_gpu::DeviceOptions) -> (Scheduler, Arc<GpuDevice>) {
     let Ok(Some(pair)) = watched_device(
         &SchedulerConfig::for_tests(1, 1),
         &one_level_machine(t3dd_topology::test_support::TEST_CORES),
-        &|| open_reference().map(Some),
+        &|| open_reference_with(options).map(Some),
     ) else {
         panic!("the device of the reference");
     };
@@ -625,8 +630,8 @@ fn versioned_window(
 }
 
 /// A pass that faults while `fault` is set.
-struct Faults {
-    fault: Arc<core::sync::atomic::AtomicBool>,
+pub(crate) struct Faults {
+    pub(crate) fault: Arc<core::sync::atomic::AtomicBool>,
 }
 
 impl PassRecord for Faults {
@@ -903,6 +908,45 @@ fn a_refused_tape_loses_one_image_at_most() {
         "the next one passes"
     );
     assert_eq!(image.counts.images_lost.load(Ordering::Relaxed), 1);
+}
+
+/// `a_pass_at_fault_says_its_name_and_its_code`: what stops the recording of a pass reaches the
+/// point of service with the name of the pass: the code its recording gave, then the refusal of the
+/// card, whose reservoir of chunks is taken whole. Noted once per point of service, every fault
+/// counted; nothing when nothing fails. Fault seen failing: the refusal of the recorder swallowed,
+/// the pass only missing.
+#[test]
+fn a_pass_at_fault_says_its_name_and_its_code() {
+    let (_scheduler, device) = reference();
+    let (image, fault) = faulting_clear(&device);
+    let _ = play(&image, &device, false);
+    assert_eq!(image.take_fault(), None, "nothing failed");
+    fault.store(true, Ordering::Relaxed);
+    for _ in 0..2 {
+        let _ = play(&image, &device, false);
+    }
+    let at_fault = |code| {
+        Some(crate::nodes::PassFault {
+            pass: name_key("clear"),
+            code,
+        })
+    };
+    assert_eq!(image.take_fault(), at_fault(crate::codes::UNKNOWN_RESOURCE));
+    assert_eq!(image.take_fault(), None, "once");
+    fault.store(false, Ordering::Relaxed);
+    let mut held = Vec::new();
+    while device.tape_chunks().free > 0 {
+        let header = t3dd_gpu::PassHeader::main(0, t3dd_gpu::PassRegion::without());
+        held.push(
+            device
+                .begin_copy(&header)
+                .unwrap_or_else(|error| panic!("a recorder: {error}")),
+        );
+    }
+    let _ = play(&image, &device, false);
+    drop(held);
+    assert_eq!(image.take_fault(), at_fault(t3dd_gpu::codes::TAPE_FULL));
+    assert_eq!(image.counts.faults.load(Ordering::Relaxed), 3);
 }
 
 /// A long pass whose items record the ranges they were given.

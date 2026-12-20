@@ -49,7 +49,7 @@ use crate::declare::{ContributionId, ImportedBuffer, ImportedTexture, PassSet, R
 use crate::error::{RenderGraphError, refused};
 use crate::image::PlanSwitches;
 use crate::loading::ShapeLedger;
-use crate::nodes::{OutputImage, OutputImageParts, image_graph};
+use crate::nodes::{OutputImage, OutputImageParts, PassFault, image_graph};
 use crate::output::{OutputDesc, OutputExtent, OutputHooks, capacity_for, fits, rendered_extent};
 use crate::policy::{ArenaScope, MeasuredPolicy};
 use crate::record::NeutralObjects;
@@ -204,6 +204,8 @@ pub struct OutputFacts {
     pub compilations_let_go: u64,
     /// How long its last compilation took, in nanoseconds; 0 before one.
     pub last_compile_ns: u64,
+    /// The last pass at fault noted at a point of service since it opened, and why.
+    pub last_fault: Option<PassFault>,
 }
 
 /// Where the compilation of an output stands.
@@ -294,13 +296,15 @@ pub enum Said {
         /// The refusal.
         error: RenderGraphError,
     },
-    /// Passes skipped since the last point of service (`render_graph.pass_skipped`): one event
-    /// that counts, never one per image.
+    /// Passes skipped, or at fault, since the last point of service
+    /// (`render_graph.pass_skipped`): one event that counts, never one per image.
     Skipped {
         /// The output.
         output: RenderOutputId,
-        /// The passes skipped.
+        /// The passes skipped by the plan.
         passes: u64,
+        /// The passes at fault.
+        faults: u64,
     },
     /// An import whose producer is gone, said once (`render_graph.import_lost`).
     ImportLost {
@@ -540,6 +544,10 @@ struct Output {
     oversized_since: Option<u64>,
     /// The passes skipped already said, by the image in place.
     skipped_said: u64,
+    /// The passes at fault already said, by the image in place.
+    faults_said: u64,
+    /// The last pass at fault noted, kept from one form to the next.
+    last_fault: Option<PassFault>,
     /// The forms made since it opened.
     compiled: u64,
     /// The compilations refused since it opened.
@@ -850,6 +858,7 @@ impl RenderGraphs {
             compilations_stale: output.flights.stale,
             compilations_let_go: output.flights.let_go,
             last_compile_ns: output.flights.last_ns,
+            last_fault: output.last_fault,
         })
     }
 
@@ -1070,6 +1079,8 @@ impl RenderGraphs {
             arena_generation: 0,
             oversized_since: None,
             skipped_said: 0,
+            faults_said: 0,
+            last_fault: None,
             compiled: 0,
             refused: 0,
             code_deposited: false,
@@ -1278,7 +1289,7 @@ impl RenderGraphs {
     }
 
     /// Notes what the images of each output did since the last point of service: the passes
-    /// skipped, an import lost.
+    /// skipped, those at fault and why, an import lost.
     fn watch_images(&mut self) {
         for (slot, output) in self.outputs.iter_mut().enumerate() {
             let Some(output) = output.as_mut() else {
@@ -1289,13 +1300,19 @@ impl RenderGraphs {
             };
             let id = id_at(&self.generations, slot);
             let skipped = image.counts.skipped.load(Ordering::Relaxed);
-            if skipped > output.skipped_said {
+            let faults = image.counts.faults.load(Ordering::Relaxed);
+            if skipped > output.skipped_said || faults > output.faults_said {
                 self.said.push(Said::Skipped {
                     output: id,
-                    passes: skipped - output.skipped_said,
+                    passes: skipped.saturating_sub(output.skipped_said),
+                    faults: faults.saturating_sub(output.faults_said),
                 });
             }
             output.skipped_said = skipped;
+            output.faults_said = faults;
+            if let Some(fault) = image.take_fault() {
+                output.last_fault = Some(fault);
+            }
             let lost = image.counts.imports_lost.load(Ordering::Relaxed);
             if lost > 0 && !output.lost_said {
                 self.said.push(Said::ImportLost {
@@ -2149,6 +2166,7 @@ impl RenderGraphs {
         output.image = Some(image);
         output.ready = Some(graph);
         output.skipped_said = 0;
+        output.faults_said = 0;
         output.unused = vec![UnusedWatch::NotRecorded; passes];
         Ok(true)
     }
@@ -2299,6 +2317,7 @@ impl RenderGraphs {
         output.image_content = words[CONTENT_WORD];
         output.form_words = Some(words);
         output.skipped_said = 0;
+        output.faults_said = 0;
         output.failed = None;
         // The wait of a capacity too large begins again from a form of another capacity only: a
         // form bound again, or of the same capacity, keeps it, so that steady changes never keep
@@ -2325,6 +2344,9 @@ impl RenderGraphs {
     ) -> Result<crate::bind::BoundForm, RenderGraphError> {
         let objects = self.objects(device, form, heaps, made)?;
         let bound = bind(form, &objects)?;
+        if let Some(place) = device.declared_place() {
+            bound.check_declared(form, place)?;
+        }
         let (cuts, accesses) = first_layouts(form, &objects);
         if !cuts.is_empty() {
             let header = PassHeader {
