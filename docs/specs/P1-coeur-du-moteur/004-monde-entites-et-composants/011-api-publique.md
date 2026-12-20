@@ -441,7 +441,7 @@ Ces précisions complètent le texte de cette partie. Quand l'une contredit un p
 
 #### Précision 11 : Monde : défauts de la relecture d'ecs-L3
 
-- **11.1** `EcsRules::chunk_target_bytes` est un `Option<u32>` : `None` (le défaut) la dérive de `chunk_l1_fraction` × le cache L1 lu, dans `bounded()` ; `bounded()` borne chaque champ par ses constantes MIN et MAX, fractions comprises *(§3.3, §9)*
+- **11.1** `EcsRules::chunk_target_bytes` est un `Option<u32>` : `None` (le défaut) la dérive de `chunk_l1_fraction` × le cache L1 lu, dans `bounded()` ; `bounded()` borne chaque champ par ses constantes MIN et MAX, fractions comprises *(§3.3, §9)*. `EcsRules::chunk_ruled_bytes` porte la taille que la règle du registre a déjà donnée, limites de la plateforme comprises ; `EcsRules::chunk_size_by_rule()` la pose, et `chunk_target()` la lit quand `chunk_target_bytes` est `None` (point 25.34 (d))
 - **11.2** empreinte d'identité : une référence vers une entité détruite s'écrit avec une étiquette à elle, distincte de celle d'une entité vivante sans identité ; les cibles d'un lien non ordonné s'écrivent dans l'ordre de leur identité (un ensemble, le même quel que soit l'ordre de pose) ; un lien ordonné (L5) garde son ordre *(§3.20)*
 - **11.3** `fingerprint_components` rend aussi le nombre total de types couverts, pour qu'un appelant sache que sa place était trop courte *(§4)*
 - **11.4** au gel, une table nom ou alias → clé refuse deux types de même nom, de même alias, ou un alias égal au nom d'un autre ; `type_by_name` la lit, sans parcours *(§3.13)*

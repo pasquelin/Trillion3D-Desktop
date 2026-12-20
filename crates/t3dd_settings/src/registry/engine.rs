@@ -3789,6 +3789,8 @@ impl SettingsRegistry {
             let previous_position = held.position;
             held.position = fresh.position;
             held.clamped = fresh.clamped;
+            let was_by_rule = previous_position.by_rule();
+            let origin_moved = was_by_rule != held.position.by_rule();
             let newly_out_of_bounds = fresh.derived_clamped && !held.derived_clamped;
             held.derived_clamped = fresh.derived_clamped;
             let moved = held.position != previous_position;
@@ -3857,9 +3859,15 @@ impl SettingsRegistry {
                 self.stop_following(ctx);
             }
             if value_changed {
-                self.settle_running(key, ctx, (previous, invocation), out);
+                self.settle_running(key, ctx, (previous, was_by_rule, invocation), out);
             } else {
                 release_into(previous, &mut out.released_values);
+                // The same value, given by the rule now or no longer: the origin of what runs
+                // is published alone, at once, with nothing to reload. While a value waits,
+                // what runs keeps its origin.
+                if origin_moved && !self.waits(key, ctx) {
+                    self.touch_origin(key, ctx);
+                }
             }
         }
     }
@@ -3920,13 +3928,14 @@ impl SettingsRegistry {
         &mut self,
         key: SettingKey,
         ctx: Ctx,
-        (previous, invocation): (SettingValue, u64),
+        (previous, previous_by_rule, invocation): (SettingValue, bool, u64),
         out: &mut VersionOut,
     ) {
         let Some(after) = self.resolved_at(key, ctx) else {
             release_into(previous, &mut out.released_values);
             return;
         };
+        let by_rule = after.position.by_rule();
         let target = self.effect_for(key, ctx, Some(after.position));
         let held = self
             .pending
@@ -3952,6 +3961,9 @@ impl SettingsRegistry {
                 release_into(previous, &mut out.released_values);
                 if decided == WaitAfter::Ends {
                     self.touch(key, ctx);
+                } else if by_rule != pending.running_by_rule {
+                    // Back to the value that runs, given from elsewhere: its origin alone.
+                    self.touch_origin(key, ctx);
                 }
             }
             (WaitAfter::Begins(target), _) => {
@@ -3967,6 +3979,7 @@ impl SettingsRegistry {
                     key,
                     ctx,
                     running: previous,
+                    running_by_rule: previous_by_rule,
                     target,
                 });
             }
@@ -4003,11 +4016,7 @@ impl SettingsRegistry {
             TakesEffect::Reload { target, .. } => Some(target),
             TakesEffect::NextBoundary | TakesEffect::Build { .. } => None,
         };
-        let derived_now = matches!(
-            position,
-            Some(Position::Default { derived: true } | Position::Direct { auto: true, .. })
-        );
-        if derived_now {
+        if position.is_some_and(|position| position.by_rule()) {
             for read in &info.reads_settings {
                 let inner = self.ctx_for(*read, ctx);
                 if let Some(pending) = self
@@ -4031,6 +4040,26 @@ impl SettingsRegistry {
     /// empties, and every context takes it once.
     fn touch(&mut self, key: SettingKey, ctx: Ctx) {
         self.settle_reference(key, ctx);
+        self.list(key, ctx, true);
+    }
+
+    /// The running value of `key` in `ctx` stays, but comes from its rule now, or no longer:
+    /// `key` is listed for its origin alone, unless its value is listed already. A setting per
+    /// key publishes no origin: its field has one per key.
+    fn touch_origin(&mut self, key: SettingKey, ctx: Ctx) {
+        if self.info(key).is_some_and(|info| info.key_slot.is_none()) {
+            self.list(key, ctx, false);
+        }
+    }
+
+    /// Whether the value of `key` in `ctx` waits for a reload.
+    fn waits(&self, key: SettingKey, ctx: Ctx) -> bool {
+        crate::registry::waiting(&self.pending, key, ctx).is_some()
+    }
+
+    /// Lists `key` in `ctx` among what the pass publishes: its value when `value_moved`, or its
+    /// origin alone (`touch`, `touch_origin`).
+    fn list(&mut self, key: SettingKey, ctx: Ctx, value_moved: bool) {
         let common = self.ctx_for(key, ctx) == Ctx::Common;
         let end = self.touched.len();
         // Moved past this position: a context born after it, or caught up past it.
@@ -4043,6 +4072,7 @@ impl SettingsRegistry {
         let Some(held) = self.resolved_at_mut(key, ctx) else {
             return;
         };
+        held.value_listed |= value_moved;
         let listed = held
             .listed
             .map(|at| usize::try_from(at).unwrap_or(usize::MAX));
@@ -4201,10 +4231,11 @@ impl SettingsRegistry {
             let Some((key, ctx)) = *listed else {
                 continue;
             };
-            if let Some(held) = self.resolved_at_mut(key, ctx) {
+            let value_moved = self.resolved_at_mut(key, ctx).is_some_and(|held| {
                 held.listed = None;
-            }
-            self.publish_one(key, ctx, (number, entry), &mut deltas, out);
+                core::mem::take(&mut held.value_listed)
+            });
+            self.publish_one(key, ctx, (number, entry, value_moved), &mut deltas, out);
         }
         touched.clear();
         self.touched = touched;
@@ -4243,12 +4274,13 @@ impl SettingsRegistry {
     }
 
     /// Publishes the running value of `key` in `ctx`, listed at `entry` of the pass, to every
-    /// target it reaches, but a context born in the pass after it was touched.
+    /// target it reaches, but a context born in the pass after it was touched. Without
+    /// `value_moved`, its origin alone: no copy is written, no field marked changed.
     fn publish_one(
         &mut self,
         key: SettingKey,
         ctx: Ctx,
-        (number, entry): (u64, usize),
+        (number, entry, value_moved): (u64, usize, bool),
         deltas: &mut Vec<TrackDelta>,
         out: &mut VersionOut,
     ) {
@@ -4256,8 +4288,16 @@ impl SettingsRegistry {
             return;
         };
         let (set, field, key_slot, scope) = (info.set, info.field, info.key_slot, info.decl.scope);
-        let Some(value) = self.running_at(key, ctx).cloned() else {
+        let Some(by_rule) = self.running_by_rule_at(key, ctx) else {
             return;
+        };
+        let value = if value_moved {
+            let Some(value) = self.running_at(key, ctx) else {
+                return;
+            };
+            Some(value.clone())
+        } else {
+            None
         };
         let Some(state) = self.sets.get(set) else {
             return;
@@ -4265,7 +4305,7 @@ impl SettingsRegistry {
         let (decl, scoped) = (state.decl, state.scoped);
         match ctx {
             Ctx::Common => {
-                if let Some(state) = self.sets.get_mut(set) {
+                if value_moved && let Some(state) = self.sets.get_mut(set) {
                     if state.changed.is_clear() {
                         out.changed_sets.push(set);
                         self.pass.marked_sets.push(set);
@@ -4304,25 +4344,25 @@ impl SettingsRegistry {
                         if self.born_after(make(at), entry) {
                             continue;
                         }
-                        if copies {
-                            self.copy_common(make(at), (set, field, key_slot), &value, entry);
+                        if copies && let Some(value) = &value {
+                            self.copy_common(make(at), (set, field, key_slot), value, entry);
                         }
                         self.push_delta(
                             make(at),
                             (set, decl, field, key_slot),
-                            value.clone(),
+                            (value.clone(), by_rule),
                             number,
                             (deltas, &mut out.released_values),
                         );
                     }
                 }
-                release_into(value, &mut out.released_values);
+                release_moved(value, &mut out.released_values);
             }
-            _ if self.born_after(ctx, entry) => release_into(value, &mut out.released_values),
+            _ if self.born_after(ctx, entry) => release_moved(value, &mut out.released_values),
             _ => self.push_delta(
                 ctx,
                 (set, decl, field, key_slot),
-                value,
+                (value, by_rule),
                 number,
                 (deltas, &mut out.released_values),
             ),
@@ -4371,7 +4411,7 @@ impl SettingsRegistry {
             FieldIndex,
             Option<u32>,
         ),
-        value: SettingValue,
+        (value, by_rule): (Option<SettingValue>, bool),
         number: u64,
         (deltas, released): (&mut Vec<TrackDelta>, &mut Vec<SettingValue>),
     ) {
@@ -4381,7 +4421,7 @@ impl SettingsRegistry {
             .map(|context| (context.delta, context.target()))
         else {
             // A context gone: the value it would have taken leaves to be freed off the frame.
-            release_into(value, released);
+            release_moved(value, released);
             return;
         };
         let at = match held {
@@ -4401,8 +4441,8 @@ impl SettingsRegistry {
             }
         };
         match deltas.get_mut(at) {
-            Some(delta) => delta.push(set, decl, (field, key_slot), value),
-            None => release_into(value, released),
+            Some(delta) => delta.push(set, decl, (field, key_slot), (value, by_rule)),
+            None => release_moved(value, released),
         }
     }
 
@@ -4991,6 +5031,13 @@ type PassState<'a> = (
     &'a [Pending],
     &'a [Resolved],
 );
+
+/// A value published, done with (`release_into`); nothing for an origin published alone.
+fn release_moved(value: Option<SettingValue>, released: &mut Vec<SettingValue>) {
+    if let Some(value) = value {
+        release_into(value, released);
+    }
+}
 
 /// Writes into `copies`, the copies a context of `scope` holds, the running common values of
 /// the fields of another scope listed in `since`: one walk, each value to the copy of its set.

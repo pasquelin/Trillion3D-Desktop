@@ -107,6 +107,28 @@ n'existe pas d'autre chemin d'écriture (REG-4), et un système de simulation n'
 (§3.10). `t3dd_settings` ne dépend pas de `t3dd_ecs` : la publication passe par le trait
 `SettingsPublisher`, que le monde implémente.
 
+**L'origine d'une valeur publiée.** Une copie dit aussi, pour chaque champ, si sa valeur vient
+de la règle du réglage (`PublishedCopies::by_rule`, `sets_with_origin`).
+
+- Une valeur vient de la règle quand son défaut est une règle, ou quand une source écrit
+  `auto` (`Position::by_rule`). Une valeur écrite ne vient jamais de la règle, même égale.
+- Un lecteur lit cette origine. Il ne la devine jamais en comparant deux valeurs.
+- Quand l'origine change et que la valeur reste, la version porte l'origine seule
+  (`TrackDelta::moves_values` rend alors `false`). Aucun champ n'est marqué changé, aucun
+  événement `setting.changed` ne part, la version de la copie ne monte pas, rien ne se recharge.
+- Une origine seule s'applique tout de suite, même pour un réglage qui attend un rechargement.
+  Quand une autre valeur attend, la copie garde l'origine de la valeur en cours
+  (`SettingsRegistry::running_by_rule`) ; le rechargement publie la valeur et son origine.
+- Un réglage par clé a une origine par clé. Son champ ne la porte pas dans les copies ;
+  `setting.get` la dit.
+- L'application d'une origine n'alloue rien et ne prend aucun verrou.
+
+Technique vérifiée (DEC-313, 2026-12-20) : WPF range la source d'une valeur à part de la valeur
+(`ValueSource.BaseValueSource`), et son rappel de changement suit la valeur effective
+(`PropertyChangedCallback`). Sources : <https://learn.microsoft.com/en-us/dotnet/api/system.windows.valuesource>,
+<https://learn.microsoft.com/en-us/dotnet/api/system.windows.propertychangedcallback>. Nous
+publions en plus le changement de source seul, pour que le monde ne garde pas une origine périmée.
+
 Ajouts de DEC-136 (§3.17), esquisses :
 
 ```rust

@@ -4569,7 +4569,7 @@ impl RekeyPoint {
 /// refuse new keys.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct TableRules {
-    chunk_target_bytes: Option<u32>,
+    chunk_target: u32,
     chunk_l1_fraction: u64,
     chunk_min_rows: u32,
     chunk_max_rows: u32,
@@ -4583,7 +4583,7 @@ impl TableRules {
     /// Those of `rules`.
     fn of(rules: &EcsRules) -> Self {
         Self {
-            chunk_target_bytes: rules.chunk_target_bytes,
+            chunk_target: rules.chunk_target(),
             chunk_l1_fraction: rules.chunk_l1_fraction.to_bits(),
             chunk_min_rows: rules.chunk_min_rows,
             chunk_max_rows: rules.chunk_max_rows,

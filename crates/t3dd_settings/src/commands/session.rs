@@ -739,10 +739,7 @@ fn ruled(
     row: &ProvenanceRow,
     facts: Option<&FactSet>,
 ) -> Option<SettingValue> {
-    if !matches!(
-        row.position,
-        Position::Default { derived: true } | Position::Direct { auto: true, .. }
-    ) {
+    if !row.position.by_rule() {
         return None;
     }
     registry.auto_on_facts(key, facts?)

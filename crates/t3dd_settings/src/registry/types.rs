@@ -63,6 +63,15 @@ impl Position {
         }
     }
 
+    /// Whether the value comes from the rule of the setting: its derived default, or an entry
+    /// `auto`. A value written is not the rule's, even when the rule gives the same.
+    pub const fn by_rule(&self) -> bool {
+        matches!(
+            self,
+            Self::Default { derived: true } | Self::Direct { auto: true, .. }
+        )
+    }
+
     /// A direct entry of `source`.
     pub(crate) const fn direct(source: Source, addressed: bool) -> Self {
         Self::Direct {
