@@ -26,9 +26,9 @@ use objc2_metal::{
     MTL4BlendState, MTL4Compiler, MTL4CompilerDescriptor, MTL4ComputePipelineDescriptor,
     MTL4IndirectCommandBufferSupportState, MTL4LibraryFunctionDescriptor,
     MTL4RenderPipelineDescriptor, MTLBlendFactor, MTLBlendOperation, MTLColorWriteMask,
-    MTLComputePipelineDescriptor, MTLComputePipelineState, MTLDevice, MTLFunction, MTLLibrary,
-    MTLPipelineOption, MTLPixelFormat, MTLPrimitiveType, MTLRenderPipelineDescriptor,
-    MTLRenderPipelineState,
+    MTLComputePipelineDescriptor, MTLComputePipelineState, MTLDepthStencilState, MTLDevice,
+    MTLFunction, MTLLibrary, MTLPipelineOption, MTLPixelFormat, MTLPrimitiveType,
+    MTLRenderPipelineDescriptor, MTLRenderPipelineState,
 };
 use t3dd_gpu_words::{
     BlendFactor, BlendOp, BlendState, PUSH_DATA_HIGHEST_U32, PrimitiveKind, WRITE_ALL, WRITE_ALPHA,
@@ -36,6 +36,7 @@ use t3dd_gpu_words::{
 };
 
 use crate::BridgeError;
+use crate::depth_stencil::DepthStencilDesc;
 use crate::device::BridgeDevice;
 use crate::encode::APPLE_COLOR_TARGETS_PER_PASS;
 use crate::memory::{NativeObject, TextureFormat, pixel_format};
@@ -183,15 +184,25 @@ pub(crate) struct PipelineHome {
     carried: t3dd_gpu_words::PathSet,
     /// The compiler of Metal 4, made at the first pipeline of a device of Metal 4.
     compiler: OnceLock<Retained<ProtocolObject<dyn MTL4Compiler>>>,
+    /// The state of a draw without a state of depth, made at the opening.
+    no_depth: Retained<ProtocolObject<dyn MTLDepthStencilState>>,
 }
 
 impl PipelineHome {
-    /// Reads what the device carries: a few messages, at the opening.
-    pub(crate) fn new(device: &ProtocolObject<dyn MTLDevice>) -> Self {
-        Self {
+    /// Reads what the device carries and makes the state of a draw without a state of depth
+    /// (`gpu.native_refused` when Metal gives none): a few messages, at the opening.
+    pub(crate) fn new(device: &ProtocolObject<dyn MTLDevice>) -> Result<Self, BridgeError> {
+        Ok(Self {
             carried: crate::seal::carried_needs(device),
             compiler: OnceLock::new(),
-        }
+            no_depth: crate::depth_stencil::new_state(device, &DepthStencilDesc::NO_DEPTH)?,
+        })
+    }
+
+    /// The state posed for a draw without a state of depth: every fragment passes, no depth is
+    /// written.
+    pub(crate) fn no_depth(&self) -> &ProtocolObject<dyn MTLDepthStencilState> {
+        &self.no_depth
     }
 
     /// The capabilities the device carries.
@@ -495,7 +506,7 @@ impl BridgeDevice {
 mod tests {
     use super::*;
     use crate::common::paths;
-    use crate::depth_stencil::{CompareOp, DepthStencilDesc, FACES, StencilFace, StencilOp};
+    use crate::depth_stencil::{CompareOp, FACES, StencilFace, StencilOp};
     use crate::device::open;
     use crate::seal::VerifiedPackage;
     use crate::sealed_tests::drawing_options;

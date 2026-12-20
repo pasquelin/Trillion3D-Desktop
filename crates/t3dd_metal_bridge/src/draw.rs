@@ -858,7 +858,8 @@ impl NativeBatch {
     /// (F16b; P44): a live render pipeline of this device whose formats are those of the targets of
     /// the pass (`gpu.usage_mismatch`); a state that reads or writes depth only in a pass with a
     /// target of depth (a state with a test of stencil is never made); without a
-    /// state, none is posed (the test of depth turned off). Two reads of the table at most, held
+    /// state, the one of the device that tests and writes nothing is posed: the validation of
+    /// Metal refuses an empty state under Metal 3, and a state posed before would stay. Two reads of the table at most, held
     /// for the native calls.
     pub fn set_render_pipeline(
         &mut self,
@@ -889,14 +890,14 @@ impl NativeBatch {
                 if let (true, Some(resource)) = (state.desc.write, work.depth_read_only) {
                     return Err(BridgeError::AccessUndeclared { resource });
                 }
-                Some(&*state.native)
+                &*state.native
             }
             Some(_) => return Err(BridgeError::UsageMismatch),
-            None => None,
+            None => device.pipeline_home().no_depth(),
         };
         on_either_encoder!(&self.parts.native.render, RenderEncoder, encoder => {
             encoder.setRenderPipelineState(&posed.native);
-            encoder.setDepthStencilState(state);
+            encoder.setDepthStencilState(Some(state));
         });
         work.pipeline = Some(PosedRender {
             primitive: crate::pipeline::native_primitive(posed.primitive),
