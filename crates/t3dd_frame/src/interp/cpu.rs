@@ -24,8 +24,13 @@ use crate::cadence::LEAST_STEP_NS;
 use crate::clock::{SimClock, SimInstant};
 use crate::publish::{TransformRecord, flags};
 use crate::ring::FrameSlot;
-use crate::settings::FrameInterpolationSettings;
+use crate::settings::{FrameInterpolationSettings, FramePipelineSettings};
 use crate::track::FrameError;
+
+/// The steps queued at most since the last sample before the oldest are applied without one: the
+/// upper bound of `frame.pipeline.max_pending_ticks`, the most steps an image may find published
+/// and not yet taken. More were queued: no image sampled since, and no instant it may ask is lost.
+const UNSAMPLED_STEPS: u32 = *FramePipelineSettings::MAX_PENDING_TICKS_RANGE.end();
 
 /// An entity followed, placed at the instant asked.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -112,6 +117,8 @@ pub struct CpuInterpolation {
     account: MemoryAccount,
     counted: usize,
     last_queued: Option<TickIndex>,
+    /// The steps queued since the last image was sampled.
+    unsampled: u32,
     shown: Option<SimClock>,
     extrapolate_max_ticks: u32,
     snap_distance_m: f64,
@@ -167,6 +174,7 @@ impl CpuInterpolation {
             account,
             counted: 0,
             last_queued: None,
+            unsampled: 0,
             shown: None,
             extrapolate_max_ticks: FrameInterpolationSettings::EXTRAPOLATE_MAX_TICKS_DEFAULT,
             snap_distance_m: FrameInterpolationSettings::SNAP_DISTANCE_M_DEFAULT,
@@ -254,6 +262,7 @@ impl CpuInterpolation {
         }
         self.complete_queued = before.complete_queued;
         self.last_queued = before.last_queued;
+        self.unsampled = before.unsampled;
         self.shown = before.shown;
         self.extrapolate_max_ticks = before.extrapolate_max_ticks;
         self.snap_distance_m = before.snap_distance_m;
@@ -303,6 +312,9 @@ impl CpuInterpolation {
     /// unloaded cost one search each in the entities held, so that the cost follows the set,
     /// never the world. A record of a held entity that stays in the set costs that one search
     /// and no more; the table of the records queued is searched only when it holds one.
+    ///
+    /// The queue stays bounded without a sample (a stage hidden, an owner that draws nothing): past
+    /// `UNSAMPLED_STEPS` steps queued since the last sample, each step queued applies the oldest.
     pub fn apply(&mut self, slot: &FrameSlot) {
         if slot.track() != self.track {
             return;
@@ -349,6 +361,11 @@ impl CpuInterpolation {
                 complete: step.complete,
             });
             self.last_queued = Some(step.clock.tick);
+            if self.unsampled < UNSAMPLED_STEPS {
+                self.unsampled += 1;
+            } else {
+                self.apply_oldest();
+            }
         }
         self.recount();
     }
@@ -459,25 +476,13 @@ impl CpuInterpolation {
     /// Applies the steps queued whose start the instant `until` has reached; every step when
     /// `until` is `None`.
     fn advance(&mut self, until: Option<SimInstant>) {
+        self.unsampled = 0;
         let mut applied = false;
-        while let Some(&step) = self.queued.front() {
+        while let Some(step) = self.queued.front() {
             if until.is_some_and(|until| step.clock.start > until) {
                 break;
             }
-            self.queued.pop_front();
-            if step.complete {
-                self.complete_queued -= 1;
-                self.forget_all();
-            }
-            for _ in 0..step.records {
-                if let Some(record) = self.records.pop_front() {
-                    if record.is_marked() {
-                        self.unqueue(record.instance);
-                    }
-                    self.take(&record, step.clock.tick);
-                }
-            }
-            self.shown = Some(step.clock);
+            self.apply_oldest();
             applied = true;
         }
         // Only a record taken grows the table or the free places: an image that applies no
@@ -485,6 +490,26 @@ impl CpuInterpolation {
         if applied {
             self.recount();
         }
+    }
+
+    /// Applies the oldest step queued, if any: its records taken, the step shown.
+    fn apply_oldest(&mut self) {
+        let Some(step) = self.queued.pop_front() else {
+            return;
+        };
+        if step.complete {
+            self.complete_queued -= 1;
+            self.forget_all();
+        }
+        for _ in 0..step.records {
+            if let Some(record) = self.records.pop_front() {
+                if record.is_marked() {
+                    self.unqueue(record.instance);
+                }
+                self.take(&record, step.clock.tick);
+            }
+        }
+        self.shown = Some(step.clock);
     }
 
     /// Forgets every entity followed, the columns and the table kept with their capacity: a

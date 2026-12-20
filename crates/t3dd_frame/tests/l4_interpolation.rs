@@ -137,6 +137,37 @@ fn by_instance(out: &[InterpolatedTransform], entities: usize) -> Vec<[f64; 3]> 
     seen
 }
 
+/// Steps published while no image is sampled (a stage hidden): what is queued stays within a
+/// bound, whatever time passes, and the image sampled after shows the truth of the last step.
+#[test]
+fn steps_without_an_image_never_pile_up() {
+    const STEPS: usize = 20_000;
+    const ENTITIES: usize = 2;
+    let mut draw = Draws::new(0x16);
+    let truth = Truth::drawn(&mut draw, STEPS, ENTITIES);
+    let mut interpolation = CpuInterpolation::new(TrackId::MAIN, account(), ENTITIES, SLOT_STEPS);
+    let mut late = 0;
+    for first in (0..STEPS).step_by(SLOT_STEPS) {
+        let last = (first + SLOT_STEPS).min(STEPS);
+        let steps: Vec<_> = (first..last).map(|k| truth.published(k)).collect();
+        let slot = slot_of(first as u64, &steps);
+        let allocated = allocations_of!(|| interpolation.apply(&slot));
+        if first > STEPS / 2 {
+            late += allocated;
+        }
+    }
+    assert_eq!(late, 0, "no room more once bounded");
+    let mut out = FrameBuffer::new(account(), ENTITIES);
+    let end = DisplayInstant {
+        tau: SimInstant(STEPS as u64 * STEP),
+        fraction: 0.0,
+    };
+    interpolation.sample(end, InterpolationMode::Interpolate, &mut out);
+    for (entity, position) in by_instance(&out, ENTITIES).iter().enumerate() {
+        assert_eq!(*position, truth.at(entity, end.tau.0, STEPS));
+    }
+}
+
 #[test]
 fn interpolation_matches_the_computed_truth() {
     const STEPS: usize = 400;
