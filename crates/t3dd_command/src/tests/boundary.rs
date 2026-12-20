@@ -1321,7 +1321,7 @@ fn a_batch_refuses_a_long_edit_before_any_effect() -> Outcome {
 /// declaration false, with the runs asked. The answer of the step is that of `run_while_asked`
 /// (`a_step_runs_again_while_asked_up_to_its_bound`): a debug build never gives it here. Faults
 /// caught: the runs after the first lost; a result started over at each run; a loop with no end; a
-/// false declaration not said. Only a debug build says it, so the test is one.
+/// false declaration not said. Only a debug build says it, so the test runs only there.
 #[cfg(debug_assertions)]
 #[test]
 fn a_short_edit_that_asks_again_ends_in_its_batch() -> Outcome {
