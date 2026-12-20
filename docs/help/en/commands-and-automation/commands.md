@@ -120,7 +120,9 @@ instead: it then goes on over several steps. A short undo stays a step of the ba
 An edit that may take several steps of the engine is refused the same way, in every batch, before
 it changes anything; an `atomic` batch that holds one is refused before its first step. Call it
 alone: it then goes on over several steps, and each step keeps its time budget. A short edit stays
-a step of the batch.
+a step of the batch, and always ends in it. Every edit command says in its declaration whether it
+may take several steps: `takes_several_boundaries = true` or `= false`. A declaration without it is
+refused; an edit that cannot know says `true`.
 
 A reference holds these two keys alone. Anything else beside `$step`, or a step that does not come
 before, is refused before the first command runs (`command.ref_dangling`). When your own arguments
