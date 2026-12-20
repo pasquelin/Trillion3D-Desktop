@@ -715,7 +715,8 @@ impl<'a> StorageCalls<'a> {
         self.done(folder, StorageOp::RemoveFolder(folder))
     }
 
-    /// Makes `to` hold the bytes of `from`: a hard link when it can, a copy otherwise.
+    /// Makes `to` hold the bytes of `from`: a hard link when it can, a copy otherwise, and always
+    /// for a symbolic link.
     pub fn link_or_copy(
         &mut self,
         from: &StoragePath,
@@ -2948,7 +2949,10 @@ mod native {
         ) -> Result<(), StorageError> {
             let (from, to) = (self.path(from)?, self.path(to)?);
             make_parent(&to)?;
-            if fs::hard_link(&from, &to).is_ok() {
+            // The link of a symbolic link is one too: it would say the file its target names at
+            // each reading, or nothing when the target is relative. Its text is copied.
+            let symbolic = fs::symlink_metadata(&from).is_ok_and(|found| found.is_symlink());
+            if !symbolic && fs::hard_link(&from, &to).is_ok() {
                 return Ok(());
             }
             fs::copy(&from, &to).map_err(|failure| error(&from, &failure))?;
@@ -4071,6 +4075,42 @@ mod tests {
         )?;
         assert_eq!(written.resumed.len(), 1);
         assert_eq!(read_now(&this, &a)?, b"a3");
+        Ok(())
+    }
+
+    /// The copy kept of a file that is a symbolic link holds its text, whatever the link names
+    /// and whatever its target becomes. Fault seen failing: the copy was a link of the link,
+    /// which named nothing from the reserve.
+    #[cfg(unix)]
+    #[test]
+    fn the_copy_kept_of_a_symbolic_link_holds_its_text() -> Outcome {
+        let folder = TestFolder::new("t3dd-persist-symbolic");
+        let project = folder.path().join("project");
+        std::fs::create_dir_all(&project)?;
+        std::fs::write(project.join("target.toml"), b"one")?;
+        let storage = NativeFiles::new(vec![
+            (StorageRoot::Project, project.clone()),
+            (StorageRoot::Backup, folder.path().join("backup")),
+        ]);
+        let mut calls = StorageCalls::immediate(&storage);
+        let targets = [
+            ("relative.toml", "target.toml".into()),
+            ("absolute.toml", project.join("target.toml")),
+        ];
+        for (name, target) in &targets {
+            std::os::unix::fs::symlink(target, project.join(name))?;
+            let file = path(name)?;
+            let write = [FileWrite {
+                path: &file,
+                bytes: b"two",
+            }];
+            replace_files(&mut calls, &write, &options(PersistSync::None, None))?;
+        }
+        std::fs::write(project.join("target.toml"), b"three")?;
+        for (name, _) in &targets {
+            let copy = copies_of(&mut calls, &path(name)?)?.pop().ok_or("a copy")?;
+            assert_eq!(calls.read(&copy).map_err(io)?, b"one", "{name}");
+        }
         Ok(())
     }
 

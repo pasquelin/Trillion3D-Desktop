@@ -2233,15 +2233,18 @@ mod tests {
 
     /// A merge written into one of its versions under another name of that file, which another
     /// program writes meanwhile: its text stays, under `command.conflict`. The other names: a hard
-    /// link, which every system has; a symbolic link; another case, where this disk ignores it.
-    /// Fault seen failing: only the same spelling was recognised, the merge went over the text.
+    /// link, which every system has; a symbolic link; another case, where this disk ignores it. No one
+    /// writing, the merge is written. Faults seen failing: only the same spelling was recognised,
+    /// the merge went over the text; a merge into a symbolic link was always refused.
     #[cfg(feature = "author-files")]
     #[test]
     fn a_merge_into_a_version_under_another_name_never_loses_a_text() {
         let count = |count: u32| {
             format!("format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.count\" = {count}\n")
         };
-        for name in ["ours.toml", "hard.toml", "symbolic.toml", "OURS.toml"] {
+        let names = ["ours.toml", "hard.toml", "symbolic.toml", "OURS.toml"];
+        // Written meanwhile, or not: nothing then refuses the merge.
+        for (name, by_hand) in names.iter().flat_map(|name| [(*name, 7), (*name, 4)]) {
             let folder = t3dd_base::test_support::TestFolder::new("t3dd-merge");
             let root = folder.path().join("project");
             assert!(std::fs::create_dir_all(&root).is_ok());
@@ -2249,15 +2252,18 @@ mod tests {
                 (StorageRoot::Project, root.clone()),
                 (StorageRoot::Backup, folder.path().join("backup")),
             ]);
-            for (version, text) in [("base", 3), ("ours", 4), ("theirs", 5)] {
+            for (version, text) in [("base", 3), ("ours", 4), ("theirs", 3)] {
                 let file = root.join(format!("{version}.toml"));
                 assert!(std::fs::write(file, count(text)).is_ok());
             }
             let (ours, out) = (root.join("ours.toml"), root.join(name));
             match name {
                 "hard.toml" => assert!(std::fs::hard_link(&ours, &out).is_ok()),
+                // Its target is relative, as a person writes it.
                 #[cfg(unix)]
-                "symbolic.toml" => assert!(std::os::unix::fs::symlink(&ours, &out).is_ok()),
+                "symbolic.toml" => {
+                    assert!(std::os::unix::fs::symlink("ours.toml", &out).is_ok());
+                }
                 _ => {}
             }
             // Read of the disk, never supposed: without this name, it tells the cases apart (or
@@ -2265,11 +2271,11 @@ mod tests {
             if !out.exists() {
                 continue;
             }
-            let by_hand = count(7);
+            let text = count(by_hand);
             let mut writer = WrittenMeanwhile {
                 storage: &storage,
                 by_hand: &ours,
-                text: &by_hand,
+                text: &text,
             };
             let versions = ["base.toml", "ours.toml", "theirs.toml"].map(project);
             let merged = crate::commands::files::merge_into(
@@ -2279,11 +2285,12 @@ mod tests {
                 &crate::file::FileLimits::default(),
             );
             let code = merged.err().map(|error| error.code());
-            assert_eq!(code, Some(t3dd_command::codes::CONFLICT), "{name}");
+            let refused = (by_hand == 7).then_some(t3dd_command::codes::CONFLICT);
+            assert_eq!(code, refused, "{name}");
             for file in [&ours, &out] {
                 assert_eq!(
                     std::fs::read_to_string(file).ok().as_ref(),
-                    Some(&by_hand),
+                    Some(&text),
                     "{name}: {file:?}"
                 );
             }
