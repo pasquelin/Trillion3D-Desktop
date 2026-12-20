@@ -614,9 +614,11 @@ impl<'a> EditCtx<'a> {
 
     /// The call is not over: it runs again at the next boundary of its track, under the same
     /// scope (one step), before any other call of that track. Its result is written by the
-    /// run that ends it. An edit that calls it says `takes_several_boundaries = true`. In a step
-    /// of a batch it does nothing: the step is over at the boundary of the batch, and an edit said
-    /// to take several boundaries is refused there before any effect.
+    /// run that ends it. An edit that calls it says `takes_several_boundaries = true`, except the
+    /// `history.*` commands: they say `false`, as their undo entry says the length and a batch
+    /// refuses a long one before any effect. A batch refuses an edit said to take several
+    /// boundaries before any effect; in a step of a batch, an edit said not to that calls it runs
+    /// again at once, to its end, at most `history.max_slices` times.
     pub fn again(&mut self) {
         self.again = true;
     }

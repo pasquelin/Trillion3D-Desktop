@@ -1036,9 +1036,32 @@ fn long_edit(
     write_in_document(raw, ctx, |_| done)
 }
 
-/// Adds one to its document, then asks to run again at the next boundary, though it says it ends
-/// at one.
+/// Fixed (test): the runs of the edit that asks to run again, though it says it ends at one
+/// boundary.
+const AGAIN_RUNS: i64 = 3;
+
+/// Adds one to its document and counts its runs in its result, then asks to run again at the
+/// next boundary until it ran `AGAIN_RUNS` times, though it says it ends at one.
 fn again_edit(
+    raw: &dyn t3dd_reflect::Reflect,
+    out: &mut dyn t3dd_reflect::Reflect,
+    ctx: &mut EditCtx<'_>,
+) -> HandlerResult {
+    let runs = &mut value_as_mut::<ValueResult>(out)
+        .ok_or_else(crate::gate::internal)?
+        .value;
+    *runs += 1;
+    let more = *runs < AGAIN_RUNS;
+    let applied = write_in_document(raw, ctx, |value| value + 1)?;
+    if more {
+        ctx.again();
+    }
+    Ok(applied)
+}
+
+/// Adds one to its document, then asks to run again, for ever, though it says it ends at one
+/// boundary.
+fn forever_edit(
     raw: &dyn t3dd_reflect::Reflect,
     _out: &mut dyn t3dd_reflect::Reflect,
     ctx: &mut EditCtx<'_>,
@@ -1077,9 +1100,18 @@ static UNSAID_LONG_EDIT: CommandDecl =
 static UNSAID_AGAIN_EDIT: CommandDecl =
     edit_of_document("demo.again.set", again_edit).takes_several_boundaries(false);
 
+/// An edit said to end at one boundary that asks to run again for ever.
+static UNSAID_FOREVER_EDIT: CommandDecl =
+    edit_of_document("demo.forever.set", forever_edit).takes_several_boundaries(false);
+
 static LONG_SET_OF: CommandSet = CommandSet {
     module: Some(ModuleName("demo")),
-    commands: &[&LONG_EDIT, &UNSAID_LONG_EDIT, &UNSAID_AGAIN_EDIT],
+    commands: &[
+        &LONG_EDIT,
+        &UNSAID_LONG_EDIT,
+        &UNSAID_AGAIN_EDIT,
+        &UNSAID_FOREVER_EDIT,
+    ],
     topics: &[],
 };
 
@@ -1284,30 +1316,75 @@ fn a_batch_refuses_a_long_edit_before_any_effect() -> Outcome {
 }
 
 /// An edit said to end at one boundary that asks to run again all the same, as a step of a batch:
-/// its asking does nothing, the step is done once, and the batch says no other refusal than that
-/// of a long edit. Fault caught: the step refused after its effect, in a text of its own.
+/// the step runs again at once, to its end, in the boundary of the batch; one that asks for ever
+/// stops after `history.max_slices` runs, its step failed. A debug build then says the declaration
+/// false. Faults caught: the runs after the first lost without a word; a step refused after its
+/// effect, in a text of its own; a run again at a later boundary; a loop with no end; a false
+/// declaration not said.
 #[test]
 fn a_short_edit_that_asks_again_ends_in_its_batch() -> Outcome {
-    let registry = registry_with(&settings(), host(true), |builder| {
+    let most = crate::settings::bounds::HISTORY_MAX_SLICES_LEAST;
+    for (name, runs) in [
+        ("demo.again.set", AGAIN_RUNS),
+        ("demo.forever.set", i64::from(most)),
+    ] {
+        let (value, said) = asks_again_in_a_batch(name, most)?;
+        assert_eq!(
+            value, runs,
+            "{name}: every run, in the boundary of the batch"
+        );
+        if cfg!(debug_assertions) {
+            let said = said.ok_or("a debug build says the declaration false")?;
+            let false_said = format!("{name} says takes_several_boundaries = false");
+            assert!(said.starts_with(&false_said), "{said}");
+        }
+    }
+    Ok(())
+}
+
+/// Plays `name` as the one step of a batch on a track of its own, at `history.max_slices` `most`:
+/// the value of its document after, and what a debug build says of a false declaration. Without
+/// it, checks the answer: done with the result of the run that ends it, or failed past `most`.
+fn asks_again_in_a_batch(name: &str, most: u32) -> Outcome<(i64, Option<String>)> {
+    let values = crate::settings::CommandSettingsValues {
+        history_max_slices: most,
+        ..settings()
+    };
+    let registry = registry_with(&values, host(true), |builder| {
         builder.add_set(&LONG_SET_OF).map(|_| ())
     })?;
     let mut track = Track::open(&registry, TrackId::MAIN)?;
     let document = open_document(&mut track)?;
-    let steps = format!(r#"{{"steps":[{{"name":"demo.again.set","args":{DOCUMENT}}}]}}"#);
+    let steps = format!(r#"{{"steps":[{{"name":"{name}","args":{DOCUMENT}}}]}}"#);
     let request = CallRequest::json(crate::RUN_BATCH, &steps);
-    let answer = call_on_track(&registry, &mut track, &mut interface(), request)?;
-    assert_eq!(answer.status, Status::Done, "{answer:?}");
-    let result = answer
-        .result_as::<crate::batch::BatchResult>()
-        .ok_or("a result")?;
-    assert_eq!(result.status, "done", "{result:?}");
-    assert_eq!(result.steps[0].status, "done", "{result:?}");
-    // Nothing more at the next boundaries: the step did not run again.
-    for _ in 0..2 {
-        track.step(&registry);
-    }
+    let played = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+        call_on_track(&registry, &mut track, &mut interface(), request)
+    }));
+    let said = match played {
+        Ok(answer) => {
+            let answer = answer?;
+            let result = answer
+                .result_as::<crate::batch::BatchResult>()
+                .ok_or("a result")?;
+            let step = &result.steps[0];
+            if step.status == "failed" {
+                assert_eq!(step.error, codes::STEP_FAILED.as_str(), "{result:?}");
+            } else {
+                assert_eq!(step.status, "done", "{result:?}");
+                let runs = serde_json::from_str::<serde_json::Value>(&step.result)?["value"]
+                    .as_i64()
+                    .ok_or("a value")?;
+                assert_eq!(runs, AGAIN_RUNS, "the result of the run that ends it");
+            }
+            // Nothing more at the next boundaries: every run was in the boundary of the batch.
+            for _ in 0..2 {
+                track.step(&registry);
+            }
+            None
+        }
+        Err(panic) => Some(panic.downcast_ref::<String>().cloned().ok_or("a message")?),
+    };
     let documents = track.world.resource::<OpenDocuments>().ok_or("documents")?;
     let access = documents.get_mut(document).ok_or("the document")?;
-    assert_eq!(test_document(access)?.value, 1, "written once");
-    Ok(())
+    Ok((test_document(access)?.value, said))
 }

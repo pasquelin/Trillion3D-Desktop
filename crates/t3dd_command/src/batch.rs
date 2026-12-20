@@ -679,7 +679,8 @@ fn run_step(
     let mut warnings = Warnings::default();
     // No deadline: a step of a batch ends at the boundary of the batch. An edit that says it may
     // take several boundaries is refused above, before any effect; one that says no runs to its
-    // end, never stopped halfway then refused: it reads no deadline, and its `again` does nothing.
+    // end, never stopped halfway then refused: it reads no deadline, and its `again` runs it again
+    // here, at most `history.max_slices` times.
     let site = CallSite::plain(
         registry,
         ctx.site.track,
@@ -713,11 +714,8 @@ fn run_step(
                 world: Some(&mut *ctx.world),
             },
         ),
-        // What the edit asks by `again` is not read: the step is over at the boundary of the batch.
-        Entry::Edit(handler) => handler(
-            args.as_ref(),
-            result.as_mut(),
-            &mut EditCtx {
+        Entry::Edit(handler) => {
+            let mut edit = EditCtx {
                 site,
                 world: &mut *ctx.world,
                 steps: &mut *ctx.steps,
@@ -727,8 +725,15 @@ fn run_step(
                 gesture: None,
                 undo: None,
                 again: false,
-            },
-        ),
+            };
+            run_to_its_end(
+                handler,
+                args.as_ref(),
+                result.as_mut(),
+                &mut edit,
+                decl.name,
+            )
+        }
         _ => Err(crate::gate::internal()),
     }?;
     for code in warnings.codes() {
@@ -736,6 +741,40 @@ fn run_step(
     }
     let value = serde_json::to_value(ValueToSerde(result.as_ref())).unwrap_or(Value::Null);
     Ok((applied, value))
+}
+
+/// Runs the edit `handler` of the command `name` as a step of a batch, to its end: an edit said
+/// to end at one boundary that asks to run again all the same (`EditCtx::again`) is run again
+/// here, as its boundary would, on the same arguments and result. Its declaration is false: a
+/// debug build says it once the edit is over. An edit still asking after `history.max_slices` runs
+/// fails its step.
+fn run_to_its_end(
+    handler: crate::decl::EditFn,
+    args: &dyn Reflect,
+    result: &mut dyn Reflect,
+    edit: &mut EditCtx<'_>,
+    name: &str,
+) -> HandlerResult {
+    let mut runs: u32 = 0;
+    let outcome = loop {
+        let applied = match handler(args, result, edit) {
+            Ok(applied) => applied,
+            Err(error) => break Err(error),
+        };
+        if !core::mem::take(&mut edit.again) {
+            break Ok(applied);
+        }
+        runs = runs.saturating_add(1);
+        let most = edit.site.registry.history_bounds().max_slices;
+        if runs >= most {
+            break Err(crate::history::never_ends(most));
+        }
+    };
+    debug_assert!(
+        runs == 0,
+        "{name} says takes_several_boundaries = false, yet asked to run again {runs} times in a step of a batch"
+    );
+    outcome
 }
 
 /// Adds to `out` the documents the steps of a batch name, and those of the groups they name; a

@@ -547,7 +547,7 @@ pub struct CommandDecl {
     /// edit. Said before any effect: a batch refuses such a step, which ends at the boundary of the
     /// batch, and says to call it alone. An edit that cannot know says `Some(true)`, the safe side.
     /// One that says `Some(false)` runs to its end at the boundary of a batch: it reads no deadline
-    /// there, and its `again` does nothing.
+    /// there, and its `again` runs it again there, at most `history.max_slices` times.
     pub takes_several_boundaries: Option<bool>,
     /// The rank of a background job.
     pub priority: JobPriority,

@@ -1656,14 +1656,7 @@ fn run_slices(
         }
         if ctx.slice >= most {
             return Err(Box::new(SlicesFailed {
-                error: CommandError::new(
-                    codes::STEP_FAILED,
-                    t3dd_base::message!(
-                        "the step still goes on after {most} slices (`history.max_slices`): the document stays halfway, part of the step done",
-                        most = most;
-                        hint = "raise history.max_slices, then call again: the step starts over and goes to its end"
-                    ),
-                ),
+                error: never_ends(most),
                 halfway: true,
             }));
         }
@@ -1671,6 +1664,19 @@ fn run_slices(
             return Ok(Some(ctx.slice));
         }
     }
+}
+
+/// The failure of a step that still goes on after `most` slices (`history.max_slices`): an undo
+/// or a redo, or an edit run to its end as a step of a batch.
+pub(crate) fn never_ends(most: u32) -> CommandError {
+    CommandError::new(
+        codes::STEP_FAILED,
+        t3dd_base::message!(
+            "the step still goes on after {most} slices (`history.max_slices`): the document stays halfway, part of the step done",
+            most = most;
+            hint = "raise history.max_slices, then call again: the step starts over and goes to its end"
+        ),
+    )
 }
 
 /// The refusal of the selective undo, blocked until the reading of the patents.

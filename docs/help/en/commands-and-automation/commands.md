@@ -122,7 +122,10 @@ it changes anything; an `atomic` batch that holds one is refused before its firs
 alone: it then goes on over several steps, and each step keeps its time budget. A short edit stays
 a step of the batch, and always ends in it. Every edit command says in its declaration whether it
 may take several steps: `takes_several_boundaries = true` or `= false`. A declaration without it is
-refused; an edit that cannot know says `true`.
+refused; an edit that cannot know says `true`. An edit that says `false` and asks to go on all the
+same runs again at once, to its end, inside the batch; a debug build reports its false declaration.
+After `history.max_slices` runs, its step fails (`history.step_failed`). The `history.*` commands
+say `false`: the batch reads the length of their undo before it changes anything.
 
 A reference holds these two keys alone. Anything else beside `$step`, or a step that does not come
 before, is refused before the first command runs (`command.ref_dangling`). When your own arguments

@@ -982,6 +982,8 @@ fn sliced_undo_finishes_alone() -> Outcome {
 struct SlowBoth {
     before: i64,
     after: i64,
+    /// What it says of its length (`UndoEntry::takes_several_boundaries`), true or not.
+    long: bool,
 }
 
 impl SlowBoth {
@@ -1013,7 +1015,7 @@ impl UndoEntry for SlowBoth {
         &[]
     }
     fn takes_several_boundaries(&self) -> bool {
-        true
+        self.long
     }
     fn revert(
         &self,
@@ -1057,18 +1059,30 @@ fn three_documents(registry: &Registry) -> Outcome<(Track, [DocumentId; 3])> {
                 }),
             );
     }
-    let (before, after) = (0, 10);
+    let (before, after, long) = (0, 10, true);
     let group = super::history::scope(1, StepGroup::Batch(crate::ids::BatchId(7)));
     let alone = super::history::scope(2, StepGroup::Call);
     track
         .history
         .record(&group, ids[0], Box::new(SetValue { before, after }))?;
-    track
-        .history
-        .record(&group, ids[1], Box::new(SlowBoth { before, after }))?;
-    track
-        .history
-        .record(&alone, ids[2], Box::new(SlowBoth { before, after }))?;
+    track.history.record(
+        &group,
+        ids[1],
+        Box::new(SlowBoth {
+            before,
+            after,
+            long,
+        }),
+    )?;
+    track.history.record(
+        &alone,
+        ids[2],
+        Box::new(SlowBoth {
+            before,
+            after,
+            long,
+        }),
+    )?;
     Ok((track, ids))
 }
 
@@ -1205,6 +1219,61 @@ fn a_batch_plays_a_short_undo() -> Outcome {
             .ok_or("a result")?;
         assert_eq!(result.status, "done", "{result:?}");
         assert_eq!(value_of(&mut track, ids[0]), Some(value));
+    }
+    Ok(())
+}
+
+/// An undo entry said to end at one boundary that answers `Continue` all the same, undone then
+/// redone as a step of a batch: it goes to its end in the boundary of the batch, every slice run,
+/// the document left whole and free. Fault caught: one slice run, the document left halfway.
+#[test]
+fn a_batch_runs_an_undo_said_short_to_its_end() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    open_doc(&mut track, 10)?;
+    let (before, after, long) = (0, 10, false);
+    let call = super::history::scope(1, StepGroup::Call);
+    track.history.record(
+        &call,
+        doc(),
+        Box::new(SlowBoth {
+            before,
+            after,
+            long,
+        }),
+    )?;
+    let revision = |track: &mut Track| -> Outcome<crate::ids::Revision> {
+        let documents = track.world.resource::<OpenDocuments>().ok_or("documents")?;
+        Ok(documents.get_mut(doc()).ok_or("a document")?.revision())
+    };
+    let first = revision(&mut track)?;
+    for (rank, (name, value)) in [("history.undo", before), ("history.redo", after)]
+        .into_iter()
+        .enumerate()
+    {
+        let steps = format!(
+            r#"{{"steps":[{{"name":"{name}","args":{{"document":"{}"}}}}]}}"#,
+            doc()
+        );
+        let request = CallRequest::json(RUN_BATCH, &steps);
+        let answer = call_on_track(&registry, &mut track, &mut interface(), request)?;
+        let result = answer
+            .result_as::<crate::batch::BatchResult>()
+            .ok_or("a result")?;
+        assert_eq!(result.status, "done", "{name}: {result:?}");
+        assert_eq!(
+            value_of(&mut track, doc()),
+            Some(value),
+            "{name}: to its end"
+        );
+        // Three slices, each a revision more.
+        let slices = 3 * (u64::try_from(rank)? + 1);
+        assert_eq!(
+            revision(&mut track)?,
+            crate::ids::Revision(first.0 + slices),
+            "{name}: every slice"
+        );
+        assert!(!track.history.is_sliced(doc()), "{name}: free");
     }
     Ok(())
 }
