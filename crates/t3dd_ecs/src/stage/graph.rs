@@ -10,7 +10,7 @@ use std::sync::Arc;
 use t3dd_tasks::NodeRank;
 
 use crate::change::WorldVersion;
-use crate::change::step::NodeRewind;
+use crate::change::step::{NodeRewind, graph_rank};
 use crate::deferred::{AuthorityCheck, SystemId};
 use crate::entity::world::same_authority;
 use crate::entity::world::{World, WorldId};
@@ -41,6 +41,11 @@ impl GraphSlot {
     /// Fixed (structure): the graph of the systems a `TestWorld` keeps. The slot before the
     /// last, the engine's own.
     pub const TESTS: GraphSlot = GraphSlot(u8::MAX - 1);
+
+    /// Whether the slot is the engine's own, that no host prepares.
+    fn is_own(self) -> bool {
+        self == Self::ALONE || self == Self::TESTS
+    }
 }
 
 /// What one node of a graph brings: the types and resources it writes, its writer of deferred
@@ -211,6 +216,7 @@ impl GraphSystems {
         decl: &'static SystemDecl,
         built: &BuiltSystem,
     ) -> Result<(), EcsError> {
+        graph_rank(rank)?;
         if built.rank != rank
             || built.name != decl.name
             || built.classes != decl.classes
@@ -271,6 +277,7 @@ impl GraphSystems {
         components: &[ComponentKey],
         resources: &[ResourceKey],
     ) -> Result<(), EcsError> {
+        graph_rank(rank)?;
         self.put(GraphEntry {
             rank,
             system: None,
@@ -391,12 +398,17 @@ impl World {
     /// since, or whose systems were built for another mode of authority than the world's
     /// (`World::authority_check`: the graph is built again when the mode changes); a graph
     /// that breaks the rules of the classes (`GraphSystems::check`,
-    /// `ecs.cosmetic_read_by_predicted`) is refused first. Out of a frame: it allocates.
+    /// `ecs.cosmetic_read_by_predicted`) is refused first. The two slots of the engine
+    /// (`GraphSlot::ALONE`, `GraphSlot::TESTS`) are refused too (`ecs.bind_wrong_value`): their
+    /// tables are those of the systems run alone. Out of a frame: it allocates.
     pub fn prepare_systems(
         &mut self,
         graph: GraphSlot,
         systems: &GraphSystems,
     ) -> Result<(), EcsError> {
+        if graph.is_own() {
+            return Err(EcsError::BindWrongValue);
+        }
         self.prepare_graph(graph, systems, Preparation::Replace)
     }
 
@@ -617,5 +629,20 @@ mod view_tests {
             .collect();
         assert_eq!(planned, [Some(step.start), Some(second)]);
         Ok(())
+    }
+
+    /// The slots of the engine are its own: a host that names one is refused, the tables of the
+    /// systems run alone untouched; the last slot before them is a slot as any other.
+    #[test]
+    fn a_host_prepares_no_slot_of_the_engine() -> Result<(), EcsError> {
+        let mut world = crate::test_support::world_of_sets(&[])?;
+        let none = GraphSystems::new(world.id(), world.types());
+        for slot in [GraphSlot::ALONE, GraphSlot::TESTS] {
+            assert_eq!(
+                world.prepare_systems(slot, &none),
+                Err(EcsError::BindWrongValue)
+            );
+        }
+        world.prepare_systems(GraphSlot(GraphSlot::TESTS.0 - 1), &none)
     }
 }

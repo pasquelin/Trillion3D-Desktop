@@ -373,11 +373,7 @@ impl World {
         }
         // One notice for the whole passage, the lists back in the world first: an observer may
         // destroy, or give the types new keys, and finds them there.
-        if !records.is_empty() {
-            self.notify(&records, AppliedFrom::Immediate);
-        }
-        records.clear();
-        self.records = records;
+        self.notify_list(records, AppliedFrom::Immediate);
         outcome
     }
 
@@ -1895,6 +1891,129 @@ mod tests {
             }
         }
     }
+
+    /// An observer that keeps the key of a type, and says whether the records it reads are at
+    /// the key it holds.
+    struct KeepsAKey {
+        key: crate::ComponentKey,
+        right: std::sync::Arc<core::sync::atomic::AtomicU32>,
+    }
+
+    impl StructureObserver for KeepsAKey {
+        fn applied(&mut self, world: &mut World, records: &[StructureRecord], _: &AppliedFrom) {
+            let known = world.cells.types.key_of_decl(Spot::DECL) == Some(self.key);
+            if known && records.iter().any(|record| record.key() == Some(self.key)) {
+                self.right.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+
+        fn rekeyed(&mut self, map: &crate::KeyMap) {
+            self.key = map.component(self.key).unwrap_or(self.key);
+        }
+    }
+
+    /// New types given by an observer in the middle of a notice reach those called before it
+    /// and those called after it, whose records are at the new keys.
+    #[test]
+    fn new_keys_given_in_a_notice_reach_every_observer() -> Result<(), EcsError> {
+        let mut world = world_of_sets(&[&PASS_TYPES, &IDLE_TYPES])?;
+        let spot = world
+            .types()
+            .key_of_decl(Spot::DECL)
+            .ok_or(EcsError::NoComponent)?;
+        let entity = world.create_now(&mut crate::test_support::Nothing)?;
+        let larger = types_of(&[&EARLY_TYPES, &PASS_TYPES, &IDLE_TYPES])?;
+        let moved = larger
+            .key_of_decl(Spot::DECL)
+            .ok_or(EcsError::NoComponent)?;
+        assert_ne!(spot, moved, "the key of the type must change");
+        let right = || std::sync::Arc::new(core::sync::atomic::AtomicU32::new(0));
+        let (before, after, done) = (right(), right(), std::sync::Arc::default());
+        let keeps = |right: &std::sync::Arc<_>| {
+            Box::new(KeepsAKey {
+                key: spot,
+                right: std::sync::Arc::clone(right),
+            })
+        };
+        world.add_structure_observer(keeps(&before));
+        world.add_structure_observer(Box::new(Rekeys {
+            next: Some(larger),
+            done: std::sync::Arc::clone(&done),
+        }));
+        world.add_structure_observer(keeps(&after));
+        world.insert_now(entity, Spot::default())?;
+        assert!(done.load(Ordering::Acquire), "the new types were taken");
+        world.remove_now(entity, moved)?;
+        assert_eq!(before.load(Ordering::Acquire), 2);
+        assert_eq!(after.load(Ordering::Acquire), 2);
+        Ok(())
+    }
+
+    /// An observer that panics each time it is given new keys.
+    struct PanicsOnKeys;
+
+    impl StructureObserver for PanicsOnKeys {
+        fn applied(&mut self, _: &mut World, _: &[StructureRecord], _: &AppliedFrom) {}
+
+        fn rekeyed(&mut self, _: &crate::KeyMap) {
+            panic!("an observer of the test panics at its new keys");
+        }
+    }
+
+    /// The first observer panics when it is given new keys, in a notice and out of one: those
+    /// after it are given them all the same, and the panic reaches the caller.
+    #[test]
+    fn an_observer_that_panics_at_its_new_keys_leaves_none_at_the_old() -> Result<(), EcsError> {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        let small = [&PASS_TYPES, &IDLE_TYPES];
+        let mut world = world_of_sets(&small)?;
+        let key = |types: &FrozenTypes| types.key_of_decl(Spot::DECL).ok_or(EcsError::NoComponent);
+        let spot = key(world.types())?;
+        let entity = world.create_now(&mut crate::test_support::Nothing)?;
+        let larger = types_of(&[&EARLY_TYPES, &PASS_TYPES, &IDLE_TYPES])?;
+        let moved = key(&larger)?;
+        assert_ne!(spot, moved, "the key of the type must change");
+        let (right, done) = (
+            std::sync::Arc::new(core::sync::atomic::AtomicU32::new(0)),
+            std::sync::Arc::default(),
+        );
+        world.add_structure_observer(Box::new(PanicsOnKeys));
+        world.add_structure_observer(Box::new(KeepsAKey {
+            key: spot,
+            right: std::sync::Arc::clone(&right),
+        }));
+        world.add_structure_observer(Box::new(Rekeys {
+            next: Some(larger),
+            done,
+        }));
+        let caught = catch_unwind(AssertUnwindSafe(|| {
+            world.insert_now(entity, Spot::default())
+        }));
+        assert!(caught.is_err(), "the panic reaches the caller");
+        world.remove_now(entity, moved)?;
+        assert_eq!(right.load(Ordering::Acquire), 2);
+        // Out of a notice.
+        let before = types_of(&small)?;
+        let caught = catch_unwind(AssertUnwindSafe(|| world.rekey(&before)));
+        assert!(caught.is_err(), "the panic reaches the caller");
+        world.insert_now(entity, Spot::default())?;
+        assert_eq!(right.load(Ordering::Acquire), 3);
+        Ok(())
+    }
+
+    /// A type of a module declared before the others, so that its arrival moves their keys.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
+    #[reflect(name = "aaa.early")]
+    struct Early(u32);
+
+    impl Component for Early {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Early>();
+    }
+
+    static EARLY_TYPES: ComponentSet = ComponentSet {
+        module: "aaa",
+        components: &[Early::DECL],
+    };
 
     /// The lists of the world are back in it before the observers hear of a passage: one that
     /// gives the world new types leaves it the lists made for them, never the older ones.

@@ -1059,8 +1059,8 @@ fn has_package(manifest: &Document) -> bool {
 }
 
 /// The lints the project in `folder`, whose manifest is `manifest`, compiles with: those its
-/// workspace declares when it takes them (the nearest manifest above it, under `root`, that
-/// holds a `[workspace]` table), those it declares for its members when it is only the root of
+/// workspace declares when it takes them (its own manifest when it is the root of a workspace
+/// too, or else the nearest one above it, under `root`, that holds a `[workspace]` table), those it declares for its members when it is only the root of
 /// a workspace, its own otherwise.
 fn declared_lints(root: &Path, folder: &Path, manifest: &Document) -> Result<Vec<Lint>> {
     if !has_package(manifest) {
@@ -1068,6 +1068,9 @@ fn declared_lints(root: &Path, folder: &Path, manifest: &Document) -> Result<Vec
     }
     if !inherits_lints(manifest) {
         return Ok(lints_of(manifest, false));
+    }
+    if manifest.holds(&["workspace"]) {
+        return Ok(lints_of(manifest, true));
     }
     for above in folder.ancestors().skip(1) {
         if !above.starts_with(root) || above == root {
@@ -1401,6 +1404,10 @@ mod tests {
         )?;
         assert_eq!((&member, &virtual_root), (&expected, &expected));
         assert!(lint_refusals(&member, &lints_of(&toml(WORKSPACE), true)).is_empty());
+        // A package that is the root of its workspace takes the lints it gives.
+        let own_root = format!("{leaf}\n[workspace]\n\n{workspace_of_leaves}");
+        let own = declared_lints(root.path(), &root.path().join("bench/r"), &toml(&own_root))?;
+        assert_eq!(own, expected);
         // A member whose workspace is not found under the root declares nothing.
         let alone = declared_lints(root.path(), &root.path().join("bench/x"), &toml(leaf))?;
         assert!(alone.is_empty());

@@ -11,6 +11,7 @@ use crate::error::{Error, Result};
 use crate::process;
 use crate::words::action;
 use crate::workspace::{DEFAULT_BUILD_FOLDER, MANIFEST, Workspace, repository_files};
+use bench_runner::{Reason, refused};
 
 /// File that marks a directory as created by a measure. Only a directory that holds it,
 /// or an empty one, is ever taken over. It is written first and deleted last.
@@ -244,18 +245,54 @@ impl Occupant {
     }
 }
 
-/// The lock of a build directory, held by a run from [`Layout::lock`] until it is dropped.
+/// Holds the machine by its lock `lock`, the one a bench and a series hold, until what it gives is
+/// dropped; refused when another run holds it, which the refusal names.
+pub(super) fn hold_machine(lock: &Path) -> Result<RunLock> {
+    bench_runner::machine_free(lock)?;
+    RunLock::take(lock)?.ok_or_else(|| {
+        // Another run took it since the line above.
+        refused(
+            Reason::MachineLocked,
+            format!(
+                "another run took the lock of the machine ({}) meanwhile",
+                lock.display()
+            ),
+        )
+        .into()
+    })
+}
+
+/// The lock of a run, on a build directory ([`Layout::lock`]) or on the machine
+/// ([`hold_machine`]), held until it is dropped.
 ///
 /// Dropping it releases the lock explicitly, before the file is closed. Closing alone would not
 /// be enough: a process that another thread of the tool starts at that moment shares the open
 /// file until it runs its program, and the lock would stay held for that instant, refusing the
-/// next run on the same build directory.
+/// next run.
 #[derive(Debug)]
-pub(super) struct BuildDirectoryLock {
+pub(super) struct RunLock {
     file: File,
 }
 
-impl Drop for BuildDirectoryLock {
+impl RunLock {
+    /// The lock at `path`, whose file is made when it is absent; `None` when another run holds it.
+    fn take(path: &Path) -> Result<Option<Self>> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+            .map_err(Error::io(action::OPEN, path))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Self { file })),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(Error::io(action::LOCK, path)(error)),
+        }
+    }
+}
+
+impl Drop for RunLock {
     fn drop(&mut self) {
         // A lock that cannot be released here is released by the system when the file is
         // closed, or at the latest when the process ends.
@@ -366,8 +403,28 @@ impl Layout {
     }
 
     /// Makes the build directory [`Layout::plan`] chose exist. A directory the tool creates,
-    /// or finds empty, receives the ignore file.
+    /// or finds empty, receives the ignore file. When it fails midway, the folders it made are
+    /// removed again.
     pub(super) fn prepare(&self) -> Result<()> {
+        // The folders to make, the deepest first.
+        let missing: Vec<&Path> = self
+            .resolved_build
+            .ancestors()
+            .take_while(|folder| !folder.exists())
+            .collect();
+        self.make().inspect_err(|_| {
+            if !missing.is_empty() {
+                let _absent = fs::remove_file(self.resolved_build.join(IGNORE_FILE));
+            }
+            for folder in &missing {
+                // One never made, or that another run writes in since, stays.
+                let _kept = fs::remove_dir(folder);
+            }
+        })
+    }
+
+    /// Makes the build directory, and its ignore file when it is new ([`Layout::prepare`]).
+    fn make(&self) -> Result<()> {
         let directory = &self.resolved_build;
         fs::create_dir_all(directory).map_err(Error::io(action::CREATE_DIRECTORY, directory))?;
         if self.new_build_directory {
@@ -436,20 +493,9 @@ impl Layout {
     /// same build directory is refused, instead of deleting what the first one is building.
     /// The lock is released when it is dropped, and by the system when the process ends,
     /// however it ends.
-    pub(super) fn lock(&self) -> Result<BuildDirectoryLock> {
+    pub(super) fn lock(&self) -> Result<RunLock> {
         let path = self.resolved_build.join(RUN_LOCK_FILE);
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)
-            .map_err(Error::io(action::OPEN, &path))?;
-        match file.try_lock() {
-            Ok(()) => Ok(BuildDirectoryLock { file }),
-            Err(TryLockError::WouldBlock) => Err(Error::BuildDirectoryInUse { lock: path }),
-            Err(TryLockError::Error(error)) => Err(Error::io(action::LOCK, &path)(error)),
-        }
+        RunLock::take(&path)?.ok_or(Error::BuildDirectoryInUse { lock: path })
     }
 
     /// The name under which the directory of the measure is deleted.
@@ -582,6 +628,39 @@ mod tests {
                 "{planned:?}"
             );
         }
+        Ok(())
+    }
+
+    /// A build directory that cannot be made whole leaves none of the folders above it.
+    #[test]
+    fn a_directory_that_cannot_be_made_leaves_no_folder() -> Result<()> {
+        let directory = TemporaryDirectory::create("layout-midway");
+        let workspace = described(&directory)?;
+        let mut options = options(Measure::Cold)?;
+        // A name longer than any file system takes, under two folders that are made first.
+        let too_long = "n".repeat(300);
+        options.build_directory = Some(Path::new("made/also").join(too_long));
+        let layout = Layout::plan(&workspace, directory.path(), &options)?;
+        assert!(layout.prepare().is_err());
+        assert!(!directory.path().join("made").exists());
+        Ok(())
+    }
+
+    /// The machine is held by one measure at a time, whatever it builds in.
+    #[test]
+    fn the_machine_is_held_by_one_measure() -> Result<()> {
+        let tools = TemporaryDirectory::create("machine-held");
+        let lock = test_support::machine_lock(&tools);
+        let held = hold_machine(&lock)?;
+        let refused = hold_machine(&lock).err().map(|error| error.to_string());
+        assert!(
+            refused
+                .as_deref()
+                .is_some_and(|said| said.contains("lock of the machine")),
+            "{refused:?}"
+        );
+        drop(held);
+        assert!(hold_machine(&lock).is_ok());
         Ok(())
     }
 

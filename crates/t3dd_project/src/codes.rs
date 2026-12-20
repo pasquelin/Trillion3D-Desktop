@@ -81,6 +81,9 @@ t3dd_base::error_codes! {
     pub LIST_NOT_REGENERATED = "project.list_not_regenerated";
     /// Another creation of the same game is running.
     pub CREATION_RUNNING = "project.creation_running";
+    /// The lock file of a creation stayed held by another program at every try: a backup, a
+    /// synchronization, an antivirus.
+    pub LOCK_FILE_HELD = "project.lock_file_held";
     /// A manifest edit would make a key name two packages, or a feature of the game that
     /// only turned on a dependency would be left naming nothing.
     pub MANIFEST_CONFLICT = "project.manifest_conflict";

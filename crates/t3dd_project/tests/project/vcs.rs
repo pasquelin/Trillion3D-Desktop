@@ -9,7 +9,7 @@ use t3dd_project::{
     VcsSettings, VersionProvider, codes, vcs_generate, vcs_status,
 };
 
-use crate::support::{DiskWriter, Fixture};
+use crate::support::{AnotherWritesFirst, DiskWriter, Fixture};
 
 /// The modules of the games of these tests: the scene alone.
 const SCENE_ALONE: Option<&[&str]> = Some(&["scene"]);
@@ -155,6 +155,27 @@ fn vcs_generate_is_idempotent() -> Outcome {
     }
     assert_eq!(std::fs::read_to_string(&ignore)?, ignored);
     assert_eq!(std::fs::read(game.join(ATTRIBUTES_FILE))?, attributes);
+    Ok(())
+}
+
+/// A file of the preparation that appears after it was read is completed, its own lines kept (fault
+/// planted: the file replaced by the one made for none).
+#[test]
+fn a_file_of_the_preparation_that_appears_is_completed() -> Outcome {
+    let fixture = Fixture::new("ignore-appears")?;
+    let settings = VcsSettings {
+        prepare: false,
+        ..VcsSettings::default()
+    };
+    let git = GitProgram::new(&settings);
+    let (game, _) = fixture.create_game_for_git("late", SCENE_ALONE, None, &settings, &git)?;
+    let at = game.join(IGNORE_FILE);
+    let mut writer = AnotherWritesFirst { at: at.clone() };
+    // Its own line is written again before the completed file replaces it: the same bytes.
+    vcs_generate(&game, &settings, &git, false, &mut writer)?;
+    let ignored = std::fs::read_to_string(&at)?;
+    assert!(ignored.contains(AnotherWritesFirst::OTHER), "{ignored}");
+    assert!(ignored.len() > AnotherWritesFirst::OTHER.len(), "{ignored}");
     Ok(())
 }
 

@@ -11,8 +11,9 @@ use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+use super::conditions::BUILD_DIRECTORY_KEY;
 use super::layout::{Layout, Tree, remove_if_present, text_of};
-use super::{LOG_EXTENSION, Options, TRIAL_STEP};
+use super::{LOG_EXTENSION, Options, TRIAL_STEP, unexpected};
 use crate::document::Shape;
 use crate::error::{Error, FailureOutput, Result};
 use crate::process;
@@ -27,8 +28,13 @@ use bench_runner::{ProcessList, ProcessStart};
 use rustix::process::Signal;
 use serde_json::Value;
 
-/// Cargo configuration key of the directory of intermediate build files.
-const BUILD_DIRECTORY_KEY: &str = "build.build-dir";
+/// The option of Cargo that names the target directory: the measure sets it, and refuses it
+/// among the arguments of the measured build.
+pub(crate) const TARGET_DIRECTORY_OPTION: &str = "--target-dir";
+
+/// The variable of Cargo that silences it, and the value that lets it speak whatever its
+/// configuration files ask: the measure reads what it says.
+const SPEAKING: (&str, &str) = ("CARGO_TERM_QUIET", "false");
 
 /// The one character a basic string of TOML refuses bare and a string of JSON leaves bare:
 /// the deletion, written as its escape.
@@ -183,10 +189,15 @@ impl Builder<'_> {
             .arg(&tree.manifest)
             .current_dir(self.layout.root())
             .stdin(Stdio::null())
-            .args(["--target-dir", target])
+            .env(SPEAKING.0, SPEAKING.1)
+            .args([TARGET_DIRECTORY_OPTION, target])
             .args([
                 "--config",
-                &format!("{BUILD_DIRECTORY_KEY}={}", toml_basic_string(target)),
+                &format!(
+                    "{}={}",
+                    BUILD_DIRECTORY_KEY.join("."),
+                    toml_basic_string(target)
+                ),
             ])
             .args([COLOR_OPTION, self.options.cargo_color.name()])
             .args(&self.options.cargo_arguments);
@@ -217,13 +228,13 @@ impl Builder<'_> {
     }
 
     /// Runs `command` to its end, its error stream sent to the log of `step`, and returns
-    /// how long it ran. With a `limit`, a command that runs longer is stopped, with what it
+    /// how long it ran, with that log. With a `limit`, a command that runs longer is stopped, with what it
     /// started, and gives no figure.
     ///
     /// The clock is read right before the command starts and right after it ends. The
     /// tool sleeps in between: it reads nothing from the command while it runs, and the
     /// watch of the limit, when there is one, sleeps on its own thread until the limit.
-    fn run(&self, step: &str, mut command: Command, limit: Option<Duration>) -> Result<Duration> {
+    fn run(&self, step: &str, mut command: Command, limit: Option<Duration>) -> Result<Ran> {
         let (log_path, log) = self.log(step, LOG_EXTENSION)?;
         command.stderr(Stdio::from(log));
         let start = Instant::now();
@@ -239,8 +250,11 @@ impl Builder<'_> {
         let waited = child.and_then(|child| wait_within(child, limit, tries, rounds, frozen_poll));
         #[cfg(not(unix))]
         let waited = child.and_then(|child| wait_within(child, limit, tries, rounds));
-        let elapsed = start.elapsed();
-        let (status, stopped) = waited.map_err(process::spawn_error(&command))?;
+        let Waited {
+            status,
+            stopped,
+            ended,
+        } = waited.map_err(process::spawn_error(&command))?;
         if stopped {
             return Err(Error::TrialTimedOut {
                 build: step.replace('-', " "),
@@ -265,26 +279,37 @@ impl Builder<'_> {
                 },
             ));
         }
-        Ok(elapsed)
+        let log = fs::read(&log_path).map_err(Error::io(action::READ, &log_path))?;
+        Ok(Ran {
+            duration: ended.duration_since(start),
+            log: String::from_utf8_lossy(&log).into_owned(),
+        })
     }
 
     /// Runs the measured command of the trial `index` in the copy `tree`, under its log, and
-    /// returns how long it took; past the longest time of a trial, it is stopped.
-    pub(super) fn timed_build(&self, index: usize, tree: &Tree) -> Result<Duration> {
+    /// returns how long it took and what it compiled; past the longest time of a trial, it is
+    /// stopped. A build that waited for another Cargo says so: the wait is in its time.
+    pub(super) fn timed_build(&self, index: usize, tree: &Tree) -> Result<Built> {
         let mut command = self.command_in(tree)?;
         command.stdout(Stdio::null());
         let limit = self
             .options
             .trial_timeout
             .map(|seconds| Duration::from_secs(seconds.get()));
-        self.run(&trial_step(index), command, limit)
+        let ran = self.run(&trial_step(index), command, limit)?;
+        Ok(Built {
+            duration: ran.duration,
+            compiled: compiled_packages(&ran.log),
+            waited: wait_for_another_cargo(&ran.log),
+        })
     }
 
-    /// Runs the measured command, under the log of `step`, without timing it.
-    pub(super) fn build(&self, step: &str) -> Result<()> {
+    /// Runs the measured command, under the log of `step`, without timing it: the packages it
+    /// compiled.
+    pub(super) fn build(&self, step: &str) -> Result<BTreeSet<String>> {
         let mut command = self.command()?;
         command.stdout(Stdio::null());
-        self.run(step, command, None).map(|_| ())
+        Ok(compiled_packages(&self.run(step, command, None)?.log))
     }
 
     /// The file of the step `step` with `extension`, among the logs of the measure.
@@ -292,11 +317,6 @@ impl Builder<'_> {
         self.layout
             .path(&self.layout.logs)
             .join(format!("{step}.{extension}"))
-    }
-
-    /// The log the timed build of the trial `index` wrote.
-    pub(super) fn trial_log(&self, index: usize) -> PathBuf {
-        self.log_path(&trial_step(index), LOG_EXTENSION)
     }
 
     /// Builds without timing, asking Cargo what it produced: the units of the build,
@@ -310,14 +330,12 @@ impl Builder<'_> {
             .arg(MESSAGE_FORMAT)
             .arg(VERBOSE)
             .stdout(Stdio::from(messages));
-        self.run(PRIMING_STEP, command, None)?;
+        let log = self.run(PRIMING_STEP, command, None)?.log;
         let text =
             fs::read_to_string(&messages_path).map_err(Error::io(action::READ, &messages_path))?;
-        let log_path = self.log_path(PRIMING_STEP, LOG_EXTENSION);
-        let log = fs::read_to_string(&log_path).map_err(Error::io(action::READ, &log_path))?;
         let units = units_of(&text)?;
         if units.is_empty() {
-            return Err(super::unexpected(
+            return Err(unexpected(
                 super::PRIMING_BUILD,
                 format!(
                     "it built nothing. The measured command is `{}`",
@@ -337,6 +355,75 @@ impl Builder<'_> {
 /// The name of the step of the timed build of the trial `index`: its log is `trial-<index>`.
 fn trial_step(index: usize) -> String {
     format!("{TRIAL_STEP}-{index}")
+}
+
+/// What a build that ended well gives: how long it ran, and its log.
+#[derive(Debug)]
+struct Ran {
+    duration: Duration,
+    log: String,
+}
+
+/// What a trial gives: how long its build took, the packages it compiled, and its wait for
+/// another Cargo.
+pub(super) struct Built {
+    pub(super) duration: Duration,
+    pub(super) compiled: BTreeSet<String>,
+    /// The line by which it says it waited for another Cargo, if it did.
+    pub(super) waited: Option<String>,
+}
+
+/// What starts the line Cargo writes for a package it compiles, or whose build script it runs.
+const COMPILING: &str = "Compiling";
+
+/// What starts the line Cargo writes when it waits for a lock another Cargo holds.
+const WAITING: &str = "Blocking waiting for file lock";
+
+/// The lines of the log of a build that start with the words `status` of Cargo, the colors of a
+/// terminal left out.
+fn status_lines<'l>(log: &'l str, status: &'l str) -> impl Iterator<Item = String> + 'l {
+    // Only the lines that may be of that status are cleaned of their colors.
+    let first_word = status.split_whitespace().next().unwrap_or(status);
+    log.lines()
+        .filter(move |line| line.contains(first_word))
+        .map(|line| without_colors(line).trim_start().to_owned())
+        .filter(move |line| line.starts_with(status))
+}
+
+/// The packages a build compiled, as its log names them (`Compiling <name> v<version>`).
+fn compiled_packages(log: &str) -> BTreeSet<String> {
+    status_lines(log, COMPILING)
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            (words.next() == Some(COMPILING))
+                .then(|| words.next().map(str::to_owned))
+                .flatten()
+        })
+        .collect()
+}
+
+/// The line by which a build says it waited for another Cargo, if it did.
+fn wait_for_another_cargo(log: &str) -> Option<String> {
+    status_lines(log, WAITING).next()
+}
+
+/// `line` without the sequences that color it in a terminal (`ESC [ … m`).
+fn without_colors(line: &str) -> String {
+    let mut plain = String::with_capacity(line.len());
+    let mut characters = line.chars();
+    while let Some(character) = characters.next() {
+        if character == '\u{1b}' {
+            // The sequence ends with its first letter.
+            for inside in characters.by_ref() {
+                if inside.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            plain.push(character);
+        }
+    }
+    plain
 }
 
 /// Reads the processes of the machine now: `bench_runner::ProcessList::read`, or the listings a
@@ -623,8 +710,8 @@ fn end_tree_in_rounds(
 fn stop(_id: u32, _tries: Tries, _rounds: NonZeroU32, _root_waited: RootWaited<'_>) {}
 
 /// Waits for `child` to end; with a `limit`, stops it once the limit is past, each reading of the
-/// processes tried as `tries` says, in `rounds` rounds at most on Windows. Gives its status, and
-/// whether it was stopped.
+/// processes tried as `tries` says, in `rounds` rounds at most on Windows. Gives its status,
+/// whether it was stopped, and when it ended, read before the watch of the limit is joined.
 ///
 /// Under Unix, the end of the build is waited for without taking it back by the one wait of the
 /// repository, `t3dd_process_transport::wait_for_end_unreaped`, which on macOS, where the system
@@ -640,9 +727,13 @@ fn wait_within(
     tries: Tries,
     rounds: NonZeroU32,
     #[cfg(unix)] frozen_poll: Duration,
-) -> io::Result<(ExitStatus, bool)> {
+) -> io::Result<Waited> {
     let Some(limit) = limit else {
-        return child.wait().map(|status| (status, false));
+        return child.wait().map(|status| Waited {
+            status,
+            stopped: false,
+            ended: Instant::now(),
+        });
     };
     let id = child.id();
     let (ended, ending) = mpsc::channel::<()>();
@@ -661,6 +752,7 @@ fn wait_within(
     #[cfg(not(unix))]
     let held = false;
     let taken_back_first = (!held).then(|| child.wait());
+    let ended_at = Instant::now();
     // The watch is told the build ended; it may have stopped it just before.
     let _ = ended.send(());
     let stopped = watch.join().unwrap_or(false);
@@ -668,7 +760,26 @@ fn wait_within(
         Some(status) => status,
         None => child.wait(),
     };
-    status.map(|status| (status, stopped))
+    status.map(|status| Waited {
+        stopped: ended_by_its_stop(stopped, status),
+        status,
+        ended: ended_at,
+    })
+}
+
+/// How a build ended.
+struct Waited {
+    status: ExitStatus,
+    /// Whether the limit of its time ended it.
+    stopped: bool,
+    /// When its end was seen.
+    ended: Instant,
+}
+
+/// Whether a build that ended with `status` was ended by the stop `asked`: a build that ended
+/// well had done its work before the stop reached it, at the very limit of its time.
+fn ended_by_its_stop(asked: bool, status: ExitStatus) -> bool {
+    asked && !status.success()
 }
 
 /// The last `count` lines of a file, read from its end in pieces of `chunk_bytes` bytes: a
@@ -717,22 +828,31 @@ pub(super) struct Unit {
     files: Vec<PathBuf>,
 }
 
+/// The package of a unit of one file ([`unit_of_file`]).
+#[cfg(test)]
+pub(super) const PACKAGE_OF_A_FILE: &str = "package";
+
 /// A unit of one file, for the tests of what a trial compiled.
 #[cfg(test)]
 pub(super) fn unit_of_file(file: PathBuf) -> Unit {
     Unit {
         label: file.to_string_lossy().into_owned(),
-        package: String::new(),
+        package: PACKAGE_OF_A_FILE.to_owned(),
         manifest: PathBuf::new(),
         build_script: false,
         files: vec![file],
     }
 }
 
-/// Reads the units of a build from the messages Cargo printed, one JSON document a line.
+/// What every message of Cargo holds at its start, and no other line.
+const MESSAGE_START: &str = "{\"reason\":";
+
+/// Reads the units of a build from the messages Cargo printed, one JSON document a line. Cargo
+/// gives what the compiler prints as it is, between its messages (a procedural macro that
+/// writes on its output): such a line is not a message.
 fn units_of(messages: &str) -> Result<Vec<Unit>> {
     let mut units = Vec::new();
-    for line in messages.lines().filter(|line| !line.trim().is_empty()) {
+    for line in messages.lines().filter(|line| line.contains(MESSAGE_START)) {
         let message = MESSAGES.parse(line)?;
         let Some(Artifact {
             manifest,
@@ -879,15 +999,19 @@ pub(super) fn members_of_units(
 /// `None` for a file that does not exist.
 type Stamp = Option<(SystemTime, u64)>;
 
-/// Watches the files of the units of a build, to tell what each later build rewrote.
+/// Watches the files of the units of a build, to tell, with the packages the build says it
+/// compiled, what each later build compiled.
 ///
-/// A build that finds a unit up to date leaves its files alone; a build that compiles it
-/// writes them again. Reading this from the files Cargo reported, after the build, costs
-/// the build nothing, and relies on nothing of how Cargo arranges its build directory.
+/// A build that compiles a unit writes its files again, and names its package in its log.
+/// Reading both after the build costs the build nothing, and relies on nothing of how Cargo
+/// arranges its build directory. Each tells what the other cannot:
 ///
-/// What it cannot see: work that rewrites no file of a unit. A build script that runs
-/// again, its library left as it was, is invisible to it; so is a unit compiled again to
-/// files of the same size within the resolution of the file times.
+/// - the files tell the units of a package apart, which the log does not;
+/// - the log tells a file Cargo only copied again, where the file system has no hard link,
+///   from one it compiled;
+/// - a package the log names without any file of it written again did work the files do not
+///   show: a build script that ran again, its library left as it was, or a unit compiled again
+///   to files of the same size within the resolution of the file times. All its units count.
 pub(super) struct Watch<'a> {
     units: &'a [Unit],
     /// The stamp of every file of every unit, at the last look.
@@ -914,19 +1038,44 @@ impl<'a> Watch<'a> {
             .collect()
     }
 
-    /// Looks again, and returns the indices of the units rewritten since the last look.
-    pub(super) fn rebuilt_since_last_look(&mut self) -> BTreeSet<usize> {
+    /// Looks again: what was written until now is no work of the next build.
+    pub(super) fn look_again(&mut self) {
+        self.stamps = Self::look(self.units);
+    }
+
+    /// Looks again, after a build that says it compiled the packages `compiled`, and returns
+    /// the indices of the units it compiled since the last look.
+    pub(super) fn rebuilt_since_last_look(
+        &mut self,
+        compiled: &BTreeSet<String>,
+    ) -> BTreeSet<usize> {
         let stamps = Self::look(self.units);
-        let rebuilt = self
+        let rewritten: BTreeSet<usize> = self
             .stamps
             .iter()
             .zip(&stamps)
+            .zip(self.units)
             .enumerate()
-            .filter(|(_, (before, after))| before != after)
+            .filter(|(_, ((before, after), unit))| {
+                before != after && compiled.contains(&unit.package)
+            })
             .map(|(index, _)| index)
             .collect();
         self.stamps = stamps;
-        rebuilt
+        let shown: BTreeSet<&str> = rewritten
+            .iter()
+            .filter_map(|&index| self.units.get(index))
+            .map(|unit| unit.package.as_str())
+            .collect();
+        self.units
+            .iter()
+            .enumerate()
+            .filter(|(index, unit)| {
+                rewritten.contains(index)
+                    || (compiled.contains(&unit.package) && !shown.contains(unit.package.as_str()))
+            })
+            .map(|(index, _)| index)
+            .collect()
     }
 
     /// The labels of the units at `indices`, sorted.
@@ -1643,6 +1792,11 @@ mod tests {
 
     #[test]
     fn reads_the_units_of_a_build() -> Result<()> {
+        // A line the compiler prints between two messages is none.
+        assert_eq!(
+            units_of(&format!("printed by a macro\n{{}}\n{MESSAGES_TEXT}"))?.len(),
+            2
+        );
         let units = units_of(MESSAGES_TEXT)?;
         let [alpha, native] = units.as_slice() else {
             panic!("expected two units, got {units:?}");
@@ -1719,7 +1873,15 @@ mod tests {
 
     #[test]
     fn refuses_messages_with_another_shape() {
-        assert!(matches!(units_of("not json"), Err(Error::Json { .. })));
+        assert!(matches!(
+            units_of(r#"{"reason":"compiler-artifact""#),
+            Err(Error::Json { .. })
+        ));
+        // What a macro prints before a message, on its line, is no message Cargo writes.
+        assert!(matches!(
+            units_of(r#"printed {"reason":"build-finished","success":true}"#),
+            Err(Error::Json { .. })
+        ));
         let package = r#""package_id":"path+file:///m#0.0.0""#;
         for message in [
             r#"{"reason":"compiler-artifact"}"#.to_owned(),
@@ -1735,6 +1897,63 @@ mod tests {
                 "{message}"
             );
         }
+    }
+
+    #[test]
+    fn reads_the_packages_a_build_compiled_from_its_log() {
+        let log = "   Compiling base v0.0.0 (/w/crates/base)\n\
+                   \u{1b}[1m\u{1b}[32m   Compiling\u{1b}[0m leaf v0.0.0 (/w/crates/leaf)\n\
+                   warning: Compiling is a word\n\
+                       Finished `dev` profile in 0.5s\n";
+        assert_eq!(
+            compiled_packages(log),
+            BTreeSet::from(["base".to_owned(), "leaf".to_owned()])
+        );
+    }
+
+    #[test]
+    fn tells_a_build_that_waited_for_another_cargo() {
+        let waited = "\u{1b}[1m    Blocking\u{1b}[0m waiting for file lock on package cache\n\
+                      Compiling base v0.0.0 (/w/crates/base)\n";
+        assert_eq!(
+            wait_for_another_cargo(waited).as_deref(),
+            Some("Blocking waiting for file lock on package cache")
+        );
+        for alone in [
+            "Compiling base v0.0.0\n",
+            "warning: Blocking waiting for file lock\n",
+            "",
+        ] {
+            assert_eq!(wait_for_another_cargo(alone), None, "{alone}");
+        }
+    }
+
+    /// The measured build speaks whatever the configuration of Cargo asks: the measure reads
+    /// what it says.
+    #[test]
+    fn a_configuration_that_silences_cargo_does_not_silence_the_measure() -> Result<()> {
+        let directory = TemporaryDirectory::create("speaking");
+        let options = crate::build_time::fixture::options(crate::build_time::Measure::Cold)?;
+        let set = builder_in(&directory, &options, |builder| {
+            builder.command().map(|command| {
+                command
+                    .get_envs()
+                    .any(|(name, value)| name == SPEAKING.0 && value == Some(OsStr::new("false")))
+            })
+        })??;
+        assert!(set);
+        Ok(())
+    }
+
+    /// A build that ended well at the limit of its time is not said stopped.
+    #[cfg(unix)]
+    #[test]
+    fn a_build_that_ended_well_was_not_stopped() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let killed = ExitStatus::from_raw(9);
+        assert!(!ended_by_its_stop(true, ExitStatus::default()));
+        assert!(ended_by_its_stop(true, killed));
+        assert!(!ended_by_its_stop(false, killed));
     }
 
     #[test]
@@ -1848,19 +2067,35 @@ mod tests {
             unit("first", &["first.rlib", "first.rmeta"]),
         ];
         let mut watch = Watch::start(&units);
-        assert!(watch.rebuilt_since_last_look().is_empty());
+        let none = BTreeSet::new();
+        let both: BTreeSet<String> = ["first".to_owned(), "second".to_owned()].into();
+        let second: BTreeSet<String> = ["second".to_owned()].into();
+        assert!(watch.rebuilt_since_last_look(&none).is_empty());
 
         // A file written again, with another size: its unit was rebuilt.
         directory.write("second.rlib", "one more");
-        let rebuilt = watch.rebuilt_since_last_look();
+        let rebuilt = watch.rebuilt_since_last_look(&second);
         assert_eq!(watch.labels(&rebuilt), ["second"]);
-        assert!(watch.rebuilt_since_last_look().is_empty());
+        assert!(watch.rebuilt_since_last_look(&none).is_empty());
 
         // A file that appears counts too; labels come out sorted.
         directory.write("first.rmeta", "new");
         directory.write("second.rlib", "again, longer");
-        let rebuilt = watch.rebuilt_since_last_look();
+        let rebuilt = watch.rebuilt_since_last_look(&both);
         assert_eq!(watch.labels(&rebuilt), ["first", "second"]);
+
+        // A file copied again, of a package the build did not compile: no work.
+        directory.write("first.rlib", "copied again");
+        assert!(watch.rebuilt_since_last_look(&none).is_empty());
+
+        // A package compiled, or whose build script ran, without a file that shows it.
+        let rebuilt = watch.rebuilt_since_last_look(&second);
+        assert_eq!(watch.labels(&rebuilt), ["second"]);
+
+        // What is written before the build is no work of it.
+        directory.write("first.rlib", "before the build, longer");
+        watch.look_again();
+        assert!(watch.rebuilt_since_last_look(&none).is_empty());
         Ok(())
     }
 }

@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Found, OWN_EXTENSIONS, in_crate, is_manifest};
 use crate::crate_map::{CRATE_TABLE, NO_DESIGN, table_rows};
-use crate::layout::LINE_COMMENT;
+use crate::layout::{LINE_COMMENT, design_is_validated};
 use crate::maintainer_rules::GATE_EXEMPT;
 use crate::repository::File;
 use crate::text::{is_blank_or_comment, numbered_lines};
@@ -26,8 +26,6 @@ const DESIGNLESS_WORK_PACKAGE: &str = "P0";
 /// The keys of a manifest that name the work package and the design of its crate.
 const WORK_PACKAGE_KEY: &[&str] = &["package", "metadata", "t3dd", "chantier"];
 const DESIGN_KEY: &[&str] = &["package", "metadata", "t3dd", "design"];
-/// The line of the validation block of a validated design.
-const VALIDATED: &str = "- Statut : VALIDÉ";
 
 /// The work package and the design a row of the table gives a crate.
 struct Row {
@@ -166,8 +164,9 @@ impl Setup {
         if self.designs.contains(&file.path)
             && let Some(text) = text
         {
-            let validated = numbered_lines(text).any(|(_, line)| line.starts_with(VALIDATED));
-            gathered.designs.insert(file.path.clone(), validated);
+            gathered
+                .designs
+                .insert(file.path.clone(), design_is_validated(text));
         }
     }
 

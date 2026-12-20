@@ -224,7 +224,7 @@ const BUILD_TARGET: &str = "CARGO_BUILD_TARGET";
 /// The option of Cargo that names the target of a build.
 const TARGET_OPTION: &str = "--target";
 /// The option of Cargo that sets a key of its configuration.
-const CONFIG_OPTION: &str = "--config";
+pub(super) const CONFIG_OPTION: &str = "--config";
 /// The key of the configuration, or the word of the flag, that names a linker.
 const LINKER_KEY: &str = "linker";
 
@@ -234,7 +234,7 @@ fn given_target(arguments: &[String]) -> Option<&str> {
 }
 
 /// The values of each `--config` among the arguments of Cargo `arguments`.
-fn configurations(arguments: &[String]) -> impl Iterator<Item = &str> {
+pub(super) fn configurations(arguments: &[String]) -> impl Iterator<Item = &str> {
     option_values(arguments, CONFIG_OPTION)
 }
 
@@ -259,7 +259,8 @@ fn option_values<'a>(arguments: &'a [String], option: &'a str) -> impl Iterator<
 
 /// Whether the configuration `config` (`key=value`, as `--config` takes it) gives the linker
 /// `program`: a `linker` key, or a `linker=` flag in a list of flags, set to it, quoted or not
-/// ([`same_linker`]).
+/// ([`same_linker`]). A value between quotes ends at its quote; another, as in the flags written
+/// in one text (`-C linker=wild -C opt-level=3`), at the first space too.
 fn names_linker(config: &str, program: &str) -> bool {
     config.match_indices(LINKER_KEY).any(|(at, _)| {
         let rest = config[at + LINKER_KEY.len()..].trim_start();
@@ -267,8 +268,16 @@ fn names_linker(config: &str, program: &str) -> bool {
             return false;
         };
         let value = value.trim_start();
-        let value = value.strip_prefix(['"', '\'']).unwrap_or(value);
-        let end = value.find(['"', '\'', ',', ']']).unwrap_or(value.len());
+        let (value, end) = match value.strip_prefix(['"', '\'']) {
+            Some(quoted) => (quoted, quoted.find(['"', '\''])),
+            None => (
+                value,
+                value.find(|character: char| {
+                    character.is_whitespace() || ['"', '\'', ',', ']'].contains(&character)
+                }),
+            ),
+        };
+        let end = end.unwrap_or(value.len());
         // A backslash is doubled in a string of TOML.
         same_linker(&value[..end].replace(TOML_BACKSLASH, "\\"), program)
     })
@@ -553,6 +562,10 @@ mod tests {
             "target.x.linker=\"tools/ld\"",
             "/w/othertools/ld"
         ));
+        // Flags written in one text: the value ends at the space.
+        let flags = "build.rustflags=\"-C linker=wild -C opt-level=3\"";
+        assert!(names_linker(flags, "wild"));
+        assert!(!names_linker(flags, "wild -C opt-level=3"));
         assert!(!names_linker("target.x.linker=\"ld\"", "/w/gold"));
         assert!(!names_linker("target.x.linker=\"\"", "/w/ld"));
         assert!(!names_linker("target.x.runner=\"tools/ld\"", "/w/tools/ld"));

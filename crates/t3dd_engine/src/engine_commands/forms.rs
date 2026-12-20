@@ -377,8 +377,8 @@ pub struct TrackOpenArgs {
     /// The steps per second of the track, within the bounds of `frame.sim.rate_hz`: `60`, or
     /// `24000/1001`. When absent, the rate of the main track.
     pub rate_hz: Option<t3dd_base::Rate>,
-    /// The name its settings are resolved under, which no living track holds. When absent, no
-    /// name.
+    /// The name its settings are resolved under, which no living track holds; a name new to
+    /// the process counts among `engine.track_names`. When absent, no name.
     #[reflect(length(1..=TRACK_NAME_MAX_BYTES))]
     pub name: Option<String>,
 }

@@ -120,6 +120,24 @@ fn lower(world: &World, writer: WriterId) -> Result<(), EcsError> {
     })
 }
 
+/// The round after as many as 32 bits count still takes the cases never written for cases of
+/// no round: a participant other than the first writes its block.
+#[test]
+fn a_round_past_32_bits_meets_no_case_of_its_own() -> Result<(), EcsError> {
+    let (mut world, writer) = writes_world()?;
+    world.set_lanes(2)?;
+    with_writer(&world, writer, |writer| {
+        writer.round.store(u64::from(u32::MAX), Ordering::Relaxed);
+        Ok(())
+    })?;
+    world.begin_writes(writer, 1)?;
+    world.write_deferred(writer, 1, 0, &mut |deferred| {
+        deferred.create(&mut ReflectedValues(&[(Spot::DECL, &Spot(1.0))]));
+    })?;
+    assert_eq!(world.write_queued_now()?.created, 1);
+    Ok(())
+}
+
 /// The first command of a task raises the mark of its writer; the next ones of the task, in
 /// its block or in its next blocks, do not write it again: the line of the writer is written
 /// once per task, not once per command.

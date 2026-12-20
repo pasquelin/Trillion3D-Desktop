@@ -16,7 +16,7 @@
 
 use core::any::TypeId;
 
-use t3dd_base::{FIELD_PATH_BYTES, FieldPath};
+use t3dd_base::{FIELD_PATH_BYTES, FieldPath, RawHandle};
 use t3dd_collections::FastMap;
 use t3dd_reflect::{FieldDesc, Reflect, ReflectError, TypeDesc, ValueKind};
 
@@ -101,6 +101,20 @@ struct Reached {
     met: Vec<&'static TypeDesc>,
     /// Whether each may hold a reference, by rank, exact.
     holds: Vec<bool>,
+    /// The first description met that a reflection written by hand made wrong, with why.
+    fault: Option<(&'static TypeDesc, &'static str)>,
+}
+
+/// Whether `left` and `right`, of one identity, describe one type: the same name and the same
+/// shape, each part of the same type. Two copies of one description do, whatever their address.
+fn describe_one_type(left: &'static TypeDesc, right: &'static TypeDesc) -> bool {
+    let parts = |desc: &'static TypeDesc| {
+        fields_of_every_variant(desc).map(|field| field.type_desc().identity)
+    };
+    core::ptr::eq(left, right)
+        || left.same_type(right)
+            && left.stable_name == right.stable_name
+            && parts(left).eq(parts(right))
 }
 
 impl Reached {
@@ -112,8 +126,27 @@ impl Reached {
         let mut ranks: FastMap<TypeId, u32> = FastMap::default();
         let mut met: Vec<&'static TypeDesc> = Vec::new();
         let mut ahead: Vec<&'static TypeDesc> = tops.collect();
+        let mut fault = None;
         while let Some(desc) = ahead.pop() {
-            if is_reference(desc) || ranks.contains_key(&desc.identity) {
+            if is_reference(desc) {
+                // The walks write these two types, and read no other as a reference.
+                let written = [TypeId::of::<EntityHandle>(), TypeId::of::<RawHandle>()];
+                if !written.contains(&desc.identity) {
+                    fault = fault.or(Some((
+                        desc,
+                        "its kind is that of a reference to an entity, and it is neither an `EntityHandle` nor a `RawHandle`: nothing could write the entity it holds; hold an `EntityHandle` in a field",
+                    )));
+                }
+                continue;
+            }
+            if let Some(&known) = ranks.get(&desc.identity) {
+                let known: Option<&&'static TypeDesc> = met.get(at(known));
+                if known.is_some_and(|known| !describe_one_type(known, desc)) {
+                    fault = fault.or(Some((
+                        desc,
+                        "its description carries the identity of another type: the two would share what is known of their references; give it the identity of its own type",
+                    )));
+                }
                 continue;
             }
             #[cfg(test)]
@@ -128,6 +161,7 @@ impl Reached {
             ranks,
             holds: vec![false; met.len()],
             met,
+            fault,
         };
         let mut changed = true;
         while changed {
@@ -284,7 +318,9 @@ impl ReferenceTable {
     /// hold a reference (`Reached`), then the parts of those that may. Refused
     /// (`ecs.reflect_path_too_long`) when a type holds a reference that no path can name by the
     /// shape of its types alone, more than `FIELD_PATH_BYTES` bytes away (docs/design/ecs.md
-    /// amendment 42 point (g)), said in the journal with its name. Never during a step.
+    /// amendment 42 point (g)), said in the journal with its name. Refused too
+    /// (`ecs.declaration_refused`) when a part of a component, of a resource or of an event is
+    /// described wrong by a reflection written by hand (`Reached::fault`). Never during a step.
     pub(crate) fn of(types: &FrozenTypes) -> Result<Self, EcsError> {
         #[cfg(test)]
         TABLES_MADE.set(TABLES_MADE.get().saturating_add(1));
@@ -292,7 +328,16 @@ impl ReferenceTable {
             .keys()
             .map(|key| types.decl(key).ok().map(|decl| decl.desc))
             .collect();
-        let reached = Reached::of(tops.iter().flatten().copied());
+        // The resources and the events in the same walk: a part described wrong is refused in
+        // them too, and two types of one identity are met whatever the kinds that hold them.
+        let others = types.resources().descs().chain(types.events().descs());
+        let reached = Reached::of(tops.iter().flatten().copied().chain(others));
+        if let Some((desc, reason)) = reached.fault {
+            return Err(EcsError::DeclarationRefused {
+                ty: desc.stable_name,
+                reason,
+            });
+        }
         let mut ways = Ways::default();
         for &top in tops.iter().flatten() {
             if reached.holds(top) && reached.names_past(top, FIELD_PATH_BYTES, &mut ways) {

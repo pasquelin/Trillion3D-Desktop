@@ -47,6 +47,25 @@ pub struct EcsFacts {
     pub step_nanos: u64,
 }
 
+impl EcsFacts {
+    /// Fixed (structure): the fewest nanoseconds of a step. A step that lasts nothing would give
+    /// the batches of a service no budget.
+    const LEAST_STEP_NANOS: u64 = 1;
+
+    /// Refuses (`RulesOutOfRange`) a step that lasts nothing; the other facts are taken as read.
+    pub(crate) fn check(&self) -> Result<(), EcsError> {
+        if self.step_nanos >= Self::LEAST_STEP_NANOS {
+            return Ok(());
+        }
+        Err(EcsError::RulesOutOfRange {
+            setting: "step_nanos",
+            value: BoundValue::Whole(self.step_nanos),
+            min: BoundValue::Whole(Self::LEAST_STEP_NANOS),
+            max: BoundValue::Whole(u64::MAX),
+        })
+    }
+}
+
 /// The values a world is made with: the settings `ecs.*` of §9 that are plain values, and the
 /// facts their rules read (`EcsRules::from_settings`).
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -197,7 +216,7 @@ impl EcsRules {
     /// taken as it is.
     pub fn check(&self) -> Result<(), EcsError> {
         // Every field named, so that a field added to the rules stops the compilation until it
-        // is judged here: the mode of authority is a choice without a range, the facts are read.
+        // is judged here: the mode of authority is a choice without a range.
         let Self {
             chunk_target_bytes,
             chunk_l1_fraction,
@@ -217,8 +236,9 @@ impl EcsRules {
             archetype_warn_tail_min_bytes,
             events_retention_steps,
             authority_check: _,
-            facts: _,
+            facts,
         } = *self;
+        facts.check()?;
         if let Some(target) = chunk_target_bytes {
             narrow(
                 EcsChunkSettings::TARGET_BYTES,
@@ -319,12 +339,17 @@ impl EcsRules {
 
 /// The refusal of `value` of `setting`, out of the range from `min` to `max`: the setting, as
 /// its declaration names it, the value and the range, formed on the refusal only.
-fn refusal(setting: SettingRef, value: f64, min: f64, max: f64) -> EcsError {
+fn refusal<T: Copy>(
+    setting: SettingRef,
+    value: T,
+    range: &RangeInclusive<T>,
+    bound: impl Fn(T) -> BoundValue,
+) -> EcsError {
     EcsError::RulesOutOfRange {
         setting: setting.name(),
-        value: BoundValue(value),
-        min: BoundValue(min),
-        max: BoundValue(max),
+        value: bound(value),
+        min: bound(*range.start()),
+        max: bound(*range.end()),
     }
 }
 
@@ -333,19 +358,8 @@ fn whole(setting: SettingRef, value: u64, range: &RangeInclusive<u64>) -> Result
     if range.contains(&value) {
         Ok(())
     } else {
-        Err(out_of_range(setting, value, range))
+        Err(refusal(setting, value, range, BoundValue::Whole))
     }
-}
-
-/// The refusal of the whole `value` of `setting`, out of `range`: the setting, the value and
-/// the range, formed on the refusal only.
-fn out_of_range(setting: SettingRef, value: u64, range: &RangeInclusive<u64>) -> EcsError {
-    refusal(
-        setting,
-        t3dd_base::noise::real(value),
-        t3dd_base::noise::real(*range.start()),
-        t3dd_base::noise::real(*range.end()),
-    )
 }
 
 /// `whole`, for a setting of 32 bits.
@@ -362,7 +376,7 @@ fn real(setting: SettingRef, value: f64, range: &RangeInclusive<f64>) -> Result<
     if range.contains(&value) {
         Ok(())
     } else {
-        Err(refusal(setting, value, *range.start(), *range.end()))
+        Err(refusal(setting, value, range, BoundValue::Real))
     }
 }
 
@@ -1104,9 +1118,29 @@ mod tests {
             ),
         ];
         for (change, (setting, value, min, max)) in cases {
-            let expected = (setting, BoundValue(value), BoundValue(min), BoundValue(max));
-            assert_eq!(refused(change), Some(expected), "{expected:?}");
+            let real = |bound| match bound {
+                BoundValue::Whole(whole) => BoundValue::Real(t3dd_base::noise::real(whole)),
+                BoundValue::Real(_) => bound,
+            };
+            let said =
+                refused(change).map(|(s, v, least, most)| (s, real(v), real(least), real(most)));
+            let expected = (
+                setting,
+                real(BoundValue::Real(value)),
+                BoundValue::Real(min),
+                BoundValue::Real(max),
+            );
+            assert_eq!(said, Some(expected), "{expected:?}");
         }
+        // A whole value is said as it was given, past the whole numbers a real holds (2^53).
+        let mut huge = base;
+        huge.world_batch_bytes_per_step = u64::MAX - 1;
+        let said = huge
+            .check()
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(said.contains("18446744073709551614"), "{said}");
         // The bounds themselves are taken, and a size under the page read within its range.
         let mut edges = base;
         edges.chunk_target_bytes = Some(*EcsChunkSettings::TARGET_BYTES_RANGE.start());

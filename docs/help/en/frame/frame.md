@@ -663,10 +663,11 @@ t3dd call world.track.close --args '{"track":1}'
 the track, within the bounds of `frame.sim.rate_hz`; outside them the call is refused at once
 (`world.track_rate_out_of_bounds`); without it, the track takes the rate of the main track.
 `name` gives the name its settings are resolved under, and that `frame.track.list` shows; a name
-a living track holds is refused (`world.track_name_taken`); without it, the track has no name
-and the list shows `track`. It answers at once with the number of the birth (`ticket`). The
-world is then prepared in the background: it gets the types and the rules of the main world,
-and its graphs are compiled off the loop. The next lot of service of the main track makes the
+a living track holds is refused (`world.track_name_taken`), and so is a name new to the process
+once the births gave `engine.track_names` of them (4 096 by default, `world.track_names_full`);
+without it, the track has no name and the list shows `track`. It answers at once with the number
+of the birth (`ticket`). The world is then prepared in the background: it gets the types and the
+rules of the main world, and its graphs are compiled off the loop. The next lot of service of the main track makes the
 track, paused, in the step mode of the main track. As many births may wait as
 `frame.tracks.limit`; past that the call is refused (`world.track_asks_full`). The event `world.track.opened` gives the
 number of the birth, the track born (or `u64::MAX` when it was refused) and, for a refusal, the
@@ -948,6 +949,7 @@ them, and answers `command.not_found`. Before the first cycle of the loop they a
 | `frame.control_stalled` | no track of the control advanced for `frame.command.hold_stall_ms`, each waiting for an image, a beat or a place that does not come: the tracks are paused where they are; show a stage, give back the source, or raise the setting. Its details: `track`, `stall_after_ms`, for each track at its rank the step it is paused at and what it waited for (`member_0_waited`: `paused`, `place`, `beat` or `image`), and `steps_played` for a `frame.step` or a `frame.idle.check` |
 | `world.track_rate_out_of_bounds` | `world.track.open` asked steps per second outside the bounds of `frame.sim.rate_hz`: `setting.describe frame.sim.rate_hz` gives them |
 | `world.track_name_taken` | `world.track.open` asked a name a living track holds: said by `world.track.opened` |
+| `world.track_names_full` | `world.track.open` asked a name new to the process, past `engine.track_names` of them: take a name already given, or raise the setting and start the host again; said by `world.track.opened`, and the first time by a warning of the journal |
 | `world.track_asks_full` | as many births wait as `frame.tracks.limit`: ask again once `world.track.opened` said the births before |
 | `frame.main_track_removed` | `world.track.close` named the main track: it carries the service of the settings and the global commands, and is never removed |
 | `frame.variable_step_in_lockstep` | said in the journal, never an error of a call: a track asks a variable step in `lockstep`, which runs at a fixed step; it plays fixed steps until it leaves `lockstep` |

@@ -40,15 +40,15 @@
 //! refused unless the list admits it.
 
 use proc_macro2::{Delimiter, Group, Ident, LineColumn, Spacing, TokenStream, TokenTree};
-use syn::ext::IdentExt;
 use syn::parse::Parser;
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{
-    Attribute, BinOp, Expr, ExprLit, ImplItem, Item, ItemConst, ItemMod, ItemStatic, Lit, Macro,
-    Meta, Pat, Token, TraitItem, Type, TypeArray, UnOp,
+    Attribute, BinOp, Expr, ExprLit, ImplItem, Item, ItemConst, ItemStatic, Lit, Macro, Meta, Pat,
+    Token, TraitItem, Type, TypeArray, UnOp,
 };
 
+use super::module_files::{InlineModule, Modules};
 use crate::crate_graph::test_support::TEST_SUPPORT;
 use crate::math_api::public;
 
@@ -153,17 +153,6 @@ pub struct Refused {
     pub reason: &'static str,
 }
 
-/// A module of tests the file declares in another file: `#[cfg(test)] mod name;`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TestModule {
-    /// The inline modules around the declaration, outermost first.
-    pub within: Vec<String>,
-    /// The name of the module.
-    pub name: String,
-    /// The path its attribute `#[path = "…"]` gives, when it has one.
-    pub path: Option<String>,
-}
-
 /// What a constant of a setting holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingConstantKind {
@@ -219,8 +208,8 @@ pub struct BuildSettingRead {
 pub struct Read {
     /// The literals refused, in their order in the file.
     pub refused: Vec<Refused>,
-    /// The modules of tests declared in other files.
-    pub test_modules: Vec<TestModule>,
+    /// The modules declared in other files that the walk follows.
+    pub modules: Modules,
     /// The constants of settings seen as far as their kind asks, in their order in the file.
     pub setting_constants: Vec<SettingConstant>,
     /// The numeric build settings declared, in their order in the file.
@@ -338,7 +327,7 @@ struct Reader<'a> {
     /// Whether the sets with a check and the functions are gathered.
     bounds: bool,
     constant: Constant,
-    within: Vec<String>,
+    within: Vec<InlineModule>,
     owner: Option<String>,
     /// Whether the items read are those of an implementation of a trait, whose constants are
     /// as public as the trait.
@@ -532,32 +521,6 @@ pub fn test_only(attrs: &[Attribute]) -> bool {
         || conditioned_only_with(attrs, &is_test_term, &opens_shared_test_aids)
 }
 
-/// The module of tests `module`, inside the inline modules `within`, as the walk of the modules
-/// leaves it out ([`super::walk_modules`]), its file and its folder never opened: its name, and
-/// the path its `#[path]` gives. One declared in another file (`#[cfg(test)] mod tests;`); one
-/// written inline that declares, at any depth, a module in another file
-/// (`#[cfg(test)] mod tests { mod helpers; }`), whose folder holds that file; `None` for one
-/// written inline whole, which has no file of its own. The one writing of a module of tests the
-/// walk leaves out.
-pub(crate) fn left_out_test_module(module: &ItemMod, within: &[String]) -> Option<TestModule> {
-    declares_a_file(module).then(|| TestModule {
-        within: within.to_vec(),
-        name: module.ident.unraw().to_string(),
-        path: path_attribute(&module.attrs),
-    })
-}
-
-/// Whether `module` is declared in another file, or written inline with such a module among its
-/// items, at any depth.
-fn declares_a_file(module: &ItemMod) -> bool {
-    match &module.content {
-        None => true,
-        Some((_, items)) => items
-            .iter()
-            .any(|item| matches!(item, Item::Mod(inner) if declares_a_file(inner))),
-    }
-}
-
 /// The text of the documentation of `attrs`, its lines joined.
 fn documentation(attrs: &[Attribute]) -> String {
     let mut text = String::new();
@@ -618,38 +581,6 @@ fn setting_constant(text: &str) -> Option<(SettingConstantKind, String)> {
 /// The value `-n` of a literal of value `n`, for a negation.
 fn negated(value: Option<i128>) -> Option<i128> {
     value.and_then(i128::checked_neg)
-}
-
-/// Fixed (format): the attribute that gives a module the file of its code, `#[path = "…"]`.
-pub(crate) const PATH_ATTRIBUTE: &str = "path";
-
-/// Fixed (format): the attribute that gives other attributes under a condition,
-/// `#[cfg_attr(<condition>, …)]`.
-pub(crate) const CONDITIONAL_ATTRIBUTE: &str = "cfg_attr";
-
-/// The path of the attribute `#[path = "…"]` among `attrs`, written plainly or under
-/// `#[cfg_attr(<condition>, …)]`, at any depth.
-pub(crate) fn path_attribute(attrs: &[Attribute]) -> Option<String> {
-    attrs.iter().find_map(|attr| path_in(&attr.meta))
-}
-
-/// The path the attribute `meta` gives, plainly or under `cfg_attr`.
-fn path_in(meta: &Meta) -> Option<String> {
-    match meta {
-        Meta::NameValue(pair) if named(&pair.path, PATH_ATTRIBUTE) => text_of(&pair.value),
-        Meta::List(list) if named(&list.path, CONDITIONAL_ATTRIBUTE) => list
-            .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
-            .ok()?
-            .iter()
-            .skip(1)
-            .find_map(path_in),
-        _ => None,
-    }
-}
-
-/// Whether `path` is the single name `name`, written raw (`r#…`) or not.
-fn named(path: &syn::Path, name: &str) -> bool {
-    path.get_ident().is_some_and(|ident| ident.unraw() == name)
 }
 
 /// The text `expr` writes, when it is a literal text.
@@ -878,7 +809,11 @@ impl Reader<'_> {
                         key,
                         name: item.name.to_string(),
                         line: item.name.span().start().line,
-                        within: self.within.clone(),
+                        within: self
+                            .within
+                            .iter()
+                            .map(|inline| inline.name.clone())
+                            .collect(),
                         owner: self.owner.clone(),
                     });
                 } else {
@@ -1095,12 +1030,13 @@ impl<'ast> Visit<'ast> for Reader<'_> {
     fn visit_item(&mut self, item: &'ast Item) {
         match item {
             Item::Mod(module) if test_only(&module.attrs) => {
-                self.read
-                    .test_modules
-                    .extend(left_out_test_module(module, &self.within));
+                self.read.modules.add(module, &self.within, true);
             }
-            Item::Mod(module) if module.content.is_some() => {
-                self.within.push(module.ident.unraw().to_string());
+            Item::Mod(module) if module.content.is_none() => {
+                self.read.modules.add(module, &self.within, false);
+            }
+            Item::Mod(module) => {
+                self.within.push(InlineModule::of(module));
                 visit::visit_item(self, item);
                 self.within.pop();
             }

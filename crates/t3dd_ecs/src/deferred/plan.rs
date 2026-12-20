@@ -771,6 +771,17 @@ struct Planner<'a> {
     writer_name: &'static str,
 }
 
+/// Who ends an application planned and not finished (`World::end_application`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Ending {
+    /// `World::write_queued_now`: what it did is part of the report of that call.
+    Queued,
+    /// The boundary, before it runs the commands sent.
+    Boundary,
+    /// A step abandoned: ended whatever store fails.
+    Abandoned,
+}
+
 impl World {
     /// The node of plan: plans every record waiting in the lanes of the writers whose round
     /// is written, in the order of the key, and leaves the steps of each store. `Busy` when a
@@ -907,9 +918,11 @@ impl World {
     /// Ends the application planned and not finished, if any: each store replays the steps
     /// it has left, then the records go to the log and the observers. A store that fails keeps
     /// its steps for the next call and the application waits (`Busy` when a store is read
-    /// elsewhere); with `force` (a step abandoned), the other stores are replayed all the same
-    /// and the application ends.
-    pub(crate) fn end_application(&mut self, force: bool) -> Result<ApplyReport, EcsError> {
+    /// elsewhere); for a step abandoned (`Ending::Abandoned`), the other stores are replayed all
+    /// the same and the application ends. Ended by `write_queued_now` (`Ending::Queued`), what it
+    /// did is added to the report `last_apply_report` reads before any observer is called: one
+    /// that panics takes nothing from it.
+    pub(crate) fn end_application(&mut self, by: Ending) -> Result<ApplyReport, EcsError> {
         if !self.apply.planned {
             return Ok(ApplyReport::default());
         }
@@ -922,11 +935,17 @@ impl World {
             }
         }
         self.apply.touched = touched;
-        if replayed.is_err() && !force {
+        if replayed.is_err() && by != Ending::Abandoned {
             return replayed.map(|()| ApplyReport::default());
         }
-        let finished = self.finish_application();
-        replayed.and(finished)
+        let closed = self.close_application();
+        if let Ok(report) = closed {
+            if by == Ending::Queued {
+                self.apply.last = self.apply.last.merged(report);
+            }
+            self.tell_application();
+        }
+        replayed.and(closed)
     }
 
     /// The node "entities and log": the records of the application written to the structure
@@ -936,6 +955,14 @@ impl World {
         if !self.apply.planned {
             return Ok(ApplyReport::default());
         }
+        let report = self.close_application()?;
+        self.tell_application();
+        Ok(report)
+    }
+
+    /// The first half of `finish_application`, for the application planned: the queues of the
+    /// writers applied emptied and its report closed, the observers not called yet.
+    fn close_application(&mut self) -> Result<ApplyReport, EcsError> {
         {
             let table = self
                 .cells
@@ -982,8 +1009,14 @@ impl World {
             self.apply.count_refused(skipped);
             self.apply.refusals.flush(&self.cells.tally);
         }
+        self.apply.report.records = t3dd_base::saturated_u32(self.apply.records.len());
+        Ok(self.apply.report)
+    }
+
+    /// The second half of `finish_application`: the records of the application closed go to
+    /// the structure log and to the observers.
+    fn tell_application(&mut self) {
         let mut records = core::mem::take(&mut self.apply.records);
-        self.apply.report.records = t3dd_base::saturated_u32(records.len());
         if !records.is_empty() {
             self.notify(&records, AppliedFrom::StepPoint);
         } else {
@@ -997,7 +1030,6 @@ impl World {
         if self.apply.held_moved() {
             self.note_apply_held();
         }
-        Ok(self.apply.report)
     }
 }
 
@@ -3806,7 +3838,7 @@ mod tests {
             // The plan queues the companion: the queue of `Mark` is full until the end.
             world.plan_application()?;
             assert_eq!(lane_holds(&cells, writer, 0, mark)?, (true, true));
-            assert_eq!(world.end_application(false)?.created, 1);
+            assert_eq!(world.end_application(Ending::Boundary)?.created, 1);
             assert_eq!(lane_holds(&cells, writer, 0, spot)?, (false, false));
             assert_eq!(lane_holds(&cells, writer, 0, mark)?, (false, false));
             assert_eq!(lane_holds(&cells, writer, 1, spot)?, (true, false));
@@ -3879,7 +3911,7 @@ mod tests {
         }
         plan_stopped_in(&mut world, writers[0])?;
         // The record of the first writer refused, that of the second applied next.
-        assert_eq!(world.end_application(false)?.refused, 1);
+        assert_eq!(world.end_application(Ending::Boundary)?.refused, 1);
         assert_eq!(world.write_queued_now()?.created, 1);
         assert_eq!(world.status()?.entities, 1);
         Ok(())

@@ -1050,8 +1050,8 @@ pub(crate) fn step_failed(step: &str, module: ModuleName, error: &EngineError) -
 
 /// Refuses a name declared by two modules: a command or a topic, a set of settings, a journal
 /// channel, a memory account, a family of systems, a set of keys, an error code; an error code
-/// one module declares twice; and a fact, a capability or a `stop_wait` that a module may not
-/// declare.
+/// one module declares twice; a set of types of another module; a journal channel whose name is no
+/// key; and a fact, a capability or a `stop_wait` that a module may not declare.
 fn check_names(modules: &[Hosted]) -> Result<(), EngineError> {
     // At the start of the program only: the table borrows the names from the declarations, each
     // checked and noted by one hashed search, without a copy.
@@ -1111,7 +1111,15 @@ fn check_names(modules: &[Hosted]) -> Result<(), EngineError> {
                 note("setting", setting.name, name)?;
             }
         }
+        for set in declared.component_sets() {
+            check_types_owner("components", set.module, name)?;
+        }
+        for set in declared.resource_sets() {
+            check_types_owner("resources", set.module, name)?;
+        }
         for channel in declared.channels() {
+            t3dd_base::NameKey::new(channel.name)
+                .map_err(|refused| channel_name_refused(channel.name, name, &refused))?;
             note("journal channel", channel.name, name)?;
         }
         for account in declared.accounts() {
@@ -1151,6 +1159,47 @@ fn check_names(modules: &[Hosted]) -> Result<(), EngineError> {
         }
     }
     Ok(())
+}
+
+/// Refuses a set of `what` (components, resources) declared by the module `module` under the name of
+/// another, `owner`: its types would be counted, named and refused as those of that module.
+fn check_types_owner(
+    what: &str,
+    owner: &'static str,
+    module: ModuleName,
+) -> Result<(), EngineError> {
+    if owner == module.0 {
+        return Ok(());
+    }
+    Err(EngineError::new(
+        codes::TYPES_NOT_ITS_OWN,
+        t3dd_base::message!(
+            "the module {module} declares a set of {what} of the module {owner}",
+            module = module.0,
+            what = what,
+            owner = owner;
+            hint = "give the set the name of the module that declares it"
+        ),
+    ))
+}
+
+/// The refusal of the journal channel `channel` of `module`, whose name is no key of
+/// `journal.level.*`: its level could be neither written nor read.
+fn channel_name_refused(
+    channel: &str,
+    module: ModuleName,
+    refused: &t3dd_base::BaseError,
+) -> EngineError {
+    EngineError::new(
+        codes::CHANNEL_NAME_REFUSED,
+        t3dd_base::message!(
+            "the journal channel `{channel}` of the module {module} has no name of a key ({code})",
+            channel = channel,
+            module = module.0,
+            code = t3dd_base::HasErrorCode::code(refused);
+            hint = "name the channel as a module is named: its level is the setting journal.level.<name>"
+        ),
+    )
 }
 
 /// Refuses depots of loading that close a loop (`module.loading_depot_loop`): a module that
