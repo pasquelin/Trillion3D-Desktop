@@ -32,9 +32,12 @@ use t3dd_base::test_support::name_key;
 use t3dd_base::{Nanos, TrackId};
 use t3dd_ecs::spatial::{GlobalPlacement, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::{Component, EcsError, Query, ReflectedValues, TypeRegistry, World, system};
-use t3dd_frame::conductor::FrameSettings;
+use t3dd_frame::conductor::{
+    FrameSettings, ServiceBundle, ServiceDemand, ServiceSource, TrackRemoval,
+};
 use t3dd_frame::publish::DISPLAY_SET_TYPES;
 use t3dd_frame::ring::FrameRing;
+use t3dd_frame::service::ServiceTemplate;
 use t3dd_frame::settings::PUBLISH_SETS;
 use t3dd_frame::step::{STEP_RESOURCES, StepSystem, StepTemplate};
 use t3dd_math::WorldPosition;
@@ -115,11 +118,15 @@ struct Trial {
 impl Trial {
     /// The trial, its ring of `slots` slots.
     fn new(slots: usize) -> Self {
-        let settings = FrameSettings {
+        Self::under(&FrameSettings {
             pipeline_slots: slots,
             ..FrameSettings::default()
-        };
-        let mut rig = Rig::new(2, &settings);
+        })
+    }
+
+    /// The trial, its conductor under `settings`.
+    fn under(settings: &FrameSettings) -> Self {
+        let mut rig = Rig::new(2, settings);
         let service = trial::idle(&rig);
         let (track, _) = trial::add_track_in(
             &mut rig,
@@ -265,5 +272,105 @@ fn a_slot_added_with_a_stage_allocates_nothing() {
         let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
         trial.play(1);
         assert_eq!(window.allocated_bytes(), 0, "bytes a slot added allocated");
+    });
+}
+
+/// A facade that asks the removal of one track, and nothing else.
+struct RemoveOnce {
+    /// The track whose removal is still to ask.
+    asked: Option<TrackId>,
+    removed: bool,
+}
+
+impl ServiceSource for RemoveOnce {
+    fn pending(&self, track: TrackId) -> ServiceDemand {
+        if track == TrackId::MAIN && self.asked.is_some() {
+            ServiceDemand::TRACKS
+        } else {
+            ServiceDemand::NONE
+        }
+    }
+
+    fn take(&mut self, track: TrackId, demand: ServiceDemand) -> ServiceBundle {
+        let mut bundle = ServiceBundle::new(track, demand);
+        if demand.contains(ServiceDemand::TRACKS) {
+            bundle
+                .removals
+                .extend(self.asked.take().map(TrackRemoval::new));
+        }
+        bundle
+    }
+
+    fn give_back(&mut self, _bundle: ServiceBundle) {}
+
+    fn track_removed(&mut self, _track: TrackId) {
+        self.removed = true;
+    }
+}
+
+/// A track at a place made past the limit, that of a track removed being still held, its every
+/// lot of steps with a lot of service, whose head node gives the answers: once warm, nothing is
+/// allocated, on any thread.
+#[test]
+fn a_track_served_at_a_place_past_the_limit_allocates_nothing() {
+    within_alone(|| {
+        let settings = FrameSettings {
+            tracks_initial: 2,
+            tracks_limit: 2,
+            ..FrameSettings::default()
+        };
+        let mut trial = Trial::under(&settings);
+        let add = |trial: &mut Trial, name: &'static str| {
+            let service = trial::service_graph(&trial.rig, ServiceTemplate::track());
+            trial::add_track_in(
+                &mut trial.rig,
+                name,
+                StepTemplate::ordinary(),
+                &[StepSystem::core(&DRIFT)],
+                false,
+                service,
+                scene(),
+            )
+            .0
+        };
+        let gone = add(&mut trial, "late_slot.gone");
+        trial.play(2);
+        let mut facade = RemoveOnce {
+            asked: Some(gone),
+            removed: false,
+        };
+        let now = trial.rig.conductor.time();
+        l2_common::wait_for("the track removed", || {
+            let Rig {
+                conductor,
+                scheduler,
+                ..
+            } = &mut trial.rig;
+            l2_common::cycle_with(conductor, scheduler, &mut facade, now);
+            facade.removed
+        });
+        let served = add(&mut trial, "late_slot.served");
+        assert!(
+            usize::from(served.to_raw()) >= settings.tracks_limit,
+            "a place past the limit: {served}"
+        );
+        let play = |trial: &mut Trial, steps: u64| {
+            for _ in 0..steps {
+                trial.rig.ask_service(served);
+                trial.play(1);
+            }
+        };
+        play(&mut trial, 32);
+        let lots = l2_common::service_lots(&trial.rig, served);
+        let steps = trial.rig.conductor.track_steps(served);
+        let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
+        play(&mut trial, 16);
+        assert_eq!(
+            window.allocated_bytes(),
+            0,
+            "bytes a track served allocated"
+        );
+        assert!(l2_common::service_lots(&trial.rig, served) >= lots + 16);
+        assert!(trial.rig.conductor.track_steps(served) > steps, "it plays");
     });
 }
