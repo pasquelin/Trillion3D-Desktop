@@ -538,7 +538,8 @@ const BURN_STEPS: u64 = 1024;
 
 /// A load on the machine: `threads` threads of no class asked that run the chain kernel of part
 /// A, `BURN_STEPS` steps at a time, while `going` says so. The load of B4 and of the speed probe.
-/// Each thread counts itself in `started` as it begins.
+/// Each thread counts itself in `started` as it begins; a caller that waits for them waits with
+/// [`until_started`].
 pub fn load(threads: usize, started: &AtomicUsize, going: &(dyn Fn() -> bool + Sync)) {
     std::thread::scope(|scope| {
         for _ in 0..threads {
@@ -551,6 +552,23 @@ pub fn load(threads: usize, started: &AtomicUsize, going: &(dyn Fn() -> bool + S
             });
         }
     });
+}
+
+/// Waits for the `threads` threads of the load that `loading` runs to count themselves in
+/// `started`; false when the load ended first (it could not start its threads, or panicked): the
+/// count would never be reached.
+pub fn until_started(
+    threads: usize,
+    started: &AtomicUsize,
+    loading: &std::thread::ScopedJoinHandle<'_, ()>,
+) -> bool {
+    while started.load(Ordering::Acquire) < threads {
+        if loading.is_finished() {
+            return false;
+        }
+        std::thread::yield_now();
+    }
+    true
 }
 
 /// The load of B4 on a busy machine, for `seconds` (the bench's command stops it sooner).
@@ -568,6 +586,22 @@ pub fn burn(args: &Args) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_load_that_ended_is_not_waited_for() {
+        let started = AtomicUsize::new(0);
+        let reached = std::thread::scope(|scope| {
+            // A load that ends after one thread of the two waited for.
+            let loading = scope.spawn(|| load(1, &started, &|| false));
+            until_started(2, &started, &loading)
+        });
+        assert!(!reached);
+        let reached = std::thread::scope(|scope| {
+            let loading = scope.spawn(|| load(1, &started, &|| false));
+            until_started(1, &started, &loading)
+        });
+        assert!(reached);
+    }
 
     #[test]
     fn every_primitive_wakes_its_sleeper() {

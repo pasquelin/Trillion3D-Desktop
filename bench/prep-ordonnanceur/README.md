@@ -1433,7 +1433,7 @@ effectifs et ceux qui ont été posés (`bench_settings`). Ceux de `bench-runner
 | `B_BURST_WARMUP_ROUNDS` | 100 | 5 | rondes d'échauffement |
 | `B_BURST_SLEEP_US` | 1000 | 1000 | sommeil avant chaque ronde |
 | `B4_STARTS` | 30 | 2 | démarrages par état de la machine |
-| `B4_ROUND_TRIPS` | `200,400` | idem | allers et retours étalonnés à chaque démarrage, un lancement du programme mesuré par nombre |
+| `B4_ROUND_TRIPS` | `200,400` | idem | allers et retours étalonnés à chaque démarrage, un lancement du programme mesuré par nombre ; un nombre donné deux fois compte une fois |
 | `B4_SPREAD_FACTOR` | 4 | 4 | p90 au-delà duquel le centile de repli remplace la médiane |
 | `B4_FALLBACK_PERCENTILE` | 10 | 10 | centile de repli |
 | `B4_ASLEEP_US` | 50 | 50 | sommeil avant chaque réveil compté de l'étalonnage « après un court sommeil » (le premier thread tourne les `B_WAKER_SPIN_US` derniers) ; une mesure exige 50, le sommeil de B1 que la lecture des méthodes lit |
@@ -1455,7 +1455,7 @@ effectifs et ceux qui ont été posés (`bench_settings`). Ceux de `bench-runner
 | `C_PACKET_ROOM` | 1024 | 64 | place, en moyennes de paquets, d'une issue sans borne de C2 et C3 sur un thread (poussée refusée, retrait à vide ou à refaire) ; pleine, elle se replie (moyennes fondues deux à deux, paquets suivants deux fois plus longs) ; pair, au moins 16, au plus 2^20 (une autre valeur est refusée à la lecture des réglages : la place écrite dans le résultat, `c2_c3_unbounded_packet_room`, est celle qui sert) |
 | `C45_QUEUES` | `crossbeam-deque,st3` | idem | formes de C4 et C5 (une mesure exige `crossbeam-deque`) |
 | `C45_PARTICIPANTS` | `1,2,4,fast,all` | idem | participants de C4 et C5, dits par la machine |
-| `C4_BLOCKS` | `64,1024` | idem | blocs de la plage de chaque participant (une mesure exige les deux) |
+| `C4_BLOCKS` | `64,1024` | idem | blocs de la plage de chaque participant (une mesure exige les deux) ; chacun au plus 2³¹, ce qu'une file de `st3` tient |
 | `C4_FRAMES` | 1000 | 20 | frames gardées de C4, la moitié chronométrées entières, l'autre chronométrant leurs opérations ; au moins 2 |
 | `C4_WARMUP_FRAMES` | 100 | 3 | frames d'échauffement de C4 |
 | `C5_TASKS` | 1048576 | 16384 | tâches par frame de C5, de 1 à 2^31 |
