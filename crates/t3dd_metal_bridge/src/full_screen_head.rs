@@ -1,5 +1,5 @@
-//! The head of a window in the full screen of the system (F36,
-//! P211, 16.3, 16.4 and 16.16).
+//! The head of a window in the full screen of the system (F36; `010-carte-graphique/amendements/015-quatre-fonctions-neuves-de-la-frontiere-metal-sous-macos.md`,
+//! P211; `011-affichage-a-l-ecran-et-latence/amendements/016-le-plein-ecran-du-systeme-l-en-tete-entier-ses-trois-boutons.md`, 16.3, 16.4 and 16.16).
 //!
 //! Under macOS, in the full screen of the green button, the system shows the title bar of the
 //! window in a window of its own that slides down when the pointer reaches the top of the screen.

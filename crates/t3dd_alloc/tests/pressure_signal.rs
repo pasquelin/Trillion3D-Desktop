@@ -1,6 +1,6 @@
 //! On the Apple systems, the level the system's signal holds reaches the pressure the engine
-//! reads, and a level under pressure whose event back never comes is read again from the key:
-//!in a binary of its own, so that the levels posted here reach no
+//! reads, and a level under pressure whose event back never comes is read again from the key
+//! (`001-socle-du-moteur-et-reglages/amendements/045-la-pression-des-systemes-d-apple-sans-allocation-le-signal.md`): in a binary of its own, so that the levels posted here reach no
 //! other test. Once this test posts, the real events of the machine are left out.
 
 #[cfg(any(

@@ -4,8 +4,8 @@
 //! and no pipeline counts after the loading. Its sealed twins, with packages, are in
 //! `sealed_tests/loading.rs`.
 //!
-//! - core decision 090:
-//! - gpu decision 080:
+//! - core decision 090: `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/088-la-fenetre-de-chargement-de-la-facade-toolruns-et-programs.md`
+//! - gpu decision 080: `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/079-gpu-pipelines-vie-ce-que-le-code-de-15-77-tient.md`
 //! - spec 334: `docs/specs/P3-rendu-3d-editeur-et-personnages/334-modules-porte-de-chargement/001-modules-porte-de-chargement.md`
 
 use crate::module::tests::SHADER;

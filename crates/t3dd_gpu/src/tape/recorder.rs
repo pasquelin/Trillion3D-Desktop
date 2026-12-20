@@ -328,7 +328,7 @@ pub struct PassRecorder<'d> {
     writes_readback: bool,
     names_upload_ring: bool,
     /// The sorts its commands serve, and the sorts of the cuts no command of their sort follows
-    /// yet (§3.9).
+    /// yet (§3.9, `010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 1 (a)).
     serves: PassKinds,
     owes: PassKinds,
     /// What the cuts recorded inside its render pass ask of it; nothing in another pass.
@@ -766,7 +766,7 @@ impl<'d> PassRecorder<'d> {
 
     /// One draw whose four arguments the GPU reads in `args`: the vertices of an instance, the
     /// instances, the first vertex and the first instance, as [`DrawArgs`] lays them, without a
-    /// count. The same on every API; the range
+    /// count (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (b)). The same on every API; the range
     /// is checked at the encoding: a buffer of the use `INDIRECT`, its sixteen bytes inside it, its
     /// offset on four bytes.
     pub fn draw_one_indirect(&mut self, args: BufferRange) {
@@ -1227,7 +1227,7 @@ pub(crate) struct TapeShape {
     pub(crate) writes_readback: bool,
     /// Whether it names the buffer of the upload ring.
     pub(crate) names_upload_ring: bool,
-    /// The sorts its commands serve, noted at `finish` (§3.9
+    /// The sorts its commands serve, noted at `finish` (§3.9, `010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md`
     /// line 1 (a)): the cuts owed to its native queue before it that it pays.
     pub(crate) serves: PassKinds,
     /// The sorts of the `after` of its cuts that no command of the same sort follows in it: what

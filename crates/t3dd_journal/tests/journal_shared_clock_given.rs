@@ -1,5 +1,5 @@
 //! The clock the journal shares is the clock given: `shared_clock` reads its origin, and a
-//! record is dated on it.
+//! record is dated on it (`001-socle-du-moteur-et-reglages/amendements/034-les-cinq-arrets-de-core-l7b-defaut-et-precision.md` point 8 (d)).
 //!
 //! One test in its own process: the clock of the journal is the process's.
 

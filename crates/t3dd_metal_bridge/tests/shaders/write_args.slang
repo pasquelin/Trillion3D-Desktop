@@ -1,5 +1,5 @@
 // Kernels that write a buffer named by its case in the table of resources (docs/design/gpu.md
-// §3.7): the buffer of the identifiers of the resources at binding 0 holds,
+// §3.7, `010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 6): the buffer of the identifiers of the resources at binding 0 holds,
 // for a view of a buffer, the address of the buffer on the GPU; the block of push data at binding 2
 // names the case and gives the words.
 //

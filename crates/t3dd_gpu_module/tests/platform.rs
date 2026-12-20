@@ -1,5 +1,5 @@
-//! The realizations of the platform, through the preparation of the module as a game takes it:
-//!on a Mac, `gpu.backend = auto`
+//! The realizations of the platform, through the preparation of the module as a game takes it
+//! (`010-carte-graphique/amendements/022-ce-que-les-ajouts-du-premier-temps-de-metal-l1-ont-tranche.md` line 8, `010-carte-graphique/amendements/025-ce-que-le-second-temps-de-metal-l1-a-trouve-empreinte.md` line 5): on a Mac, `gpu.backend = auto`
 //! prepares the module on Metal and publishes its generation as the fact `gpu.api`, and so does
 //! `gpu.backend = metal`.
 #![cfg(target_os = "macos")]

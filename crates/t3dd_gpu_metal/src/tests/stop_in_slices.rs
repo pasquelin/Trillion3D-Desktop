@@ -1,5 +1,5 @@
-//! The stop of a device whose watcher waits by slices (`gpu.watch.metal_mode = slices`;):
-//!bounds
+//! The stop of a device whose watcher waits by slices (`gpu.watch.metal_mode = slices`;
+//! `010-carte-graphique/amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md` line 221, `010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md` line 1, `010-carte-graphique/amendements/030-l-essai-presents-alone-give-their-reserves-back-sur-la-carte.md` line 6): bounds
 //! of time, each `#[ignore]` and played alone, one test at a time, off the load of the suite, by
 //! the step `bridge-alloc` of `tools/check.sh`, in the profile `dev`, which has the debug
 //! assertions the brake of the boundary needs (the option `hold-on-gpu`).
@@ -64,7 +64,7 @@ fn stop_into_the_wait(realization: &MetalDevice, armed: &[NativeWait], into: Dur
     *stopped.get().unwrap_or_else(|| panic!("the stop is posed"))
 }
 
-/// `a_stop_in_slices_ends_within_close_wait`, on
+/// `a_stop_in_slices_ends_within_close_wait` (`010-carte-graphique/amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md` line 221, `010-carte-graphique/amendements/030-l-essai-presents-alone-give-their-reserves-back-sur-la-carte.md` line 6 (e)), on
 /// the card: a device opened by the layer, its watcher in slices of 100 ms, the closing waiting
 /// 150 ms; a batch of its main queue held on the card by the brake of the boundary and submitted,
 /// so that work stays in flight at the closing; the watcher awaits its value from another thread,
@@ -122,7 +122,7 @@ fn a_stop_in_slices_ends_within_close_wait() {
     assert!(kept > 0, "the batch held is kept and counted");
 }
 
-/// `a_slice_never_spins`: the watcher in slices
+/// `a_slice_never_spins` (`010-carte-graphique/amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md` line 221, `010-carte-graphique/amendements/030-l-essai-presents-alone-give-their-reserves-back-sur-la-carte.md` line 6 (i)): the watcher in slices
 /// of 1 ms, the closing waiting 1 ms, their lowest values; a value never reached awaited from
 /// another thread: in 100 ms, at most a hundred slices (and the slack), counted by the turns of the
 /// wait of the realization; then a stop ends the wait within a slice. Fault seen failing: a slice
@@ -162,7 +162,7 @@ fn a_slice_never_spins() {
     );
 }
 
-/// `a_slice_never_outlasts_close_wait` (: no slice longer than
+/// `a_slice_never_outlasts_close_wait` (`010-carte-graphique/amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md` line 221: no slice longer than
 /// `gpu.device.close_wait_ms`): the watcher in slices of 100 ms asked, the closing waiting 1 ms;
 /// a value never reached awaited from another thread, the stop posed 10 ms into the wait, then the
 /// device let go by the layer: the wait ended and the device closed within 1 ms counted from the

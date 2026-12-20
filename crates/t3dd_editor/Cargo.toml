@@ -15,7 +15,7 @@ design = "docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-
 # A module of the editor alone (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md §3.2, §3.14, T-EDI-2): never in a game
 # shipped; the check of the graph of a game refuses it.
 kind = "module"
-# The build script declares to macOS the languages the editor speaks:
+# The build script declares to macOS the languages the editor speaks: `011-affichage-a-l-ecran-et-latence/amendements/017-les-textes-que-le-systeme-dessine-pour-nous-parlent.md`,
 # point 17.4 (in its section 15).
 build-script = "docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md#15."
 
@@ -28,7 +28,7 @@ requires = []
 active-by-default = true
 initial-state = { development = "on", shipped = "on" }
 
-# The self-test (`--self-test`, docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, step 4b): its
+# The self-test (`--self-test`, docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, step 4b and `011-affichage-a-l-ecran-et-latence/amendements/016-le-plein-ecran-du-systeme-l-en-tete-entier-ses-trois-boutons.md`, point 10): its
 # script, its orders, what it reads at each image (the essay of the calls log among them) and the
 # option of the command line that starts it live only in a build that turns it on
 # (`cargo run --release -p t3dd_editor --features self-test -- --self-test`), never in the editor
@@ -80,7 +80,7 @@ t3dd_ecs = { path = "../t3dd_ecs" }
 t3dd_reflect = { path = "../t3dd_reflect", features = ["descriptions"] }
 t3dd_base = { path = "../t3dd_base" }
 # The bits the seed of the identities of the objects of a scene is drawn from, at the launch
-# (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md): the function of the base the facade draws its own
+# (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, `011-affichage-a-l-ecran-et-latence/amendements/027-la-boucle-des-fenetres-s-attache-a-la-premiere-vie-qui-vit.md` point 2): the function of the base the facade draws its own
 # with.
 t3dd_collections = { path = "../t3dd_collections" }
 t3dd_alloc = { path = "../t3dd_alloc" }
@@ -113,7 +113,7 @@ t3dd_shader = { path = "../t3dd_shader" }
 t3dd_present = { path = "../t3dd_present" }
 t3dd_mcp = { path = "../t3dd_mcp", default-features = false }
 # The reader of the schema of the settings the host gives (`setting.get_schema`, JSON Schema
-# 2020-12), read once at the opening of the window (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/001-editeur-reglages-sommaire-et-validation.md
+# 2020-12), read once at the opening of the window (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/001-editeur-reglages-sommaire-et-validation.md, `011-affichage-a-l-ecran-et-latence/amendements/001-les-huit-reponses-du-mainteneur-aux-questions-du-13-4.md`
 # point 3); already in the tree of the editor through `t3dd_command` and `t3dd_reflect`.
 serde_json = { workspace = true }
 # The controls of the interface, each written once (DEC-265): its fields, lists, menus, tabs, their
@@ -124,7 +124,7 @@ t3dd_controls = { path = "../t3dd_controls" }
 # (`cargo build -p t3dd_editor --features t3dd_profiling/instrumentation`).
 t3dd_profiling = { path = "../t3dd_profiling" }
 # The reader of the PNG file the program of a test image writes, decoded off the loop of the
-# window (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md, A1.2 D; MIT or Apache-2.0, already a key of the
+# window (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md, `011-affichage-a-l-ecran-et-latence/amendements/001-les-huit-reponses-du-mainteneur-aux-questions-du-13-4.md`, A1.2 D; MIT or Apache-2.0, already a key of the
 # workspace).
 png = { workspace = true }
 

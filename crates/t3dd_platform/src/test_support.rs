@@ -8,7 +8,7 @@
 //! runner of the programs without the harness (`tests/common/one_test_on_main.rs`), and the body
 //! of that test hands the loop to [`run_window_test`] or to [`run_once_on_main`], which run the
 //! test and say how it ended ([`outcome::Ran`]). The arguments are not read here: the option
-//! `test-support` turns on no dependency.
+//! `test-support` turns on no dependency (`011-affichage-a-l-ecran-et-latence/amendements/032-le-harnais-d-un-essai-en-fenetre-ne-lit-plus-les-arguments.md`).
 
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;

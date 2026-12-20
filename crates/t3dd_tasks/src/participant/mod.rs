@@ -139,10 +139,10 @@ pub(crate) enum Occupant {
     AttachedParticipant,
     /// The attached main thread: its inbox only.
     AttachedMain,
-    /// A waited worker: a member of the service family, at
+    /// A waited worker (`005-ordonnanceur-de-taches/amendements/042-les-commandes-declarees-interactive-ont-leur-ouvrier.md`): a member of the service family, at
     /// `task.waited_class`, that takes the shelf of the waited steps alone.
     WaitedWorker,
-    /// A helper of preparation: no family; it takes the shelf
+    /// A helper of preparation (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md`): no family; it takes the shelf
     /// of preparation alone, in a place reserved for it after the places of the families.
     PreparationHelper,
 }
@@ -164,8 +164,8 @@ impl Occupant {
         Self::from_byte(value).unwrap_or(Self::Free)
     }
 
-    /// The family of a worker: a waited worker is one of the service family,
-    /// though the rule of the numbers counts it apart (`Occupant::of_family`).
+    /// The family of a worker: a waited worker is one of the service family (`005-ordonnanceur-de-taches/amendements/042-les-commandes-declarees-interactive-ont-leur-ouvrier.md`
+    /// point 5 (b)), though the rule of the numbers counts it apart (`Occupant::of_family`).
     #[inline]
     pub(crate) fn family(self) -> Option<Family> {
         match self {
@@ -176,7 +176,8 @@ impl Occupant {
     }
 
     /// Whether it lives as a worker: one of a family, or a helper of preparation, which the
-    /// stop waits for and the inscription of a priming wakes as a worker (`ordonnanceur.md`).
+    /// stop waits for and the inscription of a priming wakes as a worker (`ordonnanceur.md`
+    /// `005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 4 (a)).
     #[inline]
     pub(crate) fn lives_as_worker(self) -> bool {
         self.family().is_some() || self == Self::PreparationHelper
@@ -192,7 +193,7 @@ impl Occupant {
         }
     }
 
-    /// Whether the stop leaves it at its rest without waiting for it:
+    /// Whether the stop leaves it at its rest without waiting for it (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 17):
     /// a worker of service, or a waited worker.
     #[inline]
     pub(crate) const fn rests_in_service(self) -> bool {
@@ -200,7 +201,7 @@ impl Occupant {
     }
 }
 
-/// Why no waited worker runs, as `task.worker.list` says it; stored
+/// Why no waited worker runs (`005-ordonnanceur-de-taches/amendements/042-les-commandes-declarees-interactive-ont-leur-ouvrier.md` point 5 (f)), as `task.worker.list` says it; stored
 /// by its place in `WaitedAbsence::ALL`, the order of the declaration.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum WaitedAbsence {
@@ -269,7 +270,7 @@ pub(crate) struct SlotState {
     pub(crate) running: AtomicU8,
     /// Whether its worker of service is at rest — not begun, outside its loop, looking for
     /// work, asleep, woken and not at work yet: it runs no task before it takes this mark off
-    /// and reads the stop again, so the stop does not wait for it.
+    /// and reads the stop again, so the stop does not wait for it (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 17).
     /// Posed at its birth and each time it goes to rest, taken off when it goes back to work;
     /// a worker of frame never writes it.
     pub(crate) resting: AtomicBool,
@@ -281,7 +282,7 @@ pub(crate) struct SlotState {
     /// the tests only.
     #[cfg(test)]
     pub(crate) arena_sequence: AtomicU64,
-    /// When its worker made what it keeps, its arena and its cache — `0` not
+    /// When its worker made what it keeps, its arena and its cache (`005-ordonnanceur-de-taches/amendements/053-un-ouvrier-fait-ce-qu-il-garde-avant-de-poser-sa-classe.md`) — `0` not
     /// yet, `1` before the engine posed a class on its thread, `2` after (a worker born under
     /// its own class): what `task.worker.list` says, and the tests read.
     pub(crate) provisioned: AtomicU8,
@@ -513,7 +514,7 @@ impl ParticipantSlot {
         // The lock of the system behind it is made at its first lock — under macOS a box of the
         // standard library, read with Rust 1.100.0 —: taken once here, at the start, off the
         // frame, so that a worker born late, into a stop or into a process that runs on,
-        // allocates nothing for it.
+        // allocates nothing for it (`005-ordonnanceur-de-taches/amendements/052-le-pret-de-priorite-de-l-arret-et-l-aide-de-qui-attend.md` point 13).
         drop(life.locked());
         Self {
             queues: core::array::from_fn(|_| StealQueue::new(local_slots)),
@@ -583,9 +584,9 @@ impl ParticipantSlot {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct CreationRules {
     /// `task.dedicated_class.<role>`, a class per role, by the place of the role
-    /// (`DedicatedRole::index`).
+    /// (`DedicatedRole::index`, `005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 10).
     pub(crate) dedicated_classes: [ThreadClass; DedicatedRole::COUNT],
-    /// `task.realtime_audio_fallback_class`.
+    /// `task.realtime_audio_fallback_class` (`005-ordonnanceur-de-taches/amendements/025-l-ecriture-de-l5.md` point 4).
     pub(crate) audio_fallback: ThreadClass,
     /// `task.stack_bytes.dedicated.<role>`, a stack per role, by the place of the role.
     pub(crate) dedicated_stacks: [usize; DedicatedRole::COUNT],
@@ -593,7 +594,7 @@ pub(crate) struct CreationRules {
     pub(crate) stack_bytes: [usize; Family::COUNT],
     /// `task.attached_inbox_slots`.
     pub(crate) inbox_slots: u32,
-    /// `task.service.timer_slack_us` (lot L4).
+    /// `task.service.timer_slack_us` (lot L4, `005-ordonnanceur-de-taches/amendements/021-le-branchement-de-l4-voies-minuteurs-travaux-de-fond-sur-l2.md` point 14).
     pub(crate) service_timer_slack_us: u32,
     /// `task.timekeeper_class`: the class the thread of the timekeeper is made with, the one in
     /// force when it is made; it takes a later one at its next wake.
@@ -662,17 +663,19 @@ pub(crate) struct Tunables {
     /// attached threads that participate.
     pub(crate) attached_class: AtomicU8,
     /// `task.timekeeper_class`, by its rank (`ThreadClass::rank`): the thread of the
-    /// timekeeper compares it with its own at each wake.
+    /// timekeeper compares it with its own at each wake (`005-ordonnanceur-de-taches/amendements/038-le-gardien-du-temps-sur-un-fil-a-lui.md` point 6
+    /// (a)).
     pub(crate) timekeeper_class: AtomicU8,
     /// `task.waited_class`, the class of the workers of service and the application that wrote
     /// them, in one word (`WaitedClasses`): each waited worker poses the first again at its next
-    /// wake once `class_epoch` moved, judges it against the second,
-    /// and names the third when it refuses it.
+    /// wake once `class_epoch` moved (`005-ordonnanceur-de-taches/amendements/042-les-commandes-declarees-interactive-ont-leur-ouvrier.md` point 5 (b)), judges it against the second,
+    /// and names the third when it refuses it (`005-ordonnanceur-de-taches/amendements/058-un-refus-des-classes-d-une-application-pas-d-ouvrier-neuf.md`).
     pub(crate) waited_classes: AtomicU64,
-    /// The waited workers applied (`task.waited_workers`): what `WorkerCounts`
+    /// The waited workers applied (`task.waited_workers`, `005-ordonnanceur-de-taches/amendements/042-les-commandes-declarees-interactive-ont-leur-ouvrier.md`): what `WorkerCounts`
     /// and `task.workers.changed` give.
     pub(crate) wanted_waited: AtomicU32,
-    /// `task.waited_job_budget_ms`, in nanoseconds: read at each step a waited worker plays.
+    /// `task.waited_job_budget_ms`, in nanoseconds: read at each step a waited worker plays
+    /// (`005-ordonnanceur-de-taches/amendements/042-les-commandes-declarees-interactive-ont-leur-ouvrier.md` point 5 (e)).
     pub(crate) waited_budget_ns: AtomicU64,
     /// Moved by each change of class: a worker poses its class again at its next rest, an
     /// attached thread at its next call.
@@ -786,7 +789,7 @@ const APPLICATION_BITS: u32 = u64::BITS - APPLICATION_AT;
 /// the waited workers, past the two classes.
 const APPLICATION_AT: u32 = 2 * CLASS_BITS;
 
-/// What a waited worker reads of the settings, written whole by an application
+/// What a waited worker reads of the settings (`005-ordonnanceur-de-taches/amendements/058-un-refus-des-classes-d-une-application-pas-d-ouvrier-neuf.md`), written whole by an application
 /// (`tune`) in one word: the class it poses, the class of the workers of service it must stand
 /// above, and the number of the application that wrote the two (`Shared::begin_application`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -827,7 +830,8 @@ pub(crate) fn real_of(word: &AtomicU64) -> f64 {
 }
 
 /// `fraction` of `period`, in nanoseconds, rounded down after the tolerance of `whole_of`:
-/// a part of a duration is rounded down on purpose, a nanosecond at most from the nearest.
+/// a part of a duration is rounded down on purpose, a nanosecond at most from the nearest
+/// (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 19 (e)).
 pub(crate) fn fraction_of(period: NanoDuration, fraction: f64) -> u64 {
     t3dd_base::noise::whole_of(t3dd_base::noise::real(period.0) * fraction)
 }
@@ -856,10 +860,10 @@ pub(crate) struct Shared {
     /// The places of the two families and of the waited workers, the first of `worker_places`:
     /// the places of the helpers of preparation follow them, never taken by a worker.
     pub(crate) family_places: usize,
-    /// The window of preparation and its helpers.
+    /// The window of preparation and its helpers (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md`).
     pub(crate) preparation: crate::preparation::PreparationState,
-    /// The places reserved at start for the waited workers (`task.waited_workers` then):
-    ///never more waited workers at once, so that
+    /// The places reserved at start for the waited workers (`task.waited_workers` then,
+    /// `005-ordonnanceur-de-taches/amendements/046-l-ouvrier-de-l-attente-tel-que-le-lot-15-l-ecrit.md` point 1): never more waited workers at once, so that
     /// they never take a place of the two families.
     pub(crate) waited_places: usize,
     /// Per band, the participants whose queue may hold work.
@@ -879,7 +883,7 @@ pub(crate) struct Shared {
     /// The speed probe and the measure of the ratio of the levels.
     pub(crate) throttle: Throttle,
     /// The session of the performance hint, held by its one owner, the keeper of time
-    /// (§3.23 point 3), between two of its rests.
+    /// (§3.23 point 3, `005-ordonnanceur-de-taches/amendements/006-la-relecture-de-l2-premier-tour.md` point 4), between two of its rests.
     pub(crate) perf_hint: BoundedQueue<PerfHintSession>,
     /// What reaches the owner of the session: a target, a duration
     /// (`task.perf_hint.queue_slots`).
@@ -902,11 +906,11 @@ pub(crate) struct Shared {
     /// 42 point 5 (d)).
     pub(crate) running_blocking: CacheAligned<AtomicU32>,
     /// The waited workers free — asleep, or searching —: while it is above zero, the other
-    /// workers of service leave the shelf of the waited steps to them (
-    /// (h)).
+    /// workers of service leave the shelf of the waited steps to them (`005-ordonnanceur-de-taches/amendements/042-les-commandes-declarees-interactive-ont-leur-ouvrier.md` point 5
+    /// (c), (h)).
     pub(crate) waited_free: CacheAligned<AtomicU32>,
     /// The tokens of the shelf of the blocking waited steps posted and not taken yet, those of
-    /// its list of resumes among them. Signed: a take may come
+    /// its list of resumes among them (`005-ordonnanceur-de-taches/amendements/042-les-commandes-declarees-interactive-ont-leur-ouvrier.md` point 5 (d)). Signed: a take may come
     /// between the push of a token and its count (P1 before P2) and leave it a moment at -1;
     /// every reader takes a count at or under zero for none (`Shared::waited_pending`).
     pub(crate) waited_pending: CacheAligned<AtomicI64>,
@@ -921,15 +925,15 @@ pub(crate) struct Shared {
     pub(crate) waited_blocking_first: CacheAligned<AtomicBool>,
     /// The waited workers alive and not leaving: the work a person waits for (the steps of the
     /// jobs of priority `Interactive`, the tasks posted `TaskTraits::waited`) goes to the shelf
-    /// of the waited steps only while one is.
+    /// of the waited steps only while one is (`005-ordonnanceur-de-taches/amendements/042-les-commandes-declarees-interactive-ont-leur-ouvrier.md` point 5 (f), `005-ordonnanceur-de-taches/amendements/051-le-travail-du-moteur-qu-une-personne-attend-va-a-l-ouvrier.md`).
     pub(crate) waited_live: AtomicU32,
     /// The waited workers running a step now: while fewer than those alive, one is free or
     /// searching — it takes a step a person waits for of preparation, and the helpers leave it
-    /// to it (ordonnanceur round 5 point 1). Written by the waited workers only.
+    /// to it (ordonnanceur `005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md`, round 5 point 1). Written by the waited workers only.
     pub(crate) waited_running: CacheAligned<AtomicU32>,
     /// The waited workers that came into their turns, counted once each when their first take
     /// ended — counted free again when it found nothing — and never taken back: what the start
-    /// waits for, a count that only grows, whatever they take after.
+    /// waits for (`005-ordonnanceur-de-taches/amendements/056-les-preparations-du-lancement-sont-du-travail-attendu.md` and `005-ordonnanceur-de-taches/amendements/062-le-demarrage-rend-la-main-apres-la-premiere-prise.md`), a count that only grows, whatever they take after.
     pub(crate) waited_entered: AtomicU32,
     /// The waited workers counted in `waited_entered` that left since, counted before they leave
     /// the living (`waited_leaves`): those that came and still live are the difference.
@@ -948,16 +952,17 @@ pub(crate) struct Shared {
     /// The latest application whose classes a waited worker refused (`waited_class_refused`,
     /// `WaitedClasses::application`); 0: none. That application grows no waited worker: the one
     /// that refused still holds its place, and a new one is born at the next application; a
-    /// refusal of the classes of an earlier one leaves its growth alone.
+    /// refusal of the classes of an earlier one leaves its growth alone (`005-ordonnanceur-de-taches/amendements/058-un-refus-des-classes-d-une-application-pas-d-ouvrier-neuf.md`).
     pub(crate) waited_refused_in: AtomicU64,
     /// A growth of the waited workers waits for an application from a thread at
     /// `task.waited_class` or above: fewer run than asked, said by `task.worker.list` even while
-    /// one runs.
+    /// one runs (`005-ordonnanceur-de-taches/amendements/051-le-travail-du-moteur-qu-une-personne-attend-va-a-l-ouvrier.md` point 9).
     pub(crate) waited_growth_waits: AtomicBool,
     /// The journal said the growth that waits for a higher creator: said once per growth left
     /// waiting, lowered when no growth waits. Apart from `waited_growth_waits`, which an
     /// application whose classes a waited worker refused raises without that line — it says the
-    /// refusal instead —: the next one from a thread too low then still says it.
+    /// refusal instead —: the next one from a thread too low then still says it (`005-ordonnanceur-de-taches/amendements/051-le-travail-du-moteur-qu-une-personne-attend-va-a-l-ouvrier.md`
+    /// point 9, `005-ordonnanceur-de-taches/amendements/058-un-refus-des-classes-d-une-application-pas-d-ouvrier-neuf.md`).
     pub(crate) waited_growth_said: AtomicBool,
     /// Tests only: the latches and the counts of the waited workers.
     #[cfg(test)]
@@ -965,10 +970,10 @@ pub(crate) struct Shared {
     /// Tests only, of this crate and of the crates that start a scheduler: the hold a test gives
     /// the thread that starts its scheduler, which that scheduler's workers of service, waited
     /// ones aside, wait on once they made what they keep, before they pose their class — never
-    /// out of their birth, they search nothing while it is set.
+    /// out of their birth, they search nothing while it is set (`005-ordonnanceur-de-taches/amendements/062-le-demarrage-rend-la-main-apres-la-premiere-prise.md`).
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub(crate) service_held_before_class: Option<std::sync::Arc<AtomicBool>>,
-    /// Tests only: the refusal of a class by the system, forced.
+    /// Tests only: the refusal of a class by the system, forced (`005-ordonnanceur-de-taches/amendements/055-une-montee-de-classe-refusee-le-fil-reste-ou-il-est-et-c.md`).
     #[cfg(test)]
     pub(crate) class_test: ClassTestHooks,
     /// The scheduler stops: workers leave.
@@ -1006,11 +1011,11 @@ pub(crate) struct Shared {
     /// What the rule of §3.3 gave on it: the domains and the units of each worker.
     pub(crate) plan: Mutex<WorkerPlan>,
     /// The workers of frame that took their place and wait at the gate: what the start waits
-    /// for.
+    /// for (`005-ordonnanceur-de-taches/amendements/017-les-corrections-du-second-tour-de-l3.md` point 1).
     pub(crate) ready: AtomicU32,
     /// The workers of service, waited ones included, that made what they keep — the ring of
     /// the journal, the arena, the cache of the graphs — before they posed their class: what
-    /// the start waits for, `task.service.start_wait_ms` at most.
+    /// the start waits for, `task.service.start_wait_ms` at most (`005-ordonnanceur-de-taches/amendements/053-un-ouvrier-fait-ce-qu-il-garde-avant-de-poser-sa-classe.md`).
     pub(crate) service_provisioned: AtomicU32,
     /// The two workers of the calibration of the spinning: pinger plus one in the high
     /// half, ponger plus one in the low half; 0 when none.
@@ -1019,15 +1024,15 @@ pub(crate) struct Shared {
     pub(crate) rules: StartRules,
     /// The fact `clock.resolution_ns`.
     pub(crate) clock_resolution: NanoDuration,
-    /// The graphs and the ports of end (lot L3).
+    /// The graphs and the ports of end (lot L3, `005-ordonnanceur-de-taches/amendements/012-le-debut-de-l3-le-graphe.md` point 1).
     pub(crate) graphs: crate::graph::GraphRuntime,
-    /// The lanes (lot L4).
+    /// The lanes (lot L4, `005-ordonnanceur-de-taches/amendements/021-le-branchement-de-l4-voies-minuteurs-travaux-de-fond-sur-l2.md` point 1).
     pub(crate) lanes: crate::lane::LaneTable,
     /// The timers (lot L4).
     pub(crate) timers: crate::timer::TimerTable,
     /// The background jobs (lot L4).
     pub(crate) jobs: crate::job::JobTable,
-    /// The changes the topics tell, and the request of a rereading (lot L5
+    /// The changes the topics tell, and the request of a rereading (lot L5, `005-ordonnanceur-de-taches/amendements/025-l-ecriture-de-l5.md`
     /// points 2 and 5).
     pub(crate) signals: crate::diagnostics::TaskSignals,
     /// The priming tasks, played once on each thread that runs tasks (§3.11).
@@ -1048,7 +1053,7 @@ impl Shared {
     }
 
     /// The place of participant kept for the thread of the timekeeper: the last, out of the
-    /// count of `task.attached_participants_max`.
+    /// count of `task.attached_participants_max` (`005-ordonnanceur-de-taches/amendements/038-le-gardien-du-temps-sur-un-fil-a-lui.md`).
     #[inline]
     pub(crate) fn timekeeper_slot(&self) -> usize {
         self.slots
@@ -1085,7 +1090,7 @@ impl Shared {
     }
 
     /// Whether a task of a frame waits in a queue of the two bands of a frame, for the readers
-    /// of the background that ask at every element. The masks first:
+    /// of the background that ask at every element (`005-ordonnanceur-de-taches/amendements/025-l-ecriture-de-l5.md` point 18). The masks first:
     /// while a run is open, a bit posed is taken for work at once — the two masks and
     /// `runs_open`, never the queue of a frame worker, whose lines it writes during the image,
     /// nor a global shelf. Otherwise the global shelves, by whether they are empty. Between
@@ -1093,7 +1098,8 @@ impl Shared {
     /// so that a bit left on an empty queue (a frame worker that took back its last task and
     /// found no work since, a worker of service that no longer helps the frame) says nothing.
     /// Only the bands whose mask was seen marked, or not read (`Frame` when `Urgent` is
-    /// marked), are walked, and no mask is asked again whether it is empty.
+    /// marked), are walked, and no mask is asked again whether it is empty (`005-ordonnanceur-de-taches/amendements/025-l-ecriture-de-l5.md` point
+    /// 19).
     #[inline]
     pub(crate) fn frame_queued(&self) -> bool {
         let urgent = !self.band_masks[Band::Urgent.rank()].is_empty(Ordering::Acquire);
@@ -1195,8 +1201,8 @@ impl Shared {
     }
 }
 
-/// Tests only: what the tests of the waited workers hold or count, and
-/// the holds of the tests of a refusal of the classes of an application.
+/// Tests only: what the tests of the waited workers hold or count (`005-ordonnanceur-de-taches/amendements/042-les-commandes-declarees-interactive-ont-leur-ouvrier.md` point 13), and
+/// the holds of the tests of a refusal of the classes of an application (`005-ordonnanceur-de-taches/amendements/058-un-refus-des-classes-d-une-application-pas-d-ouvrier-neuf.md`).
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct WaitedTestHooks {
@@ -1242,7 +1248,7 @@ pub(crate) struct WaitedTestHooks {
     pub(crate) hold_in_take_given: Option<std::sync::Arc<AtomicBool>>,
 }
 
-/// Tests only: the system's answer to a pose of a class, forced, as Linux gives
+/// Tests only: the system's answer to a pose of a class, forced (`005-ordonnanceur-de-taches/amendements/055-une-montee-de-classe-refusee-le-fil-reste-ou-il-est-et-c.md`), as Linux gives
 /// it to a thread without the right to raise its niceness: a pose of a class above the ceiling
 /// given is answered `Ok`, the class read back `Differs` — the ceiling, the class the thread
 /// keeps —, which is a refusal `taken_lower`; a pose at or under the ceiling is taken, read back
@@ -1308,28 +1314,28 @@ impl ClassTestHooks {
 
 std::thread_local! {
     /// The class the calling thread has: the one the engine posed on it, or, after a refusal,
-    /// the one the system reads back (`take_class`): what a growth reads to know
-    /// whether the thread is high enough to make a waited worker.
+    /// the one the system reads back (`take_class`, `005-ordonnanceur-de-taches/amendements/055-une-montee-de-classe-refusee-le-fil-reste-ou-il-est-et-c.md`): what a growth reads to know
+    /// whether the thread is high enough to make a waited worker (`005-ordonnanceur-de-taches/amendements/042-les-commandes-declarees-interactive-ont-leur-ouvrier.md` point 5 (g)).
     /// `None`: never posed, the class of the process, which counts as high enough.
     static POSED_CLASS: core::cell::Cell<Option<ThreadClass>> =
         const { core::cell::Cell::new(None) };
 }
 
 /// Notes `class` as the class the calling thread has: the one the engine posed on it, or, after
-/// a refusal, the one the system reads back.
+/// a refusal, the one the system reads back (`005-ordonnanceur-de-taches/amendements/055-une-montee-de-classe-refusee-le-fil-reste-ou-il-est-et-c.md`).
 pub(crate) fn note_posed_class(class: ThreadClass) {
     POSED_CLASS.with(|posed| posed.set(Some(class)));
 }
 
 /// The class the calling thread has: the one the engine posed on it, or, after a refusal, the
-/// one the system reads back; `None`: never posed, the class of the process.
+/// one the system reads back (`005-ordonnanceur-de-taches/amendements/055-une-montee-de-classe-refusee-le-fil-reste-ou-il-est-et-c.md`); `None`: never posed, the class of the process.
 pub(crate) fn posed_class_here() -> Option<ThreadClass> {
     POSED_CLASS.with(core::cell::Cell::get)
 }
 
 /// Whether the calling thread may make a thread of `class`: the class the thread has — the one
-/// posed, or, after a refusal, the one the system reads back — is not under it;
-///a thread the engine never posed may.
+/// posed, or, after a refusal, the one the system reads back (`005-ordonnanceur-de-taches/amendements/055-une-montee-de-classe-refusee-le-fil-reste-ou-il-est-et-c.md`) — is not under it
+/// (`005-ordonnanceur-de-taches/amendements/042-les-commandes-declarees-interactive-ont-leur-ouvrier.md` point 5 (g)); a thread the engine never posed may.
 pub(crate) fn creator_reaches(class: ThreadClass) -> bool {
     posed_class_here().is_none_or(|posed| posed.priority() >= class.priority())
 }
@@ -1338,17 +1344,18 @@ pub(crate) fn creator_reaches(class: ThreadClass) -> bool {
 /// the system took in place `place` of the list of threads; a class refused or taken lower
 /// marks the thread `refused` and is said, never silently: once per thread and per class asked,
 /// by the topic `task.thread.class_refused` and the journal; `task.status` counts the threads
-/// refused. A refused raise leaves the thread at the class it has, noted as its
+/// refused (`005-ordonnanceur-de-taches/amendements/055-une-montee-de-classe-refusee-le-fil-reste-ou-il-est-et-c.md`). A refused raise leaves the thread at the class it has, noted as its
 /// class, never the one asked. The read back.
 /// A thread the scheduler makes calls it first; a worker, at the class it was born with, once it
-/// made what it keeps, the first read of its class included.
+/// made what it keeps (`005-ordonnanceur-de-taches/amendements/053-un-ouvrier-fait-ce-qu-il-garde-avant-de-poser-sa-classe.md`), the first read of its class included (`005-ordonnanceur-de-taches/amendements/054-un-fil-lit-sa-classe-avant-de-la-changer-pour-la-premiere.md`).
 /// Elsewhere, the first pose on a thread reads its class before it changes.
 pub(crate) fn take_class(shared: &Shared, place: usize, class: ThreadClass) -> ReadBack {
     take_class_said(shared, place, class).0
 }
 
 /// `take_class`, and whether the system refused the class (`refused` in the record of the
-/// thread): what a waited worker reads, for which a refusal it cannot read back is a refusal.
+/// thread): what a waited worker reads, for which a refusal it cannot read back is a refusal
+/// (`005-ordonnanceur-de-taches/amendements/042-les-commandes-declarees-interactive-ont-leur-ouvrier.md` point 5 (f)).
 pub(crate) fn take_class_said(
     shared: &Shared,
     place: usize,
@@ -1365,7 +1372,7 @@ pub(crate) fn take_class_said(
         None => apply_class_to_current_thread(class),
     };
     let (read_back, refused, refusal) = class_outcome(posed, current_thread_class);
-    // A real-time class of sound refused takes its fallback: the
+    // A real-time class of sound refused takes its fallback (`005-ordonnanceur-de-taches/amendements/025-l-ecriture-de-l5.md` point 4): the
     // highest class that stays among the classes of the system, unless the author chose
     // otherwise; posed and read back, and both kept in the record of the thread.
     let fallback = (class == ThreadClass::RealtimeAudio && refused)
@@ -1445,7 +1452,7 @@ pub(crate) fn take_class_said(
 }
 
 /// A class a thread of the scheduler posed on itself, whether the system refused it, and the
-/// epoch of the classes read before the pose: refused, it is posed again once the
+/// epoch of the classes read before the pose (`005-ordonnanceur-de-taches/amendements/055-une-montee-de-classe-refusee-le-fil-reste-ou-il-est-et-c.md`): refused, it is posed again once the
 /// epoch moved — at a change of the frame, service or waited class (`class_epoch`) —, so that a
 /// right given to the process meanwhile is taken; refused or taken, a change of its own class
 /// poses it again. What the attached threads and the thread of the timekeeper keep; the workers
@@ -1496,8 +1503,8 @@ impl PosedClass {
 }
 
 /// What posing a class gave, as the record of the thread keeps it: the class read back,
-/// whether it was refused, and why. A class taken lower than asked is a refusal, said;
-///`now` reads the class of the thread when the call failed.
+/// whether it was refused, and why. A class taken lower than asked is a refusal, said
+/// (`005-ordonnanceur-de-taches/amendements/025-l-ecriture-de-l5.md` point 15); `now` reads the class of the thread when the call failed.
 fn class_outcome(
     posed: Result<ClassReport, TopologyError>,
     now: impl FnOnce() -> ReadBack,
@@ -1585,7 +1592,7 @@ mod class_tests {
     }
 
     /// A raise the system refuses leaves the thread at the class it had, and the engine notes
-    /// that class, never the one asked: a growth from that thread reads it, so
+    /// that class, never the one asked (`005-ordonnanceur-de-taches/amendements/055-une-montee-de-classe-refusee-le-fil-reste-ou-il-est-et-c.md`): a growth from that thread reads it, so
     /// that a thread it would make under its class waits for a higher creator. Seen red when the
     /// class asked was noted before the pose. The class lowered is posed by the system, before
     /// the hook is given; the raise is refused by the hook.
@@ -1672,8 +1679,8 @@ mod class_tests {
     }
 
     /// A worker of frame grown from a task of service is born under its class and raises it
-    /// first; the system refuses the raise, as Linux does without the right — the
-    /// niceness kept, read back lower, `taken_lower`: the worker goes on at the
+    /// first (`005-ordonnanceur-de-taches/amendements/053-un-ouvrier-fait-ce-qu-il-garde-avant-de-poser-sa-classe.md`); the system refuses the raise, as Linux does without the right — the
+    /// niceness kept, read back lower, `taken_lower` (`005-ordonnanceur-de-taches/amendements/055-une-montee-de-classe-refusee-le-fil-reste-ou-il-est-et-c.md`): the worker goes on at the
     /// class it has, its thread is listed refused, `task.status` counts it, and the refusal is
     /// said once per thread and per class — by the topic and the journal —, never again for a
     /// class already said, whatever was asked between. The same on every system: the hook
@@ -1792,8 +1799,8 @@ mod class_tests {
         Ok(())
     }
 
-    /// The thread of the timekeeper born in play poses its class by the way of every thread:
-    ///refused, it is listed `refused` and told; once the system lets it, a
+    /// The thread of the timekeeper born in play poses its class by the way of every thread
+    /// (`005-ordonnanceur-de-taches/amendements/055-une-montee-de-classe-refusee-le-fil-reste-ou-il-est-et-c.md`): refused, it is listed `refused` and told; once the system lets it, a
     /// class changed elsewhere makes it pose its class again, taken. Seen red when its first
     /// pose recorded the class read back only.
     #[test]
@@ -1834,8 +1841,8 @@ mod class_tests {
         Ok(())
     }
 
-    /// An attached thread whose class was refused poses it again once a class changed,
-    ///at its next call. Seen red when it posed its class only when
+    /// An attached thread whose class was refused poses it again once a class changed
+    /// (`005-ordonnanceur-de-taches/amendements/055-une-montee-de-classe-refusee-le-fil-reste-ou-il-est-et-c.md`), at its next call. Seen red when it posed its class only when
     /// `task.conductor_class` changed.
     #[test]
     fn an_attached_thread_tries_its_class_refused_again() -> Result<(), TaskError> {
@@ -1874,7 +1881,7 @@ mod class_tests {
     }
 
     /// The main thread, whose class no setting changes, poses its class refused again once a
-    /// class changed, at its next call, as the other attached threads. Seen red
+    /// class changed, at its next call, as the other attached threads (`005-ordonnanceur-de-taches/amendements/055-une-montee-de-classe-refusee-le-fil-reste-ou-il-est-et-c.md`). Seen red
     /// when its class was forgotten at its first call.
     #[test]
     fn the_main_thread_tries_its_class_refused_again() -> Result<(), TaskError> {

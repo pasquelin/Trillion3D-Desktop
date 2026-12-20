@@ -1,5 +1,5 @@
-//! The facts of each buffer and texture as its creation writes them for the verifier:
-//!its levels and layers, its heap and its range
+//! The facts of each buffer and texture as its creation writes them for the verifier
+//! (`010-carte-graphique/amendements/078-le-verificateur-strict-fin-de-gpu-l5-depot-de-fond-faits.md` line 3): its levels and layers, its heap and its range
 //! when placed, read by the verifier at its first sight of the object without the lock of the
 //! table of the objects, by a sequence of its generation.
 
@@ -78,7 +78,8 @@ pub(crate) const FACTS: &str = "the facts of the objects the strict verifier rea
 
 /// The facts of the buffers and of the textures of a device, [`BIRTH_WORDS`] words per slot of
 /// their tables, asked of the allocator at zero (a slot of generation 0 holds nothing): a page is
-/// given once a slot of it is written, so that their reservation follows nothing of the capacity.
+/// given once a slot of it is written, so that their reservation follows nothing of the capacity
+/// (`010-carte-graphique/amendements/078-le-verificateur-strict-fin-de-gpu-l5-depot-de-fond-faits.md` line 15).
 #[derive(Debug, Default)]
 pub(crate) struct Tables {
     buffers: Box<[AtomicU64]>,

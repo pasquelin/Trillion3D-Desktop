@@ -278,7 +278,7 @@ fn throttle_probe_detects_injected_slowdown() {
 #[test]
 fn throttled_from_start_seen_by_main_thread_class() {
     // Launched under a cap of class, the main thread reads `utility`: bridled from start.
-    // Read on the Apple systems only: elsewhere no sign.
+    // Read on the Apple systems only (`005-ordonnanceur-de-taches/amendements/003-ce-que-le-lot-l1-a-trouve.md`, point 16): elsewhere no sign.
     if !cfg!(target_vendor = "apple") {
         assert_eq!(
             main_thread_says_throttled(ReadBack::Exact(ThreadClass::Economy)),

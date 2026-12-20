@@ -168,7 +168,7 @@ impl UploadFull {
     }
 }
 
-/// Why a slice was not taken (F12): nothing changed.
+/// Why a slice was not taken (F12; `010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md` line 3): nothing changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SliceRefused {
     /// The region is open and has not the room: the bytes it has left.
@@ -480,7 +480,7 @@ impl UploadRing {
     }
 
     /// The bytes `region` took in its turn, the padding of each slice to the alignment of a copy
-    /// included (F12): one atomic read of its position
+    /// included (F12; `010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md` line 3): one atomic read of its position
     /// (`Acquire`). Refused for a region past the ring's (`gpu.out_of_bounds`). No allocation.
     #[inline]
     pub fn taken(&self, region: usize) -> Result<usize, BridgeError> {
@@ -502,7 +502,7 @@ impl UploadRing {
         })
     }
 
-    /// Retires the ring once no slice of it lives (F12):
+    /// Retires the ring once no slice of it lives (F12; `010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md` line 3):
     /// each region passes, by one compare-and-swap, from open or closed with no live slice to a
     /// state that takes no slice and that `begin_region` does not open ([`RegionOutcome::NotYet`]);
     /// a region that holds a live slice, or that another call holds (being opened again, or passed
@@ -1014,7 +1014,7 @@ mod tests {
         });
     }
 
-    /// `a_retired_ring_waits_for_its_slices` (F12, P190
+    /// `a_retired_ring_waits_for_its_slices` (F12, P190; `010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md` line
     /// 3): a slice of the last region alive, the retirement says not yet, and a slice of the first
     /// region is still taken; the slice ended, it says retired; then every slice is refused as not
     /// open, `begin_region` is refused, and a second retirement says retired. On each path. Faults
@@ -1049,7 +1049,7 @@ mod tests {
         });
     }
 
-    /// `a_failed_retire_never_refuses_a_reopening` (F12
+    /// `a_failed_retire_never_refuses_a_reopening` (F12; `010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md` line
     /// 3): a slice of the last region alive, one thread retires the ring again and again, which
     /// never ends, while another opens the first region again and again: the opening says opened
     /// or not yet, never `gpu.usage_mismatch`. On each path. Fault seen failing: the retired state
@@ -1098,7 +1098,7 @@ mod tests {
         });
     }
 
-    /// `a_closed_region_is_told_from_a_full_one` (F12):
+    /// `a_closed_region_is_told_from_a_full_one` (F12; `010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md` line 3):
     /// a region never opened refuses a slice as not open (`gpu.usage_mismatch`); a region open
     /// without the room, as full, with the bytes left (`gpu.upload_full`); a region past the
     /// ring's, out of bounds. On each path. Fault seen failing: a region not open refused as full.
@@ -1138,7 +1138,7 @@ mod tests {
         });
     }
 
-    /// `taken_counts_the_padded_bytes` (F12): a slice
+    /// `taken_counts_the_padded_bytes` (F12; `010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md` line 3): a slice
     /// of one byte takes the step of a slice, which the region says taken; a region past the
     /// ring's is refused. On each path.
     #[test]

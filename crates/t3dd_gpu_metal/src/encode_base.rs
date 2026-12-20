@@ -87,8 +87,8 @@ struct Scratch {
     spent: Vec<bridge::SpentBatch>,
     waits: Vec<bridge::NativeWait>,
     cases: Vec<u32>,
-    /// The declared entry of the list, translated for the boundary (`docs/design/gpu.md`):
-    ///reserved at the opening to the places of the entry of a list,
+    /// The declared entry of the list, translated for the boundary (`docs/design/gpu.md`
+    /// `010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` line 7 (b)): reserved at the opening to the places of the entry of a list,
     /// none when the boundary does not check.
     declared: DeclaredScratch,
 }
@@ -270,7 +270,7 @@ struct HeldRing {
     /// skipped, and taken off when the slot is read, given up, or said never written: a slot
     /// the boundary holds free while its mark is set was never written, its command skipped at
     /// the encoding or its batch thrown away. The boundary does not know either (`docs/design/
-    /// gpu.md`).
+    /// gpu.md` `010-carte-graphique/amendements/020-le-second-temps-de-metal-l1-reserves-d-image-copies-reveil.md` line 15 (a)).
     asked: Box<[AtomicBool]>,
 }
 
@@ -411,7 +411,7 @@ pub(crate) fn skip(error: bridge::BridgeError) -> SkippedCommand {
 /// A copy of rows of a buffer of `source` uses into `target`, refused unless the buffer may be
 /// read by a copy and the texture written by one, and the texture is outside the memory of
 /// uploads, which the boundary does not copy rows into. A texture of depth passes: its copy is a
-/// path blocked, said once every fault is checked.
+/// path blocked, said once every fault is checked (`010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md` line 6).
 fn copy_uses(source: BufferUsage, target: NamedTexture) -> Result<(), SkippedCommand> {
     check_copy_source(source.contains(BufferUsage::COPY_SOURCE))?;
     copy_into(target)
@@ -433,7 +433,7 @@ pub(crate) const fn later(capability: &'static str) -> SkippedCommand {
 }
 
 /// The skip of a copy of rows into a texture of depth, which the boundary does not carry before
-/// its states of depth.
+/// its states of depth (`010-carte-graphique/amendements/022-ce-que-les-ajouts-du-premier-temps-de-metal-l1-ont-tranche.md` line 6).
 fn depth_copy_blocked() -> SkippedCommand {
     later(Technique::DepthTextureCopy.name())
 }
@@ -575,7 +575,7 @@ impl MetalDevice {
     }
 
     /// The step of rows of a copy between a buffer and a texture of `texel` bytes, at most a row
-    /// of the largest side of a texture of the adapter (P53
+    /// of the largest side of a texture of the adapter (P53; `010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md`
     /// line 5): a fault before any path blocked, and before the boundary.
     fn row_step_within_side(&self, row_bytes: u64, texel: u64) -> Result<(), SkippedCommand> {
         if row_bytes > texel.saturating_mul(u64::from(self.max_texture_side)) {
@@ -676,8 +676,8 @@ impl MetalDevice {
                 }
                 let texel = named.format.texel_bytes();
                 let row = u64::from(extent[0]) * texel;
-                // The slot holds what the reader receives, a row per step, the last one whole:
-                //a defense, which the recording,
+                // The slot holds what the reader receives, a row per step, the last one whole
+                // (`010-carte-graphique/amendements/022-ce-que-les-ajouts-du-premier-temps-de-metal-l1-ont-tranche.md` line 4): a defense, which the recording,
                 // refusing first, makes unreachable by a tape recorded.
                 let slot_holds = u64::from(extent[1])
                     .checked_mul(row_bytes)
@@ -710,8 +710,8 @@ impl MetalDevice {
     /// apart for `extent` texels of `texel` bytes, checked in the order of the reference: the
     /// buffer found and the range the tape declares inside it, the rows read inside that range,
     /// each as long as a row of the region, the last one whole, their start and their step on a
-    /// texel; then the steps of the limits of the profile,
-    /// the offset on the step of the copy `to_texture` names and the rows on the step of
+    /// texel; then the steps of the limits of the profile (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md`
+    /// line 2), the offset on the step of the copy `to_texture` names and the rows on the step of
     /// the rows, faults before any path blocked; then the step within the largest side (P53).
     fn rows_of(
         &self,
@@ -854,7 +854,7 @@ impl MetalDevice {
 
     /// Encodes a fill of a range of a buffer by a word: the range inside the buffer, on a word,
     /// into a buffer a copy writes. Metal fills by a byte: a word whose four bytes differ is a
-    /// path blocked until the kernel of fills; an
+    /// path blocked until the kernel of fills (`010-carte-graphique/amendements/020-le-second-temps-de-metal-l1-reserves-d-image-copies-reveil.md` line 5 (a)); an
     /// empty range fills nothing.
     fn fill(
         &self,
@@ -1042,7 +1042,8 @@ impl MetalDevice {
         }
     }
 
-    /// Writes the cut a tape begins with (`HeadCuts`): from every stage to the stages of the sorts `after`, whatever its
+    /// Writes the cut a tape begins with (`HeadCuts`, `010-carte-graphique/amendements/027-la-surface-et-la-premiere-fenetre-de-metal-l1-coupure.md` line 1,
+    /// `010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 1): from every stage to the stages of the sorts `after`, whatever its
     /// first command; the boundary writes it by the first command of a sort it holds back, a
     /// command of another sort passing before it. A mark whose sorts have no stage this
     /// realization encodes (compute, before the lot that opens it) is not written, and is no skip.
@@ -1142,7 +1143,7 @@ impl MetalDevice {
 
     /// Opens a batch of image for `queue` and the part `part` of the image, in a case: the
     /// reserve of the case of image `(queue, region, part)` taken out by its guard for the
-    /// opening, then put back.
+    /// opening, then put back (`010-carte-graphique/amendements/020-le-second-temps-de-metal-l1-reserves-d-image-copies-reveil.md` line 2).
     fn open_image(&self, queue: NativeQueue, part: u32) -> Result<(u32, OpenBatch), GpuError> {
         // A queue the device has not, named as `open_background` names it.
         self.native_queue(queue)?;
@@ -1391,7 +1392,8 @@ impl SubmitBackend for MetalDevice {
 
     fn cut_wait(&self) {
         // The instant of the stop first, before the flag and the bell: the destruction of the
-        // boundary counts `gpu.device.close_wait_ms` from it.
+        // boundary counts `gpu.device.close_wait_ms` from it (`010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md`
+        // line 1).
         self.bridge().note_stop();
         self.watch.cut();
     }
@@ -1520,8 +1522,8 @@ impl SubmitBackend for MetalDevice {
 }
 
 impl MetalDevice {
-    /// Lays the declared entry of `batches` into `out` for the boundary (`docs/design/gpu.md`):
-    ///each access by the slot of the boundary its object holds; each
+    /// Lays the declared entry of `batches` into `out` for the boundary (`docs/design/gpu.md`
+    /// `010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` line 7 (b)): each access by the slot of the boundary its object holds; each
     /// cut of stages as it is, the other sorts having no meaning under Metal; the queue of each
     /// pass, and of each wait, the first logical queue its native queue serves, so that two
     /// logical queues folded on one native queue are one queue to the boundary. Nothing when the

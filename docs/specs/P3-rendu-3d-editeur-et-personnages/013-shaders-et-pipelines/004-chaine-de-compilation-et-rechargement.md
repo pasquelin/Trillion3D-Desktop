@@ -5,14 +5,14 @@ Index : [Sommaire et validation](001-shaders-et-pipelines-sommaire-et-validation
 
 **Des processus lancés par l'outil commun du moteur, jamais attendus par un worker.** Lancer un
 programme, arrêter tout ce qu'il a lancé, attendre sa fin sans sonder : le moteur l'a déjà écrit une
-fois, dans `t3dd_process_transport` (fusionné ; `kind = "tool"`, comme
+fois, dans `t3dd_process_transport` (`core.md` amendement [`072-le-transport-d-un-fournisseur-de-commandes-par-processus`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md), fusionné ; `kind = "tool"`, comme
 `t3dd_shader_build`). Ce design **le reprend** (DEC-072) et n'écrit ni lancement, ni attente, ni arrêt :
 
 - **l'arbre entier** : chaque compilateur (`slangc`, `cargo gpu`, `spirv-cross`, `spirv-val`, `metal`,
   `metal-tt`, l'outil SODB) part dans un groupe à lui sous Unix (`process_group(0)`), dans un objet de
   tâche sous Windows (`process-wrap`) ; à sa fin, à son échéance ou à une annulation, **tout l'arbre**
   reçoit le dernier signal (`kill_process_group`, `JobObjectHandle::terminate`) ; sans groupe ni tâche,
-  rien n'est lancé ;
+  rien n'est lancé (`core.md` amendement [`072-le-transport-d-un-fournisseur-de-commandes-par-processus`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md), point 7) ;
 - **la fin attendue sans sondage** : par l'attente sans récolte de la crate (`waitid` avec `EXITED` et
   `NOWAIT` sous Unix, l'attente de la poignée du chef sous Windows ; point 5), sur un fil d'attente
   dédié de la crate, jamais sur un worker de l'ordonnanceur ; la fin est remise au service par un
@@ -101,12 +101,12 @@ et les budgets, et **toute compilation qu'il demande** (`shader_build.run`, `sha
 rechargement) **tourne dans le processus du service**, à part (`gpu.md` §3.14 : « le service de
 compilation, un processus à part qui détient la clé de développement »). Le domaine `shader_build` de
 l'éditeur est servi par ce processus comme un fournisseur de commandes, par le transport commun
-(`t3dd_process_transport`, `ChildTransport`) ; si le service ne tourne pas, la
+(`t3dd_process_transport`, `ChildTransport`, `core.md` amendement [`072-le-transport-d-un-fournisseur-de-commandes-par-processus`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md)) ; si le service ne tourne pas, la
 commande le lance d'abord (`shader_build.service.run`). La clé privée n'entre jamais dans le processus
 de l'éditeur, et un compilateur qui plante n'emporte que le service.
 
 **Quelle clé signe.** Profil de développement : **la clé de la machine**, celle de l'outillage, la même
-paire. Profil de livraison : la graine que nomme le réglage
+paire (`gpu.md` amendement [`061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md) ligne 16 (b)). Profil de livraison : la graine que nomme le réglage
 `shader_build.key.release_seed` (un fichier de la machine de préparation, jamais dans le dépôt, mêmes
 droits exigés) ; vide, une préparation de livraison est refusée (`shader_build.release_key_missing`),
 jamais signée par la clé de développement. `BuildRequest` ne porte aucun chemin de clé : la clé suit le
@@ -133,7 +133,7 @@ L'enfant tourne au premier plan, ses sorties sur celles de la commande ; un arr�
 l'arrête avec son arbre, par `t3dd_process_transport`. Rien n'entre dans `.cargo/config.toml` (la clé y
 serait donnée aussi au livré) ; comme la clé est celle des étapes de `tools/check.sh`, un lancement
 après le contrôle ne reconstruit pas la frontière (`008-modules-et-compilation/amendements/049-ce-que-le-lot-outils-sceau-essai-a-trouve-en-codant-le-15-68.md` point 8). Sans elle, un `cargo run`
-nu ne crée aucun pipeline et le dit. Le service du rechargement
+nu ne crée aucun pipeline et le dit (`gpu.md` amendement [`061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md) ligne 16 (b)). Le service du rechargement
 signe par la même clé : l'éditeur ainsi lancé accepte ses paquets. **État de l'art du choix** : c'est
 la pratique des chaînes qui signent en développement. Android Studio, à la première exécution,
 « automatically creates the debug keystore and certificate in `$HOME/.android/debug.keystore` », signe
@@ -220,7 +220,7 @@ moteur (aucun script de build) : précision demandée à `gpu.md` §3.15.
 
 **La passe de copie de `present` n'a pas de shader.** S1 demande de « compiler au chargement les
 variantes de la passe de copie de `present` » ; cette passe est une **commande de copie** de la couche
-GPU (la copie rangée par la réalisation) :
+GPU (`presentation.md` amendement [`018-l-accord-a-la-forme-de-la-surface-de-gpu`](../../P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/amendements/018-l-accord-a-la-forme-de-la-surface-de-gpu.md), la copie rangée par la réalisation, `gpu.md` amendement [`017-le-nombre-d-images-baisse-ou-remonte-par-configure-sous`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/017-le-nombre-d-images-baisse-ou-remonte-par-configure-sous.md)) :
 aucun pipeline, rien à préparer. Ce que `present` dessine avec un shader, c'est sa passe finale
 composée (première ligne du tableau), préparée à la porte comme tout pipeline.
 

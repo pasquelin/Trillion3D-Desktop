@@ -113,7 +113,7 @@ chaque nœud après le précédent sauf le nœud d'enregistrement, qui est paral
 | 1 | tête de `present` (`OutputHooks::head`) | exclusif | `present` | `ImageInput::apply_settings()` d'abord (`002-boucle-d-image` A7.4), ce que `present` fait aujourd'hui à sa racine |
 | 2 | `PlanImageTask` | exclusif | ce design | entre par la porte de l'image ; `claim_image_cases(region)` puis `reserve_frame_pools` (refus : `EndRun`, l'image est perdue, comptée, `gpu.pool_exhausted` dit) ; lit l'état des importations d'allocation propre ; calcule les empreintes et les versions (§3.13) ; décide, passe par passe, **enregistrer**, **reprendre la bande gardée** ou **sauter** ; ouvre la **bande de tête** de l'image (`begin_copy`, aucun accès déclaré), y prend par `upload` la tranche des **blocs de l'image** et y écrit ceux qui sont dus (§3.16) ; cette bande part la première ; remplit le plan du nœud suivant |
 | 3 | `RecordPassesTask` | parallèle (`FrameTask`) | ce design | un bloc par unité à enregistrer (§3.13) ; chaque bloc ouvre un `PassRecorder` avec l'en-tête compilé de sa passe, pose les coupures compilées de sa frontière, appelle `PassRecord::record`, ferme, garde si la passe se garde ; écrit sa bande dans sa case d'un `BlockOutput` réservé |
-| 4 | `GatherTapesTask` | exclusif | ce design | prend la liste de la case des bandes par `ImageTapesSlot::take_for_new_image` (premier nœud de l'image qui la touche) ; y range, **dans l'ordre de soumission compilé**, les bandes enregistrées et les bandes gardées (`take_kept`, `push_kept` par rang) ; pose les attentes entre files (`ImageTapes::wait`) ; remet la liste dans sa case |
+| 4 | `GatherTapesTask` | exclusif | ce design | prend la liste de la case des bandes par `ImageTapesSlot::take_for_new_image` (premier nœud de l'image qui la touche, `gpu.md` amendement [`047-ce-que-le-code-de-gpu-porte-image-a-appris-de-15-46`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/047-ce-que-le-code-de-gpu-porte-image-a-appris-de-15-46.md) ligne 2 (a)) ; y range, **dans l'ordre de soumission compilé**, les bandes enregistrées et les bandes gardées (`take_kept`, `push_kept` par rang) ; pose les attentes entre files (`ImageTapes::wait`) ; remet la liste dans sa case |
 | 5 | `LendTapesTask` | exclusif | `gpu.md` | prête la liste à l'appareil |
 | 6 | `NativeEncodeTask` | parallèle | `gpu.md` | encode par blocs équilibrés |
 | 7 | nœud du verrou (`OutputHooks::before_submit`) | exclusif | `present` | relit l'entrée, réécrit le bloc de la caméra par `rewrite_before_submit` (`gpu.md` §3.20, P166) à l'adresse que lui donne `ImageBlocks` (§3.16) ; **juste avant** la soumission |
@@ -123,9 +123,9 @@ chaque nœud après le précédent sauf le nœud d'enregistrement, qui est paral
 
 Les quatre nœuds de la carte (5, 6, 8, 9) sont **ceux de `gpu.md`**, construits par la porte de
 l'image (`ImageAccess`) que `present` obtient à son point de service ; ce design les place, il n'en
-écrit aucun. L'ordre 5 → 6 → 8 → 9 est celui de le verrou entre
+écrit aucun. L'ordre 5 → 6 → 8 → 9 est celui de `gpu.md` amendement [`046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image.md) ligne 4 (b) ; le verrou entre
 6 et 8 et l'avis après 9 sont ceux de `presentation.md` §3.11 et §13.6. **Une seule image à la fois
-par appareil** : la règle est tenue en amont par le groupe d'images de l'étage (`002-boucle-d-image` A39.7) ; ce graphe n'y ajoute rien.
+par appareil** : la règle est tenue en amont par le groupe d'images de l'étage (`002-boucle-d-image` A39.7, `presentation.md` amendement [`023-comment-present-pose-ses-etages-et-atteint-l-appareil`](../../P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/amendements/023-comment-present-pose-ses-etages-et-atteint-l-appareil.md) ligne 4) ; ce graphe n'y ajoute rien.
 
 **Pourquoi un seul nœud d'enregistrement parallèle et non un nœud par passe.** Le graphe de
 l'ordonnanceur se compile hors de l'image ; un nœud par passe ferait un graphe de centaines de nœuds,
@@ -328,7 +328,7 @@ l'image (D15). À la reprise du travail de fond (`background_done`, point de ser
 **Les bandes gardées ne survivent pas à un changement de forme** (F7). Une bande porte les poignées
 des ressources placées, les coupures et l'en-tête de **sa** forme : à l'échange, les bandes gardées de
 l'ancienne forme sont rendues par sa case des bandes (`ImageTapesSlot` de l'ancienne forme, lâchée avec
-elle au retour de son dernier graphe) et la première image de la
+elle au retour de son dernier graphe ; `gpu.md` amendement [`047-ce-que-le-code-de-gpu-porte-image-a-appris-de-15-46`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/047-ce-que-le-code-de-gpu-porte-image-a-appris-de-15-46.md) ligne 1) et la première image de la
 nouvelle forme enregistre tout. Une variante reprise (§3.9) repart elle aussi sans bandes gardées. Le
 coût, une image d'enregistrement complet par changement de forme, est mesuré par `bench/graphe-rendu`
 (scénario « recompilation »). Essai `kept_tapes_do_not_survive_a_new_form`.
@@ -495,7 +495,7 @@ Chaque règle porte un identifiant stable `R1.n`, cité par les autres parties.
     `crates/t3dd_ecs/tests/common/mix.rs` et `crates/t3dd_ecs/tests/l5_architectures/reference.txt`
     (les empreintes de référence, remises une fois : le monde de l'essai tire ses corps par
     `split_mix`, et non plus par son mélangeur à lui ; `next` ne les touche pas, vérifié). **Note
-    jumelle** : précisé par l'amendement 97 (`xorshift` et `GAMMA`). Pour les autres designs, une phrase chacun :
+    jumelle** : `core.md` amendement [`085-t3dd-base-gagne-le-melangeur-unique-du-moteur-mix`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/085-t3dd-base-gagne-le-melangeur-unique-du-moteur-mix.md), précisé par l'amendement 97 (`xorshift` et `GAMMA`). Pour les autres designs, une phrase chacun :
     **`ordonnanceur.md`** — le brassage d'essai de l'ordre des nœuds (`task.shuffle`) tire par
     `t3dd_base::mix::split_mix`, mêmes bits ; **`scene.md`** — l'éclat d'une identité se calcule par
     `t3dd_base::mix::finalize`, bits du format inchangés ; **`frame.md`** — rien de son comportement, un

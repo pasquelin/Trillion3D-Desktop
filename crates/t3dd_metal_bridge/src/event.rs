@@ -36,7 +36,7 @@ use crate::{BridgeError, keep_forever};
 
 std::thread_local! {
     /// The identity of the calling thread, read once per thread: a wait compares it to the thread
-    /// bound without copying the handle of either.
+    /// bound without copying the handle of either (`010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md` line 10 (c)).
     static THIS_THREAD: ThreadId = std::thread::current().id();
 }
 
@@ -295,7 +295,7 @@ pub enum WakeOutcome {
     TimedOut,
 }
 
-/// The bell of a watcher (F19): rung from any thread, it
+/// The bell of a watcher (F19; `010-carte-graphique/amendements/020-le-second-temps-de-metal-l1-reserves-d-image-copies-reveil.md` line 6): rung from any thread, it
 /// ends the wait of the watch thread at once, which says [`WakeOutcome::Rung`]; a ring before the
 /// wait is kept for that one wait. `Send` and `Sync`; a clone rings the same bell.
 #[derive(Clone, Debug)]
@@ -599,7 +599,7 @@ mod tests {
         delays
     }
 
-    /// `a_rung_wait_ends_at_the_ring` (F19): the watch
+    /// `a_rung_wait_ends_at_the_ring` (F19; `010-carte-graphique/amendements/020-le-second-temps-de-metal-l1-reserves-d-image-copies-reveil.md` line 6): the watch
     /// thread waits with a deadline of 10 s, another thread rings the bell once the wait has
     /// begun, ten times: each wait says `Rung`, none above 1 s, a bound that tells a ring lost
     /// (the wait then lasts its 10 s) from the delays the load of the whole suite gives; the
@@ -617,7 +617,7 @@ mod tests {
         assert_eq!(ring_rounds(&opened, ROUNDS, BOUND).len(), ROUNDS);
     }
 
-    /// `a_rung_wait_returns_at_once` (F19): as
+    /// `a_rung_wait_returns_at_once` (F19; `010-carte-graphique/amendements/020-le-second-temps-de-metal-l1-reserves-d-image-copies-reveil.md` line 6): as
     /// `a_rung_wait_ends_at_the_ring`, a hundred times, none above 100 ms, and the median from the
     /// ring to the return under 1 ms. A median of time, run in the step `bridge-alloc` of
     /// `tools/check.sh`, by its few tests, not under the load of the whole suite. The median and
@@ -656,7 +656,7 @@ mod tests {
         assert_eq!(opened.watcher.wait(SHORT), Ok(WakeOutcome::TimedOut));
     }
 
-    /// `a_watcher_is_bound_once`: the first
+    /// `a_watcher_is_bound_once` (`010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md` line 10 (c)): the first
     /// thread that binds the watcher is the one: binding again from it, or waiting on it, is
     /// accepted, by its identity read once; another thread is refused, its binding and its wait,
     /// and the bound thread keeps the watcher. Faults posed, seen failing: the identity of the

@@ -1,5 +1,5 @@
 //! The loop of the system's events, on the main thread (`docs/design/presentation.md` §3.6, §3.7,
-//! §4; 16.17 (n) (3)): the code every realisation shares. It
+//! §4; 16.17 (n) (3); `001-socle-du-moteur-et-reglages/amendements/044-la-remise-du-fil-principal-la-porte-le-fil-du-conducteur.md` point 10): the code every realisation shares. It
 //! receives each event, dated at its receipt, and writes it into the ring of the window or into
 //! the table; between two turns it applies the requests of the other threads, reads the displays
 //! again when an event may have changed them, and keeps the turns asked for the windows, the
@@ -8,7 +8,7 @@
 //!
 //! **Nothing at rest**: no request, no turn asked, no event, no wake of the loop; no clock read.
 //!
-//! **One loop per engine, the lives of the module after it**: the
+//! **One loop per engine, the lives of the module after it** (`011-affichage-a-l-ecran-et-latence/amendements/022-ce-que-le-code-de-fenetre-l1-a-demande-et-que-le-design.md`): the
 //! loop keeps the main thread for the life of the engine; a module switched off closes its
 //! windows through it, and a module switched on again hands it the state of its new life (its
 //! table, its ring, its settings) by the link of the loop, which it takes at its next turn.
@@ -251,7 +251,7 @@ impl WindowPump {
     /// engine from the loop (a window closed under `window.close_policy = stop`). Returns when the
     /// loop leaves; never on iOS, whose callback of exit closes the windows and waits
     /// for the stop of the engine. A request to leave received before the loop starts makes it
-    /// leave as it starts. A loop that leaves on a fault
+    /// leave as it starts (`001-socle-du-moteur-et-reglages/amendements/044-la-remise-du-fil-principal-la-porte-le-fil-du-conducteur.md` point 10 (d)). A loop that leaves on a fault
     /// says so on its link: every client refuses then (`window.loop_failed`).
     ///
     /// # Errors
@@ -299,7 +299,7 @@ pub(crate) trait TurnWriter {
 /// The state of the loop, on the main thread.
 pub(crate) struct PumpCore {
     /// The attachment of the main thread, the loop's across its lives: none until a life that
-    /// lives attaches it.
+    /// lives attaches it (`011-affichage-a-l-ecran-et-latence/amendements/027-la-boucle-des-fenetres-s-attache-a-la-premiere-vie-qui-vit.md`).
     attached: Option<AttachedThread>,
     /// The refusal of the attachment by a next life, for another cause than its end: the loop
     /// leaves on it.

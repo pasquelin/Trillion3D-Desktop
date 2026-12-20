@@ -1,4 +1,4 @@
-//! The stop signals of the system, as the tool reads them: the
+//! The stop signals of the system, as the tool reads them (`001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md` point 14): the
 //! facade asks the stop of the host on its stop signals, but its stop waits for the server of the
 //! tool to return, and the server may wait for a call. The tool reads the same signals beside the
 //! facade (`signal-hook` keeps every action registered for a signal) and closes its gates: a call

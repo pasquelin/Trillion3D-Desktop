@@ -26,7 +26,7 @@ const SIDE: u32 = 4;
 /// Fixed (test): the turns run before the window opens, per image let go, so that what is made
 /// once is made: an image let go and taken back twice. Far fewer than the background cases of
 /// the reference (`gpu.pools.max_per_queue` per queue): the case a present gives back is the one
-/// the next takes, and a round of every case before the
+/// the next takes (`010-carte-graphique/amendements/050-les-cases-de-lots-de-la-reference-reprises-dans-l-ordre.md`), and a round of every case before the
 /// window would hide a case taken cold once warm.
 const WARM_TURNS_PER_LET_GO: u64 = 2;
 /// Fixed (test): the turns run with the window open.

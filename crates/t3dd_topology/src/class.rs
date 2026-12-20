@@ -195,7 +195,7 @@ pub fn current_thread_class() -> ReadBack {
 }
 
 /// Makes, on the calling thread, what the read back of its class keeps there, as its first pose
-/// would: the same first read, once per thread (of the scheduler). A thread that
+/// would: the same first read, once per thread (`005-ordonnanceur-de-taches/amendements/054-un-fil-lit-sa-classe-avant-de-la-changer-pour-la-premiere.md` of the scheduler). A thread that
 /// must have made what it keeps before a given moment — a worker, before it says it is
 /// provisioned — calls it then; otherwise its first pose does it, before the class changes.
 /// Off the frame.
@@ -206,7 +206,7 @@ pub fn ready_class_read_back() {
 /// The second sign of a bridled process (§3.25 point 3): the class the main thread reads
 /// at start, lower than `Critical` (the class the system gives the main thread), says the
 /// process was started bridled (`utility` under a cap of class). Read on the Apple systems
-/// only: elsewhere a class read back is no such sign (under Android,
+/// only (`005-ordonnanceur-de-taches/amendements/003-ce-que-le-lot-l1-a-trouve.md`, point 16): elsewhere a class read back is no such sign (under Android,
 /// the main thread's niceness of 0 reads below `Critical` on a free machine), and this gives
 /// `None`. `None` too when the class cannot be read: the sign is missing, a limit said by
 /// `task.topology.get`.

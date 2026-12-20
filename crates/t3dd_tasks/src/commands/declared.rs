@@ -331,7 +331,7 @@ mod set {
     /// plays, `min(s + H, M)` and its terms, the estimate of memory of a creation and its source,
     /// the mode of play and the priority its helpers took — what the system refused —, the state
     /// of the guard of the image, the helpers born, allowed and busy per set, and the steps of
-    /// preparation taken by the helpers and by the others.
+    /// preparation taken by the helpers and by the others (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md`).
     #[command(
         name = "task.preparation.status",
         effect = observe,
@@ -461,7 +461,7 @@ mod set {
     ///
     /// It runs again from the next step; a resume never switches a system on. The system keeps
     /// what it wrote before its panic; it is suspended again at its next panic. Emits
-    /// `task.system_resumed` once per graph. Under the scope `admin`.
+    /// `task.system_resumed` once per graph. Under the scope `admin` (`005-ordonnanceur-de-taches/amendements/025-l-ecriture-de-l5.md` point 13).
     #[command(
         name = "task.system.resume",
         effect = control,

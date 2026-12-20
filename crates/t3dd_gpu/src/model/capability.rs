@@ -48,10 +48,10 @@ pub struct GpuLimits {
     pub copy_row_pitch_align_bytes: u32,
     /// The targets of color a pass of the device writes at once, as the API reads them (Metal 8,
     /// Direct3D 12 8, Vulkan `maxColorAttachments`); a pipeline is compared with it brought to
-    /// `TARGET_SHAPE_COLORS` at most.
+    /// `TARGET_SHAPE_COLORS` at most (`010-carte-graphique/amendements/066-ce-que-shaders-et-pipelines-md-demande-a-la-couche-gpu-g-s1.md` line 2 (b)).
     pub color_targets: u32,
     /// The states of a pipeline the device sets at each draw rather than in its pipeline, which
-    /// the key of a pipeline folds: only those the API carries **and**
+    /// the key of a pipeline folds (`010-carte-graphique/amendements/066-ce-que-shaders-et-pipelines-md-demande-a-la-couche-gpu-g-s1.md` line 2 (c)): only those the API carries **and**
     /// the realization sets from the tapes it encodes; none while no command of a tape sets one.
     pub dynamic_states: DynamicStates,
 }

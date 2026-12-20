@@ -1,4 +1,4 @@
-//! The tests of the gate of the image: the device of the
+//! The tests of the gate of the image (`010-carte-graphique/amendements/046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image.md`): the device of the
 //! module never ends on a worker of the image, whatever its end; the four nodes of the card, in
 //! their order, without allocation once warm; the case of the tapes of an output and its
 //! recoveries after a fault of a node; what `gpu.status` says of the gate.
@@ -580,7 +580,7 @@ fn ends_off_the_image_worker(end: End) -> Outcome {
     Ok(())
 }
 
-/// and line 14: through each of the three ends of the
+/// `010-carte-graphique/amendements/046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image.md` line 3 and line 14: through each of the three ends of the
 /// module, a task held in the gate on a worker of frame never makes the device end there; a gate
 /// taken during the end lets no task in. Faults seen failing: (1) the watcher that lets the
 /// device go before the gate is empty; (2) the end (`done`) written, and the device given back,
@@ -1182,7 +1182,7 @@ fn a_device_opened_outside_the_module_takes_a_group_of_its_own() -> Outcome {
     Ok(())
 }
 
-/// `device_id_names_the_group_of_its_images`: the number of a device is the
+/// `device_id_names_the_group_of_its_images` (`010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md` line 4): the number of a device is the
 /// group of its images, and `module_devices` gives the device of the module under it, the same
 /// device `module_device` gives first. Fault seen failing: the number of the device read before
 /// its watcher started (always 0), or `module_devices` empty.

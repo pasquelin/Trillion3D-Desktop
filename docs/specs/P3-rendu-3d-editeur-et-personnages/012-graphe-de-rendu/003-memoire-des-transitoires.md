@@ -273,7 +273,7 @@ Performance: Async Compute and Overlap*) : la mesure d'une paire le voit.
 **Pas de recouvrement d'une image à l'autre** (un écart voulu, §13.1). NVIDIA cite le recouvrement
 du post-traitement de l'image N avec le début de l'image N+1 comme un gain possible fort, quand on peut
 présenter depuis la file de calcul. Ce design l'écarte : le graphe finit joint, parce que la mémoire
-commune d'un appareil (§3.10) et la reprise des bandes par image en dépendent.
+commune d'un appareil (§3.10) et la reprise des bandes par image (`gpu.md` amendement [`046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image.md)) en dépendent.
 Sous Metal, l'asynchrone est replié de toute façon (B-GPU-3). Le gain perdu n'est pas chiffré ; la
 question se rouvre si B-GPU-3, ou une machine de mesure à file de calcul réelle, montre un gain.
 

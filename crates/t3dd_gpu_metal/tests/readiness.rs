@@ -1,4 +1,5 @@
-//! `readiness_requests_the_next_image` (`docs/design/gpu.md` §3.8), on the card: an editor at rest, the module `gpu` installed by a host
+//! `readiness_requests_the_next_image` (`docs/design/gpu.md` §3.8, `010-carte-graphique/amendements/027-la-surface-et-la-premiere-fenetre-de-metal-l1-coupure.md` line 2 (b),
+//! `010-carte-graphique/amendements/046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image.md` line 6), on the card: an editor at rest, the module `gpu` installed by a host
 //! whose service points lend the board of the outputs, a stage drawn only when the system asks
 //! it; a texture of its own allocation made off the image, read `AwaitingResidency`; then,
 //! without any other request, one service point of the module and one image, where the texture

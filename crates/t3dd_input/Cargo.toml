@@ -43,7 +43,7 @@ conformance = []
 # (t3dd_tasks), the settings `input.*` (t3dd_settings, t3dd_reflect), the contract of the
 # modules the module `input` fulfils (t3dd_module), its commands (t3dd_command) and the world
 # their state lives in (t3dd_ecs), the two parts of a motion or a position of the plane
-# (t3dd_math). Gilrs comes with the producer of the gamepads that
+# (t3dd_math, `011-affichage-a-l-ecran-et-latence/amendements/035-les-deux-parties-d-un-point-du-plan-prises-du-socle.md`). Gilrs comes with the producer of the gamepads that
 # uses it.
 [dependencies]
 t3dd_alloc = { path = "../t3dd_alloc" }

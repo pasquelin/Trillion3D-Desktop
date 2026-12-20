@@ -7,7 +7,7 @@ use core::fmt;
 use crate::error::{ErrorCode, HasErrorCode, codes};
 
 /// Fixed (structure): the bytes of ranks a `FieldPath` holds: with its length byte, the
-/// path is 32 bytes. A structural invariant (rule 4): the
+/// path is 32 bytes (`001-socle-du-moteur-et-reglages/amendements/001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible.md` point 1). A structural invariant (rule 4): the
 /// size of a type, carried by every error, every binding of the interface and every edit
 /// step of a scene; not a setting, not read on the machine.
 pub const FIELD_PATH_BYTES: usize = 31;
@@ -100,7 +100,7 @@ impl FieldPath {
 
     /// The bytes the step of rank `index`, a rank counted as an index, takes in a path:
     /// [`Self::step_bytes`] of that rank, past `u32::MAX` taken as `u32::MAX` (the most bytes).
-    /// The one writing of that reading.
+    /// The one writing of that reading (`001-socle-du-moteur-et-reglages/amendements/105-le-retrait-de-l-etat-d-un-module-le-pas-d-un-rang.md`).
     #[inline]
     pub const fn step_bytes_at(index: usize) -> usize {
         Self::step_bytes(crate::saturated_u32(index))

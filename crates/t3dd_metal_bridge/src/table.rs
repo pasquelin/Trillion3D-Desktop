@@ -1,6 +1,6 @@
 //! The table of the native objects: their slots, of a capacity and of ranks fixed at the opening,
 //! never grown nor moved, flat (`docs/design/gpu.md` §3.12; invariants 1, 5 and 7 of §10; P11,
-//! P27 and P28 of the audit).
+//! P27 and P28 of the audit; `010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md` line 4 (e)).
 //!
 //! **Flat, and nothing at the opening that follows the capacity but the places of the objects.**
 //! The words of the slots read off the image are arrays of atomics asked of the allocator at zero
@@ -12,7 +12,7 @@
 //! touches one line of memory and checks one index: the word at zero (a free slot of generation 1,
 //! the generation being held less one) and an empty `ArcSwapOption`, written at the opening (16
 //! bytes a slot, one write each, no compare-and-swap), the one part that follows the capacity and
-//! is written. A slot is found by its rank by one indexed read,
+//! is written (`010-carte-graphique/amendements/033-les-tables-plates-de-metal-mesurees-et-le-retrait-de-gpu.md`). A slot is found by its rank by one indexed read,
 //! without a lock, a wait, a division or an allocation. The closing lets go of the objects of the
 //! ranks served only, the fresh ranks never taken holding nothing: their places are given back to
 //! the allocator without a visit.
@@ -101,7 +101,7 @@ const READY_BIT: u64 = 0b1_0000;
 
 /// Fixed (format): the bit of the slot word that says the object is retired by the boundary
 /// alone, never by the caller ([`NativeTable::retire`] refuses it): the texture of a layer a
-/// surface inscribed. Written at the publication, read
+/// surface inscribed (`010-carte-graphique/amendements/045-la-part-compose-de-la-frontiere-metal-chemin-jusqu.md` line 2). Written at the publication, read
 /// with the word a retirement reads already.
 const OWNED_BIT: u64 = 0b10_0000;
 
@@ -285,7 +285,7 @@ const _: () = assert!(core::mem::align_of::<Place<()>>() == size_of::<Place<()>>
 /// closed, since the last [`take_table_time`], in nanoseconds: what the measure of the opening of
 /// `t3dd_gpu_metal` subtracts from each opening, so that its allowance is the one part of the
 /// boundary's table that follows the capacity and is written, its places, measured where they are
-/// made. Its other arrays, asked of the allocator at
+/// made (`010-carte-graphique/amendements/033-les-tables-plates-de-metal-mesurees-et-le-retrait-de-gpu.md` line 6). Its other arrays, asked of the allocator at
 /// zero, and its stock of ranks are not counted: a cost of theirs that follows the capacity still
 /// fails the measure. Under the option `table-measure`, asked by the tests of other crates alone;
 /// written off the image only.
@@ -595,7 +595,7 @@ impl<T> NativeTable<T> {
     /// Whether `slot` is of this device and of the generation of its rank now, whatever the status
     /// of its object (live, retiring, being released): `gpu.wrong_device`, `gpu.stale_handle`
     /// otherwise. What the check of the declared accesses asks of a resource a submission names,
-    /// which may be retired after its batch named it. One
+    /// which may be retired after its batch named it (`010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md` line 13 (d)). One
     /// atomic read.
     pub(crate) fn same_generation(&self, slot: NativeSlot) -> Result<(), BridgeError> {
         let word = self.place_of(slot)?.state.load(Ordering::Acquire);
@@ -899,8 +899,8 @@ impl<T> NativeTable<T> {
         Ok(ReleaseStep::Freed)
     }
 
-    /// Gives back the slot of an object no batch ever named and nothing names (`docs/design/gpu.md`):
-    ///the anchor of a heap made and never made resident, which never had
+    /// Gives back the slot of an object no batch ever named and nothing names (`docs/design/gpu.md`
+    /// `010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md` line 1): the anchor of a heap made and never made resident, which never had
     /// its placer. Live, of this device and of its generation, never retired, with no dependant:
     /// its generation moves and it goes back to the stock, as an accepted release does, without
     /// an epoch, since no batch can have named it. A reader that loaded its object before keeps
@@ -1286,8 +1286,8 @@ mod tests {
         assert!(table.retire(again).is_ok());
     }
 
-    /// `an_owned_object_is_retired_by_its_owner_alone`:
-    /// an object published as the boundary's own is refused to the caller's retirement
+    /// `an_owned_object_is_retired_by_its_owner_alone` (`010-carte-graphique/amendements/045-la-part-compose-de-la-frontiere-metal-chemin-jusqu.md` line
+    /// 2): an object published as the boundary's own is refused to the caller's retirement
     /// (`gpu.usage_mismatch`), nothing marked, and retired by its owner; a stale slot whose rank
     /// holds such an object now is refused as stale, its generation read first. Faults seen
     /// failing: the mark read before the generation, the stale slot says `UsageMismatch`; the
@@ -1507,8 +1507,8 @@ mod tests {
         PLACE_LOOKUPS.with(|count| count.set(count.get() + 1));
     }
 
-    /// `the_table_reads_a_name_by_one_indexed_read`:
-    /// the read of a name in the image looks up the place of its slot once, by its rank,
+    /// `the_table_reads_a_name_by_one_indexed_read` (`010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md` line 4
+    /// (e)): the read of a name in the image looks up the place of its slot once, by its rank,
     /// with no directory between: one indexed read into each array, none dependent on another.
     /// The count is made by the look-up itself (`NativeTable::place`, and `NativeTable::index`,
     /// the other way from a rank to its slot), so a read that finds its place twice is seen; a
@@ -1535,7 +1535,7 @@ mod tests {
         );
     }
 
-    /// `the_table_takes_nothing_at_the_opening` (and
+    /// `the_table_takes_nothing_at_the_opening` (`010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md` line 4 (b) and
     /// (e)): at the opening, no rank is served; after a run of creations, as many; a slot given
     /// back is taken again first, without a fresh rank; four threads that create together take
     /// distinct ranks; a creation past the capacity is refused (`gpu.table_full`). Fault seen
@@ -1604,8 +1604,8 @@ mod tests {
         assert_eq!(table.served(), 0);
     }
 
-    /// `a_table_refuses_no_creation_while_a_slot_is_left` (
-    /// closed by): tables filled by eight threads at once, without a
+    /// `a_table_refuses_no_creation_while_a_slot_is_left` (`010-carte-graphique/amendements/024-ce-que-le-conducteur-a-tranche-pendant-gpu-metal-accords.md` line
+    /// 5, closed by `010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md` line 4 (e)): tables filled by eight threads at once, without a
     /// barrier, each giving back the slot it takes once before it keeps the next, two thousand
     /// times. Each refusal is `gpu.table_full`, and is met with no slot free at its instant: the
     /// slots kept, counted by every thread after each taking it keeps, leave at most one slot per
@@ -2090,8 +2090,8 @@ mod tests {
         /// Fixed (test): the seed of the order of the names read (a xorshift of 64 bits).
         const NAME_READ_SEED: u64 = 0x9e37_79b9_7f4a_7c15;
 
-        /// The time of reading a name in the image (`NativeTable::read`, `docs/design/gpu.md`):
-        ///a table of the default size, full but a few
+        /// The time of reading a name in the image (`NativeTable::read`, `docs/design/gpu.md`
+        /// `010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md` line 4 (e), `010-carte-graphique/amendements/033-les-tables-plates-de-metal-mesurees-et-le-retrait-de-gpu.md` line 7): a table of the default size, full but a few
         /// places, every name made read once per run in an order without pattern (a permutation of
         /// all of them, shuffled once), so that the reads meet the memory, not the cache; in an open
         /// guard, the median of twenty runs, alone and with a thread that takes and gives back the

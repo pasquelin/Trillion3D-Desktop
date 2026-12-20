@@ -303,8 +303,8 @@ processus (socle, décision 040 ; commandes, décision 052). Essai : deux exécu
 différentes.
 
 **Horloges.** Horloge monotone par `performance.now()` (socle §3.3). Date du monde : l'hôte pose la
-source (`UtcClock::set_host_source`) avant le premier pas. **Tranché** (décision 022 du socle, point 2):
-avant toute source,
+source (`UtcClock::set_host_source`) avant le premier pas. **Tranché** (décision 022 du socle, point 2 :
+`P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/021-la-conformite-de-reglages-l1.md`) : avant toute source,
 `utc()` rend `None` et l'échantillon porte `pending`, jamais l'époque comme une vraie date. Le texte de
 `core` ne porte pas encore cette règle : le lot `export-web-raccord-socle` l'écrit dans la partie
 « temps » de `core` (`004-core-t3dd-base-handles-identifiants-t.md`).

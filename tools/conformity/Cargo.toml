@@ -31,15 +31,15 @@ kind = "tool"
 bench-runner = { path = "../../bench/shared" }
 # The Rust of the repository read as tokens, comments and the text of literals left out, and
 # each attribute read as a meta item (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, §15.7, §15.13). The option
-# `span-locations` keeps the line of each token, so that a refusal says it.
+# `span-locations` keeps the line of each token, so that a refusal says it (`001-socle-du-moteur-et-reglages/amendements/014-ce-que-ecs-l1-demande-au-socle.md`).
 syn = { workspace = true }
 proc-macro2 = { workspace = true, features = ["span-locations"] }
 # The answer of the binary with `--json`.
 serde_json = { workspace = true }
 
 [dev-dependencies]
-# The pieces the tests of the benches and of the tooling share (`bench_runner::test_support`):
-#the root of the repository (`repository_root`) and the folder of a
+# The pieces the tests of the benches and of the tooling share (`bench_runner::test_support`,
+# `001-socle-du-moteur-et-reglages/amendements/107-le-dossier-d-un-essai-la-racine-du-depot-et-git-isole.md`): the root of the repository (`repository_root`) and the folder of a
 # test, removed at its end (`TestFolder`). The module also holds the lists of processes written
 # by a test (`process_list`), which these tests do not take.
 bench-runner = { path = "../../bench/shared", features = ["test-support"] }

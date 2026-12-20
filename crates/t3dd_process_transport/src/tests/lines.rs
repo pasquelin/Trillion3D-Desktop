@@ -1,6 +1,7 @@
 //! The error stream: its event lines passed as the call runs, the others kept only in its end; a
 //! line that is not text, a line too long; no allocation per line; under Unix, a stream held
-//! outside the tree, a drain bounded by what the pipe held, a pipe ended out of the set.
+//! outside the tree, a drain bounded by what the pipe held, a pipe ended out of the set
+//! (`001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md`, points 6 and 8).
 
 use core::num::NonZeroU32;
 use std::fs::File;

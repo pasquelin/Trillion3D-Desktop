@@ -1,4 +1,4 @@
-//! The targets of the modules that reload: a value of a
+//! The targets of the modules that reload (`001-socle-du-moteur-et-reglages/amendements/050-un-module-dit-qu-une-de-ses-ressources-est-rechargee.md`): a value of a
 //! setting of a module that takes effect at the reload of one of its resources waits, the module
 //! learns it (`RunningModule::settings_waiting`), makes its resource again and says it reloaded
 //! (`ModuleOpener::say_reloaded`); node S3 then says it to the settings, and the value runs from

@@ -1,4 +1,4 @@
-//! The ranks of a table of fixed capacity: which
+//! The ranks of a table of fixed capacity (`001-socle-du-moteur-et-reglages/amendements/032-deux-outils-communs-du-socle-demandes-par-gpu.md` point 2): which
 //! cases are free, without a lock, and without anything at the making that follows the capacity.
 //!
 //! **The form.** A counter of the fresh ranks, never taken before, which only rises, bounded by

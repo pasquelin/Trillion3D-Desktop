@@ -1576,7 +1576,7 @@ impl WindowScreen {
 
 /// Lets go the images `surface` holds, acquired and not presented, and gives how many: the one
 /// place the editor does it, after an image put off by a busy queue (`009-editeur`,
-/// point 4), through the bridge's `BridgeSurface::let_go_held`. The image
+/// point 4), through the bridge's `BridgeSurface::let_go_held` (`010-carte-graphique/amendements/037-lacher-les-seules-images-tenues.md`). The image
 /// of the newest update, the updates waiting and the generation of the surface are kept.
 ///
 /// Cost: one receive per image held, and one more. No allocation.

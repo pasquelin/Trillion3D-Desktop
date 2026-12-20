@@ -8,7 +8,7 @@
 //! `task.thread.class_refused`, `task.topology.changed`, `task.workers.changed`,
 //! `task.batch_overran`, `task.run.failed`, `task.graph.installed`, `task.worker_panicked`,
 //! `task.overflowed`, `task.step_overran`) by `TaskEvents`, the pump the facade calls at its
-//! service point.
+//! service point (`005-ordonnanceur-de-taches/amendements/025-l-ecriture-de-l5.md` point 5).
 //!
 //! An event carries fixed words (`t3dd_command::EVENT_PAYLOAD_WORDS`), never a text nor a
 //! heap: a name travels as the first bytes of the hash of its text; the client reads the rest
@@ -138,7 +138,7 @@ impl ThrottleEvents {
     }
 }
 
-/// A topic of the state of the scheduler the pump emits (§9), in the
+/// A topic of the state of the scheduler the pump emits (§9, `005-ordonnanceur-de-taches/amendements/025-l-ecriture-de-l5.md` point 5), in the
 /// order of its places.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum StateTopic {
@@ -174,7 +174,7 @@ static STATE_TOPICS: [(StateTopic, &TopicDecl); 10] = [
 impl StateTopic {
     /// Whether its events are spaced by `task.overflow_report_interval_ms`: overflows and
     /// overruns, which may come at every image. Spaced per topic, not per name: a table per
-    /// name would allocate.
+    /// name would allocate (`005-ordonnanceur-de-taches/amendements/025-l-ecriture-de-l5.md` point 13).
     const fn spaced(self) -> bool {
         matches!(
             self,
@@ -183,14 +183,14 @@ impl StateTopic {
     }
 }
 
-/// The pump of the topics of the state of the scheduler: the facade
+/// The pump of the topics of the state of the scheduler (`005-ordonnanceur-de-taches/amendements/025-l-ecriture-de-l5.md` point 5): the facade
 /// makes it once, after the freeze of the registry, and calls `observe` at each of its service
 /// points. For each topic it compares a counter of generations with the last one it saw: one
 /// atomic read per topic when nothing changed, no lock, no allocation. Changes that come
 /// together are told once, with the last one's words; the overflows and the overruns at most
 /// once per `task.overflow_report_interval_ms` each. It also writes to the journal the stacks
-/// of the panics captured since its last call, their symbols resolved here, off the frame.
-///The ends of the priming tasks — played by every thread counted,
+/// of the panics captured since its last call, their symbols resolved here, off the frame
+/// (`005-ordonnanceur-de-taches/amendements/025-l-ecriture-de-l5.md` point 13). The ends of the priming tasks — played by every thread counted,
 /// failed — are told once each: one read of a counter while none waits (§3.11).
 pub struct TaskEvents {
     topics: [Option<TopicId>; STATE_TOPICS.len()],
@@ -226,7 +226,7 @@ impl TaskEvents {
         // The stacks are resolved only where no image and no run of a frame band is in flight:
         // the standard library takes for it the lock its capture takes. A run of the background
         // does not delay them: a worker of service that panics meanwhile waits for one stack at
-        // most. Seen only once every one is written.
+        // most (`005-ordonnanceur-de-taches/amendements/025-l-ecriture-de-l5.md` point 15). Seen only once every one is written.
         let kept = shared.signals.stacks_kept();
         if kept != self.stacks_seen
             && write_panic_stacks(scheduler, || stacks_may_resolve(shared)) == StacksLeft::None
@@ -553,7 +553,7 @@ impl Scheduler {
 /// them.
 pub const WORKER_PANIC_PLACE: usize = 0;
 /// Fixed (format): see `WORKER_PANIC_PLACE`. The family is the rank of the family of the worker,
-/// or `PREPARATION_FAMILY_WORD` for a helper of preparation.
+/// or `PREPARATION_FAMILY_WORD` for a helper of preparation (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md`).
 pub const WORKER_PANIC_FAMILY: usize = 1;
 /// Fixed (format): see `WORKER_PANIC_PLACE`.
 pub const WORKER_PANIC_ORIGIN: usize = 2;
@@ -612,7 +612,8 @@ fn state_words(scheduler: &Scheduler, topic: StateTopic, count: u64, word: u64) 
             [u64::from(place), u64::from(class), count, 0, 0, 0]
         }
         StateTopic::Signal(Signal::WorkersChanged) => {
-            // `{frame, service, blocking allowed, changes, waited}` (the waited workers).
+            // `{frame, service, blocking allowed, changes, waited}` (the waited workers,
+            // `005-ordonnanceur-de-taches/amendements/042-les-commandes-declarees-interactive-ont-leur-ouvrier.md` point 16).
             let [frame, service] = t3dd_base::pair_of_word(word);
             let counts = scheduler.worker_counts();
             [

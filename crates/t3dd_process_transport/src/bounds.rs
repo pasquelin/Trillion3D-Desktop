@@ -1,5 +1,5 @@
-//! The bounds of the settings that the programs taking the transport declare, written once here,
-//!and the names of the structure of the
+//! The bounds of the settings that the programs taking the transport declare, written once here
+//! (`001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md`, point 14), and the names of the structure of the
 //! transport; under the option `runs`, the bounds of the one-shot launches (`007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md`, point 8
 //! (j)), written the same way.
 //!
@@ -94,8 +94,8 @@ pub(crate) const OUTPUT_NAME_TRIES: u32 = 64;
 /// Fixed (structure): under Windows, how long after the end of the leader the end of the error
 /// stream is awaited at least, whatever the deadline: after the last signal to the job, the pipe
 /// ends in a few milliseconds, the stop of a job being asynchronous; five seconds leave room to a
-/// loaded machine, and bound the wait of a call whose stream a holder outside the job keeps.
-///It plays only after a call stopped or ended,
+/// loaded machine, and bound the wait of a call whose stream a holder outside the job keeps
+/// (`001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md`, point 8). It plays only after a call stopped or ended,
 /// nothing a person tunes.
 #[cfg(all(windows, feature = "provider"))]
 pub(crate) const STREAM_END_WAIT: Duration = Duration::from_secs(5);

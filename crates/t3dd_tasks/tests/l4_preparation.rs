@@ -1,4 +1,4 @@
-//! The window of preparation and its helpers (lot
+//! The window of preparation and its helpers (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md`, lot
 //! `taches-pret-de-preparation`): while a window is open, the steps of the jobs declared
 //! « preparation » are taken by the helpers of preparation besides the workers of service, every
 //! hardware thread at the screen of loading; the helpers take nothing else, never a node nor a
@@ -534,7 +534,7 @@ fn helper_class_is_never_above_service() {
 }
 
 /// A job of preparation whose fall panics, once its step ended: the job ends in fault, the helper
-/// that played it goes on, and the stop finds every helper gone. Fault
+/// that played it goes on, and the stop finds every helper gone (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md` point 1). Fault
 /// planted before it: the fall outside any catch — the helper died with its place held, the job
 /// never ended, and the stop waited for it forever.
 #[test]
@@ -589,7 +589,7 @@ fn a_panic_in_a_helper_is_taken_up_and_the_stop_ends() {
 }
 
 /// A step of preparation a person waits for goes to the waited workers while no helper may take
-/// it under the rule in force — in play at `off` —. Fault planted before
+/// it under the rule in force — in play at `off` — (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md` point 2). Fault planted before
 /// it: any open window sent it to the shelf of preparation, the waited workers lost.
 #[test]
 fn a_waited_step_keeps_its_waited_workers_while_no_helper_takes_it() {
@@ -635,7 +635,7 @@ const UNWAITED_PER_ROUND: u64 = 6;
 /// While helpers may take them (`H > 0`), the steps a person waits for go to the waited worker
 /// when it is free, the helpers free beside it: the helpers add width, they take nothing from it,
 /// and a step a person waits for never runs at the lowest priority while a waited worker can
-/// take it (round 5 point 1). Its wait before its start is dated
+/// take it (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md` point 2, round 5 point 1). Its wait before its start is dated
 /// (`waited_start_delay_ns_max`, round 5 point 7). Fault planted before it: the helpers took the
 /// shelf of the waited steps first, and a woken helper raced the waited worker for it; the token
 /// of that shelf was not dated.
@@ -692,7 +692,7 @@ fn a_waited_step_goes_to_its_waited_worker_beside_the_helpers() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// Openings and applications at once never make two helpers in one place.
+/// Openings and applications at once never make two helpers in one place (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md` point 4).
 /// Fault planted before it: a place read free, then taken without an exchange.
 #[test]
 fn births_at_once_never_share_a_place() {
@@ -728,7 +728,7 @@ fn births_at_once_never_share_a_place() {
 }
 
 /// A class of the screen of loading changed during a window: the set is born again at its new
-/// class, though its old helpers held the places. Fault planted before
+/// class, though its old helpers held the places (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md` point 7). Fault planted before
 /// it: the new set, its places held, was never born.
 #[test]
 fn a_class_changed_in_a_window_makes_the_set_again() {
@@ -754,7 +754,7 @@ fn a_class_changed_in_a_window_makes_the_set_again() {
 }
 
 /// A class of preparation or of play above the class of the workers of service resolved — none
-/// written: the rule of the host — is refused.
+/// written: the rule of the host — is refused (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md` point 10).
 /// Fault planted: the classes judged only against a class of service written, none written here,
 /// every class taken.
 #[test]
@@ -778,7 +778,7 @@ fn preparation_classes_are_judged_against_the_service_resolved() {
 }
 
 /// The last close forgets the tracks that played: the next window takes the rule of the screen
-/// of loading.
+/// of loading (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md` point 11).
 /// Fault planted: the tracks kept from window to window, the next one starting in the rule of play.
 #[test]
 fn the_last_close_forgets_the_tracks() {
@@ -796,7 +796,7 @@ fn the_last_close_forgets_the_tracks() {
 }
 
 /// A step of preparation that asks, from a helper, to attach its thread is refused: a helper never
-/// waits nor is attached, as a worker. Fault planted before it: the helper was not
+/// waits nor is attached, as a worker (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md`). Fault planted before it: the helper was not
 /// marked, and the attach was taken.
 #[test]
 fn a_helper_refuses_an_attach_from_its_step() {
@@ -846,12 +846,12 @@ fn a_helper_refuses_an_attach_from_its_step() {
 }
 
 /// A class of the screen of loading raised is never posed on a living helper: the set is born
-/// again, its new helpers at the new class, the old ones gone (`a_helper_never_raises_its_priority`).
-///Fault planted: a helper that posed the new class on itself would keep
+/// again, its new helpers at the new class, the old ones gone (`a_helper_never_raises_its_priority`,
+/// `005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 4 (a)). Fault planted: a helper that posed the new class on itself would keep
 /// its place and its record, the set never born again.
 ///
 /// The old helpers leave at their own class: never the lowest here, which a loaded machine may
-/// keep off the cores longer than the bound of a wait — what the test reads is the
+/// keep off the cores longer than the bound of a wait (`005-ordonnanceur-de-taches/amendements/081-aucun-travail-de-preparation-ne-depend-d-un-fil-plus-bas.md`) — what the test reads is the
 /// set born again, not how long the system starves its lowest class.
 #[test]
 fn a_helper_never_raises_its_priority() {
@@ -883,7 +883,7 @@ fn a_helper_never_raises_its_priority() {
 }
 
 /// Under the pressure `critical`, the helpers take nothing: every step of preparation goes to the
-/// worker of service, one at a time (`helpers_stop_under_critical_pressure`
+/// worker of service, one at a time (`helpers_stop_under_critical_pressure`, `005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 6
 /// (c)). Fault planted: `H` kept at `critical`, the helpers would take the steps while the worker
 /// of service is held.
 #[test]

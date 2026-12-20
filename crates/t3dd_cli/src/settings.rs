@@ -1,4 +1,4 @@
-//! The settings of the tool (docs/design/commandes.md §9.4):
+//! The settings of the tool (docs/design/commandes.md §9.4; `001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md` point 14):
 //! `cli.*`, how the terminal writes and how long it waits, and `cli.provider.*`, the transport of
 //! the providers outside the tool. Declared here, by the derivation of `t3dd_settings`, each
 //! default and each bound written once; their sources are those of the tool: the default, the
