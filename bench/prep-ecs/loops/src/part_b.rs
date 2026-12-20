@@ -8,7 +8,7 @@ use crate::fields;
 use crate::kernel::{Case, IntegrationCheck, Kernel, Metric, sampled_ranks};
 use crate::part_a::{self, Forms, T1Form, t1_position};
 use crate::t1::{self, ChunkRule, Handle};
-use crate::worlds::Shape;
+use crate::worlds::{self, Shape};
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::time::{Duration, Instant};
@@ -465,7 +465,7 @@ pub fn marking_cases(
             op: fields::B2,
             n,
             candidate: fields::T1,
-            form: format!("{}@{}%", form.name(), fraction * 100.0),
+            form: format!("{}@{}", form.name(), worlds::percent(fraction)),
             how: if form == Writing::EnabledRuns {
                 "reference loops over the chunks of the witness, a tracked slice per run of rows switched on, the toggles on exactly for the moving rows (the best case of the form); the reader skips store, column and chunk by their versions, then reads the row marks"
             } else {

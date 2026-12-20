@@ -29,9 +29,23 @@ pub trait Task: Send + Sync {
     fn run(&self, worker: usize, workers: usize);
 }
 
+/// Tells the caller that a worker is gone when a task of its panicked: without it the caller,
+/// whose channel the other workers keep open, would wait for an answer that never comes. Only a
+/// build that unwinds (the tests) sees it; the measured one aborts (`panic = "abort"`).
+struct ToldWhenPanicking(SyncSender<bool>);
+
+impl Drop for ToldWhenPanicking {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let _ = self.0.send(false);
+        }
+    }
+}
+
 pub struct Pool {
     senders: Vec<SyncSender<Arc<dyn Task>>>,
-    done: Receiver<()>,
+    /// One answer per worker and per dispatch: true once it ran the task, false when it panicked.
+    done: Receiver<bool>,
     threads: Vec<JoinHandle<()>>,
 }
 
@@ -49,6 +63,10 @@ impl Pool {
             let thread = std::thread::Builder::new()
                 .name(format!("prep-ecs-worker-{rank}"))
                 .spawn(move || {
+                    // Declared before the queue, so dropped after it: a worker told gone takes
+                    // no task any more.
+                    let _told = ToldWhenPanicking(done_tx.clone());
+                    let rx = rx;
                     if let Some(classes) = classes {
                         classes.pose_and_read();
                     }
@@ -57,7 +75,7 @@ impl Pool {
                         // Released before the caller is told, so that it holds the only
                         // reference once every worker has answered.
                         drop(task);
-                        if done_tx.send(()).is_err() {
+                        if done_tx.send(true).is_err() {
                             break;
                         }
                     }
@@ -75,12 +93,16 @@ impl Pool {
 
     /// Runs `task` on every worker and waits for all of them; false if a worker is gone.
     pub fn run(&self, task: &Arc<dyn Task>) -> bool {
-        for sender in &self.senders {
-            if sender.send(Arc::clone(task)).is_err() {
-                return false;
-            }
-        }
-        (0..self.senders.len()).all(|_| self.done.recv().is_ok())
+        let taken = self
+            .senders
+            .iter()
+            .filter(|sender| sender.send(Arc::clone(task)).is_ok())
+            .count();
+        // Every answer is read, a failure or not: none is left for the next dispatch.
+        let ran = (0..taken)
+            .filter(|_| matches!(self.done.recv(), Ok(true)))
+            .count();
+        ran == self.senders.len()
     }
 }
 
@@ -111,6 +133,30 @@ mod tests {
     fn a_value_on_its_line_fills_it() {
         assert_eq!(align_of::<CacheLine<u8>>(), 128);
         assert_eq!(size_of::<CacheLine<[u8; 80]>>(), 128);
+    }
+
+    /// A task that panics on one worker.
+    struct PanicsOn(usize);
+    impl Task for PanicsOn {
+        fn run(&self, worker: usize, _: usize) {
+            assert_ne!(worker, self.0, "the panic this test asks for");
+        }
+    }
+
+    #[test]
+    fn a_worker_that_panics_is_told_and_never_waited_for() {
+        let (told, answer) = sync_channel(1);
+        // On a thread of its own: a dispatch that waits forever fails the test.
+        let dispatches = std::thread::spawn(move || {
+            let Ok(pool) = Pool::new(3, None) else { return };
+            let task: Arc<dyn Task> = Arc::new(PanicsOn(1));
+            let ran = [pool.run(&task), pool.run(&task), pool.run(&task)];
+            drop(pool);
+            let _ = told.send(ran);
+        });
+        let ran = answer.recv_timeout(std::time::Duration::from_secs(60));
+        assert_eq!(ran, Ok([false; 3]));
+        assert!(dispatches.join().is_ok());
     }
 
     #[test]

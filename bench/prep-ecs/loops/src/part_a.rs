@@ -1370,7 +1370,7 @@ pub fn change_detection_cases(
         |candidate: &'static str, form: &str, how: &'static str, kernel: Box<dyn Kernel>| {
             cases.push(group.case(
                 candidate,
-                format!("{form}@{}%", fraction * 100.0),
+                format!("{form}@{}", worlds::percent(fraction)),
                 how,
                 kernel,
             ));
