@@ -93,11 +93,14 @@ fn read(bytes: Vec<u8>) -> Result<(Head, String), String> {
     let (line, text) = hashed.split_once('\n').ok_or_else(cut)?;
     let head: serde_json::Value = serde_json::from_str(line).map_err(|error| error.to_string())?;
     let path = |name: &str| head[name].as_str().map(PathBuf::from);
-    let part = |place: usize| head["stamp"][place].as_u64();
     let stamp = || {
+        let [seconds, nanoseconds, bytes] = head["stamp"].as_array()?.as_slice() else {
+            return None;
+        };
+        let nanoseconds = u32::try_from(nanoseconds.as_u64()?).ok()?;
         Some(Stamp {
-            written: Duration::new(part(0)?, u32::try_from(part(1)?).ok()?),
-            bytes: part(2)?,
+            written: Duration::new(seconds.as_u64()?, nanoseconds),
+            bytes: bytes.as_u64()?,
         })
     };
     let read = Head {
