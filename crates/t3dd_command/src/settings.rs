@@ -150,6 +150,9 @@ pub mod defaults {
     pub const GESTURE_MAX_OPEN: u32 = 8;
     /// Setting default (history.max_steps): the true bound is in bytes.
     pub const HISTORY_MAX_STEPS: u32 = 1000;
+    /// Setting default (history.max_slices): about half an hour of steps at sixty per second,
+    /// far past what an undo that ends takes.
+    pub const HISTORY_MAX_SLICES: u32 = 100_000;
     /// Setting default (history.max_bytes): 64 MiB per document.
     pub const HISTORY_MAX_BYTES: u64 = 64 * MIB;
     /// Setting default (history.total_memory_permille): the share of the memory allowed to
@@ -280,6 +283,8 @@ pub mod names {
     pub const HISTORY_MAX_BYTES: &str = "history.max_bytes";
     /// `history.max_steps`.
     pub const HISTORY_MAX_STEPS: &str = "history.max_steps";
+    /// `history.max_slices`.
+    pub const HISTORY_MAX_SLICES: &str = "history.max_slices";
     /// `history.max_total_bytes`.
     pub const HISTORY_MAX_TOTAL_BYTES: &str = "history.max_total_bytes";
     /// `job.checkpoint_dir`.
@@ -406,6 +411,10 @@ pub mod bounds {
     pub const HISTORY_MAX_STEPS_LEAST: u32 = 1;
     /// Setting bound (history.max_steps): the most steps per document.
     pub const HISTORY_MAX_STEPS_MOST: u32 = 1_000_000;
+    /// Setting bound (history.max_slices): an undo cut in a thousand slices still ends.
+    pub const HISTORY_MAX_SLICES_LEAST: u32 = 1_000;
+    /// Setting bound (history.max_slices): months of steps.
+    pub const HISTORY_MAX_SLICES_MOST: u32 = 1_000_000_000;
     /// Setting bound (history.max_bytes): 1 MiB per document.
     pub const HISTORY_MAX_BYTES_LEAST: u64 = MIB;
     /// Setting bound (history.max_bytes): 16 GiB per document.
@@ -705,6 +714,8 @@ pub struct CommandSettingsValues {
     pub gesture_max_open: u32,
     /// `history.max_steps`.
     pub history_max_steps: u32,
+    /// `history.max_slices`.
+    pub history_max_slices: u32,
     /// `history.max_bytes`.
     pub history_max_bytes: u64,
     /// `history.max_total_bytes`.
@@ -774,6 +785,7 @@ impl CommandSettingsValues {
             gesture_max_duration_ms: defaults::GESTURE_MAX_DURATION_MS,
             gesture_max_open: defaults::GESTURE_MAX_OPEN,
             history_max_steps: defaults::HISTORY_MAX_STEPS,
+            history_max_slices: defaults::HISTORY_MAX_SLICES,
             history_max_bytes: defaults::HISTORY_MAX_BYTES,
             history_max_total_bytes: history_total_bytes_rule(
                 memory_allowed_bytes,
@@ -992,6 +1004,12 @@ impl CommandSettingsValues {
                 wide(b::HISTORY_MAX_STEPS_MOST),
             ),
             (
+                n::HISTORY_MAX_SLICES,
+                wide(self.history_max_slices),
+                wide(b::HISTORY_MAX_SLICES_LEAST),
+                wide(b::HISTORY_MAX_SLICES_MOST),
+            ),
+            (
                 n::HISTORY_MAX_BYTES,
                 self.history_max_bytes,
                 b::HISTORY_MAX_BYTES_LEAST,
@@ -1201,6 +1219,7 @@ impl CommandSettingsChanged {
             gesture_max_duration_ms,
             gesture_max_open,
             history_max_steps,
+            history_max_slices,
             history_max_bytes,
             history_max_total_bytes,
             session_calls_capacity,
@@ -1323,6 +1342,10 @@ impl CommandSettingsChanged {
                 F::HistoryMaxSteps,
             ),
             (
+                *history_max_slices != after.history_max_slices,
+                F::HistoryMaxSlices,
+            ),
+            (
                 *history_max_bytes != after.history_max_bytes,
                 F::HistoryMaxBytes,
             ),
@@ -1419,6 +1442,8 @@ pub enum SettingField {
     GestureMaxOpen,
     /// `history.max_steps`.
     HistoryMaxSteps,
+    /// `history.max_slices`.
+    HistoryMaxSlices,
     /// `history.max_bytes`.
     HistoryMaxBytes,
     /// `history.max_total_bytes`.
@@ -1474,7 +1499,7 @@ pub enum SettingField {
 impl SettingField {
     /// Fixed (structure): every field, in the order of its rank, one bit each in
     /// `CommandSettingsChanged`: the bits of `CommandSettingsChanged::ALL`.
-    pub const ALL: [SettingField; 44] = [
+    pub const ALL: [SettingField; 45] = [
         Self::InboundCapacity,
         Self::OutboundCapacity,
         Self::Suggestions,
@@ -1494,6 +1519,7 @@ impl SettingField {
         Self::GestureMaxDurationMs,
         Self::GestureMaxOpen,
         Self::HistoryMaxSteps,
+        Self::HistoryMaxSlices,
         Self::HistoryMaxBytes,
         Self::HistoryMaxTotalBytes,
         Self::SessionCallsCapacity,
@@ -1703,6 +1729,7 @@ pub(crate) struct LiveSettings {
     pub(crate) gesture_max_duration_ms: AtomicU32,
     pub(crate) gesture_max_open: AtomicU32,
     pub(crate) history_max_steps: AtomicU32,
+    pub(crate) history_max_slices: AtomicU32,
     pub(crate) history_max_bytes: AtomicU64,
     pub(crate) history_max_total_bytes: AtomicU64,
     pub(crate) session_calls_capacity: AtomicU32,
@@ -1750,6 +1777,7 @@ impl LiveSettings {
             gesture_max_duration_ms: AtomicU32::new(0),
             gesture_max_open: AtomicU32::new(0),
             history_max_steps: AtomicU32::new(0),
+            history_max_slices: AtomicU32::new(0),
             history_max_bytes: AtomicU64::new(0),
             history_max_total_bytes: AtomicU64::new(0),
             session_calls_capacity: AtomicU32::new(0),
@@ -1891,6 +1919,11 @@ impl LiveSettings {
                 F::HistoryMaxSteps,
                 &self.history_max_steps,
                 values.history_max_steps,
+            ),
+            (
+                F::HistoryMaxSlices,
+                &self.history_max_slices,
+                values.history_max_slices,
             ),
             (
                 F::SessionCallsCapacity,
@@ -2126,6 +2159,9 @@ mod tests {
         }),
         (SettingField::GestureMaxOpen, |v| v.gesture_max_open += 1),
         (SettingField::HistoryMaxSteps, |v| v.history_max_steps += 1),
+        (SettingField::HistoryMaxSlices, |v| {
+            v.history_max_slices += 1
+        }),
         (SettingField::HistoryMaxBytes, |v| v.history_max_bytes += 1),
         (SettingField::HistoryMaxTotalBytes, |v| {
             v.history_max_total_bytes += 1
@@ -2186,7 +2222,8 @@ mod tests {
             F::ConfirmationMaxPending => F::GestureMaxDurationMs,
             F::GestureMaxDurationMs => F::GestureMaxOpen,
             F::GestureMaxOpen => F::HistoryMaxSteps,
-            F::HistoryMaxSteps => F::HistoryMaxBytes,
+            F::HistoryMaxSteps => F::HistoryMaxSlices,
+            F::HistoryMaxSlices => F::HistoryMaxBytes,
             F::HistoryMaxBytes => F::HistoryMaxTotalBytes,
             F::HistoryMaxTotalBytes => F::SessionCallsCapacity,
             F::SessionCallsCapacity => F::SessionCallsFile,

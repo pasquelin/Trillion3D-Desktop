@@ -40,9 +40,9 @@ pub struct UndoCtx {
     /// The step of the boundary.
     pub tick: TickIndex,
     /// The slice: 0 for the first call, then one more at each boundary the entry answered
-    /// `Continue` before. Each slice puts back one byte at least of what the entry holds: an
-    /// entry that goes on past `UndoEntry::bytes` slices never ends, and its step fails
-    /// (`history.step_failed`).
+    /// `Continue` before. An entry that still goes on after `history.max_slices` slices is
+    /// taken for one that never ends: its step fails (`history.step_failed`). The bytes it
+    /// announces (`UndoEntry::bytes`) do not count there.
     pub slice: u32,
 }
 
@@ -285,6 +285,8 @@ fn keys_overlap(first: &[ChangeKey], second: &[ChangeKey]) -> bool {
 pub struct HistoryBounds {
     /// `history.max_steps`.
     pub max_steps: u32,
+    /// `history.max_slices`.
+    pub max_slices: u32,
     /// `history.max_bytes`.
     pub max_bytes: u64,
 }
@@ -510,12 +512,14 @@ pub struct HistoryStore {
 
 impl HistoryStore {
     /// An empty store under `bounds`. They come checked, each in the range of its setting
-    /// (`history.max_steps`, `history.max_bytes`: the registry of settings judges; checked
+    /// (`history.max_steps`, `history.max_slices`, `history.max_bytes`: the registry of settings judges; checked
     /// in a debug build).
     pub fn new(bounds: HistoryBounds) -> Self {
         use crate::settings::bounds as b;
         debug_assert!(
             (b::HISTORY_MAX_STEPS_LEAST..=b::HISTORY_MAX_STEPS_MOST).contains(&bounds.max_steps)
+                && (b::HISTORY_MAX_SLICES_LEAST..=b::HISTORY_MAX_SLICES_MOST)
+                    .contains(&bounds.max_slices)
                 && (b::HISTORY_MAX_BYTES_LEAST..=b::HISTORY_MAX_BYTES_MOST)
                     .contains(&bounds.max_bytes),
             "the bounds of a history out of their ranges: {bounds:?}"
@@ -789,6 +793,7 @@ impl HistoryStore {
         tick: TickIndex,
         slices: bool,
     ) -> Result<HistoryOutcome, CommandError> {
+        let most = self.bounds.max_slices;
         let access = documents.get_mut(document).ok_or_else(unknown_document)?;
         let history = history_in(&mut self.documents, document).ok_or_else(unknown_document)?;
         // Every step checked before the first is undone: a refusal undoes nothing.
@@ -808,7 +813,7 @@ impl HistoryStore {
             let first = slice_of(slicing.as_ref(), document, step.number, true);
             let progress = run_slices(
                 |ctx| step.entry.revert(access, ctx),
-                step.entry.bytes(),
+                most,
                 tick,
                 first,
                 slices,
@@ -840,6 +845,7 @@ impl HistoryStore {
         documents: &mut OpenDocuments,
         tick: TickIndex,
     ) -> Result<HistoryOutcome, CommandError> {
+        let most = self.bounds.max_slices;
         let access = documents.get_mut(document).ok_or_else(unknown_document)?;
         let slicing = take_cut(&mut self.slicing, document, false)?;
         let history = history_in(&mut self.documents, document).ok_or_else(unknown_document)?;
@@ -848,7 +854,7 @@ impl HistoryStore {
             let first = slice_of(slicing.as_ref(), document, step.number, false);
             let progress = run_slices(
                 |ctx| step.entry.reapply(access, ctx),
-                step.entry.bytes(),
+                most,
                 tick,
                 first,
                 true,
@@ -1183,12 +1189,12 @@ fn slice_of(cut: Option<&Slicing>, document: DocumentId, step: StepNumber, undo:
 
 /// Runs an undo or a redo from slice `first`: one slice when `slices` (the next slice to
 /// run when it answers `Continue`), every slice to its end otherwise (`None`: done). A step
-/// of many slices stays one step. An entry of `bytes` that goes on past as many slices puts
-/// nothing back any more: its step fails, so that neither a boundary nor the documents it holds
+/// of many slices stays one step. An entry that still goes on after `most` slices
+/// (`history.max_slices`) is taken for one that never ends: its step fails, so that neither a boundary nor the documents it holds
 /// are ever kept by an entry that never ends.
 fn run_slices(
     mut slice: impl FnMut(&mut UndoCtx) -> Result<UndoProgress, CommandError>,
-    bytes: usize,
+    most: u32,
     tick: TickIndex,
     first: u32,
     slices: bool,
@@ -1199,16 +1205,16 @@ fn run_slices(
         if slice(&mut ctx)? == UndoProgress::Done {
             return Ok(None);
         }
+        ctx.slice += 1;
         if ctx.slice >= most {
             return Err(CommandError::new(
                 codes::STEP_FAILED,
                 t3dd_base::message!(
-                    "the step goes on past {most} slices, one for each byte it holds: it never ends",
+                    "the step still goes on after {most} slices (`history.max_slices`): it never ends",
                     most = most
                 ),
             ));
         }
-        ctx.slice += 1;
         if slices {
             return Ok(Some(ctx.slice));
         }

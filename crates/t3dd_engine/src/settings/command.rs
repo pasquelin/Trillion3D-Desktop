@@ -700,6 +700,13 @@ pub struct HistorySettings {
               sources = "project, user, session", writer = author)]
     pub max_steps: u32,
 
+    /// The slices of one undo or redo: one that still goes on after them never ends, and fails.
+    #[reflect(range(b::HISTORY_MAX_SLICES_LEAST..=b::HISTORY_MAX_SLICES_MOST), unit = "count(slices)")]
+    #[setting(default = d::HISTORY_MAX_SLICES, machine = none,
+              origin = "reasoning: half an hour of steps at sixty per second, far past an undo that ends",
+              sources = "project, user, session", writer = author)]
+    pub max_slices: u32,
+
     /// The bytes of the history of a document.
     #[reflect(range(b::HISTORY_MAX_BYTES_LEAST..=b::HISTORY_MAX_BYTES_MOST), unit = "bytes")]
     #[setting(default = d::HISTORY_MAX_BYTES, machine = none,
@@ -887,6 +894,7 @@ impl CommandCoreSettings {
             gesture_max_duration_ms: self.gesture.max_duration_ms,
             gesture_max_open: self.gesture.max_open,
             history_max_steps: self.history.max_steps,
+            history_max_slices: self.history.max_slices,
             history_max_bytes: self.history.max_bytes,
             history_max_total_bytes: self.history.max_total_bytes,
             session_calls_capacity: self.session.calls_capacity,
@@ -952,6 +960,7 @@ t3dd_base::named_below! {
     GestureSettings::MAX_OPEN_NAME => n::GESTURE_MAX_OPEN,
     HistorySettings::MAX_BYTES_NAME => n::HISTORY_MAX_BYTES,
     HistorySettings::MAX_STEPS_NAME => n::HISTORY_MAX_STEPS,
+    HistorySettings::MAX_SLICES_NAME => n::HISTORY_MAX_SLICES,
     HistorySettings::MAX_TOTAL_BYTES_NAME => n::HISTORY_MAX_TOTAL_BYTES,
     JobSettings::CHECKPOINT_DIR_NAME => n::JOB_CHECKPOINT_DIR,
     JobSettings::CHECKPOINT_KEPT_NAME => n::JOB_CHECKPOINT_KEPT,

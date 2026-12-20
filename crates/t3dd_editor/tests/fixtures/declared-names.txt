@@ -819,6 +819,7 @@ setting gpu.watch.metal_mode
 setting gpu.watch.metal_slice_us
 setting gpu.watch.thread_class
 setting history.max_bytes
+setting history.max_slices
 setting history.max_steps
 setting history.max_total_bytes
 setting history.total_memory_permille

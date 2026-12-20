@@ -1995,7 +1995,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     // Its calls rank after those of the step already ranked (the commands of the systems, a
     // boundary of a lot without a step); otherwise the ranks of the step start here.
     commands.ranks_of_step(registry, tick);
-    // `history.max_steps` and `history.max_bytes` changed: in force from this boundary.
+    // A bound of the histories (`history.*`) changed: in force from this boundary.
     if let Some(store) = steps.store() {
         let bounds = registry.history_bounds();
         if store.bounds() != bounds {
@@ -3422,6 +3422,7 @@ impl Registry {
     pub(crate) fn history_bounds(&self) -> crate::history::HistoryBounds {
         crate::history::HistoryBounds {
             max_steps: LiveSettings::get(&self.live.history_max_steps),
+            max_slices: LiveSettings::get(&self.live.history_max_slices),
             max_bytes: self.live.history_max_bytes.load(Ordering::Relaxed),
         }
     }

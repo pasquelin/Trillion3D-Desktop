@@ -57,6 +57,7 @@ fn set(documents: &mut OpenDocuments, id: DocumentId, to: i64) -> i64 {
 fn bounds() -> HistoryBounds {
     HistoryBounds {
         max_steps: 100,
+        max_slices: crate::settings::defaults::HISTORY_MAX_SLICES,
         max_bytes: 1 << 20,
     }
 }
@@ -256,6 +257,7 @@ fn tile_diff_entry_all_or_none() {
 fn bounds_trim_the_oldest_steps() -> Outcome {
     let mut store = HistoryStore::new(HistoryBounds {
         max_steps: 2,
+        max_slices: crate::settings::defaults::HISTORY_MAX_SLICES,
         max_bytes: 1 << 20,
     });
     let id = document(0);
@@ -282,6 +284,7 @@ fn bounds_trim_the_oldest_steps() -> Outcome {
 fn a_step_past_the_bound_moves_no_step() -> Outcome {
     let bounds = HistoryBounds {
         max_steps: 8,
+        max_slices: crate::settings::defaults::HISTORY_MAX_SLICES,
         max_bytes: 1 << 20,
     };
     let kept = usize::try_from(bounds.max_steps)? - 1;
@@ -318,6 +321,7 @@ fn a_step_past_the_bound_moves_no_step() -> Outcome {
 fn undo_and_redo_after_the_oldest_steps_left() -> Outcome {
     let mut store = HistoryStore::new(HistoryBounds {
         max_steps: 4,
+        max_slices: crate::settings::defaults::HISTORY_MAX_SLICES,
         max_bytes: 1 << 20,
     });
     let mut documents = OpenDocuments::default();
@@ -387,6 +391,7 @@ fn a_page_of_the_list_moves_no_step() -> Outcome {
     let mut track = Track::open(&registry, TrackId::MAIN)?;
     track.history = HistoryStore::new(HistoryBounds {
         max_steps: 4,
+        max_slices: crate::settings::defaults::HISTORY_MAX_SLICES,
         max_bytes: 1 << 20,
     });
     let id = document(0);
@@ -478,6 +483,7 @@ fn the_cursor_of_the_list_skips_no_step_when_the_oldest_leaves() -> Outcome {
     let mut track = Track::open(&registry, TrackId::MAIN)?;
     track.history = HistoryStore::new(HistoryBounds {
         max_steps: 4,
+        max_slices: crate::settings::defaults::HISTORY_MAX_SLICES,
         max_bytes: 1 << 20,
     });
     for seq in 0..10 {
@@ -862,6 +868,7 @@ fn a_document_back_at_its_saved_step_is_clean_after_a_clear_and_a_restore() -> O
 fn a_document_whose_first_steps_left_is_never_taken_for_the_one_never_edited() -> Outcome {
     let mut store = HistoryStore::new(HistoryBounds {
         max_steps: 2,
+        max_slices: crate::settings::defaults::HISTORY_MAX_SLICES,
         max_bytes: 1 << 20,
     });
     let mut documents = OpenDocuments::default();
@@ -892,6 +899,7 @@ fn a_clear_that_finds_nothing_keeps_the_steps_set_aside() -> Outcome {
 fn a_restore_keeps_the_history_under_its_bound_and_says_what_left() -> Outcome {
     let mut store = HistoryStore::new(HistoryBounds {
         max_steps: 4,
+        max_slices: crate::settings::defaults::HISTORY_MAX_SLICES,
         max_bytes: 1 << 20,
     });
     let mut documents = OpenDocuments::default();
@@ -958,6 +966,7 @@ fn a_restore_past_the_bound_announces_what_left() -> Outcome {
 fn steps_set_aside_go_before_one_that_followed_them() -> Outcome {
     let mut store = HistoryStore::new(HistoryBounds {
         max_steps: 2,
+        max_slices: crate::settings::defaults::HISTORY_MAX_SLICES,
         max_bytes: 1 << 20,
     });
     let mut documents = OpenDocuments::default();
@@ -1007,14 +1016,22 @@ fn the_steps_after_a_clear_or_a_restore_find_their_room() -> Outcome {
     Ok(())
 }
 
-/// An entry that never says it is done. Past `most` runs it panics: a test without the bound
-/// fails instead of running for ever.
-struct Endless {
+/// An entry that announces no byte and says it is done at its run `ends_at`, or never (`None`).
+/// Past `most` runs it panics: a test without the bound fails instead of running for ever.
+struct Sliced {
     runs: std::sync::atomic::AtomicU32,
     most: u32,
 }
 
-impl Endless {
+impl Sliced {
+    fn new(ends_at: Option<u32>, most: u32) -> Box<Self> {
+        Box::new(Self {
+            runs: 0.into(),
+            ends_at,
+            most,
+        })
+    }
+
     fn run(&self) -> Result<UndoProgress, CommandError> {
         let runs = self.runs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         assert!(runs <= self.most, "an entry without an end runs for ever");
@@ -1054,6 +1071,17 @@ impl UndoEntry for Endless {
     }
 }
 
+/// `one_document_open`, its history under the lowest `history.max_slices`.
+fn few_slices() -> (HistoryStore, OpenDocuments, DocumentId, u32) {
+    let (mut store, documents, id) = one_document_open();
+    let most = crate::settings::bounds::HISTORY_MAX_SLICES_LEAST;
+    store.set_bounds(HistoryBounds {
+        max_slices: most,
+        ..store.bounds()
+    });
+    (store, documents, id, most)
+}
+
 #[test]
 fn an_entry_that_never_ends_fails_its_step() -> Outcome {
     let endless = || {
@@ -1084,6 +1112,48 @@ fn an_entry_that_never_ends_fails_its_step() -> Outcome {
     };
     assert_eq!((failed.code(), boundaries), (codes::STEP_FAILED, 8));
     assert!(!store.is_sliced(id));
+    Ok(())
+}
+
+/// The bytes an entry announces say nothing of its slices: one that announces none ends at its
+/// last slice allowed, undone then redone.
+#[test]
+fn an_entry_of_no_byte_ends_at_its_last_slice() -> Outcome {
+    let (mut store, mut documents, id, most) = few_slices();
+    store.record(
+        &scope(1, StepGroup::Call),
+        id,
+        Sliced::new(Some(most), most),
+    )?;
+    for _ in 1..most {
+        assert!(
+            store
+                .undo(id, UndoRequest::Last, &mut documents, TickIndex(0))?
+                .unfinished
+        );
+    }
+    let done = store.undo(id, UndoRequest::Last, &mut documents, TickIndex(0))?;
+    assert_eq!((done.unfinished, done.steps.len()), (false, 1));
+    Ok(())
+}
+
+/// A restore during an undo cut between two boundaries would put steps under the one that goes
+/// on: refused, the reserve and the undo as they were.
+#[test]
+fn a_restore_waits_for_the_end_of_an_undo() -> Outcome {
+    let (mut store, mut documents, id, _) = few_slices();
+    store.record(&scope(1, StepGroup::Call), id, Sliced::new(Some(1), 1))?;
+    store.clear(id)?;
+    store.record(&scope(2, StepGroup::Call), id, Sliced::new(Some(2), 2))?;
+    let cut = store.undo(id, UndoRequest::Last, &mut documents, TickIndex(0))?;
+    assert!(cut.unfinished);
+    assert_eq!(
+        store.restore(id).err().map(|error| error.code()),
+        Some(codes::INVALID_STATE)
+    );
+    let done = store.undo(id, UndoRequest::Last, &mut documents, TickIndex(0))?;
+    assert_eq!((done.unfinished, done.steps.len()), (false, 1));
+    assert_eq!(store.restore(id)?.steps.len(), 1);
     Ok(())
 }
 

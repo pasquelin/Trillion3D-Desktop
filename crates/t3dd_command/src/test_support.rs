@@ -779,6 +779,7 @@ impl TestServiceLot {
             main,
             history: HistoryStore::new(HistoryBounds {
                 max_steps: bounds::HISTORY_MAX_STEPS_LEAST,
+                max_slices: crate::settings::defaults::HISTORY_MAX_SLICES,
                 max_bytes: bounds::HISTORY_MAX_BYTES_LEAST,
             }),
             global: registry.open_global().ok_or("the state of node S2 opens")?,

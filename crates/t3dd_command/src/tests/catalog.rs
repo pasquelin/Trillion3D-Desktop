@@ -362,6 +362,7 @@ fn commands_from_systems_run_on_the_world() -> Outcome {
         registry: &registry,
         history: HistoryStore::new(HistoryBounds {
             max_steps: crate::settings::bounds::HISTORY_MAX_STEPS_LEAST,
+            max_slices: crate::settings::defaults::HISTORY_MAX_SLICES,
             max_bytes: crate::settings::bounds::HISTORY_MAX_BYTES_LEAST,
         }),
         ids: t3dd_base::IdSource::new(t3dd_base::SessionSeed(1), 0)?,

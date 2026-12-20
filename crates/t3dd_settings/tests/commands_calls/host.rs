@@ -776,6 +776,7 @@ impl Host {
             world,
             history: HistoryStore::new(HistoryBounds {
                 max_steps: 100,
+                max_slices: t3dd_command::settings::defaults::HISTORY_MAX_SLICES,
                 max_bytes: 1 << 20,
             }),
             limits,

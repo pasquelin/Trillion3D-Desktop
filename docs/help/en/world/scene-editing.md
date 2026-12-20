@@ -62,6 +62,11 @@ them the oldest steps leave, and the answer of the command that caused it says s
 history drops a step that kept a removed subtree, the buffers of that subtree go back to the
 document for its next removal.
 
+The undo of a very large edit goes on over several steps of the engine, a slice at each; the
+document waits until it ends. It takes at most `history.max_slices` slices (100 000 by default):
+an undo that still goes on after them never ends, so it fails with `history.step_failed` and the
+document is free again. Raise the setting if an edit of yours really needs more.
+
 Not available yet: the world of the edit track follows an undo or a redo at the next edit of
 that document, not at once.
 
