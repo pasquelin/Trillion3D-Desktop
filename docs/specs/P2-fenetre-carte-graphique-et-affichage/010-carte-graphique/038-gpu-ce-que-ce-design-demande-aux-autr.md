@@ -119,7 +119,7 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
   la nommer ; nommée en attente, la commande est sautée et comptée (`gpu.not_resident_yet`) ; une
   vue de texture sur elle tient la texture neutre jusqu'au point de service suivant ; une vue de
   tampon sur elle est refusée (`gpu.not_resident_yet`, rien de pris) et se refait quand
-  `buffer_state` dit `Ready` (`002-boucle-d-image` A8, ligne 9, et ses retouches, ligne 18) ;
+  `buffer_state` dit `Ready` (`002-boucle-d-image/001-frame-sommaire-et-validation.md` A8, ligne 9, et ses retouches, ligne 18) ;
 - appeler `reserve_frame_pools` au début du graphe de chaque image, avant d'enregistrer, et, juste avant, `GpuDevice::claim_image_cases` avec la région de l'image (amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 212), et
   sauter l'image sur son refus (`gpu.pool_exhausted`, §3.10) ;
 - poser chaque coupure **à la frontière de la passe qui lit ou écrit** la ressource, du côté de
@@ -229,7 +229,7 @@ dépendance `rustversion` est à vérifier par `cargo deny` au premier lot de `t
 - (amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md), ligne 11) la **demande d'image du système** sert à `gpu` de deux façons : un
   réveil par `WakeHandle` pour obtenir un point de service quand une ressource de son allocation
   propre est créée au repos, et, au point de service qui a rendu une ressource prête, une demande
-  d'image. **Demande tenue** par `002-boucle-d-image` A13.91 (`002-boucle-d-image` A3, ligne 5) :
+  d'image. **Demande tenue** par `002-boucle-d-image/005-scene-immobile-et-latence.md` A13.91 (`002-boucle-d-image/001-frame-sommaire-et-validation.md` A3, ligne 5) :
   `ImageRequestHandle::request_all()`, appelée par `gpu-L3` au plus une fois par point de service
   qui a rendu une ressource prête ; la poignée vient de `FrameConductor::image_requests`, donnée au
   module à son installation, hors image ; l'image demandée porte `redraw` vrai sans pas neuf, et
@@ -240,7 +240,7 @@ dépendance `rustversion` est à vérifier par `cargo deny` au premier lot de `t
   la présentation) ; `FrameLoad::gpu_ns` et `PresentationClock::last_gpu_end` sont nourris par
   les portées de temps (§3.21) ; réponse à `frame.md` §6 : l'étage GPU n'utilise pas le port de
   fin des lots, dont la capacité ne change pas ;
-- *(ajout du 2026-12-02, amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 214 ; écrit par l'architecte, validé par DEC-233 après sa conformité)* le fil du conducteur, que `gpu` refuse pour ses attentes et ses soumissions hors image, est celui de son attache de rôle `Conductor` : rien à coder dans `t3dd_frame` ; **demande tenue** par `002-boucle-d-image` A27 ;
+- *(ajout du 2026-12-02, amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 214 ; écrit par l'architecte, validé par DEC-233 après sa conformité)* le fil du conducteur, que `gpu` refuse pour ses attentes et ses soumissions hors image, est celui de son attache de rôle `Conductor` : rien à coder dans `t3dd_frame` ; **demande tenue** par `002-boucle-d-image/001-frame-sommaire-et-validation.md` A27 ;
 - les voies « visibles de la carte graphique » des emplacements (P3) : la couche offre la
   mémoire `DeviceVisible` et `Upload` ; la forme reste à `renderer.md`.
 - *(ajouté le 2026-12-02, amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 218 (5) ; écrit par l'architecte en brouillon, sa
@@ -252,7 +252,7 @@ dépendance `rustversion` est à vérifier par `cargo deny` au premier lot de `t
   validation revient à l'agent qui conduit, DEC-233)* l'entrée de chaque image dit la génération
   de la place de son étage, `ImageInput::output_generation()`, à côté de `output()` : le temps de
   la carte se garde par sortie, et un étage neuf repris sur la place d'un étage retiré ne doit pas
-  hériter du sien. **Demande portée** par `002-boucle-d-image` A68 (brouillon), codée par
+  hériter du sien. **Demande portée** par `002-boucle-d-image/001-frame-sommaire-et-validation.md` A68 (brouillon), codée par
   `gpu-L7` dans `t3dd_frame` (`conductor/lot.rs`, `conductor/cycle.rs`).
 
 **`reglages.md`** (P1) : la ligne `gpu.*` des faits est remplie au §3.6 ; l'exemple de
@@ -274,7 +274,7 @@ vraies zones GPU se mesure ici (DEC-093), dans `bench/gpu-soumission` en build i
 étapes de `tools/check.sh` et l'ajouter à `.github/workflows/ci.yml` ; accepter que la seconde
 partie de `metal-pont-L1` écrive l'étape dans `tools/check.sh` et le profil `bridge-alloc` dans
 le `Cargo.toml` racine. Sur les machines hébergées, ses essais Metal disent « skipped ».
-**Demande tenue** par `workspace.md` amendement [`017-essais-d-allocation-des-crates-frontiere-de-la-carte`](../../P1-coeur-du-moteur/008-modules-et-compilation/amendements/017-essais-d-allocation-des-crates-frontiere-de-la-carte.md) (`002-boucle-d-image` A3, ligne 3) : la ligne de la table
+**Demande tenue** par `workspace.md` amendement [`017-essais-d-allocation-des-crates-frontiere-de-la-carte`](../../P1-coeur-du-moteur/008-modules-et-compilation/amendements/017-essais-d-allocation-des-crates-frontiere-de-la-carte.md) (`002-boucle-d-image/001-frame-sommaire-et-validation.md` A3, ligne 3) : la ligne de la table
 des étapes ; l'étape et le profil écrits par la seconde partie de `metal-pont-L1`, en dernier, dans
 un commit à part ; **la ligne de `.github/workflows/ci.yml` et celle de `--help` écrites par
 `levee-tooling`**, ou par `metal-pont-L1`, dans le même commit que l'étape, s'il fusionne après

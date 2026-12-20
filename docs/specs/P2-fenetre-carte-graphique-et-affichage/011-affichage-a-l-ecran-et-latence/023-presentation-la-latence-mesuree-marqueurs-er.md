@@ -96,7 +96,7 @@ Le contrat est celui que la spec dit bien fait (§13 : « a-t-on attendu ? ») :
 le sommeil de l'image, notre pilote ne dort pas en plus ; quand il ne le fait pas, le nôtre le fait.
 **Le fil du sommeil** : `LatencyAssist::sleep_before_input` est appelé par le fil de présentation
 de la sortie (`t3dd-present-<n>`), après le signal de l'écran et avant qu'il lève le drapeau de
-départ, jamais par un worker de frame, que `gpu.md` refuse (`gpu.wait_in_frame`, F31, `002-boucle-d-image` A1
+départ, jamais par un worker de frame, que `gpu.md` refuse (`gpu.wait_in_frame`, F31, `002-boucle-d-image/001-frame-sommaire-et-validation.md` A1
 ligne 15) ; ce fil est un fil dédié qui a le droit d'attendre (§3.6).
 **Les marqueurs sont posés toujours** (T-LAT-13), même chemin éteint : les mêmes points que
 `PacingMarkers` de `frame.md`, plus l'échantillon d'entrée (demande à `frame.md`, §13.6) et la
@@ -141,7 +141,7 @@ réplique sans accord explicite (T-XR-6 : un filtre de genre dans les enregistre
 `gaze_and_hands_never_logged`). La latence publiée va de la pose prédite à la soumission, jamais
 « du mouvement au photon » (T-XR-7).
 
-**OpenXR.** **Décidé** (question 8 (a) du §13.4, DEC-251) et **écrit par `gpu.md`** (`002-boucle-d-image` A7,
+**OpenXR.** **Décidé** (question 8 (a) du §13.4, DEC-251) et **écrit par `gpu.md`** (`002-boucle-d-image/001-frame-sommaire-et-validation.md` A7,
 §3.20 « la session d'un casque », F33) : la création de la session, sa liaison graphique et les
 chaînes d'images du runtime vivent dans les crates-frontière de Vulkan et de Direct3D 12 de
 `gpu.md`, avec leurs lignes d'audit ; `t3dd_openxr_bridge` ne garde que **le chargeur, l'instance
@@ -280,7 +280,7 @@ un outil sans fenêtre qui veut les manettes nomme leur chemin, et sous Windows 
 signal d'écran). **Ce minuteur est le signal de cet étage** : il suit le même protocole du repos
 que la fenêtre (§3.12 : `running`, `dated`, `paused`), le fil de présentation réveille le conducteur
 à chaque image due, et `PresentStage::next_due` y vaut `None` comme ailleurs ; **cet étage n'est donc
-pas un étage « à cadence propre qui suit `next_due` »** au sens de `002-boucle-d-image` A22.10
+pas un étage « à cadence propre qui suit `next_due` »** au sens de `002-boucle-d-image/005-scene-immobile-et-latence.md` A22.10
 (a) (3), qui ne vaut que pour un étage sans fil de présentation, comme l'étage d'essai de P1 ; une
 demande datée au repos y est servie par le minuteur en `dated`, à son heure (amendement [`012-gameinput-des-p2-pour-les-manettes-sous-windows`](amendements/012-gameinput-des-p2-pour-les-manettes-sous-windows.md), point 23).
 Les marqueurs s'y écrivent de même (heure d'affichage : celle de la fin GPU,

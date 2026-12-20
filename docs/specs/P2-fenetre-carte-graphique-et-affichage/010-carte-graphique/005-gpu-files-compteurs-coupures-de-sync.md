@@ -77,7 +77,7 @@ passes with consumer barriers*, fiches `MTLFence` et
   deux barrières ne se composent pas par un étage commun sans travail entre elles ; la frontière
   n'enchaîne donc jamais deux barrières pour en faire une. Les étages peuvent nommer des étages
   sans rapport avec l'encodeur courant (fiche lue). **Dans une passe** (une coupure entre deux
-  commandes d'une même passe ; amendement 5, ligne 1, après son contrôle) : **deux messages, la
+  commandes d'une même passe ; amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md), ligne 1, après son contrôle) : **deux messages, la
   passe restant ouverte**. D'abord la barrière de file, `barrierAfterQueueStages:beforeStages:` :
   « Encode a barrier that guarantees that any subsequent work you encode in the current command
   encoder that corresponds to the `beforeStages` stages doesn't proceed until Metal completes all
@@ -248,7 +248,7 @@ natif respecte une règle de l'API.
 - **Ce qu'il reçoit** *(amendement [`061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont`](amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md), G-R2)* : sous Metal, l'entrée passe par `submit_declared` (F18), dont `submit` est la forme sans rien de déclaré, une seule écriture de la soumission ; la table est réservée par `reserve_access_check` après l'ouverture, avant toute création (F2). `submit` (F18) prend, pour chaque passe de chaque lot, la liste de ses
   **accès déclarés** (rang de la ressource, étages, accès, lecture ou écriture), les coupures
   posées à la frontière de cette passe et les attentes de l'envoi. `t3dd_gpu` remplit cette
-  liste à partir de l'en-tête des bandes (`gpu-L5`, amendement 10 ligne 222 (9)).
+  liste à partir de l'en-tête des bandes (`gpu-L5`, amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 222 (9)).
 - **Ce qu'il garde, par ressource : un enregistrement d'accès.**
   - **Le dernier écrivain** : sa file logique, la valeur soumise de son lot, ses étages et ses
     accès. *(amendement [`064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61`](amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md), ligne 3)* : sous Metal, les étages et accès de ses écritures, et, à

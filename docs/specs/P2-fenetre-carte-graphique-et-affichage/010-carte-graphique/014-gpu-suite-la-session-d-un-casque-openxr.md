@@ -95,7 +95,7 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
      ces chaînes, il donne pose, champ et rectangle de chaque vue) ; les deux appels prennent le
      **jeton de soumission de la file principale** (invariant 6), comme une soumission ; tenu,
      l'appel est refusé par `gpu.queue_busy` sans rien faire, et l'appelant le refait sur son fil
-     (`t3dd-xr-frame`, jamais un worker de frame). **La reprise** (retouches de l'amendement 7) :
+     (`t3dd-xr-frame`, jamais un worker de frame). **La reprise** (retouches de l'amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md)) :
      le jeton n'est tenu que le temps de l'appel natif d'une soumission, sans aucune attente
      dedans (invariant 6) ; l'appelant cède donc son tour (`std::thread::yield_now`, sans
      sommeil ni verrou) et refait l'appel, jusqu'à une borne qu'il tient de l'échéance que le

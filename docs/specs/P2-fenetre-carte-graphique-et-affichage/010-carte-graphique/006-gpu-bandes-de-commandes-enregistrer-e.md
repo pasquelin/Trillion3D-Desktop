@@ -64,7 +64,7 @@ commande, la compte et le dit (`gpu.stale_handle`, `gpu.use_after_destroy`), jam
 invalide. Le seul appel virtuel est celui de la réalisation, **un par bloc**. Chaque worker a
 ses réservoirs natifs par image en vol (Vulkan : réserve de command buffers ; Direct3D 12 :
 allocateur de listes ; Metal 4 : allocateur de commandes) dans un `WorkerLocal` de
-l'ordonnanceur : aucun verrou. *(Précisé le 2026-12-02, amendement 10 ligne 218 ; écrit par
+l'ordonnanceur : aucun verrou. *(Précisé le 2026-12-02, amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 218 ; écrit par
 l'architecte, validé par DEC-233 après sa conformité : pour les
 réserves d'image, le « worker » se lit « la part j du nœud » ; la réserve d'un bloc est la case
 (r, j) de sa file, r la région de l'image, j le rang de la part qu'`encode` reçoit (la façon dont

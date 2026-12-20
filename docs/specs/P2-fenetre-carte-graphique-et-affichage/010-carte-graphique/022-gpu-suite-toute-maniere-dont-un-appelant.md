@@ -65,7 +65,7 @@ la bibliothèque Vulkan). Leur confiance tient à leur génération depuis la so
 l'API et à leur usage large.
 
 
-**L'option `hold-on-gpu` de `t3dd_metal_bridge` (amendement 30 ligne 6, report du amendement [`032-transcription-ce-que-les-sections-15-25-a-15-31-ont-arrete`](amendements/032-transcription-ce-que-les-sections-15-25-a-15-31-ont-arrete.md)).** Une option de crate
+**L'option `hold-on-gpu` de `t3dd_metal_bridge` (amendement [`030-l-essai-presents-alone-give-their-reserves-back-sur-la-carte`](amendements/030-l-essai-presents-alone-give-their-reserves-back-sur-la-carte.md) ligne 6, report du amendement [`032-transcription-ce-que-les-sections-15-25-a-15-31-ont-arrete`](amendements/032-transcription-ce-que-les-sections-15-25-a-15-31-ont-arrete.md)).** Une option de crate
 réservée aux essais des autres crates, sans dépendance : elle ouvre le frein qui retient un lot sur la carte
 (`NativeBatch::hold_until_released(&BridgeDevice) -> Result<GpuHold, BridgeError>`, `GpuHold::release`, lâché aussi
 à la destruction de `GpuHold` ; le frein s'écrit une seule fois, `hold_event`, qui rend `BridgeError::NativeRefused`
