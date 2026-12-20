@@ -1429,6 +1429,36 @@ fn a_group_undo_refused_on_its_way_frees_the_document_cut() -> Outcome {
     Ok(())
 }
 
+/// A group put back whose step cut cannot be redone: the failure names the document still undone
+/// before it, as well as the one halfway.
+#[test]
+fn a_group_not_put_back_names_what_stays_undone() -> Outcome {
+    let (mut store, mut documents, first, most) = few_slices();
+    let second = document(1);
+    open(&mut documents, second);
+    let group = StepGroup::Batch(BatchId(1));
+    let (before, after) = (0, 5);
+    let quick = crate::tests::SetValue { before, after };
+    store.record(&scope(1, group), first, Box::new(quick))?;
+    store.record(&scope(1, group), second, Sliced::new(None, 1 + most))?;
+    let undo = UndoRequest::Group(group);
+    assert!(
+        store
+            .undo(first, undo, &mut documents, TickIndex(0))?
+            .unfinished
+    );
+    let by = scope(9, StepGroup::Call).invocation;
+    store.claim_cut(by);
+    let failed = store
+        .put_back(by, &mut documents, TickIndex(0))
+        .err()
+        .ok_or("the step goes on without end")?;
+    assert_eq!(failed.steps, [(first, StepNumber(1))]);
+    assert_eq!(failed.halfway, [(second, StepNumber(1))]);
+    assert!(!store.is_sliced(second));
+    Ok(())
+}
+
 /// A step left halfway then dropped by a new edit takes no place any more; its part stays in the
 /// document, which is still not at what was saved before.
 #[test]

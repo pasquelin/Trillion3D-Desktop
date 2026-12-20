@@ -914,10 +914,7 @@ impl HistoryStore {
             history
                 .last_applied_step()
                 .is_some_and(|step| step.group != group)
-                && history
-                    .steps
-                    .range(..history.applied)
-                    .any(|step| step.group == group)
+                && history.holds_group(group)
         });
         if covered {
             return Err(selective_blocked().into());
@@ -973,45 +970,44 @@ impl HistoryStore {
     }
 
     /// Gives the cut the last undo or redo left to the call `by`, which runs again to end it:
-    /// until then the calls that touch what it holds wait (`holds_from`).
+    /// until then the calls that touch what it holds wait (`is_held`).
     pub(crate) fn claim_cut(&mut self, by: InvocationId) {
         if let Some(cut) = self.slicing.last_mut() {
             cut.by = Some(by);
         }
     }
 
-    /// Whether another call than `by` undoes or redoes, over several boundaries, `document` or a
-    /// document of the group numbered `group`. A call that holds a cut waits for no other.
-    pub(crate) fn holds_from(
-        &self,
-        by: InvocationId,
-        document: Option<DocumentId>,
-        group: Option<u64>,
-    ) -> bool {
-        if self.slicing.is_empty() || self.slicing.iter().any(|cut| cut.by == Some(by)) {
-            return false;
-        }
-        let group = group.and_then(|number| self.group_numbered(number));
-        let in_group = |history: &DocumentHistory, group: StepGroup| {
-            history
-                .steps
-                .range(..history.applied)
-                .any(|step| step.group == group)
-        };
-        self.documents.iter().any(|history| {
-            let asked = document.is_some() && history.document == document
-                || group.is_some_and(|group| in_group(history, group));
-            asked
-                && self.slicing.iter().any(|cut| {
-                    cut.by.is_some()
-                        && (Some(cut.document) == history.document
-                            || cut
-                                .done
-                                .iter()
-                                .any(|(done, _)| Some(*done) == history.document)
-                            || cut.group.is_some_and(|group| in_group(history, group)))
-                })
+    /// Whether the call `by` has an undo or a redo cut between two boundaries: it waits for no
+    /// other.
+    pub(crate) fn is_cut_by(&self, by: InvocationId) -> bool {
+        self.slicing.iter().any(|cut| cut.by == Some(by))
+    }
+
+    /// Whether a call undoes or redoes `document` over several boundaries, or a group that holds a
+    /// step of it.
+    pub(crate) fn is_held(&self, document: DocumentId) -> bool {
+        self.slicing.iter().any(|cut| {
+            cut.by.is_some()
+                && (cut.document == document
+                    || cut.done.iter().any(|(done, _)| *done == document)
+                    || cut.group.is_some_and(|group| {
+                        self.documents.iter().any(|history| {
+                            history.document == Some(document) && history.holds_group(group)
+                        })
+                    }))
         })
+    }
+
+    /// Adds to `out` the documents that hold an applied step of the group numbered `number`.
+    pub(crate) fn documents_of_group(&self, number: u64, out: &mut Vec<DocumentId>) {
+        if let Some(group) = self.group_numbered(number) {
+            out.extend(
+                self.documents
+                    .iter()
+                    .filter(|history| history.holds_group(group))
+                    .filter_map(|history| history.document),
+            );
+        }
     }
 
     /// Lets go the cuts of the calls that are over, `alive` says which are not: nobody would end
@@ -1071,7 +1067,7 @@ impl HistoryStore {
 
     /// Puts back what the call `by` did and left cut, as it was before it: a step of a batch ends
     /// at its boundary, so it cannot go on at the next. Every slice at once, as the rollback of a
-    /// batch.
+    /// batch. A failure names the steps that stay undone.
     pub(crate) fn put_back(
         &mut self,
         by: InvocationId,
@@ -1079,18 +1075,27 @@ impl HistoryStore {
         tick: TickIndex,
     ) -> Result<(), Box<HistoryFailed>> {
         while let Some(rank) = self.slicing.iter().position(|cut| cut.by == Some(by)) {
-            let cut = self.slicing.swap_remove(rank);
+            let mut cut = self.slicing.swap_remove(rank);
             let history = self.history(cut.document).ok_or_else(unknown_document)?;
             // The step cut, taken as gone to its end, then run the other way from its first slice.
-            if cut.undo {
+            let mut back = if cut.undo {
                 history.applied -= 1;
-                self.redo_step(cut.document, documents, tick, false)?;
+                self.redo_step(cut.document, documents, tick, false)
             } else {
                 history.applied += 1;
-                self.undo_steps(cut.document, 1, documents, tick, false)?;
+                self.undo_steps(cut.document, 1, documents, tick, false)
+            };
+            while back.is_ok()
+                && let Some((document, _)) = cut.done.last()
+            {
+                back = self.redo_step(*document, documents, tick, false);
+                if back.is_ok() {
+                    cut.done.pop();
+                }
             }
-            for (document, _) in cut.done.iter().rev() {
-                self.redo_step(*document, documents, tick, false)?;
+            if let Err(mut failed) = back {
+                failed.steps = cut.done;
+                return Err(failed);
             }
         }
         Ok(())
@@ -1344,6 +1349,13 @@ impl HistoryStore {
 }
 
 impl DocumentHistory {
+    /// Whether one of its applied steps is of `group`.
+    fn holds_group(&self, group: StepGroup) -> bool {
+        self.steps
+            .range(..self.applied)
+            .any(|step| step.group == group)
+    }
+
     fn last_applied_step(&self) -> Option<&Step> {
         self.applied
             .checked_sub(1)

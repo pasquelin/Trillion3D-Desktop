@@ -1339,11 +1339,7 @@ fn an_undo_abandoned_by_its_track_holds_nothing() -> Outcome {
     registry.close_track_for_good(closed, None);
     assert_eq!(
         answered(&registry),
-        [(waits, Status::Failed), (undo, Status::Failed)]
-            .iter()
-            .rev()
-            .copied()
-            .collect::<Vec<_>>()
+        [(undo, Status::Failed), (waits, Status::Failed)]
     );
     let again = queued(&registry, &mut source, "demo.set_value", &edit)?;
     track.step(&registry);
@@ -1391,6 +1387,114 @@ fn a_gesture_closes_after_its_edits_that_wait() -> Outcome {
         steps[0].group,
         StepGroup::Gesture(crate::ids::GestureId(gesture))
     );
+    Ok(())
+}
+
+/// A call that waits holds every document it touches, its own undo or not: a call come after it on
+/// one of them is applied after it.
+#[test]
+fn a_call_stays_behind_one_that_waits_and_touches_its_document() -> Outcome {
+    let registry = registry()?;
+    let (mut track, ids) = three_documents(&registry)?;
+    let mut source = interface();
+    let edit = |id: DocumentId, value| format!(r#"{{"document":"{id}","value":{value}}}"#);
+    // A batch, which waits for the third document, edits the first too.
+    let undo = format!(r#"{{"document":"{}"}}"#, ids[2]);
+    let undo = queued(&registry, &mut source, "history.undo", &undo)?;
+    let steps = [ids[2], ids[0]]
+        .map(|id| format!(r#"{{"name":"demo.set_value","args":{}}}"#, edit(id, 4)))
+        .join(",");
+    let steps = format!(r#"{{"steps":[{steps}]}}"#);
+    let batch = queued(&registry, &mut source, RUN_BATCH, &steps)?;
+    let after = queued(&registry, &mut source, "demo.set_value", &edit(ids[0], 8))?;
+    let read = || crate::probe::counted(crate::probe::Probe::WaitingBatchRead);
+    let before = read();
+    for _ in 0..3 {
+        track.step(&registry);
+    }
+    assert_eq!(read() - before, 1, "its steps read once, not at each step");
+    assert_eq!(
+        answered(&registry),
+        [undo, batch, after].map(|call| (call, Status::Done))
+    );
+    assert_eq!(values(&mut track, ids), [Some(8), Some(10), Some(4)]);
+    registry.close_track_for_good(track.commands, None);
+
+    // The undo of a group, which waits for its second document, undoes the first too.
+    let (mut track, ids) = three_documents(&registry)?;
+    let undo = format!(r#"{{"document":"{}"}}"#, ids[1]);
+    let undo = queued(&registry, &mut source, "history.undo", &undo)?;
+    let group = format!(r#"{{"document":"{}","group":7}}"#, ids[2]);
+    let group = queued(&registry, &mut source, "history.undo", &group)?;
+    let after = queued(&registry, &mut source, "demo.set_value", &edit(ids[0], 8))?;
+    for _ in 0..3 {
+        track.step(&registry);
+    }
+    assert_eq!(
+        answered(&registry),
+        [undo, group, after].map(|call| (call, Status::Done))
+    );
+    assert_eq!(values(&mut track, ids), [Some(8), Some(0), Some(10)]);
+    Ok(())
+}
+
+/// The group of the last step of `id`.
+fn last_group(track: &Track, id: DocumentId) -> Outcome<StepGroup> {
+    let (steps, count) = track.history.steps(id).ok_or("the history")?;
+    Ok(steps[count - 1].group)
+}
+
+/// A gesture that waits to close takes none of the edits its source made after it, on any document.
+#[test]
+fn an_edit_after_a_gesture_that_waits_to_close_does_not_join_it() -> Outcome {
+    let registry = registry()?;
+    let (mut track, ids) = three_documents(&registry)?;
+    let mut source = interface();
+    let request = CallRequest::json("gesture.open", r#"{"label":"drag"}"#);
+    let opened = call_on_track(&registry, &mut track, &mut source, request)?
+        .result_as::<crate::commands::GestureList>()
+        .ok_or("the gesture")?
+        .opened;
+    let undo = format!(r#"{{"document":"{}"}}"#, ids[2]);
+    queued(&registry, &mut source, "history.undo", &undo)?;
+    let edit = |id: DocumentId| format!(r#"{{"document":"{id}","value":3}}"#);
+    queued(&registry, &mut source, "demo.set_value", &edit(ids[2]))?;
+    let close = format!(r#"{{"id":{opened}}}"#);
+    queued(&registry, &mut source, "gesture.close", &close)?;
+    queued(&registry, &mut source, "demo.set_value", &edit(ids[0]))?;
+    for _ in 0..3 {
+        track.step(&registry);
+    }
+    assert_eq!(answered(&registry).len(), 4);
+    let gesture = StepGroup::Gesture(crate::ids::GestureId(opened));
+    assert_eq!(last_group(&track, ids[2])?, gesture);
+    assert_ne!(last_group(&track, ids[0])?, gesture);
+    Ok(())
+}
+
+/// The phases of a gesture of a command keep their order when one of them waits: what ends a
+/// gesture closes it after the edits before, and the next one opens another.
+#[test]
+fn the_phases_of_a_gesture_keep_their_order_when_one_waits() -> Outcome {
+    for (waits, after, together) in [("end", "begin", false), ("update", "end", true)] {
+        let registry = registry()?;
+        let (mut track, ids) = three_documents(&registry)?;
+        let mut source = interface();
+        let undo = format!(r#"{{"document":"{}"}}"#, ids[2]);
+        queued(&registry, &mut source, "history.undo", &undo)?;
+        for (id, phase) in [(ids[2], waits), (ids[0], after)] {
+            let edit = format!(r#"{{"document":"{id}","value":3,"phase":"{phase}"}}"#);
+            queued(&registry, &mut source, "demo.set_value", &edit)?;
+        }
+        for _ in 0..3 {
+            track.step(&registry);
+        }
+        assert_eq!(answered(&registry).len(), 3);
+        let same = last_group(&track, ids[2])? == last_group(&track, ids[0])?;
+        assert_eq!(same, together, "{waits} then {after}");
+        let open = track.commands.gestures.open.len();
+        assert_eq!(open, usize::from(!together), "{waits} then {after}");
+    }
     Ok(())
 }
 

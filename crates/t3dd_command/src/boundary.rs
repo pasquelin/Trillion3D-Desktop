@@ -31,7 +31,7 @@ use crate::events::CoreTopic;
 use crate::gate::finish;
 use crate::grammar;
 use crate::history::StepSink;
-use crate::ids::{CallOrigin, DocumentId, GestureId, SourceId, StepGroup, StepScope};
+use crate::ids::{CallOrigin, DocumentId, GestureId, InvocationId, SourceId, StepGroup, StepScope};
 use crate::jobs::{HeldStart, ReadyPrepared};
 use crate::play::{
     Admission, BoundaryHook, ChangeRoute, DateKind, PlayLimits, PlayStamp, PlayerChange,
@@ -284,6 +284,8 @@ pub struct TrackCommands {
     /// Calls not over, run again first at the next boundary: a sliced undo and the calls that
     /// wait for its end, the end of a job applied in several slices.
     again: VecDeque<Box<Envelope>>,
+    /// What the calls that wait for a sliced undo hold behind them.
+    line: WaitingLine,
     #[expect(
         clippy::vec_box,
         reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
@@ -346,6 +348,139 @@ pub struct TrackCommands {
     /// The spare envelopes its boundary hands the calls it holds over to (`SpareEnvelopes`): its
     /// own, which no other table takes from; none for a table without a place for an answer held.
     pub(crate) spares: Option<std::sync::Arc<SpareEnvelopes>>,
+}
+
+/// The calls that wait, in the boundary under way, for an undo or a redo cut between two
+/// boundaries: what a call come after one of them waits behind, so that the calls on a document,
+/// and the edits of a gesture, keep their order. Empty, and nothing looked at, while no undo is cut.
+#[derive(Default)]
+struct WaitingLine {
+    /// The documents they touch, each once.
+    documents: Vec<DocumentId>,
+    /// Their edits and commands of gestures, each kind once.
+    calls: Vec<WaitingCall>,
+    /// The documents each batch that waits touches, read from the text of its steps once, kept
+    /// from a boundary to the next.
+    batches: Vec<(InvocationId, Vec<DocumentId>)>,
+    /// The documents of the call looked at.
+    touched: Vec<DocumentId>,
+}
+
+/// A kind of call that waits: what its source may not pass.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct WaitingCall {
+    source: SourceId,
+    command: &'static str,
+    turns: GestureTurn,
+}
+
+/// What a call does to the gestures of its source.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GestureTurn {
+    /// Closes none: it joins those open, or opens its own.
+    Joins,
+    /// Closes the gesture of its own command.
+    ClosesOwn,
+    /// `gesture.open`, `gesture.close`: changes what every edit joins.
+    ChangesAll,
+}
+
+impl WaitingLine {
+    /// Forgets the boundary before; the batches too when no undo is `cut` any more.
+    fn begin(&mut self, cut: bool) {
+        self.documents.clear();
+        self.calls.clear();
+        if !cut {
+            self.batches.clear();
+        }
+    }
+
+    /// Whether a call waits.
+    fn holds_any(&self) -> bool {
+        !self.documents.is_empty() || !self.calls.is_empty()
+    }
+
+    /// Whether the call of `envelope` waits, then in the line: it touches a document that another
+    /// call undoes over several boundaries, or that a call of the line touches; or it would pass,
+    /// in the line, a call of its source that its gestures must follow.
+    fn joins(
+        &mut self,
+        store: &crate::history::HistoryStore,
+        envelope: &Envelope,
+        decl: &'static CommandDecl,
+    ) -> bool {
+        let by = envelope.invocation;
+        let Some(args) = envelope.args.as_deref().filter(|_| !store.is_cut_by(by)) else {
+            return false;
+        };
+        let Self {
+            documents,
+            calls,
+            batches,
+            touched,
+        } = self;
+        touched.clear();
+        if let Some(batch) = t3dd_reflect::value_as::<crate::batch::BatchArgs>(args) {
+            let known = batches.iter().position(|(of, _)| *of == by);
+            let rank = known.unwrap_or_else(|| {
+                #[cfg(test)]
+                crate::probe::count(crate::probe::Probe::WaitingBatchRead);
+                let mut read = Vec::new();
+                crate::batch::documents_of_steps(batch, store, &mut read);
+                batches.push((by, read));
+                batches.len() - 1
+            });
+            touched.extend_from_slice(&batches[rank].1);
+        } else {
+            let history = t3dd_reflect::value_as::<crate::commands::HistoryArgs>(args);
+            if let Some(group) = history.and_then(|history| history.group) {
+                store.documents_of_group(group, touched);
+            }
+            touched.extend(named_document(decl, args));
+        }
+        let turns = if t3dd_reflect::value_as::<crate::commands::GestureArgs>(args).is_some() {
+            Some(GestureTurn::ChangesAll)
+        } else if !matches!(decl.entry, Entry::Edit(_)) {
+            None
+        } else if gesture_phase(decl, args) == Some(grammar::GESTURE_END) {
+            Some(GestureTurn::ClosesOwn)
+        } else {
+            Some(GestureTurn::Joins)
+        };
+        let call = turns.map(|turns| WaitingCall {
+            source: by.source,
+            command: decl.name,
+            turns,
+        });
+        let waits = touched
+            .iter()
+            .any(|document| documents.contains(document) || store.is_held(*document))
+            || call.is_some_and(|call| calls.iter().any(|before| call.follows(before)));
+        if !waits {
+            batches.retain(|(of, _)| *of != by);
+            return false;
+        }
+        for document in touched.iter() {
+            if !documents.contains(document) {
+                documents.push(*document);
+            }
+        }
+        if let Some(call) = call.filter(|call| !calls.contains(call)) {
+            calls.push(call);
+        }
+        true
+    }
+}
+
+impl WaitingCall {
+    /// Whether this call must come after `before`: one of the two closes, or opens, a gesture the
+    /// other joins.
+    fn follows(self, before: &Self) -> bool {
+        let one = |turns| self.turns == turns || before.turns == turns;
+        self.source == before.source
+            && (one(GestureTurn::ChangesAll)
+                || self.command == before.command && one(GestureTurn::ClosesOwn))
+    }
 }
 
 /// The receipt of a call whose handler held its answer (`CallSite::hold_answer`;
@@ -1265,28 +1400,6 @@ impl TrackCommands {
         }
     }
 
-    /// Whether the call of `envelope` waits for an undo or a redo cut between two boundaries: it
-    /// names a document another call holds; or it opens or closes a gesture behind an edit of its
-    /// source that waits, which joins the gestures open when it is applied.
-    fn waits_for_a_cut(
-        &self,
-        store: &crate::history::HistoryStore,
-        envelope: &Envelope,
-        decl: &'static CommandDecl,
-    ) -> bool {
-        let Some(args) = envelope.args.as_deref() else {
-            return false;
-        };
-        if t3dd_reflect::value_as::<crate::commands::GestureArgs>(args).is_some() {
-            return self
-                .again
-                .iter()
-                .any(|left| left.invocation.source == envelope.invocation.source);
-        }
-        let document = named_document(decl, args);
-        document.is_some() && store.holds_from(envelope.invocation, document, None)
-    }
-
     /// The budget of the boundary is spent before the call of `envelope`, a call `before_stop` or
     /// not: it goes back to the head of those left, none of them applied now, each counted once
     /// however many boundaries leave it. How many are left.
@@ -1629,6 +1742,7 @@ impl Registry {
             waiting: VecDeque::with_capacity(waiting_places),
             deferred: VecDeque::with_capacity(places.get()),
             again: VecDeque::with_capacity(places.get()),
+            line: WaitingLine::default(),
             dated: Vec::with_capacity(pending),
             dated_steps: NO_DATED_STEP,
             dated_by_instant: 0,
@@ -2121,6 +2235,9 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             .ok();
         }
     }
+    commands
+        .line
+        .begin(steps.store().is_some_and(|store| store.has_cuts()));
     registry.calls_about_to_be_read(inbound);
     // The stop of the host held in its place waits for this read of the main track, which
     // finds the calls deposited before it: one atomic read, for the main track only.
@@ -2282,8 +2399,9 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         // A call on a document another call undoes or redoes over several boundaries waits for
         // its end, behind it and in its order; the calls on other documents pass.
         if decl.scope != Scope::Global
-            && let Some(store) = steps.store().filter(|store| store.has_cuts())
-            && commands.waits_for_a_cut(store, &envelope, decl)
+            && let Some(store) = steps.store()
+            && (store.has_cuts() || commands.line.holds_any())
+            && commands.line.joins(store, &envelope, decl)
         {
             envelope.applied_at_tick = None;
             again_before_stop += usize::from(before_stop);
@@ -3185,6 +3303,18 @@ fn named_document(decl: &'static CommandDecl, args: &dyn Reflect) -> Option<Docu
     DocumentId::parse(text).ok()
 }
 
+/// The phase of a call of a command of gesture, its rank among `grammar::GESTURE_PHASES`; `None`
+/// for any other command.
+fn gesture_phase(decl: &'static CommandDecl, args: &dyn Reflect) -> Option<usize> {
+    decl.gesture.map(|_| {
+        decl.args
+            .field_rank(grammar::GESTURE_PHASE_FIELD)
+            .and_then(|rank| args.field(rank))
+            .and_then(Reflect::variant_rank)
+            .unwrap_or(grammar::GESTURE_UPDATE)
+    })
+}
+
 /// The group of the step of an `edit` call: a command of gesture opens, feeds and closes
 /// its gesture by its argument `phase` (`begin`, `update`, `end`). A gesture it opens is
 /// opened at `began`, the instant the call began, or at a read of the clock when node 1 did
@@ -3199,13 +3329,7 @@ fn gesture_group(
     began: Option<u64>,
 ) -> Result<(StepGroup, Option<(DocumentId, GestureId)>), CommandError> {
     let source = envelope.invocation.source;
-    let phase = decl.gesture.map(|_| {
-        decl.args
-            .field_rank(grammar::GESTURE_PHASE_FIELD)
-            .and_then(|rank| args.field(rank))
-            .and_then(Reflect::variant_rank)
-            .unwrap_or(grammar::GESTURE_UPDATE)
-    });
+    let phase = gesture_phase(decl, args);
     // The gesture the call names, or the one its source opened by `gesture.open` on the
     // document the call edits (or on every document): the edit joins it, one step. The
     // document is read only when an explicit gesture is held on one.

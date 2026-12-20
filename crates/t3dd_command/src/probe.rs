@@ -47,6 +47,8 @@ pub(crate) enum Probe {
     FolderSync,
     /// A pass that puts the numbers a source started again after its last ones.
     RestartPass,
+    /// The steps of a batch read, by node 1, for the documents they name while an undo is cut.
+    WaitingBatchRead,
 }
 
 t3dd_base::define_choice_table!(pub(crate) Probe {
@@ -69,7 +71,8 @@ t3dd_base::define_choice_table!(pub(crate) Probe {
     DatedChangePop,
     OverflowLock,
     FolderSync,
-    RestartPass
+    RestartPass,
+    WaitingBatchRead
 });
 
 /// The number of probes.

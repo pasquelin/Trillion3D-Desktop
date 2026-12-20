@@ -22,7 +22,7 @@ use crate::endpoint::{CallSource, Grants};
 use crate::envelope::{Envelope, Warnings};
 use crate::error::{CommandError, built};
 use crate::gate::{CallRequest, CallTicket};
-use crate::history::OpenDocuments;
+use crate::history::{HistoryStore, OpenDocuments};
 use crate::ids::{BatchId, DocumentId, StepGroup, StepScope};
 use crate::registry::Registry;
 use crate::settings::{LiveSettings, names};
@@ -497,8 +497,9 @@ fn check_step(
             ),
         ));
     }
-    // Atomic, a batch holds only what it undoes: reads, and edits that record their step (an undo or a redo does not). A command leaving the
-    // machine is never a step: `run_step` does not play it.
+    // Atomic, a batch holds only what it undoes: reads, and edits that record their step (an undo
+    // or a redo does not). A command leaving the machine is never a step: `run_step` does not play
+    // it.
     let allowed = match decl.entry {
         Entry::Observe(_) => true,
         Entry::Edit(_) => !atomic || decl.undo == UndoKind::Step,
@@ -556,11 +557,6 @@ pub(crate) fn run_batch(
     ctx: &mut EditCtx<'_>,
 ) -> HandlerResult {
     let registry = ctx.site.registry;
-    if args.steps.iter().any(|step| is_held(ctx, &step.args)) {
-        // An undo or a redo of a document of a step goes on: the whole batch waits for its end.
-        ctx.again();
-        return Ok(Applied::Done);
-    }
     let batch = BatchId(registry.counters.groups.fetch_add(1, Ordering::Relaxed) + 1);
     let scope = StepScope {
         group: StepGroup::Batch(batch),
@@ -642,9 +638,15 @@ fn run_step(
             .cloned()
             .ok_or_else(|| dangling("the pointer names nothing in the result cited"))
     })?;
-    if is_held(ctx, &text) {
-        // Named by the result of a step before, when the batch can wait no more.
-        return Err(crate::history::sliced());
+    if let Cow::Owned(text) = &text
+        && let Some(store) = ctx.steps.store().filter(|store| store.has_cuts())
+    {
+        // A document named by the result of a step before, when the batch can wait no more.
+        let mut named = Vec::new();
+        documents_named(text, store, &mut named);
+        if named.iter().any(|document| store.is_held(*document)) {
+            return Err(crate::history::sliced());
+        }
     }
     let args = crate::gate::read_args(decl, &text)?;
     let mut result = (decl
@@ -719,22 +721,31 @@ fn run_step(
     Ok((applied, value))
 }
 
-/// Whether another call undoes or redoes, over several boundaries, a document the text of
-/// arguments `args` names, or one of the group it names. The text is read only during such a call.
-fn is_held(ctx: &mut EditCtx<'_>, args: &str) -> bool {
-    let by = ctx.scope.invocation;
-    let Some(store) = ctx.steps.store().filter(|store| store.has_cuts()) else {
-        return false;
-    };
+/// Adds to `out` the documents the steps of a batch name, and those of the groups they name; a
+/// document cited from the result of a step before is known only when its step runs.
+pub(crate) fn documents_of_steps(
+    args: &BatchArgs,
+    store: &HistoryStore,
+    out: &mut Vec<DocumentId>,
+) {
+    for step in &args.steps {
+        documents_named(&step.args, store, out);
+    }
+}
+
+/// Adds to `out` the document the text of arguments `args` names, and those of the group it names.
+fn documents_named(args: &str, store: &HistoryStore, out: &mut Vec<DocumentId>) {
     let Ok(args) = serde_json::from_str::<Value>(args) else {
-        return false;
+        return;
     };
     let document = args
         .get("document")
         .and_then(Value::as_str)
         .and_then(|text| DocumentId::parse(text).ok());
-    let group = args.get("group").and_then(Value::as_u64);
-    store.holds_from(by, document, group)
+    out.extend(document);
+    if let Some(group) = args.get("group").and_then(Value::as_u64) {
+        store.documents_of_group(group, out);
+    }
 }
 
 /// Puts back what a step of a batch that goes on over several boundaries undid or redid before
