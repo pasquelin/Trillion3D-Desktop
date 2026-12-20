@@ -4199,16 +4199,70 @@ mod tests {
     /// the last, a wake of the journal or of the pressure meanwhile.
     const REST_CYCLES_MARGIN: u64 = 4;
 
+    /// Fixed (test): how long a host stays fully at rest (`fully_at_rest`), its cycles the same,
+    /// before a test at rest counts: three intervals, long beside a look of the driver, so that
+    /// the work the start left in flight is seen.
+    const FULL_REST_QUIET: Duration = REST_INTERVAL.saturating_mul(3);
+
     /// The cycles of the conductor of `commands`, as `frame.status` says them.
     fn cycles_of(commands: &t3dd_command::Registry) -> u64 {
         conductor_count(commands, "cycles")
             .unwrap_or_else(|| panic!("frame.status says the cycles"))
     }
 
+    /// The workers of `family` of the engine of `commands` awake — running or searching —, as
+    /// `task.worker.list` says them; `None` when it does not list them.
+    fn workers_awake(commands: &t3dd_command::Registry, family: &str) -> Option<usize> {
+        let list = answer(
+            commands,
+            t3dd_tasks::TaskWorkerListCommand::NAME,
+            &format!(r#"{{"family":"{family}"}}"#),
+        )?;
+        let workers = list["result"]["workers"].as_array()?;
+        Some(
+            workers
+                .iter()
+                .filter(|worker| worker["state"] == "running" || worker["state"] == "searching")
+                .count(),
+        )
+    }
+
+    /// Whether the engine of `commands` rests fully: its main track asleep, no lot of its
+    /// conductor in flight, and no worker of the frame or of the service awake. Work the start
+    /// left — the measure of the costs of the propagation on the workers of the frame, the pump
+    /// of the scheduler on those of the service — may end long after the main track fell
+    /// asleep on a loaded machine, and wake the conductor then.
+    fn fully_at_rest(commands: &t3dd_command::Registry) -> bool {
+        main_asleep(commands)
+            && conductor_count(commands, "in_flight") == Some(0)
+            && workers_awake(commands, "frame") == Some(0)
+            && workers_awake(commands, "service") == Some(0)
+    }
+
+    /// Waits until the engine of `commands` rests fully, its cycles the same, for
+    /// `FULL_REST_QUIET`, at most `TEST_WAIT_LIMIT`: whether it came.
+    fn until_full_rest(commands: &t3dd_command::Registry) -> bool {
+        let mut seen = None;
+        let mut since = Instant::now();
+        until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+            let cycles = conductor_count(commands, "cycles");
+            if cycles.is_none() || cycles != seen || !fully_at_rest(commands) {
+                seen = cycles;
+                since = Instant::now();
+                return false;
+            }
+            since.elapsed() >= FULL_REST_QUIET
+        })
+    }
+
     /// At rest, an emitter on another thread that never stops costs the conductor one cycle an
     /// interval (`core.md` amendment 66 point 10): its wait without end is bounded by the end of
     /// the interval of the last pass, and no emitter wakes it before. Fault posed: the wait left
     /// without end and the word as it was → a wake and two cycles an interval.
+    ///
+    /// Counted from a full rest (`until_full_rest`): what the start left in flight is not the
+    /// emitter's (seen under load: the measure of the costs of the propagation ended in the
+    /// count, its lot and its return with it).
     #[test]
     fn an_emitter_without_end_at_rest_costs_one_cycle_an_interval() {
         let _alone = ONE_AT_A_TIME.locked();
@@ -4220,8 +4274,10 @@ mod tests {
         let driver = {
             let commands = Arc::clone(&commands);
             std::thread::spawn(move || {
-                let _asleep =
-                    until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || main_asleep(&commands));
+                if !until_full_rest(&commands) {
+                    ask_stop(&commands);
+                    return None;
+                }
                 let before = cycles_of(&commands);
                 let began = Instant::now();
                 while began.elapsed() < RELENTLESS {
@@ -4230,12 +4286,15 @@ mod tests {
                 let cycles = cycles_of(&commands) - before;
                 let ran = began.elapsed();
                 ask_stop(&commands);
-                (cycles, ran)
+                Some((cycles, ran))
             })
         };
         run_to_its_end(&mut engine);
-        let (cycles, ran) = driver.join().unwrap_or_else(|_| panic!("the driver ends"));
+        let counted = driver.join().unwrap_or_else(|_| panic!("the driver ends"));
         let _report = engine.stop();
+        let Some((cycles, ran)) = counted else {
+            panic!("the engine never rested fully within {TEST_WAIT_LIMIT:?}");
+        };
         let intervals = u64::try_from(ran.as_micros() / REST_INTERVAL.as_micros()).unwrap_or(0);
         assert!(
             cycles <= intervals + REST_CYCLES_MARGIN,
