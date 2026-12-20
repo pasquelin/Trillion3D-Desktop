@@ -2007,7 +2007,7 @@ mod tests {
                 {
                     Some(*path)
                 }
-                StorageOp::Rename { from, to }
+                StorageOp::Rename { from, to, .. }
                     if (from.root != to.root && !self.one_disk)
                         || (from.file_name().contains(t3dd_command::persist::BACK)
                             && Some(to.file_name()) == self.refused) =>

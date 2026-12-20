@@ -242,7 +242,7 @@ Règles d'un lot :
 - Chaque appel d'une même commande ouvre son propre lot : une commande écrit ou retire deux fois le même fichier, en deux appels.
 - Une fiche qui attend sur un des fichiers se règle d'abord, aussi pour une écriture ou un retrait sans copie gardée. Un stockage sans dossier pour la réserve (`StorageBackend::holds_root`) n'a aucune fiche à régler.
 - Le nom du lot écrit dans une fiche est celui de son fichier ; sinon la fiche est abîmée.
-- Un renommage sur un lien symbolique garde le lien : il remplace le fichier que le lien nomme, puis synchronise le dossier de ce fichier. Sur un autre disque, aucun renommage ne passe : les octets sont écrits à côté de la cible, synchronisés, puis renommés. Un lien dont la cible n'existe pas est remplacé par le fichier écrit.
+- Un renommage sur un lien symbolique garde le lien : il remplace le fichier que le lien nomme, puis synchronise le dossier de ce fichier selon `persist.sync`. Sur un autre disque, aucun renommage ne passe : les octets sont écrits à côté de la cible, synchronisés selon `persist.sync`, puis renommés. Un lien dont la cible n'existe pas est remplacé par le fichier écrit.
 - Quand un lot crée un dossier, le dossier qui le contient est synchronisé aussi, jusqu'au premier qui existait.
 - Un retrait qui échoue en route remet les fichiers déjà retirés, chacun depuis sa copie gardée. L'échec de la synchronisation d'un dossier compte aussi. L'erreur nomme chaque fichier qui n'a pas pu être remis, avec sa copie. Un retrait sans copie gardée ne remet rien : l'erreur nomme les fichiers partis.
 

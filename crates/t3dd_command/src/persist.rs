@@ -247,12 +247,15 @@ pub enum StorageOp<'a> {
         sync: bool,
     },
     /// Renames `from` onto `to`, replacing it. A `to` that is a symbolic link stays one: the
-    /// file it names is replaced.
+    /// file it names is replaced, and its folder synced when `sync`; the caller knows the folder
+    /// of the link alone.
     Rename {
         /// The file renamed.
         from: &'a StoragePath,
         /// Its new path.
         to: &'a StoragePath,
+        /// Whether the folder of the file a link names is synced (`persist.sync`).
+        sync: bool,
     },
     /// Removes a file; a missing file is not an error.
     Remove(&'a StoragePath),
@@ -691,9 +694,15 @@ impl<'a> StorageCalls<'a> {
         self.done(path, StorageOp::Write { path, bytes, sync })
     }
 
-    /// Renames `from` onto `to`, replacing it.
-    pub fn rename(&mut self, from: &StoragePath, to: &StoragePath) -> Result<(), StorageError> {
-        self.done(from, StorageOp::Rename { from, to })
+    /// Renames `from` onto `to`, replacing it; `sync`: whether the folder of the file a link `to`
+    /// names is synced ([`StorageOp::Rename`]).
+    pub fn rename(
+        &mut self,
+        from: &StoragePath,
+        to: &StoragePath,
+        sync: bool,
+    ) -> Result<(), StorageError> {
+        self.done(from, StorageOp::Rename { from, to, sync })
     }
 
     /// Removes a file; a missing file is not an error.
@@ -1513,7 +1522,7 @@ fn resume_record(
                 {
                     storage.link_or_copy(&line.path, copy, sync).map_err(io)?;
                 }
-                storage.rename(&line.temp, &line.path).map_err(io)?;
+                storage.rename(&line.temp, &line.path, sync).map_err(io)?;
             } else if line.old == Some(line.new) {
                 // A version written again as it was: the file says nothing of its rename, and its
                 // temporary may still be there.
@@ -1883,7 +1892,7 @@ pub fn put_copy_back(
     copy: &StoragePath,
     sync: bool,
 ) -> Result<(), StorageError> {
-    let failure = match storage.rename(copy, path) {
+    let failure = match storage.rename(copy, path, sync) {
         Ok(()) if sync => return storage.sync_folder(&path.folder()),
         Ok(()) => return Ok(()),
         Err(failure) if failure.waiting => return Err(failure),
@@ -2034,7 +2043,7 @@ pub fn replace_files(
     // its file: no other writer takes it for an orphan meanwhile), then the folders of
     // arrival.
     for (rank, line) in record.lines.iter().enumerate() {
-        storage.rename(&line.temp, &line.path).map_err(io)?;
+        storage.rename(&line.temp, &line.path, sync).map_err(io)?;
         storage.release_lock(&line.temp);
         if rank == 0 && options.cut == Some(CutPoint::AfterFirstRename) {
             return Ok(written);
@@ -2130,7 +2139,7 @@ pub fn put_by_temporary(
     if cut == Some(CutPoint::AfterTemporaries) {
         return Ok(());
     }
-    if let Err(failure) = storage.rename(temp, file.path) {
+    if let Err(failure) = storage.rename(temp, file.path, sync) {
         if failure.waiting {
             return Err(failure);
         }
@@ -2491,7 +2500,7 @@ impl MemoryStorage {
             StorageOp::Write { path, bytes, .. } => {
                 self.write(path, bytes).map(|()| StorageAnswer::Done)
             }
-            StorageOp::Rename { from, to } => {
+            StorageOp::Rename { from, to, .. } => {
                 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
                 self.count_write(to)?;
                 let mut files = self.files.lock().map_err(|_| Self::poisoned(from))?;
@@ -2672,6 +2681,7 @@ enum OwnedOp {
     Rename {
         from: StoragePath,
         to: StoragePath,
+        sync: bool,
     },
     Remove(StoragePath),
     Exists(StoragePath),
@@ -2705,9 +2715,10 @@ impl OwnedOp {
                 bytes: bytes.to_vec(),
                 sync,
             },
-            StorageOp::Rename { from, to } => Self::Rename {
+            StorageOp::Rename { from, to, sync } => Self::Rename {
                 from: from.clone(),
                 to: to.clone(),
+                sync,
             },
             StorageOp::Remove(path) => Self::Remove(path.clone()),
             StorageOp::Exists(path) => Self::Exists(path.clone()),
@@ -2740,7 +2751,11 @@ impl OwnedOp {
                 bytes,
                 sync: *sync,
             },
-            Self::Rename { from, to } => StorageOp::Rename { from, to },
+            Self::Rename { from, to, sync } => StorageOp::Rename {
+                from,
+                to,
+                sync: *sync,
+            },
             Self::Remove(path) => StorageOp::Remove(path),
             Self::Exists(path) => StorageOp::Exists(path),
             Self::SameFile { one, other } => StorageOp::SameFile { one, other },
@@ -3028,28 +3043,33 @@ mod native {
         }
     }
 
-    /// Renames `from` onto `target`, the file a link names, then syncs the folder of `target`:
-    /// the writer knows the folder of the link alone.
-    fn onto_target(from: &Path, target: &Path) -> Result<(), StorageError> {
+    /// Renames `from` onto `target`, the file a link names, then syncs the folder of `target`
+    /// when `sync`: the writer knows the folder of the link alone.
+    fn onto_target(from: &Path, target: &Path, sync: bool) -> Result<(), StorageError> {
         match fs::rename(from, target) {
             Ok(()) => {}
             Err(failure) if failure.kind() == std::io::ErrorKind::CrossesDevices => {
-                copied_onto(from, target)?;
+                copied_onto(from, target, sync)?;
             }
             Err(failure) => return Err(error(from, &failure)),
         }
-        target.parent().map_or(Ok(()), sync_entries)
+        match target.parent() {
+            Some(folder) if sync => sync_entries(folder),
+            _ => Ok(()),
+        }
     }
 
-    /// Puts `from` onto `target`, on another disk, which no rename crosses: its bytes written and
-    /// synced beside `target`, then renamed onto it, so that it is never seen half written; then
-    /// `from` removed.
-    pub(super) fn copied_onto(from: &Path, target: &Path) -> Result<(), StorageError> {
+    /// Puts `from` onto `target`, on another disk, which no rename crosses: its bytes written
+    /// beside `target`, synced when `sync`, then renamed onto it, so that it is never seen half
+    /// written; then `from` removed.
+    pub(super) fn copied_onto(from: &Path, target: &Path, sync: bool) -> Result<(), StorageError> {
         let aside = aside_of(target);
         let copied = File::open(from).and_then(|mut read| {
             let mut made = File::create_new(&aside)?;
             std::io::copy(&mut read, &mut made)?;
-            made.sync_all()?;
+            if sync {
+                made.sync_all()?;
+            }
             fs::rename(&aside, target)
         });
         if let Err(failure) = copied {
@@ -3268,8 +3288,8 @@ mod native {
                 StorageOp::Write { path, bytes, sync } => {
                     self.write(path, bytes, sync).map(|()| StorageAnswer::Done)
                 }
-                StorageOp::Rename { from, to } => {
-                    self.rename(from, to).map(|()| StorageAnswer::Done)
+                StorageOp::Rename { from, to, sync } => {
+                    self.rename(from, to, sync).map(|()| StorageAnswer::Done)
                 }
                 StorageOp::Remove(path) => self.remove(path).map(|()| StorageAnswer::Done),
                 StorageOp::Exists(path) => Ok(StorageAnswer::Flag(self.exists(path))),
@@ -3346,13 +3366,18 @@ mod native {
             Ok(())
         }
 
-        fn rename(&self, from: &StoragePath, to: &StoragePath) -> Result<(), StorageError> {
+        fn rename(
+            &self,
+            from: &StoragePath,
+            to: &StoragePath,
+            sync: bool,
+        ) -> Result<(), StorageError> {
             let (from, to) = (self.path(from)?, self.path(to)?);
             // The folder of a file put in place by its temporary is there already; another rename
             // into a new folder is synced by its caller (`sync_folder`).
             make_parent(&to, false)?;
             match target_of_link(&to)? {
-                Some(target) => onto_target(&from, &target),
+                Some(target) => onto_target(&from, &target, sync),
                 None => fs::rename(&from, &to).map_err(|failure| error(&from, &failure)),
             }
         }
@@ -4725,6 +4750,40 @@ mod tests {
         Ok(())
     }
 
+    /// A write through a symbolic link syncs the folder of its target as `persist.sync` says:
+    /// once with `full`, never with `none`. Fault seen failing: `none` synced it.
+    #[cfg(not(any(target_family = "wasm", windows)))]
+    #[test]
+    fn the_folder_of_a_link_target_is_synced_as_persist_sync_says() -> Outcome {
+        use crate::probe::{Probe, counted};
+        let folder = TestFolder::new("t3dd-persist-link-sync");
+        let (project, shared) = (folder.path().join("project"), folder.path().join("shared"));
+        std::fs::create_dir_all(&project)?;
+        std::fs::create_dir_all(&shared)?;
+        std::fs::write(shared.join("target.toml"), b"one")?;
+        std::os::unix::fs::symlink(shared.join("target.toml"), project.join("link.toml"))?;
+        let storage = NativeFiles::new(vec![(StorageRoot::Project, project)]);
+        let file = path("link.toml")?;
+        let synced = |sync: PersistSync| -> Outcome<u64> {
+            let before = counted(Probe::FolderSync);
+            let options = PersistOptions {
+                keeps_copies: false,
+                ..options(sync, None)
+            };
+            let write = [FileWrite {
+                path: &file,
+                bytes: b"two",
+            }];
+            replace_files(&mut StorageCalls::immediate(&storage), &write, &options)?;
+            Ok(counted(Probe::FolderSync) - before)
+        };
+        assert_eq!(synced(PersistSync::None)?, 0);
+        // The folder of the target, then the one of the link.
+        assert_eq!(synced(PersistSync::Full)?, 2);
+        assert_eq!(std::fs::read(shared.join("target.toml"))?, b"two");
+        Ok(())
+    }
+
     /// A file put onto the target of a link on another disk, which no rename crosses: the target
     /// takes its bytes, and nothing stays beside it nor at its old place.
     #[cfg(not(target_family = "wasm"))]
@@ -4736,7 +4795,7 @@ mod tests {
         std::fs::create_dir_all(&there)?;
         std::fs::write(here.join("made"), b"two")?;
         std::fs::write(there.join("target"), b"one")?;
-        native::copied_onto(&here.join("made"), &there.join("target")).map_err(io)?;
+        native::copied_onto(&here.join("made"), &there.join("target"), true).map_err(io)?;
         assert_eq!(std::fs::read(there.join("target"))?, b"two");
         assert_eq!(std::fs::read_dir(&here)?.count(), 0);
         assert_eq!(std::fs::read_dir(&there)?.count(), 1);
@@ -5151,7 +5210,7 @@ mod tests {
         let batch = records(calls)?.into_keys().next().ok_or("a record")?;
         let kept = record_path(&batch).ok_or("a path")?;
         let moved = record_path(&batch_name_of(2, 2)).ok_or("a path")?;
-        calls.rename(&kept, &moved).map_err(io)?;
+        calls.rename(&kept, &moved, false).map_err(io)?;
         let (found, unreadable) = records_and_unreadable(calls, true)?;
         assert!(found.is_empty());
         assert_eq!(unreadable, [moved.file_name().to_owned()]);
