@@ -30,9 +30,9 @@ const HOME_FOLDERS: &[&str] = &["/Users/", "/home/"];
 /// doubled, as a text of Rust, JSON or TOML writes it.
 const WINDOWS_HOMES: &[&str] = &[":\\Users", ":\\\\Users"];
 /// What may follow the name of a user to end a path of macOS or Linux, besides a separator: a
-/// quote, a backquote, the backslash of a quote escaped, a mark that closes or separates what a text or a list of paths holds, or
-/// the end of the line, when the path is absolute (its first `/` after no character of a path), so
-/// that a folder `home` inside a relative path is no home.
+/// quote, a backquote, the backslash of a quote escaped, a mark that closes or separates what a
+/// text or a list of paths holds, or the end of the line, when the path is absolute (its first `/`
+/// after no character of a path), so that a folder `home` inside a relative path is no home.
 const NAME_ENDS: &[char] = &[
     '"', '\'', '’', '”', '»', '`', '\\', ')', ']', '}', '>', ',', ';', ':', '|', '&', '!', '?',
     '*', '#', '=',
