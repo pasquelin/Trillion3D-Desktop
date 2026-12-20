@@ -608,7 +608,9 @@ pub struct VersionOut {
     pub events: Vec<SettingChanged>,
     /// The warnings of the batch.
     pub notes: Vec<Note>,
-    /// The ranks of the sets whose common values changed: their modules' `settings_changed`.
+    /// The ranks of the sets whose common values changed (their modules' `settings_changed`),
+    /// and of those where the origin alone of a common value moved, which only the core reads;
+    /// each once.
     pub changed_sets: Vec<usize>,
     /// The former sources swapped out, to free off the frame.
     pub released_sources: Vec<SourceSnapshot>,

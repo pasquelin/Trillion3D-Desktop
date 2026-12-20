@@ -73,8 +73,8 @@ pub(crate) struct Pass {
     /// Whether a swap of the file of the project lowered the cap of every list in the pass: a
     /// shape compiled before at the former cap is judged again as it comes in.
     list_cap_lowered: bool,
-    /// The rank of each set whose changed bits a pass raised, once each, since the opening of
-    /// the pass that last cleared them: the next opening clears these sets only, never a walk of
+    /// The rank of each set a pass marked (its changed bits raised, or the origin of a common
+    /// value moved), once each, since the opening of the pass that last cleared them: the next opening clears these sets only, never a walk of
     /// every set. Room for every set is reserved at the freeze: a pass never grows it. Put in
     /// the order of the ranks at the closing: the sets the last batch changed read from it.
     marked_sets: Vec<usize>,
@@ -204,6 +204,7 @@ impl SettingsRegistry {
         for &set in &self.pass.marked_sets {
             if let Some(state) = self.sets.get_mut(set) {
                 state.changed.clear();
+                state.marked = false;
             }
         }
         self.pass.marked_sets.clear();
@@ -332,8 +333,8 @@ impl SettingsRegistry {
         self.pass.marked_sets.reserve_exact(self.sets.len());
     }
 
-    /// The ranks of the sets whose changed bits are raised, each once: after the closing of a
-    /// pass, in the order of the ranks.
+    /// The ranks of the sets the pass marked, each once: after the closing of a pass, in the
+    /// order of the ranks.
     pub(super) fn marked_sets(&self) -> &[usize] {
         &self.pass.marked_sets
     }
@@ -3812,6 +3813,11 @@ impl SettingsRegistry {
             if value_changed || moved {
                 self.note_judged(key, ctx);
             }
+            // Where the value comes from moved, the value or not, a default of fixed value
+            // included: what the core shows of it is read again.
+            if previous_from != (fresh.position, fresh.clamped) && ctx == Ctx::Common {
+                self.mark_set(key, out);
+            }
             if value_changed {
                 if subscribed {
                     // Values only when both are scalars: an event holds no heap, and emptying
@@ -4052,6 +4058,20 @@ impl SettingsRegistry {
     fn touch_origin(&mut self, key: SettingKey, ctx: Ctx) {
         if self.info(key).is_some_and(|info| info.key_slot.is_none()) {
             self.list(key, ctx, false);
+        }
+    }
+
+    /// Lists the set of `key` among those the pass marked, once: room was reserved at the
+    /// freeze.
+    fn mark_set(&mut self, key: SettingKey, out: &mut VersionOut) {
+        let Some(set) = self.info(key).map(|info| info.set) else {
+            return;
+        };
+        if let Some(state) = self.sets.get_mut(set)
+            && !core::mem::replace(&mut state.marked, true)
+        {
+            out.changed_sets.push(set);
+            self.pass.marked_sets.push(set);
         }
     }
 
@@ -4322,12 +4342,11 @@ impl SettingsRegistry {
         let (decl, scoped) = (state.decl, state.scoped);
         match ctx {
             Ctx::Common => {
-                if value_moved && let Some(state) = self.sets.get_mut(set) {
-                    if state.changed.is_clear() {
-                        out.changed_sets.push(set);
-                        self.pass.marked_sets.push(set);
+                if value_moved {
+                    self.mark_set(key, out);
+                    if let Some(state) = self.sets.get_mut(set) {
+                        state.changed.mark(field);
                     }
-                    state.changed.mark(field);
                 }
                 // Each target reached, and whether its contexts hold a copy of the set.
                 let holds = |scope: Scope| {

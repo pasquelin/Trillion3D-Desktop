@@ -124,6 +124,13 @@ de la règle du réglage (`PublishedCopies::by_rule`, `sets_with_origin`).
 - L'ordonnanceur lit aussi l'origine de la valeur en cours (`SettingsRegistry::running_from`). Il
   garde sa propre règle pour un défaut et pour `auto`. Il prend la valeur en cours du registre dans
   trois cas : une source l'écrit, une source écrit celle qui attend, une limite de l'appareil la borne.
+- Le cœur apprend aussi une origine qui change seule, même quand le défaut est une valeur fixe.
+  La passe donne le rang du jeu dans `take_changed_sets`, une seule fois. `changed_set` ne rend rien
+  pour ce rang : aucun module n'est prévenu. `set_decl` et `marked_decls` nomment le jeu.
+- Le cœur relit alors les réglages de ce jeu. `task.preparation.status` et `task.topology.get`
+  montrent donc la bonne origine dès le lot suivant.
+- Le cœur croit les rangs qu'il reçoit, jamais les champs marqués. Un lot passé sans l'hôte lui est
+  redit plus tard, quand une autre passe a déjà baissé ces marques.
 - Un réglage par clé a une origine par clé. Son champ ne la porte pas dans les copies ;
   `setting.get` la dit.
 - L'application d'une origine n'alloue rien et ne prend aucun verrou.

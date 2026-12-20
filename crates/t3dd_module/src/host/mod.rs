@@ -109,8 +109,9 @@ pub struct ModuleHostValues {
 /// is the one taker of the sets a pass changed, and tells this sink first, then the modules.
 /// The facade plugs its application of the settings of the core here.
 pub trait CoreSettingsSink: Send {
-    /// The sets of ranks `sets` changed, read in `registry`: writes of values only. What may
-    /// make a thread or take the locks of the scheduler is handed to the facade, out of the lot.
+    /// The sets of ranks `sets` changed, read in `registry`: a value, or where one comes from
+    /// alone; the ranks are the word, the changed bits may be those of a later pass. Writes of
+    /// values only. What may make a thread or take the locks of the scheduler is handed to the facade, out of the lot.
     fn sets_changed(&mut self, sets: &[usize], registry: &SettingsRegistry);
 
     /// The facts of `registry` moved (their generation changed): called by node S3 before the

@@ -193,7 +193,7 @@ impl CoreSettingsSink for CoreSink {
         let mut parts = ChangedParts::default();
         let mut wait = false;
         for &rank in sets {
-            if let Some((set, _, _)) = registry.changed_set(rank) {
+            if let Some(set) = registry.set_decl(rank) {
                 parts.mark(set);
                 wait |= core::ptr::eq(set, FrameWaitSettings::DECL);
             }

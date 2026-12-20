@@ -578,8 +578,10 @@ impl SettingsService {
         }
     }
 
-    /// Node S3: the ranks of the sets whose common values the last pass changed: the modules'
-    /// `settings_changed`. Taken once: the next call gives nothing until a pass changes a set.
+    /// Node S3: the ranks of the sets whose common values the last pass changed (the modules'
+    /// `settings_changed`), and of those where the origin alone of a common value moved, which
+    /// `SettingsRegistry::changed_set` does not give. Taken once: the next call gives
+    /// nothing until a pass marks a set.
     pub fn take_changed_sets(&mut self) -> &[usize] {
         self.changed_sets.clear();
         core::mem::swap(&mut self.changed_sets, &mut self.out.changed_sets);

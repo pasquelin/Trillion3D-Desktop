@@ -132,6 +132,9 @@ pub(crate) struct SetState {
     pub(crate) reference: Box<dyn SettingSetValue>,
     /// The fields of the reference changed by the last batch.
     pub(crate) changed: FieldBits,
+    /// Whether the last batch listed it among the sets it marked: a common value changed, or the
+    /// origin of one.
+    pub(crate) marked: bool,
     /// Whether it has fields of each scope: track, output, user.
     pub(crate) scoped: [bool; COPIED_SCOPES],
 }
@@ -146,6 +149,7 @@ impl Clone for SetState {
             derived_members: self.derived_members.clone(),
             reference: self.reference.clone_set(),
             changed: self.changed.clone(),
+            marked: self.marked,
             scoped: self.scoped,
         }
     }
@@ -518,7 +522,23 @@ impl SettingsRegistry {
         self.marked_sets()
             .iter()
             .filter_map(|&rank| self.sets.get(rank))
+            .filter(|state| !state.changed.is_clear())
             .map(|state| (state.decl, &state.changed, &*state.reference))
+    }
+
+    /// The sets the last batch marked, in the order of their ranks: a common value changed, or
+    /// stayed and comes from elsewhere now. For what reads where a value comes from
+    /// (`running_from`, `position`); `changed_sets` gives the first ones alone.
+    pub fn marked_decls(&self) -> impl Iterator<Item = &'static SettingSetDecl> {
+        self.marked_sets()
+            .iter()
+            .filter_map(|&rank| self.set_decl(rank))
+    }
+
+    /// The declaration of the set of rank `rank`, changed or not: what the core reads for each
+    /// rank `SettingsService::take_changed_sets` gives. One read, no walk.
+    pub fn set_decl(&self, rank: usize) -> Option<&'static SettingSetDecl> {
+        self.sets.get(rank).map(|state| state.decl)
     }
 
     /// The set of rank `rank`, when the last batch changed its common values: its declaration,

@@ -173,7 +173,8 @@ project fixed a value.
 
 A value you write is yours, even when the rule gives the same one: it stays when the machine or
 the settings the rule reads change. Clear it, or write `"auto"`, to go back to the rule. When only
-this origin changes, the engine keeps the value: nothing reloads, and no `setting.changed` is sent.
+this origin changes, the engine keeps the value: nothing reloads, and no `setting.changed` is sent. The answers that show
+the origin (`setting.get`, `task.preparation.status`, `task.topology.get`) follow it at once.
 
 ## The files
 

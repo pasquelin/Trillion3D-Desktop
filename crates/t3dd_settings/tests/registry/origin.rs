@@ -98,11 +98,12 @@ fn apply(copies: &mut PublishedCopies, version: Option<SettingsVersion>) {
     copies.apply_delta(&mut main_delta(version));
 }
 
-/// No event of value, no set said changed.
+/// No event of value, no set said changed: a rank told is the one of an origin alone.
 #[track_caller]
 fn no_value_moved(registry: &SettingsRegistry, out: &VersionOut) {
     assert!(out.events.is_empty(), "{:?}", out.events);
-    assert!(out.changed_sets.is_empty());
+    let changed = |rank: &usize| registry.changed_set(*rank).is_some();
+    assert!(!out.changed_sets.iter().any(changed));
     assert_eq!(registry.changed_sets().count(), 0);
 }
 
@@ -266,4 +267,34 @@ fn an_origin_applied_alone_allocates_nothing() {
     let counted = allocation_counter::measure(|| copies.apply_delta(&mut delta));
     assert_eq!(counted.count_total, 0);
     assert!(!said(&copies, OriginSettings::SIZE).1);
+}
+
+/// A value written as its fixed default gives it, then given back: no value moves, and the pass
+/// tells the rank of its set once, whose changed fields stay down; the same write again, or a
+/// pass at rest, tells nothing.
+#[test]
+fn an_origin_moved_marks_its_set_without_a_changed_field() {
+    let (mut registry, _copies) = born();
+    let mut out = VersionOut::new();
+    let default = || EntryValue::Value(SettingValue::Unsigned(5));
+    let seed = || write_in(Source::Session, "origin.seed", default());
+    for (entry, told) in [
+        (seed(), true),
+        (seed(), false),
+        (clear("origin.seed"), true),
+        (clear("origin.seed"), false),
+    ] {
+        let _outcome = registry.apply_entry(1, entry, &mut out);
+        assert!(registry.close_pass(&mut out).is_none(), "no value moved");
+        assert!(out.events.is_empty(), "{:?}", out.events);
+        assert_eq!(out.changed_sets.len(), usize::from(told));
+        let marked: Vec<_> = registry.marked_decls().collect();
+        assert_eq!(marked.len(), usize::from(told));
+        assert_eq!(registry.changed_sets().count(), 0);
+        for &rank in &out.changed_sets {
+            assert!(registry.changed_set(rank).is_none());
+            let decl = registry.set_decl(rank);
+            assert!(decl.is_some_and(|decl| core::ptr::eq(decl, OriginSettings::DECL)));
+        }
+    }
 }
