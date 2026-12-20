@@ -36,8 +36,8 @@ use t3dd_base::{TickIndex, TrackId};
 use crate::clock::{RealAnchor, SimClock};
 use crate::conductor::{count_out_of_range, wide};
 use crate::publish::{
-    KeptLanes, PublishCursor, PublishedSteps, Reserved, SegmentEnds, SlotPublication, SlotSettings,
-    TrimShare,
+    KeptLanes, PublishCursor, PublishReserves, PublishedSteps, Reserved, SegmentEnds,
+    SlotPublication, SlotSettings, TrimShare,
 };
 use crate::settings::FramePipelineSettings;
 use crate::track::FrameError;
@@ -662,6 +662,18 @@ impl FrameRing {
     /// The slots free.
     pub fn free_slots(&self) -> usize {
         self.free.len()
+    }
+
+    /// Makes every free slot ready to the marks of `reserves`, the lanes the publication of the
+    /// track keeps ready, off the steps. The free slots are taken last in, first out: the one a
+    /// late image needs may have stayed free since the start, and no step may make its lanes.
+    /// When a lot of steps comes back. Allocates only after a mark rose or the ring got new
+    /// slots; a few comparisons per free slot otherwise.
+    #[inline]
+    pub(crate) fn make_free_ready(&mut self, reserves: &PublishReserves) {
+        for slot in &mut self.free {
+            reserves.make_ready(slot);
+        }
     }
 
     /// Lends every free slot to the lot of service that trims (`frame.md` amendment 21 point 5):

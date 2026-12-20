@@ -196,6 +196,24 @@ impl<T> LaneFamily<T> {
         }
     }
 
+    /// Gives the family of a free slot of `steps` steps the shape `reserve` keeps
+    /// (`LaneReserve::shape`), off the steps: a slot that stayed free while the marks rose would
+    /// otherwise make its vector and raise its lanes in the first step that takes it, however
+    /// late. One comparison per lane kept, and two of lengths, for a family that has the shape;
+    /// nothing for a reserve no step marked yet. Whether the family was given the shape.
+    #[inline]
+    fn make_ready(&mut self, reserve: &LaneReserve<T>, steps: usize) -> bool {
+        let Some(account) = reserve.account else {
+            return false;
+        };
+        let shape = reserve.shape(steps);
+        if shape.held_by(&self.lanes, self.lanes.capacity()) {
+            return false;
+        }
+        shape.give_to(&mut self.lanes, account);
+        true
+    }
+
     /// The cold path of `settle`: the vector of the lanes made ready to hold `lanes` lanes.
     #[cold]
     #[inline(never)]
@@ -726,6 +744,9 @@ pub struct Lanes {
     /// again: the need of its lot, noted by node 10, kept when a consumer takes the family
     /// (`needed`).
     lot_need: usize,
+    /// Whether its lanes were all made ahead of its first step (`make_ready`): their room is the
+    /// reserve's, never a need of the slot the trim reads (`has_lanes`).
+    made_ahead: bool,
 }
 
 impl core::fmt::Debug for Lanes {
@@ -771,6 +792,17 @@ impl Lanes {
         let shape = reserve.shape(steps);
         self.family.settle(reserve, shape.lanes);
         self.shape = Some(shape);
+        self.made_ahead = false;
+    }
+
+    /// Makes the lanes of a free slot of `steps` steps ready to the marks of `reserve`, off the
+    /// steps (`LaneFamily::make_ready`).
+    #[inline]
+    pub(crate) fn make_ready(&mut self, reserve: &LaneReserve<TransformRecord>, steps: usize) {
+        let empty = self.family.lanes.is_empty();
+        if self.family.make_ready(reserve, steps) {
+            self.made_ahead |= empty;
+        }
     }
 
     /// The shape the family a consumer gives the slot in exchange must have, so that no step
@@ -813,9 +845,10 @@ impl Lanes {
         })
     }
 
-    /// Whether the family holds a lane.
+    /// Whether the family holds a lane a step of the slot asked: not those made ahead of its
+    /// first step (`make_ready`).
     pub(crate) fn has_lanes(&self) -> bool {
-        !self.family.lanes.is_empty()
+        !self.family.lanes.is_empty() && !self.made_ahead
     }
 
     /// Brings the lanes to the marks of `reserve`, at the trim of the lot of service
@@ -1808,6 +1841,34 @@ mod tests {
                 "every lane given back"
             );
         }
+    }
+
+    /// A slot made ready before its first step has the lanes of a step at the room, its vector
+    /// made: that step allocates nothing. Until then its lanes are no need of its own: a trim
+    /// keeps half the need of the slot that played, never half the room of the peak.
+    #[test]
+    fn a_slot_made_ready_allocates_nothing_and_asks_nothing() {
+        let mut case = FrameBuffer::new(lanes_account(), 0);
+        let (mut played, mut reserve) = reserved_slot(4_000, &mut case);
+        let ready = |reserve: &LaneReserve<TransformRecord>| {
+            let mut slot = crate::ring::FrameSlot::new(t3dd_base::TrackId::MAIN, TRIM_STEPS);
+            slot.publication_mut()
+                .transforms_mut()
+                .make_ready(reserve, TRIM_STEPS);
+            slot
+        };
+        let mut late = ready(&reserve);
+        assert_eq!(largest_lane(&mut late), reserve.room());
+        let counted = t3dd_base::test_support::allocations_of!(|| {
+            slot_lot(&mut late, &mut case, &mut reserve, &[4_000; TRIM_STEPS]);
+        });
+        assert_eq!(counted, 0, "its first lot allocated");
+        // The peak is over; another slot was made ready at its room and never played.
+        slot_lot(&mut played, &mut case, &mut reserve, &[200]);
+        let mut slots = [played, ready(&reserve)];
+        let _trim = trim_as_node_s5(&mut slots, &mut reserve, &mut case, 500);
+        assert_eq!(reserve.room(), 128, "half the need of the slot that played");
+        assert_eq!(largest_lane(&mut slots[1]), 128, "and its lanes with it");
     }
 
     /// `settle` walks every lane past the width: one below the room behind one at the room the

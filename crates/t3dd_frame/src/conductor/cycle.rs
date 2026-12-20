@@ -5323,6 +5323,7 @@ impl FrameConductor {
                 entry.changed_until = Some(entry.changed_until.map_or(until, |was| was.max(until)));
             }
             entry.ring.publish(slot, &self.news_only);
+            entry.ring.make_free_ready(&lot.reserves);
         }
         entry.version_base = back.report.version_base_end;
         entry.steps = entry.steps.saturating_add(u64::from(played));

@@ -99,6 +99,9 @@ t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
 t3dd_settings = { path = "../t3dd_settings", features = ["test-support"] }
 t3dd_journal = { path = "../t3dd_journal", features = ["test-support"] }
 allocation-counter = { workspace = true }
+# The count of the allocations of the whole process, for the test of a slot first taken late
+# (`tests/late_slot.rs`): its steps run on the workers, which `allocation-counter` never counts.
+t3dd_alloc = { path = "../t3dd_alloc", features = ["counting"] }
 t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 # Its own aids of the tests, for its programs of tests (`FrameConductor::play_slice_in_force`).
 t3dd_frame = { path = ".", features = ["test-support"] }

@@ -280,6 +280,18 @@ impl PublishReserves {
         }
     }
 
+    /// Makes `slot`, free, ready to the marks of both families, off the steps
+    /// (`Lanes::make_ready`).
+    #[inline]
+    pub(crate) fn make_ready(&self, slot: &mut FrameSlot) {
+        let steps = slot.capacity();
+        let publication = slot.publication_mut();
+        publication
+            .transforms_mut()
+            .make_ready(&self.transforms, steps);
+        publication.sets_mut().make_ready(&self.sets, steps);
+    }
+
     /// The trim of the lot of service, node S5, off the steps (`frame.md` amendment 71): the
     /// free slots it trimmed keep `transforms` and `sets` (`FrameSlot::trim_measured`: the part
     /// `frame.pipeline.trim_keep_permille` keeps of what their last lots needed, or of their
