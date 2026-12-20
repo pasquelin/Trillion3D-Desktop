@@ -43,6 +43,12 @@ serde_json = { workspace = true }
 toml_edit = { workspace = true }
 memchr = { workspace = true }
 
+# A file created under its name on a disk without hard links, never over another: the rename of the
+# system that replaces nothing (`fs`), through the safe interface of `rustix`, a key of the workspace
+# (`001-socle-du-moteur-et-reglages/amendements/022-un-essai-instable-de-t3dd-project.md`, point 4).
+[target.'cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))'.dependencies]
+rustix = { workspace = true, features = ["fs"] }
+
 [dev-dependencies]
 # The check of the list of error codes (`test_support::codes_are_distinct_in`).
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
