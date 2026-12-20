@@ -621,7 +621,8 @@ step or an image, and never on the thread of the loop: everything below runs on 
     played no step (a lot refused, or failed before its first step) has no need measured: its
     room stands for it, so the default keeps all of it, and a lower share gives back down to that
     share of its room, 0 everything. In both cases the reserve of the track comes down with what
-    the slot kept.
+    the slot kept. Room made ahead for a slot is never read as its need; when no free slot has a
+    need, the reserve comes down to that share of its own, 0 everything.
   - Where memory given back never returns to the system (`memory.returns_to_system` false, the
     web), the slots keep their room: giving it would return nothing.
 - **The reserve of lanes of the track.** The publication keeps lanes ready so that no step
@@ -630,8 +631,11 @@ step or an image, and never on the thread of the loop: everything below runs on 
   case a step wrote, rounded up to a power of two), which such a slot takes instead of making a
   lane. `frame.publish.reserve_ticks` sets how many steps of lanes it keeps beyond the one step
   each slot keeps; empty, its rule `auto`, it is the steps a slot holds at most less one
-  (`frame.pipeline.max_pending_ticks` − 1), so that no backlog allocates. Its memory is about
-  `max_pending_ticks − 1` times the largest step published since the last trim, rounded up to a
+  (`frame.pipeline.max_pending_ticks` − 1), so that no backlog allocates. When a step publishes
+  more than the room, it also makes the lanes of one step for every slot of the ring, so that a
+  slot that was away then allocates nothing when a late image makes a step take it. Its memory is
+  about `max_pending_ticks − 1` times, plus once per slot of the ring, the largest step published
+  since the last trim, rounded up to a
   power of two: about 1 GB for a peak of a million entities published (64 bytes each) and a
   16-step index. Lower it when your worlds publish many entities: a backlog deeper than it then
   makes its lanes in the step. The trim brings the reserve down with the slots it trims, never

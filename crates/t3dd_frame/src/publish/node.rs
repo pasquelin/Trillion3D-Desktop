@@ -59,7 +59,7 @@ use super::channel_out::ChannelRounds;
 use super::lanes::{KeptLanes, LaneReserve, Reserved, SlotPublication, TrimBytes};
 use super::record::{TransformRecord, flags};
 use super::sets::{CpuInterpolated, LatePresented};
-use crate::ring::FrameSlot;
+use crate::ring::{FrameRing, FrameSlot};
 use crate::settings::{
     FramePipelineSettings, FramePublishSettings, publish_threads, read_copy, trim_keep_permille,
 };
@@ -280,16 +280,13 @@ impl PublishReserves {
         }
     }
 
-    /// Makes `slot`, free, ready to the marks of both families, off the steps
-    /// (`Lanes::make_ready`).
+    /// Follows the ring of the track (`LaneReserve::follow_ring`), each family by the shape the
+    /// slots it was last grown by were made with.
     #[inline]
-    pub(crate) fn make_ready(&self, slot: &mut FrameSlot) {
-        let steps = slot.capacity();
-        let publication = slot.publication_mut();
-        publication
-            .transforms_mut()
-            .make_ready(&self.transforms, steps);
-        publication.sets_mut().make_ready(&self.sets, steps);
+    pub(crate) fn follow_ring(&mut self, ring: &FrameRing) {
+        let (transforms, sets) = ring.born();
+        self.transforms.follow_ring(ring.slots(), transforms);
+        self.sets.follow_ring(ring.slots(), sets);
     }
 
     /// The trim of the lot of service, node S5, off the steps (`frame.md` amendment 71): the
@@ -305,6 +302,7 @@ impl PublishReserves {
     pub(crate) fn trim(
         &mut self,
         (transforms, sets): (Option<KeptLanes>, Option<KeptLanes>),
+        keep_permille: u32,
         slots: &mut [FrameSlot],
         feed: Option<&PublishFeed>,
     ) -> TrimBytes {
@@ -313,19 +311,23 @@ impl PublishReserves {
             (&mut self.transforms, transforms, Family::Transforms),
             (&mut self.sets, sets, Family::Sets),
         ] {
-            let Some(kept) = kept else {
+            if !reserve.marked() {
                 continue;
-            };
-            reserve.lower_marks(kept);
+            }
+            let kept = kept.or_else(|| reserve.unmeasured(keep_permille));
+            reserve.begin_trim(slots.len(), keep_permille);
+            if let Some(kept) = kept {
+                reserve.lower_marks(kept);
+            }
             for slot in slots.iter_mut() {
                 bytes.add(family.of(slot).bring_to(reserve));
             }
             bytes.add(reserve.settle_spares());
         }
         if let Some(feed) = feed {
-            bytes.add(feed.bring_cases(self, transforms.is_some(), sets.is_some()));
+            bytes.add(feed.bring_cases(self, self.transforms.marked(), self.sets.marked()));
         }
-        if transforms.is_some() {
+        if self.transforms.marked() {
             for slot in slots {
                 let shape = self.transforms.shape(slot.capacity());
                 slot.publication_mut().transforms_mut().set_shape(shape);

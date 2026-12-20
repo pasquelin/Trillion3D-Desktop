@@ -31,13 +31,14 @@
 
 use std::collections::VecDeque;
 
+use t3dd_alloc::MemoryAccount;
 use t3dd_base::{TickIndex, TrackId};
 
 use crate::clock::{RealAnchor, SimClock};
 use crate::conductor::{count_out_of_range, wide};
 use crate::publish::{
-    KeptLanes, PublishCursor, PublishReserves, PublishedSteps, Reserved, SegmentEnds,
-    SlotPublication, SlotSettings, TrimShare,
+    FamilyShape, KeptLanes, PublishCursor, PublishedSteps, Reserved, SegmentEnds, SlotPublication,
+    SlotSettings, TrimShare,
 };
 use crate::settings::FramePipelineSettings;
 use crate::track::FrameError;
@@ -206,11 +207,6 @@ impl FrameSlot {
     /// so that a lot of the shape before grows none; below, it gives back down to that share of
     /// its room, at 0 everything.
     pub fn release_capacity_keeping(&mut self, keep_permille: u32) -> usize {
-        self.release_unreserved_keeping(keep_permille, Reserved::default())
-    }
-
-    /// `release_capacity_keeping`, the families of `left` left as they are.
-    fn release_unreserved_keeping(&mut self, keep_permille: u32, left: Reserved) -> usize {
         let whole = t3dd_base::PERMILLE_U32;
         let share = match self.trimmed_at {
             None if self.steps.is_empty() && keep_permille >= whole => return 0,
@@ -228,7 +224,7 @@ impl FrameSlot {
         self.trimmed_at = Some(keep_permille);
         self.steps.clear();
         self.last_changed = None;
-        self.publication.release_unreserved_keeping(share, left)
+        self.publication.release_capacity_keeping(share)
     }
 
     /// The trim of the slot at the lot of service when the track's publication keeps its lanes
@@ -242,9 +238,7 @@ impl FrameSlot {
     /// a lot that closed no step (refused, or failed before its first step entered the index:
     /// its room stands for its need), or a second trim at a lower share — the trim of the slot
     /// is `release_capacity_keeping`'s for every family, and what the lanes of a family the
-    /// reserve brings kept is what the reserve comes down to; a family whose lanes were only made
-    /// ahead (`make_free_ready`) measures nothing and is left to the reserve: shrunk below a room
-    /// that stays, it would be raised in a step. A second trim at a share as high,
+    /// reserve brings kept is what the reserve comes down to. A second trim at a share as high,
     /// or a slot without a step at the whole share, gives nothing and keeps nothing. The bytes
     /// given back, and what each family the reserve brings keeps.
     pub(crate) fn trim_measured(
@@ -258,18 +252,18 @@ impl FrameSlot {
                 self.publication.sets().has_lanes(),
             );
             let trimmed_before = self.trimmed_at;
-            let left = Reserved {
-                transforms: reserved.transforms && !had.0,
-                sets: reserved.sets && !had.1,
-            };
-            let given = self.release_unreserved_keeping(keep_permille, left);
+            let given = self.release_capacity_keeping(keep_permille);
             if self.trimmed_at == trimmed_before {
                 // Nothing applied: a second trim at a share as high, or the whole share.
                 return (given, None, None);
             }
+            let share = TrimShare::OfRoom {
+                keep_permille,
+                kept_permille: trimmed_before.unwrap_or(t3dd_base::PERMILLE_U32),
+            };
             let kept = (
-                self.publication.transforms().kept_room(had.0),
-                self.publication.sets().kept_room(had.1),
+                self.publication.transforms_mut().kept_room(had.0, share),
+                self.publication.sets_mut().kept_room(had.1, share),
             );
             return (
                 given,
@@ -288,9 +282,9 @@ impl FrameSlot {
         let width = |lanes: u32| usize::try_from(lanes).unwrap_or(usize::MAX);
         let needed = (
             self.publication
-                .transforms()
+                .transforms_mut()
                 .needed(width(transforms), share),
-            self.publication.sets().needed(width(sets), share),
+            self.publication.sets_mut().needed(width(sets), share),
         );
         self.trimmed_at = Some(keep_permille);
         self.steps.clear();
@@ -453,7 +447,18 @@ pub struct FrameRing {
     /// within a search.
     newest_of: Vec<Option<usize>>,
     kept_of: Vec<Option<usize>>,
+    /// The lanes of the last slot a lot of steps gave back: what a slot added is made with.
+    like: BornLanes,
+    /// What the slots the ring was last grown by were made with.
+    born: BornLanes,
 }
+
+/// What the two families of lanes of a slot added to a ring are made with: the placements, then
+/// the display sets (`Lanes::born_as`).
+type BornLanes = (
+    Option<(FamilyShape, MemoryAccount)>,
+    Option<(FamilyShape, MemoryAccount)>,
+);
 
 /// What slots freed unread had published (`FrameRing::take_skipped`): the latest version one
 /// published through, none when none published, and whether the slot a lot took back was kept
@@ -509,6 +514,8 @@ impl FrameRing {
             passed_spare: Vec::with_capacity(usize::from(order.stages())),
             newest_of: vec![None; usize::from(order.stages())],
             kept_of: vec![None; usize::from(order.stages())],
+            like: BornLanes::default(),
+            born: BornLanes::default(),
         })
     }
 
@@ -517,20 +524,33 @@ impl FrameRing {
         self.slots
     }
 
+    /// The shapes of the families of the slots it was last grown by.
+    #[inline]
+    pub(crate) fn born(&self) -> (Option<FamilyShape>, Option<FamilyShape>) {
+        let shape = |born: Option<(FamilyShape, MemoryAccount)>| born.map(|(shape, _)| shape);
+        (shape(self.born.0), shape(self.born.1))
+    }
+
     /// The order of the stages its slots pass through.
     pub fn order(&self) -> RingOrder {
         self.order
     }
 
     /// Grows the ring to `slots` slots, new ones free and reserved now, and the lists of free
-    /// and of published slots with them, so that a slot coming back from a lot or an image
+    /// and of published slots with them, their lanes made as those of the last slot a lot of steps
+    /// gave back, so that no step makes them, and so that a slot coming back from a lot or an image
     /// never grows them: when a stage is added, off the steady state (amendment 9, points 27
     /// and 29). Never shrinks.
     pub fn grow_to(&mut self, slots: usize) {
         let total = slots.max(self.slots);
         self.free.reserve(total.saturating_sub(self.free.len()));
         while self.slots < slots {
-            self.free.push(FrameSlot::new(self.track, self.capacity));
+            let mut slot = FrameSlot::new(self.track, self.capacity);
+            let publication = slot.publication_mut();
+            publication.transforms_mut().make_as(self.like.0);
+            publication.sets_mut().make_as(self.like.1);
+            self.born = self.like;
+            self.free.push(slot);
             self.slots += 1;
         }
         self.waiting
@@ -673,18 +693,6 @@ impl FrameRing {
     /// The slots free.
     pub fn free_slots(&self) -> usize {
         self.free.len()
-    }
-
-    /// Makes every free slot ready to the marks of `reserves`, the lanes the publication of the
-    /// track keeps ready, off the steps. The free slots are taken last in, first out: the one a
-    /// late image needs may have stayed free since the start, and no step may make its lanes.
-    /// When a lot of steps comes back. Allocates only after a mark rose or the ring got new
-    /// slots; a few comparisons per free slot otherwise.
-    #[inline]
-    pub(crate) fn make_free_ready(&mut self, reserves: &PublishReserves) {
-        for slot in &mut self.free {
-            reserves.make_ready(slot);
-        }
     }
 
     /// Lends every free slot to the lot of service that trims (`frame.md` amendment 21 point 5):
@@ -857,6 +865,10 @@ impl FrameRing {
     /// that changes nothing never fills its ring for a stage that will not draw it.
     #[inline]
     pub fn publish(&mut self, mut slot: FrameSlot, news_only: &[bool]) {
+        let publication = slot.publication();
+        if let Some(like) = publication.transforms().born_as() {
+            self.like = (Some(like), publication.sets().born_as());
+        }
         if self.order.stages == 0 || slot.ticks() == 0 {
             Self::count(&mut self.pending_ticks, &mut slot, false);
             self.free.push(slot);

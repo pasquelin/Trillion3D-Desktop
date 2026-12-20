@@ -20,7 +20,7 @@ use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_settings::{DeclIndex, PublishTarget, PublishedCopies, SettingValue, SettingsVersion};
 use t3dd_tasks::{GraphSlot, PlanInput, RunInput, RunOutcome, VersionBase};
 
-use super::{Publication, PublishCursor, PublishFeed, PublishNode};
+use super::{Publication, PublishCursor, PublishFeed, PublishNode, PublishReserves};
 use crate::conductor::TrackLot;
 use crate::publish::{CpuInterpolated, DISPLAY_SET_TYPES, LatePresented, TransformRecord, flags};
 use crate::ring::FrameSlot;
@@ -1562,3 +1562,32 @@ fn display_sets_follow_toggles() -> Outcome {
 
 /// What is gone is said: the disappearances and the exits by removal, read in the structure log.
 mod disappearances;
+
+/// The trim of the lot of service lent only a slot no step wrote measures no need: the reserve
+/// keeps the share asked of the need the steps marked, the slots in agreement, and at 0 gives
+/// everything back.
+#[test]
+fn a_trim_of_slots_never_written_keeps_the_share_asked() {
+    /// Fixed (test): the steps a slot of the test holds.
+    const STEPS: usize = 4;
+    let Ok(account) = t3dd_alloc::declare_account("test.frame.trim_never_written") else {
+        panic!("an account");
+    };
+    let mut reserves = PublishReserves::default();
+    let mut slots = [FrameSlot::new(TrackId::MAIN, STEPS)];
+    reserves.transforms.follow_ring(2, None);
+    slots[0]
+        .publication_mut()
+        .transforms_mut()
+        .settle(&mut reserves.transforms, STEPS);
+    slots[0].restart(TickIndex(0));
+    reserves.transforms.note_step(1, 1_000, account);
+    let _made = reserves.transforms.fill(STEPS - 1);
+    for (keep_permille, room) in [(1_000, 1_024), (500, 512), (500, 512), (0, 0)] {
+        let (_, transforms, sets) = slots[0].trim_measured(keep_permille, reserves.reserved());
+        assert!(transforms.is_none(), "nothing measured");
+        let _bytes = reserves.trim((transforms, sets), keep_permille, &mut slots, None);
+        assert_eq!(reserves.transforms.room(), room, "at {keep_permille}");
+    }
+    assert_eq!(account.stats().reserved_bytes, 0, "everything given back");
+}

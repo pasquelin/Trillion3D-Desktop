@@ -1,4 +1,5 @@
-//! Criterion C-2 for a slot first taken late: no step allocates for it, on any thread. A program
+//! Criterion C-2 for a slot taken late — never taken before, away while the marks of the reserve
+//! rose, or added to the ring —: no step allocates for it, on any thread. A program
 //! of its own: it counts the allocations of the whole process, the steps running on the workers.
 
 /// The host and the commands of the tests of the graph of a step, which its tracks use.
@@ -21,14 +22,14 @@ mod l2_common;
 #[path = "l3_cases/trial.rs"]
 mod trial;
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use l2_common::settings::TrialSettings;
-use l2_common::{Rig, TestStage, graph_of, within};
+use l2_common::{Rig, TestStage, graph_of, within_alone};
 use t3dd_alloc::counting::AllocationWindow;
-use t3dd_base::TrackId;
 use t3dd_base::test_support::name_key;
+use t3dd_base::{Nanos, TrackId};
 use t3dd_ecs::spatial::{GlobalPlacement, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::{Component, EcsError, Query, ReflectedValues, TypeRegistry, World, system};
 use t3dd_frame::conductor::FrameSettings;
@@ -63,6 +64,21 @@ fn drift(mut rows: Query<'_, &mut Placement>) -> Result<(), EcsError> {
     })
 }
 
+/// Makes `count` movers in `world`.
+fn add_movers(world: &mut World, count: u32) {
+    for rank in 0..count {
+        let placed = Placement {
+            position: WorldPosition::from_array([0.0, f64::from(rank), 0.0]),
+            ..Placement::default()
+        };
+        let made = world.create_now(&mut ReflectedValues(&[
+            (Placement::DECL, &placed),
+            (GlobalPlacement::DECL, &GlobalPlacement::default()),
+        ]));
+        assert!(made.is_ok(), "an entity of the scene");
+    }
+}
+
 /// The world of the test, its movers made.
 fn scene() -> World {
     let mut types = TypeRegistry::new();
@@ -79,29 +95,28 @@ fn scene() -> World {
             .install_settings(copies, registry.decl_index())
             .is_ok()
     );
-    for rank in 0..MOVERS {
-        let placed = Placement {
-            position: WorldPosition::from_array([0.0, f64::from(rank), 0.0]),
-            ..Placement::default()
-        };
-        let made = world.create_now(&mut ReflectedValues(&[
-            (Placement::DECL, &placed),
-            (GlobalPlacement::DECL, &GlobalPlacement::default()),
-        ]));
-        assert!(made.is_ok(), "an entity of the scene");
-    }
+    add_movers(&mut world, MOVERS);
     world
 }
 
-/// The free slots are taken last in, first out: a calm warm-up goes round two slots only, and the
-/// steps that find both waiting for a late stage take a third no step ever wrote. Nothing is
-/// allocated then, on any thread, nor at the images after: the conductor made that slot ready to
-/// the marks of the reserve when a lot came back, never the step that takes it.
-#[test]
-fn a_slot_first_taken_late_allocates_nothing() {
-    within(|| {
+/// A track of moving entities, its ring, and a stage that draws it.
+struct Trial {
+    rig: Rig,
+    track: TrackId,
+    start: Nanos,
+    /// While set, the stage is late: it asks for no image, and its slots wait.
+    stalled: Arc<AtomicBool>,
+    /// The images drawn.
+    images: Arc<AtomicU64>,
+    /// The next step to play.
+    step: u64,
+}
+
+impl Trial {
+    /// The trial, its ring of `slots` slots.
+    fn new(slots: usize) -> Self {
         let settings = FrameSettings {
-            pipeline_slots: SLOTS,
+            pipeline_slots: slots,
             ..FrameSettings::default()
         };
         let mut rig = Rig::new(2, &settings);
@@ -116,43 +131,139 @@ fn a_slot_first_taken_late_allocates_nothing() {
             scene(),
         );
         let start = rig.conductor.time();
-        // Its images are counted only: the probe of the shared stages lists each one it sees.
-        let images = Arc::new(AtomicU64::new(0));
-        let seen = Arc::clone(&images);
-        let graph = graph_of(&rig.scheduler, "late_slot.image", move |_, input| {
-            l2_common::image(input).apply_settings();
-            seen.fetch_add(1, Ordering::AcqRel);
-            Ok(ExclusiveOutcome::Finish)
-        });
-        let stage = TestStage::new(graph, 120, start);
-        let stalled = Arc::clone(&stage.stalled);
-        rig.add_stage(name_key("late_slot_view"), stage);
-        let free = |rig: &Rig| rig.conductor.ring(track).map_or(0, FrameRing::free_slots);
-        // Warm: each image gives its slot back before the next step needs one.
-        let mut calm = SLOTS;
-        for step in 0..32 {
-            trial::play(&mut rig, start, step..step + 1);
-            calm = calm.min(free(&rig));
+        let (stalled, images) = add_view(&mut rig, "late_slot_view", start, false);
+        Self {
+            rig,
+            track,
+            start,
+            stalled,
+            images,
+            step: 0,
         }
-        let drawn = images.load(Ordering::Acquire);
-        let mut late = calm;
+    }
+
+    /// Plays `steps` steps: the fewest slots free after one of them.
+    fn play(&mut self, steps: u64) -> usize {
+        let mut least = usize::MAX;
+        for _ in 0..steps {
+            trial::play(&mut self.rig, self.start, self.step..self.step + 1);
+            self.step += 1;
+            least = least.min(self.free());
+        }
+        least
+    }
+
+    /// The slots free now.
+    fn free(&self) -> usize {
+        self.rig
+            .conductor
+            .ring(self.track)
+            .map_or(0, FrameRing::free_slots)
+    }
+
+    fn stall(&self, late: bool) {
+        self.stalled.store(late, Ordering::Release);
+    }
+}
+
+/// Adds a stage whose images are counted only — the probe of the shared stages lists each image
+/// it sees —, late from the start when `late`: what makes it late, and its images.
+fn add_view(
+    rig: &mut Rig,
+    name: &str,
+    start: Nanos,
+    late: bool,
+) -> (Arc<AtomicBool>, Arc<AtomicU64>) {
+    let images = Arc::new(AtomicU64::new(0));
+    let seen = Arc::clone(&images);
+    let graph = graph_of(&rig.scheduler, "late_slot.image", move |_, input| {
+        l2_common::image(input).apply_settings();
+        seen.fetch_add(1, Ordering::AcqRel);
+        Ok(ExclusiveOutcome::Finish)
+    });
+    let stage = TestStage::new(graph, 120, start);
+    let stalled = Arc::clone(&stage.stalled);
+    stalled.store(late, Ordering::Release);
+    rig.add_stage(name_key(name), stage);
+    (stalled, images)
+}
+
+/// The free slots are taken last in, first out: a calm warm-up goes round two slots only, and the
+/// steps that find both waiting for a late stage take a third no step ever wrote. Nothing is
+/// allocated then, on any thread, nor at the images after: the reserve made the part of that slot
+/// when the marks rose.
+#[test]
+fn a_slot_first_taken_late_allocates_nothing() {
+    within_alone(|| {
+        let mut trial = Trial::new(SLOTS);
+        let calm = trial.play(32);
+        let drawn = trial.images.load(Ordering::Acquire);
         let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
-        stalled.store(true, Ordering::Release);
-        for step in 32..36 {
-            trial::play(&mut rig, start, step..step + 1);
-            late = late.min(free(&rig));
-        }
-        stalled.store(false, Ordering::Release);
-        trial::play(&mut rig, start, 36..44);
+        trial.stall(true);
+        let late = trial.play(4);
+        trial.stall(false);
+        trial.play(8);
         let allocated = window.allocated_bytes();
         assert!(
             late < calm,
             "the late stage took one more slot: {late} free at least, {calm} in the calm play"
         );
         assert!(
-            images.load(Ordering::Acquire) > drawn,
+            trial.images.load(Ordering::Acquire) > drawn,
             "the stage drew again"
         );
         assert_eq!(allocated, 0, "bytes a slot first taken late allocated");
+    });
+}
+
+/// Slots that waited for a late stage while the marks rose come back with their older lanes: the
+/// steps that take them then allocate nothing.
+#[test]
+fn slots_away_while_the_marks_rose_allocate_nothing() {
+    within_alone(|| {
+        let mut trial = Trial::new(SLOTS);
+        trial.play(32);
+        trial.stall(true);
+        trial.play(3);
+        // Every slot used so far waits; the world grows, and the steps raise the marks elsewhere.
+        add_movers(&mut trial.rig.home_lot(trial.track).world, 8 * MOVERS);
+        let held = trial.play(4);
+        let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
+        trial.stall(false);
+        let back = trial.play(8);
+        trial.stall(true);
+        trial.play(3);
+        trial.stall(false);
+        trial.play(4);
+        let allocated = window.allocated_bytes();
+        assert!(held < back, "the slots came back: {held} free, then {back}");
+        assert_eq!(allocated, 0, "bytes a slot back from a rise allocated");
+    });
+}
+
+/// A stage added grows the ring by a slot, which the next lot takes first, before any lot comes
+/// back: no step allocates for it.
+#[test]
+fn a_slot_added_with_a_stage_allocates_nothing() {
+    within_alone(|| {
+        // The fewest slots, each taken by a step since the marks rose: no part is left.
+        let mut trial = Trial::new(2);
+        trial.play(32);
+        trial.stall(true);
+        trial.play(3);
+        trial.stall(false);
+        trial.play(4);
+        let slots = |trial: &Trial| trial.rig.conductor.pipeline_slots(trial.track);
+        let before = slots(&trial);
+        let mut asked = 0;
+        while slots(&trial) == before {
+            let name = format!("late_slot_wall_{asked}");
+            add_view(&mut trial.rig, &name, trial.start, true);
+            asked += 1;
+            assert!(asked < SLOTS, "the ring never grew");
+        }
+        let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
+        trial.play(1);
+        assert_eq!(window.allocated_bytes(), 0, "bytes a slot added allocated");
     });
 }
