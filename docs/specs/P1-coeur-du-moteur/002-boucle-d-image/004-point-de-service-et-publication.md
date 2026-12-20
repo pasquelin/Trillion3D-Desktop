@@ -103,7 +103,7 @@ dort, rien n'est relu, et la relecture se fait au premier lot qui suit le révei
 seconde) ; ce qui reste continue au point de service suivant. Les pas de la piste attendent donc
 au plus ce budget ; c'est compté et relevé (`frame.service.deferred_ticks`). Seul le premier lot
 de service fait exception : le premier pas attend que tous les modules prêts du lancement soient
-installés, aussi longtemps que durent leurs `install` (ci-dessous). Ces budgets sont des
+installés et que leurs services demandés soient joués, aussi longtemps qu'ils durent (ci-dessous). Ces budgets sont des
 fractions du pas : à 120 pas par seconde, les points de service sont deux fois plus fréquents et
 deux fois plus courts qu'à 60, et ce qu'un chargement progressif ou une file de commandes avance
 **par seconde** ne dépend pas de la cadence.
@@ -132,7 +132,9 @@ passait après un lot de pas ; s'il écrit dans le monde, la vitesse de la machi
 Chaque module y est servi une fois au plus. Les fins de travaux de fond rendues à ce passage sont
 celles qui attendaient au tour du module. Le passage reste donc borné. Une demande posée pendant le
 passage, après le tour du module, attend le lot suivant, sous la part. Les images suivantes ne paient
-rien de plus. Essai : `the_first_pass_plays_the_services_asked_at_the_launch_past_its_share`.
+rien de plus. Essais : `the_first_pass_plays_the_services_asked_at_the_launch_past_its_share` et
+`a_work_posted_at_each_end_never_holds_the_pass_of_the_launch`. Un `serve` long retarde d'autant le
+premier pas : il est signalé et compté comme un `install` trop long.
 
 Un module qui attend encore (bloqué, ou dont la préparation est demandée plus tard) s'installe à un
 passage suivant, sous la part. Essais : `the_first_pass_installs_the_whole_launch_past_its_share` et

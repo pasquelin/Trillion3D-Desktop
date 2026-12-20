@@ -9,7 +9,7 @@
 
 use core::any::Any;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 
 use t3dd_base::EngineError;
 use t3dd_base::test_support::{Lift, Outcome, allocations_of, held_until};
@@ -18,7 +18,8 @@ use t3dd_module::commands::{BackgroundCancelled, BackgroundList, HostStatus};
 use t3dd_module::{
     BackgroundContext, BackgroundDone, BackgroundEnd, BackgroundStep, BackgroundTicket,
     BackgroundWork, JobPriority, JobTraits, ModuleDefinition, ModuleHost, ModuleHostValues,
-    ModuleState, PrepareContext, PreparedModule, PresentModule, RunningModule, ServiceContext,
+    ModuleOpener, ModuleState, PrepareContext, PreparedModule, PresentModule, RunningModule,
+    ServiceContext,
 };
 use t3dd_topology::ThermalLevel;
 use t3dd_topology::test_support::energy_state;
@@ -1168,6 +1169,83 @@ fn a_serve_after_an_end_handed_survives_a_spent_share() -> Outcome {
     );
     drop(opener);
     assert!(bench.end(&[&SPENT_SEEN.opener]));
+    Ok(())
+}
+
+/// Fixed (test condition): the ends after which `AGAIN` posts no other work, so that a pass that
+/// takes them all ends too, and fails the test instead of hanging it.
+const AGAIN_MOST: u32 = 4;
+
+static AGAIN_OPENER: KeptOpener = KeptOpener::new();
+static AGAIN_HANDED: AtomicU32 = AtomicU32::new(0);
+static AGAIN_COMMANDS: OnceLock<Weak<Registry>> = OnceLock::new();
+
+/// A module whose preparation posts a work, and which posts another at each end it is handed,
+/// then waits until that one ended too: its queue is never empty when it gives the hand back.
+struct Again;
+
+struct AgainRunning(ModuleOpener);
+
+impl ModuleDefinition for Again {
+    t3dd_module::declares_nothing!();
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        AGAIN_OPENER.keep(context.opener());
+        let opener = context.opener().clone();
+        opener.spawn_background(Box::new(Sum::of(1)), indivisible())?;
+        Ok(Box::new(AgainRunning(opener)))
+    }
+}
+
+impl PreparedModule for AgainRunning {
+    t3dd_module::installs_as_is!();
+}
+
+impl RunningModule for AgainRunning {
+    t3dd_module::trims_nothing!();
+    t3dd_module::stops_nothing!();
+
+    fn background_done(&mut self, _done: BackgroundDone, _ctx: &mut ServiceContext<'_>) {
+        if AGAIN_HANDED.fetch_add(1, Ordering::AcqRel) + 1 >= AGAIN_MOST {
+            return;
+        }
+        let posted = self.0.spawn_background(Box::new(Sum::of(1)), indivisible());
+        assert!(posted.is_ok(), "the next work was refused");
+        let commands = AGAIN_COMMANDS.get().and_then(Weak::upgrade);
+        assert!(
+            commands.is_some_and(|commands| until(|| ended(&commands, "bg_again") == 1)),
+            "the next work never ended"
+        );
+    }
+}
+
+static AGAIN: Again = Again;
+static P_AGAIN: PresentModule = present("bg_again", &[], &AGAIN);
+
+/// The pass of the launch, which no share stops, takes the ends that waited as it came and no
+/// other: a module that posts a work at each end never holds it; the next lots hand the rest
+/// (fault planted: the ends of the launch not counted; the first pass takes them all).
+#[test]
+fn a_work_posted_at_each_end_never_holds_the_pass_of_the_launch() -> Outcome {
+    let mut bench = Bench::said(&[&P_AGAIN])?;
+    let _first = AGAIN_COMMANDS.set(Arc::downgrade(&bench.commands));
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    assert!(
+        until(|| ended(&bench.commands, "bg_again") == 1),
+        "the first work never ended"
+    );
+    serve_in(&mut bench.host, &mut ctx, SPENT_LOT);
+    assert_eq!(AGAIN_HANDED.load(Ordering::Acquire), 1);
+    assert!(
+        serve_until_holds(&mut bench.host, &mut ctx, |_| {
+            AGAIN_HANDED.load(Ordering::Acquire) == AGAIN_MOST
+        }),
+        "the ends left were never handed"
+    );
+    assert!(bench.end(&[&AGAIN_OPENER]));
     Ok(())
 }
 
