@@ -18,13 +18,14 @@
 
 ### Bugs vus par les relectures (inscrit le 2026-12-19, choix du mainteneur : « bugs d'abord »)
 
-**Seulement les bugs pour le moment (mainteneur, 2026-12-20).** Aucun lot qui n'est pas un bug ne part avant la fin de cette liste. Ordre, après les lots en vérification :
+**Seulement les bugs pour le moment (mainteneur, 2026-12-20).** Un doublon de code compte comme un bug. Aucun lot qui n'est pas un bug ne part avant la fin de cette liste. Ordre, après les lots en vérification :
 1. `frame-canaux-des-modules-sans-reserve`, `frame-retards-qui-se-suivent`, `commandes-rejeu-sans-blocage` (prioritaires).
 2. `reglages-defaut-affiche`, `reglages-fils-par-coeur`, `fichiers-un-seul-nom`, `bancs-enfants-de-cargo`, `reflexion-erreur-de-cle-de-cellule`.
-3. Promesses de la spec sans code : `frame-limite-des-pistes-en-marche`, `commandes-rejeu-date-par-piste`.
-4. `renvois-vers-les-specs`, en dernier. `metal-transaction-implicite` se vérifie à la passe finale en fenêtre.
+3. Doublons : `socle-verrou-de-fichier-commun`, `socle-noms-bornes`.
+4. Promesses de la spec sans code : `frame-limite-des-pistes-en-marche`, `commandes-rejeu-date-par-piste`.
+5. `renvois-vers-les-specs`, en dernier. `metal-transaction-implicite` se vérifie à la passe finale en fenêtre.
 
-Attendent la fin des bugs : `socle-verrou-de-fichier-commun`, `socle-noms-bornes`, `frame-rejeu-attend-son-action`, `frame-attente-mesure`, `frame-attente-precise`, et le reste de l'étape 1.
+Attendent la fin des bugs : `frame-rejeu-attend-son-action`, `frame-attente-mesure`, `frame-attente-precise`, et le reste de l'étape 1.
 
 Les relectures complètes notaient depuis le 2026-12-10 des « cas rares » sans les corriger (1 513). Une passe a relu le code de chacun : 436 bugs réels, listés par crate dans `.claude/bugs-a-corriger/` (hors de git). Règle du mainteneur : un bug vu passe en priorité, jamais de côté. Chaque lot corrige tous les bugs de sa liste, chacun avec un essai qui échoue sans la correction ; une fonction publique sans appelant qu'un module pourrait mal appeler devient privée, ou part si c'est du code mort. Jusqu'à 6 lots à la fois ; l'étape 1 reprend après.
 
