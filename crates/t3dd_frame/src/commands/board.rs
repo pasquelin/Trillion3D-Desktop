@@ -166,6 +166,8 @@ pub enum DueWord {
     NextImage,
     /// At the next beat of the external source.
     NextBeat,
+    /// Once its graph of steps is installed: its slot is empty while its mode of authority changes.
+    Graph,
 }
 
 // Every variant at its rank, the word the board keeps it as.
@@ -173,7 +175,8 @@ t3dd_base::define_choice_table!(pub(crate) DueWord {
     At,
     Now,
     NextImage,
-    NextBeat
+    NextBeat,
+    Graph
 } read wide);
 
 impl DueWord {
@@ -184,6 +187,7 @@ impl DueWord {
             Self::Now => "now",
             Self::NextImage => "next_image",
             Self::NextBeat => "next_beat",
+            Self::Graph => "graph",
         }
     }
 }
@@ -1820,6 +1824,7 @@ fn track_record(conductor: &FrameConductor, id: TrackId, track: &SimTrack) -> Tr
         TrackState::Paused { at } => (StateWord::Paused, Some(at.0), None),
     };
     let (due, due_at) = match clock.next_due() {
+        _ if conductor.waits_for_graph(id) => (DueWord::Graph, None),
         Due::At(at) => (DueWord::At, Some(at.0)),
         Due::Now => (DueWord::Now, None),
         Due::NextImage => (DueWord::NextImage, None),

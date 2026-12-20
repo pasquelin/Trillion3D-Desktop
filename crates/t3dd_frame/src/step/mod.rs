@@ -50,7 +50,7 @@ mod template;
 pub(crate) mod tests;
 mod variant;
 
-pub(crate) use boundary::give_ends;
+pub(crate) use boundary::{give_ends, play_calls};
 pub(crate) use clock::{
     CLOCK_RELOADS, ClockWaits, FRAME_SLOTS, TRACK_CLOCK, Waiting, read_clock, whole,
 };

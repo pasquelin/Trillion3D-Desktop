@@ -295,6 +295,10 @@ pub struct ServiceLoad {
     /// In that lot, the check of the group, taken from the table of the groups and given back
     /// on the return: used by one thread at a time.
     pub(crate) group_check: Option<Box<dyn GroupCheck>>,
+    /// Set by the conductor on a lot that leaves while the slot of the graph of steps of the track
+    /// is empty and calls wait for it: node S6 plays them (`play_calls`), since no lot of steps
+    /// can; taken on the return, with the order of control they left.
+    pub(crate) plays_calls: bool,
     /// What node S0 found; none where no node S0 ran.
     pub(crate) group_verdict: Option<Result<(), FrameError>>,
     /// The reserve anew of the rings of the history of the track the conductor asks: node S6

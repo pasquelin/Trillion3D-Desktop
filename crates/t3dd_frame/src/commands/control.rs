@@ -51,6 +51,9 @@ pub struct ControlView {
     /// Whether the steps it plays are those of a `frame.idle.check`: node 10 watches them as
     /// `frame.idle.verify` does, and notes what it finds in the cell.
     pub idle_check: bool,
+    /// The code of the refusal of its graph of steps, its slot empty: the track, paused, cannot
+    /// play until the scheduler takes the graph, and a call that asks it to play says so.
+    pub refused: Option<ErrorCode>,
 }
 
 /// What a command asks of the track.
@@ -160,6 +163,8 @@ pub(crate) enum Waited {
     Beat,
     /// An image of the phase master.
     Image,
+    /// Its graph of steps, its slot empty while its mode of authority changes.
+    Graph,
 }
 
 impl Waited {
@@ -170,6 +175,7 @@ impl Waited {
             Self::Place => "place",
             Self::Beat => "beat",
             Self::Image => "image",
+            Self::Graph => "graph",
         }
     }
 }
@@ -290,7 +296,7 @@ impl ControlFailure {
                     codes::CONTROL_STALLED,
                     &errors::STALLED,
                     format!(
-                        "the control of the track {} waited {stall_after_ms} ms for an image, a beat or a place that does not come: its tracks are paused where they are",
+                        "the control of the track {} waited {stall_after_ms} ms for an image, a beat, a place or a graph of steps that does not come: its tracks are paused where they are",
                         track.to_raw()
                     ),
                 )
@@ -743,6 +749,7 @@ pub(crate) fn view_of(sim: &crate::track::SimTrack, hold: Option<StepHold>) -> C
     ControlView {
         state,
         grouped: sim.group().is_some(),
+        refused: None,
         idle_check: hold.is_some_and(|stepping| stepping.check),
     }
 }
@@ -829,6 +836,27 @@ pub(crate) mod errors {
                                 hint_command = t3dd_settings::commands::commands::SetCommand::NAME),
         )
         .at_field(field)
+    }
+
+    /// A call that asks `track`, paused at `tick`, to play while the scheduler refuses its graph
+    /// of steps with the code `refusal`.
+    pub(crate) fn steps_refused(
+        track: TrackId,
+        tick: t3dd_base::TickIndex,
+        refusal: t3dd_base::ErrorCode,
+    ) -> CommandError {
+        super::ControlFailure::LotFailed {
+            track,
+            tick,
+            fault: Some(refusal),
+            members: super::alone(super::MemberFact {
+                track,
+                paused_at: tick,
+                waited: None,
+            }),
+            steps_played: None,
+        }
+        .error()
     }
 
     /// `steps` of `frame.step` out of 1 to `step_max`.

@@ -12,8 +12,9 @@ use t3dd_command::{Envelope, InvocationId, Status};
 use t3dd_ecs::World;
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::commands::{
-    FramePauseCommand, FrameResumeCommand, FrameStepCommand, HoldWord, LOOP_HELD_PLACES,
-    MemberStep, PauseResult, ResumeResult, StepResult, TRACK_STEPPED, control_codes,
+    FrameIdleCheckCommand, FramePauseCommand, FrameResumeCommand, FrameStepCommand, HoldWord,
+    LOOP_HELD_PLACES, MemberStep, PauseResult, ResumeResult, StepResult, TRACK_STEPPED,
+    control_codes,
 };
 use t3dd_frame::service::{GROUP_CHECK_NODE, ServiceTemplate, ServiceVariant};
 use t3dd_frame::track::{FrameError, GroupCheck, TrackState};
@@ -369,6 +370,227 @@ fn a_graph_of_steps_refused_ends_the_steps_of_a_control() {
         }
     });
 }
+
+/// Node 1 fails right after a call left its order: the call is answered, and the order is not kept
+/// for a later lot. On a track alone and on a group. Fault caught: the order left in the cell, its
+/// call without an answer and the next one refused `frame.control_in_progress`.
+#[test]
+fn an_order_of_a_boundary_that_fails_is_answered() {
+    within(|| {
+        for grouped in [false, true] {
+            let mut bench = Bench::new();
+            // The main track, out in its service: it would take the list of returns of the other.
+            let main = bench.track_served("l6b.broken.main", true, Service::Held);
+            let track = bench.track("l6b.broken.track", true);
+            if grouped {
+                bench.group(&[main, track], None);
+            }
+            bench.steps_of_time(WARM);
+            let gate = Arc::clone(&bench.gate);
+            let lift = service_out(&mut bench, &gate, main);
+            let home = |bench: &mut Bench| {
+                bench.cycle();
+                !bench.rig.conductor.in_flight_of(track)
+            };
+            wait_for("the track home", || home(&mut bench));
+            bench.break_boundary(track);
+            // A pause of a group holds its answer; that of a track alone answers at once, its step
+            // holds one.
+            let (name, args) = if grouped {
+                (FramePauseCommand::NAME, "{}")
+            } else {
+                (FrameStepCommand::NAME, r#"{"steps":2}"#)
+            };
+            let call = bench.call(track, name, args);
+            wait_for("node 1 failed", || {
+                let failed = bench.rig.conductor.status().stage_failed;
+                home(&mut bench) && failed.first().is_some_and(|steps| *steps > 0)
+            });
+            bench.mend_boundary(track);
+            drop(lift);
+            let answer = bench.final_answer(call);
+            if grouped {
+                assert_eq!(answer.status, Status::Unchanged, "{answer:?}");
+            } else {
+                assert_failed(&answer, control_codes::CONTROL_LOT_FAILED);
+            }
+            let next = bench.call(track, FrameStepCommand::NAME, r#"{"steps":2}"#);
+            let answer = bench.final_answer(next);
+            assert_eq!(answer.status, Status::Done, "{answer:?}");
+            assert_eq!(result_of::<StepResult>(&answer).steps_played, 2);
+        }
+    });
+}
+
+/// Once the scheduler refused the graph of steps of a track, the calls sent after it are answered,
+/// its slot of steps still empty: one that asks to play says the refusal, a pause finds the track
+/// paused. On a track alone, and on a group, whichever track received the call. Fault caught: the
+/// call left in the queue until a graph is installed, which never comes; or the other track of the
+/// group played on until the next refusal.
+#[test]
+fn a_call_after_a_graph_of_steps_refused_says_the_refusal() {
+    within(|| {
+        for (grouped, on_the_refused) in [(false, true), (true, true), (true, false)] {
+            let mut bench = Bench::new();
+            let other = bench.track("l6b.after_refusal.other", true);
+            let refused = bench.track_served("l6b.after_refusal.track", true, Service::Unplaced);
+            if grouped {
+                bench.group(&[other, refused], None);
+            }
+            bench.refuse_steps(refused);
+            bench.steps_of_time(WARM);
+            let called = if on_the_refused { refused } else { other };
+            for (name, args) in [
+                (FrameStepCommand::NAME, r#"{"steps":2}"#),
+                (FrameResumeCommand::NAME, "{}"),
+                (FrameIdleCheckCommand::NAME, r#"{"ticks":2}"#),
+            ] {
+                let played = bench.steps(other);
+                let call = bench.call(called, name, args);
+                let answer = bench.final_answer_within(call, SOON);
+                assert_failed(&answer, control_codes::CONTROL_LOT_FAILED);
+                if grouped {
+                    assert_eq!(
+                        bench.steps(other),
+                        played,
+                        "{name}: the other plays nothing"
+                    );
+                }
+                let inbox = t3dd_tasks::graph_codes::INBOX_TOO_SMALL;
+                assert_eq!(detail(&answer, "fault").as_deref(), Some(inbox.as_str()));
+                assert_both_stopped(&mut bench, [other, refused], call);
+            }
+            let pause = bench.call(called, FramePauseCommand::NAME, "{}");
+            let answer = bench.final_answer_within(pause, SOON);
+            assert_eq!(answer.status, Status::Unchanged, "{answer:?}");
+        }
+    });
+}
+
+/// A good graph that comes after a refusal is installed, and the track plays again at a resume.
+/// Fault caught: the refusal said of a track whose graph is in place, or its slot left empty.
+#[test]
+fn a_good_graph_after_a_refusal_lets_the_track_play_again() {
+    within(|| {
+        let mut bench = Bench::new();
+        let _main = bench.track("l6b.good_graph.main", true);
+        let track = bench.track_served("l6b.good_graph.track", false, Service::Unplaced);
+        bench.steps_of_time(WARM);
+        bench.refuse_steps(track);
+        let stopped = bench.steps(track);
+        assert!(matches!(bench.state(track), TrackState::Paused { .. }));
+        assert_eq!(bench.describe(track).due, "graph");
+        // The graph before frees the storage only when the scheduler frees its body: until then
+        // the world waits for the mode, and the graphs given back are brought again.
+        let mut back = bench.change_mode(track);
+        wait_for("the good graph bound", || {
+            let Some(graphs) = back.take() else {
+                return true;
+            };
+            back = bench.hand_graphs(track, graphs);
+            false
+        });
+        bench.steps_of_time(1);
+        assert_ne!(bench.describe(track).due, "graph");
+        assert_eq!(bench.steps(track), stopped, "paused until a resume");
+        let resume = bench.call(track, FrameResumeCommand::NAME, "{}");
+        assert_eq!(bench.final_answer(resume).status, Status::Done);
+        bench.steps_of_time(WARM);
+        assert!(bench.steps(track) > stopped);
+    });
+}
+
+/// The mode of authority of a track waits, its world held bound, while the steps of a `frame.step`
+/// play: the state says what the track waits for, and a pause or a resume ends the steps at once,
+/// but a pause of a group, whose track behind never reaches the common step; that pause, and the
+/// steps left alone, end stalled, saying the graph. Fault caught: the call without an answer as
+/// long as the mode waits, and no call heard meanwhile.
+#[test]
+fn steps_that_wait_for_a_mode_of_authority_can_be_left() {
+    within(|| {
+        for grouped in [false, true] {
+            for leave in [
+                Some(FramePauseCommand::NAME),
+                Some(FrameResumeCommand::NAME),
+                None,
+            ] {
+                let mut bench = Bench::new();
+                let other = bench.track("l6b.mode_waits.other", true);
+                let track = bench.track_served("l6b.mode_waits.track", true, Service::Plain);
+                if grouped {
+                    bench.group(&[other, track], None);
+                }
+                let step = bench.call(track, FrameStepCommand::NAME, r#"{"steps":40}"#);
+                assert_eq!(bench.first_answer(step).status, Status::Pending);
+                bench.steps_of_time(WARM);
+                let _held = match bench.rig.home_lot(track).world.storage_binding() {
+                    Ok(binding) => binding,
+                    Err(error) => panic!("a binding of the storage: {error}"),
+                };
+                assert!(bench.change_mode(track).is_some(), "the mode waits");
+                bench.steps_of_time(WARM);
+                let said = bench.describe(track);
+                assert_eq!(said.due, "graph");
+                assert_ne!(said.hold, HoldWord::Free.as_str());
+                let Some(leave) = leave else {
+                    let answer = bench.final_answer_within(step, PAST_A_STALL);
+                    assert_failed(&answer, control_codes::CONTROL_STALLED);
+                    let rank = usize::from(grouped);
+                    assert_eq!(
+                        detail(&answer, &format!("member_{rank}_waited")).as_deref(),
+                        Some("graph")
+                    );
+                    assert_both_stopped(&mut bench, [track, track], step);
+                    continue;
+                };
+                let call = bench.call(track, leave, "{}");
+                if grouped && leave == FramePauseCommand::NAME {
+                    // The track behind cannot reach the common step: the pause says so past the
+                    // delay of a stall, and the steps it stopped too.
+                    for waits in [call, step] {
+                        let answer = bench.final_answer_within(waits, PAST_A_STALL);
+                        assert_failed(&answer, control_codes::CONTROL_STALLED);
+                        assert_both_stopped(&mut bench, [other, track], waits);
+                    }
+                    continue;
+                }
+                let answer = bench.final_answer_within(call, SOON);
+                assert_eq!(answer.status, Status::Done, "{leave}: {answer:?}");
+                let ended = result_of::<StepResult>(&bench.final_answer_within(step, SOON));
+                assert!(ended.cut_short, "{ended:?}");
+                let paused = matches!(bench.state(track), TrackState::Paused { .. });
+                assert_eq!(paused, leave == FramePauseCommand::NAME);
+            }
+        }
+    });
+}
+
+/// A pause of a track asleep whose mode of authority waits: woken first, the steps it slept counted,
+/// as before a lot of no step. Fault caught: the track paused at the step it fell asleep at.
+#[test]
+fn a_track_asleep_that_waits_for_a_mode_pauses_past_its_sleep() {
+    within(|| {
+        let mut bench = Bench::new();
+        let awake = bench.track("l6b.mode_asleep.awake", false);
+        let (asleep, _) = bench.track_of("l6b.mode_asleep.asleep", false, Service::Plain, &[]);
+        bench.steps_of_time(WARM);
+        assert!(matches!(bench.state(asleep), TrackState::Asleep { .. }));
+        let _held = match bench.rig.home_lot(asleep).world.storage_binding() {
+            Ok(binding) => binding,
+            Err(error) => panic!("a binding of the storage: {error}"),
+        };
+        assert!(bench.change_mode(asleep).is_some(), "the mode waits");
+        bench.steps_of_time(WARM);
+        let played = bench.steps(awake);
+        let pause = bench.call(asleep, FramePauseCommand::NAME, "{}");
+        let at = paused_at(&bench.final_answer_within(pause, SOON));
+        assert!(at >= played, "{at} < {played}");
+    });
+}
+
+/// Fixed (test): the steps of time past `frame.command.hold_stall_ms` at its default, 5 s at 120
+/// steps a second.
+const PAST_A_STALL: u32 = 700;
 
 /// A group realigned while the track behind is out in a lot of no step, which plays a call: that
 /// track plays up to the step of the other, and the resume is answered. Alone: it raises `GATE`.

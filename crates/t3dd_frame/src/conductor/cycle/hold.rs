@@ -209,14 +209,16 @@ impl FrameConductor {
         }
     }
 
-    /// A lot of service of `track` failed, or left it paused, its graph of steps refused, without
-    /// the check of its group, and came back at `now`: judged as a lot of steps that failed, for a
-    /// track of a group or counted by a hold. One that did not fail says nothing to a hold: it plays
-    /// no step, and a hold stops and plays its track while it is out (`step_flight_end`).
-    pub(super) fn group_service_failed(
+    /// A lot of service of `track` came back at `now` with the order a call left at its node S6, or
+    /// failed, or left the track paused, its graph of steps refused, without the check of its
+    /// group: judged as a lot of steps, for a track of a group or counted by a hold. Any other says
+    /// nothing to a hold: it plays no step, and a hold stops and plays its track while it is out
+    /// (`step_flight_end`).
+    pub(super) fn group_service_back(
         &mut self,
         track: TrackId,
-        fault: Option<ErrorCode>,
+        order: Option<ControlOrder>,
+        (failed, fault): (bool, Option<ErrorCode>),
         now: Nanos,
     ) {
         let grouped = self
@@ -227,7 +229,7 @@ impl FrameConductor {
             .member(track)
             .is_some_and(|member| member.held || member.stop.is_some());
         if grouped || counted {
-            self.group_lot_back(track, None, (true, fault), now);
+            self.group_lot_back(track, order, (failed, fault), now);
         }
     }
 
@@ -391,13 +393,17 @@ impl FrameConductor {
     }
 
     /// What `track`, counted by a hold, waits for when it is what will not come, none otherwise:
-    /// at home, no lot in flight, and either paused (it waits for the others) or waiting for an image no stage will
-    /// draw, a beat with no source, or a place of its ring no image will free. A
-    /// wait for the hour of a step never stalls: the clock brings it, at any time scale.
+    /// its slot of steps empty, whatever lot of service tries to fill it; or at home, no lot in
+    /// flight, and either paused (it waits for the others) or waiting for an image no stage will
+    /// draw, a beat with no source, or a place of its ring no image will free. A wait for the hour
+    /// of a step never stalls: the clock brings it, at any time scale.
     fn waits_on(&self, track: TrackId) -> Option<Waited> {
         let (Some(entry), Some(sim)) = (self.entry(track), self.tracks.get(track)) else {
             return None;
         };
+        if entry.step_retired && !matches!(sim.state, TrackState::Paused { .. }) {
+            return Some(Waited::Graph);
+        }
         if entry.flight.is_some() {
             return None;
         }
@@ -643,6 +649,20 @@ impl FrameConductor {
         }
         let all = steps.len() == members.len();
         let stall = order.stall_after_ms;
+        // A track whose graph of steps the scheduler refuses cannot play: nor can its group.
+        if order.ask != ControlAsk::Pause
+            && let Some(refused) = members.iter().find_map(|member| {
+                let code = self.entry(*member)?.step_refusal()?;
+                Some((*member, self.next_of(*member), Some(code)))
+            })
+        {
+            if let Some(receipt) = receipt {
+                let facts = self.member_facts(&members, &[]);
+                let end = lot_failed(&receipt, refused, facts, refused.1);
+                self.post_end(&receipt, end);
+            }
+            return;
+        }
         match order.ask {
             ControlAsk::Pause if all => {
                 let paused_at = self.paused_at(track).unwrap_or(TickIndex(0));

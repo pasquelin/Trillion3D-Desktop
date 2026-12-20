@@ -382,6 +382,12 @@ impl TrackBoundary {
         }
     }
 
+    /// The registry the table of the commands of the track was opened in, shared; none for a table
+    /// not opened.
+    pub(super) fn registry(&self) -> Option<Arc<Registry>> {
+        self.open.as_ref().map(|open| Arc::clone(&open.registry))
+    }
+
     /// Whether the table of the commands of the track is open.
     pub fn is_open(&self) -> bool {
         self.open.is_some()

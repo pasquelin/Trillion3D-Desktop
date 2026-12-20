@@ -719,6 +719,7 @@ fn held_steps_allocate_nothing() -> Outcome {
             state: ControlState::Paused { at },
             grouped: false,
             idle_check: false,
+            refused: None,
         });
         let request = CallRequest {
             track: Some(lot.track()),

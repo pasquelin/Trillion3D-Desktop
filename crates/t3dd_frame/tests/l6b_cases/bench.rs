@@ -4,7 +4,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use t3dd_base::{ErrorCode, ErrorMessage, HostSet, KnownModule, ModuleName, Nanos, TrackId};
+use t3dd_base::{
+    ErrorCode, ErrorMessage, HostSet, KnownModule, ModuleName, Nanos, TickIndex, TrackId,
+};
 use t3dd_collections::InlineVec;
 use t3dd_command::test_support::KeptAnswers;
 use t3dd_command::{CallRequest, CallSource, Envelope, InvocationId, Registry, Status};
@@ -19,6 +21,7 @@ use t3dd_frame::service::{
 };
 use t3dd_frame::step::{StepSystem, StepTarget, StepTemplate};
 use t3dd_frame::track::{GroupCheck, GroupId, TrackGroup, TrackState};
+use t3dd_settings::PublishTarget;
 use t3dd_tasks::test_support::{exclusive_node, exclusive_task};
 use t3dd_tasks::{AttachedRole, BoundGraph, CoreOccupancy, GraphSpec, Scheduler};
 
@@ -26,6 +29,7 @@ use super::commands::commands_on;
 use super::holder::holds;
 use super::tally::{TALLY_READER, Tally, calls, tally_registry};
 use super::trial::{add_track_in, idle, service_graph};
+use crate::l2_common::settings::TrialSettings;
 use crate::l2_common::{Rig, STEP_120, graph_of, main_graph, world_of};
 
 /// A system of no work that runs at each step: it keeps the track awake, so that its steps are
@@ -90,8 +94,9 @@ pub(super) enum Service {
     Held,
     /// A graph of service whose lots fail.
     Failing,
-    /// The graph of the template, whose lot that brings graphs of a mode of authority hands back a
-    /// graph of steps the scheduler refuses for good: its node runs on a thread gone.
+    /// The graph of the template, whose first lot that brings graphs of a mode of authority hands
+    /// back a graph of steps the scheduler refuses for good: its node runs on a thread gone. The
+    /// graphs brought after it are bound as they are.
     Unplaced,
 }
 
@@ -206,12 +211,14 @@ impl Bench {
                 let node = exclusive_task(move |_, input| {
                     if let Some(lot) = input.as_any_mut().downcast_mut::<TrackLot>()
                         && let Some(bundle) = lot.service.bundle.as_mut()
-                        && bundle.graphs.take().is_some()
-                    {
-                        lot.service.next_step_graph = unplaced
+                        && bundle.graphs.is_some()
+                        && let Some(refused) = unplaced
                             .lock()
                             .unwrap_or_else(PoisonError::into_inner)
-                            .take();
+                            .take()
+                    {
+                        bundle.graphs = None;
+                        lot.service.next_step_graph = Some(refused);
                     }
                     Ok(t3dd_tasks::ExclusiveOutcome::Continue)
                 });
@@ -307,26 +314,78 @@ impl Bench {
         self.now += STEP_120;
     }
 
-    /// Plays what is due at the next step of time, the facade handing `track`, whose graph of
-    /// service is `Service::Unplaced`, the graphs of another mode of authority: its slot of steps
-    /// is emptied, then the new graph refused.
-    pub(super) fn refuse_steps(&mut self, track: TrackId) {
-        let target = StepTarget::of(&self.rig.home_lot(track).world);
+    /// Plays what is due at the next step of time, the facade handing `track` the graphs of another
+    /// mode of authority: its slot of steps is emptied. The graphs given back, the world still
+    /// waiting for their mode.
+    pub(super) fn change_mode(&mut self, track: TrackId) -> Option<Box<CompiledTrackGraphs>> {
+        let mode = AuthorityCheck::Remote;
+        let mut target = StepTarget::of(&self.rig.home_lot(track).world);
+        target.authority = mode;
         let step = StepTemplate::ordinary()
-            .assemble(&target, &[])
+            .with_commands(Arc::clone(&self.registry), TALLY_READER)
+            .assemble(&target, &[StepSystem::core(&AWAKE)])
             .and_then(|graph| graph.compile(&self.rig.scheduler, None))
             .unwrap_or_else(|error| panic!("the step compiles: {error}"));
-        let mut facade = ModeOnce {
+        self.hand_graphs(
             track,
-            graphs: Some(Box::new(CompiledTrackGraphs {
+            Box::new(CompiledTrackGraphs {
                 step: Some(step),
                 service: None,
-                authority: Some(AuthorityCheck::Remote),
-            })),
+                authority: Some(mode),
+            }),
+        )
+    }
+
+    /// Plays what is due at the next step of time, the facade handing `graphs` to `track`: those
+    /// given back with their mode.
+    pub(super) fn hand_graphs(
+        &mut self,
+        track: TrackId,
+        graphs: Box<CompiledTrackGraphs>,
+    ) -> Option<Box<CompiledTrackGraphs>> {
+        let mut facade = ModeOnce {
+            track,
+            graphs: Some(graphs),
+            back: None,
         };
         self.rig.settle_with(&mut facade, Nanos(self.now));
         self.now += STEP_120;
         assert!(facade.graphs.is_none(), "a lot of service took the graphs");
+        facade.back
+    }
+
+    /// `change_mode` of `track`, whose graph of service is `Service::Unplaced`: the new graph of
+    /// steps is refused by the scheduler.
+    pub(super) fn refuse_steps(&mut self, track: TrackId) {
+        assert!(self.change_mode(track).is_none(), "the graph was bound");
+    }
+
+    /// Fails node 1 of the next lot of `track`, after its calls: a version of settings due, and no
+    /// room in the list of returns. The buffers are of other settings: none is applied.
+    pub(super) fn break_boundary(&mut self, track: TrackId) {
+        let mut settings = TrialSettings::new();
+        let _ = settings.track_born(track, "broken");
+        let mut value = 0;
+        let mut delta = || {
+            value += 1;
+            settings
+                .written("trial.track.weight@broken", value)
+                .take_delta(PublishTarget::Track(track))
+                .unwrap_or_else(|| panic!("a buffer for the track"))
+        };
+        let lot = self.rig.home_lot(track);
+        while lot.returns.free() > 0 {
+            assert!(lot.returns.push(delta()).is_ok());
+        }
+        assert!(lot.mailbox.push(delta(), TickIndex(0)).is_ok());
+    }
+
+    /// Takes the buffers `break_boundary` left on `track` away.
+    pub(super) fn mend_boundary(&mut self, track: TrackId) {
+        while self.rig.home_lot(track).returns.pop().is_some() {}
+        let sim = self.rig.sim_mut(track);
+        let tick = sim.clock.next_tick();
+        while sim.queue.pop_due(tick).is_some() {}
     }
 
     /// Plays one cycle at the time of the bench, without waiting for the lots out: what a test
@@ -418,6 +477,8 @@ impl Bench {
 struct ModeOnce {
     track: TrackId,
     graphs: Option<Box<CompiledTrackGraphs>>,
+    /// The graphs given back with their mode, which the world still waits for.
+    back: Option<Box<CompiledTrackGraphs>>,
 }
 
 impl ServiceSource for ModeOnce {
@@ -437,7 +498,13 @@ impl ServiceSource for ModeOnce {
         bundle
     }
 
-    fn give_back(&mut self, _bundle: ServiceBundle) {}
+    fn give_back(&mut self, bundle: ServiceBundle) {
+        if let Some(graphs) = bundle.graphs
+            && graphs.authority.is_some()
+        {
+            self.back = Some(graphs);
+        }
+    }
 }
 
 /// A graph whose node runs on an attached thread gone: the scheduler refuses to install it.

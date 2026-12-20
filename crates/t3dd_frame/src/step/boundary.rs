@@ -383,6 +383,40 @@ pub(crate) fn give_ends(lot: &mut TrackLot) {
     }
 }
 
+/// Node S6 of a lot of service of a track whose slot of steps is empty: the calls that wait for the
+/// track, played as node 1 of a lot without a step plays them, since none can leave. The commands
+/// of the systems first, then the ends the conductor posted, the calls of the surfaces, and the
+/// reads, which no node 2 plays here. The budget is the one node 1 last read: the versions of
+/// settings wait in the mailbox for a lot of steps, so no copy moved since.
+pub(crate) fn play_calls(lot: &mut TrackLot) -> Result<(), TaskFault> {
+    let Some(registry) = lot.boundary.registry() else {
+        return Ok(());
+    };
+    let (tick, track) = (lot.plan.first, lot.track());
+    lot.boundary
+        .play_sent(&registry, &mut lot.world, (tick, track), &mut lot.control)
+        .map_err(fault)?;
+    give_ends(lot);
+    let Some(report) = lot.boundary.play_surfaces(
+        &registry,
+        &mut lot.world,
+        (tick, false, track),
+        &mut lot.control,
+    ) else {
+        return Ok(());
+    };
+    if report.global > 0 {
+        lot.wants_service = true;
+    }
+    if let Some(keys) = ReadsKeys::of(lot.world.types())
+        && lot.boundary.hand_deadline(&mut lot.world, keys, &report)
+    {
+        lot.boundary
+            .play_reads(&registry, &lot.world, keys, report.reads_deadline);
+    }
+    Ok(())
+}
+
 /// Gives back the end of a call of control `finish`, at the boundary of `tick`: its values
 /// written into the result its handler left, or its error; what a `frame.idle.check` found is
 /// read from `idle`.
