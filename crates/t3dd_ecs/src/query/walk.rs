@@ -536,10 +536,14 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         let (at, row) = placed?;
         let version = self.version;
         // Its own path: a keyed type read as `&T` is found by the entity there.
-        let mut chunks = D::row_chunks(&self.stores, at, entity)?;
-        let result = f(D::row_item(&mut chunks, row, entity, version));
-        D::row_finish(&chunks, version, 0, &mut self.changed);
-        drop(chunks);
+        let mut held = Held {
+            chunks: D::row_chunks(&self.stores, at, entity)?,
+            version,
+            changed: &mut self.changed,
+            finish: D::row_finish,
+        };
+        let result = f(D::row_item(&mut held.chunks, row, entity, version));
+        drop(held);
         self.raise_changed();
         Ok(result)
     }
@@ -755,6 +759,26 @@ impl<D: RowAccess, F: RowFilter> Drop for Query<'_, D, F> {
     }
 }
 
+/// Chunks borrowed to be written, whose end is noted when they are let go: what a closure wrote
+/// before it panicked counts as what it wrote to its end, so that the version of its type rises
+/// with the marks of its rows.
+struct Held<'c, C, E: Fn(&C, u64, usize, &mut u64)> {
+    chunks: C,
+    /// The version written.
+    version: u64,
+    /// The types changed, one bit per rank.
+    changed: &'c mut u64,
+    /// The end of the access (`RowAccess::finish`, `row_finish`): its own type, so that a walk
+    /// calls it directly, once per chunk.
+    finish: E,
+}
+
+impl<C, E: Fn(&C, u64, usize, &mut u64)> Drop for Held<'_, C, E> {
+    fn drop(&mut self) {
+        (self.finish)(&self.chunks, self.version, 0, self.changed);
+    }
+}
+
 /// The columns of one archetype a walk reads, each set found at most once for all its chunks,
 /// at the first chunk that needs it (`None` until then).
 struct ArchetypeColumns<'s, D: RowAccess> {
@@ -851,8 +875,14 @@ impl<'a, D: RowAccess, F: RowFilter> Walker<'a, '_, D, F> {
             Some(data) => data,
             slot @ None => slot.insert(D::columns(self.stores, at.archetype)?),
         };
-        let mut chunks = D::chunks(data, at.block)?;
-        let mut kept = self.kept(&chunks, &metas, len, Pass::Data);
+        let mut held = Held {
+            chunks: D::chunks(data, at.block)?,
+            version: self.version,
+            changed,
+            finish: D::finish,
+        };
+        let chunks = &mut held.chunks;
+        let mut kept = self.kept(chunks, &metas, len, Pass::Data);
         if kept != Kept::None && self.reads_own {
             let own = match &mut columns.own {
                 Some(own) => own,
@@ -863,12 +893,12 @@ impl<'a, D: RowAccess, F: RowFilter> Walker<'a, '_, D, F> {
                     *meta = Some(column.meta(at.block)?);
                 }
             }
-            kept = kept.min(self.kept(&chunks, &metas, len, Pass::Own));
+            kept = kept.min(self.kept(chunks, &metas, len, Pass::Own));
         }
         match kept {
             Kept::None => {}
             Kept::All => visit(
-                &mut chunks,
+                chunks,
                 0..len,
                 true,
                 entities.get(..len).unwrap_or_default(),
@@ -878,7 +908,7 @@ impl<'a, D: RowAccess, F: RowFilter> Walker<'a, '_, D, F> {
                 let mut runs = Runs::new(len);
                 loop {
                     let run = {
-                        let word = |at: usize| self.word(&chunks, &metas, at, len);
+                        let word = |at: usize| self.word(chunks, &metas, at, len);
                         runs.next_run(word)
                     };
                     let Some(run) = run else {
@@ -886,11 +916,10 @@ impl<'a, D: RowAccess, F: RowFilter> Walker<'a, '_, D, F> {
                     };
                     let whole = run.start == 0 && run.end == len;
                     let in_run = entities.get(run.clone()).unwrap_or_default();
-                    visit(&mut chunks, run, whole, in_run, plan_rank);
+                    visit(chunks, run, whole, in_run, plan_rank);
                 }
             }
         }
-        D::finish(&chunks, self.version, 0, changed);
         Ok(())
     }
 
@@ -1238,6 +1267,43 @@ mod tests {
         let resolved = crate::thread_counts::take(&crate::storage::RESOLUTIONS);
         assert!(chunks > 1, "the walk must cross several chunks: {chunks}");
         assert_eq!(resolved, 2, "two types, one archetype, {chunks} chunks");
+        Ok(())
+    }
+
+    /// What a closure wrote before it panicked is seen by the readers of its type: the version
+    /// of the type rises with the marks of the rows, in a walk and in a write by the handle.
+    #[test]
+    fn a_closure_that_panics_leaves_its_writes_seen() -> Result<(), EcsError> {
+        let mut world = walk_world()?;
+        let entity = world.create_now(&mut ReflectedValues(&[(Mass::DECL, &Mass(1))]))?;
+        let mut state = QueryState::<&mut Mass>::new(world.types())?;
+        let mut reader = QueryState::<&Mass, crate::query::RowsChanged<Mass>>::new(world.types())?;
+        for by_handle in [false, true] {
+            let since = world.version();
+            let step = crate::change::VersionRange::after(since, 1);
+            world.open_step(step, crate::change::step::next_test_time(&world))?;
+            world.enter_node(step.start)?;
+            let written = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+                let mut query = world.query(&mut state, WorldVersion(0))?;
+                let stop = |mass: &mut Mass| {
+                    mass.0 += 1;
+                    assert!(mass.0 == 0, "a closure of the test panics");
+                };
+                if by_handle {
+                    query.get_mut(entity, |mut mass| stop(&mut mass))
+                } else {
+                    query.for_each(|mut mass| stop(&mut mass))
+                }
+            }));
+            assert!(
+                written.is_err(),
+                "the panic reaches the caller: {written:?}"
+            );
+            crate::test_support::close_step(&mut world, step);
+            let mut seen = 0_u32;
+            world.query(&mut reader, since)?.for_each(|_| seen += 1)?;
+            assert_eq!(seen, 1, "by its handle: {by_handle}");
+        }
         Ok(())
     }
 

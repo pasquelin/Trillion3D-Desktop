@@ -3,13 +3,15 @@
 //! (`World::drain_sent_commands`) in that order, without serialization and without allocation.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Mutex;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::Outcome;
 use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::{HostSet, IdSource, KnownModule, ModuleName, SessionSeed};
 use t3dd_command::test_support::CountingSink;
 use t3dd_command::{Registry, command_args};
-use t3dd_ecs::{EcsError, SystemId, World, WriterId};
+use t3dd_ecs::{EcsError, FrozenTypes, SystemId, World, WriterId};
 use t3dd_tasks::NodeRank;
 
 use crate::apply::one_round;
@@ -28,8 +30,9 @@ pub struct DigitArgs {
 /// The commands of the module `game`.
 #[t3dd_command::command_set(module = "game")]
 pub mod game {
+    use t3dd_base::sync::MutexThroughPoison;
     use t3dd_command::{CommandError, NoResult, ObserveCtx, Plan, PlayCtx, with_resource_mut};
-    use t3dd_ecs::{EcsError, SystemId, World};
+    use t3dd_ecs::{EcsError, RekeyRefusal, SystemId, World};
     use t3dd_tasks::NodeRank;
 
     use super::DigitArgs;
@@ -82,12 +85,66 @@ pub mod game {
         Ok(NoResult::default())
     }
 
+    /// Ask the concrete world for the new keys the test set aside.
+    ///
+    /// The score says whether the world refused them for a change that waits (1) or not (2).
+    #[command(name = "game.keys.reload", play = input, rate = 30 per second, alloc_free,
+              example(args = r#"{"digit": 0}"#))]
+    pub fn reload_keys(_args: DigitArgs, ctx: &mut PlayCtx<'_>) -> Result<NoResult, CommandError> {
+        let types = super::NEW_KEYS.locked().take();
+        let asked = ctx
+            .world()
+            .as_any_mut()
+            .downcast_mut::<World>()
+            .zip(types)
+            .map(|(world, types)| world.rekey(&types));
+        let refused = matches!(
+            asked,
+            Some(Err(EcsError::RekeyRefused {
+                ty: None,
+                reason: RekeyRefusal::DeferredPending,
+            }))
+        );
+        with_resource_mut::<Score, _>(ctx.world(), |score| {
+            score.points = if refused { 1 } else { 2 };
+        })?;
+        Ok(NoResult::default())
+    }
+
+    /// What `game.keys.reload` would change.
+    #[plan]
+    pub fn reload_keys_plan(
+        _args: &DigitArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        Ok(Plan::default())
+    }
+
+    /// Abandon the step open on the concrete world.
+    #[command(name = "game.step.stop", play = input, rate = 30 per second, alloc_free,
+              example(args = r#"{"digit": 0}"#))]
+    pub fn stop_step(_args: DigitArgs, ctx: &mut PlayCtx<'_>) -> Result<NoResult, CommandError> {
+        if let Some(world) = ctx.world().as_any_mut().downcast_mut::<World>() {
+            world.abandon_step();
+        }
+        Ok(NoResult::default())
+    }
+
+    /// What `game.step.stop` would change.
+    #[plan]
+    pub fn stop_step_plan(_args: &DigitArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        Ok(Plan::default())
+    }
+
     /// What `game.writer.add` would change.
     #[plan]
     pub fn add_writer_plan(_args: &DigitArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         Ok(Plan::default())
     }
 }
+
+/// The new keys the command `game.keys.reload` asks the world for.
+static NEW_KEYS: Mutex<Option<FrozenTypes>> = Mutex::new(None);
 
 /// The modules the registry knows.
 static DIRECTORY: &[KnownModule] = &[KnownModule {
@@ -267,6 +324,94 @@ fn a_sent_command_cannot_change_the_writers_while_they_drain() -> Outcome {
         world.begin_writes(writer, 1)?;
     }
     world.add_writer(SystemId(NodeRank(9)))?;
+    Ok(())
+}
+
+#[test]
+fn a_sent_command_is_refused_new_keys_for_the_changes_that_wait() -> Outcome {
+    let registry = registry()?;
+    let mut sink = sink(&registry)?;
+    let (mut world, writers) = scored()?;
+    *NEW_KEYS.locked() = Some(crate::support::types()?);
+    one_round(&mut world, writers[0], &mut |deferred| {
+        deferred.send::<game::ReloadKeysCommand>(DigitArgs { digit: 0 });
+    })?;
+    assert!(world.drain_sent_commands(&mut sink)?);
+    // The reason is the round being drained, never a share of the storage nobody holds.
+    assert_eq!(world.resource::<Score>()?.points, 1);
+    // The drain over, the same keys are taken.
+    world.rekey(&crate::support::types()?)?;
+    Ok(())
+}
+
+#[test]
+fn a_step_abandoned_by_a_sent_command_drops_all_that_waits() -> Outcome {
+    let registry = registry()?;
+    let mut sink = sink(&registry)?;
+    let (mut world, writers) = scored()?;
+    // The system of rank 3 sends 1, the abandon, then 2; that of rank 5 sends 7, and leaves a
+    // creation that no point of application has read yet.
+    world.begin_writes(writers[0], 1)?;
+    world.write_deferred(writers[0], 0, 0, &mut |deferred| {
+        deferred.send::<game::AddDigitCommand>(DigitArgs { digit: 1 });
+        deferred.send::<game::StopStepCommand>(DigitArgs { digit: 0 });
+        deferred.send::<game::AddDigitCommand>(DigitArgs { digit: 2 });
+    })?;
+    world.begin_writes(writers[1], 1)?;
+    world.write_deferred(writers[1], 0, 0, &mut |deferred| {
+        deferred.send::<game::AddDigitCommand>(DigitArgs { digit: 7 });
+        deferred.create(&mut Bundle::at(1.0));
+    })?;
+    let step = t3dd_ecs::test_support::step_versions(world.version().0 + 1, 4);
+    world.open_step(step, crate::track::next(&world))?;
+    assert!(world.drain_sent_commands(&mut sink)?);
+    // The abandon is the last command run, as out of a drain: no command, no change is left, and
+    // every writer is at rest.
+    assert_eq!(world.resource::<Score>()?.points, 1);
+    assert!(!world.sent_commands_pending());
+    for &writer in &writers {
+        world.begin_writes(writer, 1)?;
+    }
+    assert_eq!(world.write_queued_now()?.created, 0);
+    // The next drain is a drain as any other.
+    send_digits(&mut world, writers)?;
+    assert!(world.drain_sent_commands(&mut sink)?);
+    assert_eq!(world.resource::<Score>()?.points, 112_478);
+    Ok(())
+}
+
+/// An application a call left unfinished, ended by the boundary or by the step abandoned, is no
+/// part of the report of that call.
+#[test]
+fn an_application_ended_elsewhere_is_no_part_of_the_last_report() -> Outcome {
+    let registry = registry()?;
+    let mut sink = sink(&registry)?;
+    for abandoned in [false, true] {
+        let (mut world, writers) = scored()?;
+        world.create_now(&mut Bundle::at(0.0))?;
+        let share = world.storage_binding()?.share();
+        let position = crate::support::type_key::<crate::support::Position>(&world)?;
+        if abandoned {
+            let step = t3dd_ecs::test_support::step_versions(world.version().0 + 1, 4);
+            world.open_step(step, crate::track::next(&world))?;
+        }
+        world.begin_writes(writers[0], 1)?;
+        world.write_deferred(writers[0], 0, 0, &mut |deferred| {
+            deferred.create(&mut Bundle::at(1.0));
+            deferred.send::<game::AddDigitCommand>(DigitArgs { digit: 1 });
+        })?;
+        {
+            let _reading = share.read_store(position)?;
+            assert_eq!(world.write_queued_now().err(), Some(EcsError::Busy));
+        }
+        if abandoned {
+            world.abandon_step();
+        } else {
+            assert!(world.drain_sent_commands(&mut sink)?);
+        }
+        assert_eq!(world.status()?.entities, 2, "the application ended");
+        assert_eq!(world.last_apply_report().created, 0, "{abandoned}");
+    }
     Ok(())
 }
 

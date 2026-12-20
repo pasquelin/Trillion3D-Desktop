@@ -27,7 +27,7 @@ mod replay;
 use core::any::Any;
 use core::mem;
 use core::ops::Deref;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
 
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
 use t3dd_alloc::{CacheAligned, MemoryAccount};
@@ -157,6 +157,10 @@ struct StoreSlot {
     /// Whether the type was written again at or before the version said last, since it was
     /// said (`Stores::note_written`): the telling says it once more, and only it.
     again: AtomicBool,
+    /// What a node of the step `trim` ended the store for (`Stores::note_ended`): the reserve
+    /// kept, and one more than the count of the changes of the layouts then; 0 before any.
+    ended_reserve: AtomicU32,
+    ended_at: AtomicU64,
 }
 
 impl StoreSlot {
@@ -177,8 +181,7 @@ impl StoreSlot {
         };
         Ok(CacheAligned(Self {
             cell,
-            version: AtomicU64::new(0),
-            again: AtomicBool::new(false),
+            ..Self::empty().0
         }))
     }
 
@@ -188,6 +191,8 @@ impl StoreSlot {
             cell: None,
             version: AtomicU64::new(0),
             again: AtomicBool::new(false),
+            ended_reserve: AtomicU32::new(0),
+            ended_at: AtomicU64::new(0),
         })
     }
 }
@@ -225,13 +230,6 @@ pub(crate) struct Stores {
     /// read of the layouts still holds while the count has not moved, read in one load by each
     /// walk of the query.
     layout_changes: AtomicU64,
-    /// The nodes of the step `trim` that ended their store since the request was last raised or
-    /// let down (`World::set_trim_requested`), or since the last trim of the world: one added
-    /// by each node whose plan found nothing past the reserve under the request, or whose run
-    /// gave its store back to the end. Equal to the number of the stores of columns, it tells
-    /// the trim of node S5 that every store was ended by its node in this lot
-    /// (`World::trim_after_store_nodes`); read and set back to zero there, at a boundary.
-    node_trims: AtomicU64,
     /// The version the structure events said last, and whether something was written at or
     /// before it since (`World::tell_structure`), alone on its cache line, read by every
     /// change and every raise of a version, written only by the telling and by a write at a
@@ -293,7 +291,6 @@ impl Stores {
             tails: CacheAligned(TailSums::default()),
             chunks_made: AtomicU64::new(0),
             layout_changes: AtomicU64::new(0),
-            node_trims: AtomicU64::new(0),
             told: CacheAligned(ToldMark::default()),
             #[cfg(test)]
             type_version_writes: AtomicU64::new(0),
@@ -329,33 +326,31 @@ impl Stores {
     /// numbers.
     pub(crate) fn take_rekeyed(&mut self, rekeyed: RekeyedStores, map: &KeyMap) {
         map.take_components(&mut self.stores, rekeyed.0);
-        // Other stores: what the nodes ended was of the old ones.
-        self.forget_node_trims();
     }
 
-    /// A node of the step `trim` ended its store in this lot: its plan found nothing past the
-    /// reserve under the request, or its run gave the store back to the end (`trim_store`).
-    pub(crate) fn note_node_trim(&self) {
-        self.node_trims.fetch_add(1, Ordering::Relaxed);
+    /// Notes that the store of `slot` holds no chunk past the reserve `keep` in the layouts as
+    /// they are, borrowed by the caller: by the node of the step `trim` of that store, at its
+    /// plan that found none (`spare_or_ended`) or at the end of its run (`trim_store`).
+    fn note_ended(&self, slot: &StoreSlot, keep: u32) {
+        slot.ended_reserve.store(keep, Ordering::Relaxed);
+        slot.ended_at
+            .store(self.layout_changes().saturating_add(1), Ordering::Relaxed);
     }
 
-    /// Forgets the stores the nodes of the step `trim` ended: a new request, its end, a trim of
-    /// the world or a change of the types.
-    pub(crate) fn forget_node_trims(&self) {
-        self.node_trims.store(0, Ordering::Relaxed);
-    }
-
-    /// Whether the nodes of the step `trim` ended every store of columns since the stores were
-    /// last forgotten (`forget_node_trims`), which this read does too. Read at a boundary, after
-    /// the run of the nodes: the end of their lot orders their additions before it.
-    pub(crate) fn take_all_node_trims(&self) -> bool {
-        let ended = self.node_trims.swap(0, Ordering::Relaxed);
-        let columns = self
-            .stores
+    /// Whether the nodes of the step `trim` ended every store of columns for the reserve `keep`
+    /// and the layouts as they are now: no store then holds a chunk past the reserve. A store no
+    /// node ended, one ended for another reserve, or before a change of the layouts, says no.
+    /// Read at a boundary, after the run of the nodes: the end of their lot orders their notes
+    /// before it.
+    pub(crate) fn all_ended(&self, keep: u32) -> bool {
+        let now = self.layout_changes().saturating_add(1);
+        self.stores
             .iter()
             .filter(|slot| slot.0.cell.is_some())
-            .count();
-        u64::try_from(columns).is_ok_and(|columns| ended == columns)
+            .all(|slot| {
+                slot.0.ended_at.load(Ordering::Relaxed) == now
+                    && slot.0.ended_reserve.load(Ordering::Relaxed) == keep
+            })
     }
 
     /// The memory account of the chunks of the stores.
@@ -408,6 +403,14 @@ impl Stores {
         let layouts = self.layouts()?;
         self.share_allowed()?;
         Ok(LayoutsGuard(layouts))
+    }
+
+    /// The slot of the type of `key`.
+    fn slot(&self, key: ComponentKey) -> Result<&StoreSlot, EcsError> {
+        self.stores
+            .get(key.index())
+            .map(|slot| &slot.0)
+            .ok_or(EcsError::UnknownType)
     }
 
     /// The cell of the store of `key`.
@@ -598,7 +601,7 @@ impl Stores {
     /// Gives back the chunks of the store of `key` in the free slots of each archetype past
     /// the `keep` last ones (those the next rows take): a node of the step `trim`, by its
     /// share, in parallel with the other stores; the lists of entities of the slots stay for
-    /// `World::trim`. Returns the bytes given back.
+    /// `World::trim`. Returns the bytes given back, the store noted as ended (`note_ended`).
     pub(crate) fn trim_store(&self, key: ComponentKey, keep: u32) -> Result<u64, EcsError> {
         let layouts = self.layouts()?;
         let mut store = self.store_mut(key)?;
@@ -617,12 +620,14 @@ impl Stores {
                 given_back = given_back.saturating_add(store.release_chunk(archetype, slot));
             }
         }
+        self.note_ended(self.slot(key)?, keep);
         Ok(given_back)
     }
 
     /// Whether `trim_store(key, keep)` would give anything back: a chunk of the store past the
-    /// reserve that still holds memory. Stops at the first one found.
-    pub(crate) fn has_spare(&self, key: ComponentKey, keep: u32) -> Result<bool, EcsError> {
+    /// reserve that still holds memory. Stops at the first one found; with none, the store is
+    /// noted as ended (`note_ended`).
+    pub(crate) fn spare_or_ended(&self, key: ComponentKey, keep: u32) -> Result<bool, EcsError> {
         let layouts = self.layouts()?;
         let store = self.cell(key)?.shared()?;
         for (at, layout) in layouts.iter().enumerate() {
@@ -637,6 +642,7 @@ impl Stores {
                 return Ok(true);
             }
         }
+        self.note_ended(self.slot(key)?, keep);
         Ok(false)
     }
 

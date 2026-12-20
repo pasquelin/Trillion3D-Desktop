@@ -12,8 +12,9 @@ use crate::entity::EntityHandle;
 use crate::registry::error::EcsError;
 use crate::test_support::{test_world, types_of};
 use crate::{
-    BatchOrigin, Component, ComponentDecl, ComponentKey, ComponentSet, CreationBatch, ExtractMode,
-    ExtractSelection, FrozenTypes, ReflectedValues, SystemId, TypeRegistry, World,
+    BatchOrigin, Component, ComponentDecl, ComponentKey, ComponentSet, CreationBatch, EventDecl,
+    ExtractMode, ExtractSelection, FrozenTypes, ReflectedValues, ResourceDecl, ResourceSet,
+    SystemId, TypeRegistry, World,
 };
 
 /// A part several types share, without a reference.
@@ -37,6 +38,165 @@ struct Plain {
 struct Pointed {
     common: Common,
     target: EntityHandle,
+}
+
+/// A handle of the game whose reflection, written by hand, gives it the kind of a reference: the
+/// walks read it, and could not write it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Odd(EntityHandle);
+
+/// A number whose reflection, written by hand, carries the identity of `Common`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Borrower(u32);
+
+/// A reflection written by hand, whole, whose description is `$desc`.
+macro_rules! described_by_hand {
+    ($ty:ty, $kind:expr, $desc:expr) => {
+        impl Reflected for $ty {
+            const VALUE_KIND: t3dd_reflect::ValueKind = $kind;
+            const TYPE_DESC: &'static t3dd_reflect::TypeDesc = &$desc;
+
+            fn starting() -> Option<Self> {
+                None
+            }
+
+            fn from_reflected(value: &dyn t3dd_reflect::Reflect) -> Option<Self> {
+                t3dd_reflect::value_as::<Self>(value).copied()
+            }
+        }
+
+        impl t3dd_reflect::Reflect for $ty {
+            fn type_desc(&self) -> &'static t3dd_reflect::TypeDesc {
+                Self::TYPE_DESC
+            }
+
+            fn field(&self, _: usize) -> Option<&dyn t3dd_reflect::Reflect> {
+                None
+            }
+
+            fn field_mut(&mut self, _: usize) -> Option<&mut dyn t3dd_reflect::Reflect> {
+                None
+            }
+
+            fn set_from(&mut self, _: &dyn t3dd_reflect::Reflect) -> Result<(), ReflectError> {
+                Err(ReflectError::TypeMismatch)
+            }
+
+            fn visit(&self, _: &mut dyn t3dd_reflect::ValueVisitor) {}
+        }
+    };
+}
+
+described_by_hand!(
+    Odd,
+    t3dd_reflect::ValueKind::EntityHandle,
+    t3dd_reflect::TypeDesc::opaque(
+        core::any::TypeId::of::<Self>(),
+        "table.odd",
+        t3dd_reflect::ValueKind::EntityHandle,
+        None,
+    )
+);
+described_by_hand!(
+    Borrower,
+    t3dd_reflect::ValueKind::Composite,
+    t3dd_reflect::TypeDesc::opaque(
+        core::any::TypeId::of::<Common>(),
+        "table.borrower",
+        t3dd_reflect::ValueKind::Composite,
+        None,
+    )
+);
+
+/// A type holding the handle of the game.
+#[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect, Component)]
+#[reflect(name = "table.holds_odd")]
+#[component(no_same_bits)]
+struct HoldsOdd {
+    odd: Odd,
+}
+
+/// A type holding the common part and the number that borrows its identity.
+#[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect, Component)]
+#[reflect(name = "table.holds_both")]
+#[component(no_same_bits)]
+struct HoldsBoth {
+    common: Common,
+    borrower: Borrower,
+}
+
+/// A part described wrong by a reflection written by hand is refused at the freeze, named,
+/// wherever it is nested: its references would be read and never written, or judged by those of
+/// another type.
+#[test]
+fn a_part_described_wrong_is_refused_at_the_freeze() {
+    static ODD: ComponentSet = ComponentSet {
+        module: "table",
+        components: &[HoldsOdd::DECL],
+    };
+    static BOTH: ComponentSet = ComponentSet {
+        module: "table",
+        components: &[HoldsBoth::DECL],
+    };
+    let refused = |set| match types_of(&[set]).err() {
+        Some(EcsError::DeclarationRefused { ty, .. }) => Some(ty),
+        _ => None,
+    };
+    assert_eq!(refused(&ODD), Some("table.odd"));
+    // Either of the two descriptions may be the one met second.
+    assert!(matches!(
+        refused(&BOTH),
+        Some("table.borrower" | "table.common")
+    ));
+}
+
+/// A value of a resource or of an event that holds the handle of the game, two parts deep.
+#[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+#[reflect(name = "table.deep_odd")]
+struct DeepOdd {
+    held: HoldsOdd,
+}
+
+/// A value of a resource that holds the number that borrows the identity of `Common`.
+#[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+#[reflect(name = "table.holds_borrower")]
+struct HoldsBorrower {
+    borrower: Borrower,
+}
+
+/// The parts of the resources and of the events are judged as those of the components, at any
+/// depth, and against them: a component of one, a resource of the other, of one identity.
+#[test]
+fn a_part_described_wrong_is_refused_in_a_resource_and_in_an_event() {
+    static ODD_HELD: ResourceDecl = ResourceDecl::of::<DeepOdd>();
+    static ODD_SAID: EventDecl = EventDecl::of::<DeepOdd>();
+    static BORROWER_HELD: ResourceDecl = ResourceDecl::of::<HoldsBorrower>();
+    const fn set(
+        resources: &'static [&'static ResourceDecl],
+        events: &'static [&'static EventDecl],
+    ) -> ResourceSet {
+        ResourceSet {
+            module: "table",
+            resources,
+            events,
+        }
+    }
+    static SETS: [ResourceSet; 3] = [
+        set(&[&ODD_HELD], &[]),
+        set(&[], &[&ODD_SAID]),
+        set(&[&BORROWER_HELD], &[]),
+    ];
+    let refused = SETS.each_ref().map(|set| {
+        let mut registry = TypeRegistry::new();
+        registry.declare(&SHARED_TYPES);
+        registry.declare_resources(set);
+        match registry.freeze().err() {
+            Some(EcsError::DeclarationRefused { ty, .. }) => ty,
+            other => panic!("{other:?}"),
+        }
+    });
+    assert_eq!(refused[..2], ["table.odd"; 2]);
+    assert!(["table.borrower", "table.common"].contains(&refused[2]));
 }
 
 /// Where a reference may be held: in a variant.
@@ -786,13 +946,15 @@ fn a_creation_of_many_refused_counts_once() -> Result<(), EcsError> {
     Ok(())
 }
 
-/// The descriptions the types of a freeze reach, by the identity of their types, each once,
-/// the references left out: what `Reached::of` walks.
+/// The descriptions the types of a freeze reach, its resources and its events included, by the
+/// identity of their types, each once, the references left out: what `Reached::of` walks.
 fn distinct_descriptions(types: &FrozenTypes) -> u64 {
     let mut seen = std::collections::HashSet::new();
     let mut ahead: Vec<&'static t3dd_reflect::TypeDesc> = types
         .keys()
         .filter_map(|key| types.decl(key).ok().map(|decl| decl.desc))
+        .chain(types.resources().descs())
+        .chain(types.events().descs())
         .collect();
     while let Some(desc) = ahead.pop() {
         if super::values::is_reference(desc) || !seen.insert(desc.identity) {
