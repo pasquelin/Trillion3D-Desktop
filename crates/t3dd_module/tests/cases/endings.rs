@@ -8,7 +8,7 @@ use t3dd_base::NS_PER_MS;
 use t3dd_base::test_support::Outcome;
 use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, Envelope, EventSorter, Grants,
-    Registry, SourceId, Status,
+    Registry, Status,
 };
 use t3dd_module::commands::{
     ModuleDisableCommand, ModuleEnableCommand, ModuleGetSwitchOutcomeCommand,
