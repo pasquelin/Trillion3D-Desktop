@@ -427,6 +427,42 @@ fn the_lanes_of_a_long_delay_come_back_to_the_reserve() {
     });
 }
 
+/// A long delay of the only stage, which may skip: each slot that waits is joined into the oldest,
+/// and goes back free with no lane left. The calm steps after it take those slots, no stage late:
+/// they write in them and allocate nothing, on any thread, nor at the images after.
+#[test]
+fn slots_a_join_emptied_allocate_nothing_after_the_delay() {
+    for with_channel in [false, true] {
+        within_alone(move || {
+            let mut trial = if with_channel {
+                Trial::with_channel(SLOTS, false)
+            } else {
+                Trial::new(SLOTS)
+            };
+            let calm = trial.play(32);
+            trial.stall(true);
+            let late = trial.play(DEEPEST);
+            trial.stall(false);
+            let drawn = trial.images.load(Ordering::Acquire);
+            let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
+            trial.play(32);
+            let allocated = window.allocated_bytes();
+            assert!(
+                late < calm,
+                "the delay took the slots: {late} free, {calm} calm"
+            );
+            assert!(
+                trial.images.load(Ordering::Acquire) > drawn,
+                "the stage drew again"
+            );
+            assert_eq!(
+                allocated, 0,
+                "bytes the slots a join emptied allocated, a channel: {with_channel}"
+            );
+        });
+    }
+}
+
 /// Slots that waited for a late stage while the marks rose come back with their older lanes: the
 /// steps that take them then allocate nothing.
 #[test]
