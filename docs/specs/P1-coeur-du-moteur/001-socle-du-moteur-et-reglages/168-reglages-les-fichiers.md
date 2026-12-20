@@ -316,8 +316,9 @@ JSON (§3.11), refuse un fichier `.toml` de la même façon, avec `setting.autho
 
 **Un fichier a un seul nom pour le registre.** `setting.file.reload`, `setting.file.migrate`,
 `setting.file.check` et `setting.diff` reconnaissent un fichier lu par le registre, même écrit
-autrement (autre casse, lien symbolique). Les deux dernières le lisent comme sa propre source. S2 compare seulement les textes. Pour un chemin qu'aucun texte ne reconnaît, la
-tâche de fond demande au disque si les deux chemins nomment le même fichier
+autrement (autre casse, lien symbolique). Les deux dernières le lisent comme sa propre source.
+La préparation dans le lot de service (S2) compare seulement les textes. Pour un chemin qu'aucun
+texte ne reconnaît, la tâche de fond demande au disque si les deux chemins nomment le même fichier
 (`StorageOp::SameFile`). Le moteur ne suppose jamais que le disque ignore la casse : sous
 Windows et Linux, c'est un choix de chaque dossier. Le disque répond par le chemin résolu, puis,
 sous Unix, par le numéro de périphérique et le numéro de fichier d'un fichier à un seul nom. Deux
@@ -336,9 +337,9 @@ migration change le fichier que le lien nomme. Le lien n'est jamais remplacé pa
 sa cible n'existe pas.
 
 **Choix du mainteneur (2026-12-20) : une écriture ne sort jamais du dossier du projet par un lien.**
-Quand la cible résolue d'un lien est hors du dossier du projet, l'écriture et la migration sont
-refusées, avant tout effet, avec un message clair qui nomme le lien et sa cible. Le fichier hors du
-projet reste intact. La raison : un projet reçu d'ailleurs peut porter un lien vers un fichier de
+Quand la cible résolue d'un lien est hors du dossier du projet, l'écriture, la migration et le
+retrait sont refusés, avant tout effet, avec un message clair qui nomme le fichier demandé et sa
+cible. Le fichier hors du projet reste intact. La raison : un projet reçu d'ailleurs peut porter un lien vers un fichier de
 l'utilisateur. L'éditeur suit déjà cette règle pour une scène. Le fichier commun à tous les projets
 n'est pas concerné : il vit dans le dossier de l'utilisateur, qui est son propre dossier.
 Le refus porte le code `command.link_outside_project`. Il vaut aussi pour un fichier sous un
