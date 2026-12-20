@@ -23,8 +23,8 @@ use crate::retire::tests::{buffer_desc, buffer_with, device, heap_desc, referenc
 use crate::settings::memory::{OBJECTS_LOWEST, RESOURCE_SLOTS_LOWEST, SAMPLER_SLOTS_LOWEST};
 use crate::tape::cut::{AccessMask, StageMask};
 use crate::tape::format::{
-    BufferCopy, BufferRange, BufferRef, BufferTexels, ColorAttachment, DrawArgs, IndirectBatch,
-    RenderPassDesc, StoreAction, TextureCopy, TextureRegion,
+    BufferCopy, BufferRange, BufferRef, BufferTexels, ColorAttachment, DRAW_ARGS_BYTES, DrawArgs,
+    IndirectBatch, RenderPassDesc, StoreAction, TextureCopy, TextureRegion,
 };
 use crate::tape::kept::KeptTape;
 use crate::tape::kept::tests::resubmit;
@@ -34,6 +34,8 @@ use crate::tape::recorder::{DeclaredAccess, PassHeader, PassRegion};
 const DEADLINE: Duration = Duration::from_millis(60);
 /// Fixed (test): the main native queue of the reference.
 const MAIN: NativeQueue = NativeQueue(0);
+/// Fixed (format): the step between two records of the arguments of a draw, packed.
+const DRAW_ARGS_STRIDE: u32 = t3dd_base::saturated_u32_of(DRAW_ARGS_BYTES);
 /// The header of a pass of these tests, on the main queue, region 0 of the upload ring.
 const HEADER: PassHeader<'static> = PassHeader::main(3, PassRegion::image(0));
 
@@ -465,7 +467,7 @@ fn indirect_batch_count_from_gpu() {
                 args: whole(args, 64),
                 count: whole(count, 4),
                 max_count: 2,
-                stride: 16,
+                stride: DRAW_ARGS_STRIDE,
             });
             recorder.finish()
         })
@@ -492,7 +494,7 @@ fn indirect_batch_count_from_gpu() {
                 args: whole(args, 64),
                 count: whole(count, 4),
                 max_count: 5,
-                stride: 16,
+                stride: DRAW_ARGS_STRIDE,
             });
             recorder.finish()
         })
@@ -578,7 +580,7 @@ fn a_draw_without_a_pipeline_is_skipped() {
             args: whole(args, 32),
             count: whole(count, 4),
             max_count: 2,
-            stride: 16,
+            stride: DRAW_ARGS_STRIDE,
         });
         recorder.draw_one_indirect(whole(args, 16));
     };
@@ -637,7 +639,7 @@ fn a_batch_of_draws_without_a_pipeline_is_refused_by_its_pipeline_first() {
                 },
                 count: whole(count, 4),
                 max_count: 1,
-                stride: 16,
+                stride: DRAW_ARGS_STRIDE,
             });
             recorder.finish()
         })
@@ -2415,7 +2417,7 @@ fn indirect_draws(device: &GpuDevice, args: BufferId, count: BufferId) -> Comman
                 args: whole(args, 16),
                 count: whole(count, 4),
                 max_count: 1,
-                stride: 16,
+                stride: DRAW_ARGS_STRIDE,
             });
             recorder.finish()
         })

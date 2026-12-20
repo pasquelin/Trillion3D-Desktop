@@ -575,7 +575,7 @@ fn a_draw_without_a_pipeline_is_skipped() {
             args: range(args, 0, DRAW_ARGS_BYTES),
             count: range(args, 0, INDIRECT_ALIGN),
             max_count: 1,
-            stride: 16,
+            stride: t3dd_base::saturated_u32_of(DRAW_ARGS_BYTES),
         };
         let draw_all = |recorder: &mut PassRecorder<'_>| {
             recorder.draw(&ONE_TRIANGLE);
