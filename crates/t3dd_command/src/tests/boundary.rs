@@ -1060,7 +1060,7 @@ const fn edit_of_document(name: &'static str, handler: crate::decl::EditFn) -> C
     .plan(plan)
     .undo(crate::decl::UndoKind::Step)
     .examples(&[Example {
-        args: "{\"document\":\"0v1\"}",
+        args: DOCUMENT,
         result: None,
     }])
 }
@@ -1238,16 +1238,6 @@ fn a_batch_refuses_a_long_edit_before_any_effect() -> Outcome {
     let short = |value: i64| {
         format!(r#"{{"name":"demo.set_value","args":{{"document":"{document}","value":{value}}}}}"#)
     };
-    let refused = |said: &str| {
-        assert_eq!(
-            said,
-            crate::envelope::message_text(&crate::batch::too_long_in_batch(
-                "demo.long.set_many_objects",
-                "demo.long.set_many_objects"
-            )),
-            "the one text of the refusal, the long name whole"
-        );
-    };
     let (_, first) = read(&mut track)?;
     let steps = format!(r#"{{"steps":[{},{long}]}}"#, short(3));
     let request = CallRequest::json(crate::RUN_BATCH, &steps);
@@ -1258,7 +1248,14 @@ fn a_batch_refuses_a_long_edit_before_any_effect() -> Outcome {
     assert_eq!(result.status, "partial", "{result:?}");
     assert_eq!(result.steps[0].status, "done", "{result:?}");
     assert_eq!(result.steps[1].status, "failed", "{result:?}");
-    refused(&result.steps[1].message);
+    assert_eq!(
+        result.steps[1].message,
+        crate::envelope::message_text(&crate::batch::too_long_in_batch(
+            "demo.long.set_many_objects",
+            "demo.long.set_many_objects"
+        )),
+        "the one text of the refusal, the long name whole"
+    );
     let (value, before) = read(&mut track)?;
     assert_eq!(
         value, 3,
