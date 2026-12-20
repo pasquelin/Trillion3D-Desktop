@@ -12,9 +12,10 @@ Avant d'agir, lis `docs/specs/A-FAIRE-DANS-L-ORDRE.md` et `docs/regles/00-brief.
 - Il contient seulement des fichiers `NNN-<nom>.md` (la spec, son design, ses études tant que la spec n'est pas écrite) et `rapport.md` quand la spec est faite. Un seul sous-dossier permis : `amendements/`, qui range les anciens amendements d'un design, et seulement s'il en a (DEC-365).
 - Aucun nouvel amendement, aucune note, aucun fichier à côté. Écris une précision dans le texte de la spec, sur la branche du lot. La conformité la relit.
 - Ne retire jamais une promesse de la spec sans le mainteneur (DEC-264). Signale un écart au mainteneur : ne l'écris pas.
-- L'ordre vient seulement de `docs/specs/A-FAIRE-DANS-L-ORDRE.md` : un tableau, une ligne par dossier de spec à faire. Prends la première ligne. Supprime la ligne dans le commit de fusion : une spec faite n'y est plus (DEC-372). Une spec neuve a son dossier et sa ligne avant son départ.
-- N'écris ni bug, ni état, ni explication dans ce tableau. Le détail d'une spec est dans son dossier (DEC-371).
-- Bug vu : crée tout de suite une issue GitHub qui nomme sa spec. Traite les issues `bug` avant la ligne suivante du tableau (DEC-373). Ferme l'issue quand sa correction est fusionnée.
+- L'ordre vient seulement de `docs/specs/A-FAIRE-DANS-L-ORDRE.md` : un tableau, une ligne par dossier de spec à faire. Prends la première ligne. Supprime la ligne dans le commit de fusion : une spec faite n'y est plus. Une spec neuve a son dossier et sa ligne avant son départ.
+- N'écris ni bug, ni état, ni explication dans ce tableau. Le détail d'une spec est dans son dossier.
+- Bug vu : crée tout de suite une issue GitHub qui nomme sa spec. Traite les issues `bug` avant la ligne suivante du tableau. Ferme l'issue quand sa correction est fusionnée.
+- Le mainteneur tranche : écris son choix tout de suite dans la spec du sujet, nulle part ailleurs. Une règle de travail va dans ce fichier. N'ajoute plus de décision numérotée ni d'autre fichier de suivi.
 - Supprime une étude quand sa spec est écrite.
 - Noms : en français, compréhensibles sans ouvrir le fichier ; numéros à 3 chiffres ; un lot commence par le nom court de sa spec.
 
