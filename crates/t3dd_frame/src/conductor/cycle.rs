@@ -51,7 +51,9 @@ use crate::commands::{
     ConductorEvents, ConductorHolds, CycleTally, OnceTable, StatusBoard, TouchedMarks, TrackAsked,
     TrackCounts, count_of,
 };
-use crate::commands::{ControlOrder, Fault, StepHold, TrackControl, apply_order, view_of};
+use crate::commands::{
+    ControlAsk, ControlOrder, Fault, StepHold, TrackControl, apply_order, view_of,
+};
 use crate::history::{
     FRAME_HISTORY, HistoryLimits, HistoryPost, HistoryWaits, ImageHistory, ImageRecord,
     PrintHistory, PrintRecord, QuotaHistory, QuotaRecord, StepHistory, case_rank, every_ticks,
@@ -227,6 +229,10 @@ struct TrackEntry {
     /// Whether its graph of steps is retired, for a mode of authority its world waits for:
     /// no lot of steps leaves until the graphs of that mode are installed.
     step_retired: bool,
+    /// Whether a resume judged on the graph a lot of service brought waits, its order back in the
+    /// cell of the track: the world could not take the mode of that graph yet. Judged on the next
+    /// lot of service that installs a graph, is refused one, or fails.
+    resume_waits: bool,
     /// The graph of steps bound for that mode that the scheduler refused to install in the
     /// emptied slot: kept with the code of the refusal, the track paused, installed again at its
     /// next lot of service.
@@ -3000,6 +3006,7 @@ impl FrameConductor {
             fail_wait: None,
             history_resteps: false,
             step_retired: false,
+            resume_waits: false,
             step_kept: None,
             mode_wait_said: false,
             authority_told: None,
@@ -5681,6 +5688,8 @@ impl FrameConductor {
         let retried = step_graph.is_none() && kept.is_some();
         // The code of a refusal that paused the track, its slot of steps empty.
         let mut unplaced = None;
+        // Whether a graph of steps was installed.
+        let mut installed = false;
         if let Some(step) = step_graph.or(kept) {
             let nodes = step.node_count();
             let refused = Self::install_step(
@@ -5697,6 +5706,7 @@ impl FrameConductor {
                 // goes on from the last version published, without a complete publication,
                 // unless a resume already waits (`frame.md` amendment 21 point 4 (c)).
                 None => {
+                    installed = true;
                     if entry.resume.is_none() && lot.resume.is_none() {
                         entry.resume = entry.through;
                         refresh_carry(entry);
@@ -5845,6 +5855,22 @@ impl FrameConductor {
         } else {
             None
         };
+        // A resume that waits for the graph (`TrackEntry::resume_waits`), taken back from the cell.
+        let waited = core::mem::take(&mut entry.resume_waits);
+        if waited && control_order.is_none() {
+            control_order = lot.control.take_order();
+        }
+        // The graphs came back with their mode, neither installed nor refused, or this lot brought
+        // none: a resume judged on them waits for them, its order back in the cell, which refuses
+        // any other control. Judged on the lot that installs a graph, is refused one, or fails.
+        if (mode_waits || (waited && !installed))
+            && !stopped
+            && control_order.is_some_and(|order| order.ask == ControlAsk::Resume)
+            && let Some(order) = control_order.take()
+        {
+            lot.control.place(order);
+            entry.resume_waits = true;
+        }
         if control_order.is_some() || (stopped && entry.hold.is_some()) {
             let before = sim.state;
             control_alone(

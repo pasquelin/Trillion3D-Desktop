@@ -576,6 +576,14 @@ impl Bench {
         self.answers.take(&self.registry, invocation).is_some()
     }
 
+    /// Whether the final answer to `invocation` came back since the last look, without playing a
+    /// step.
+    pub(super) fn answered_for_good(&mut self, invocation: InvocationId) -> bool {
+        self.answers
+            .take_final(&self.registry, invocation)
+            .is_some()
+    }
+
     /// The state of `track`.
     pub(super) fn state(&self, track: TrackId) -> TrackState {
         match self.rig.conductor.tracks().get(track) {

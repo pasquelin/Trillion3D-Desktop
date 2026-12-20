@@ -793,6 +793,58 @@ fn a_resume_is_judged_on_the_graph_that_comes_with_it() {
     });
 }
 
+/// A resume played by the lot of service that brings a new graph whose mode the world cannot take
+/// yet (a binding of its storage held): the graphs come back, and the resume waits for them. Judged
+/// on the graph once it is in place, or refused in its turn. Fault caught: the resume answered done
+/// on the return of a lot that installed no graph, then the graph refused (issue #23).
+#[test]
+fn a_resume_waits_for_the_graph_its_world_could_not_take_yet() {
+    within(|| {
+        for good in [true, false] {
+            let mut bench = Bench::new();
+            let _main = bench.track("l6b.mode_waits.main", true);
+            let track = bench.track_served("l6b.mode_waits.track", false, Service::Unplaced);
+            bench.steps_of_time(WARM);
+            bench.refuse_steps(track);
+            bench.steps_of_time(WARM);
+            let stopped = bench.steps(track);
+            let resume = bench.call(track, FrameResumeCommand::NAME, "{}");
+            let held = match bench.rig.home_lot(track).world.storage_binding() {
+                Ok(binding) => binding,
+                Err(error) => panic!("a binding of the storage: {error}"),
+            };
+            let waiting = bench.change_mode(track);
+            assert!(waiting.is_some(), "the mode waits");
+            drop(held);
+            // Every end due given back: a resume answered on the lot that waited comes now.
+            bench.steps_of_time(WARM);
+            assert!(
+                !bench.answered_for_good(resume),
+                "the resume waits for its graph"
+            );
+            if !good {
+                bench.refuse_bound_steps(track);
+                let answer = bench.final_answer(resume);
+                assert_failed(&answer, control_codes::CONTROL_LOT_FAILED);
+                continue;
+            }
+            let mut back = waiting;
+            wait_for("the good graph bound", || {
+                let Some(graphs) = back.take() else {
+                    return true;
+                };
+                back = bench.hand_graphs(track, graphs);
+                false
+            });
+            let answer = bench.final_answer(resume);
+            assert_eq!(answer.status, Status::Done, "{answer:?}");
+            assert_eq!(result_of::<ResumeResult>(&answer).resumed_at, stopped);
+            bench.steps_of_time(WARM);
+            assert!(bench.steps(track) > stopped);
+        }
+    });
+}
+
 /// A graph of steps bound to the world and refused for good by the scheduler does not hold the
 /// world: the graph of another mode of authority takes its place, and the track plays at a resume.
 /// Fault caught: the graph refused kept bound, the world refusing every mode after it.
