@@ -14,7 +14,8 @@ pub enum ThreadClass {
     Prompt,
     /// No particular intent.
     Standard,
-    /// Throughput that saves energy: service, entry point, background work.
+    /// Throughput that saves energy: service, entry point, background work — but under Windows,
+    /// where the scheduler gives their threads `Prompt` by default.
     Economy,
     /// Work nobody waits for.
     Idle,

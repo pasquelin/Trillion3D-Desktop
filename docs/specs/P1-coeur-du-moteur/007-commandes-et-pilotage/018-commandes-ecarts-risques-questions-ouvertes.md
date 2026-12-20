@@ -92,7 +92,7 @@ les bancs 1, 3 et 4 ont tourné sur une machine qui n'était pas au repos :
    cœurs saturés, TCP a sur cette machine un p99 de 14,4 à 24,0 ms à 256 octets, au-dessus d'un
    pas ; `uds_windows` et TCP restent à mesurer **sous Windows** ; aucun verdict d'après cette
    machine.
-5. **`task.dedicated_class.link = economy`** (§9.4) : cœurs saturés, toutes les formes dépassent un pas au
+5. **`task.dedicated_class.link = economy`** (§9.4 ; `prompt` sous Windows, `ordonnanceur.md` §3.4) : cœurs saturés, toutes les formes dépassent un pas au
    banc 1 (45 à 83 ms au p99, témoin compris), le réveillé en `economy` affamé ; le défaut reste
    `economy` jusqu'à la mesure en `standard` sous cœurs saturés (point M4).
 6. **Pages MCP pré-sérialisées** (§3.12.2) : **retenues** ; `schemars` hors du moteur : **justifié

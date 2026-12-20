@@ -42,7 +42,7 @@ DEC-130 (§12).
    **À trancher par la mesure (TM-1, §13).** *Défaut pris en attendant* : la valeur que la règle
    commune lit dans la mesure faite, **`idle` sous macOS** sur une machine à niveaux plus lents ;
    `economy` sur les autres systèmes à niveaux plus lents (conçu, non mesuré) ; `standard` sur un seul
-   niveau. C'est la sortie de la règle dérivée `service_class_rule` de `task.service_class` (§9) :
+   niveau ; sous Windows, `prompt` sur tout nombre de niveaux (§3.4). C'est la sortie de la règle dérivée `service_class_rule` de `task.service_class` (§9) :
    changer d'option plus tard change la valeur que rend la règle, rien d'autre. *Banc qui tranche* :
    la remesure au calme de `bench/prep-ordonnanceur` (commande 6, course `calm`, de la série de nuit
    déjà prête), partie A à tranches de 2 000 µs (environ 48 000 pas d'horloge : les quatre pas de

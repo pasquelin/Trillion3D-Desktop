@@ -555,17 +555,22 @@ pub(crate) fn spawn_worker(
     Ok(())
 }
 
-/// Whether the class `read_back` a waited worker read on itself is above `service`, the class
-/// of the workers of service read in the same word (`005-ordonnanceur-de-taches/amendements/042-les-commandes-declarees-interactive-ont-leur-ouvrier.md` point 5 (f)): a class the
-/// system does not let read counts as taken, unless the system refused it (`refused`, as
+/// Whether the class `read_back` a waited worker read on itself, asked at `waited`, still gains
+/// beside `service`, the class of the workers of service read in the same word
+/// (`005-ordonnanceur-de-taches/amendements/042-les-commandes-declarees-interactive-ont-leur-ouvrier.md`
+/// point 5 (f)): above it; or, where no class above it is left (`waited_worker_gains`), not under
+/// the one asked — a thread the system kept lower leaves its work to the workers of service. A
+/// class the system does not let read counts as taken, unless the system refused it (`refused`, as
 /// `take_class_said` says it).
 fn waited_class_holds(
-    service: t3dd_topology::ThreadClass,
+    (waited, service): (t3dd_topology::ThreadClass, t3dd_topology::ThreadClass),
     (read_back, refused): (t3dd_topology::ReadBack, bool),
 ) -> bool {
     match read_back {
         t3dd_topology::ReadBack::Exact(class) | t3dd_topology::ReadBack::Differs(class) => {
             class.priority() > service.priority()
+                || (crate::commands::waited_worker_gains(class, service)
+                    && class.priority() >= waited.priority())
         }
         t3dd_topology::ReadBack::NotReadable => !refused,
     }
@@ -652,7 +657,7 @@ fn pose_its_class(shared: &Shared, start: &WorkerStart) -> Option<u64> {
     // A test may give the class read back in place of the system's.
     #[cfg(test)]
     let posed = tests::given_read_back(shared, posed);
-    (!waited_class_holds(classes.service, posed)).then_some(classes.application)
+    (!waited_class_holds((classes.waited, classes.service), posed)).then_some(classes.application)
 }
 
 /// The body of a worker.
@@ -3741,7 +3746,7 @@ mod waited_tests {
     /// cores for as long as the machine is busy (macOS: the quality of service `background`,
     /// throttled), and every test here waits, at most `LIMIT`, for a worker of service to
     /// start, to sleep, or to run a step. `economy` is the next class up, taken by the workers
-    /// of service by default on a machine with slower levels, where `idle` is not
+    /// of service by default on a machine with slower levels (but under Windows), where `idle` is not
     /// (`service_class_of_host`); every class from `prompt` down needs no privilege of the
     /// system (`005-ordonnanceur-de-taches/amendements/047-les-essais-de-l-ouvrier-de-l-attente-les-ouvriers-de-service.md`).
     const SERVICE_CLASS: ThreadClass = ThreadClass::Economy;
@@ -4664,34 +4669,47 @@ mod waited_tests {
     #[test]
     fn a_waited_class_refused_and_not_read_back_is_refused() {
         assert!(!super::waited_class_holds(
-            SERVICE_CLASS,
+            (ThreadClass::Prompt, SERVICE_CLASS),
             (ReadBack::NotReadable, true)
         ));
         assert!(super::waited_class_holds(
-            SERVICE_CLASS,
+            (ThreadClass::Prompt, SERVICE_CLASS),
             (ReadBack::NotReadable, false)
         ));
         assert!(super::waited_class_holds(
-            SERVICE_CLASS,
+            (ThreadClass::Prompt, SERVICE_CLASS),
             (ReadBack::Exact(ThreadClass::Prompt), false)
         ));
         assert!(!super::waited_class_holds(
-            SERVICE_CLASS,
+            (ThreadClass::Prompt, SERVICE_CLASS),
             (ReadBack::Exact(SERVICE_CLASS), false)
         ));
         assert!(!super::waited_class_holds(
-            SERVICE_CLASS,
+            (ThreadClass::Prompt, SERVICE_CLASS),
             (ReadBack::Exact(ThreadClass::Idle), false)
         ));
         // Taken otherwise than asked: the class the system took decides, above or not.
         assert!(super::waited_class_holds(
-            SERVICE_CLASS,
+            (ThreadClass::Prompt, SERVICE_CLASS),
             (ReadBack::Differs(ThreadClass::Standard), true)
         ));
         assert!(!super::waited_class_holds(
-            SERVICE_CLASS,
+            (ThreadClass::Prompt, SERVICE_CLASS),
             (ReadBack::Differs(SERVICE_CLASS), true)
         ));
+        // The service at `prompt`, nothing above it to ask: the class asked holds, whatever it
+        // is; one the system kept lower does not.
+        for asked in [ThreadClass::Prompt, ThreadClass::Standard] {
+            let classes = (asked, ThreadClass::Prompt);
+            assert!(super::waited_class_holds(
+                classes,
+                (ReadBack::Exact(asked), false)
+            ));
+            assert!(!super::waited_class_holds(
+                classes,
+                (ReadBack::Differs(ThreadClass::Economy), true)
+            ));
+        }
     }
 
     /// (d) The workers of service at `standard`, `task.waited_class` at `standard`: no thread,
@@ -4705,6 +4723,47 @@ mod waited_tests {
         assert_eq!(scheduler.worker_counts().waited, 0);
         assert_eq!(waited_place(&scheduler), None);
         assert_eq!(absent(&scheduler), "service_class_not_below");
+        Ok(())
+    }
+
+    /// The workers of service at `prompt`, the highest class under the images: the waited worker
+    /// runs at `prompt` as at a lower class an author wrote, keeps the class it reads back, and
+    /// plays the work a person waits for while the only worker of service is held by a long one.
+    /// Fault seen failing: the service at `prompt` refused, or the equality alone let through.
+    #[test]
+    fn a_waited_worker_at_prompt_runs_beside_a_service_at_prompt() -> Result<(), TaskError> {
+        for class in [
+            ThreadClass::Prompt,
+            ThreadClass::Standard,
+            ThreadClass::Economy,
+        ] {
+            waited_work_passes_a_held_service_at_prompt(class)?;
+        }
+        Ok(())
+    }
+
+    /// The case above, the waited worker at `class`.
+    fn waited_work_passes_a_held_service_at_prompt(class: ThreadClass) -> Result<(), TaskError> {
+        let (scheduler, _, _) = waited_scheduler(1, |config| {
+            config.service_class = Some(ThreadClass::Prompt);
+            config.waited_class = class;
+            config.max_blocking = Count::Set(2);
+        })?;
+        assert_eq!(scheduler.worker_counts().waited, 1, "{class:?}");
+        let log = Log::default();
+        let latch = Arc::new(AtomicBool::new(false));
+        let (held, latch_released) = hold_the_cap_as(&scheduler, &log, &latch, |_| {})?;
+        let waited = spawn_command_steps(
+            &scheduler,
+            Box::new(Probe::new("test.waited", 1, &log)),
+            JobPriority::Interactive,
+        )?;
+        assert!(until(|| ended(&scheduler, waited)));
+        assert!(!ended(&scheduler, held), "the long work was not held");
+        assert_eq!(roles(&log, "test.waited"), ["waited"]);
+        assert_eq!(absent(&scheduler), "");
+        drop(latch_released);
+        assert!(until(|| ended(&scheduler, held)));
         Ok(())
     }
 

@@ -112,7 +112,7 @@ mesure ») : M1, le coût du réveil côté frame — défaut : `mio::Waker::wak
 budget absolu de 5 µs au p99, aujourd'hui **manqué** (11,8 µs) ; M2, la latence du réveil de B —
 défaut : B, contre le budget absolu de 100 µs au p99, aujourd'hui **manqué** (311 µs à 120 réveils
 par seconde) ; un budget encore manqué au calme revient au mainteneur avec la mesure ; M3, les tampons de la socket de domaine Unix — défaut : agrandis
-à l'ouverture, `link.socket_buffer_bytes` = 256 Kio ; M4, la classe du fil — défaut : `economy`
+à l'ouverture, `link.socket_buffer_bytes` = 256 Kio ; M4, la classe du fil — défaut : `economy` (`prompt` sous Windows, `ordonnanceur.md` §3.4)
 (`task.dedicated_class.link`). Aucun ne retient `commandes-L3` : changer d'option sera un changement de
 valeur, ou pour M2 un lot de `t3dd_link` seul.
 

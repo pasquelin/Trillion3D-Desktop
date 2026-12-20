@@ -577,7 +577,12 @@ impl<K: ShelfKit> Shelf<K> {
 
     /// Whether an end waits: one look at the queue of the ends, without a barrier.
     pub(crate) fn ends_waiting(&self) -> bool {
-        self.ended.len() > 0
+        self.ends_count() > 0
+    }
+
+    /// The ends that wait, by the same look.
+    pub(crate) fn ends_count(&self) -> usize {
+        self.ended.len()
     }
 
     /// Gives the case `at` back, its lock held: the work it held forgotten, then the case in the

@@ -99,6 +99,63 @@ fn the_first_pass_installs_the_whole_launch_past_its_share() -> Outcome {
     Ok(())
 }
 
+static ASKING_LOG: Log = Log::new();
+
+/// A module that asks its service as it is prepared, and writes each `serve` in `ASKING_LOG`.
+#[derive(Clone, Copy)]
+struct Asking(&'static str);
+
+impl ModuleDefinition for Asking {
+    t3dd_module::declares_nothing!();
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        context.opener().request_service();
+        Ok(Box::new(*self))
+    }
+}
+
+impl PreparedModule for Asking {
+    t3dd_module::installs_as_is!();
+}
+
+impl RunningModule for Asking {
+    t3dd_module::trims_nothing!();
+
+    fn serve(&mut self, _ctx: &mut ServiceContext<'_>) {
+        ASKING_LOG.write(Step::Serve, self.0);
+    }
+
+    t3dd_module::stops_nothing!();
+}
+
+static ASKING_A: Asking = Asking("asking_a");
+static ASKING_B: Asking = Asking("asking_b");
+static ASKING_C: Asking = Asking("asking_c");
+static P_ASKING_A: PresentModule = present("asking_a", &[], &ASKING_A);
+static P_ASKING_B: PresentModule = present("asking_b", &[], &ASKING_B);
+static P_ASKING_C: PresentModule = present("asking_c", &[], &ASKING_C);
+
+/// The first pass plays every service the modules of the launch asked, though its budget is
+/// spent: put off, a service would come after a lot of steps, at a step the speed of the machine
+/// chooses. Fault seen failing: the services of the first pass kept to the share.
+#[test]
+fn the_first_pass_plays_the_services_asked_at_the_launch_past_its_share() -> Outcome {
+    let mut bench = Bench::prepared(&[&P_ASKING_A, &P_ASKING_B, &P_ASKING_C], true)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    let first = serve_in(&mut bench.host, &mut ctx, SPENT_LOT);
+    assert_eq!((first.installed, first.served), (3, 3), "{first:?}");
+    assert!(!first.unfinished, "{first:?}");
+    assert_eq!(
+        ASKING_LOG.of(Step::Serve),
+        ["asking_a", "asking_b", "asking_c"]
+    );
+    assert!(bench.close_idle(), "the host kept its board");
+    Ok(())
+}
+
 /// Fixed (structure): how long the clock of the test of the deadline runs before its lot, so
 /// that the lot began long before node S3 and its share, counted from the start of the lot,
 /// would be past: far more than the stops of three modules take on a loaded machine.

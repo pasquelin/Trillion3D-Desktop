@@ -303,7 +303,7 @@ Défauts locaux relevés par la spec :
 | `T-CPU-3` mimalloc, arènas de frame, pools | MUST | oui (usage) | appels internes dans les files de `DeferredWriter` ; tables de capacité fixe | mesurable |
 | `T-CPU-8` changements différés appliqués en lot | SHOULD | oui | la frontière de commandes est un point de synchronisation ; les changements de structure passent par les tampons de l'ECS | mesurable |
 | `T-CPU-1` SoA, alignement, faux partage | MUST | oui (ce qui le concerne) | têtes et queues des files sur des lignes de 128 octets distinctes | mesurable |
-| `T-CPU-4` ordonnanceur conscient de la topologie | MUST | oui (usage) | les threads `t3dd-link-*` dans la classe `economy` d'`ordonnanceur.md` (`task.dedicated_class.link`), pour qu'ils ne prennent pas un cœur performance et laissent passer le thread du jeu | adaptée |
+| `T-CPU-4` ordonnanceur conscient de la topologie | MUST | oui (usage) | les threads `t3dd-link-*` dans la classe `economy` d'`ordonnanceur.md` (`task.dedicated_class.link` ; `prompt` sous Windows, `ordonnanceur.md` §3.4), pour qu'ils ne prennent pas un cœur performance et laissent passer le thread du jeu | adaptée |
 | `T-REG-1`, `T-REG-3` registre et couverture des réglages | MUST | fournis à `reglages.md` | §3.11 | mesurable |
 | `T-CPU-2`, `T-CPU-6`, `T-CPU-7` | — | sans objet | aucune boucle de calcul, aucun pas de simulation, aucun gros tas | — |
 | `T-NET-1` réseau : transport, réplication, prédiction et réconciliation | SHOULD (P9) | préparé (DEC-136) | l'estampille des actions de jeu, la porte unique, la liste blanche des origines distantes, le journal des actions qu'une resimulation rejoue (§3.16) : P9 y branche son transport | spécifiée seulement en P1 ; mesurable avec P9 |

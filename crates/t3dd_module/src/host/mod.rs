@@ -295,7 +295,7 @@ pub struct ModuleHost {
     /// Where the trim of the modules goes on: the place of the next module to trim.
     trim_cursor: usize,
     /// Whether the host was lent to a lot: the recipe of the launch is refused from then on, and
-    /// the first pass, which puts off no stop, recipe nor installation, is over.
+    /// the first pass, which puts off no stop, recipe, installation nor service asked, is over.
     lent_once: bool,
     /// Whether a module went off where the registry of the settings was not lent — a panic,
     /// a stop of the host —: the next pass that has it switches every module not running off
