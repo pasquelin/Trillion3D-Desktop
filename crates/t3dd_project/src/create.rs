@@ -13,10 +13,11 @@
 //! made in the system's temporary directory, under a name drawn from the game's path, a
 //! workspace of its own with the whole paths of the engine; once the files are written, the
 //! list is then made again on the game itself (`001-socle-du-moteur-et-reglages/amendements/013-ce-que-core-l8-le-projet-a-precise.md`, point
-//! 21). A creation that fails before its files are written leaves nothing in the project,
-//! and can be asked again. One that fails while they are written, after the manifest, is
-//! an error that names those already written, to be removed or put back by
-//! `backup.restore` before asking again. Once they are all written, a failure is a warning.
+//! 21). Each file is created, never written over one that is there, the manifest first. A
+//! creation that fails before they are all written leaves nothing in the project, and can be
+//! asked again: it removes the files it wrote, as long as they hold what it wrote, and the
+//! folders it made, as long as they are empty; the error names those it could not remove. Once
+//! they are all written, a failure is a warning.
 
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
@@ -174,11 +175,11 @@ static VCS_MISSING_TEMPLATE: MessageTemplate = MessageTemplate::checked(
     Some("project.vcs.generate"),
 );
 
-static PART_WRITTEN_TEMPLATE: MessageTemplate = MessageTemplate::checked(
-    "the project is made in part: {written} written, then {reason}",
-    &["written", "reason"],
-    Some("remove the files written, or put them back with `backup.restore`, then ask again"),
-    Some("backup.restore"),
+static LEFT_TEMPLATE: MessageTemplate = MessageTemplate::checked(
+    "the project is not made: {reason}; {left} could not be taken back",
+    &["reason", "left"],
+    Some("remove the files left if they are not yours, then ask again"),
+    None,
 );
 
 static RUNNING_TEMPLATE: MessageTemplate = MessageTemplate::checked(
@@ -765,26 +766,113 @@ impl Drop for Staging {
     }
 }
 
-/// Refuses to create a game at `root` when a file of a game is there already.
-fn check_free(root: &Path) -> Result<(), EngineError> {
-    if root.join(MANIFEST_FILE).exists() {
-        return Err(fail(
+/// The refusal to create a game at `root` when its file `file` is there already.
+fn name_taken(root: &Path, file: &str) -> EngineError {
+    if file == MANIFEST_FILE {
+        fail(
             codes::ALREADY_EXISTS,
             &EXISTS_TEMPLATE,
             vec![("path", path(root))],
-        ));
+        )
+    } else {
+        fail(
+            codes::PROJECT_FILE_EXISTS,
+            &FILE_EXISTS_TEMPLATE,
+            vec![("path", path(&root.join(file)))],
+        )
     }
-    for file in [MAIN_FILE, ENGINE_MODULES_FILE] {
+}
+
+/// Refuses to create a game at `root` when anything has the name of a file of a game there, a
+/// broken link included, or when that cannot be read. The files of the preparation for git are not
+/// among them: they are completed, never replaced.
+fn check_free(root: &Path) -> Result<(), EngineError> {
+    for file in [MANIFEST_FILE, MAIN_FILE, ENGINE_MODULES_FILE, LOCK_FILE] {
         let at = root.join(file);
-        if at.exists() {
-            return Err(fail(
-                codes::PROJECT_FILE_EXISTS,
-                &FILE_EXISTS_TEMPLATE,
-                vec![("path", path(&at))],
-            ));
+        match std::fs::symlink_metadata(&at) {
+            Ok(_) => return Err(name_taken(root, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io_failed("read", &at, &error)),
         }
     }
     Ok(())
+}
+
+/// What a creation wrote in the game, to take it back if it fails.
+#[derive(Default)]
+struct Written<'b> {
+    /// The files, with what each holds, in the order written.
+    files: Vec<(PathBuf, &'b [u8])>,
+    /// The folders made, each after the one that holds it.
+    folders: Vec<PathBuf>,
+}
+
+impl<'b> Written<'b> {
+    /// Creates through `writer` the file `file` of the game at `root` with `bytes`, and the folders
+    /// it lacks: refused when the name is taken.
+    fn create(
+        &mut self,
+        writer: &mut dyn ProjectWriter,
+        root: &Path,
+        file: &str,
+        bytes: &'b [u8],
+    ) -> Result<(), EngineError> {
+        let at = root.join(file);
+        if let Some(folder) = at.parent() {
+            self.make_folder(folder)
+                .map_err(|error| io_failed("create", folder, &error))?;
+        }
+        if !writer.create_file(&at, bytes)? {
+            return Err(name_taken(root, file));
+        }
+        self.files.push((at, bytes));
+        Ok(())
+    }
+
+    /// Makes the folder `at` and those above it that are missing, noting each made.
+    fn make_folder(&mut self, at: &Path) -> std::io::Result<()> {
+        if at.is_dir() {
+            return Ok(());
+        }
+        if let Some(above) = at.parent() {
+            self.make_folder(above)?;
+        }
+        match std::fs::create_dir(at) {
+            Ok(()) => self.folders.push(at.to_path_buf()),
+            // Made meanwhile by another program: that program's.
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && at.is_dir() => {}
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    }
+
+    /// Takes back what was written, the creation stopped by `error`: each file that still holds
+    /// what it was given, then each folder made that is empty. The error, which names the files
+    /// left when there are some.
+    fn take_back(self, error: EngineError) -> EngineError {
+        let mut left = Vec::new();
+        for (at, bytes) in self.files.iter().rev() {
+            let removed = match std::fs::read(at) {
+                Ok(held) => held == *bytes && std::fs::remove_file(at).is_ok(),
+                Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+            };
+            if !removed {
+                left.push(at.display().to_string());
+            }
+        }
+        for folder in self.folders.iter().rev() {
+            // Refused when another program wrote there: the folder stays, with what it holds.
+            let _ = std::fs::remove_dir(folder);
+        }
+        if left.is_empty() {
+            return error;
+        }
+        fail(
+            codes::IO_FAILED,
+            &LEFT_TEMPLATE,
+            vec![("reason", text(error.to_string())), ("left", texts(&left))],
+        )
+    }
 }
 
 /// The nearest directory of `path`, itself included, that exists: where Cargo and the
@@ -1017,36 +1105,22 @@ impl NewProject<'_> {
             self.staged_list(&project, &name, &manifest_text, &apart_text, open)?;
         // Looked at again just before writing: the list took the time of Cargo, and a place held
         // keeps out neither a program that writes without it, nor a creation that went apart
-        // because the folder of the game did not exist yet.
+        // because the folder of the game did not exist yet. One that appears after this look is
+        // met by the creation of each file, which never writes over another.
         check_free(&root)?;
 
         let list_path = project.engine_modules_path();
-        let mut files: Vec<PathBuf> = Vec::new();
-        for (at, bytes) in [
-            (manifest_path.clone(), manifest_text.as_bytes()),
-            (root.join(MAIN_FILE), MAIN_TEXT.as_bytes()),
-            (list_path.clone(), staged.list.text.as_bytes()),
+        let mut written = Written::default();
+        for (file, bytes) in [
+            (MANIFEST_FILE, manifest_text.as_bytes()),
+            (MAIN_FILE, MAIN_TEXT.as_bytes()),
+            (ENGINE_MODULES_FILE, staged.list.text.as_bytes()),
         ] {
-            match writer.replace_file(&at, bytes) {
-                Ok(()) => files.push(at),
-                // Nothing written yet: nothing to say but the error.
-                Err(error) if files.is_empty() => return Err(error),
-                Err(error) => {
-                    let written: Vec<String> = files
-                        .iter()
-                        .map(|file| file.display().to_string())
-                        .collect();
-                    return Err(fail(
-                        codes::IO_FAILED,
-                        &PART_WRITTEN_TEMPLATE,
-                        vec![
-                            ("written", texts(&written)),
-                            ("reason", text(error.to_string())),
-                        ],
-                    ));
-                }
+            if let Err(error) = written.create(writer, &root, file, bytes) {
+                return Err(written.take_back(error));
             }
         }
+        let mut files: Vec<PathBuf> = written.files.into_iter().map(|(at, _)| at).collect();
 
         // The files of the game are written: another creation finds them, and from here, a failure
         // is a warning.
@@ -1054,8 +1128,10 @@ impl NewProject<'_> {
         let mut warnings = Vec::new();
         if let Some(lock) = &staged.lock {
             let at = root.join(LOCK_FILE);
-            match writer.replace_file(&at, lock) {
-                Ok(()) => files.push(at),
+            match writer.create_file(&at, lock) {
+                Ok(true) => files.push(at),
+                // Written meanwhile by Cargo, which an editor may run on the game.
+                Ok(false) => warnings.push(name_taken(&root, LOCK_FILE)),
                 Err(error) => warnings.push(error),
             }
         }
