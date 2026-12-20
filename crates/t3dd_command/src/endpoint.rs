@@ -858,7 +858,8 @@ impl CallSource {
         let seq = self.invocations.issue();
         InvocationId {
             source: self.id,
-            seq: t3dd_base::saturated_u32_of(seq),
+            // Past the last number of 32 bits, the first ones again: their calls are long gone.
+            seq: t3dd_base::low_half(seq),
         }
     }
 
@@ -868,7 +869,7 @@ impl CallSource {
     /// not the last: an endpoint then pays one look among its calls that wait, never a refusal.
     pub fn is_latest_invocation(&self, invocation: InvocationId) -> bool {
         invocation.source == self.id
-            && u64::from(invocation.seq).saturating_add(1) == self.invocations.peek()
+            && invocation.seq.wrapping_add(1) == t3dd_base::low_half(self.invocations.peek())
     }
 
     /// The next number of a game action of this source, set at acceptance.
@@ -1852,5 +1853,25 @@ mod tests {
         );
         person.set_grants(all);
         assert!(!person.grants().approve());
+    }
+
+    #[test]
+    fn the_calls_past_the_last_number_take_the_first_ones_again() {
+        let mut source = CallSource::new(
+            1,
+            CallOrigin::Link,
+            Grants::NONE,
+            (AuthorKind::Person, 0),
+            false,
+        );
+        source.invocations = SessionCounter::starting_at(u64::from(u32::MAX));
+        let drawn: Vec<u32> = (0..3)
+            .map(|_| {
+                let drawn = source.next_invocation();
+                assert!(source.is_latest_invocation(drawn));
+                drawn.seq
+            })
+            .collect();
+        assert_eq!(drawn, [u32::MAX, 0, 1]);
     }
 }

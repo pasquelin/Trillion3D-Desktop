@@ -758,7 +758,7 @@ pub(crate) struct Counters {
     /// The replays of scripts drawn: the number of the next run.
     pub(crate) script_runs: AtomicU32,
     /// The invocations given to jobs started where no caller's source is at hand.
-    pub(crate) job_invocations: AtomicU32,
+    job_invocations: AtomicU32,
     /// The answers to a local source let go because the generation of its place ended: its
     /// source closed before they came.
     pub(crate) local_answers_late: AtomicU64,
@@ -767,6 +767,23 @@ pub(crate) struct Counters {
     pub(crate) local_answers_unread: AtomicU64,
     /// The answers to a local source let go, the overflow of its place full.
     pub(crate) local_answers_dropped: AtomicU64,
+}
+
+impl Counters {
+    /// The rank, among the invocations of the engine, of the next job started where no caller's
+    /// source is at hand: never 0, which is no call (`InvocationId::NONE`), past the last
+    /// number of 32 bits included.
+    pub(crate) fn next_job_invocation(&self) -> u32 {
+        let next = || {
+            self.job_invocations
+                .fetch_add(1, Ordering::Relaxed)
+                .wrapping_add(1)
+        };
+        match next() {
+            0 => next(),
+            seq => seq,
+        }
+    }
 }
 
 /// The registry, frozen; its catalogue built once.
@@ -3722,5 +3739,15 @@ mod tests {
             "spent, the count never moves again"
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_job_without_a_source_never_takes_the_number_of_no_call() {
+        let counters = Counters {
+            job_invocations: AtomicU32::new(u32::MAX - 1),
+            ..Counters::default()
+        };
+        let drawn: Vec<u32> = (0..3).map(|_| counters.next_job_invocation()).collect();
+        assert_eq!(drawn, [u32::MAX, 1, 2]);
     }
 }
