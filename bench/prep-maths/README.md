@@ -284,8 +284,10 @@ affines de glam.
   - un profil propre à des paquets (`[profile.release.package."*"]` ou
     `[profile.release.package.glam]`), qui passe avant le profil lui-même.
 
-  Le banc ne détecte pas ces cas. Le 2026-11-17, aucun fichier de configuration de Cargo
-  n'existait hors du dépôt sur la machine de mesure. Les variables d'environnement
+  Le banc le dit : le résultat nomme chaque fichier hors du dépôt et ses clés qui changent un
+  build (`cargo_configuration_outside`, `bench/shared/README.md`), et la commande l'écrit au
+  départ. Le 2026-11-17, aucun fichier de configuration de Cargo n'existait hors du dépôt sur
+  la machine de mesure. Les variables d'environnement
   équivalentes, elles, sont refusées (plus bas). La commande elle-même se construit en
   profil dev : elle ne mesure rien.
 - **Trois variantes**, chacune dans son dossier de build
@@ -495,7 +497,9 @@ Elle se lit, ne se modifie jamais, et son code n'entre pas dans le dépôt.
   demandé.
 - **Diffère de la demande : où le dépôt est trouvé.** La demande prévoit le fichier local des
   chemins des bases d'étude (ignoré par git) ; le banc prend `T3DD_TRILLION3D_MOTOR`, ou
-  à défaut le dépôt voisin de la copie principale. Deux raisons :
+  à défaut le dépôt voisin de la copie principale. Un dépôt voisin absent est un échec
+  (sortie 1) : il manque à la machine ; une variable qui nomme un mauvais dossier est un réglage
+  à corriger (sortie 2). Deux raisons :
   - ce fichier est du texte écrit pour une personne, sans format qu'un programme puisse
     lire sans risque ;
   - ignoré par git, il n'existe pas dans un arbre de travail de lot (vérifié dans celui de
@@ -513,7 +517,7 @@ Elle se lit, ne se modifie jamais, et son code n'entre pas dans le dépôt.
 - La commande relève le **commit complet** du dépôt au départ, refuse une mesure (sortie 3)
   quand le paquet de maths a des changements (un essai à blanc les liste dans
   `result.trillion3d.package_changes`), et vérifie après le build et après les mesures que
-  **le paquet** est inchangé : l'arbre du paquet dans le commit (`HEAD:packages/math/rust`)
+  **le paquet** est inchangé : l'arbre du paquet dans le commit relevé (`<commit>:packages/math/rust`)
   et ses fichiers suivis et non suivis (les fichiers ignorés exceptés). Elle ne compare pas
   le commit du dépôt entier, qui reçoit plusieurs commits par jour sans lien avec le paquet.
   Un écart, après le build ou après la mesure, arrête le lancement en échec. Le message
@@ -761,8 +765,7 @@ de la pause et de l'attente est `build_cooldown_and_wait` (voir plus haut).
   multiple de 8 : la commande refuse une autre taille.
 - Les mesures partielles : deux mesures partielles successives hors M4-rotate visent le même
   `prep-maths-partial.json` (la seconde est refusée : passer `--output`) ; un `--output` vers
-  `prep-maths.json` avec une partie des boucles écrirait un résultat partiel (il porte
-  `loops`) sous le nom du complet, ce qu'il ne faut pas faire.
+  `prep-maths.json` avec une partie des boucles est refusé : c'est le nom du résultat complet.
 
 ## Essai à blanc
 
