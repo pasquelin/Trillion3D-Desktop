@@ -1468,9 +1468,9 @@ pub struct ScriptRun {
     start: Option<u64>,
     /// The calls given and not answered; the line that waits for a person among them.
     waiting: Vec<Awaited>,
-    /// The tracks it gave a game action to, each once: those its end marks (§3.16). Empty,
-    /// and never allocated, for a replay without one.
-    played_on: Vec<TrackId>,
+    /// The tracks it gave a game action to, each once with the generation of its table then:
+    /// those its end marks (§3.16). Empty, and never allocated, for a replay without one.
+    played_on: Vec<(TrackId, u64)>,
     /// The line that waits for a person, if one does.
     person: Option<PersonWait>,
     /// The line of the end of a job it waits at, if it does.
@@ -1711,19 +1711,20 @@ impl ScriptRun {
                     let plays = core::mem::take(&mut self.source.stamped_play).then_some(track);
                     match ticket {
                         CallTicket::Queued(invocation) => {
-                            self.await_call(invocation, rank, plays, None);
+                            self.await_call(registry, invocation, (rank, plays), None);
                         }
                         CallTicket::Ready(envelope) if answer_to_come(&envelope) => {
                             // A job started, or a call its handler holds: its final answer is
                             // the result of the line.
-                            self.await_call(envelope.invocation, rank, plays, envelope.job);
+                            let job = envelope.job;
+                            self.await_call(registry, envelope.invocation, (rank, plays), job);
                         }
                         CallTicket::Ready(envelope) => {
                             // Waiting for a person is not the result of the line: the replay
                             // pauses on it, nothing after it is given.
                             if let Some(token) = token_asked(&envelope) {
                                 let line = call.line;
-                                self.await_call(envelope.invocation, rank, plays, None);
+                                self.await_call(registry, envelope.invocation, (rank, plays), None);
                                 self.person = Some(PersonWait {
                                     token,
                                     invocation: envelope.invocation,
@@ -1883,7 +1884,7 @@ impl ScriptRun {
         }
         let parked = self.person.as_ref().map(|wait| wait.invocation);
         let run = self.source.id().run;
-        for track in core::mem::take(&mut self.played_on) {
+        for (track, generation) in core::mem::take(&mut self.played_on) {
             let awaited = self
                 .waiting
                 .iter()
@@ -1892,7 +1893,7 @@ impl ScriptRun {
                 })
                 .map(|awaited| awaited.invocation)
                 .collect();
-            registry.owe_mark(run, track, awaited);
+            registry.owe_mark(run, (track, generation), awaited);
         }
     }
 
@@ -1937,9 +1938,9 @@ impl ScriptRun {
     /// on its track.
     fn await_call(
         &mut self,
+        registry: &Registry,
         invocation: InvocationId,
-        rank: usize,
-        plays: Option<TrackId>,
+        (rank, plays): (usize, Option<TrackId>),
         job: Option<JobId>,
     ) {
         self.waiting.push(Awaited {
@@ -1948,7 +1949,13 @@ impl ScriptRun {
             plays,
             job,
         });
-        note_played(&mut self.played_on, plays);
+        // Closed since the gate gave it the action, the track needs no mark.
+        if let Some(track) = plays
+            && let Some(generation) = registry.track_generation(track)
+            && !self.played_on.contains(&(track, generation))
+        {
+            self.played_on.push((track, generation));
+        }
     }
 
     /// The pause on a person ends, by an answer that came at the step `at` or by the call
@@ -2024,15 +2031,6 @@ impl ScriptRun {
     /// The origin of its calls.
     pub fn origin(&self) -> CallOrigin {
         CallOrigin::Script
-    }
-}
-
-/// Notes `track` among those a replay gave a game action to, once; nothing for another call.
-fn note_played(played_on: &mut Vec<TrackId>, track: Option<TrackId>) {
-    if let Some(track) = track
-        && !played_on.contains(&track)
-    {
-        played_on.push(track);
     }
 }
 

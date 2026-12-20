@@ -1732,7 +1732,6 @@ impl Registry {
             Some(recorded) if recorded.player == PlayerId::WORLD => {
                 return Err(crate::boundary::play_error(
                     crate::play::Admission::UnknownPlayer,
-                    false,
                 ));
             }
             Some(recorded) => (recorded.player, recorded.source, recorded.seq),

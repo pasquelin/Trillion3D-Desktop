@@ -868,7 +868,8 @@ pub trait BoundaryHook: Send {
     fn after_input(&mut self, stamp: &PlayStamp, command: CommandId, args: &dyn PlayArgs);
     /// Before `play.player.add` or `play.player.remove` is applied, for the call `call`:
     /// where it applies. A refusal (a deposit refused, say) fails the call with the error given,
-    /// and the change is applied nowhere.
+    /// and the change is applied nowhere. Asked again at the next boundary for a call it said
+    /// applies here, when its answer came past the budget of the boundary.
     fn player_change(
         &mut self,
         call: InvocationId,
@@ -891,7 +892,9 @@ pub(crate) struct PublishedPlayers {
     /// The revision of the table published last; written by node 1 only.
     revision: core::sync::atomic::AtomicU64,
     issued: core::sync::atomic::AtomicU32,
-    removed: t3dd_collections::AtomicBitSet,
+    /// A bit per player, of the most players a table of the place was opened with: read at a
+    /// sorting and at a change of the players, replaced at an opening alone.
+    removed: arc_swap::ArcSwap<t3dd_collections::AtomicBitSet>,
 }
 
 impl PublishedPlayers {
@@ -899,9 +902,7 @@ impl PublishedPlayers {
         Self {
             revision: core::sync::atomic::AtomicU64::new(u64::MAX),
             issued: core::sync::atomic::AtomicU32::new(0),
-            removed: t3dd_collections::AtomicBitSet::with_capacity(crate::boundary::index_of(
-                max_players,
-            )),
+            removed: arc_swap::ArcSwap::from_pointee(removed_bits(max_players)),
         }
     }
 
@@ -924,18 +925,24 @@ impl PublishedPlayers {
         self.revision.store(revision, Ordering::Relaxed);
         self.issued
             .store(table.next_id().to_raw(), Ordering::Release);
+        let removed = self.removed.load();
         for row in table.rows() {
             let number = crate::boundary::index_of(row.id.to_raw());
             if row.removed {
-                self.removed.raise(number, Ordering::Relaxed);
+                removed.raise(number, Ordering::Relaxed);
             } else {
-                self.removed.lower(number, Ordering::Relaxed);
+                removed.lower(number, Ordering::Relaxed);
             }
         }
     }
 
-    /// Forgets the table published: the next one is published whole (a track opened again).
-    pub(crate) fn forget(&self) {
+    /// Forgets the table published: the next one, of at most `max_players` players, is published
+    /// whole (a track opened again). Off every frame: at an opening.
+    pub(crate) fn forget(&self, max_players: u32) {
+        let wanted = removed_bits(max_players);
+        if self.removed.load().words().len() < wanted.words().len() {
+            self.removed.store(std::sync::Arc::new(wanted));
+        }
         self.revision
             .store(u64::MAX, core::sync::atomic::Ordering::Relaxed);
     }
@@ -950,6 +957,7 @@ impl PublishedPlayers {
         }
         if self
             .removed
+            .load()
             .is_up(crate::boundary::index_of(raw), Ordering::Relaxed)
         {
             PlayerKnown::Removed
@@ -957,6 +965,14 @@ impl PublishedPlayers {
             PlayerKnown::Known
         }
     }
+}
+
+/// A bit per player of a table of `max_players`, by the number of the player: numbers are issued
+/// from `PlayerId::FIRST_LOCAL`.
+fn removed_bits(max_players: u32) -> t3dd_collections::AtomicBitSet {
+    t3dd_collections::AtomicBitSet::with_capacity(crate::boundary::index_of(
+        max_players.saturating_add(PlayerId::FIRST_LOCAL.to_raw()),
+    ))
 }
 
 /// What the published list says of a player.

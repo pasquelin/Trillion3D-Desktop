@@ -202,6 +202,7 @@ pub use record::{
 };
 pub use registry::{
     HostFacts, ModuleWait, OutboundWaker, Registry, RegistryBuilder, ServiceWaker, ShippedOutput,
+    WakerHold,
 };
 pub use schema::{
     SCHEMA_DIALECT, SchemaStyle, UNTRUSTED_MARK, VALUE_KIND_MARK, envelope_schema, nested_schema,

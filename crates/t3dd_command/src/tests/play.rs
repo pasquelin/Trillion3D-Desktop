@@ -209,11 +209,46 @@ fn play_pending_full_refused() -> Outcome {
         let _ = moved_at(&registry, &mut ui, DateTarget::Tick(TickIndex(10)));
     }
     track.step(&registry);
-    assert_eq!(
-        drain(&registry)[0].error_code(),
-        Some(codes::TOO_MANY_PENDING)
-    );
+    let refused = drain(&registry);
+    assert_eq!(refused[0].error_code(), Some(codes::TOO_MANY_PENDING));
+    let full = refused[0].error_text().ok_or("a reason")?;
+    assert!(!full.contains("pause"), "{full}");
     assert_eq!(track.commands.dated(), usize::try_from(held)?);
+    // In a pause, no step opens and frees a place: the refusal says so.
+    let _ = moved_at(&registry, &mut ui, DateTarget::Tick(TickIndex(10)));
+    track.lot_without_step(&registry);
+    let refused = drain(&registry);
+    assert_eq!(refused[0].error_code(), Some(codes::TOO_MANY_PENDING));
+    let paused = refused[0].error_text().ok_or("a reason")?;
+    assert!(paused.contains("pause"), "{paused}");
+    Ok(())
+}
+
+/// A track opened again for a world of more players knows each of them: the removed one past
+/// the places of the table before is refused by the gate.
+#[test]
+fn a_track_opened_again_with_more_players_knows_them_all() -> Outcome {
+    const PLAYERS: u32 = 2 * u64::BITS;
+    let registry = registry()?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    track.limits.max_players = 1;
+    track.commands = registry.open_track(TrackId::MAIN, &track.limits)?;
+    track.limits.max_players = PLAYERS;
+    track.commands = registry.open_track(TrackId::MAIN, &track.limits)?;
+    let mut table = PlayerTable::new(&track.limits)?;
+    let mut last = None;
+    while let Some(player) = table.add(true) {
+        last = Some(player);
+    }
+    let last = last.ok_or("a player")?;
+    assert!(table.remove(last));
+    let published = &registry.track(TrackId::MAIN).ok_or("the track")?.players;
+    published.publish(&table);
+    assert_eq!(published.knows(last), crate::play::PlayerKnown::Removed);
+    assert_eq!(
+        published.knows(t3dd_base::PlayerId::FIRST_LOCAL),
+        crate::play::PlayerKnown::Known
+    );
     Ok(())
 }
 

@@ -9,7 +9,7 @@ use core::num::NonZeroUsize;
 use core::sync::atomic::{
     AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence,
 };
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use arc_swap::ArcSwapOption;
 use t3dd_alloc::CacheAligned;
@@ -364,11 +364,11 @@ pub(crate) struct TrackInbound {
     /// The spare envelopes of the answers the boundary of the track holds
     /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md,
     /// §3.7.1): a call held there moves into one (`Envelope::hand_over_into`), so that its
-    /// boundary never allocates. Made at the first opening that asks places for answers held,
-    /// of the places of `inbound`, the most an opening may ask; filled at each opening to its
-    /// places, and topped up by the gate for each call it admits, both off every frame.
-    /// Lock-free on both sides: the gates push, the boundary pops.
-    pub(crate) spare_envelopes: OnceLock<crate::boundary::SpareEnvelopes>,
+    /// boundary never allocates. Made full at each opening that asks places for answers held, of
+    /// as many places, for that table alone (`TrackCommands::spares`); none for a table without
+    /// any. Topped up by the gate for each call it admits, off every frame. Lock-free on both
+    /// sides: the gates push, the boundary pops.
+    pub(crate) spare_envelopes: arc_swap::ArcSwapOption<crate::boundary::SpareEnvelopes>,
     /// How many spare envelopes the gate keeps ready: the places for answers held of the table
     /// opened last; 0 for a track that holds none, whose calls read this word only.
     pub(crate) spares_wanted: AtomicUsize,
@@ -806,7 +806,7 @@ pub struct Registry {
     capabilities: AtomicU16,
     /// The waits of an end gone whose module is still to be told (`EndingAnswer::ended`):
     /// filled by the wait as it goes, however it goes, emptied by the registry off every frame.
-    pub(crate) endings_owed: std::sync::Arc<crate::jobs::EndingsOwed>,
+    pub(crate) endings_owed: Arc<crate::jobs::EndingsOwed>,
     pub(crate) catalog: Catalog,
     pub(crate) search: SearchIndex,
     pub(crate) live: LiveSettings,
@@ -868,7 +868,7 @@ pub struct Registry {
     /// mark, never the one of the main track: the service lot of the main track serves that
     /// work, never the simulation of that track. One wake at most between two lowerings.
     /// Shared with the waits of an end, whose module told late is work of node S2.
-    pub(crate) global_wake_asked: std::sync::Arc<AtomicBool>,
+    pub(crate) global_wake_asked: Arc<AtomicBool>,
     /// A bit per track (`TrackInbound::room_bit`): its boundary or its node 2 ended with
     /// answers waiting for room in the outbound queue. Raised by them (`want_room_for`); lowered
     /// by the one that wakes the track for the room made: the take of an envelope, which
@@ -946,7 +946,7 @@ pub struct Registry {
     /// What wakes the service when work comes for it, a call deposited included
     /// (`set_service_waker`): none by default. Shared with the waits of an end, which wake it
     /// when they go without the registry at hand.
-    pub(crate) service_waker: std::sync::Arc<OnceLock<Box<dyn ServiceWaker>>>,
+    pub(crate) service_waker: Arc<OnceLock<Box<dyn ServiceWaker>>>,
     /// The reader of the record of the global commands, published with the number of its ring
     /// when the ring is opened (`open_global_record`); read by the gate and the commands of the
     /// session by one load, without a lock, never by a frame.
@@ -967,8 +967,8 @@ pub struct Registry {
     /// The jobs the runner refused to take again, waiting for the service to end them:
     /// a place per job. Shared with the job of a call gone on as a job at a boundary, which
     /// comes here when its `pending` is let go before it goes out (`ContinuedJob`).
-    pub(crate) refused: std::sync::Arc<BoundedQueue<Box<crate::jobs::SpawnRefused>>>,
-    pub(crate) waker: OnceLock<Box<dyn OutboundWaker>>,
+    pub(crate) refused: Arc<BoundedQueue<Box<crate::jobs::SpawnRefused>>>,
+    pub(crate) waker: PlacedWaker,
     pub(crate) runner: OnceLock<Box<dyn BackgroundRunner>>,
     pub(crate) storage: Box<dyn StorageBackend>,
     pub(crate) time_bases: Box<[Box<dyn TimeBase>]>,
@@ -990,7 +990,7 @@ pub struct Registry {
     source_numbers: AtomicU32,
     /// The places of the local sources, `command.local.sources_max` of them, made at the freeze
     /// (commandes.md §3.5.1).
-    pub(crate) local_places: std::sync::Arc<LocalPlaces>,
+    pub(crate) local_places: Arc<LocalPlaces>,
     /// The number of this registry in the process, drawn at the freeze: what a local source
     /// compares to refuse a registry that is not the one it opened in.
     pub(crate) number: u64,
@@ -1071,13 +1071,10 @@ pub(crate) struct BoundaryLeft {
     /// the stop of the host held waits for reads before it that node 2 of this lot plays, and
     /// the next boundary releases it.
     pub(crate) calls_carried: bool,
-    /// The read of its queue may have stopped for want of places in its tables, taken by
-    /// something else than calls of the queue: reads given to node 2 and still with it, or
-    /// calls it held before the read (slices carried from the step before, calls the budget
-    /// cut at the boundary before), whatever became of them (applied, handed to node S2,
-    /// refused, routed to a group). Neither: its read stopped only on an empty queue, and
-    /// nothing is looked at.
-    pub(crate) read_bounded: bool,
+    /// The read of its queue stopped for want of places in its tables, calls perhaps left in it:
+    /// the places may be free now. Otherwise it stopped on an empty queue, and nothing is
+    /// looked at.
+    pub(crate) read_stopped: bool,
     /// Its table became full of answers waiting for room, no place left for one more call
     /// (`TrackCommands::has_room`), or ceased to be: the new state, to publish
     /// (`TrackInbound::table_full`). `None`: unchanged since the boundary before.
@@ -1537,8 +1534,8 @@ impl RegistryBuilder {
             self.settings.persist_lock_attempts,
         ));
         // The wake of the service and its mark, shared with the waits of an end.
-        let service_waker = std::sync::Arc::new(OnceLock::new());
-        let global_wake_asked = std::sync::Arc::new(AtomicBool::new(false));
+        let service_waker = Arc::new(OnceLock::new());
+        let global_wake_asked = Arc::new(AtomicBool::new(false));
         let registry = Registry {
             commands,
             by_name,
@@ -1548,9 +1545,9 @@ impl RegistryBuilder {
             capabilities: AtomicU16::new(
                 self.capabilities.unwrap_or(self.host.capabilities).bits(),
             ),
-            endings_owed: std::sync::Arc::new(crate::jobs::EndingsOwed::new(
-                std::sync::Arc::clone(&service_waker),
-                std::sync::Arc::clone(&global_wake_asked),
+            endings_owed: Arc::new(crate::jobs::EndingsOwed::new(
+                Arc::clone(&service_waker),
+                Arc::clone(&global_wake_asked),
             )),
             catalog,
             search,
@@ -1593,10 +1590,10 @@ impl RegistryBuilder {
             poses: BoundedQueue::new(slot_places),
             ends_from_workers: BoundedQueue::new(slot_places),
             track_births: std::sync::Mutex::new(()),
-            refused: std::sync::Arc::new(BoundedQueue::new(running_places)),
+            refused: Arc::new(BoundedQueue::new(running_places)),
             overflow: std::sync::Mutex::new(std::collections::VecDeque::new()),
             overflowed: AtomicUsize::new(0),
-            waker: OnceLock::new(),
+            waker: Arc::new(ArcSwapOption::empty()),
             runner: OnceLock::new(),
             storage,
             time_bases: self.time_bases.into_boxed_slice(),
@@ -1612,7 +1609,7 @@ impl RegistryBuilder {
                     .map_err(|error| refused(codes::DECLARATION_INVALID, error.to_string()))?,
             ),
             source_numbers: AtomicU32::new(0),
-            local_places: std::sync::Arc::new(LocalPlaces::new(
+            local_places: Arc::new(LocalPlaces::new(
                 self.settings
                     .local_sources_max
                     .min(crate::settings::bounds::LOCAL_SOURCES_MAX_MOST),
@@ -1650,6 +1647,26 @@ impl Drop for Registry {
     fn drop(&mut self) {
         self.end_owed_endings();
         self.close_checkpoint_folder();
+    }
+}
+
+/// The place of the waker of the endpoint, shared with the guard that takes it out: read by one
+/// load without a lock, changed by one exchange, at the opening and the closing of an endpoint.
+type PlacedWaker = Arc<ArcSwapOption<Box<dyn OutboundWaker>>>;
+
+/// The waker of an endpoint in its place (`Registry::hold_waker`), taken out when this guard is
+/// dropped, its waker alone: a guard dropped late never takes out the waker another endpoint
+/// installed since. A wake under way as it goes may still call the waker, once.
+#[must_use = "the waker goes with its guard"]
+pub struct WakerHold {
+    place: PlacedWaker,
+    /// The waker installed, held here too, so that no other is ever at its address.
+    own: Arc<Box<dyn OutboundWaker>>,
+}
+
+impl Drop for WakerHold {
+    fn drop(&mut self) {
+        let _before = self.place.compare_and_swap(&self.own, None);
     }
 }
 
@@ -2501,9 +2518,28 @@ impl Registry {
         self.live.apply(values, *changed)
     }
 
-    /// Installs the waker of the endpoint, once.
+    /// Installs the waker of the endpoint for the life of the registry; `false` while another is
+    /// in place. An endpoint that may close before the registry takes `hold_waker`.
     pub fn set_waker(&self, waker: Box<dyn OutboundWaker>) -> bool {
-        self.waker.set(waker).is_ok()
+        self.place_waker(&Arc::new(waker))
+    }
+
+    /// Installs the waker of the endpoint as long as the guard lives: dropped, the guard takes
+    /// this waker out, and the next endpoint installs its own. `None` while another is in place.
+    pub fn hold_waker(&self, waker: Box<dyn OutboundWaker>) -> Option<WakerHold> {
+        let own = Arc::new(waker);
+        self.place_waker(&own).then(|| WakerHold {
+            place: Arc::clone(&self.waker),
+            own,
+        })
+    }
+
+    /// Puts `waker` in the place of the waker of the endpoint, when it is free: whether it did.
+    fn place_waker(&self, waker: &Arc<Box<dyn OutboundWaker>>) -> bool {
+        let free: Option<Arc<Box<dyn OutboundWaker>>> = None;
+        self.waker
+            .compare_and_swap(&free, Some(Arc::clone(waker)))
+            .is_none()
     }
 
     /// Installs the runner of background jobs, once (the facade, over the scheduler).
@@ -2567,6 +2603,12 @@ impl Registry {
         self.track_open(track).map(|(inbound, _)| inbound)
     }
 
+    /// The generation of the table of `track`, while it is open.
+    pub(crate) fn track_generation(&self, track: TrackId) -> Option<u64> {
+        self.track_open(track)
+            .map(|(_, state)| generation_of(state))
+    }
+
     /// The place of a track, open or not, once a first opening made it.
     #[cfg(feature = "paired-tracks")]
     pub(crate) fn track_place(&self, track: TrackId) -> Option<&TrackInbound> {
@@ -2619,7 +2661,7 @@ impl Registry {
                 sleepers_listed: AtomicBitSet::with_capacity(self.jobs.places().get()),
                 own_waker: OnceLock::new(),
                 holder: AtomicU64::new(0),
-                spare_envelopes: OnceLock::new(),
+                spare_envelopes: arc_swap::ArcSwapOption::empty(),
                 spares_wanted: AtomicUsize::new(0),
                 held_command: AtomicU32::new(NO_HELD_COMMAND),
             });
@@ -2778,7 +2820,7 @@ impl Registry {
 
     /// Wakes the endpoint, once per boundary at most.
     pub(crate) fn wake(&self) {
-        if let Some(waker) = self.waker.get() {
+        if let Some(waker) = self.waker.load().as_deref() {
             waker.wake();
         }
     }
@@ -2993,11 +3035,10 @@ impl Registry {
     /// several slices): the next lot goes on with them, the boundary asks now. Answers
     /// waiting for room in the outbound queue: only a take of an envelope frees it, the
     /// boundary asks for room (`outbound_room_made` wakes), and asks now only if room came
-    /// meanwhile. Calls left in its queue because other things held the places of its tables
-    /// (the reads still with node 2; the calls it held before reading its queue, slices of
-    /// the step before or calls the budget cut, whatever became of them): the next lot goes
-    /// on with them, the boundary asks now. Nothing left, and nothing that held places (no
-    /// read still with node 2, no call held before the read): no atomic read.
+    /// meanwhile. Calls left in its queue because its read stopped for want of places in its
+    /// tables (held by reads still with node 2, slices of the step before, calls the budget cut,
+    /// whatever became of them since): the next lot goes on with them, the boundary asks now.
+    /// Nothing left, and a read that went to the end of the queue: no atomic read.
     ///
     /// Its table left full of answers waiting for room (`TrackInbound::table_full`): the calls
     /// in its queue wait for a take of an envelope, which wakes the track; they neither keep
@@ -3019,8 +3060,11 @@ impl Registry {
         let room_came = left.answers_wait && self.want_room_for(inbound);
         let goes_on = room_came
             || left.calls_carried
-            || ((freed || (left.read_bounded && !left.answers_wait))
-                && !inbound.inbound.is_empty());
+            || ((freed || (left.read_stopped && !left.answers_wait)) && {
+                #[cfg(test)]
+                crate::probe::count(crate::probe::Probe::LeftLook);
+                !inbound.inbound.is_empty()
+            });
         if goes_on {
             self.wake_service_for(inbound);
         }
@@ -3393,9 +3437,14 @@ impl Registry {
             // stop is held most often behind a table full of answers waiting for room, which
             // keeps a deposit from waking the track. The stop was put in its place through an
             // open main track, so the track is found; closed since, no boundary reads it.
+            // The mark goes up with a waker or without: a host without one reads it
+            // (`calls_waiting`).
             STOP_HELD => {
-                if let Some(main) = self.track(TrackId::MAIN) {
-                    self.wake_service_for(main);
+                if let Some(main) = self.track(TrackId::MAIN)
+                    && raise_mark(&main.wake_asked)
+                    && let Some(waker) = self.waker_of(main)
+                {
+                    waker.wake();
                 }
             }
             STOP_RELEASED if self.stop_can_run() => {

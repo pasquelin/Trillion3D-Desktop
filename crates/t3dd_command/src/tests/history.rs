@@ -639,6 +639,41 @@ fn total_bound_trims_the_histories_of_a_track_to_their_share() -> Outcome {
     Ok(())
 }
 
+/// A track closed while node S5 publishes the bytes of its histories: the total of the process
+/// counts none of them after.
+#[test]
+fn a_track_closed_under_node_s5_leaves_no_bytes_in_the_total() -> Outcome {
+    let registry = std::rc::Rc::new(registry()?);
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    track.history.record(
+        &scope(1, StepGroup::Call),
+        document(0),
+        Box::new(SetValue {
+            before: 0,
+            after: 1,
+        }),
+    )?;
+    let closing = std::rc::Rc::clone(&registry);
+    crate::boundary::BEFORE_HISTORY_BYTES.with(|pause| {
+        *pause.borrow_mut() = Some(Box::new(move || {
+            closing.close_track(TrackId::MAIN);
+        }));
+    });
+    registry.hold_history_share(TrackId::MAIN, TickIndex(0), &mut track.history);
+    crate::boundary::BEFORE_HISTORY_BYTES.with(|pause| *pause.borrow_mut() = None);
+    let inbound = registry
+        .tracks
+        .get(usize::from(TrackId::MAIN.to_raw()))
+        .ok_or("the track")?;
+    assert_eq!(
+        inbound
+            .history_bytes
+            .load(core::sync::atomic::Ordering::Acquire),
+        0
+    );
+    Ok(())
+}
+
 /// A step of test that names the field it touches.
 struct Keyed {
     key: crate::history::ChangeKey,

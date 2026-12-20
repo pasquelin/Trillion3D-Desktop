@@ -773,7 +773,7 @@ impl Envelope {
 
     /// The call handed over as `hand_over` does, into the box `into`, which it fills whole but
     /// for kept boxes, kept for the give back of its end: what a boundary that holds the answer
-    /// of a call does with a spare envelope of its track (`TrackInbound::take_spare`), so that
+    /// of a call does with a spare envelope of its table (`SpareEnvelopes::take`), so that
     /// it never allocates nor frees. The key of request of the call, which both answers carry,
     /// is copied into the room of a key of the spare (`KeptBoxes::key`). A spare of the same
     /// command gives its boxes, whole, to this envelope, whose own the call emptied, and takes

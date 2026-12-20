@@ -29,6 +29,44 @@ pub(super) fn looked_for<T>(what: &str, mut fact: impl FnMut() -> Option<T>) -> 
     found.ok_or_else(|| format!("{what}: not seen within {TEST_WAIT_LIMIT:?}"))
 }
 
+/// An endpoint closed leaves its place to the next; one closed late, or that never had the
+/// place, takes the waker of no other out.
+#[test]
+fn a_waker_goes_with_its_guard_and_takes_no_other_out() -> Outcome {
+    let registry = registry()?;
+    let counted = || std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
+    let waker = |wakes: &std::sync::Arc<core::sync::atomic::AtomicUsize>| {
+        Box::new(CountingWaker(std::sync::Arc::clone(wakes)))
+    };
+    let woken = |wakes: &std::sync::Arc<core::sync::atomic::AtomicUsize>| {
+        registry.wake();
+        wakes.load(core::sync::atomic::Ordering::Relaxed)
+    };
+    let (first, second, third) = (counted(), counted(), counted());
+    let held = registry.hold_waker(waker(&first)).ok_or("the place")?;
+    assert_eq!(woken(&first), 1);
+    assert!(registry.hold_waker(waker(&second)).is_none(), "taken");
+    assert!(!registry.set_waker(waker(&second)), "taken");
+    assert_eq!(woken(&first), 2, "a refusal takes nothing out");
+    drop(held);
+    assert_eq!(woken(&first), 2, "taken out");
+    assert_eq!(
+        std::sync::Arc::strong_count(&first),
+        1,
+        "the waker is let go with its guard"
+    );
+    let late = registry.hold_waker(waker(&second)).ok_or("the place")?;
+    assert_eq!(woken(&second), 1);
+    // The second out by another way, the third in: the guard of the second, dropped late,
+    // leaves the third.
+    registry.waker.store(None);
+    assert!(registry.set_waker(waker(&third)));
+    drop(late);
+    assert_eq!(woken(&third), 1);
+    assert_eq!(woken(&second), 1);
+    Ok(())
+}
+
 /// A waker of the endpoint set on `registry`, which counts its wakes: their count.
 #[track_caller]
 pub(super) fn count_endpoint_wakes(

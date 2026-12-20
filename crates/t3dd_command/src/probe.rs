@@ -29,6 +29,8 @@ pub(crate) enum Probe {
     DeclLookup,
     /// A look at the inbound queue of a track (its count), by node 1.
     InboundLook,
+    /// A look at the inbound queue of a track at the end of its boundary, for calls its read left.
+    LeftLook,
     /// A look at the queue of the reads node 2 finished (its count), by node 1.
     FinishedLook,
     /// An arrival of a sleeper taken out of the queue of a track, by its boundary.
@@ -57,6 +59,7 @@ t3dd_base::define_choice_table!(pub(crate) Probe {
     SleeperPop,
     DeclLookup,
     InboundLook,
+    LeftLook,
     FinishedLook,
     SleeperArrival,
     RoomVisit,

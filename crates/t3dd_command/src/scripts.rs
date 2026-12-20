@@ -44,6 +44,9 @@ pub(crate) struct ScriptInboxes {
 struct OwedMark {
     run: u32,
     track: TrackId,
+    /// The generation of the table of the track the game actions were given in: closed, or
+    /// replaced by the next, that table needs no mark, the windows it fed gone with it.
+    generation: u64,
     /// The game actions of the replay on the track still to answer, by their invocations: the
     /// answer of another call (one a person refused, or one that expired, as it waited for a
     /// person at the end) takes none of them out.
@@ -272,14 +275,20 @@ impl Registry {
     }
 
     /// The track `track` owes the mark of the end of the replay `run`, once its game actions
-    /// `awaited` there are answered.
-    pub(crate) fn owe_mark(&self, run: u32, track: TrackId, awaited: Vec<InvocationId>) {
+    /// `awaited` there, given in the generation `generation` of its table, are answered.
+    pub(crate) fn owe_mark(
+        &self,
+        run: u32,
+        (track, generation): (TrackId, u64),
+        awaited: Vec<InvocationId>,
+    ) {
         let Ok(mut marks) = self.scripts.marks.lock() else {
             return;
         };
         marks.push(OwedMark {
             run,
             track,
+            generation,
             awaited,
         });
         self.scripts.set_owed(&marks);
@@ -308,7 +317,7 @@ impl Registry {
             return;
         };
         marks[at].awaited.swap_remove(rank);
-        if marks[at].awaited.is_empty() && self.deposit_mark(run, track) {
+        if self.done_with(&marks[at]) {
             marks.swap_remove(at);
             self.scripts.set_owed(&marks);
         }
@@ -316,8 +325,9 @@ impl Registry {
 
     /// Deposits the marks owed whose game actions are all answered; one whose queue is full
     /// stays, deposited again at a later pass of the service (`service_storage`). A mark owed
-    /// to a track closed goes: nothing reads its queue any more, and a track opened again drops
-    /// the marks its queue held. Nothing but one atomic read when no mark is owed.
+    /// to a track closed, opened again since or not, goes: an answer it awaits may never come, and
+    /// the windows its replay took places in went with the table. Nothing but one atomic read when
+    /// no mark is owed.
     pub(crate) fn deposit_owed_marks(&self) {
         if self.scripts.owed.load(Ordering::Acquire) == 0 {
             return;
@@ -325,18 +335,20 @@ impl Registry {
         let Ok(mut marks) = self.scripts.marks.lock() else {
             return;
         };
-        marks.retain(|mark| {
-            if !mark.awaited.is_empty() {
-                return self.track(mark.track).is_some();
-            }
-            !self.deposit_mark(mark.run, mark.track)
-        });
+        marks.retain(|mark| !self.done_with(mark));
         self.scripts.set_owed(&marks);
     }
 
-    /// Deposits the mark of the end of the replay `run` on `track`: whether it is done with.
-    fn deposit_mark(&self, run: u32, track: TrackId) -> bool {
-        crate::boundary::source_ended(self, SourceId::replay(run, REPLAYED_SOURCE), track)
+    /// Whether nothing is owed for `mark` any more: the table its game actions were given in is
+    /// closed, or they are all answered and the mark enters the queue of its track now.
+    fn done_with(&self, mark: &OwedMark) -> bool {
+        self.track_generation(mark.track) != Some(mark.generation)
+            || (mark.awaited.is_empty()
+                && crate::boundary::source_ended(
+                    self,
+                    SourceId::replay(mark.run, REPLAYED_SOURCE),
+                    mark.track,
+                ))
     }
 
     /// Takes the calls of the replay `source` out of the table of confirmations: a request
