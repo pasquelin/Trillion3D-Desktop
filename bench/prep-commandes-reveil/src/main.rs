@@ -306,9 +306,11 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     let contention_calls = whole_setting("T3DD_PREP_REVEIL_CONTENTION_CALLS", 100_000, least)?;
     // The calls are split over the runs only where a contention series runs.
     let contended = runs_series(CONTENTION) || runs_series(COUNTING_SERIES);
-    if runs > wakes || (contended && runs > contention_calls) {
+    let launches = launches_of_the_wakes(&series, runs);
+    if launches > wakes || (contended && runs > contention_calls) {
         return Err(Stop::Usage(format!(
-            "{RUNS_VAR} must not exceed the wakes and the calls"
+            "{RUNS_VAR} must not exceed the calls, nor the launches over which the wakes are split \
+             (here {launches}, one more than an odd {RUNS_VAR} for a paired series) the wakes"
         )));
     }
     let max_connections = whole_setting(MAX_CONNECTIONS_VAR, 4, 1)?;
@@ -486,7 +488,7 @@ impl RunArgs<'_> {
 
 impl Bench for PrepCommandesReveil {
     bench_runner::bench_identity! {
-        default_output: OUTPUT.get(),
+        variant_output: OUTPUT,
         programs: &[TIMED.program],
     }
 
@@ -784,7 +786,21 @@ fn renamed(runs: &common::Runs, prefix: &str) -> Vec<Value> {
 /// it is odd, so that each goes first as often as the other (`common::run_and_merge_paired`).
 /// The wakes of a series are split over them: only the launches are added.
 fn paired_runs(runs: u64) -> u64 {
-    runs + runs % 2
+    runs.saturating_add(runs % 2)
+}
+
+/// The launches over which the wakes of a series are split, the most among `series`: those of a
+/// paired series ([`paired_runs`]) when a control series runs, else `runs`. Each launch times one
+/// wake at least.
+fn launches_of_the_wakes(series: &[String], runs: u64) -> u64 {
+    if series
+        .iter()
+        .any(|s| s == CONTROL || s == CONTROL_SATURATED)
+    {
+        paired_runs(runs)
+    } else {
+        runs
+    }
 }
 
 /// The thermal pressure level of the machine after each run of `log` (0: nominal).
@@ -1670,6 +1686,16 @@ mod tests {
     #[test]
     fn the_paired_launches_are_even() {
         assert_eq!(paired_runs(1), 2);
+        assert_eq!(paired_runs(u64::MAX), u64::MAX);
+        let launches = |series: &[&str]| {
+            launches_of_the_wakes(
+                &series.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),
+                3,
+            )
+        };
+        assert_eq!(launches(&[PACED]), 3);
+        assert_eq!(launches(&[PACED, CONTROL]), 4);
+        assert_eq!(launches(&[CONTROL_SATURATED]), 4);
         assert_eq!(paired_runs(2), 2);
         assert_eq!(paired_runs(3), 4);
     }

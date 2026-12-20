@@ -256,7 +256,7 @@ Ce que le résultat en écrit (`result.rules`), sans trancher à la place du des
 | `T3DD_PREP_REVEIL_POLL_INTERVAL_US` | `1000` | intervalle de T, en µs |
 | `T3DD_PREP_REVEIL_CHANNEL_CAPACITY` | `1024` | borne du canal de C3 (assez grande pour que `try_send` passe par le chemin complet, sauf sous contention) |
 | `T3DD_PREP_REVEIL_ACK_TIMEOUT_MS` | `1000` | attente la plus longue du réveilleur pour que le réveillé ait vu un réveil |
-| `T3DD_PREP_REVEIL_RUNS` | `3` | lancements du build chronométré ; ceux d'une série de contrôle et de sa reprise, un de plus quand il est impair |
+| `T3DD_PREP_REVEIL_RUNS` | `3` | lancements du build chronométré ; ceux d'une série de contrôle et de sa reprise, un de plus quand il est impair ; ni eux ni ceux du build chronométré ne dépassent les réveils |
 | `T3DD_PREP_REVEIL_ALLOC_WAKES` | `10000` | réveils par candidate du build qui compte |
 | `T3DD_PREP_REVEIL_ALLOC_RATE` | `1000` | leur cadence |
 | `T3DD_PREP_REVEIL_ALLOC_CONTENTION_CALLS` | `10000` | appels par réveilleur de sa série de contention |

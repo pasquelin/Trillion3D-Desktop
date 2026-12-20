@@ -230,7 +230,9 @@ fn read_levels(root: &Path) -> Result<Levels, Stop> {
     let path = root.join(REPOSITORY_CARGO_CONFIG);
     let config = std::fs::read_to_string(&path).map_err(bench_runner::failed_on(&path))?;
     Ok(Levels {
-        dev_cpu: floor_cpu(&config, &release.cpu.host).map(str::to_owned),
+        dev_cpu: floor_cpu(&config, &release.cpu.host)
+            .map_err(Stop::Usage)?
+            .map(str::to_owned),
         written: release.written(),
         toolchain: release.cpu.toolchain()?,
         release_gap: release.cpu.target_feature_flag(),
@@ -674,7 +676,7 @@ fn run_trials(
         log: Vec::new(),
     };
     let mut first: Vec<Option<(u64, Option<u64>)>> = vec![None; leaves.len()];
-    for number in 0..warmup + trials {
+    for number in 0..warmup.saturating_add(trials) {
         // A warm-up trial goes to the warm-up's leaves and log, ranked among the warm-up trials;
         // a measured one to the measured leaves and log, ranked among the measured trials.
         let (which, into, log) = if number < warmup {

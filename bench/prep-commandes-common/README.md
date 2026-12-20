@@ -101,6 +101,22 @@ noise; where a verdict reads the step of the clock (describe.clock_resolution_ns
 both ranges are zero and the medians under 1.5 steps apart: below the clock's resolution ». Les
 mêmes règles : aucun verdict ne change ; les résultats versés gardent l'ancien texte.
 
+## Les fichiers temporaires d'un lancement
+
+`Scratch::create` fait `t3dd-<banc>-<numéro du processus>` dans le dossier temporaire et y met une
+marque, `.t3dd-<banc>-run`. Il retire d'abord les dossiers de ce nom qui portent la marque : un
+lancement interrompu (Ctrl-C, arrêt forcé) les a laissés. Le banc tient alors le verrou de la
+machine : aucun autre lancement ne s'en sert. Un dossier sans la marque reste.
+
+## Ce que le contrôle du niveau de CPU ne voit pas
+
+Le banc compare les extensions que le compilateur donne à un nom de niveau. `rustc 1.100.0 --print
+cfg` donne les mêmes à `apple-m2`, `apple-m3` et `apple-m4` : un niveau `apple-m4` demandé sur un M2
+passe le contrôle. Le compilateur ne dit pas plus. Aucun chiffre faux n'en sort : les deux noms
+permettent les mêmes instructions, seul l'ordre choisi par le compilateur peut changer, et le
+résultat écrit le nom demandé. Une instruction absente de la machine arrêterait le programme mesuré
+à sa première question (`describe`), avant toute mesure.
+
 ## Les messages du contrôle du build
 
 La partie commune du contrôle (`CpuLevel::check_described` de `bench/shared/`, le même que

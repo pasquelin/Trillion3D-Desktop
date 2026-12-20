@@ -323,11 +323,19 @@ pub struct Scratch {
 }
 
 impl Scratch {
-    /// Creates `t3dd-<bench>-<process>` in `folder`; refused if it exists.
+    /// Creates `t3dd-<bench>-<process>` in `folder`, refused if it exists, after removing those
+    /// an interrupted run of the bench left: a folder of that name that holds the mark of the
+    /// bench, never another. The bench holds the machine's lock, so no other run of it goes on.
     pub fn create(folder: &Path, bench: &str) -> Result<Self, Stop> {
+        let mark = format!(".{}-run", bench_runner::own_folder_name(bench));
+        bench_runner::remove_marked_runs(folder, &scratch_prefix(bench), &mark)?;
         let path = folder.join(scratch_name(bench));
         std::fs::create_dir(&path).map_err(bench_runner::failed_on(&path))?;
-        Ok(Self { path })
+        // Held from here: a mark that cannot be written removes the folder.
+        let scratch = Self { path };
+        let mark = scratch.path.join(mark);
+        std::fs::write(&mark, "").map_err(bench_runner::failed_on(&mark))?;
+        Ok(scratch)
     }
 
     /// Where it is.
@@ -339,11 +347,13 @@ impl Scratch {
 /// The name of the folder of this run's temporary files for `bench`: one place, for
 /// [`Scratch::create`] and [`socket_room`].
 fn scratch_name(bench: &str) -> String {
-    format!(
-        "{}-{}",
-        bench_runner::own_folder_name(bench),
-        std::process::id()
-    )
+    format!("{}{}", scratch_prefix(bench), std::process::id())
+}
+
+/// What starts the name of every folder of temporary files of `bench`, the number of the process
+/// following.
+fn scratch_prefix(bench: &str) -> String {
+    format!("{}-", bench_runner::own_folder_name(bench))
 }
 
 impl Drop for Scratch {
@@ -796,6 +806,29 @@ pub fn choice_setting(name: &str, default: &str, allowed: &[&str]) -> Result<Str
 mod tests {
     use super::*;
     use bench_runner::test_support;
+
+    /// What an interrupted run left is removed, marked; a folder of the same name without the mark,
+    /// or of another bench, stays.
+    #[test]
+    fn a_new_run_removes_the_folder_an_interrupted_one_left() {
+        let folder = test_support::TestFolder::new("scratch");
+        let made = |name: &str, mark: Option<&str>| {
+            let path = folder.join(name);
+            assert!(std::fs::create_dir(&path).is_ok());
+            if let Some(mark) = mark {
+                assert!(std::fs::write(path.join(mark), "").is_ok());
+            }
+            path
+        };
+        let left = made("t3dd-echo-0", Some(".t3dd-echo-run"));
+        let unmarked = made("t3dd-echo-00", None);
+        let other = made("t3dd-echo-other-0", Some(".t3dd-echo-other-run"));
+        let scratch = Scratch::create(&folder, "echo");
+        assert!(scratch.as_ref().is_ok_and(|s| s.path().is_dir()));
+        assert!(!left.exists() && unmarked.is_dir() && other.is_dir());
+        let path = scratch.map(|s| s.path().to_path_buf());
+        assert!(path.is_ok_and(|path| !path.exists()));
+    }
 
     #[test]
     fn a_summary_sorts_its_values_and_is_the_count_alone_when_empty() {
