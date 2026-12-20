@@ -270,8 +270,9 @@ pub(crate) fn assign_in_place<T: Reflected>(
 
 /// A value of `T` made from `value`, of `T` or of the carrier of its kind, its bounds checked.
 pub(crate) fn made_from_reflected<T: Reflected>(value: &dyn Reflect) -> Result<T, EcsError> {
-    let made = T::from_reflected(value)
-        .ok_or(EcsError::Reflect(t3dd_reflect::ReflectError::TypeMismatch))?;
+    let made: T =
+        t3dd_reflect::derive_support::made_from_or(value, t3dd_reflect::ReflectError::TypeMismatch)
+            .map_err(EcsError::Reflect)?;
     check_value_bounds(&made)?;
     Ok(made)
 }

@@ -44,30 +44,45 @@ pub trait WithoutDefault<T> {
 
 impl<T> WithoutDefault<T> for DefaultProbe<T> {}
 
-/// A value of `T` made from `value` (`Reflected::from_reflected`), or why not: a value read
-/// whole made from a value of another kind is `TypeMismatch`; a composite or a container
-/// without a starting value is `NoDefault`; one with a starting value that refuses `value`
-/// gives the error of that refusal.
+/// A value of `T` made from `value` (`Reflected::from_reflected`), or why not: the error by which
+/// a starting value of `T` refuses `value`; without a starting value, `NoDefault` for a composite
+/// or a container, `TypeMismatch` for a value read whole.
 ///
 /// # Errors
 ///
 /// When `T` cannot be made from `value`.
 pub fn made_from<T: Reflected>(value: &dyn Reflect) -> Result<T, ReflectError> {
+    // The descriptor shows a starting value whenever the type has one: no value is made to
+    // learn it.
+    let composite_without_start =
+        !T::TYPE_DESC.value_kind.is_scalar() && T::TYPE_DESC.default_value.is_none();
+    made_from_or(
+        value,
+        if composite_without_start {
+            ReflectError::NoDefault
+        } else {
+            ReflectError::TypeMismatch
+        },
+    )
+}
+
+/// A value of `T` made from `value` (`Reflected::from_reflected`), or why not: the error by which
+/// a starting value of `T` refuses `value`, as its own `set_from` says (a key of a cell whose
+/// coordinates are past its bits is `OutOfRange`), and `otherwise` for a type without a starting
+/// value. What a list and an optional value make their item with, so that an item refused answers
+/// the code a field of its type would.
+///
+/// # Errors
+///
+/// When `T` cannot be made from `value`.
+pub fn made_from_or<T: Reflected>(
+    value: &dyn Reflect,
+    otherwise: ReflectError,
+) -> Result<T, ReflectError> {
     T::from_reflected(value).ok_or_else(|| {
-        if T::TYPE_DESC.value_kind.is_scalar() {
-            return ReflectError::TypeMismatch;
-        }
-        // The descriptor shows a starting value whenever the type has one: no value is made
-        // to learn it.
-        if T::TYPE_DESC.default_value.is_none() {
-            return ReflectError::NoDefault;
-        }
-        // Why its starting value refuses `value`, as its own `set_from` says.
-        T::starting().map_or(ReflectError::NoDefault, |mut made| {
-            made.set_from(value)
-                .err()
-                .unwrap_or(ReflectError::TypeMismatch)
-        })
+        T::starting()
+            .and_then(|mut made| made.set_from(value).err())
+            .unwrap_or(otherwise)
     })
 }
 

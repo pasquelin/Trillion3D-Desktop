@@ -11,7 +11,8 @@ use t3dd_ecs::{
     Tracking, World, WorldSeed, generated_id,
 };
 use t3dd_math::draw;
-use t3dd_reflect::Reflect;
+use t3dd_reflect::derive_support::made_from;
+use t3dd_reflect::{CellCoords, Reflect, ReflectError};
 
 use crate::support::{
     ALIAS_ON_A_NAME_TYPES, ALIASED_TYPES, EXTRA_TYPES, LAMP_TYPES, Lantern, Mood, NET_TYPES, One,
@@ -281,6 +282,40 @@ fn cell_key_text_roundtrip() -> Outcome {
         })
     ));
     assert!(CellKey64::parse("L3:+1,0,0").is_err());
+    Ok(())
+}
+
+/// Coordinates past what a key of a cell holds are refused as out of range wherever the key is
+/// written: alone, as an item of a list, as the inside of an empty option or of a full one, or
+/// made on its own; what was there stays. A value of another kind stays a mismatch of types.
+/// Fault seen failing: a list and an empty option that answered a mismatch of types.
+#[test]
+fn a_cell_key_out_of_range_keeps_its_code_in_a_container() -> Outcome {
+    let past = CellCoords {
+        level: 3,
+        x: 1_048_576,
+        ..CellCoords::default()
+    };
+    let key = CellKey64::new(3, 12, -4, 0)?;
+
+    let mut alone = key;
+    assert_eq!(alone.set_from(&past), Err(ReflectError::OutOfRange));
+    let mut list = vec![key];
+    assert_eq!(list.push_item(&past), Err(ReflectError::OutOfRange));
+    assert_eq!(list.push_item(&true), Err(ReflectError::TypeMismatch));
+    assert_eq!((alone, list), (key, vec![key]));
+
+    let mut empty: Option<CellKey64> = None;
+    assert_eq!(empty.set_from(&past), Err(ReflectError::OutOfRange));
+    assert_eq!(empty.set_from(&true), Err(ReflectError::TypeMismatch));
+    let mut full = Some(key);
+    assert_eq!(full.set_from(&past), Err(ReflectError::OutOfRange));
+    assert_eq!((empty, full), (None, Some(key)));
+
+    assert_eq!(
+        made_from::<CellKey64>(&past).err(),
+        Some(ReflectError::OutOfRange)
+    );
     Ok(())
 }
 
