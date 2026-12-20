@@ -1068,10 +1068,11 @@ impl crate::history::UndoEntry for LongStep {
 }
 
 /// Plays `call` on a track at a budget of a few reads of the clock, each read a step later, then
-/// without a budget: what `done` reads after each. The objects done, stopped by the deadline then
-/// all of them.
+/// without a budget: what `done` reads after each. The objects done, stopped by the deadline when
+/// `stops`, then all of them.
 fn assert_stops_at_the_deadline(
     call: (&str, &str),
+    stops: bool,
     mut done: impl FnMut(&mut Track, &Envelope) -> Outcome<i64>,
 ) -> Outcome {
     let registry = registry_with(&settings(), host(true), |builder| {
@@ -1107,7 +1108,7 @@ fn assert_stops_at_the_deadline(
         let answer = call_on_track(&registry, &mut track, &mut interface(), request)?;
         assert_eq!(answer.status, Status::Done, "{answer:?}");
         let done = done(&mut track, &answer)?;
-        if all {
+        if all || !stops {
             assert_eq!(done, OBJECTS, "no deadline");
         } else {
             assert!(
@@ -1119,15 +1120,17 @@ fn assert_stops_at_the_deadline(
     Ok(())
 }
 
-/// An edit reads that the budget of its boundary is spent, alone and as a step of a batch; without
-/// a budget, never. Fault caught: the deadline not handed to the call, or to the steps of a batch.
+/// An edit reads that the budget of its boundary is spent; without a budget, never. A step of a
+/// batch, which ends at the boundary of the batch, never reads it: it runs to its end. Faults
+/// caught: the deadline not handed to the call; handed to a step of a batch, which would stop
+/// halfway, then be refused for going on, its effect left.
 #[test]
 fn edit_reads_the_deadline_of_its_boundary() -> Outcome {
-    assert_stops_at_the_deadline(("demo.long.set", "{}"), |_, answer| {
+    assert_stops_at_the_deadline(("demo.long.set", "{}"), true, |_, answer| {
         Ok(answer.result_as::<ValueResult>().ok_or("a result")?.value)
     })?;
     let steps = r#"{"steps":[{"name":"demo.long.set","args":{}}]}"#;
-    assert_stops_at_the_deadline(("command.run_batch", steps), |_, answer| {
+    assert_stops_at_the_deadline(("command.run_batch", steps), false, |_, answer| {
         let result = answer
             .result_as::<crate::batch::BatchResult>()
             .ok_or("a result")?;
@@ -1143,7 +1146,7 @@ fn edit_reads_the_deadline_of_its_boundary() -> Outcome {
 #[test]
 fn undo_reads_the_deadline_of_its_boundary() -> Outcome {
     for name in ["history.undo", "history.redo"] {
-        assert_stops_at_the_deadline((name, r#"{"document":"0v1"}"#), |track, _| {
+        assert_stops_at_the_deadline((name, r#"{"document":"0v1"}"#), true, |track, _| {
             let documents = track.world.resource::<OpenDocuments>().ok_or("documents")?;
             let document = crate::ids::DocumentId::from_raw(t3dd_base::test_support::handle_at(0));
             let access = documents.get_mut(document).ok_or("the document")?;

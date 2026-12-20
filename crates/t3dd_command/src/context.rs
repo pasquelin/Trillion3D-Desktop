@@ -245,7 +245,7 @@ pub struct CallSite<'a> {
     /// call of a surface applied there; absent everywhere else.
     pub(crate) hold: Option<HoldLend<'a>>,
     /// The instant the budget of the boundary ends, on the clock of the registry; `u64::MAX`
-    /// without a budget, and everywhere else than node 1.
+    /// without a budget, in a step of a batch, and everywhere else than node 1.
     pub(crate) deadline: u64,
 }
 
@@ -606,7 +606,8 @@ impl<'a> EditCtx<'a> {
 
     /// Whether the budget of the boundary is spent: an edit of many objects reads it between two
     /// of them, then stops and goes on at the next boundary (`again`). Never without a budget
-    /// (`command.boundary_budget_permille` at 0), nor where no boundary runs the call.
+    /// (`command.boundary_budget_permille` at 0), nor in a step of a batch, nor where no boundary
+    /// runs the call.
     pub fn past_deadline(&self) -> bool {
         crate::boundary::past_deadline(self.site.registry, self.site.deadline)
     }
