@@ -1171,6 +1171,55 @@ fn a_fault_of_the_image_replaced_is_said() {
     }
 }
 
+/// The images the old graph still runs between the replacement of its form and the taking of the
+/// new graph by its owner are said too, each once, and the old image is let go once its graph is
+/// gone. Fault seen failing: the old image let go at its replacement, its faults said nowhere.
+#[test]
+fn a_fault_between_a_replacement_and_its_taking_is_said() {
+    let mut opened = Opened::new(PLACES);
+    let id = opened.id;
+    let (mut me, slot) = attached_with_slot(&opened.scheduler);
+    let window = target(&opened.device).0;
+    opened.deposit_set(id, at_fault(window, &VersionCell::new()));
+    opened.compile_once();
+    opened.take_into(slot);
+    opened.deposit(1_000);
+    opened.compile_once();
+    let _: Vec<_> = opened.graphs.take_said().collect();
+    // Replaced, not taken: the owner still runs the old graph.
+    run_once(&mut me, slot);
+    let faults = |opened: &mut Opened| {
+        let _ = opened.serve(0);
+        opened
+            .graphs
+            .take_said()
+            .filter(|said| matches!(said, crate::graphs::Said::Skipped { faults: 1, .. }))
+            .count()
+    };
+    assert_eq!(faults(&mut opened), 1);
+    let last = opened
+        .graphs
+        .output_facts(id)
+        .and_then(|facts| facts.last_fault);
+    assert_eq!(last.map(|fault| fault.pass), Some(name_key("clear")));
+    assert_eq!(faults(&mut opened), 0, "said once");
+    assert_eq!(opened.graphs.images_leaving(id), 1, "its graph still runs");
+    // Run once more, then taken: said at the next point of service, and let go once the scheduler
+    // freed the old graph, a task of service the runs of the new one leave behind.
+    run_once(&mut me, slot);
+    opened.take_into(slot);
+    assert_eq!(faults(&mut opened), 1);
+    assert!(t3dd_base::test_support::until_within(
+        t3dd_base::test_support::TEST_WAIT_LIMIT,
+        core::time::Duration::ZERO,
+        &mut || {
+            run_once(&mut me, slot);
+            assert_eq!(faults(&mut opened), 0, "said once");
+            opened.graphs.images_leaving(id) == 0
+        }
+    ));
+}
+
 /// A pass that declares more than the whole place of a list is refused with its form, at the
 /// point of service, by its name; the images have no form that would lose them all. Fault seen
 /// failing: the form made, its pass skipped by the card at every image.
