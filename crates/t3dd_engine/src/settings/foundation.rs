@@ -403,7 +403,8 @@ pub struct IdSettings {
 #[settings(domain = "module", group = none)]
 pub struct ModuleSettings {
     /// The share of the service lot `install`, `settings_changed` and `stop` take. The first lot
-    /// installs every module of the launch that is ready, whatever this share.
+    /// installs every module of the launch that is ready, and plays the services they asked,
+    /// whatever this share.
     #[reflect(range(INSTALL_FRACTION_LOWEST..=INSTALL_FRACTION_HIGHEST), unit = "ratio")]
     #[setting(default = DEFAULT_INSTALL_FRACTION, machine = none,
               origin = "to_measure: bench/demarrage",

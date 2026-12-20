@@ -558,7 +558,8 @@ service (`request_service`), `serve` is called. The service point takes a share 
 (`module.install_budget_fraction`): one stop, installation or service at least per lot, the
 rest at the next one. The first service point is the exception: it installs every module prepared
 at the start, whatever its share, so that the first step of the world runs with the systems of all
-of them. A step of yours that lasts past that share is said
+of them, and it calls the `serve` of every module that asked its service by then. A step of yours
+that lasts past that share is said
 (`module.service_overran`): keep long work on your threads.
 
 **Settings that wait for one of your resources.** A setting you declare with

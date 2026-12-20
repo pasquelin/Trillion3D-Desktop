@@ -155,7 +155,10 @@ fn unit_measured(
 /// word, as work the units do not measure; an end of its life gives its case back, then is
 /// handed (`background_done`), under the guard of its other steps, one unit of the share each —
 /// one at least per pass. The lock of a case held, the end goes back to its queue for the next
-/// lot; the share spent with ends left, likewise. Nothing allocated: the box changes hands.
+/// lot; the share spent with ends left, likewise. The pass of the launch, which no share stops,
+/// takes the ends that waited as it came: one pushed since asks the next lot itself, so that a
+/// module that posts a work at each end never holds the pass. Nothing allocated: the box changes
+/// hands.
 fn take_ends(
     running: &mut dyn RunningModule,
     (board, place, living): (&Arc<ModuleBoard>, usize, u32),
@@ -167,7 +170,14 @@ fn take_ends(
         return EndsLeft::Taken { handed: false };
     };
     let mut handed = false;
+    let mut launch_ends = share.launch.then(|| shelf.ends_count());
     loop {
+        if let Some(left) = &mut launch_ends {
+            let Some(fewer) = left.checked_sub(1) else {
+                return EndsLeft::Taken { handed };
+            };
+            *left = fewer;
+        }
         let began = share.unit_start(clock);
         if !share.may_go(began) {
             return EndsLeft::ShareSpent { handed };
@@ -230,7 +240,8 @@ struct Share {
     /// Whether a unit was done: at least one is, at each pass.
     done_one: bool,
     /// Whether the pass switches the modules of the launch: no unit waits for another lot, which
-    /// would leave after a lot of steps played without the systems of the modules left.
+    /// would leave after a lot of steps played without the systems of the modules left, or before
+    /// the services they asked.
     launch: bool,
     /// The last instant read: the entry of the pass, then the end of each unit.
     last: Nanos,
@@ -675,8 +686,9 @@ impl ModuleHost {
     /// module of the facts it reads that changed, and each module whose service was asked is
     /// served, its due read after its `serve`. One unit — a stop, a recipe, an installation, a
     /// service — is done at each pass; past the share of the lot, the rest waits for the next
-    /// lot. The first pass, before any step, puts off no stop, recipe nor installation: every
-    /// step runs with the systems of every module of the launch prepared by then and installed. At
+    /// lot. The first pass, before any step, puts off no stop, recipe, installation nor service
+    /// asked by then: every step runs with the systems of every module of the launch prepared by
+    /// then and installed, and after the services they asked. At
     /// the end of a pass that worked, the nearest due is made again when one changed.
     pub fn serve(&mut self, ctx: &mut ServiceContext<'_>, lent: ServeLent<'_>) -> ServeReport {
         let mut report = ServeReport::default();
@@ -803,8 +815,6 @@ impl ModuleHost {
                 report.unfinished = true;
                 self.board.wake();
             }
-            // The switches of the launch are done: the services keep to the share.
-            share.launch = false;
             // The graphs of steps of the other worlds held, by the same circuit, after the
             // recipe of the main world: copies into the room of the recipes, never a unit of
             // the share.

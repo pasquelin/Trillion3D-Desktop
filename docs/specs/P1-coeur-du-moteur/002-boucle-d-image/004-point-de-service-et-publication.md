@@ -120,11 +120,20 @@ au service suivant ; le premier passage de S3 fait exception (paragraphe suivant
 budget du lot de service.
 
 **Le premier passage de S3 installe tout le lancement.** La part de S3 n'y coupe ni les `stop`, ni la
-recette, ni les `install`. Ce passage vient avant le premier pas de la piste principale. Les pas dus
+recette, ni les `install`, ni les services déjà demandés. Ce passage vient avant le premier pas de la piste principale. Les pas dus
 passent avant le lot de service suivant (A9.33) : une coupure entre deux `install` ferait jouer un lot
 de pas sans les systèmes des modules qui restent. Le monde dépendrait alors de la durée des `install`,
 contre le rejeu exact. Aucun pas n'est encore publié à ce moment. Un `install` trop long y est signalé et
-compté comme ailleurs. Les services demandés par les modules gardent leur part, à ce passage aussi.
+compté comme ailleurs.
+
+**Les services demandés au lancement passent aussi avant le premier pas.** Un service demandé pendant
+`prepare` ou `install` est joué à ce premier passage, même si la part est dépensée. Avec la part, il
+passait après un lot de pas ; s'il écrit dans le monde, la vitesse de la machine choisissait le pas.
+Chaque module y est servi une fois au plus. Les fins de travaux de fond rendues à ce passage sont
+celles qui attendaient au tour du module. Le passage reste donc borné. Une demande posée pendant le
+passage, après le tour du module, attend le lot suivant, sous la part. Les images suivantes ne paient
+rien de plus. Essai : `the_first_pass_plays_the_services_asked_at_the_launch_past_its_share`.
+
 Un module qui attend encore (bloqué, ou dont la préparation est demandée plus tard) s'installe à un
 passage suivant, sous la part. Essais : `the_first_pass_installs_the_whole_launch_past_its_share` et
 `a_module_slow_to_install_takes_no_step_from_the_others`.

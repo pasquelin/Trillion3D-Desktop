@@ -74,6 +74,7 @@ pub fn journal_lines_after(after: u64, text: &str) -> Outcome<usize> {
 pub enum Step {
     Prepare,
     Install,
+    Serve,
     Trim,
     Stop,
 }
