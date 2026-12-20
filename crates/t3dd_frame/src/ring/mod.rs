@@ -37,8 +37,8 @@ use t3dd_base::{TickIndex, TrackId};
 use crate::clock::{RealAnchor, SimClock};
 use crate::conductor::{count_out_of_range, wide};
 use crate::publish::{
-    FamilyShape, KeptLanes, PublishCursor, PublishedSteps, Reserved, SegmentEnds, SlotPublication,
-    SlotSettings, TrimShare,
+    FamilyShape, KeptLanes, PublishCursor, PublishReserves, PublishedSteps, Reserved, SegmentEnds,
+    SlotPublication, SlotSettings, TrimShare,
 };
 use crate::settings::FramePipelineSettings;
 use crate::track::FrameError;
@@ -708,8 +708,11 @@ impl FrameRing {
     /// they move into the list the ring keeps for it (`Vec::append`, within its room), which then
     /// changes places with `into`, the empty list of the lot. Off a step: while the lot is out the
     /// track plays no lot of steps; a slot an image gives back meanwhile goes to the free ones,
-    /// reserved for every slot. No allocation, no memory given back here.
-    pub(crate) fn lend_free(&mut self, into: &mut Vec<FrameSlot>) {
+    /// reserved for every slot. `reserves`, the lanes the lot brings down, follow the ring first
+    /// (`PublishReserves::follow_ring`): the trim counts the slots out from all of them, those
+    /// added since the last lot of steps too. No allocation, no memory given back here.
+    pub(crate) fn lend_free(&mut self, into: &mut Vec<FrameSlot>, reserves: &mut PublishReserves) {
+        reserves.follow_ring(self);
         self.lent_count = self.free.len();
         self.lent.append(&mut self.free);
         core::mem::swap(&mut self.lent, into);
@@ -1936,7 +1939,7 @@ mod tests {
         let mut ring = ring_of(3, ONE);
         publish_lot(&mut ring, 0, 1);
         let mut lent = Vec::new();
-        ring.lend_free(&mut lent);
+        ring.lend_free(&mut lent, &mut PublishReserves::default());
         assert_eq!((ring.free_slots(), lent.len()), (0, 2));
         assert_eq!(image(&mut ring, 0), vec![0], "the newest slot is shown");
         ring.take_back_lent(&mut lent);

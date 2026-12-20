@@ -461,7 +461,8 @@ impl<T> LaneReserve<T> {
         self.slots
     }
 
-    /// Follows the ring of the track, at the launch of each lot of steps: its slots, and the
+    /// Follows the ring of the track, at the launch of each lot of steps and of each lot of
+    /// service that trims: its slots, and the
     /// shape `born` every slot added since the last one it followed was made with. Slots made short of the marks (the
     /// ring grew while a lot raised them) get their part at the next step, on its worker, the
     /// step after that rise. Counts only: nothing allocated nor given back.
@@ -576,7 +577,8 @@ impl<T> LaneReserve<T> {
     /// The start of the trim of `lent` free slots at `keep_permille` thousandths: the marks
     /// lowered to `kept`, what those slots measured, or to what `unmeasured` keeps; then the parts
     /// of the slots that are not lent stay, at the width kept, those of the slots lent are counted
-    /// again as each is brought to the marks (`LaneFamily::bring_to`), at no room none stays; and
+    /// again as each is brought to the marks (`LaneFamily::bring_to`), at no room none stays. The
+    /// part of the slots added that no step made yet is counted here, off the steps. At last
     /// the vector of the spares is made to hold the spares asked.
     pub(crate) fn begin_trim(&mut self, kept: Option<KeptLanes>, lent: usize, keep_permille: u32) {
         if let Some(kept) = kept.or_else(|| self.unmeasured(keep_permille)) {
@@ -588,8 +590,16 @@ impl<T> LaneReserve<T> {
             self.slots.saturating_sub(lent)
         };
         self.round = self.round.wrapping_add(1);
-        self.slack = self.slack.min(out.saturating_mul(self.width));
-        self.vectors.truncate(out);
+        let added = self.slots.saturating_sub(self.covered);
+        self.covered = self.slots;
+        self.slack = self
+            .slack
+            .saturating_add(added.saturating_mul(self.width))
+            .min(out.saturating_mul(self.width));
+        let lanes = self.vector_lanes();
+        let vectors = self.vectors.len().saturating_add(added).min(out);
+        self.vectors
+            .resize_with(vectors, || Vec::with_capacity(lanes));
         self.trimmed_at = Some(
             self.trimmed_at
                 .map_or(keep_permille, |kept| kept.min(keep_permille)),

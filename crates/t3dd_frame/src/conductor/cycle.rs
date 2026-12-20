@@ -320,7 +320,8 @@ impl TrackEntry {
     /// trim of the stores present and the request of the world raised. On the thread of the
     /// conductor: exchanges of lists and stores of flags, nothing allocated nor given back.
     fn begin_trim(&mut self, lot: &mut TrackLot) {
-        self.ring.lend_free(&mut lot.service.trim_slots);
+        self.ring
+            .lend_free(&mut lot.service.trim_slots, &mut lot.reserves);
         if let Some(nodes) = self.trim_nodes.as_ref() {
             nodes.set_present();
             lot.world.set_trim_requested(true);

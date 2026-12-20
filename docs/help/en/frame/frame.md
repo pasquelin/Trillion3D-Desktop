@@ -633,7 +633,10 @@ step or an image, and never on the thread of the loop: everything below runs on 
   each slot keeps; empty, its rule `auto`, it is the steps a slot holds at most less one
   (`frame.pipeline.max_pending_ticks` − 1), so that no backlog allocates. When a step publishes
   more than the room, it also makes the lanes of one step for every slot of the ring, so that a
-  slot that was away then allocates nothing when a late image makes a step take it. Its memory is
+  slot that was away then allocates nothing when a late image makes a step take it. One limit
+  stands: the reserve covers one deepest backlog, so several deep backlogs in a row, in different
+  slots, may still make lanes in a step, until the lot `frame-retards-qui-se-suivent` lifts it.
+  Its memory is
   about `max_pending_ticks − 1` times, plus once per slot of the ring, the largest step published
   since the last trim, rounded up to a power of two: for a peak of a million entities published
   (64 bytes each) and a 16-step index, about 1 GB, plus 64 MB per slot of the ring. Lower it when your worlds publish many entities: a backlog deeper than it then
