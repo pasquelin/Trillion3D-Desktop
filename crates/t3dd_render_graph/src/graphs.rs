@@ -530,6 +530,9 @@ struct Output {
     capacity: [u32; t3dd_gpu::EXTENT_AXES],
     image: Option<Arc<OutputImage>>,
     made: Made,
+    /// Whether its owner took a graph bound to `made`, which may run still: a graph of another code
+    /// on the same objects, made after and not taken, changes nothing to it.
+    made_taken: bool,
     /// The objects of the forms replaced, given back once the owner took the new graph.
     retiring: Made,
     /// Its own heaps, one set per region of the upload ring, when its arena is one per image in
@@ -1099,6 +1102,7 @@ impl RenderGraphs {
             flights: FlightCounts::default(),
             image: None,
             made: Made::default(),
+            made_taken: false,
             retiring: Made::default(),
             heaps: Vec::new(),
             scope: ArenaScope::Device,
@@ -1172,6 +1176,7 @@ impl RenderGraphs {
     pub fn take_ready_graph(&mut self, id: RenderOutputId) -> Option<BoundGraph> {
         let output = self.output_mut(id).ok()?;
         let graph = output.ready.take()?;
+        output.made_taken = true;
         give_back(&output.desc, core::mem::take(&mut output.retiring));
         Some(graph)
     }
@@ -2303,13 +2308,14 @@ impl RenderGraphs {
         let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) else {
             return Err(RenderGraphError::UnknownOutput);
         };
-        // A graph made before and never taken never ran: its objects go back at once. Those of
-        // the form in place wait for the owner to take the new one.
+        // Objects no graph taken is bound to never ran: they go back at once. Those of a graph
+        // taken wait for the owner to take the new one, a graph of another code on the same
+        // objects ready meanwhile or not.
         let replaced = core::mem::replace(&mut output.made, made);
-        if output.ready.is_some() {
-            give_back(&output.desc, replaced);
-        } else {
+        if core::mem::take(&mut output.made_taken) {
             output.retiring.objects.extend(replaced.objects);
+        } else {
+            give_back(&output.desc, replaced);
         }
         // Its own heaps replaced, or none kept once its transients are in the arena of the device.
         if fresh_own {
