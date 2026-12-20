@@ -1420,9 +1420,13 @@ impl FrameRing {
     }
 
     /// Makes the room, for a lot that ends at step `end`, of the slot each view that may skip joins
-    /// the steps newer than it to (`gather`): the newest that waits for that view, or else the
+    /// the steps newer than it to (`gather`): the oldest that waits for that view, or else the
     /// oldest that will reach it, a stage before it showing every step and handing it many slots
-    /// at once. In the room of the track, a vector for its index and for each of its vectors of
+    /// at once. The oldest, never the newest: two slots may wait for the view unjoined, under the
+    /// two states an image slides between, and `gather` joins the newer into the older. Counted
+    /// from the oldest, the room holds any join: a slot it joins into holds no more steps than its
+    /// own span of steps, so it and every step after it to `end` number no more than the oldest
+    /// and every step after the oldest. In the room of the track, a vector for its index and for each of its vectors of
     /// lanes that the steps after it to `end` will make short, rounded up to a power of two as a
     /// growing vector doubles (`PublishReserves::hold_join_room`), and the part of each channel it
     /// holds none of. Off the steps: the join, at the return of an image, takes it and grows
@@ -1440,7 +1444,7 @@ impl FrameRing {
             let target = self
                 .waiting
                 .iter()
-                .rposition(|waiting| waiting.stage == rank)
+                .position(|waiting| waiting.stage == rank)
                 .or_else(|| self.waiting.iter().position(|waiting| waiting.stage < rank));
             let Some(at) = target else {
                 continue;
@@ -3171,6 +3175,60 @@ mod tests {
             "the room set apart stays for the next joins into the oldest"
         );
         ring.take_back_room(&mut lent);
+    }
+
+    /// `ticks` steps closed in `slot`, each a complete publication: a step no fold takes out of
+    /// its slot, as one that writes a channel, with nothing else to join.
+    fn close_complete(slot: &mut FrameSlot, ticks: u32) {
+        for _ in 0..ticks {
+            slot.publication_mut().mark_complete();
+            assert!(slot.close_tick(SimClock::default()).is_ok());
+        }
+    }
+
+    /// Two slots of one step wait for the view, under the two states it slides between: not
+    /// joined. The launch of the lot that ends at step `end` makes the room of the join that comes
+    /// at the return of the next image of the first stage: every step to `end` joins the oldest,
+    /// one more than the newest and the steps after it. Counted from the newest, the index set
+    /// apart, rounded to a power of two, would be one short of it, and the join would grow it.
+    #[test]
+    fn the_join_room_counts_from_the_oldest_slot_that_waits() {
+        let mut ring = ring_of(6, SKIPPING);
+        let mut out = Vec::with_capacity(ring.slots());
+        for first in 0..2 {
+            let Some(mut slot) = ring.take_for_steps(TickIndex(first)) else {
+                panic!("a slot for steps");
+            };
+            close_complete(&mut slot, 1);
+            ring.publish(slot, &[]);
+            image_into(&mut ring, 0, &mut out);
+        }
+        assert_eq!(waiting_firsts(&ring), [0, 1], "two steps wait: not joined");
+        // A slot of 16 steps from step 2, then the lot from step 18 to 33. From the newest, 1 step
+        // and 31 after it: 32, a power of two; the oldest joins 33.
+        let (middle, end) = (18, 33);
+        let Some(mut slot) = ring.take_for_steps(TickIndex(2)) else {
+            panic!("a slot for steps");
+        };
+        close_complete(&mut slot, 16);
+        ring.publish(slot, &[]);
+        let Some(mut last) = ring.take_for_steps(TickIndex(middle)) else {
+            panic!("a slot for steps");
+        };
+        assert!(ring.joins_ahead(TickIndex(end)), "the lot may need a join");
+        ring.ready_joins(TickIndex(end), &mut PublishReserves::default());
+        close_complete(&mut last, 15);
+        ring.publish(last, &[]);
+        let counted = t3dd_base::test_support::allocations_of!(|| {
+            image_into(&mut ring, 0, &mut out);
+        });
+        assert_eq!(waiting_firsts(&ring), [0], "every slot joined into the oldest");
+        assert_eq!(
+            ring.waiting.iter().map(|waiting| waiting.slot.steps.len()).sum::<usize>(),
+            33,
+            "no step folded"
+        );
+        assert_eq!(counted, 0, "the join at the return of the image allocated");
     }
 
     /// A ring where a launch set room apart to join a late view, and the view then read the slot
