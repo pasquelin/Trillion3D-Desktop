@@ -413,6 +413,7 @@ Une ligne par décision, rangées par époque, dans l'ordre. Pour une décision 
 - **DEC-368** : 2026-12-20, le mainteneur (questionnaire) : il accepte d'allonger la liste des fins de nom C et C++ refusées par le contrôle de conformité (`C_EXTENSIONS`) : sources, en-têtes, corps de gabarits, unités de module et variantes pour cartes graphiques. La règle « tout en Rust » ne change pas.
 - **DEC-369** : 2026-12-20, le mainteneur (questionnaire) : au lancement, tous les travaux de service demandés par les modules passent avant la première image. Elle peut arriver un peu plus tard. Détail : archive.
 - **DEC-370** : 2026-12-20, le mainteneur (questionnaire) : sous Windows, les fils de service et les fils attendus par une personne ont la priorité normale par défaut ; cela reste réglable. Détail : archive.
+- **DEC-371** : 2026-12-20, le mainteneur : `A-FAIRE-DANS-L-ORDRE.md` est un tableau, une ligne par spec, faite ou non. Les bugs vont dans les issues GitHub, traitées quand la base (les specs) est finie. Détail : archive.
 
 ## Décisions de préparation
 

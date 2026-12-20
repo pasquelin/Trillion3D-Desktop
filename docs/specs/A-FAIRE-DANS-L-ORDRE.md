@@ -1,699 +1,407 @@
 # À FAIRE DANS L'ORDRE
 
-> **Règle (mainteneur).** Cette page est une frise : ce qui est fait, ce qui est en cours, puis ce qui reste, dans l'ordre. L'agent qui conduit prend toujours la première case non cochée de « À faire ». Aucun trou : dès sa fusion dans `develop`, un lot est coché et remonte à la fin de « Fait ». Un lot neuf entre à sa place avant son départ. La vérification ne change pas : relecture complète, conformité, `tools/check.sh`.
->
-> **Les bugs d'abord (mainteneur, 2026-12-20).** Un doublon de code compte comme un bug. Rien d'autre ne part avant la fin de la partie 3.
->
-> **Une ligne courte par lot.** L'explication de chaque lot est plus bas, dans « Détail des lots ». Le contenu des lots de P1 et de P2 (fichiers, dépendances, critère de fin) est dans leurs tables : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md` et `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md`.
+**Une ligne = une spec. ✅ = codée et fusionnée. ⬜ = à faire.** On prend toujours la première ligne ⬜.
 
-## 1. Fait
-
-### Les specs
-
-- [x] [`socle-du-moteur-et-reglages`](P1-coeur-du-moteur/001-socle-du-moteur-et-reglages)
-- [x] [`boucle-d-image`](P1-coeur-du-moteur/002-boucle-d-image)
-- [x] [`monde-entites-et-composants`](P1-coeur-du-moteur/004-monde-entites-et-composants)
-- [x] [`ordonnanceur-de-taches`](P1-coeur-du-moteur/005-ordonnanceur-de-taches)
-- [x] [`scenes-et-sauvegarde`](P1-coeur-du-moteur/006-scenes-et-sauvegarde)
-- [x] [`commandes-et-pilotage`](P1-coeur-du-moteur/007-commandes-et-pilotage)
-- [x] [`modules-et-compilation`](P1-coeur-du-moteur/008-modules-et-compilation)
-- [x] [`carte-graphique`](P2-fenetre-carte-graphique-et-affichage/010-carte-graphique)
-- [x] [`graphe-de-rendu`](P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu)
-- [x] [`shaders-et-pipelines`](P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines)
-- [x] [`rendu-de-la-scene`](P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene)
-- [x] `008-modules-et-compilation`
-- [x] `011-affichage-a-l-ecran-et-latence`
-- [x] `005-ordonnanceur-de-taches`
-- [x] `010-carte-graphique`
-- [x] `007-commandes-et-pilotage`
-- [x] `001-socle-du-moteur-et-reglages`
-- [x] [`eclairage-et-matieres`](P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres)
-- [x] [`ombres-ciel-et-image`](P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image)
-- [x] [`image-temporelle`](P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution)
-- [x] [`niveaux-de-rendu`](P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu)
-- [x] [`lumiere-indirecte`](P3-rendu-3d-editeur-et-personnages/370-lumiere-indirecte)
-- [x] [`chargement-des-assets`](P4-assets-et-chargement/017-chargement-des-assets-en-continu)
-- [x] [`registre-et-cuisson`](P4-assets-et-chargement/018-registre-et-preparation-des-assets)
-- [x] [`physique`](P5-physique/027-physique)
-- [x] [`interface-en-jeu`](P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu)
-- [x] [`animation`](P6-monde-animation-audio-terrain-foules-film/019-animation)
-- [x] [`audio`](P6-monde-animation-audio-terrain-foules-film/020-audio)
-- [x] [`particules`](P6-monde-animation-audio-terrain-foules-film/026-particules)
-- [x] [`terrain-et-vegetation`](P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation)
-- [x] [`sequenceur-et-film`](P6-monde-animation-audio-terrain-foules-film/367-sequenceur-et-navigation)
-- [x] [`monde-ouvert`](P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert)
-- [x] [`pnj-navigation-et-foules`](P6-monde-animation-audio-terrain-foules-film/373-pnj-navigation-et-foules)
-- [x] [`cheveux-et-poils`](P6-monde-animation-audio-terrain-foules-film/371-cheveux-et-poils)
-- [x] [`tissu-et-vetements`](P6-monde-animation-audio-terrain-foules-film/376-tissu-et-vetements)
-- [x] [`jeu-livre`](P7-code-de-jeu/023-jeu-livre-au-joueur)
-- [x] [`code-de-jeu`](P7-code-de-jeu/029-script-et-code-de-jeu)
-- [x] [`outils-de-debogage`](P8-editeur-complet-export-web-et-ia/365-outils-de-debogage)
-- [x] [`travail-en-equipe`](P8-editeur-complet-export-web-et-ia/366-travail-en-equipe)
-- [x] [`export-web`](P8-editeur-complet-export-web-et-ia/374-export-web)
-- [x] [`reseau`](P9-reseau-serveurs-et-production-virtuelle/028-reseau)
-- [x] [`geometrie-a-detail-infini`](P10-rendu-avance/021-geometrie-a-detail-infini)
-- [x] [`eclairage-global`](P10-rendu-avance/022-eclairage-global)
-- [x] [`ombres-virtuelles`](P10-rendu-avance/025-ombres-detaillees)
-- [x] [`textures-virtuelles`](P10-rendu-avance/031-textures-virtuelles)
-- [x] [`trace-de-chemins`](P10-rendu-avance/375-trace-de-chemins)
-
-### Le moteur et l'éditeur
-
-- [x] [`ordonnanceur-L0`](P1-coeur-du-moteur/033-ordonnanceur-manifestes-des-crates)
-- [x] [`ordonnanceur-L1`](P1-coeur-du-moteur/034-ordonnanceur-topologie-et-classes-de-fils)
-- [x] [`ordonnanceur-L2`](P1-coeur-du-moteur/035-ordonnanceur-noyau-d-execution)
-- [x] [`ordonnanceur-L3`](P1-coeur-du-moteur/036-ordonnanceur-graphe-de-taches)
-- [x] [`ordonnanceur-L4`](P1-coeur-du-moteur/037-ordonnanceur-voies-et-minuteurs)
-- [x] [`ordonnanceur-L5`](P1-coeur-du-moteur/038-ordonnanceur-diagnostics-et-reglages)
-- [x] [`ecs-L1`](P1-coeur-du-moteur/040-monde-reflexion-des-types)
-- [x] [`ecs-L2`](P1-coeur-du-moteur/041-monde-derivation-de-la-reflexion)
-- [x] [`ecs-L3`](P1-coeur-du-moteur/042-monde-entites-et-stockage)
-- [x] [`ecs-L4`](P1-coeur-du-moteur/043-monde-changements-et-requetes)
-- [x] [`ecs-L5`](P1-coeur-du-moteur/044-monde-ecritures-differees-par-lots)
-- [x] [`ecs-L6a`](P1-coeur-du-moteur/045-monde-base-des-systemes)
-- [x] [`ecs-L6b`](P1-coeur-du-moteur/046-monde-attributs-de-prediction)
-- [x] [`ecs-L6c`](P1-coeur-du-moteur/047-monde-regel-des-cles)
-- [x] [`ecs-L7`](P1-coeur-du-moteur/048-monde-placement-et-hierarchie)
-- [x] [`ecs-L7b`](P1-coeur-du-moteur/049-monde-points-d-accroche-du-placement)
-- [x] [`ecs-L7c`](P1-coeur-du-moteur/050-monde-passes-de-propagation-allumees)
-- [x] [`ecs-L7d`](P1-coeur-du-moteur/051-monde-passes-de-propagation-pour-de-vrai)
-- [x] [`ecs-archetypes-directs`](P1-coeur-du-moteur/052-monde-ajout-direct-a-l-archetype)
-- [x] [`ecs-lots-de-creation-reutilises`](P1-coeur-du-moteur/053-monde-lots-de-creation-reutilises)
-- [x] [`reglages-graphe-de-pas`](P1-coeur-du-moteur/054-boucle-d-image-reglage-recompilant-le-graphe-de-pas)
-- [x] [`mondes-graphe-de-pas`](P1-coeur-du-moteur/055-boucle-d-image-graphe-de-pas-des-mondes-secondaires)
-- [x] [`modules-ressources-rechargees`](P1-coeur-du-moteur/056-modules-ressources-rechargeables)
-- [x] [`mondes-naissances`](P1-coeur-du-moteur/057-monde-naissance-et-mort-des-mondes-secondaires)
-- [x] [`present-rechargements-restants`](P1-coeur-du-moteur/058-affichage-rechargements-restants)
-- [x] [`ecs-premiere-lecture`](P1-coeur-du-moteur/060-monde-premiere-lecture-des-changements)
-- [x] [`ecs-journal-sorties`](P1-coeur-du-moteur/061-monde-journal-des-sorties)
-- [x] [`ecs-pas-de-piste`](P1-coeur-du-moteur/062-monde-pas-du-monde-suit-sa-piste)
-- [x] [`ecs-entretien`](P1-coeur-du-moteur/063-monde-entretien-du-stockage)
-- [x] [`ecs-commutateurs`](P1-coeur-du-moteur/064-monde-lecture-des-commutateurs)
-- [x] [`ecs-L8`](P1-coeur-du-moteur/065-monde-commandes-et-reglages)
-- [x] [`ecs-L8b`](P1-coeur-du-moteur/066-monde-commandes-du-monde-deuxieme-partie)
-- [x] [`ecs-L8c`](P1-coeur-du-moteur/068-monde-demonstration-de-l-exemple)
-- [x] [`projet-module-du-jeu`](P1-coeur-du-moteur/071-modules-module-propre-au-jeu)
-- [x] [`tasks-interrupteur-systemes`](P1-coeur-du-moteur/072-ordonnanceur-interrupteur-des-systemes)
-- [x] [`ecs-L8a`](P1-coeur-du-moteur/073-monde-lecture-du-stockage-par-commandes)
-- [x] [`ecs-L10`](P1-coeur-du-moteur/075-monde-retour-en-arriere-du-monde)
-- [x] [`frame-L0`](P1-coeur-du-moteur/078-boucle-d-image-modules-et-manifeste)
-- [x] [`frame-L1`](P1-coeur-du-moteur/079-boucle-d-image-temps-et-pistes)
-- [x] [`frame-L2`](P1-coeur-du-moteur/080-boucle-d-image-conducteur-et-anneau)
-- [x] [`frame-L3`](P1-coeur-du-moteur/081-boucle-d-image-gabarit-du-pas)
-- [x] [`frame-L3b`](P1-coeur-du-moteur/082-boucle-d-image-frontiere-et-naissances)
-- [x] [`frame-L4`](P1-coeur-du-moteur/083-boucle-d-image-publication-et-cadence)
-- [x] [`frame-L5`](P1-coeur-du-moteur/084-boucle-d-image-sommeil-et-reveil)
-- [x] [`frame-L5b`](P1-coeur-du-moteur/085-boucle-d-image-sommeil-jusqu-a-l-echeance)
-- [x] [`frame-vidage`](P1-coeur-du-moteur/086-boucle-d-image-noeuds-de-vidage)
-- [x] [`frame-suite-publication`](P1-coeur-du-moteur/087-boucle-d-image-reprise-de-publication)
-- [x] [`frame-disparitions`](P1-coeur-du-moteur/088-boucle-d-image-disparitions)
-- [x] [`frame-L6a`](P1-coeur-du-moteur/089-boucle-d-image-commande-statut)
-- [x] [`frame-jeton-arret`](P1-coeur-du-moteur/090-boucle-d-image-jeton-d-arret)
-- [x] [`frame-L6b`](P1-coeur-du-moteur/091-boucle-d-image-cellule-de-controle)
-- [x] [`reglages-L1`](P1-coeur-du-moteur/101-socle-reglages-base-des-valeurs)
-- [x] [`reglages-L2`](P1-coeur-du-moteur/102-socle-reglages-macros-de-declaration)
-- [x] [`reglages-L3`](P1-coeur-du-moteur/103-socle-reglages-fichiers-de-reglages)
-- [x] [`reglages-L4a`](P1-coeur-du-moteur/104-socle-reglages-les-reglages-restants)
-- [x] [`reglages-L4b`](P1-coeur-du-moteur/105-socle-reglages-commandes-de-reglage)
-- [x] [`reglages-L5`](P1-coeur-du-moteur/106-socle-reglages-lot-renvoye-a-un-autre)
-- [x] [`reglages-defaut-par-cle`](P1-coeur-du-moteur/109-socle-reglages-defaut-par-cle)
-- [x] [`reglages-cle-au-milieu`](P1-coeur-du-moteur/110-socle-reglages-cle-au-milieu-du-nom)
-- [x] [`scene-L0`](P1-coeur-du-moteur/111-scenes-squelette-de-la-crate)
-- [x] [`scene-L1`](P1-coeur-du-moteur/112-scenes-format-et-migration)
-- [x] [`scene-L2`](P1-coeur-du-moteur/113-scenes-document-et-identites)
-- [x] [`scene-L3`](P1-coeur-du-moteur/114-scenes-compositions)
-- [x] [`scene-L4`](P1-coeur-du-moteur/115-scenes-projection-et-chargement)
-- [x] [`scene-L5`](P1-coeur-du-moteur/117-scenes-editions-et-annulation)
-- [x] [`scene-L8`](P1-coeur-du-moteur/120-scenes-comparaison)
-- [x] [`prep-temps-rationnel`](P1-coeur-du-moteur/123-socle-bancs-temps-rationnel)
-- [x] [`prep-memoire`](P1-coeur-du-moteur/125-socle-bancs-memoire)
-- [x] [`prep-maths`](P1-coeur-du-moteur/126-socle-bancs-maths)
-- [x] [`prep-frame-attente`](P1-coeur-du-moteur/127-boucle-d-image-bancs-attente-d-image)
-- [x] [`prep-commandes-socket`](P1-coeur-du-moteur/128-commandes-bancs-socket)
-- [x] [`prep-ordonnanceur`](P1-coeur-du-moteur/129-ordonnanceur-bancs-de-preparation)
-- [x] [`prep-pistes`](P1-coeur-du-moteur/133-boucle-d-image-bancs-pistes)
-- [x] [`prep-commandes-recherche`](P1-coeur-du-moteur/134-commandes-bancs-recherche-de-commandes)
-- [x] [`prep-reglages-lecture`](P1-coeur-du-moteur/135-socle-reglages-bancs-lecture)
-- [x] [`core-LT5`](P1-coeur-du-moteur/139-socle-admission-des-points-de-reglages)
-- [x] [`levee-restes`](P1-coeur-du-moteur/140-outillage-valeurs-en-dur-restes-du-code-fusionne)
-- [x] [`levee-base`](P1-coeur-du-moteur/141-socle-valeurs-en-dur-de-base)
-- [x] [`base-horloge-hote`](P1-coeur-du-moteur/142-socle-horloge-de-l-hote)
-- [x] [`tasks-test-reveil`](P1-coeur-du-moteur/143-ordonnanceur-essai-du-reveil-sous-charge)
-- [x] [`levee-math`](P1-coeur-du-moteur/144-socle-valeurs-en-dur-des-maths)
-- [x] [`levee-alloc`](P1-coeur-du-moteur/145-socle-valeurs-en-dur-de-l-allocateur)
-- [x] [`levee-journal-collections-profiling`](P1-coeur-du-moteur/146-socle-valeurs-en-dur-journal-et-profilage)
-- [x] [`levee-reflect`](P1-coeur-du-moteur/147-monde-valeurs-en-dur-de-la-reflexion)
-- [x] [`levee-settings`](P1-coeur-du-moteur/148-socle-reglages-valeurs-en-dur)
-- [x] [`reglages-ecriture-directe`](P1-coeur-du-moteur/149-socle-reglages-ecriture-directe)
-- [x] [`levee-command`](P1-coeur-du-moteur/150-commandes-valeurs-en-dur)
-- [x] [`levee-mcp-utcp`](P1-coeur-du-moteur/151-commandes-valeurs-en-dur-de-mcp-et-utcp)
-- [x] [`levee-tasks`](P1-coeur-du-moteur/152-ordonnanceur-valeurs-en-dur)
-- [x] [`tasks-arret`](P1-coeur-du-moteur/153-ordonnanceur-arret-sans-attente-des-fils)
-- [x] [`tasks-liberation-graphes`](P1-coeur-du-moteur/154-ordonnanceur-liberation-des-graphes-retires)
-- [x] [`scene-preuves`](P1-coeur-du-moteur/155-scenes-preuves-par-essais)
-- [x] [`tasks-ecarts-controle`](P1-coeur-du-moteur/156-ordonnanceur-ecarts-du-controle)
-- [x] [`tasks-amorcage`](P1-coeur-du-moteur/157-ordonnanceur-amorcage-par-fil)
-- [x] [`modules-amorcage`](P1-coeur-du-moteur/158-modules-amorcage-par-fil)
-- [x] [`tasks-travaux-panique`](P1-coeur-du-moteur/159-ordonnanceur-travaux-en-panique)
-- [x] [`commandes-reprise-panique`](P1-coeur-du-moteur/160-commandes-reprise-en-panique)
-- [x] [`commandes-reprise-une-place`](P1-coeur-du-moteur/161-commandes-reprise-une-seule-place)
-- [x] [`tasks-fin-sans-blocage`](P1-coeur-du-moteur/162-ordonnanceur-arret-et-demarrage-sans-blocage)
-- [x] [`tasks-voies-panique`](P1-coeur-du-moteur/163-ordonnanceur-voies-en-panique)
-- [x] [`alloc-sous-charge`](P1-coeur-du-moteur/164-socle-allocateur-sous-charge)
-- [x] [`alloc-sous-charge-2`](P1-coeur-du-moteur/165-socle-allocateur-sous-charge-lecture-de-classe)
-- [x] [`tasks-fil-image`](P1-coeur-du-moteur/167-ordonnanceur-fil-appelant-lisible)
-- [x] [`ordonnanceur-banc-tir`](P1-coeur-du-moteur/168-ordonnanceur-banc-du-tir-de-minuteur)
-- [x] [`ordonnanceur-banc-reprise`](P1-coeur-du-moteur/169-ordonnanceur-banc-poser-puis-reprendre)
-- [x] [`commandes-reveil`](P1-coeur-du-moteur/170-commandes-reveil-du-service)
-- [x] [`commandes-abonnement-lecture`](P1-coeur-du-moteur/171-commandes-abonnement-aux-evenements)
-- [x] [`alloc-pression-apple`](P1-coeur-du-moteur/173-socle-allocateur-pression-memoire-apple)
-- [x] [`levee-ecs-a`](P1-coeur-du-moteur/174-monde-valeurs-en-dur-premiere-moitie)
-- [x] [`levee-ecs-b`](P1-coeur-du-moteur/175-monde-valeurs-en-dur-seconde-moitie)
-- [x] [`levee-frame`](P1-coeur-du-moteur/176-boucle-d-image-valeurs-en-dur)
-- [x] [`levee-scene`](P1-coeur-du-moteur/177-scenes-valeurs-en-dur)
-- [x] [`levee-project`](P1-coeur-du-moteur/178-socle-valeurs-en-dur-du-projet)
-- [x] [`levee-tooling`](P1-coeur-du-moteur/179-outillage-valeurs-en-dur-des-outils)
-- [x] [`build-aux-bornes`](P1-coeur-du-moteur/180-outillage-build-bornes-des-reglages)
-- [x] [`reflect-motifs-a-la-compilation`](P1-coeur-du-moteur/181-monde-motifs-prepares-a-la-compilation)
-- [x] [`levee-exemples`](P1-coeur-du-moteur/182-outillage-valeurs-en-dur-des-exemples)
-- [x] [`alloc-option-par-cible`](P1-coeur-du-moteur/183-socle-allocateur-option-par-cible)
-- [x] [`outils-lancer-un-banc`](P1-coeur-du-moteur/184-outillage-lancer-un-banc)
-- [x] [`service-sans-boucle-a-vide`](P1-coeur-du-moteur/190-boucle-d-image-service-sans-boucle-a-vide)
-- [x] [`xtask-essais-charge`](P1-coeur-du-moteur/197-outillage-verrous-de-fichier-rendus)
-- [x] [`reflect-variantes-par-nom`](P1-coeur-du-moteur/198-monde-variantes-par-nom)
-- [x] [`core-L0`](P1-coeur-du-moteur/199-socle-manifestes-et-nouvelles-crates)
-- [x] [`core-L0b`](P1-coeur-du-moteur/200-socle-dependances-communes)
-- [x] [`core-L1`](P1-coeur-du-moteur/201-socle-identifiants-et-temps)
-- [x] [`core-L2`](P1-coeur-du-moteur/202-socle-types-de-maths)
-- [x] [`core-L3`](P1-coeur-du-moteur/203-socle-allocateur-et-arenes)
-- [x] [`core-L4`](P1-coeur-du-moteur/204-socle-collections)
-- [x] [`core-L5`](P1-coeur-du-moteur/205-socle-journal)
-- [x] [`core-L6`](P1-coeur-du-moteur/206-socle-modules)
-- [x] [`core-L6b`](P1-coeur-du-moteur/207-socle-porte-des-commandes-des-modules)
-- [x] [`modules-garde`](P1-coeur-du-moteur/208-modules-garde)
-- [x] [`essai-repos-service`](P1-coeur-du-moteur/209-boucle-d-image-essai-service-au-repos)
-- [x] [`journal-reveil-hote`](P1-coeur-du-moteur/210-boucle-d-image-journal-du-reveil-de-l-hote)
-- [x] [`core-L7a`](P1-coeur-du-moteur/213-socle-facade-reglages-et-mcp)
-- [x] [`core-L7b`](P1-coeur-du-moteur/214-socle-reste-de-la-facade)
-- [x] [`core-L8`](P1-coeur-du-moteur/216-socle-crate-projet)
-- [x] [`core-LT1`](P1-coeur-du-moteur/219-outillage-controles-de-structure)
-- [x] [`core-LT2`](P1-coeur-du-moteur/220-outillage-lanceur-de-bancs)
-- [x] [`core-LT3`](P1-coeur-du-moteur/221-outillage-commandes-de-developpement)
-- [x] [`core-LT4`](P1-coeur-du-moteur/222-outillage-conformite-en-rust)
-- [x] [`commandes-L1`](P1-coeur-du-moteur/225-commandes-registre-et-files)
-- [x] [`commandes-L2`](P1-coeur-du-moteur/226-commandes-macros-de-declaration)
-- [x] [`commandes-L3`](P1-coeur-du-moteur/227-commandes-liaison-locale)
-- [x] [`reglages-ecriture-admin`](P1-coeur-du-moteur/228-socle-reglages-ecriture-reservee-aux-admins)
-- [x] [`commandes-sources`](P1-coeur-du-moteur/230-commandes-sources-des-appels)
-- [x] [`commandes-L4`](P1-coeur-du-moteur/231-commandes-serveur-mcp)
-- [x] [`commandes-L4d`](P1-coeur-du-moteur/232-commandes-hote-mcp-integre)
-- [x] [`commandes-L4e`](P1-coeur-du-moteur/233-commandes-vraie-attente-mcp)
-- [x] [`commandes-L4c`](P1-coeur-du-moteur/234-commandes-evenements-pour-agents-mcp)
-- [x] [`commandes-L4f`](P1-coeur-du-moteur/235-commandes-cles-de-requete-gardees)
-- [x] [`commandes-cles-de-requete-uniques`](P1-coeur-du-moteur/236-commandes-cles-de-requete-uniques)
-- [x] [`commandes-L5`](P1-coeur-du-moteur/237-commandes-utcp)
-- [x] [`commandes-L6`](P1-coeur-du-moteur/238-commandes-terminal-et-manuel)
-- [x] [`commandes-L10`](P1-coeur-du-moteur/242-commandes-table-de-synonymes)
-- [x] [`commandes-L10b`](P1-coeur-du-moteur/243-commandes-synonymes-completes)
-- [x] [`commandes-L11`](P1-coeur-du-moteur/244-commandes-etat-des-commandes-globales)
-- [x] [`commandes-L12`](P1-coeur-du-moteur/245-commandes-frontiere-vue-par-la-boucle)
-- [x] [`commandes-L13`](P1-coeur-du-moteur/246-commandes-changements-de-joueurs)
-- [x] [`commandes-L14`](P1-coeur-du-moteur/247-commandes-demandes-de-la-boucle)
-- [x] [`commandes-L15`](P1-coeur-du-moteur/248-commandes-fichiers-de-commandes)
-- [x] [`p1-simulation`](P1-coeur-du-moteur/250-outillage-exemple-simulation-p1)
-- [x] [`paired-tracks`](P1-coeur-du-moteur/252-boucle-d-image-pistes-appariees-options-de-crates)
-- [x] [`frame-L6`](P1-coeur-du-moteur/253-boucle-d-image-pause-d-un-groupe)
-- [x] [`metal-pont-L1`](P2-fenetre-carte-graphique-et-affichage/257-carte-graphique-pont-metal-appareil-et-files)
-- [x] [`metal-pont-empreinte`](P2-fenetre-carte-graphique-et-affichage/258-carte-graphique-pont-metal-empreinte-de-l-appareil)
-- [x] [`metal-pont-boutons`](P2-fenetre-carte-graphique-et-affichage/259-carte-graphique-pont-metal-boutons-de-fenetre)
-- [x] [`metal-pont-plein-ecran`](P2-fenetre-carte-graphique-et-affichage/260-carte-graphique-pont-metal-plein-ecran)
-- [x] [`metal-pont-opacite`](P2-fenetre-carte-graphique-et-affichage/261-carte-graphique-pont-metal-opacite-de-fenetre)
-- [x] [`metal-pont-transaction`](P2-fenetre-carte-graphique-et-affichage/263-carte-graphique-pont-metal-transactions)
-- [x] [`metal-pont-surface`](P2-fenetre-carte-graphique-et-affichage/264-carte-graphique-pont-metal-surface-d-affichage)
-- [x] [`metal-pont-images`](P2-fenetre-carte-graphique-et-affichage/265-carte-graphique-pont-metal-images)
-- [x] [`gpu-L1`](P2-fenetre-carte-graphique-et-affichage/266-carte-graphique-module-et-choix-de-l-appareil)
-- [x] [`entrees-L1`](P2-fenetre-carte-graphique-et-affichage/267-affichage-evenements-clavier-souris)
-- [x] [`frame-demande-image`](P2-fenetre-carte-graphique-et-affichage/268-boucle-d-image-demande-d-image)
-- [x] [`gpu-L2`](P2-fenetre-carte-graphique-et-affichage/269-carte-graphique-ressources)
-- [x] [`platform-avis-fenetres-ecrans`](P2-fenetre-carte-graphique-et-affichage/270-affichage-avis-fenetres-et-ecrans)
-- [x] [`gpu-L3`](P2-fenetre-carte-graphique-et-affichage/271-carte-graphique-files-de-commandes)
-- [x] [`facade-fil-principal`](P2-fenetre-carte-graphique-et-affichage/272-socle-facade-fil-principal)
-- [x] [`gpu-L4`](P2-fenetre-carte-graphique-et-affichage/273-carte-graphique-presentation-des-images)
-- [x] [`fenetre-L1`](P2-fenetre-carte-graphique-et-affichage/274-affichage-fenetre-ouverture-et-evenements)
-- [x] [`gpu-L4-images`](P2-fenetre-carte-graphique-et-affichage/275-carte-graphique-images-de-presentation)
-- [x] [`gpu-metal-accords`](P2-fenetre-carte-graphique-et-affichage/276-carte-graphique-metal-accords-d-appareil)
-- [x] [`metal-pont-copies`](P2-fenetre-carte-graphique-et-affichage/277-carte-graphique-pont-metal-copies)
-- [x] [`metal-L1`](P2-fenetre-carte-graphique-et-affichage/278-carte-graphique-metal-appareil-et-presentation)
-- [x] [`frame-etages-en-marche`](P2-fenetre-carte-graphique-et-affichage/279-boucle-d-image-etages-en-marche)
-- [x] [`gpu-porte-image`](P2-fenetre-carte-graphique-et-affichage/280-carte-graphique-porte-de-l-image)
-- [x] [`presentation-L1`](P2-fenetre-carte-graphique-et-affichage/281-affichage-premiere-image-a-l-ecran)
-- [x] [`exemple-L1`](P2-fenetre-carte-graphique-et-affichage/282-affichage-exemple-fenetre-qui-s-affiche)
-- [x] [`commandes-appel-local`](P2-fenetre-carte-graphique-et-affichage/283-commandes-appel-local)
-- [x] [`commandes-source-locale`](P2-fenetre-carte-graphique-et-affichage/284-commandes-source-locale)
-- [x] [`core-piste-du-programme`](P2-fenetre-carte-graphique-et-affichage/285-socle-piste-du-programme)
-- [x] [`calibreur-apercu`](P2-fenetre-carte-graphique-et-affichage/286-affichage-calibreur-apercu-de-l-interface)
-- [x] [`gpu-L4b`](P2-fenetre-carte-graphique-et-affichage/297-carte-graphique-image-acquise-comme-cible)
-- [x] [`metal-pont-image-cible`](P2-fenetre-carte-graphique-et-affichage/298-carte-graphique-pont-metal-image-comme-cible)
-- [x] [`xr-L2`](P2-fenetre-carte-graphique-et-affichage/314-affichage-casque-d-apple-visionos)
-- [x] [`modules-reouverture`](P2-fenetre-carte-graphique-et-affichage/319-modules-reouverture)
-- [x] [`controle-metal-cibles-telephone`](P2-fenetre-carte-graphique-et-affichage/323-outillage-controle-metal-cibles-telephone)
-- [x] [`editeur-vitesse`](P3-rendu-3d-editeur-et-personnages/347-editeur-vitesse-de-reaction)
-- [x] [`editeur-geste-sans-allocation`](P3-rendu-3d-editeur-et-personnages/348-editeur-geste-sans-allocation)
-- [x] [`editeur-commandes`](P3-rendu-3d-editeur-et-personnages/349-editeur-commandes)
-- [x] [`editeur-auto-essai-hors-livre`](P3-rendu-3d-editeur-et-personnages/353-editeur-auto-essai-hors-du-livre)
-- [x] [`editeur-fichiers`](P3-rendu-3d-editeur-et-personnages/362-editeur-ouvrir-un-projet)
-- [x] [`editeur-grille-sans-bruit`](P3-rendu-3d-editeur-et-personnages/363-editeur-grille-sans-bruit)
-- [x] [`ecs-L10a`](P1-coeur-du-moteur/340-monde-retour-en-arriere-exact-du-monde)
-- [x] [`facade-pour-le-monde`](P1-coeur-du-moteur/070-socle-facade-pour-le-monde)
-- [x] [`frame-joueur-zero`](P1-coeur-du-moteur/342-boucle-d-image-joueur-zero)
-- [x] [`editeur-grille-propre`](P3-rendu-3d-editeur-et-personnages/364-editeur-grille-propre) — abandonné
-- [x] [`frame-L7`](P1-coeur-du-moteur/092-boucle-d-image-piste-principale-et-rejeu)
-- [x] [`frame-publication-sans-allocation`](P1-coeur-du-moteur/341-boucle-d-image-publication-sans-allocation)
-- [x] [`ecs-vidage-sans-colonnes`](P1-coeur-du-moteur/059-monde-vidage-sans-reparcours)
-- [x] [`frame-L7-suite`](P1-coeur-du-moteur/343-boucle-d-image-reste-de-la-piste-principale)
-- [x] [`graphe-L1`](P3-rendu-3d-editeur-et-personnages/325-graphe-de-rendu-passes-et-pipelines)
-- [x] `graphe-compilation-de-fond`
-- [x] [`core-travail-de-fond`](P3-rendu-3d-editeur-et-personnages/326-socle-travail-de-fond-des-modules)
-- [x] [`core-lancements-ponctuels`](P3-rendu-3d-editeur-et-personnages/327-socle-lancements-ponctuels)
-- [x] [`core-porte-de-chargement`](P3-rendu-3d-editeur-et-personnages/328-socle-porte-de-chargement)
-- [x] [`gpu-L6`](P3-rendu-3d-editeur-et-personnages/329-carte-graphique-pipelines-creation-en-fond)
-- [x] [`shader-L1`](P3-rendu-3d-editeur-et-personnages/330-shaders-pipelines-au-chargement)
-- [x] [`gpu-pipelines-vie`](P3-rendu-3d-editeur-et-personnages/344-carte-graphique-vie-des-pipelines)
-- [x] [`porte-chargement-modules`](P3-rendu-3d-editeur-et-personnages/334-modules-porte-de-chargement)
-- [x] [`metal-dessin`](P3-rendu-3d-editeur-et-personnages/331-carte-graphique-metal-dessin-et-calcul)
-- [x] [`scene-L6`](P1-coeur-du-moteur/118-scenes-enregistrement)
-- [x] [`editeur-lien`](P3-rendu-3d-editeur-et-personnages/350-editeur-lien-avec-le-moteur)
-- [x] [`statut-amende-retire`](P1-coeur-du-moteur/368-outillage-statut-amende-retire)
-- [x] [`affichage-a-l-ecran-et-latence`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence)
-- [x] `gpu-L5`
-- [x] `gpu-L7`
-- [x] `metal-pont-table-plate`
-- [x] `commandes-L3-second-temps`
-- [x] [`core-L7`](P1-coeur-du-moteur/251-socle-ordonnanceur-et-conducteur) — livré par `core-L7a` et `core-L7b`
-- [x] [`ecs-L6`](P1-coeur-du-moteur/256-monde-systemes-et-acces) — livré par `ecs-L6a`, `ecs-L6b`, `ecs-L6c`
-- [x] [`core-LT`](P1-coeur-du-moteur/218-outillage-sept-passes) — découpé en `core-LT1` à `core-LT7` ; les deux derniers restent à faire
-- [x] [`metal-pont-memoire`](P2-fenetre-carte-graphique-et-affichage/262-carte-graphique-pont-metal-memoire-gpu) — livré par `metal-L1` (`budget.rs`)
-- [x] [`editeur`](P3-rendu-3d-editeur-et-personnages/009-editeur) — même travail que `editeur-selection-et-inspecteur`
-
-### Les bugs
-
-- [x] `frame-rejeu-premiers-pas`
-- [x] `reglages-bugs-vus`
-- [x] `taches-bugs-vus`
-- [x] `scene-bugs-vus`
-- [x] `editeur-bugs-vus`
-- [x] `gpu-bugs-vus`
-- [x] `reflexion-bugs-vus`
-- [x] `socle-bugs-vus`
-- [x] `moteur-bugs-vus`
-- [x] `ecs-bugs-vus`
-- [x] `outils-bugs-vus`
-
-## 2. En cours — bugs codés, en relecture ou en contrôle complet
-
-- [ ] `bancs-bugs-vus` — bancs de mesure : 58 bugs
-- [ ] `taches-service-sous-charge` — les fils de service attendent trop sur une machine chargée
-- [ ] `taches-limite-service-au-lancement` — un service demandé au lancement part trop tard (même lot)
-- [ ] `frame-bugs-vus` — boucle d'image : 20 bugs
-- [ ] `image-allocation-par-moments` — une image prend parfois de la mémoire
-- [ ] `commandes-bugs-vus` — commandes : 58 bugs
-- [ ] `reglages-origine-de-la-valeur` — un réglage écrit s'affiche « par défaut »
-- [ ] `editeur-copie-de-secours` — copie de secours de la scène, fermeture limitée à 30 s
-- [ ] `frame-canaux-des-modules-sans-reserve` — un module en retard prend de la mémoire pendant une image
-- [ ] `frame-retards-qui-se-suivent` — plusieurs grands retards prennent de la mémoire
-
-## 3. À faire — les bugs
-
-- [ ] `commandes-rejeu-sans-blocage` — une pause peut bloquer le rejeu
-- [ ] `mcp-second-hote-reveille` — une connexion MCP fermée fait refuser la suivante
-- [ ] `editeur-preferences-ecrites-surement` — une coupure de courant peut vider un fichier de préférences
-- [ ] `graphe-erreurs-avalees` — le graphe de rendu cache des erreurs
-- [ ] `metal-coupure-dans-une-passe` — une coupure dans une passe de rendu est sautée sous Metal
-- [ ] `reglages-defaut-affiche` — un réglage fixé à la compilation affiche un mauvais défaut
-- [ ] `reglages-fils-par-coeur` — le moteur compte mal les cœurs décrits à la main
-- [ ] `fichiers-un-seul-nom` — un même fichier écrit de deux façons n'est pas reconnu
-- [ ] `bancs-enfants-de-cargo` — un banc perd un programme lancé par Cargo
-- [ ] `reflexion-erreur-de-cle-de-cellule` — une erreur de clé de cellule perd son détail (à confirmer)
-- [ ] `metal-rang-de-profondeur` — le test de profondeur dépend de l'ordre d'une liste
-- [ ] `metal-tailles-en-chiffres` — tailles écrites en chiffres dans des essais
-- [ ] `aide-table-pleine` — l'aide n'explique pas une erreur de table pleine
-- [ ] `socle-verrou-de-fichier-commun` — doublon : vérification d'un fichier ouvert
-- [ ] `socle-noms-bornes` — doublon : compteur de noms
-- [ ] `frame-limite-des-pistes-en-marche` — promesse sans code : changer la limite des pistes en marche
-- [ ] `commandes-rejeu-date-par-piste` — promesse sans code : rejeu daté sur toutes les pistes
-- [ ] `shaders-liens-morts` — liens morts dans les textes des shaders
-- [ ] `renvois-vers-les-specs` — 1 058 fichiers de code citent un dossier disparu
-- [ ] `renvois-des-specs` — renvois morts entre les specs
-- [ ] `renvois-du-code` — renvois morts dans les commentaires du code
-- [ ] `specs-fusion-fine` — cinq specs rangées en annexes, à fondre dans leur texte
-- [ ] `metal-transaction-implicite` — doute sur une image retenue, à voir à l'écran à la fin
-
-## 4. À faire — étape 1, la fin de la boucle d'image
-
-- [ ] `frame-rejeu-attend-son-action` — le rejeu attend l'action du pas
-- [ ] [`frame-attente-mesure`](P1-coeur-du-moteur/002-boucle-d-image) — mesurer le retard du réveil de la boucle
-- [ ] [`frame-attente-precise`](P1-coeur-du-moteur/002-boucle-d-image) — réveiller la boucle à l'instant juste
-
-## 5. À faire — étape 2, la première image 3D
-
-- [ ] [`bench-prep-shaders-metal`](P3-rendu-3d-editeur-et-personnages/324-shaders-banc-chaine-vers-metal) — choisir la chaîne de shaders vers Metal, par la mesure
-- [ ] [`shader-build-L1`](P3-rendu-3d-editeur-et-personnages/332-shaders-slang-compiles-pour-metal) — shaders Slang compilés pour Metal
-- [ ] [`graphe-sortie`](P3-rendu-3d-editeur-et-personnages/345-graphe-de-rendu-sortie) — sortie du graphe de rendu
-- [ ] [`present-passe-finale`](P3-rendu-3d-editeur-et-personnages/335-affichage-passe-finale-en-sdr) — passe finale copiée dans l'image
-- [ ] [`rendu-L1`](P3-rendu-3d-editeur-et-personnages/336-rendu-premiere-image-3d) — **la première image 3D**
-- [ ] [`noyaux-L1`](P3-rendu-3d-editeur-et-personnages/333-carte-graphique-noyaux-somme-prefixe-et-tri) — calculs de base sur la carte graphique
-- [ ] [`rendu-L2`](P3-rendu-3d-editeur-et-personnages/346-rendu-de-base-deuxieme-partie) — le rendu de base, suite
-
-## 6. À faire — étape 3, les scènes
-
-- [ ] [`scene-L7`](P1-coeur-du-moteur/119-scenes-commandes-et-module) — commandes, réglages et module des scènes
-
-## 7. À faire — étape 4, l'éditeur sur le vrai moteur
-
-- [ ] [`editeur-fenetre`](P3-rendu-3d-editeur-et-personnages/356-editeur-fenetre-principale) — la fenêtre du système
-- [ ] [`editeur-boutons-systeme`](P3-rendu-3d-editeur-et-personnages/357-editeur-boutons-du-systeme) — les boutons du système
-- [ ] [`editeur-services-systeme`](P3-rendu-3d-editeur-et-personnages/358-editeur-services-du-systeme) — les services du système
-- [ ] [`editeur-affichage`](P3-rendu-3d-editeur-et-personnages/359-editeur-affichage) — l'affichage
-- [ ] [`editeur-vue-rendu`](P3-rendu-3d-editeur-et-personnages/360-editeur-vue-du-rendu) — la vue par le vrai rendu
-
-## 8. À faire — étape 5, travailler dans la scène
-
-- [ ] [`editeur-selection-et-inspecteur`](P3-rendu-3d-editeur-et-personnages/361-editeur-selection-et-inspecteur) — sélection, manipulateurs, inspecteur
-
-## 9. À faire ensuite — le reste du cœur
-
-- [ ] [`commandes-pour-le-monde`](P1-coeur-du-moteur/069-commandes-pour-le-monde) — les commandes qui agissent sur le monde
-- [ ] [`ecs-L10b`](P1-coeur-du-moteur/249-monde-retour-en-arriere-ordre-des-lots) — retour en arrière du monde, deuxième partie
-- [ ] [`ecs-L8b-valeurs`](P1-coeur-du-moteur/067-monde-valeurs-des-commandes-du-monde) — valeurs des commandes du monde
-- [ ] `ecs-L10c` — photo du monde pour le retour en arrière, troisième partie
-- [ ] [`frame-L9`](P1-coeur-du-moteur/094-boucle-d-image-retour-en-arriere) — retour en arrière de la boucle d'image (une question à trancher avant)
-- [ ] [`ecs-L12`](P1-coeur-du-moteur/077-monde-fenetre-de-rangs) — fenêtre de rangs
-- [ ] [`frame-L11`](P1-coeur-du-moteur/096-boucle-d-image-noeud-parallele) — un nœud de famille redevient parallèle
-- [ ] [`frame-systemes`](P1-coeur-du-moteur/097-boucle-d-image-table-des-systemes) — table des systèmes d'une piste
-- [ ] [`frame-mondes-pretes`](P1-coeur-du-moteur/098-boucle-d-image-mondes-pretes) — mondes prêtés à un service
-- [ ] [`frame-regel`](P1-coeur-du-moteur/099-boucle-d-image-regel-des-types) — rechargement des types du monde
-- [ ] [`frame-etalonnage-photo`](P1-coeur-du-moteur/100-boucle-d-image-etalonnage-de-la-photo) — étalonnage de la photo du monde
-- [ ] [`frame-service-par-piste`](P1-coeur-du-moteur/191-boucle-d-image-service-par-piste) — service demandé pour une seule piste
-- [ ] [`reglages-L6`](P1-coeur-du-moteur/107-socle-reglages-integration-sur-l-exemple) — réglages essayés de bout en bout sur l'exemple
-- [ ] [`reglages-retours`](P1-coeur-du-moteur/187-socle-reglages-retours-des-commandes) — annuler une commande de réglage
-- [ ] [`reglages-borne-fait`](P1-coeur-du-moteur/215-socle-reglages-borne-lue-sur-l-appareil) — une borne de réglage lue sur la machine
-- [ ] [`scene-L4b`](P1-coeur-du-moteur/116-scenes-projection-incrementale) — projection des scènes par morceaux
-- [ ] [`scene-L10`](P1-coeur-du-moteur/122-scenes-fusion-a-trois-voies) — fusion de scènes à trois voies
-- [ ] [`tasks-destructeurs-panique`](P1-coeur-du-moteur/166-ordonnanceur-destructeurs-en-panique) — un destructeur qui échoue ne retient rien
-- [ ] [`demarrage-etalonnage`](P1-coeur-du-moteur/172-socle-etalonnage-du-chronometre-hors-demarrage) — le chronomètre sort du démarrage
-- [ ] [`arret-garde-travail`](P1-coeur-du-moteur/188-commandes-arret-garde-le-travail-non-enregistre) — l'arrêt garde le travail non enregistré
-- [ ] [`socle-commandes-memoire`](P1-coeur-du-moteur/189-socle-commandes-de-memoire) — quatre commandes sur la mémoire
-- [ ] [`commandes-destruction-annulable`](P1-coeur-du-moteur/186-commandes-destruction-annulable) — toute destruction dit si elle s'annule
-- [ ] [`commandes-plan-de-confirmation`](P1-coeur-du-moteur/229-commandes-plan-de-confirmation) — le plan montré avant de confirmer
-- [ ] [`commandes-L7`](P1-coeur-du-moteur/239-commandes-parite-des-outils) — mêmes commandes dans tous les outils
-- [ ] [`commandes-L8`](P1-coeur-du-moteur/240-commandes-essai-de-bout-en-bout) — commandes essayées de bout en bout
-- [ ] [`copies-modules`](P1-coeur-du-moteur/211-modules-copies-des-modules) — les copies d'un module éteint n'existent pas
-- [ ] [`horloge-comptee`](P1-coeur-du-moteur/212-socle-horloge-comptee) — horloge comptée
-- [ ] [`essais-communs`](P1-coeur-du-moteur/185-outillage-faits-d-essai-communs) — faits d'essai écrits une seule fois
-- [ ] [`profilage-traces`](P1-coeur-du-moteur/192-socle-profilage-enregistreur-de-traces) — enregistreur de traces
-- [ ] [`build-liaison-dynamique`](P1-coeur-du-moteur/193-outillage-build-liaison-dynamique) — compilation plus rapide en développement
-- [ ] [`outils-dependances-publiques`](P1-coeur-du-moteur/195-outillage-controle-dependances-publiques) — contrôle des dépendances publiques
-- [ ] [`core-LT6`](P1-coeur-du-moteur/223-outillage-etape-presence-des-modules) — contrôle de la présence des modules
-- [ ] [`core-LT7`](P1-coeur-du-moteur/224-outillage-etape-options-multijoueur) — contrôle des options multijoueur
-- [ ] [`xarch-identity`](P1-coeur-du-moteur/254-outillage-identite-entre-architectures) — même résultat sur toutes les architectures
-- [ ] [`cell-key-128`](P1-coeur-du-moteur/255-monde-cle-de-cellule-sur-128-bits) — clé de cellule sur 128 bits
-
-## 10. À faire ensuite — fenêtre, carte graphique, entrées
-
-- [ ] [`calibreur-temps-0b`](P2-fenetre-carte-graphique-et-affichage/287-affichage-calibreur-reglages-appliques-aussitot) — la fenêtre Réglages applique aussitôt
-- [ ] [`mires-L1a`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/010-mires-decoupage-en-lots.md) — mires : contrat et lois
-- [ ] [`mires-L1b`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/010-mires-decoupage-en-lots.md) — mires : comptes du monde
-- [ ] [`mires-L2`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/010-mires-decoupage-en-lots.md) — mires : mesures d'image
-- [ ] [`mires-L3`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/010-mires-decoupage-en-lots.md) — mires : module et étape de contrôle
-- [ ] [`mires-L4`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/010-mires-decoupage-en-lots.md) — mires : banc
-- [ ] [`mires-L5`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/010-mires-decoupage-en-lots.md) — mires : repos
-- [ ] [`frame-calage-images`](P2-fenetre-carte-graphique-et-affichage/289-boucle-d-image-calage-des-images) — caler les images sur l'écran
-- [ ] [`frame-accroche-entrees`](P2-fenetre-carte-graphique-et-affichage/290-boucle-d-image-accroche-des-entrees) — lire les entrées au début du pas
-- [ ] [`frame-presentation-tardive`](P2-fenetre-carte-graphique-et-affichage/291-boucle-d-image-presentation-tardive) — présenter au plus tard
-- [ ] [`presentation-L2`](P2-fenetre-carte-graphique-et-affichage/292-affichage-rythme-et-redessin-a-la-demande) — rythme et redessin à la demande
-- [ ] [`presentation-L3`](P2-fenetre-carte-graphique-et-affichage/293-affichage-marqueurs-et-latence) — marqueurs et latence
-- [ ] [`mires-L6`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/010-mires-decoupage-en-lots.md) — mires : cadence sous charge
-- [ ] [`commandes-puits-actions`](P2-fenetre-carte-graphique-et-affichage/318-commandes-puits-d-actions) — les actions arrivent dans les commandes
-- [ ] [`entrees-L2`](P2-fenetre-carte-graphique-et-affichage/302-affichage-entrees-carte-et-echantillonnage) — carte des entrées et échantillonnage
-- [ ] [`entrees-L3`](P2-fenetre-carte-graphique-et-affichage/303-affichage-entrees-manettes-par-gilrs) — manettes
-- [ ] [`entrees-L4`](P2-fenetre-carte-graphique-et-affichage/304-affichage-entrees-manettes-natives-windows) — manettes sous Windows
-- [ ] [`exemple-L2`](P2-fenetre-carte-graphique-et-affichage/306-affichage-exemple-camera-lue-au-debut-de-l-image) — exemple : caméra lue au début de l'image
-- [ ] [`bancs-L1`](P2-fenetre-carte-graphique-et-affichage/315-affichage-bancs-latence-garde-contre-sans-garde) — banc de latence
-- [ ] [`bancs-L2`](P2-fenetre-carte-graphique-et-affichage/316-affichage-bancs-cadence-entrees-et-presentation) — banc de cadence
-- [ ] [`mires-L7`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/010-mires-decoupage-en-lots.md) — mires : latence
-- [ ] [`gpu-L8`](P2-fenetre-carte-graphique-et-affichage/294-carte-graphique-diagnostic-et-reouverture-de-l-appareil) — réouvrir la carte graphique après une perte
-- [ ] [`mires-L8`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/010-mires-decoupage-en-lots.md) — mires : mémoire de la carte graphique
-- [ ] `gpu-L11` — manuel de la carte graphique
-- [ ] `vulkan-pont-L1` — pont Vulkan, première partie
-- [ ] [`vulkan-L1`](P2-fenetre-carte-graphique-et-affichage/295-carte-graphique-vulkan-premier-jeu) — Vulkan : premier jeu
-- [ ] `vulkan-pont-L2` — pont Vulkan, deuxième partie
-- [ ] `vulkan-L4` — Vulkan : suite
-- [ ] `d3d12-pont-L1` — pont Direct3D 12, première partie
-- [ ] [`d3d12-L1`](P2-fenetre-carte-graphique-et-affichage/296-carte-graphique-d3d12-premier-jeu) — Direct3D 12 : premier jeu
-- [ ] `d3d12-pont-L2` — pont Direct3D 12, deuxième partie
-- [ ] `d3d12-L4` — Direct3D 12 : suite
-- [ ] `metal-pont-L2` — pont Metal, deuxième partie
-- [ ] [`metal-L2`](P2-fenetre-carte-graphique-et-affichage/299-carte-graphique-metal-chemin-de-composition) — Metal : composition
-- [ ] [`fenetre-L2`](P2-fenetre-carte-graphique-et-affichage/305-affichage-fenetre-plateformes-prises-en-charge) — fenêtre sur les autres plateformes
-- [ ] [`presentation-L4`](P2-fenetre-carte-graphique-et-affichage/300-affichage-camera-reprojection-hdr) — caméra relue et HDR
-- [ ] [`presentation-L5`](P2-fenetre-carte-graphique-et-affichage/301-affichage-manuel-de-l-utilisateur) — manuel de l'affichage
-- [ ] [`exemple-L3`](P2-fenetre-carte-graphique-et-affichage/307-affichage-exemple-rendu-minimal-sans-liaison) — exemple : rendu minimal
-- [ ] [`bancs-L3`](P2-fenetre-carte-graphique-et-affichage/317-affichage-bancs-camera-relue-avant-soumission) — banc : caméra relue
-- [ ] [`win32-pont-L1`](P2-fenetre-carte-graphique-et-affichage/309-affichage-pont-windows-vers-le-systeme) — pont Windows
-- [ ] [`apple-pont-L1`](P2-fenetre-carte-graphique-et-affichage/310-affichage-pont-apple-vers-le-systeme) — pont Apple
-- [ ] [`android-pont-L1`](P2-fenetre-carte-graphique-et-affichage/311-affichage-pont-android-vers-le-systeme) — pont Android
-- [ ] [`basse-latence-L1`](P2-fenetre-carte-graphique-et-affichage/308-affichage-basse-latence-outils-des-fabricants) — outils de latence des fabricants
-- [ ] [`openxr-pont-L1`](P2-fenetre-carte-graphique-et-affichage/312-affichage-pont-openxr-chargeur-et-instance) — pont des casques
-- [ ] [`vulkan-pont-xr`](P2-fenetre-carte-graphique-et-affichage/320-carte-graphique-vulkan-pont-realite-etendue) — casques sous Vulkan
-- [ ] [`d3d12-pont-xr`](P2-fenetre-carte-graphique-et-affichage/321-carte-graphique-d3d12-pont-realite-etendue) — casques sous Direct3D 12
-- [ ] [`metal-pont-xr`](P2-fenetre-carte-graphique-et-affichage/322-carte-graphique-pont-metal-realite-etendue) — casques sous Metal
-- [ ] [`xr-L1`](P2-fenetre-carte-graphique-et-affichage/313-affichage-casque-module-openxr) — module des casques
-
-## 11. À faire ensuite — rendu, éditeur, raccords
-
-- [ ] [`graphe-accord-pipelines`](P3-rendu-3d-editeur-et-personnages/337-graphe-de-rendu-accord-des-pipelines) — refus nommé d'un écart de cibles
-- [ ] [`outils-lancer-avec-la-cle`](P3-rendu-3d-editeur-et-personnages/338-outillage-lancer-avec-la-cle-machine) — lancer l'éditeur avec la clé de la machine
-- [ ] [`metal-concurrence-porte`](P3-rendu-3d-editeur-et-personnages/339-carte-graphique-metal-compilation-concurrente) — compilation Metal à pleine vitesse
-- [ ] [`editeur-cadence`](P3-rendu-3d-editeur-et-personnages/351-editeur-cadence-d-affichage) — cadence d'affichage
-- [ ] [`editeur-sans-fenetre`](P3-rendu-3d-editeur-et-personnages/352-editeur-sans-fenetre) — éditeur sans fenêtre
-- [ ] [`editeur-disposition`](P3-rendu-3d-editeur-et-personnages/354-editeur-disposition-des-panneaux) — disposition des panneaux
-- [ ] [`editeur-transactions`](P3-rendu-3d-editeur-et-personnages/355-editeur-transactions) — transactions
-- [ ] `socle-philox-slang` — hasard identique dans les shaders
-- [ ] `rendu-deux-tailles` — rendu à deux tailles
-- [ ] `terrain-precision-014` — précisions du terrain
-- [ ] `monde-vue-au-pas` — vue du monde à un pas donné
-- [ ] `physique-demandes-au-depot` — demandes au dépôt de la physique
-- [ ] `specs-precisions-croisees` — précisions demandées entre specs
-- [ ] `windows-essais-projet` — essais de `t3dd_project` à jouer sous Windows
-
-## 12. À faire ensuite — bancs de mesure, en une série de nuit
-
-- [ ] [`ordonnanceur-L6`](P1-coeur-du-moteur/039-ordonnanceur-banc-de-mesure) — ordonnanceur
-- [ ] [`ecs-L9`](P1-coeur-du-moteur/074-monde-bancs-de-mesure) — monde
-- [ ] [`ecs-L11`](P1-coeur-du-moteur/076-monde-banc-des-instantanes) — instantané du monde
-- [ ] [`frame-L8`](P1-coeur-du-moteur/093-boucle-d-image-bancs-de-mesure) — boucle d'image
-- [ ] [`frame-L10`](P1-coeur-du-moteur/095-boucle-d-image-bancs-resimulation) — resimulation
-- [ ] [`reglages-L7`](P1-coeur-du-moteur/108-socle-reglages-banc-de-mesure) — réglages
-- [ ] [`scene-L9`](P1-coeur-du-moteur/121-scenes-bancs-de-mesure) — scènes
-- [ ] [`prep-image-par-image`](P1-coeur-du-moteur/124-boucle-d-image-bancs-image-par-image) — image par image
-- [ ] [`prep-ecs-contention`](P1-coeur-du-moteur/130-monde-bancs-contention) — contention du monde
-- [ ] [`prep-grande-maquette`](P1-coeur-du-moteur/131-scenes-bancs-grande-maquette) — grande maquette
-- [ ] [`prep-scene-fusion`](P1-coeur-du-moteur/132-scenes-bancs-fusion-de-scene) — fusion de scènes
-- [ ] [`prep-monde-cle`](P1-coeur-du-moteur/136-monde-bancs-monde-a-cle) — monde à clé
-- [ ] [`prep-panne-systeme`](P1-coeur-du-moteur/137-socle-bancs-panne-du-systeme) — panne du système
-- [ ] [`prep-durable-plateforme`](P1-coeur-du-moteur/138-socle-bancs-stockage-durable) — stockage durable
-- [ ] [`outils-recompilation-dependants`](P1-coeur-du-moteur/194-outillage-mesure-recompilation-dependants) — temps de recompilation
-- [ ] [`mesure-cache-build`](P1-coeur-du-moteur/196-outillage-mesure-cache-de-build-partage) — cache de compilation
-- [ ] [`core-L9`](P1-coeur-du-moteur/217-socle-bancs-de-mesure) — socle
-- [ ] [`commandes-L9`](P1-coeur-du-moteur/241-commandes-banc-de-latence) — latence des commandes
-- [ ] `prep-pgo-bolt` — optimisation guidée, avant le code de jeu
-
-## 13. À faire à la fin — les grands chantiers (specs écrites ; lots à découper avant chaque départ)
-
-- [ ] `P4` — assets
-- [ ] `P5` — physique
-- [ ] `P6` — monde ouvert
-- [ ] `P6b` — animation, audio, interface
-- [ ] `P6c` — terrain, végétation
-- [ ] `P6d` — personnages, navigation, foules
-- [ ] `P6e` — séquenceur, film
-- [ ] `P7` — code de jeu
-- [ ] `P8` — éditeur complet
-- [ ] `P8b` — export web
-- [ ] `P8c` — modèles d'IA
-- [ ] `P9` — réseau
-- [ ] `P9b` — serveurs
-- [ ] `P9c` — production virtuelle
-- [ ] `P10` — rendu avancé
-- [ ] `P11` — configurateurs, jumeaux
-
-## Détail des lots
-
-Le texte complet de chaque lot à faire, dans l'ordre de la frise. Le détail des lots faits est dans leur fiche et dans l'historique de cette page (commit `da6636dfc`).
-
-- **`bancs-bugs-vus`** : `bancs-bugs-vus` — `bench/` (54) et `examples/p0-profilage` (4) ; liste : `.claude/bugs-a-corriger/bench_*.md`, `examples_p0-profilage.md`. Bug de plus (vu le 2026-12-20) : `hold_machine` (`xtask/src/build_time/layout.rs`) prend le verrou de la machine sans écrire qui le tient, et double `MachineLock` de `bench/shared` : une seule écriture, employée par les deux. État (2026-12-20) : codé, relecture complète faite (tête cfd6b0265), aucun banc à refaire ; conformité faite ; reprises codées et relues (tête 351ac55c5) ; **prêt**, reste le contrôle complet.
-- **`taches-service-sous-charge`** : `taches-service-sous-charge` (inscrit le 2026-12-19, bug vu par `taches-bugs-vus`) — sous macOS, les fils de service ont la classe la plus basse : sur une machine chargée longtemps, une écriture de réglage ou l'arrêt attend tant que dure la charge. Leur donner la classe « utilitaire » du système, avec la précision dans la spec de l'ordonnanceur (`005-ordonnanceur-de-taches`, §3.4) ; après la fusion de `taches-bugs-vus`. État (2026-12-20) : codé, avec `taches-limite-service-au-lancement` dans le même lot (tête 00b33c5a1) ; sous macOS la classe était déjà corrigée, un essai la garde ; sous Windows trois fils attendus par une personne passent à la priorité normale ; relecture complète faite (tête 51de0f905), la limite de Windows est levée : les fils de service y ont la priorité normale par défaut ; conformité faite, reprises codées et lues (tête 5f1768701 : aucun réglage permis ne fait plus perdre un fil sous Windows, textes accordés) ; le mainteneur accepte les deux choix (DEC-369, DEC-370) ; **prêt**, reste le contrôle complet.
-- **`taches-limite-service-au-lancement`** : `taches-limite-service-au-lancement` (inscrit le 2026-12-19, cas limite sans exemple réel) — un service demandé par un module au lancement peut tourner après beaucoup de pas : dire la limite dans la spec, ou la lever si la correction est simple. Après la fusion de `taches-bugs-vus`.
-- **`frame-bugs-vus`** : `frame-bugs-vus` — `t3dd_frame` (20), après la fusion des lots de l'étape 1 en cours ; liste : `.claude/bugs-a-corriger/crates_t3dd_frame.md`. État (2026-12-20) : codé, relecture complète et conformité faites ; reprises codées et relues (tête c4fa0ce57, nouveau réglage `frame.output.names_limit`, six défauts de plus corrigés) ; dernier bug corrigé (tête 1119beea7) : un `frame.step` sans réponse quand l'ordonnanceur refuse le graphe de pas, et six défauts voisins ; dernière relecture faite, trois points restants et un bug du moteur corrigés (`task.workers.changed` parfois jamais annoncé au repos ; tête 78ec09186) ; conformité faite, ses reprises codées (tête b2912f67b : une demande reçoit toujours sa réponse, même si chaque lot de service échoue) , relues et lues (tête 6f2a9422d ; la place d'une piste retirée est de nouveau libre aussitôt) ; **prêt**, reste le contrôle complet. Deux bugs de la liste étaient déjà corrigés avant le lot : la file datée qui grossit (A13.79, essai `full_dated_queue_leaves_the_rest_in_the_mailbox`) et le service retardé par un refus du graphe (essai `steps_refused_for_their_graph_never_hold_the_service_back`).
-- **`image-allocation-par-moments`** : `image-allocation-par-moments` (inscrit le 2026-12-20, bug vu, **prioritaire**) — une image en régime établi alloue parfois de 2 à 130 Kio : l'essai `an_image_in_steady_state_allocates_nothing` de `examples/p1-simulation` échoue 21 fois sur 140, déjà avant les lots de bugs. Trouver la cause, corriger le moteur sans affaiblir l'essai. État (2026-12-20) : recodé après la conformité (tête 4200f30c9) : la réserve commune couvre chaque emplacement, et le conducteur ne touche plus à cette mémoire ; les deux essais passent 100 fois sur 100 ; relecture complète et conformité faites, trois défauts corrigés ; réuni avec `frame-bugs-vus` ; **prêt**, contrôle complet en cours.
-- **`commandes-bugs-vus`** : `commandes-bugs-vus` — `t3dd_command` (58), après la fusion des lots de l'étape 1 en cours ; liste : `.claude/bugs-a-corriger/crates_t3dd_command.md`. État (2026-12-20) : codé, relecture complète et conformité faites (tête f2da5e08e, quatre défauts de plus corrigés) ; deux bugs vus à cette relecture en correction dans le même lot (un lot de commandes refusé laisse une annulation commencée ; une commande sur un document en cours d'annulation est refusée au lieu d'attendre) ; puis le contrôle complet.
-- **`reglages-origine-de-la-valeur`** : `reglages-origine-de-la-valeur` (inscrit le 2026-12-20, bug vu, **prioritaire**) — une taille de bloc écrite par une personne s'affiche « à la règle » quand elle égale celle de la règle : le registre des réglages ne publie rien quand seule l'origine de la valeur change. Publier cette origine dans les copies (`registry/types.rs`, `engine.rs`, `publish.rs`, `mod.rs` de `t3dd_settings`), puis la lire dans `rules_of_copies` de `t3dd_ecs`, avec la spec. Dès la fusion de `reglages-bugs-vus` et de `ecs-bugs-vus`. État (2026-12-20) : codé, relecture complète et conformité faites, quatre défauts corrigés (tête 021350cd7) ; un bug voisin en correction dans le même lot (l'état de la préparation des tâches affiche « défaut » pour une valeur écrite égale au défaut) ; reste le contrôle complet.
-- **`editeur-copie-de-secours`** : `editeur-copie-de-secours` (inscrit le 2026-12-19, choix du mainteneur) — après la fusion de `editeur-bugs-vus`. (1) Panne de l'affichage : l'éditeur écrit une copie de secours de la scène avant de se fermer, et propose de la reprendre au lancement suivant ; si une seule fenêtre secondaire tombe en panne, il ferme seulement cette fenêtre. (2) Fermeture pendant un enregistrement quand le disque ne répond plus : l'attente a une limite, un réglage déclaré (30 s par défaut) ; ensuite l'éditeur se ferme et l'écrit dans son journal, et l'ancien fichier reste entier. Écrire d'abord la précision dans la spec de l'éditeur. État (2026-12-20) : codé, relecture complète et conformité faites, six défauts corrigés, dont une perte de données (tête 6fcaf7151) ; **prêt**, attend le contrôle complet.
-- **`frame-canaux-des-modules-sans-reserve`** : `frame-canaux-des-modules-sans-reserve` (inscrit le 2026-12-20, bug vu, **prioritaire**) — les canaux des modules (`publish/channel.rs`, `channel_out.rs` de `t3dd_frame`) échangent leurs tampons sans réserve : un module qui écrit un canal sous retard peut allouer pendant une image. Leur donner la réserve de voies, avec un essai qui force le cas, et fermer le point A71.6 de la spec de la boucle d'image. Après la fusion de `frame-bugs-vus` et de `image-allocation-par-moments`. État (2026-12-20) : en cours, les deux bugs de réserve dans un seul lot (`lot/frame-reserves-de-publication`).
-- **`frame-retards-qui-se-suivent`** : `frame-retards-qui-se-suivent` (inscrit le 2026-12-20, bug vu, **prioritaire**) — la réserve de la publication couvre un seul retard maximal : plusieurs grands retards de suite la vident, et un pas alloue, alors que la spec (A71.4) et l'aide promettent qu'aucun retard n'alloue. Vu dans un essai forcé (5 allocations), jamais dans l'exemple. Tenir la promesse au plus faible coût de mémoire. Après la fusion de `image-allocation-par-moments`. État (2026-12-20) : en cours, les deux bugs de réserve dans un seul lot (`lot/frame-reserves-de-publication`).
-- **`commandes-rejeu-sans-blocage`** : `commandes-rejeu-sans-blocage` (inscrit le 2026-12-19, bug vu par la relecture de `commandes-script-exact-au-pas`, prioritaire : choix du mainteneur) — (1) une pause posée par une passe de la boucle qui ne joue pas de pas peut laisser une ligne de reprise jamais due : le rejeu bloque ; corriger, avec un essai qui bloque sans la correction ; (2) l'hôte d'essai de `examples/p1-simulation/tests/replay.rs` calcule le pas suivant à la main (`+2` après une pause) : il doit lire le pas de la boucle, pas recopier son détail interne. Part de `develop` après la fusion de `commandes-script-exact-au-pas`.
-- **`mcp-second-hote-reveille`** : `mcp-second-hote-reveille` (inscrit le 2026-12-20, bug vu) — un hôte de `t3dd_mcp` qui se ferme laisse son réveil en place dans le registre (`gate_host.rs`, `set_waker`) : l'hôte suivant est refusé. Employer `hold_waker`, garder la prise dans l'hôte, avec un essai : un premier hôte fermé, puis un second accepté. Après la fusion de `commandes-bugs-vus`.
-- **`editeur-preferences-ecrites-surement`** : `editeur-preferences-ecrites-surement` (inscrit le 2026-12-20, bug vu) — les fichiers de préférences de l'éditeur sont remplacés sans synchroniser le disque (`write_whole`, `kept_files.rs`) : une coupure de courant peut laisser un fichier vide. Employer l'écriture sûre commune, hors des images, une seule écriture pour tous. Après la fusion de `editeur-copie-de-secours`, avec `socle-verrou-de-fichier-commun`.
-- **`graphe-erreurs-avalees`** : Vu par `metal-dessin` : `record_pass` (`t3dd_render_graph/src/nodes.rs:852`) avale les erreurs de `recorder.ok()?` ; l'assemblage du graphe doit aussi contrôler `declared_per_pass` (ajouté le 2026-12-19)
-- **`metal-coupure-dans-une-passe`** : Vu par `metal-dessin` : traduire une coupure dans une passe de rendu sous Metal (règle de frontière et dossier de l'`unsafe`) ; aujourd'hui elle est sautée (ajouté le 2026-12-19)
-- **`reglages-defaut-affiche`** : `reglages-defaut-affiche` (inscrit le 2026-12-19, bug vu) — un réglage fixé à la compilation affiche son défaut déclaré, même si le binaire a été compilé avec une autre valeur (`t3dd_gpu`, et les mêmes cas dans `t3dd_ecs` et `t3dd_scene`). L'éditeur montre la valeur compilée, en lecture seule. Après la fusion de `gpu-bugs-vus`, `ecs-bugs-vus`, `scene-bugs-vus` et `reglages-bugs-vus`.
-- **`reglages-fils-par-coeur`** : `reglages-fils-par-coeur` (inscrit le 2026-12-20, bug vu) — quand une personne donne les niveaux de processeur (`cpu.levels`), elle ne peut pas dire le nombre de fils par cœur, et le moteur compte mal les cœurs : ajouter `threads_per_core` à `CpuLevel` (`t3dd_settings`), puis l'employer dans `t3dd_tasks` (`topology_of_facts`) et `t3dd_engine`. Après la fusion de `reglages-bugs-vus`, `taches-bugs-vus` et `moteur-bugs-vus`.
-- **`fichiers-un-seul-nom`** : `fichiers-un-seul-nom` (inscrit le 2026-12-20, bugs vus) — un même fichier sous deux écritures de son chemin. (1) `setting.file.migrate` et `setting.file.reload` (`t3dd_settings`) ne reconnaissent pas un fichier connu écrit avec une autre casse, sur un disque qui ignore la casse. (2) `setting.platform.remove` : si le fichier de la plateforme est supprimé puis que la synchronisation de son dossier échoue, le projet liste encore la plateforme et la réponse ne nomme pas la copie gardée (`remove_unchanged`) : remettre les deux, ou nommer la copie. Après la fusion de `reglages-bugs-vus` et de `commandes-bugs-vus`.
-- **`bancs-enfants-de-cargo`** : `bancs-enfants-de-cargo` (inscrit le 2026-12-20, bug vu) — un banc suit les processus que lance Cargo par leur parent (`tree_below`, `bench/shared/src/lib.rs`). Un processus dont le parent finit avant lui est repris par le système et sort du compte. Suivre un groupe de processus à part, et fermer ce point dans les précisions 041 et 042 de la spec de l'outillage. Après la fusion de `bancs-bugs-vus`.
-- **`reflexion-erreur-de-cle-de-cellule`** : `reflexion-erreur-de-cle-de-cellule` (inscrit le 2026-12-20, doute à lever) — le code d'erreur précis d'une clé de cellule se perdrait dans une liste ou une option (`from_reflected` rend une option). Écrire l'essai, corriger si le cas existe. Après la fusion de `reflexion-bugs-vus` et de `ecs-bugs-vus`.
-- **`metal-rang-de-profondeur`** : Écart mineur vu par `metal-dessin` : `depth_rank` (`t3dd_gpu_metal/src/pipeline.rs:68`) dépend de l'ordre de déclaration de `CompareOp` (`t3dd_gpu_words`) ; revenir à une correspondance écrite cas par cas (ajouté le 2026-12-19)
-- **`metal-tailles-en-chiffres`** : Écart mineur vu par `metal-dessin` : tailles écrites en chiffres dans des essais (`t3dd_gpu_metal/src/tests/draw.rs:578`, `t3dd_gpu/src/reference/execute/tests.rs:468`, `:495`) ; employer `DRAW_ARGS_BYTES` (ajouté le 2026-12-19)
-- **`aide-table-pleine`** : Écart mineur vu par `metal-dessin` : `gpu.table_full` donne la place entière mais nomme `gpu.validate.declared_per_pass` ; le dire dans la page d'aide (ajouté le 2026-12-19)
-- **`socle-verrou-de-fichier-commun`** : `socle-verrou-de-fichier-commun` (inscrit le 2026-12-19, doublon vu) — la vérification « ce fichier ouvert porte encore ce nom » est écrite dans `t3dd_editor` et dans `t3dd_project` : une seule écriture, dans le socle, employée par les deux ; le verrou de l'éditeur sous Windows suit la même voie. Après la fusion de `editeur-bugs-vus` et de `socle-bugs-vus`.
-- **`socle-noms-bornes`** : `socle-noms-bornes` (inscrit le 2026-12-20, doublon vu) — la boucle d'image borne les noms des étages, et le moteur ceux des pistes, chacun avec son compteur. Écrire ce compteur une seule fois dans `t3dd_collections`, à côté de `intern` et `find_name` ; les deux réglages restent séparés. Après la fusion de `frame-bugs-vus` et de `moteur-bugs-vus`.
-- **`frame-limite-des-pistes-en-marche`** : `frame-limite-des-pistes-en-marche` (inscrit le 2026-12-20, promesse sans code) — la spec de la boucle d'image dit que `frame.tracks.limit` se recharge en marche : écrire ce rechargement, et donner la limite aux tables de la façade. Après la fusion de `frame-bugs-vus`.
-- **`commandes-rejeu-date-par-piste`** : `commandes-rejeu-date-par-piste` (inscrit le 2026-12-19, choix du mainteneur) — tenir sur toutes les pistes la promesse de la spec des commandes (`007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md`, vers la ligne 545 : chaque appel rejoué va dans la file datée de sa piste, à son pas) : l'export compte les pas de chaque piste depuis le premier pas de cette piste (`crates/t3dd_command/src/record.rs`, vers la ligne 983) ; le rejeu règle chaque ligne sur les pas de sa propre piste (date, réveil, pauses). `commandes-script-exact-au-pas` ne le tient que pour la piste principale.
-- **`shaders-liens-morts`** : Vu par `metal-dessin` : `sealed_required_crates` est encore nommé dans `013-shaders-et-pipelines/007-plan-de-tests-et-de-mesures.md` point 3 et dans les textes de shader-L1 ; liens morts vers `docs/design/gpu.md` dans `write_args.slang`, `depth_pair.slang`, `triangle.slang` et d'autres fichiers de `t3dd_gpu_metal` (ajouté le 2026-12-19)
-- **`renvois-vers-les-specs`** : `renvois-vers-les-specs` (bug vu le 2026-12-19) — 1 058 fichiers de code (`crates/`, `examples/`, `bench/`, `xtask/`, `tools/`) citent encore `docs/design/<sujet>.md §…`, un dossier qui n'existe plus. Chaque renvoi pointe vers le fichier de spec qui porte la section citée. Travail par script, commentaires seulement ; il part de `develop` après la fusion des lots de bugs, pour ne gêner aucun lot en cours. Le même lot corrige aussi 63 lignes (textes et code) qui citent `docs/specs/000-etudes/`, un dossier supprimé (vu le 2026-12-19) : chaque renvoi pointe vers la spec qui a repris le contenu, ou dit ce contenu en une phrase.
-- **`renvois-des-specs`** : les renvois « amendement N » des autres specs, de la liste et des règles — script `repointer.py` passé (les renvois sans étiquette pointent vers la spec entière) ; reste : les renvois nus (sans nom de fichier) des fichiers à plusieurs documents, et les plages
-- **`renvois-du-code`** : les renvois « amendment N » des commentaires du code (après la fusion de `metal-dessin` et de `frame-L7-suite`) — reste t3dd_ecs, t3dd_frame, t3dd_command, t3dd_engine, après l'étape 1
-- **`specs-fusion-fine`** : Caché derrière cinq cases cochées jusqu'au 2026-12-20 : `011-affichage-a-l-ecran-et-latence`, `005-ordonnanceur-de-taches`, `010-carte-graphique`, `007-commandes-et-pilotage`, `001-socle-du-moteur-et-reglages` sont rangées en annexes (§15), fusion fine dans le texte à faire.
-- **`metal-transaction-implicite`** : `metal-transaction-implicite` (inscrit le 2026-12-19, doute à lever sur écran) — `t3dd_metal_bridge`, `surface.rs` : une transaction implicite du système pourrait retenir une image. Vérifier à la passe finale en fenêtre, corriger si le cas existe.
-- **`frame-rejeu-attend-son-action`** : `frame-rejeu-attend-son-action` (créé le 2026-12-19, choix du mainteneur) — pendant un rejeu, la piste principale ne joue pas un pas tant que la ligne datée de ce pas n'est pas arrivée : rejeu exact même au plus vite, même machine en retard ; reste vu par `commandes-script-exact-au-pas`. Spec : précision à écrire dans la spec de la boucle d'image (`002-boucle-d-image`) et dans celle des commandes (`007-commandes-et-pilotage`), avant le code
-- **`frame-attente-mesure`** : [`frame-attente-mesure`](P1-coeur-du-moteur/002-boucle-d-image) (inscrit le 2026-12-19, choix du mainteneur) — mesurer le retard du réveil du conducteur (A22.6, `014-decoupage-en-lots.md`) ; vu par `frame-echeance-au-repos-sure` : jusqu'à 100 ms de retard sous la charge de fils de même classe
-- **`frame-attente-precise`** : [`frame-attente-precise`](P1-coeur-du-moteur/002-boucle-d-image) (inscrit le 2026-12-19, choix du mainteneur) — le réveil précis du conducteur (A22.7, `014-decoupage-en-lots.md`), après `frame-attente-mesure`
-- **`bench-prep-shaders-metal`** : [`bench-prep-shaders-metal`](P3-rendu-3d-editeur-et-personnages/324-shaders-banc-chaine-vers-metal) — le choix mesuré de la chaîne vers Metal, parmi les chaînes admises
-- **`shader-build-L1`** : [`shader-build-L1`](P3-rendu-3d-editeur-et-personnages/332-shaders-slang-compiles-pour-metal) — les shaders écrits en Slang, compilés pour Metal, signés par la clé de la machine
-- **`graphe-sortie`** : [`graphe-sortie`](P3-rendu-3d-editeur-et-personnages/345-graphe-de-rendu-sortie) — la sortie du graphe de rendu (attendue par present-passe-finale)
-- **`present-passe-finale`** : [`present-passe-finale`](P3-rendu-3d-editeur-et-personnages/335-affichage-passe-finale-en-sdr) — la passe finale jouée dans l'image et copiée, en SDR
-- **`rendu-L1`** : [`rendu-L1`](P3-rendu-3d-editeur-et-personnages/336-rendu-premiere-image-3d) — **LA PREMIÈRE IMAGE 3D**
-- **`noyaux-L1`** : [`noyaux-L1`](P3-rendu-3d-editeur-et-personnages/333-carte-graphique-noyaux-somme-prefixe-et-tri) — somme préfixe, tri, encodage des arguments (pour rendu-L2, pas pour la première image)
-- **`rendu-L2`** : [`rendu-L2`](P3-rendu-3d-editeur-et-personnages/346-rendu-de-base-deuxieme-partie) — le rendu de base, suite (`renderer.md`)
-- **`scene-L7`** : [`scene-L7`](P1-coeur-du-moteur/119-scenes-commandes-et-module) — commandes (dont scene.get_fingerprint, DEC-136), réglages, module (dont la liste ModulesNo
-- **`editeur-fenetre`** : [`editeur-fenetre`](P3-rendu-3d-editeur-et-personnages/356-editeur-fenetre-principale) — pas 8 : la fenêtre système
-- **`editeur-boutons-systeme`** : [`editeur-boutons-systeme`](P3-rendu-3d-editeur-et-personnages/357-editeur-boutons-du-systeme) — pas 8a
-- **`editeur-services-systeme`** : [`editeur-services-systeme`](P3-rendu-3d-editeur-et-personnages/358-editeur-services-du-systeme) — pas 8b
-- **`editeur-affichage`** : [`editeur-affichage`](P3-rendu-3d-editeur-et-personnages/359-editeur-affichage) — pas 9
-- **`editeur-vue-rendu`** : [`editeur-vue-rendu`](P3-rendu-3d-editeur-et-personnages/360-editeur-vue-du-rendu) — pas 10 : la vue par le vrai rendu
-- **`editeur-selection-et-inspecteur`** : [`editeur-selection-et-inspecteur`](P3-rendu-3d-editeur-et-personnages/361-editeur-selection-et-inspecteur) — le lot du pas 11 (lien avec le moteur déjà fait ; sélection, manipulateurs, inspecteur ; rien d'écrit)
-- **`commandes-pour-le-monde`** : [`commandes-pour-le-monde`](P1-coeur-du-moteur/069-commandes-pour-le-monde) — points 1 à 7 de commandes.md [`004-commandes-la-declaration-d-une-commande.md` §3.3.1](P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md) : ValueText (les valeurs d'un type nommé à l'ex
-- **`ecs-L10b`** : [`ecs-L10b`](P1-coeur-du-moteur/249-monde-retour-en-arriere-ordre-des-lots) — d'abord ecs-L10b et ecs-L8c ensemble ; puis frame-L9, ecs-L10c et ecs-L8b-valeurs ensemble
-- **`ecs-L8b-valeurs`** : [`ecs-L8b-valeurs`](P1-coeur-du-moteur/067-monde-valeurs-des-commandes-du-monde) — le point 1 de `004-monde-entites-et-composants` 52.1 (les valeurs des commandes du monde en ValueText : enti
-- **`ecs-L10c`** : Absent de la liste jusqu'au 2026-12-20. Table des lots de P1 : après `ecs-L10b` et `ecs-L8b`.
-- **`frame-L9`** : [`frame-L9`](P1-coeur-du-moteur/094-boucle-d-image-retour-en-arriere) — frame-L6b ; de tout ecs-L10, ecs-L10a et ecs-L10b seulement (`002-boucle-d-image` A62 point **À trancher avant son départ** (question de sa fiche) : comment une piste appariée reçoit les ressources d'un module.
-- **`ecs-L12`** : [`ecs-L12`](P1-coeur-du-moteur/077-monde-fenetre-de-rangs) — la fenêtre de rangs : un paramètre restreint, à son plan, la première requête de son nœud
-- **`frame-L11`** : [`frame-L11`](P1-coeur-du-moteur/096-boucle-d-image-noeud-parallele) — un nœud de famille redevient parallèle : la part d'un nœud est une fenêtre de rangs de sa
-- **`frame-systemes`** : [`frame-systemes`](P1-coeur-du-moteur/097-boucle-d-image-table-des-systemes) — point 1 de `002-boucle-d-image` A40 : la table des systèmes d'une piste (StepSystems) et les
-- **`frame-mondes-pretes`** : [`frame-mondes-pretes`](P1-coeur-du-moteur/098-boucle-d-image-mondes-pretes) — points 2 et 3 de `002-boucle-d-image` A40 : les mondes prêtés d'un passage (ServiceLent impl
-- **`frame-regel`** : [`frame-regel`](P1-coeur-du-moteur/099-boucle-d-image-regel-des-types) — point 4 de `002-boucle-d-image` A40 (`004-monde-entites-et-composants` 44.1 (b)) : world.types.reload
-- **`frame-etalonnage-photo`** : [`frame-etalonnage-photo`](P1-coeur-du-moteur/100-boucle-d-image-etalonnage-de-la-photo) — l'appel de l'étalonnage de la photo du monde (t3dd_ecs::rollback, écrit par ecs-L10c) au m
-- **`frame-service-par-piste`** : [`frame-service-par-piste`](P1-coeur-du-moteur/191-boucle-d-image-service-par-piste) — une poignée par laquelle un travail hors d'un lot (le gardien de l'arrêt, un travail de fo
-- **`reglages-L6`** : [`reglages-L6`](P1-coeur-du-moteur/107-socle-reglages-integration-sur-l-exemple) — intégration sur l'exemple : réglages du projet (dont ceux de frame-L7), test de bout en bo
-- **`reglages-retours`** : [`reglages-retours`](P1-coeur-du-moteur/187-socle-reglages-retours-des-commandes) — les retours des commandes setting. (la valeur d'avant, backup.restore), setting.fact.simul
-- **`reglages-borne-fait`** : [`reglages-borne-fait`](P1-coeur-du-moteur/215-socle-reglages-borne-lue-sur-l-appareil) — une borne de réglage qui lit un fait est une limite de l'appareil : #[setting(fact_limit(m
-- **`scene-L4b`** : [`scene-L4b`](P1-coeur-du-moteur/116-scenes-projection-incrementale) — ce que scene-L4 laisse, avec un porteur : (a) la projection incrémentale et les paquets ve
-- **`scene-L10`** : [`scene-L10`](P1-coeur-du-moteur/122-scenes-fusion-a-trois-voies) — seconde passe (DEC-143) : fusion à trois voies champ par champ (scene.merge), son algorith
-- **`tasks-destructeurs-panique`** : [`tasks-destructeurs-panique`](P1-coeur-du-moteur/166-ordonnanceur-destructeurs-en-panique) — un destructeur de l'application qui panique ne laisse rien tenu : (3) la libération des co
-- **`demarrage-etalonnage`** : [`demarrage-etalonnage`](P1-coeur-du-moteur/172-socle-etalonnage-du-chronometre-hors-demarrage) — l'étalonnage du chronomètre sort du chemin de démarrage : environ 210 ms observés sur 450
-- **`arret-garde-travail`** : [`arret-garde-travail`](P1-coeur-du-moteur/188-commandes-arret-garde-le-travail-non-enregistre) — engine.stop garde d'abord les changements non enregistrés (le trait UnsavedKeeper du contr
-- **`socle-commandes-memoire`** : [`socle-commandes-memoire`](P1-coeur-du-moteur/189-socle-commandes-de-memoire) — les quatre commandes du socle que core-L7b n'écrit pas, chacune telle que le §9 de core.md
-- **`commandes-destruction-annulable`** : [`commandes-destruction-annulable`](P1-coeur-du-moteur/186-commandes-destruction-annulable) — une commande destructrice dit son retour (way_back) ou porte la marque « ne peut pas être
-- **`commandes-plan-de-confirmation`** : [`commandes-plan-de-confirmation`](P1-coeur-du-moteur/229-commandes-plan-de-confirmation) — le plan qu'une personne voit avant de confirmer l'appel d'une commande globale est celui d
-- **`commandes-L7`** : [`commandes-L7`](P1-coeur-du-moteur/239-commandes-parite-des-outils) — parité de l'outillage fédéré
-- **`commandes-L8`** : [`commandes-L8`](P1-coeur-du-moteur/240-commandes-essai-de-bout-en-bout) — bout en bout sur l'exemple ; seconde passe : entiers de 64 bits et untrusted de bout en bo
-- **`copies-modules`** : [`copies-modules`](P1-coeur-du-moteur/211-modules-copies-des-modules) — core-L6, core-L6b
-- **`horloge-comptee`** : [`horloge-comptee`](P1-coeur-du-moteur/212-socle-horloge-comptee) — neuf le 2026-11-30 (core.md amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md) point 223 (4)) : un compteur des lectures de Mon
-- **`essais-communs`** : [`essais-communs`](P1-coeur-du-moteur/185-outillage-faits-d-essai-communs) — les faits d'essai écrits une fois entre crates : les faits d'essai de l'hôte (fn host() ->
-- **`profilage-traces`** : [`profilage-traces`](P1-coeur-du-moteur/192-socle-profilage-enregistreur-de-traces) — l'enregistreur de traces de t3dd_profiling et les dix commandes profiling.trace., leurs ré
-- **`build-liaison-dynamique`** : [`build-liaison-dynamique`](P1-coeur-du-moteur/193-outillage-build-liaison-dynamique) — la liaison dynamique en développement : t3dd_dev_dylib, l'option dev-dynamic d'un jeu, le
-- **`outils-dependances-publiques`** : [`outils-dependances-publiques`](P1-coeur-du-moteur/195-outillage-controle-dependances-publiques) — le contrôle des dépendances publiques dans les deux sens (public-dep-undeclared, public-de
-- **`core-LT6`** : [`core-LT6`](P1-coeur-du-moteur/223-outillage-etape-presence-des-modules) — étape module-presence sur p1-simulation (dont, DEC-136, la marque de l'exemple sans option
-- **`core-LT7`** : [`core-LT7`](P1-coeur-du-moteur/224-outillage-etape-options-multijoueur) — DEC-136 : étape multiplayer-options : t3dd_command, t3dd_ecs, t3dd_frame construits et tes
-- **`xarch-identity`** : [`xarch-identity`](P1-coeur-du-moteur/254-outillage-identite-entre-architectures) — étape de CI xarch-identity (demande d'ecs.md, B5) à core-LT7 : arm64, x86-64, wasm32-wasip
-- **`cell-key-128`** : [`cell-key-128`](P1-coeur-du-moteur/255-monde-cle-de-cellule-sur-128-bits) — table de l'autre moitié reprise (tests de ecs, scene, commandes, reglages) ; options cell-
-- **`calibreur-temps-0b`** : [`calibreur-temps-0b`](P2-fenetre-carte-graphique-et-affichage/287-affichage-calibreur-reglages-appliques-aussitot) — la fenêtre Réglages qui applique chaque valeur aussitôt (A1.2 F de mires.md) : plus d'Appl
-- **`mires-L1a`** : [`mires-L1a`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/010-mires-decoupage-en-lots.md) — le contrat (`concerns` compris), le constructeur, les lois, `idle-core` et `scale-core` sur les comptes qui existent ; comprend les anciens « ajouts » du dossier 288
-- **`mires-L1b`** : [`mires-L1b`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/010-mires-decoupage-en-lots.md) — les comptes par système de l'ECS ; aucune ligne lue dans un bloc inchangé — attend `mires-L1a` et E-ECS-1 (lot proposé à l'ECS : `ecs-statistiques-de-noeud`)
-- **`mires-L2`** : [`mires-L2`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/010-mires-decoupage-en-lots.md) — les mesures d'image, dont FLIP en Rust et la piste du scintillement à 1, 2 et 3 pas — attend `mires-L1a` et la recherche des brevets de FLIP
-- **`mires-L3`** : [`mires-L3`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/010-mires-decoupage-en-lots.md) — le module, l'hôte `t3dd-test-scenes`, la série, l'étape `mires`, la part moteur du calibreur — attend `mires-L1a`, E-CORE-1, E-WS-1, E-WS-2
-- **`mires-L4`** : [`mires-L4`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/010-mires-decoupage-en-lots.md) — le banc `bench/mires` — attend `mires-L3`
-- **`mires-L5`** : [`mires-L5`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/010-mires-decoupage-en-lots.md) — `idle-host` en comptes — attend `mires-L3` et la porte de P1
-- **`frame-calage-images`** : [`frame-calage-images`](P2-fenetre-carte-graphique-et-affichage/289-boucle-d-image-calage-des-images) — pas lancé : après frame-L4, frame-demande-image (mêmes fichiers) et frame-L6b ; avant pres
-- **`frame-accroche-entrees`** : [`frame-accroche-entrees`](P2-fenetre-carte-graphique-et-affichage/290-boucle-d-image-accroche-des-entrees) — dans crates/t3dd_frame : le point d'accroche au début du nœud 1 (BoundarySampler::sample,
-- **`frame-presentation-tardive`** : [`frame-presentation-tardive`](P2-fenetre-carte-graphique-et-affichage/291-boucle-d-image-presentation-tardive) — pas lancé : attend frame-accroche-entrees, qui crée InputSinceBoundary dans t3dd_frame ; s
-- **`presentation-L2`** : [`presentation-L2`](P2-fenetre-carte-graphique-et-affichage/292-affichage-rythme-et-redessin-a-la-demande) — presentation rythme et redessin a la demande — pas lancé : attend `presentation-L1`
-- **`presentation-L3`** : [`presentation-L3`](P2-fenetre-carte-graphique-et-affichage/293-affichage-marqueurs-et-latence) — presentation marqueurs et latence — pas lancé : attend `presentation-L2`, `gpu-L7`
-- **`mires-L6`** : [`mires-L6`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/010-mires-decoupage-en-lots.md) — `cadence-under-load` en plein écran — attend `mires-L4`, `mires-L5`, `presentation-L3` et E-PRS-2
-- **`commandes-puits-actions`** : [`commandes-puits-actions`](P2-fenetre-carte-graphique-et-affichage/318-commandes-puits-d-actions) — dans crates/t3dd_command : le trait, sa réalisation tendue par le nœud 1, son test ; fichi
-- **`entrees-L2`** : [`entrees-L2`](P2-fenetre-carte-graphique-et-affichage/302-affichage-entrees-carte-et-echantillonnage) — entrees carte et echantillonnage — pas lancé : attend `entrees-L1`, `frame-accroche-entrees`, `commandes-puits-actions` ; contrat des modules : l'heure au point de service : ctx.clock() (core.md amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md)
-- **`entrees-L3`** : [`entrees-L3`](P2-fenetre-carte-graphique-et-affichage/303-affichage-entrees-manettes-par-gilrs) — gilrs 0.11.2 au Cargo.toml racine ; libudev admise (réponse 5), dite au rapport
-- **`entrees-L4`** : [`entrees-L4`](P2-fenetre-carte-graphique-et-affichage/304-affichage-entrees-manettes-natives-windows) — rusty-xinput 1.3.0, admis par cargo deny
-- **`exemple-L2`** : [`exemple-L2`](P2-fenetre-carte-graphique-et-affichage/306-affichage-exemple-camera-lue-au-debut-de-l-image) — exemple camera lue au debut de l image — pas lancé : attend `exemple-L1`, `entrees-L2`, `presentation-L2`, `frame-presentation-tardive`
-- **`bancs-L1`** : [`bancs-L1`](P2-fenetre-carte-graphique-et-affichage/315-affichage-bancs-latence-garde-contre-sans-garde) — bancs latence et garde contre sans garde — pas lancé : attend `exemple-L2`, `presentation-L3`
-- **`bancs-L2`** : [`bancs-L2`](P2-fenetre-carte-graphique-et-affichage/316-affichage-bancs-cadence-entrees-et-presentation) — bancs cadence entrees et presentation — pas lancé : attend `presentation-L2`, `entrees-L2`, `entrees-L4`
-- **`mires-L7`** : [`mires-L7`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/010-mires-decoupage-en-lots.md) — `latency` et son défaut volontaire — attend `mires-L5`, `bancs-L1` et E-PRS-1 (crochet d'essai de la latence dans la présentation)
-- **`gpu-L8`** : [`gpu-L8`](P2-fenetre-carte-graphique-et-affichage/294-carte-graphique-diagnostic-et-reouverture-de-l-appareil) — gpu diagnostic et reouverture de l appareil — pas lancé
-- **`mires-L8`** : [`mires-L8`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/010-mires-decoupage-en-lots.md) — `gpu-memory`, la mémoire de la carte par catégorie — attend `mires-L3` et E-GPU-4
-- **`gpu-L11`** : Absent de la liste jusqu'au 2026-12-20 ; cité par la table des lots de P2 comme attendu par d'autres lots. Sa fiche est à écrire avant son départ.
-- **`vulkan-pont-L1`** : Absent de la liste jusqu'au 2026-12-20 ; cité par la table des lots de P2 comme attendu par d'autres lots. Sa fiche est à écrire avant son départ.
-- **`vulkan-L1`** : [`vulkan-L1`](P2-fenetre-carte-graphique-et-affichage/295-carte-graphique-vulkan-premier-jeu) — vulkan realisation du premier jeu — pas lancé (conçu sans être mesuré : aucune machine de mesure Vulkan)
-- **`vulkan-pont-L2`** : Absent de la liste jusqu'au 2026-12-20 ; cité par la table des lots de P2 comme attendu par d'autres lots. Sa fiche est à écrire avant son départ.
-- **`vulkan-L4`** : Absent de la liste jusqu'au 2026-12-20 ; cité par la table des lots de P2 comme attendu par d'autres lots. Sa fiche est à écrire avant son départ.
-- **`d3d12-pont-L1`** : Absent de la liste jusqu'au 2026-12-20 ; cité par la table des lots de P2 comme attendu par d'autres lots. Sa fiche est à écrire avant son départ.
-- **`d3d12-L1`** : [`d3d12-L1`](P2-fenetre-carte-graphique-et-affichage/296-carte-graphique-d3d12-premier-jeu) — d3d12 realisation du premier jeu — pas lancé (conçu sans être mesuré : aucune machine de mesure Windows)
-- **`d3d12-pont-L2`** : Absent de la liste jusqu'au 2026-12-20 ; cité par la table des lots de P2 comme attendu par d'autres lots. Sa fiche est à écrire avant son départ.
-- **`d3d12-L4`** : Absent de la liste jusqu'au 2026-12-20 ; cité par la table des lots de P2 comme attendu par d'autres lots. Sa fiche est à écrire avant son départ.
-- **`metal-pont-L2`** : Absent de la liste jusqu'au 2026-12-20 ; cité par la table des lots de P2 comme attendu par d'autres lots. Sa fiche est à écrire avant son départ.
-- **`metal-L2`** : [`metal-L2`](P2-fenetre-carte-graphique-et-affichage/299-carte-graphique-metal-chemin-de-composition) — metal chemin de composition — pas lancé : attend en plus `gpu-L4b` et `metal-pont-image-cible`
-- **`fenetre-L2`** : [`fenetre-L2`](P2-fenetre-carte-graphique-et-affichage/305-affichage-fenetre-plateformes-prises-en-charge) — remis par fenetre-L1 (presentation.md amendement [`022-ce-que-le-code-de-fenetre-l1-a-demande-et-que-le-design`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/amendements/022-ce-que-le-code-de-fenetre-l1-a-demande-et-que-le-design.md) points 3, 4, 8, 16 et 21 (i)) : window
-- **`presentation-L4`** : [`presentation-L4`](P2-fenetre-carte-graphique-et-affichage/300-affichage-camera-reprojection-hdr) — remis par fenetre-L1 (presentation.md amendement [`022-ce-que-le-code-de-fenetre-l1-a-demande-et-que-le-design`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/amendements/022-ce-que-le-code-de-fenetre-l1-a-demande-et-que-le-design.md) point 4) : le profil de sortie d'un éc
-- **`presentation-L5`** : [`presentation-L5`](P2-fenetre-carte-graphique-et-affichage/301-affichage-manuel-de-l-utilisateur) — presentation manuel de l utilisateur — pas lancé : attend `presentation-L3`, `entrees-L2`
-- **`exemple-L3`** : [`exemple-L3`](P2-fenetre-carte-graphique-et-affichage/307-affichage-exemple-rendu-minimal-sans-liaison) — exemple rendu minimal sans liaison fixe — pas lancé : attend `exemple-L2`, `presentation-L4`, `gpu-L7`, `metal-pont-L2`, les premiers lots de `render-graph.md` et `shaders-et-pipelines.md`
-- **`bancs-L3`** : [`bancs-L3`](P2-fenetre-carte-graphique-et-affichage/317-affichage-bancs-camera-relue-avant-soumission) — bancs camera relue avant soumission — pas lancé : attend `presentation-L4`, `exemple-L3`, `bancs-L1`
-- **`win32-pont-L1`** : [`win32-pont-L1`](P2-fenetre-carte-graphique-et-affichage/309-affichage-pont-windows-vers-le-systeme) — windows 0.62 à ses options ; inscription dans tools/frontieres-autorisees.txt par l'agent
-- **`apple-pont-L1`** : [`apple-pont-L1`](P2-fenetre-carte-graphique-et-affichage/310-affichage-pont-apple-vers-le-systeme) — objc2-game-controller, objc2-foundation à leurs options ; inscription (DEC-086)
-- **`android-pont-L1`** : [`android-pont-L1`](P2-fenetre-carte-graphique-et-affichage/311-affichage-pont-android-vers-le-systeme) — ndk à ses options ; inscription (DEC-086)
-- **`basse-latence-L1`** : [`basse-latence-L1`](P2-fenetre-carte-graphique-et-affichage/308-affichage-basse-latence-outils-des-fabricants) — basse latence outils des fabricants — pas lancé : attend `presentation-L3`, `frame-accroche-entrees`, F31 étendue dans les lots de `gpu.md`, la ligne de la table des modules de `core.md` (
-- **`openxr-pont-L1`** : [`openxr-pont-L1`](P2-fenetre-carte-graphique-et-affichage/312-affichage-pont-openxr-chargeur-et-instance) — openxr 0.22.0, option loaded seule ; inscription (DEC-086)
-- **`vulkan-pont-xr`** : [`vulkan-pont-xr`](P2-fenetre-carte-graphique-et-affichage/320-carte-graphique-vulkan-pont-realite-etendue) — openxr 0.22.0 au Cargo.toml racine, sans option par défaut (téléchargement à demander au m
-- **`d3d12-pont-xr`** : [`d3d12-pont-xr`](P2-fenetre-carte-graphique-et-affichage/321-carte-graphique-d3d12-pont-realite-etendue) — comme vulkan-pont-xr ; conçu sans être mesuré sur la machine de mesure
-- **`metal-pont-xr`** : [`metal-pont-xr`](P2-fenetre-carte-graphique-et-affichage/322-carte-graphique-pont-metal-realite-etendue) — objc2-compositor-services 0.3.2 (téléchargement à demander au mainteneur) ; la fonction re
-- **`xr-L1`** : [`xr-L1`](P2-fenetre-carte-graphique-et-affichage/313-affichage-casque-module-openxr) — casque module openxr — pas lancé : attend `openxr-pont-L1`, `presentation-L2`, `vulkan-pont-xr`, `d3d12-pont-xr`, `gpu-L4`
-- **`graphe-accord-pipelines`** : [`graphe-accord-pipelines`](P3-rendu-3d-editeur-et-personnages/337-graphe-de-rendu-accord-des-pipelines) — le refus nommé d'un écart de cibles, les replis déclarés d'eux-mêmes
-- **`outils-lancer-avec-la-cle`** : [`outils-lancer-avec-la-cle`](P3-rendu-3d-editeur-et-personnages/338-outillage-lancer-avec-la-cle-machine) — l'éditeur et les exemples lancés en développement avec la clé de la machine, par dev.progr
-- **`metal-concurrence-porte`** : [`metal-concurrence-porte`](P3-rendu-3d-editeur-et-personnages/339-carte-graphique-metal-compilation-concurrente) — la compilation concurrente maximale de Metal pendant une porte ; toute la machine pour pré
-- **`editeur-cadence`** : [`editeur-cadence`](P3-rendu-3d-editeur-et-personnages/351-editeur-cadence-d-affichage) — pas 3b
-- **`editeur-sans-fenetre`** : [`editeur-sans-fenetre`](P3-rendu-3d-editeur-et-personnages/352-editeur-sans-fenetre) — pas 4
-- **`editeur-disposition`** : [`editeur-disposition`](P3-rendu-3d-editeur-et-personnages/354-editeur-disposition-des-panneaux) — pas 5
-- **`editeur-transactions`** : [`editeur-transactions`](P3-rendu-3d-editeur-et-personnages/355-editeur-transactions) — pas 6
-- **`socle-philox-slang`** : `socle-philox-slang` — miroir Slang de Philox et fonctions transcendantes déterministes (DEC-360) ; avant 024 L10, L11, L13, 026, 030
-- **`rendu-deux-tailles`** : `rendu-deux-tailles` — précision R-U2 au texte de 014 et son code (DEC-349) ; avant 032 L1
-- **`terrain-precision-014`** : `terrain-precision-014` — précisions R-TV-1, R-TV-2 au texte de 014 (DEC-351) ; avant les lots de 030 qui en dépendent
-- **`monde-vue-au-pas`** : `monde-vue-au-pas` — vue « au pas k » du monde (`StepView`), précision au design du monde (DEC-364) ; avant les lots de 027 qui lisent le passé et 028
-- **`physique-demandes-au-depot`** : demandes D-1, D-2, D-3, D-5, D-6 au dépôt `../Trillion3D-Physics` (027, partie 018, §13.3 : plusieurs mondes, tâches du moteur, une couche de phase large, requêtes en lots, sauvegarde filtrée) ; avant le lot du pont de 027
-- **`specs-precisions-croisees`** : précisions demandées par 015 (E-R2, E-R3), 023 (D-1, D-10, D-15, D-16) et 024 (R-OCI) aux designs validés — portées par les lots nommés dans ces specs
-- **`windows-essais-projet`** : Caché derrière la case de `moteur-bugs-vus` : aucun essai de `t3dd_project` n'a tourné sous Windows ; à faire sur une machine équipée.
-- **`ordonnanceur-L6`** : [`ordonnanceur-L6`](P1-coeur-du-moteur/039-ordonnanceur-banc-de-mesure) — banc bench/ordonnanceur, partie « canaux » comprise (DEC-136) ; seconde passe : parties «
-- **`ecs-L9`** : [`ecs-L9`](P1-coeur-du-moteur/074-monde-bancs-de-mesure) — six bancs (dont, DEC-136, bench/ecs-structure sur des lots du jeu de lignes de 16 octets à
-- **`ecs-L11`** : [`ecs-L11`](P1-coeur-du-moteur/076-monde-banc-des-instantanes) — DEC-136 : banc bench/ecs-instantane, dans les deux portées (all, marked) ; seconde passe :
-- **`frame-L8`** : [`frame-L8`](P1-coeur-du-moteur/093-boucle-d-image-bancs-de-mesure) — bancs ; seconde passe : B6, B7, B8, cas à 480 Hz, profils de cœurs ; `002-boucle-d-image` A1
-- **`frame-L10`** : [`frame-L10`](P1-coeur-du-moteur/095-boucle-d-image-bancs-resimulation) — DEC-136 : bancs bench/resimulation, bench/session-solo (« accord » entre le build solo et
-- **`reglages-L7`** : [`reglages-L7`](P1-coeur-du-moteur/108-socle-reglages-banc-de-mesure) — banc bench/reglages
-- **`scene-L9`** : [`scene-L9`](P1-coeur-du-moteur/121-scenes-bancs-de-mesure) — bancs ; seconde passe : fusion de 10⁶ objets ; troisième passe (demandes d'ecs.md, scene.m
-- **`prep-image-par-image`** : [`prep-image-par-image`](P1-coeur-du-moteur/124-boucle-d-image-bancs-image-par-image) — neuf
-- **`prep-ecs-contention`** : [`prep-ecs-contention`](P1-coeur-du-moteur/130-monde-bancs-contention) — neufs
-- **`prep-grande-maquette`** : [`prep-grande-maquette`](P1-coeur-du-moteur/131-scenes-bancs-grande-maquette) — neuf
-- **`prep-scene-fusion`** : [`prep-scene-fusion`](P1-coeur-du-moteur/132-scenes-bancs-fusion-de-scene) — neuf
-- **`prep-monde-cle`** : [`prep-monde-cle`](P1-coeur-du-moteur/136-monde-bancs-monde-a-cle) — neuf
-- **`prep-panne-systeme`** : [`prep-panne-systeme`](P1-coeur-du-moteur/137-socle-bancs-panne-du-systeme) — neuf
-- **`prep-durable-plateforme`** : [`prep-durable-plateforme`](P1-coeur-du-moteur/138-socle-bancs-stockage-durable) — neuf, plus tard
-- **`outils-recompilation-dependants`** : [`outils-recompilation-dependants`](P1-coeur-du-moteur/194-outillage-mesure-recompilation-dependants) — le cas de mesure « corps privé changé » : le temps de chaque dépendant, publié ; l'écart d
-- **`mesure-cache-build`** : [`mesure-cache-build`](P1-coeur-du-moteur/196-outillage-mesure-cache-de-build-partage) — la mesure qui tranche le cache de build partagé (agent de mesures, séries existantes)
-- **`core-L9`** : [`core-L9`](P1-coeur-du-moteur/217-socle-bancs-de-mesure) — cinq bancs de ce design, dont bench/pool (DEC-129) ; seconde passe : B2 et les tampons dir
-- **`commandes-L9`** : [`commandes-L9`](P1-coeur-du-moteur/241-commandes-banc-de-latence) — banc bench/commandes-latence ; seconde passe : avec prep-commandes-recherche mesuré
-- **`prep-pgo-bolt`** : Banc `prep-pgo-bolt` (spec 023, 027 §3.8.1) — à lancer avant P7 : il tranche le défaut de l'optimisation guidée par profil et de BOLT
+| Ordre | Spec | Fait |
+|---:|---|:---:|
+| 1 | [Ordonnanceur : manifestes des crates](P1-coeur-du-moteur/033-ordonnanceur-manifestes-des-crates) | ✅ |
+| 2 | [Ordonnanceur : topologie et classes de fils](P1-coeur-du-moteur/034-ordonnanceur-topologie-et-classes-de-fils) | ✅ |
+| 3 | [Ordonnanceur : noyau d'exécution](P1-coeur-du-moteur/035-ordonnanceur-noyau-d-execution) | ✅ |
+| 4 | [Ordonnanceur : graphe de tâches](P1-coeur-du-moteur/036-ordonnanceur-graphe-de-taches) | ✅ |
+| 5 | [Ordonnanceur : voies et minuteurs](P1-coeur-du-moteur/037-ordonnanceur-voies-et-minuteurs) | ✅ |
+| 6 | [Ordonnanceur : diagnostics et réglages](P1-coeur-du-moteur/038-ordonnanceur-diagnostics-et-reglages) | ✅ |
+| 7 | [Monde : réflexion des types](P1-coeur-du-moteur/040-monde-reflexion-des-types) | ✅ |
+| 8 | [Monde : dérivation de la réflexion](P1-coeur-du-moteur/041-monde-derivation-de-la-reflexion) | ✅ |
+| 9 | [Monde : entités et stockage](P1-coeur-du-moteur/042-monde-entites-et-stockage) | ✅ |
+| 10 | [Monde : changements et requêtes](P1-coeur-du-moteur/043-monde-changements-et-requetes) | ✅ |
+| 11 | [Monde : écritures différées par lots](P1-coeur-du-moteur/044-monde-ecritures-differees-par-lots) | ✅ |
+| 12 | [Monde : base des systèmes](P1-coeur-du-moteur/045-monde-base-des-systemes) | ✅ |
+| 13 | [Monde : attributs de prédiction](P1-coeur-du-moteur/046-monde-attributs-de-prediction) | ✅ |
+| 14 | [Monde : regel des clés](P1-coeur-du-moteur/047-monde-regel-des-cles) | ✅ |
+| 15 | [Monde : placement et hiérarchie](P1-coeur-du-moteur/048-monde-placement-et-hierarchie) | ✅ |
+| 16 | [Monde : points d'accroche du placement](P1-coeur-du-moteur/049-monde-points-d-accroche-du-placement) | ✅ |
+| 17 | [Monde : passes de propagation allumées](P1-coeur-du-moteur/050-monde-passes-de-propagation-allumees) | ✅ |
+| 18 | [Monde : passes de propagation pour de vrai](P1-coeur-du-moteur/051-monde-passes-de-propagation-pour-de-vrai) | ✅ |
+| 19 | [Monde : ajout direct à l'archétype](P1-coeur-du-moteur/052-monde-ajout-direct-a-l-archetype) | ✅ |
+| 20 | [Monde : lots de création réutilisés](P1-coeur-du-moteur/053-monde-lots-de-creation-reutilises) | ✅ |
+| 21 | [Boucle d'image : réglage recompilant le graphe de pas](P1-coeur-du-moteur/054-boucle-d-image-reglage-recompilant-le-graphe-de-pas) | ✅ |
+| 22 | [Boucle d'image : graphe de pas des mondes secondaires](P1-coeur-du-moteur/055-boucle-d-image-graphe-de-pas-des-mondes-secondaires) | ✅ |
+| 23 | [Modules : ressources rechargeables](P1-coeur-du-moteur/056-modules-ressources-rechargeables) | ✅ |
+| 24 | [Monde : naissance et mort des mondes secondaires](P1-coeur-du-moteur/057-monde-naissance-et-mort-des-mondes-secondaires) | ✅ |
+| 25 | [Affichage : rechargements restants](P1-coeur-du-moteur/058-affichage-rechargements-restants) | ✅ |
+| 26 | [Monde : vidage sans reparcours](P1-coeur-du-moteur/059-monde-vidage-sans-reparcours) | ✅ |
+| 27 | [Monde : première lecture des changements](P1-coeur-du-moteur/060-monde-premiere-lecture-des-changements) | ✅ |
+| 28 | [Monde : journal des sorties](P1-coeur-du-moteur/061-monde-journal-des-sorties) | ✅ |
+| 29 | [Monde : le pas du monde suit sa piste](P1-coeur-du-moteur/062-monde-pas-du-monde-suit-sa-piste) | ✅ |
+| 30 | [Monde : entretien du stockage](P1-coeur-du-moteur/063-monde-entretien-du-stockage) | ✅ |
+| 31 | [Monde : lecture des commutateurs](P1-coeur-du-moteur/064-monde-lecture-des-commutateurs) | ✅ |
+| 32 | [Monde : commandes et réglages](P1-coeur-du-moteur/065-monde-commandes-et-reglages) | ✅ |
+| 33 | [Monde : commandes du monde, deuxième partie](P1-coeur-du-moteur/066-monde-commandes-du-monde-deuxieme-partie) | ✅ |
+| 34 | [Monde : démonstration de l'exemple](P1-coeur-du-moteur/068-monde-demonstration-de-l-exemple) | ✅ |
+| 35 | [Socle : façade pour le monde](P1-coeur-du-moteur/070-socle-facade-pour-le-monde) | ✅ |
+| 36 | [Modules : module propre au jeu](P1-coeur-du-moteur/071-modules-module-propre-au-jeu) | ✅ |
+| 37 | [Ordonnanceur : interrupteur des systèmes](P1-coeur-du-moteur/072-ordonnanceur-interrupteur-des-systemes) | ✅ |
+| 38 | [Monde : lecture du stockage par commandes](P1-coeur-du-moteur/073-monde-lecture-du-stockage-par-commandes) | ✅ |
+| 39 | [Monde : retour en arrière du monde](P1-coeur-du-moteur/075-monde-retour-en-arriere-du-monde) | ✅ |
+| 40 | [Boucle d'image : modules et manifeste](P1-coeur-du-moteur/078-boucle-d-image-modules-et-manifeste) | ✅ |
+| 41 | [Boucle d'image : temps et pistes](P1-coeur-du-moteur/079-boucle-d-image-temps-et-pistes) | ✅ |
+| 42 | [Boucle d'image : conducteur et anneau](P1-coeur-du-moteur/080-boucle-d-image-conducteur-et-anneau) | ✅ |
+| 43 | [Boucle d'image : gabarit du pas](P1-coeur-du-moteur/081-boucle-d-image-gabarit-du-pas) | ✅ |
+| 44 | [Boucle d'image : frontière et naissances](P1-coeur-du-moteur/082-boucle-d-image-frontiere-et-naissances) | ✅ |
+| 45 | [Boucle d'image : publication et cadence](P1-coeur-du-moteur/083-boucle-d-image-publication-et-cadence) | ✅ |
+| 46 | [Boucle d'image : sommeil et réveil](P1-coeur-du-moteur/084-boucle-d-image-sommeil-et-reveil) | ✅ |
+| 47 | [Boucle d'image : sommeil jusqu'à l'échéance](P1-coeur-du-moteur/085-boucle-d-image-sommeil-jusqu-a-l-echeance) | ✅ |
+| 48 | [Boucle d'image : nœuds de vidage](P1-coeur-du-moteur/086-boucle-d-image-noeuds-de-vidage) | ✅ |
+| 49 | [Boucle d'image : reprise de publication](P1-coeur-du-moteur/087-boucle-d-image-reprise-de-publication) | ✅ |
+| 50 | [Boucle d'image : disparitions](P1-coeur-du-moteur/088-boucle-d-image-disparitions) | ✅ |
+| 51 | [Boucle d'image : commande statut](P1-coeur-du-moteur/089-boucle-d-image-commande-statut) | ✅ |
+| 52 | [Boucle d'image : jeton d'arrêt](P1-coeur-du-moteur/090-boucle-d-image-jeton-d-arret) | ✅ |
+| 53 | [Boucle d'image : cellule de contrôle](P1-coeur-du-moteur/091-boucle-d-image-cellule-de-controle) | ✅ |
+| 54 | [Boucle d'image : piste principale et rejeu](P1-coeur-du-moteur/092-boucle-d-image-piste-principale-et-rejeu) | ✅ |
+| 55 | [Socle : réglages base des valeurs](P1-coeur-du-moteur/101-socle-reglages-base-des-valeurs) | ✅ |
+| 56 | [Socle : réglages macros de déclaration](P1-coeur-du-moteur/102-socle-reglages-macros-de-declaration) | ✅ |
+| 57 | [Socle : réglages fichiers de réglages](P1-coeur-du-moteur/103-socle-reglages-fichiers-de-reglages) | ✅ |
+| 58 | [Socle : réglages les réglages restants](P1-coeur-du-moteur/104-socle-reglages-les-reglages-restants) | ✅ |
+| 59 | [Socle : réglages commandes de réglage](P1-coeur-du-moteur/105-socle-reglages-commandes-de-reglage) | ✅ |
+| 60 | [Socle : réglages lot renvoyé à un autre](P1-coeur-du-moteur/106-socle-reglages-lot-renvoye-a-un-autre) | ✅ |
+| 61 | [Socle : réglages défaut par clé](P1-coeur-du-moteur/109-socle-reglages-defaut-par-cle) | ✅ |
+| 62 | [Socle : réglages clé au milieu du nom](P1-coeur-du-moteur/110-socle-reglages-cle-au-milieu-du-nom) | ✅ |
+| 63 | [Scènes : squelette de la crate](P1-coeur-du-moteur/111-scenes-squelette-de-la-crate) | ✅ |
+| 64 | [Scènes : format et migration](P1-coeur-du-moteur/112-scenes-format-et-migration) | ✅ |
+| 65 | [Scènes : document et identités](P1-coeur-du-moteur/113-scenes-document-et-identites) | ✅ |
+| 66 | [Scènes : compositions](P1-coeur-du-moteur/114-scenes-compositions) | ✅ |
+| 67 | [Scènes : projection et chargement](P1-coeur-du-moteur/115-scenes-projection-et-chargement) | ✅ |
+| 68 | [Scènes : éditions et annulation](P1-coeur-du-moteur/117-scenes-editions-et-annulation) | ✅ |
+| 69 | [Scènes : enregistrement](P1-coeur-du-moteur/118-scenes-enregistrement) | ✅ |
+| 70 | [Scènes : comparaison](P1-coeur-du-moteur/120-scenes-comparaison) | ✅ |
+| 71 | [Socle : bancs temps rationnel](P1-coeur-du-moteur/123-socle-bancs-temps-rationnel) | ✅ |
+| 72 | [Socle : bancs mémoire](P1-coeur-du-moteur/125-socle-bancs-memoire) | ✅ |
+| 73 | [Socle : bancs maths](P1-coeur-du-moteur/126-socle-bancs-maths) | ✅ |
+| 74 | [Boucle d'image : bancs attente d'image](P1-coeur-du-moteur/127-boucle-d-image-bancs-attente-d-image) | ✅ |
+| 75 | [Commandes : bancs socket](P1-coeur-du-moteur/128-commandes-bancs-socket) | ✅ |
+| 76 | [Ordonnanceur : bancs de préparation](P1-coeur-du-moteur/129-ordonnanceur-bancs-de-preparation) | ✅ |
+| 77 | [Boucle d'image : bancs pistes](P1-coeur-du-moteur/133-boucle-d-image-bancs-pistes) | ✅ |
+| 78 | [Commandes : bancs recherche de commandes](P1-coeur-du-moteur/134-commandes-bancs-recherche-de-commandes) | ✅ |
+| 79 | [Socle : réglages bancs lecture](P1-coeur-du-moteur/135-socle-reglages-bancs-lecture) | ✅ |
+| 80 | [Socle : admission des points de réglages](P1-coeur-du-moteur/139-socle-admission-des-points-de-reglages) | ✅ |
+| 81 | [Outillage : valeurs en dur restes du code fusionné](P1-coeur-du-moteur/140-outillage-valeurs-en-dur-restes-du-code-fusionne) | ✅ |
+| 82 | [Socle : valeurs en dur de base](P1-coeur-du-moteur/141-socle-valeurs-en-dur-de-base) | ✅ |
+| 83 | [Socle : horloge de l'hôte](P1-coeur-du-moteur/142-socle-horloge-de-l-hote) | ✅ |
+| 84 | [Ordonnanceur : essai du réveil sous charge](P1-coeur-du-moteur/143-ordonnanceur-essai-du-reveil-sous-charge) | ✅ |
+| 85 | [Socle : valeurs en dur des maths](P1-coeur-du-moteur/144-socle-valeurs-en-dur-des-maths) | ✅ |
+| 86 | [Socle : valeurs en dur de l'allocateur](P1-coeur-du-moteur/145-socle-valeurs-en-dur-de-l-allocateur) | ✅ |
+| 87 | [Socle : valeurs en dur journal et profilage](P1-coeur-du-moteur/146-socle-valeurs-en-dur-journal-et-profilage) | ✅ |
+| 88 | [Monde : valeurs en dur de la réflexion](P1-coeur-du-moteur/147-monde-valeurs-en-dur-de-la-reflexion) | ✅ |
+| 89 | [Socle : réglages valeurs en dur](P1-coeur-du-moteur/148-socle-reglages-valeurs-en-dur) | ✅ |
+| 90 | [Socle : réglages écriture directe](P1-coeur-du-moteur/149-socle-reglages-ecriture-directe) | ✅ |
+| 91 | [Commandes : valeurs en dur](P1-coeur-du-moteur/150-commandes-valeurs-en-dur) | ✅ |
+| 92 | [Commandes : valeurs en dur de MCP et UTCP](P1-coeur-du-moteur/151-commandes-valeurs-en-dur-de-mcp-et-utcp) | ✅ |
+| 93 | [Ordonnanceur : valeurs en dur](P1-coeur-du-moteur/152-ordonnanceur-valeurs-en-dur) | ✅ |
+| 94 | [Ordonnanceur : arrêt sans attente des fils](P1-coeur-du-moteur/153-ordonnanceur-arret-sans-attente-des-fils) | ✅ |
+| 95 | [Ordonnanceur : libération des graphes retirés](P1-coeur-du-moteur/154-ordonnanceur-liberation-des-graphes-retires) | ✅ |
+| 96 | [Scènes : preuves par essais](P1-coeur-du-moteur/155-scenes-preuves-par-essais) | ✅ |
+| 97 | [Ordonnanceur : écarts du contrôle](P1-coeur-du-moteur/156-ordonnanceur-ecarts-du-controle) | ✅ |
+| 98 | [Ordonnanceur : amorçage par fil](P1-coeur-du-moteur/157-ordonnanceur-amorcage-par-fil) | ✅ |
+| 99 | [Modules : amorçage par fil](P1-coeur-du-moteur/158-modules-amorcage-par-fil) | ✅ |
+| 100 | [Ordonnanceur : travaux en panique](P1-coeur-du-moteur/159-ordonnanceur-travaux-en-panique) | ✅ |
+| 101 | [Commandes : reprise en panique](P1-coeur-du-moteur/160-commandes-reprise-en-panique) | ✅ |
+| 102 | [Commandes : reprise une seule place](P1-coeur-du-moteur/161-commandes-reprise-une-seule-place) | ✅ |
+| 103 | [Ordonnanceur : arrêt et démarrage sans blocage](P1-coeur-du-moteur/162-ordonnanceur-arret-et-demarrage-sans-blocage) | ✅ |
+| 104 | [Ordonnanceur : voies en panique](P1-coeur-du-moteur/163-ordonnanceur-voies-en-panique) | ✅ |
+| 105 | [Socle : allocateur sous charge](P1-coeur-du-moteur/164-socle-allocateur-sous-charge) | ✅ |
+| 106 | [Socle : allocateur sous charge lecture de classe](P1-coeur-du-moteur/165-socle-allocateur-sous-charge-lecture-de-classe) | ✅ |
+| 107 | [Ordonnanceur : fil appelant lisible](P1-coeur-du-moteur/167-ordonnanceur-fil-appelant-lisible) | ✅ |
+| 108 | [Ordonnanceur : banc du tir de minuteur](P1-coeur-du-moteur/168-ordonnanceur-banc-du-tir-de-minuteur) | ✅ |
+| 109 | [Ordonnanceur : banc poser puis reprendre](P1-coeur-du-moteur/169-ordonnanceur-banc-poser-puis-reprendre) | ✅ |
+| 110 | [Commandes : réveil du service](P1-coeur-du-moteur/170-commandes-reveil-du-service) | ✅ |
+| 111 | [Commandes : abonnement aux événements](P1-coeur-du-moteur/171-commandes-abonnement-aux-evenements) | ✅ |
+| 112 | [Socle : allocateur pression mémoire Apple](P1-coeur-du-moteur/173-socle-allocateur-pression-memoire-apple) | ✅ |
+| 113 | [Monde : valeurs en dur première moitié](P1-coeur-du-moteur/174-monde-valeurs-en-dur-premiere-moitie) | ✅ |
+| 114 | [Monde : valeurs en dur seconde moitié](P1-coeur-du-moteur/175-monde-valeurs-en-dur-seconde-moitie) | ✅ |
+| 115 | [Boucle d'image : valeurs en dur](P1-coeur-du-moteur/176-boucle-d-image-valeurs-en-dur) | ✅ |
+| 116 | [Scènes : valeurs en dur](P1-coeur-du-moteur/177-scenes-valeurs-en-dur) | ✅ |
+| 117 | [Socle : valeurs en dur du projet](P1-coeur-du-moteur/178-socle-valeurs-en-dur-du-projet) | ✅ |
+| 118 | [Outillage : valeurs en dur des outils](P1-coeur-du-moteur/179-outillage-valeurs-en-dur-des-outils) | ✅ |
+| 119 | [Outillage : build bornes des réglages](P1-coeur-du-moteur/180-outillage-build-bornes-des-reglages) | ✅ |
+| 120 | [Monde : motifs préparés à la compilation](P1-coeur-du-moteur/181-monde-motifs-prepares-a-la-compilation) | ✅ |
+| 121 | [Outillage : valeurs en dur des exemples](P1-coeur-du-moteur/182-outillage-valeurs-en-dur-des-exemples) | ✅ |
+| 122 | [Socle : allocateur option par cible](P1-coeur-du-moteur/183-socle-allocateur-option-par-cible) | ✅ |
+| 123 | [Outillage : lancer un banc](P1-coeur-du-moteur/184-outillage-lancer-un-banc) | ✅ |
+| 124 | [Boucle d'image : service sans boucle à vide](P1-coeur-du-moteur/190-boucle-d-image-service-sans-boucle-a-vide) | ✅ |
+| 125 | [Outillage : verrous de fichier rendus](P1-coeur-du-moteur/197-outillage-verrous-de-fichier-rendus) | ✅ |
+| 126 | [Monde : variantes par nom](P1-coeur-du-moteur/198-monde-variantes-par-nom) | ✅ |
+| 127 | [Socle : manifestes et nouvelles crates](P1-coeur-du-moteur/199-socle-manifestes-et-nouvelles-crates) | ✅ |
+| 128 | [Socle : dépendances communes](P1-coeur-du-moteur/200-socle-dependances-communes) | ✅ |
+| 129 | [Socle : identifiants et temps](P1-coeur-du-moteur/201-socle-identifiants-et-temps) | ✅ |
+| 130 | [Socle : types de maths](P1-coeur-du-moteur/202-socle-types-de-maths) | ✅ |
+| 131 | [Socle : allocateur et arènes](P1-coeur-du-moteur/203-socle-allocateur-et-arenes) | ✅ |
+| 132 | [Socle : collections](P1-coeur-du-moteur/204-socle-collections) | ✅ |
+| 133 | [Socle : journal](P1-coeur-du-moteur/205-socle-journal) | ✅ |
+| 134 | [Socle : modules](P1-coeur-du-moteur/206-socle-modules) | ✅ |
+| 135 | [Socle : porte des commandes des modules](P1-coeur-du-moteur/207-socle-porte-des-commandes-des-modules) | ✅ |
+| 136 | [Modules : garde](P1-coeur-du-moteur/208-modules-garde) | ✅ |
+| 137 | [Boucle d'image : essai service au repos](P1-coeur-du-moteur/209-boucle-d-image-essai-service-au-repos) | ✅ |
+| 138 | [Boucle d'image : journal du réveil de l'hôte](P1-coeur-du-moteur/210-boucle-d-image-journal-du-reveil-de-l-hote) | ✅ |
+| 139 | [Socle : façade réglages et MCP](P1-coeur-du-moteur/213-socle-facade-reglages-et-mcp) | ✅ |
+| 140 | [Socle : reste de la façade](P1-coeur-du-moteur/214-socle-reste-de-la-facade) | ✅ |
+| 141 | [Socle : crate projet](P1-coeur-du-moteur/216-socle-crate-projet) | ✅ |
+| 142 | [Outillage : sept passes](P1-coeur-du-moteur/218-outillage-sept-passes) | ✅ |
+| 143 | [Outillage : contrôles de structure](P1-coeur-du-moteur/219-outillage-controles-de-structure) | ✅ |
+| 144 | [Outillage : lanceur de bancs](P1-coeur-du-moteur/220-outillage-lanceur-de-bancs) | ✅ |
+| 145 | [Outillage : commandes de développement](P1-coeur-du-moteur/221-outillage-commandes-de-developpement) | ✅ |
+| 146 | [Outillage : conformité en Rust](P1-coeur-du-moteur/222-outillage-conformite-en-rust) | ✅ |
+| 147 | [Commandes : registre et files](P1-coeur-du-moteur/225-commandes-registre-et-files) | ✅ |
+| 148 | [Commandes : macros de déclaration](P1-coeur-du-moteur/226-commandes-macros-de-declaration) | ✅ |
+| 149 | [Commandes : liaison locale](P1-coeur-du-moteur/227-commandes-liaison-locale) | ✅ |
+| 150 | [Socle : réglages écriture réservée aux admins](P1-coeur-du-moteur/228-socle-reglages-ecriture-reservee-aux-admins) | ✅ |
+| 151 | [Commandes : sources des appels](P1-coeur-du-moteur/230-commandes-sources-des-appels) | ✅ |
+| 152 | [Commandes : serveur MCP](P1-coeur-du-moteur/231-commandes-serveur-mcp) | ✅ |
+| 153 | [Commandes : hôte MCP intégré](P1-coeur-du-moteur/232-commandes-hote-mcp-integre) | ✅ |
+| 154 | [Commandes : vraie attente MCP](P1-coeur-du-moteur/233-commandes-vraie-attente-mcp) | ✅ |
+| 155 | [Commandes : événements pour agents MCP](P1-coeur-du-moteur/234-commandes-evenements-pour-agents-mcp) | ✅ |
+| 156 | [Commandes : clés de requête gardées](P1-coeur-du-moteur/235-commandes-cles-de-requete-gardees) | ✅ |
+| 157 | [Commandes : clés de requête uniques](P1-coeur-du-moteur/236-commandes-cles-de-requete-uniques) | ✅ |
+| 158 | [Commandes : UTCP](P1-coeur-du-moteur/237-commandes-utcp) | ✅ |
+| 159 | [Commandes : terminal et manuel](P1-coeur-du-moteur/238-commandes-terminal-et-manuel) | ✅ |
+| 160 | [Commandes : table de synonymes](P1-coeur-du-moteur/242-commandes-table-de-synonymes) | ✅ |
+| 161 | [Commandes : synonymes complets](P1-coeur-du-moteur/243-commandes-synonymes-completes) | ✅ |
+| 162 | [Commandes : état des commandes globales](P1-coeur-du-moteur/244-commandes-etat-des-commandes-globales) | ✅ |
+| 163 | [Commandes : frontière vue par la boucle](P1-coeur-du-moteur/245-commandes-frontiere-vue-par-la-boucle) | ✅ |
+| 164 | [Commandes : changements de joueurs](P1-coeur-du-moteur/246-commandes-changements-de-joueurs) | ✅ |
+| 165 | [Commandes : demandes de la boucle](P1-coeur-du-moteur/247-commandes-demandes-de-la-boucle) | ✅ |
+| 166 | [Commandes : fichiers de commandes](P1-coeur-du-moteur/248-commandes-fichiers-de-commandes) | ✅ |
+| 167 | [Outillage : exemple simulation P1](P1-coeur-du-moteur/250-outillage-exemple-simulation-p1) | ✅ |
+| 168 | [Socle : ordonnanceur et conducteur](P1-coeur-du-moteur/251-socle-ordonnanceur-et-conducteur) | ✅ |
+| 169 | [Boucle d'image : pistes appariées options de crates](P1-coeur-du-moteur/252-boucle-d-image-pistes-appariees-options-de-crates) | ✅ |
+| 170 | [Boucle d'image : pause d'un groupe](P1-coeur-du-moteur/253-boucle-d-image-pause-d-un-groupe) | ✅ |
+| 171 | [Monde : systèmes et accès](P1-coeur-du-moteur/256-monde-systemes-et-acces) | ✅ |
+| 172 | [Carte graphique : pont Metal appareil et files](P2-fenetre-carte-graphique-et-affichage/257-carte-graphique-pont-metal-appareil-et-files) | ✅ |
+| 173 | [Carte graphique : pont Metal empreinte de l'appareil](P2-fenetre-carte-graphique-et-affichage/258-carte-graphique-pont-metal-empreinte-de-l-appareil) | ✅ |
+| 174 | [Carte graphique : pont Metal boutons de fenêtre](P2-fenetre-carte-graphique-et-affichage/259-carte-graphique-pont-metal-boutons-de-fenetre) | ✅ |
+| 175 | [Carte graphique : pont Metal plein écran](P2-fenetre-carte-graphique-et-affichage/260-carte-graphique-pont-metal-plein-ecran) | ✅ |
+| 176 | [Carte graphique : pont Metal opacité de fenêtre](P2-fenetre-carte-graphique-et-affichage/261-carte-graphique-pont-metal-opacite-de-fenetre) | ✅ |
+| 177 | [Carte graphique : pont Metal mémoire GPU](P2-fenetre-carte-graphique-et-affichage/262-carte-graphique-pont-metal-memoire-gpu) | ✅ |
+| 178 | [Carte graphique : pont Metal transactions](P2-fenetre-carte-graphique-et-affichage/263-carte-graphique-pont-metal-transactions) | ✅ |
+| 179 | [Carte graphique : pont Metal surface d'affichage](P2-fenetre-carte-graphique-et-affichage/264-carte-graphique-pont-metal-surface-d-affichage) | ✅ |
+| 180 | [Carte graphique : pont Metal images](P2-fenetre-carte-graphique-et-affichage/265-carte-graphique-pont-metal-images) | ✅ |
+| 181 | [Carte graphique : module et choix de l'appareil](P2-fenetre-carte-graphique-et-affichage/266-carte-graphique-module-et-choix-de-l-appareil) | ✅ |
+| 182 | [Affichage : événements clavier et souris](P2-fenetre-carte-graphique-et-affichage/267-affichage-evenements-clavier-souris) | ✅ |
+| 183 | [Boucle d'image : demande d'image](P2-fenetre-carte-graphique-et-affichage/268-boucle-d-image-demande-d-image) | ✅ |
+| 184 | [Carte graphique : ressources](P2-fenetre-carte-graphique-et-affichage/269-carte-graphique-ressources) | ✅ |
+| 185 | [Affichage : avis fenêtres et écrans](P2-fenetre-carte-graphique-et-affichage/270-affichage-avis-fenetres-et-ecrans) | ✅ |
+| 186 | [Carte graphique : files de commandes](P2-fenetre-carte-graphique-et-affichage/271-carte-graphique-files-de-commandes) | ✅ |
+| 187 | [Socle : façade fil principal](P2-fenetre-carte-graphique-et-affichage/272-socle-facade-fil-principal) | ✅ |
+| 188 | [Carte graphique : présentation des images](P2-fenetre-carte-graphique-et-affichage/273-carte-graphique-presentation-des-images) | ✅ |
+| 189 | [Affichage : fenêtre ouverture et événements](P2-fenetre-carte-graphique-et-affichage/274-affichage-fenetre-ouverture-et-evenements) | ✅ |
+| 190 | [Carte graphique : images de présentation](P2-fenetre-carte-graphique-et-affichage/275-carte-graphique-images-de-presentation) | ✅ |
+| 191 | [Carte graphique : Metal accords d'appareil](P2-fenetre-carte-graphique-et-affichage/276-carte-graphique-metal-accords-d-appareil) | ✅ |
+| 192 | [Carte graphique : pont Metal copies](P2-fenetre-carte-graphique-et-affichage/277-carte-graphique-pont-metal-copies) | ✅ |
+| 193 | [Carte graphique : Metal appareil et présentation](P2-fenetre-carte-graphique-et-affichage/278-carte-graphique-metal-appareil-et-presentation) | ✅ |
+| 194 | [Boucle d'image : étages en marche](P2-fenetre-carte-graphique-et-affichage/279-boucle-d-image-etages-en-marche) | ✅ |
+| 195 | [Carte graphique : porte de l'image](P2-fenetre-carte-graphique-et-affichage/280-carte-graphique-porte-de-l-image) | ✅ |
+| 196 | [Affichage : première image à l'écran](P2-fenetre-carte-graphique-et-affichage/281-affichage-premiere-image-a-l-ecran) | ✅ |
+| 197 | [Affichage : exemple fenêtre qui s'affiche](P2-fenetre-carte-graphique-et-affichage/282-affichage-exemple-fenetre-qui-s-affiche) | ✅ |
+| 198 | [Commandes : appel local](P2-fenetre-carte-graphique-et-affichage/283-commandes-appel-local) | ✅ |
+| 199 | [Commandes : source locale](P2-fenetre-carte-graphique-et-affichage/284-commandes-source-locale) | ✅ |
+| 200 | [Socle : piste du programme](P2-fenetre-carte-graphique-et-affichage/285-socle-piste-du-programme) | ✅ |
+| 201 | [Affichage : calibreur aperçu de l'interface](P2-fenetre-carte-graphique-et-affichage/286-affichage-calibreur-apercu-de-l-interface) | ✅ |
+| 202 | [Carte graphique : image acquise comme cible](P2-fenetre-carte-graphique-et-affichage/297-carte-graphique-image-acquise-comme-cible) | ✅ |
+| 203 | [Carte graphique : pont Metal image comme cible](P2-fenetre-carte-graphique-et-affichage/298-carte-graphique-pont-metal-image-comme-cible) | ✅ |
+| 204 | [Affichage : casque d'Apple visionOS](P2-fenetre-carte-graphique-et-affichage/314-affichage-casque-d-apple-visionos) | ✅ |
+| 205 | [Modules : réouverture](P2-fenetre-carte-graphique-et-affichage/319-modules-reouverture) | ✅ |
+| 206 | [Outillage : contrôle Metal cibles téléphone](P2-fenetre-carte-graphique-et-affichage/323-outillage-controle-metal-cibles-telephone) | ✅ |
+| 207 | [Graphe de rendu : passes et pipelines](P3-rendu-3d-editeur-et-personnages/325-graphe-de-rendu-passes-et-pipelines) | ✅ |
+| 208 | [Socle : travail de fond des modules](P3-rendu-3d-editeur-et-personnages/326-socle-travail-de-fond-des-modules) | ✅ |
+| 209 | [Socle : lancements ponctuels](P3-rendu-3d-editeur-et-personnages/327-socle-lancements-ponctuels) | ✅ |
+| 210 | [Socle : porte de chargement](P3-rendu-3d-editeur-et-personnages/328-socle-porte-de-chargement) | ✅ |
+| 211 | [Carte graphique : pipelines création en fond](P3-rendu-3d-editeur-et-personnages/329-carte-graphique-pipelines-creation-en-fond) | ✅ |
+| 212 | [Shaders : pipelines au chargement](P3-rendu-3d-editeur-et-personnages/330-shaders-pipelines-au-chargement) | ✅ |
+| 213 | [Carte graphique : Metal dessin et calcul](P3-rendu-3d-editeur-et-personnages/331-carte-graphique-metal-dessin-et-calcul) | ✅ |
+| 214 | [Modules : porte de chargement](P3-rendu-3d-editeur-et-personnages/334-modules-porte-de-chargement) | ✅ |
+| 215 | [Monde : retour en arrière exact du monde](P1-coeur-du-moteur/340-monde-retour-en-arriere-exact-du-monde) | ✅ |
+| 216 | [Boucle d'image : publication sans allocation](P1-coeur-du-moteur/341-boucle-d-image-publication-sans-allocation) | ✅ |
+| 217 | [Boucle d'image : joueur zéro](P1-coeur-du-moteur/342-boucle-d-image-joueur-zero) | ✅ |
+| 218 | [Boucle d'image : reste de la piste principale](P1-coeur-du-moteur/343-boucle-d-image-reste-de-la-piste-principale) | ✅ |
+| 219 | [Carte graphique : vie des pipelines](P3-rendu-3d-editeur-et-personnages/344-carte-graphique-vie-des-pipelines) | ✅ |
+| 220 | [Éditeur : vitesse de réaction](P3-rendu-3d-editeur-et-personnages/347-editeur-vitesse-de-reaction) | ✅ |
+| 221 | [Éditeur : geste sans allocation](P3-rendu-3d-editeur-et-personnages/348-editeur-geste-sans-allocation) | ✅ |
+| 222 | [Éditeur : commandes](P3-rendu-3d-editeur-et-personnages/349-editeur-commandes) | ✅ |
+| 223 | [Éditeur : lien avec le moteur](P3-rendu-3d-editeur-et-personnages/350-editeur-lien-avec-le-moteur) | ✅ |
+| 224 | [Éditeur : auto-essai hors du livré](P3-rendu-3d-editeur-et-personnages/353-editeur-auto-essai-hors-du-livre) | ✅ |
+| 225 | [Éditeur : ouvrir un projet](P3-rendu-3d-editeur-et-personnages/362-editeur-ouvrir-un-projet) | ✅ |
+| 226 | [Éditeur : grille sans bruit](P3-rendu-3d-editeur-et-personnages/363-editeur-grille-sans-bruit) | ✅ |
+| 227 | [Éditeur : grille propre (abandonnée)](P3-rendu-3d-editeur-et-personnages/364-editeur-grille-propre) | ✅ |
+| 228 | [Outillage : ancien statut retiré](P1-coeur-du-moteur/368-outillage-statut-amende-retire) | ✅ |
+| 229 | [Boucle d'image : limite des pistes changée en marche](P1-coeur-du-moteur/377-boucle-d-image-limite-des-pistes-en-marche) | ⬜ |
+| 230 | [Commandes : rejeu daté sur toutes les pistes](P1-coeur-du-moteur/378-commandes-rejeu-date-par-piste) | ⬜ |
+| 231 | [Boucle d'image : le rejeu attend l'action du pas](P1-coeur-du-moteur/379-boucle-d-image-rejeu-attend-son-action) | ⬜ |
+| 232 | [Boucle d'image : mesure du retard du réveil](P1-coeur-du-moteur/380-boucle-d-image-mesure-du-reveil) | ⬜ |
+| 233 | [Boucle d'image : réveil à l'instant juste](P1-coeur-du-moteur/381-boucle-d-image-reveil-precis) | ⬜ |
+| 234 | [Shaders : banc chaîne vers Metal](P3-rendu-3d-editeur-et-personnages/324-shaders-banc-chaine-vers-metal) | ⬜ |
+| 235 | [Shaders : Slang compilés pour Metal](P3-rendu-3d-editeur-et-personnages/332-shaders-slang-compiles-pour-metal) | ⬜ |
+| 236 | [Graphe de rendu : sortie](P3-rendu-3d-editeur-et-personnages/345-graphe-de-rendu-sortie) | ⬜ |
+| 237 | [Affichage : passe finale en SDR](P3-rendu-3d-editeur-et-personnages/335-affichage-passe-finale-en-sdr) | ⬜ |
+| 238 | [Rendu : première image 3D](P3-rendu-3d-editeur-et-personnages/336-rendu-premiere-image-3d) | ⬜ |
+| 239 | [Carte graphique : noyaux somme préfixe et tri](P3-rendu-3d-editeur-et-personnages/333-carte-graphique-noyaux-somme-prefixe-et-tri) | ⬜ |
+| 240 | [Rendu de base, deuxième partie](P3-rendu-3d-editeur-et-personnages/346-rendu-de-base-deuxieme-partie) | ⬜ |
+| 241 | [Scènes : commandes et module](P1-coeur-du-moteur/119-scenes-commandes-et-module) | ⬜ |
+| 242 | [Éditeur : fenêtre principale](P3-rendu-3d-editeur-et-personnages/356-editeur-fenetre-principale) | ⬜ |
+| 243 | [Éditeur : boutons du système](P3-rendu-3d-editeur-et-personnages/357-editeur-boutons-du-systeme) | ⬜ |
+| 244 | [Éditeur : services du système](P3-rendu-3d-editeur-et-personnages/358-editeur-services-du-systeme) | ⬜ |
+| 245 | [Éditeur : affichage](P3-rendu-3d-editeur-et-personnages/359-editeur-affichage) | ⬜ |
+| 246 | [Éditeur : vue du rendu](P3-rendu-3d-editeur-et-personnages/360-editeur-vue-du-rendu) | ⬜ |
+| 247 | [Éditeur : sélection et inspecteur](P3-rendu-3d-editeur-et-personnages/361-editeur-selection-et-inspecteur) | ⬜ |
+| 248 | [Commandes pour le monde](P1-coeur-du-moteur/069-commandes-pour-le-monde) | ⬜ |
+| 249 | [Monde : retour en arrière, deuxième partie](P1-coeur-du-moteur/249-monde-retour-en-arriere-ordre-des-lots) | ⬜ |
+| 250 | [Monde : valeurs des commandes du monde](P1-coeur-du-moteur/067-monde-valeurs-des-commandes-du-monde) | ⬜ |
+| 251 | [Monde : photo du monde pour le retour en arrière](P1-coeur-du-moteur/382-monde-photo-du-monde-par-archetype) | ⬜ |
+| 252 | [Boucle d'image : retour en arrière](P1-coeur-du-moteur/094-boucle-d-image-retour-en-arriere) | ⬜ |
+| 253 | [Monde : fenêtre de rangs](P1-coeur-du-moteur/077-monde-fenetre-de-rangs) | ⬜ |
+| 254 | [Boucle d'image : nœud parallèle](P1-coeur-du-moteur/096-boucle-d-image-noeud-parallele) | ⬜ |
+| 255 | [Boucle d'image : table des systèmes](P1-coeur-du-moteur/097-boucle-d-image-table-des-systemes) | ⬜ |
+| 256 | [Boucle d'image : mondes prêtés](P1-coeur-du-moteur/098-boucle-d-image-mondes-pretes) | ⬜ |
+| 257 | [Boucle d'image : regel des types](P1-coeur-du-moteur/099-boucle-d-image-regel-des-types) | ⬜ |
+| 258 | [Boucle d'image : étalonnage de la photo](P1-coeur-du-moteur/100-boucle-d-image-etalonnage-de-la-photo) | ⬜ |
+| 259 | [Boucle d'image : service par piste](P1-coeur-du-moteur/191-boucle-d-image-service-par-piste) | ⬜ |
+| 260 | [Socle : réglages intégration sur l'exemple](P1-coeur-du-moteur/107-socle-reglages-integration-sur-l-exemple) | ⬜ |
+| 261 | [Socle : réglages retours des commandes](P1-coeur-du-moteur/187-socle-reglages-retours-des-commandes) | ⬜ |
+| 262 | [Socle : réglages borne lue sur l'appareil](P1-coeur-du-moteur/215-socle-reglages-borne-lue-sur-l-appareil) | ⬜ |
+| 263 | [Scènes : projection incrémentale](P1-coeur-du-moteur/116-scenes-projection-incrementale) | ⬜ |
+| 264 | [Scènes : fusion à trois voies](P1-coeur-du-moteur/122-scenes-fusion-a-trois-voies) | ⬜ |
+| 265 | [Ordonnanceur : destructeurs en panique](P1-coeur-du-moteur/166-ordonnanceur-destructeurs-en-panique) | ⬜ |
+| 266 | [Socle : étalonnage du chronomètre hors démarrage](P1-coeur-du-moteur/172-socle-etalonnage-du-chronometre-hors-demarrage) | ⬜ |
+| 267 | [Commandes : l'arrêt garde le travail non enregistré](P1-coeur-du-moteur/188-commandes-arret-garde-le-travail-non-enregistre) | ⬜ |
+| 268 | [Socle : commandes de mémoire](P1-coeur-du-moteur/189-socle-commandes-de-memoire) | ⬜ |
+| 269 | [Commandes : destruction annulable](P1-coeur-du-moteur/186-commandes-destruction-annulable) | ⬜ |
+| 270 | [Commandes : plan de confirmation](P1-coeur-du-moteur/229-commandes-plan-de-confirmation) | ⬜ |
+| 271 | [Commandes : parité des outils](P1-coeur-du-moteur/239-commandes-parite-des-outils) | ⬜ |
+| 272 | [Commandes : essai de bout en bout](P1-coeur-du-moteur/240-commandes-essai-de-bout-en-bout) | ⬜ |
+| 273 | [Modules : copies des modules](P1-coeur-du-moteur/211-modules-copies-des-modules) | ⬜ |
+| 274 | [Socle : horloge comptée](P1-coeur-du-moteur/212-socle-horloge-comptee) | ⬜ |
+| 275 | [Outillage : faits d'essai communs](P1-coeur-du-moteur/185-outillage-faits-d-essai-communs) | ⬜ |
+| 276 | [Socle : profilage enregistreur de traces](P1-coeur-du-moteur/192-socle-profilage-enregistreur-de-traces) | ⬜ |
+| 277 | [Outillage : build liaison dynamique](P1-coeur-du-moteur/193-outillage-build-liaison-dynamique) | ⬜ |
+| 278 | [Outillage : contrôle dépendances publiques](P1-coeur-du-moteur/195-outillage-controle-dependances-publiques) | ⬜ |
+| 279 | [Outillage : étape présence des modules](P1-coeur-du-moteur/223-outillage-etape-presence-des-modules) | ⬜ |
+| 280 | [Outillage : étape options multijoueur](P1-coeur-du-moteur/224-outillage-etape-options-multijoueur) | ⬜ |
+| 281 | [Outillage : identité entre architectures](P1-coeur-du-moteur/254-outillage-identite-entre-architectures) | ⬜ |
+| 282 | [Monde : clé de cellule sur 128 bits](P1-coeur-du-moteur/255-monde-cle-de-cellule-sur-128-bits) | ⬜ |
+| 283 | [Affichage : calibreur réglages appliqués aussitôt](P2-fenetre-carte-graphique-et-affichage/287-affichage-calibreur-reglages-appliques-aussitot) | ⬜ |
+| 284 | [Affichage : mires d'essai](P2-fenetre-carte-graphique-et-affichage/383-affichage-mires-d-essai) | ⬜ |
+| 285 | [Boucle d'image : calage des images](P2-fenetre-carte-graphique-et-affichage/289-boucle-d-image-calage-des-images) | ⬜ |
+| 286 | [Boucle d'image : accroche des entrées](P2-fenetre-carte-graphique-et-affichage/290-boucle-d-image-accroche-des-entrees) | ⬜ |
+| 287 | [Boucle d'image : présentation tardive](P2-fenetre-carte-graphique-et-affichage/291-boucle-d-image-presentation-tardive) | ⬜ |
+| 288 | [Affichage : rythme et redessin à la demande](P2-fenetre-carte-graphique-et-affichage/292-affichage-rythme-et-redessin-a-la-demande) | ⬜ |
+| 289 | [Affichage : marqueurs et latence](P2-fenetre-carte-graphique-et-affichage/293-affichage-marqueurs-et-latence) | ⬜ |
+| 290 | [Commandes : puits d'actions](P2-fenetre-carte-graphique-et-affichage/318-commandes-puits-d-actions) | ⬜ |
+| 291 | [Affichage : entrées carte et échantillonnage](P2-fenetre-carte-graphique-et-affichage/302-affichage-entrees-carte-et-echantillonnage) | ⬜ |
+| 292 | [Affichage : entrées manettes par gilrs](P2-fenetre-carte-graphique-et-affichage/303-affichage-entrees-manettes-par-gilrs) | ⬜ |
+| 293 | [Affichage : entrées manettes natives Windows](P2-fenetre-carte-graphique-et-affichage/304-affichage-entrees-manettes-natives-windows) | ⬜ |
+| 294 | [Affichage : exemple caméra lue au début de l'image](P2-fenetre-carte-graphique-et-affichage/306-affichage-exemple-camera-lue-au-debut-de-l-image) | ⬜ |
+| 295 | [Affichage : bancs latence garde contre sans garde](P2-fenetre-carte-graphique-et-affichage/315-affichage-bancs-latence-garde-contre-sans-garde) | ⬜ |
+| 296 | [Affichage : bancs cadence entrées et présentation](P2-fenetre-carte-graphique-et-affichage/316-affichage-bancs-cadence-entrees-et-presentation) | ⬜ |
+| 297 | [Carte graphique : diagnostic et réouverture de l'appareil](P2-fenetre-carte-graphique-et-affichage/294-carte-graphique-diagnostic-et-reouverture-de-l-appareil) | ⬜ |
+| 298 | [Carte graphique : manuel](P2-fenetre-carte-graphique-et-affichage/384-carte-graphique-manuel) | ⬜ |
+| 299 | [Carte graphique : pont Vulkan, première partie](P2-fenetre-carte-graphique-et-affichage/385-carte-graphique-pont-vulkan-premiere-partie) | ⬜ |
+| 300 | [Carte graphique : Vulkan premier jeu](P2-fenetre-carte-graphique-et-affichage/295-carte-graphique-vulkan-premier-jeu) | ⬜ |
+| 301 | [Carte graphique : pont Vulkan, deuxième partie](P2-fenetre-carte-graphique-et-affichage/386-carte-graphique-pont-vulkan-deuxieme-partie) | ⬜ |
+| 302 | [Carte graphique : Vulkan, suite](P2-fenetre-carte-graphique-et-affichage/387-carte-graphique-vulkan-suite) | ⬜ |
+| 303 | [Carte graphique : pont Direct3D 12, première partie](P2-fenetre-carte-graphique-et-affichage/388-carte-graphique-pont-d3d12-premiere-partie) | ⬜ |
+| 304 | [Carte graphique : Direct3D 12 premier jeu](P2-fenetre-carte-graphique-et-affichage/296-carte-graphique-d3d12-premier-jeu) | ⬜ |
+| 305 | [Carte graphique : pont Direct3D 12, deuxième partie](P2-fenetre-carte-graphique-et-affichage/389-carte-graphique-pont-d3d12-deuxieme-partie) | ⬜ |
+| 306 | [Carte graphique : Direct3D 12, suite](P2-fenetre-carte-graphique-et-affichage/390-carte-graphique-d3d12-suite) | ⬜ |
+| 307 | [Carte graphique : pont Metal, deuxième partie](P2-fenetre-carte-graphique-et-affichage/391-carte-graphique-pont-metal-deuxieme-partie) | ⬜ |
+| 308 | [Carte graphique : Metal chemin de composition](P2-fenetre-carte-graphique-et-affichage/299-carte-graphique-metal-chemin-de-composition) | ⬜ |
+| 309 | [Affichage : fenêtre plateformes prises en charge](P2-fenetre-carte-graphique-et-affichage/305-affichage-fenetre-plateformes-prises-en-charge) | ⬜ |
+| 310 | [Affichage : caméra reprojection HDR](P2-fenetre-carte-graphique-et-affichage/300-affichage-camera-reprojection-hdr) | ⬜ |
+| 311 | [Affichage : manuel de l'utilisateur](P2-fenetre-carte-graphique-et-affichage/301-affichage-manuel-de-l-utilisateur) | ⬜ |
+| 312 | [Affichage : exemple rendu minimal sans liaison](P2-fenetre-carte-graphique-et-affichage/307-affichage-exemple-rendu-minimal-sans-liaison) | ⬜ |
+| 313 | [Affichage : bancs caméra relue avant soumission](P2-fenetre-carte-graphique-et-affichage/317-affichage-bancs-camera-relue-avant-soumission) | ⬜ |
+| 314 | [Affichage : pont Windows vers le système](P2-fenetre-carte-graphique-et-affichage/309-affichage-pont-windows-vers-le-systeme) | ⬜ |
+| 315 | [Affichage : pont Apple vers le système](P2-fenetre-carte-graphique-et-affichage/310-affichage-pont-apple-vers-le-systeme) | ⬜ |
+| 316 | [Affichage : pont Android vers le système](P2-fenetre-carte-graphique-et-affichage/311-affichage-pont-android-vers-le-systeme) | ⬜ |
+| 317 | [Affichage : basse latence outils des fabricants](P2-fenetre-carte-graphique-et-affichage/308-affichage-basse-latence-outils-des-fabricants) | ⬜ |
+| 318 | [Affichage : pont OpenXR chargeur et instance](P2-fenetre-carte-graphique-et-affichage/312-affichage-pont-openxr-chargeur-et-instance) | ⬜ |
+| 319 | [Carte graphique : Vulkan pont réalité étendue](P2-fenetre-carte-graphique-et-affichage/320-carte-graphique-vulkan-pont-realite-etendue) | ⬜ |
+| 320 | [Carte graphique : Direct3D 12 pont réalité étendue](P2-fenetre-carte-graphique-et-affichage/321-carte-graphique-d3d12-pont-realite-etendue) | ⬜ |
+| 321 | [Carte graphique : pont Metal réalité étendue](P2-fenetre-carte-graphique-et-affichage/322-carte-graphique-pont-metal-realite-etendue) | ⬜ |
+| 322 | [Affichage : casque module OpenXR](P2-fenetre-carte-graphique-et-affichage/313-affichage-casque-module-openxr) | ⬜ |
+| 323 | [Graphe de rendu : accord des pipelines](P3-rendu-3d-editeur-et-personnages/337-graphe-de-rendu-accord-des-pipelines) | ⬜ |
+| 324 | [Outillage : lancer avec la clé machine](P3-rendu-3d-editeur-et-personnages/338-outillage-lancer-avec-la-cle-machine) | ⬜ |
+| 325 | [Carte graphique : Metal compilation concurrente](P3-rendu-3d-editeur-et-personnages/339-carte-graphique-metal-compilation-concurrente) | ⬜ |
+| 326 | [Éditeur : cadence d'affichage](P3-rendu-3d-editeur-et-personnages/351-editeur-cadence-d-affichage) | ⬜ |
+| 327 | [Éditeur : sans fenêtre](P3-rendu-3d-editeur-et-personnages/352-editeur-sans-fenetre) | ⬜ |
+| 328 | [Éditeur : disposition des panneaux](P3-rendu-3d-editeur-et-personnages/354-editeur-disposition-des-panneaux) | ⬜ |
+| 329 | [Éditeur : transactions](P3-rendu-3d-editeur-et-personnages/355-editeur-transactions) | ⬜ |
+| 330 | [Shaders : hasard identique partout](P3-rendu-3d-editeur-et-personnages/392-shaders-hasard-identique) | ⬜ |
+| 331 | [Rendu : image à deux tailles](P3-rendu-3d-editeur-et-personnages/393-rendu-a-deux-tailles) | ⬜ |
+| 332 | [Rendu : précisions pour le terrain](P3-rendu-3d-editeur-et-personnages/394-rendu-precisions-pour-le-terrain) | ⬜ |
+| 333 | [Monde : vue à un pas donné](P1-coeur-du-moteur/395-monde-vue-au-pas) | ⬜ |
+| 334 | [Physique : demandes au dépôt de la physique](P5-physique/396-physique-demandes-au-depot) | ⬜ |
+| 335 | [Rendu : précisions demandées entre specs](P3-rendu-3d-editeur-et-personnages/397-rendu-precisions-demandees-entre-specs) | ⬜ |
+| 336 | [Outillage : essais du projet sous Windows](P1-coeur-du-moteur/398-outillage-essais-du-projet-sous-windows) | ⬜ |
+| 337 | [Ordonnanceur : banc de mesure](P1-coeur-du-moteur/039-ordonnanceur-banc-de-mesure) | ⬜ |
+| 338 | [Monde : bancs de mesure](P1-coeur-du-moteur/074-monde-bancs-de-mesure) | ⬜ |
+| 339 | [Monde : banc des instantanés](P1-coeur-du-moteur/076-monde-banc-des-instantanes) | ⬜ |
+| 340 | [Boucle d'image : bancs de mesure](P1-coeur-du-moteur/093-boucle-d-image-bancs-de-mesure) | ⬜ |
+| 341 | [Boucle d'image : bancs resimulation](P1-coeur-du-moteur/095-boucle-d-image-bancs-resimulation) | ⬜ |
+| 342 | [Socle : réglages banc de mesure](P1-coeur-du-moteur/108-socle-reglages-banc-de-mesure) | ⬜ |
+| 343 | [Scènes : bancs de mesure](P1-coeur-du-moteur/121-scenes-bancs-de-mesure) | ⬜ |
+| 344 | [Boucle d'image : bancs image par image](P1-coeur-du-moteur/124-boucle-d-image-bancs-image-par-image) | ⬜ |
+| 345 | [Monde : bancs contention](P1-coeur-du-moteur/130-monde-bancs-contention) | ⬜ |
+| 346 | [Scènes : bancs grande maquette](P1-coeur-du-moteur/131-scenes-bancs-grande-maquette) | ⬜ |
+| 347 | [Scènes : bancs fusion de scène](P1-coeur-du-moteur/132-scenes-bancs-fusion-de-scene) | ⬜ |
+| 348 | [Monde : bancs monde à clé](P1-coeur-du-moteur/136-monde-bancs-monde-a-cle) | ⬜ |
+| 349 | [Socle : bancs panne du système](P1-coeur-du-moteur/137-socle-bancs-panne-du-systeme) | ⬜ |
+| 350 | [Socle : bancs stockage durable](P1-coeur-du-moteur/138-socle-bancs-stockage-durable) | ⬜ |
+| 351 | [Outillage : mesure recompilation dépendants](P1-coeur-du-moteur/194-outillage-mesure-recompilation-dependants) | ⬜ |
+| 352 | [Outillage : mesure cache de build partagé](P1-coeur-du-moteur/196-outillage-mesure-cache-de-build-partage) | ⬜ |
+| 353 | [Socle : bancs de mesure](P1-coeur-du-moteur/217-socle-bancs-de-mesure) | ⬜ |
+| 354 | [Commandes : banc de latence](P1-coeur-du-moteur/241-commandes-banc-de-latence) | ⬜ |
+| 355 | [Outillage : banc de l'optimisation guidée](P1-coeur-du-moteur/399-outillage-banc-optimisation-guidee) | ⬜ |
+| 356 | [Socle du moteur et réglages](P1-coeur-du-moteur/001-socle-du-moteur-et-reglages) | ⬜ |
+| 357 | [Boucle d'image](P1-coeur-du-moteur/002-boucle-d-image) | ⬜ |
+| 358 | [Monde, entités et composants](P1-coeur-du-moteur/004-monde-entites-et-composants) | ⬜ |
+| 359 | [Ordonnanceur de tâches](P1-coeur-du-moteur/005-ordonnanceur-de-taches) | ⬜ |
+| 360 | [Scènes et sauvegarde](P1-coeur-du-moteur/006-scenes-et-sauvegarde) | ⬜ |
+| 361 | [Commandes et pilotage](P1-coeur-du-moteur/007-commandes-et-pilotage) | ⬜ |
+| 362 | [Modules et compilation](P1-coeur-du-moteur/008-modules-et-compilation) | ⬜ |
+| 363 | [Carte graphique](P2-fenetre-carte-graphique-et-affichage/010-carte-graphique) | ⬜ |
+| 364 | [Affichage à l'écran et latence](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence) | ⬜ |
+| 365 | [Éditeur](P3-rendu-3d-editeur-et-personnages/009-editeur) | ⬜ |
+| 366 | [Graphe de rendu](P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu) | ⬜ |
+| 367 | [Shaders et pipelines](P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines) | ⬜ |
+| 368 | [Rendu de la scène](P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene) | ⬜ |
+| 369 | [Éclairage et matières](P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres) | ⬜ |
+| 370 | [Ombres, ciel et image](P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image) | ⬜ |
+| 371 | [Image temporelle et montée en résolution](P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution) | ⬜ |
+| 372 | [Niveaux de rendu](P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu) | ⬜ |
+| 373 | [Lumière indirecte](P3-rendu-3d-editeur-et-personnages/370-lumiere-indirecte) | ⬜ |
+| 374 | [Chargement des assets en continu](P4-assets-et-chargement/017-chargement-des-assets-en-continu) | ⬜ |
+| 375 | [Registre et préparation des assets](P4-assets-et-chargement/018-registre-et-preparation-des-assets) | ⬜ |
+| 376 | [Physique](P5-physique/027-physique) | ⬜ |
+| 377 | [Interface en jeu](P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu) | ⬜ |
+| 378 | [Animation](P6-monde-animation-audio-terrain-foules-film/019-animation) | ⬜ |
+| 379 | [Audio](P6-monde-animation-audio-terrain-foules-film/020-audio) | ⬜ |
+| 380 | [Particules](P6-monde-animation-audio-terrain-foules-film/026-particules) | ⬜ |
+| 381 | [Terrain et végétation](P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation) | ⬜ |
+| 382 | [Séquenceur et navigation](P6-monde-animation-audio-terrain-foules-film/367-sequenceur-et-navigation) | ⬜ |
+| 383 | [Cheveux et poils](P6-monde-animation-audio-terrain-foules-film/371-cheveux-et-poils) | ⬜ |
+| 384 | [Monde ouvert](P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert) | ⬜ |
+| 385 | [Personnages, navigation et foules](P6-monde-animation-audio-terrain-foules-film/373-pnj-navigation-et-foules) | ⬜ |
+| 386 | [Tissu et vêtements](P6-monde-animation-audio-terrain-foules-film/376-tissu-et-vetements) | ⬜ |
+| 387 | [Jeu livré au joueur](P7-code-de-jeu/023-jeu-livre-au-joueur) | ⬜ |
+| 388 | [Script et code de jeu](P7-code-de-jeu/029-script-et-code-de-jeu) | ⬜ |
+| 389 | [Outils de débogage](P8-editeur-complet-export-web-et-ia/365-outils-de-debogage) | ⬜ |
+| 390 | [Travail en équipe](P8-editeur-complet-export-web-et-ia/366-travail-en-equipe) | ⬜ |
+| 391 | [Export web](P8-editeur-complet-export-web-et-ia/374-export-web) | ⬜ |
+| 392 | [Réseau](P9-reseau-serveurs-et-production-virtuelle/028-reseau) | ⬜ |
+| 393 | [Géométrie à détail infini](P10-rendu-avance/021-geometrie-a-detail-infini) | ⬜ |
+| 394 | [Éclairage global](P10-rendu-avance/022-eclairage-global) | ⬜ |
+| 395 | [Ombres détaillées](P10-rendu-avance/025-ombres-detaillees) | ⬜ |
+| 396 | [Textures virtuelles](P10-rendu-avance/031-textures-virtuelles) | ⬜ |
+| 397 | [Tracé de chemins](P10-rendu-avance/375-trace-de-chemins) | ⬜ |
+| 398 | Modèles d'IA (spec à écrire) | ⬜ |
+| 399 | Serveurs (spec à écrire) | ⬜ |
+| 400 | Production virtuelle (spec à écrire) | ⬜ |
+| 401 | Configurateurs et jumeaux numériques (spec à écrire) | ⬜ |

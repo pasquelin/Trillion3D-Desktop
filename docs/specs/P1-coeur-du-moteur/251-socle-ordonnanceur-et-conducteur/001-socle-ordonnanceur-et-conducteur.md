@@ -1,7 +1,7 @@
 # 251 — `core-L7`
 
 - **Famille** : P1
-- **État** : PAS FAIT
+- **État** : FUSIONNÉ, par `core-L7a` et `core-L7b`
 - **Ce que c'est** : ordonnanceur et conducteur dans core-L7
 
 ## La ligne du plan, telle qu'écrite

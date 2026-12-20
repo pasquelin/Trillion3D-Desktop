@@ -1,7 +1,7 @@
 # 262 — `metal-pont-memoire`
 
 - **Famille** : P2
-- **État** : PAS FAIT
+- **État** : FUSIONNÉ, par `metal-L1`
 - **Ce que c'est** : P2
 
 ## La ligne du plan, telle qu'écrite
