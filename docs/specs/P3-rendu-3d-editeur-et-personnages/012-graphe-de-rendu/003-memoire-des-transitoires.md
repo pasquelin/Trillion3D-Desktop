@@ -366,8 +366,8 @@ Chaque règle porte un identifiant stable `R1.n`, cité par les autres parties.
 **R1.35** **Les objets d'une forme remplacée** sont rendus quand son propriétaire prend le nouveau graphe ;
     ceux d'une forme dont aucun graphe n'a été pris sont rendus dès son remplacement. Un code neuf pris
     seul garde les objets de la forme en place : le graphe qui tourne s'en sert encore, même si une autre
-    forme arrive avant que le propriétaire prenne un graphe ;
-    les tas d'un réservoir remplacé, quand toutes les sorties de l'appareil ont pris un graphe lié aux
+    forme arrive avant que le propriétaire prenne un graphe.
+    Les tas d'un réservoir remplacé sont rendus quand toutes les sorties de l'appareil ont pris un graphe lié aux
     tas en place. Avec la portée `image`, chaque sortie a ses tas, grandis seulement au besoin. Un refus
     rend tout ce que l'essai avait fait ; l'essai (clé et génération du réservoir) est noté, réussi ou
     non. La fin du module rend tout (sorties, tas, texture neutre). Une pression de mémoire
