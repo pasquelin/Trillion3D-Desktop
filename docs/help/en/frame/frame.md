@@ -615,7 +615,9 @@ memory of the stores and of the world, when the trim asks them, goes to that wor
   store is walked once per trim. Where the nodes do not run (memory given back never returns to
   the system, a graph of service without them, or a lot that failed before every node ended its
   store), it walks the stores of columns itself and gives back what passes the memory budget.
-  The batch frees none of this memory, nor that of the stores: a background worker does, so the
+  The batch frees none of this memory, nor that of the stores, except the end of a list cut in
+  place (above half of its block): when the allocator is not mimalloc, the batch gives that end
+  back in the lot. Apart from that, a background worker does, so the
   steps of the track do not wait for it. The memory goes down once that worker has run.
 - **The free slots of its ring.** The lanes of a slot keep the room of the largest lot they
   held. A trim keeps `frame.pipeline.trim_keep_permille` thousandths of the need of the last lot

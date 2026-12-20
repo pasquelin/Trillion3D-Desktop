@@ -390,8 +390,11 @@ room they need.
 
 No command trims a batch by itself: a batch belongs to the code of your game, and has no
 name or handle the engine could reach. Call `batch.trim` where the engine asks your code to
-give memory back: in the step `trim` of your module, or in the `trim` of the resource that
-holds the batch. Then `memory.trim`, and a trim set off by the pressure of memory, reach it:
+give memory back: in the step `trim` of your module, or in the `trim` hook of the resource that
+holds the batch. The step `trim` of a module receives no `RoomToFree`: in that case, the module
+makes its own `RoomToFree`, passes it to `batch.trim`, then drops it. The memory is then freed
+in the lot of the service, not outside it (issue #51 covers this point). The hook of the
+resource is the way that frees outside the lot. Then `memory.trim`, and a trim set off by the pressure of memory, reach it:
 
 ```rust
 struct Shots {
