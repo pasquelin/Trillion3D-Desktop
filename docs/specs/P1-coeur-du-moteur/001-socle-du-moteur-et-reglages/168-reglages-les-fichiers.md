@@ -335,6 +335,13 @@ fond le demande au disque avant toute lecture : `setting.file.reload`, `setting.
 migration change le fichier que le lien nomme. Le lien n'est jamais remplacé par un fichier, sauf si
 sa cible n'existe pas.
 
+**Choix du mainteneur (2026-12-20) : une écriture ne sort jamais du dossier du projet par un lien.**
+Quand la cible résolue d'un lien est hors du dossier du projet, l'écriture et la migration sont
+refusées, avant tout effet, avec un message clair qui nomme le lien et sa cible. Le fichier hors du
+projet reste intact. La raison : un projet reçu d'ailleurs peut porter un lien vers un fichier de
+l'utilisateur. L'éditeur suit déjà cette règle pour une scène. Le fichier commun à tous les projets
+n'est pas concerné : il vit dans le dossier de l'utilisateur, qui est son propre dossier.
+
 ### 3.13 Les réglages de build
 
 Un réglage de build reste un réglage : déclaré, décrit, borné, lisible par commande ; sa
