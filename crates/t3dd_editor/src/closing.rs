@@ -78,6 +78,18 @@ pub(crate) fn close_step(
     CloseStep::Exit
 }
 
+/// The close `call` (none: the window waits for a saving to ask it) once the disk did not answer in
+/// time, the scene at `point`, the last saving asked holding `asked_at`: waited for no more, and
+/// the changes of that saving left to the disk; any made since is asked about ([`close_step`]).
+pub(crate) fn late(call: Option<CloseCall>, point: Point, asked_at: Option<Point>) -> CloseCall {
+    let forgotten = call.and_then(|call| call.forgets);
+    CloseCall {
+        by: call.map_or(InvocationId::NONE, |call| call.by),
+        forgets: forgotten.filter(|held| *held == point).or(asked_at),
+        unwaited: true,
+    }
+}
+
 /// What closing the scene does first: close it at once (nothing to lose), ask the person, or save
 /// it then close it (`editor.scene_file.ask_on_close` off, as macOS does with « Ask to keep changes
 /// when closing documents » off).
@@ -142,6 +154,14 @@ pub(crate) struct Now {
     pub(crate) closing: bool,
     /// The last saving asked and not answered, by its number.
     pub(crate) last_save: Option<u64>,
+}
+
+/// How long a close waits for the disk: `notice` before the person is told of it, `most` before
+/// the editor closes without waiting.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Wait {
+    pub(crate) notice: Duration,
+    pub(crate) most: Duration,
 }
 
 /// What the window does next.
@@ -311,7 +331,11 @@ impl Leaves {
             }
             // Answered by the disk meanwhile, and still open: what is not saved is asked about.
             (true, Some(_), _) if !self.waits(now) => self.leave(Leaving::Quit, now),
-            (true, Some(_), Keep::Save) => CloseNext::Nothing,
+            // Asked to wait on: the longest wait begins again.
+            (true, Some(_), Keep::Save) => {
+                self.since = None;
+                CloseNext::Nothing
+            }
             (_, Some(leaving), Keep::Discard) => CloseNext::Leave(leaving, true),
             (false, Some(leaving), Keep::Save) => CloseNext::Save(Some(leaving)),
         }
@@ -348,29 +372,40 @@ impl Leaves {
         self.leave(leaving, now)
     }
 
-    /// Follows the wait of the close at `at`: the person is told of it once, `notice` after it
-    /// began. When the loop wakes to tell her; none once it is told, or when nothing is waited for.
-    pub(crate) fn follow_wait(
-        &mut self,
-        now: &Now,
-        at: Instant,
-        notice: Duration,
-    ) -> Option<Instant> {
+    /// Follows the wait of the close at `at`: the person is told of it once, `wait.notice` after it
+    /// began. When the loop wakes to tell her, or to close without waiting ([`Self::too_long`]);
+    /// none when nothing is waited for.
+    pub(crate) fn follow_wait(&mut self, now: &Now, at: Instant, wait: Wait) -> Option<Instant> {
         if !self.waits(now) {
             (self.since, self.told) = (None, false);
             return None;
         }
-        let due = *self.since.get_or_insert(at) + notice;
+        let since = *self.since.get_or_insert(at);
+        let last = since + wait.most;
         if self.told {
-            return None;
+            return Some(last);
         }
+        let due = since + wait.notice;
         if due > at {
-            return Some(due);
+            return Some(due.min(last));
         }
         // Told once the question has its place among those to show, whatever is shown now.
         self.ask(Leaving::QuitUnwaited);
         self.told = true;
-        None
+        Some(last)
+    }
+
+    /// Whether the close waited for the disk as long as it may at `at`, followed there
+    /// ([`Self::follow_wait`]): what waited for the saving to close the editor waits no more, the
+    /// window closes ([`CloseWindow::close_late`]).
+    fn too_long(&mut self, now: &Now, at: Instant, wait: Wait) -> bool {
+        let over = self.waits(now) && self.since.is_some_and(|since| at >= since + wait.most);
+        if over {
+            self.after_save.take_if(|(_, leaving)| leaving.quits());
+            self.asked
+                .retain(|leaving| *leaving != Leaving::QuitUnwaited);
+        }
+        over
     }
 
     /// Whether the loop must not sleep yet: a question waits to be shown, none being open
@@ -399,6 +434,9 @@ pub(crate) trait CloseWindow {
     /// Whether the close was given up since it was last read; what is held out of [`Leaves`] for it
     /// is forgotten.
     fn take_given_up(&mut self) -> bool;
+    /// The disk did not answer in time: the close asked waits for it no more, the changes made since
+    /// the last saving asked never forgotten.
+    fn close_late(&mut self);
     /// What it does of the close asked ([`close_step`]).
     fn close_step(&mut self) -> CloseStep;
     fn exit(&mut self);
@@ -406,14 +444,19 @@ pub(crate) trait CloseWindow {
 
 /// The questions of a turn of the loop, before it draws or sleeps: the wait of the close followed
 /// at `at` first, so that the question it asks is shown at this turn; then the next question shown,
-/// and the answer read. When the loop wakes for the wait ([`Leaves::follow_wait`]).
-pub(crate) fn questions(
-    window: &mut impl CloseWindow,
-    at: Instant,
-    notice: Duration,
-) -> Option<Instant> {
+/// and the answer read. A wait too long closes the window at once, or asks about the changes made
+/// since. When the loop wakes for the wait ([`Leaves::follow_wait`]).
+pub(crate) fn questions(window: &mut impl CloseWindow, at: Instant, wait: Wait) -> Option<Instant> {
     let now = window.now();
-    let due = window.leaves().follow_wait(&now, at, notice);
+    let mut due = window.leaves().follow_wait(&now, at, wait);
+    if window.leaves().too_long(&now, at, wait) {
+        window.close_late();
+        if settle(window) {
+            return None;
+        }
+        due = None;
+    }
+    let now = window.now();
     if window.free() {
         let next = window.leaves().show(&now);
         // At rest, nothing wakes the loop.
@@ -437,8 +480,8 @@ pub(crate) fn boundary(window: &mut impl CloseWindow) {
 }
 
 /// The close settled once calls were applied or the disk read: one given up closes nothing; else
-/// the window closes, waits, or asks the person first.
-pub(crate) fn settle(window: &mut impl CloseWindow) {
+/// the window closes, waits, or asks the person first. Whether it closes.
+pub(crate) fn settle(window: &mut impl CloseWindow) -> bool {
     if window.take_given_up() {
         window.leaves().given_up();
     }
@@ -449,8 +492,12 @@ pub(crate) fn settle(window: &mut impl CloseWindow) {
             let next = window.leaves().leave(Leaving::Quit, &now);
             window.does(next);
         }
-        CloseStep::Exit => window.exit(),
+        CloseStep::Exit => {
+            window.exit();
+            return true;
+        }
     }
+    false
 }
 
 #[cfg(test)]

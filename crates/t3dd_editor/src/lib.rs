@@ -115,6 +115,9 @@ mod presenter;
 // The readout of the engine: the power left, in the header and the status bar.
 #[cfg(target_os = "macos")]
 mod readout;
+// The rescue copies of the scenes, written as the display fails, offered at the next launch.
+#[cfg(target_os = "macos")]
+mod rescue;
 #[cfg(target_os = "macos")]
 mod sample_data;
 // The file of a scene, read and written off the images.

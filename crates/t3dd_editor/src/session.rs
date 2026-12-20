@@ -335,6 +335,8 @@ pub(crate) struct Editor {
     /// The document of the scene the view shows: its file, what its commands asked of the window
     /// (`009-editeur`).
     pub(crate) scene: SceneDocument,
+    /// The rescue copies of the scenes (`009-editeur`).
+    pub(crate) rescue: crate::rescue::Rescue,
     /// How many times what is kept was written (a command, a world carried over): none, nothing
     /// was written and a file may give it back ([`Self::restore_kept`]); what follows it
     /// compares this count, never what is kept ([`Self::kept_version`]).
@@ -375,6 +377,9 @@ pub(crate) struct SceneDocument {
     pub(crate) last_save: Option<(u64, std::path::PathBuf)>,
     /// The number the next saving asked is given: never twice, whatever was answered meanwhile.
     pub(crate) next_save: u64,
+    /// The state of the scene the last saving asked holds: what a close that waited too long for
+    /// the disk may leave, every change after it asked about.
+    pub(crate) asked_at: Option<crate::history::Point>,
     /// What writes the savings while the editor closes and nothing can keep it open, none before;
     /// in a cell that lets the session be shared, taken out whole, never waited for.
     pub(crate) at_close: Option<std::sync::Mutex<crate::scene_thread::ClosingFiles>>,
@@ -406,6 +411,7 @@ impl SceneDocument {
             saving: 0,
             last_save: None,
             next_save: 0,
+            asked_at: None,
             at_close: None,
         }
     }
@@ -727,6 +733,7 @@ impl Editor {
             project_read: Vec::new(),
             calibrator_states: Vec::new(),
             scene: SceneDocument::example(),
+            rescue: crate::rescue::Rescue::default(),
             version: 0,
         }
     }
@@ -807,6 +814,14 @@ impl Editor {
     /// A saving is refused or lost: the window asked to close stays open, with what it shows.
     pub(crate) fn save_refused(&mut self) {
         self.close = None;
+    }
+
+    /// The disk did not answer in time (`editor.scene_file.close_wait_most_ms`): the editor closes
+    /// without waiting for it, whatever asked it to close, the changes the last saving asked holds
+    /// left to the disk. A change made since is none of them: [`Self::close_step`] asks first.
+    pub(crate) fn close_late(&mut self) {
+        let late = crate::closing::late(self.close, self.history.point(), self.scene.asked_at);
+        self.close = Some(late);
     }
 
     /// What the window asked to close does now ([`crate::closing::close_step`]).

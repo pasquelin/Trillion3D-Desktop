@@ -601,6 +601,7 @@ setting editor.readout.period_ms
 setting editor.recent_projects_most
 setting editor.scene_file.ask_on_close
 setting editor.scene_file.close_notice_ms
+setting editor.scene_file.close_wait_most_ms
 setting editor.scene_file.durable
 setting editor.scene_file.most_bytes
 setting editor.scene_file.most_listed

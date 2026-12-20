@@ -18,6 +18,7 @@ fn opening(path: Option<&Path>, forgetting: bool) -> Job {
         rate_hz: 60,
         forgetting,
         project: None,
+        rescue: None,
     }
 }
 
@@ -193,6 +194,7 @@ fn an_opening_lost_with_its_thread_is_answered_refused() {
         let Some(Ok(Answer::Opened {
             path,
             forgetting: true,
+            rescued: false,
             opened: Err(_),
         })) = thread.take()
         else {
@@ -525,4 +527,198 @@ fn a_document_forgotten_keeps_the_savings_and_their_answers() {
         ]
     ));
     assert!(thread.given.is_empty());
+}
+
+/// A disk that answers no more as the editor closes: past the longest wait it ends, each saving not
+/// finished told, the file left as it was. The fault: the close joined the thread, for ever.
+#[test]
+fn a_close_ends_past_the_longest_wait_for_the_disk() {
+    let folder = HostTestFolder::new(None);
+    let path = folder.project().join("Hall.scene.toml");
+    assert!(std::fs::write(&path, "as it was").is_ok());
+    // Held in the opening, the saving behind it, as by a disk.
+    let (held, release) = given(vec![opening(None, false), saving(1, &path)]);
+    let (_host, mut session) = crate::test_kit::opened(0);
+    let most = crate::settings::SceneFileSettings::CLOSE_WAIT_MOST_MS_NAME;
+    assert_eq!(session.set_setting(most, "50"), Ok(()));
+    session.editor.scene.saving = 1;
+    // Released in the end, so that a close that waits for ever fails the test and never hangs it.
+    let (closed, wait) = channel::<()>();
+    let releaser = std::thread::spawn(move || {
+        let waited = wait.recv_timeout(Duration::from_secs(10));
+        let _ = release.send(());
+        waited
+    });
+    let until = ClosingFiles::begin(&mut session, held, || panic!("no thread is started"));
+    let told = ClosingFiles::finish(&mut session);
+    assert!(Instant::now() >= until, "the disk is given its time");
+    assert_eq!(crate::test_kit::text_of(&path), "as it was");
+    drop(closed);
+    assert!(
+        matches!(releaser.join(), Ok(Err(RecvTimeoutError::Disconnected))),
+        "the close waited for the thread"
+    );
+    assert_eq!(told.len(), 1);
+    assert_eq!((told[0].id, told[0].why.as_str()), (1, TOO_LONG));
+}
+
+/// A session on the project of `folder`, its rescue copies beside it, the scene changed.
+fn changed_in(folder: &HostTestFolder) -> Session {
+    let (mut host, mut session) = crate::test_kit::opened(0);
+    session.editor.scene.in_project(folder.project());
+    session.editor.rescue.folder = Some(folder.project().join("rescue"));
+    let _answer = host.call_json("editor.entity.create", "{}");
+    assert!(until(|| {
+        host.boundary(&mut session);
+        session.editor.history.unsaved()
+    }));
+    session
+}
+
+/// The time a test leaves to the disk.
+fn later() -> Instant {
+    Instant::now() + Duration::from_secs(60)
+}
+
+/// The copy found of a scene of `session`, held.
+fn found(session: &Session) -> Option<crate::rescue::Offer> {
+    let folder = session.editor.rescue.folder.as_deref()?;
+    crate::rescue::find(folder, &session.editor.scene.project, u64::MAX).offer
+}
+
+/// The editor fails with changes not saved: their copy is written, the file left as it was, what
+/// the editor does not show kept; opened from its copy, the scene has its changes. The fault: the
+/// changes went with the display.
+#[test]
+fn an_editor_that_fails_keeps_its_changes_in_a_rescue_copy() {
+    let folder = HostTestFolder::new(None);
+    let hall = folder.project().join("Hall.scene.toml");
+    let mut thread = SceneThread::default();
+    let start = || SceneFiles::start(|| {});
+    assert!(thread.give(saving(1, &hall), start).is_ok());
+    assert_eq!(answers(&mut thread, 1).len(), 1);
+    let saved = format!("{}\n# Of the hall\n", crate::test_kit::text_of(&hall));
+    assert!(std::fs::write(&hall, &saved).is_ok());
+
+    let mut session = changed_in(&folder);
+    session.editor.scene.shows(Some(hall.clone()));
+    let Some(RescueEnd::Written(rescued)) = end_rescue(&mut session, true, start, later()) else {
+        panic!("a copy is written");
+    };
+    assert_eq!((rescued.written, rescued.partial), (Ok(()), None));
+    assert_eq!(crate::test_kit::text_of(&hall), saved, "the file is left");
+    let Some(offer) = found(&session) else {
+        panic!("the copy is offered");
+    };
+    assert_eq!(
+        (&offer.copy, offer.file.as_ref()),
+        (&rescued.copy, Some(&hall))
+    );
+    assert!(!offer.changed);
+    let text = crate::rescue::text_of(&offer.copy, u64::MAX);
+    assert!(text.is_ok_and(|text| text.contains("# Of the hall")));
+
+    let mut restoring = opening(Some(&hall), false);
+    if let Job::Open { rescue, .. } = &mut restoring {
+        *rescue = Some(offer.copy.clone());
+    }
+    assert!(thread.give(restoring, start).is_ok());
+    let Some(Answer::Opened {
+        path,
+        rescued: true,
+        opened: Ok(mut opened),
+        ..
+    }) = answers(&mut thread, 1).pop()
+    else {
+        panic!("the copy is opened");
+    };
+    assert_eq!(path, Some(hall), "its file stays the scene's");
+    let (mut restored, mut shown) = (Vec::new(), Vec::new());
+    assert!(opened.swarm.still_values(&mut restored).is_ok());
+    assert!(session.swarm.still_values(&mut shown).is_ok());
+    assert_eq!(restored.len(), shown.len(), "with its changes");
+}
+
+/// The file of the scene gone, or never saved: the copy is written all the same, and says what it
+/// lacks. The fault: no copy without its file.
+#[test]
+fn a_rescue_copy_is_written_without_the_file_of_its_scene() {
+    let folder = HostTestFolder::new(None);
+    let start = || SceneFiles::start(|| {});
+    for file in [None, Some(folder.project().join("Gone.scene.toml"))] {
+        let mut session = changed_in(&folder);
+        session.editor.scene.shows(file.clone());
+        let Some(RescueEnd::Written(rescued)) = end_rescue(&mut session, true, start, later())
+        else {
+            panic!("a copy is written");
+        };
+        assert_eq!(rescued.written, Ok(()));
+        assert_eq!(rescued.partial.is_some(), file.is_some(), "said");
+        assert!(found(&session).is_some_and(|offer| offer.remove().is_ok()));
+    }
+}
+
+/// The copy that cannot be written, or whose disk answers no more, is told and never holds the
+/// close. The fault: the close waited for ever, or said nothing.
+#[test]
+fn a_rescue_copy_not_written_is_told() {
+    let folder = HostTestFolder::new(None);
+    let mut session = changed_in(&folder);
+    let (release, released) = channel();
+    let ended = end_rescue(&mut session, true, || failing(released), Instant::now());
+    assert!(matches!(ended, Some(RescueEnd::Unanswered(_))), "{ended:?}");
+    drop(release);
+    let file = folder.project().join("a-file");
+    assert!(std::fs::write(&file, b"").is_ok());
+    session.editor.rescue.folder = Some(file);
+    let ended = end_rescue(&mut session, true, || SceneFiles::start(|| {}), later());
+    let Some(RescueEnd::Written(rescued)) = ended else {
+        panic!("its refusal is told");
+    };
+    assert!(rescued.written.is_err());
+}
+
+/// The copy a scene was restored from goes once the scene is saved, or its changes forgotten by the
+/// person; it stays when a close forgets nothing, and a second failure writes over it. The fault:
+/// changes restored were lost by the close, or offered again once saved.
+#[test]
+fn a_restored_copy_goes_only_when_nothing_is_left_to_lose() {
+    let folder = HostTestFolder::new(None);
+    let start = || SceneFiles::start(|| {});
+    let mut session = changed_in(&folder);
+    assert!(
+        end_rescue(&mut session, false, start, later()).is_none(),
+        "no failure"
+    );
+    let Some(RescueEnd::Written(first)) = end_rescue(&mut session, true, start, later()) else {
+        panic!("a copy is written");
+    };
+    session.editor.rescue.restored = found(&session);
+    assert!(end_rescue(&mut session, false, start, later()).is_none());
+    assert!(first.copy.is_file(), "not saved: kept");
+    let Some(RescueEnd::Written(second)) = end_rescue(&mut session, true, start, later()) else {
+        panic!("a copy is written");
+    };
+    assert_eq!(second.copy, first.copy, "one copy a scene");
+    assert_eq!((second.written, second.partial), (Ok(()), None));
+    let point = session.editor.history.point();
+    let mut close = crate::closing::CloseCall {
+        by: t3dd_command::InvocationId::NONE,
+        forgets: Some(point),
+        unwaited: true,
+    };
+    session.editor.close = Some(close);
+    assert!(end_rescue(&mut session, false, start, later()).is_none());
+    assert!(
+        first.copy.is_file(),
+        "left to a disk that may not write: kept"
+    );
+    close.unwaited = false;
+    session.editor.close = Some(close);
+    let ended = end_rescue(&mut session, false, start, later());
+    assert!(
+        matches!(ended, Some(RescueEnd::Removed(Ok(())))),
+        "{ended:?}"
+    );
+    assert!(!first.copy.exists());
 }

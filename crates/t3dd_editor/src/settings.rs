@@ -417,6 +417,16 @@ pub(crate) struct SceneFileSettings {
               scope = user, sources = "user, session", writer = player)]
     pub(crate) close_notice_ms: u32,
 
+    /// The longest the editor that closes waits for the disk: past it, it closes without waiting,
+    /// says in the journal of the events each saving not finished, and the file of the scene holds
+    /// all of what it held or all of what is written. A change made after the last saving asked is
+    /// asked about instead. Zero waits for nothing.
+    #[reflect(range(0..=3_600_000), unit = "ms", editor(title = "Longest wait for the disk when closing", category = "general"))]
+    #[setting(default = 30_000, machine = none,
+              origin = "the choice of the maintainer (2026-12-19): far longer than a saving on a disk that answers, and an editor that always closes",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) close_wait_most_ms: u32,
+
     /// The most files of scenes the file browser lists in a project: the walk of its folders
     /// stops there.
     #[reflect(range(1..=1_000_000), unit = "count(files)", editor(title = "Scenes listed at most", category = "general"))]

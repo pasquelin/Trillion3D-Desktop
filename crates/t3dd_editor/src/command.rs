@@ -501,6 +501,28 @@ pub struct SceneState {
     pub saving: u32,
 }
 
+/// The rescue copy restored; `discard`, in place of a scene with changes not saved, forgetting
+/// them.
+#[t3dd_command::command_args]
+#[reflect(name = "editor.rescue_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RescueArgs {
+    pub discard: bool,
+}
+
+/// What `editor.rescue.get` answers: the file of the rescue copy offered, the file of its scene
+/// (empty for a scene never saved), and whether that file changed or went since.
+#[t3dd_command::command_result]
+#[reflect(name = "editor.rescue_offer", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RescueOffer {
+    #[reflect(path)]
+    pub copy: String,
+    #[reflect(path)]
+    pub file: String,
+    pub changed: bool,
+}
+
 /// Fixed (structure): the last place that folds: past the panels, the welcome
 /// ([`crate::panels::FOLD_PLACES`]).
 const LAST_FOLD_PLACE: u64 = crate::panels::FOLD_PLACES as u64 - 1;
@@ -828,6 +850,8 @@ pub(crate) mod codes {
         /// The scene could not be written, asked while the editor closes: told to the caller, who
         /// has no log left to read.
         pub NOT_WRITTEN = "editor.not_written";
+        /// No rescue copy of a scene of the project is offered.
+        pub NO_RESCUE = "editor.no_rescue";
     }
 
     /// The codes a write of a line of example answers with: no such line (or a setting of the
@@ -864,6 +888,7 @@ static REFUSALS: &[(&t3dd_base::ErrorCode, Label)] = &[
     (&codes::UNSAVED, Label::RefusedUnsaved),
     (&codes::OUTSIDE_PROJECT, Label::RefusedOutsideProject),
     (&codes::NOT_WRITTEN, Label::RefusedNotWritten),
+    (&codes::NO_RESCUE, Label::RefusedNoRescue),
 ];
 
 /// The commands of the editor.
@@ -888,7 +913,10 @@ pub mod commands {
         TestSceneOpenArgs, ViewArgs, ViewCloseArgs, ViewMoveArgs, ViewResult, ViewSettingsArgs,
         ViewStatus,
     };
-    use super::{CloseArgs, SceneOpenArgs, ScenePathArgs, SceneSaving, SceneState, TabCloseArgs};
+    use super::{
+        CloseArgs, RescueArgs, RescueOffer, SceneOpenArgs, ScenePathArgs, SceneSaving, SceneState,
+        TabCloseArgs,
+    };
     use super::{
         FieldArgs, FilesViewArgs, FolderArgs, NamedArgs, ProjectArgs, RankResult, SettingsOpenArgs,
         ViewToolArgs,
@@ -1665,6 +1693,7 @@ pub mod commands {
         let id = scene.next_save;
         scene.next_save += 1;
         scene.last_save = Some((id, path.clone()));
+        scene.asked_at = Some(point);
         scene.save_asked.push(crate::session::SaveAsk {
             id,
             path,
@@ -1789,6 +1818,105 @@ pub mod commands {
                 scene.save_asked.len() + usize::try_from(scene.saving).unwrap_or(usize::MAX),
             ),
         })
+    }
+
+    /// The rescue copy offered, refused (`editor.no_rescue`) when there is none.
+    fn rescue_offered(
+        editor: &crate::session::Editor,
+    ) -> Result<&crate::rescue::Offer, CommandError> {
+        editor.rescue.offered.as_ref().ok_or_else(|| {
+            refuse(
+                &codes::NO_RESCUE,
+                t3dd_base::message!("no rescue copy of a scene of this project is offered"),
+            )
+        })
+    }
+
+    /// The checks of `editor.rescue.restore`, of its call and of its plan.
+    fn rescue_restorable(
+        editor: &crate::session::Editor,
+        discard: bool,
+    ) -> Result<(), CommandError> {
+        rescue_offered(editor)?;
+        not_making(editor)?;
+        kept_or_forgotten(editor, discard)
+    }
+
+    /// The rescue copy offered: the one the editor wrote of a scene as its display failed.
+    ///
+    /// Refused when there is none on this project (`editor.no_rescue`).
+    #[command(name = "editor.rescue.get", effect = observe, errors(codes::NO_RESCUE),
+              example(args = "{}"))]
+    pub(crate) fn rescue_get(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<RescueOffer, CommandError> {
+        let session = observed(ctx).ok_or_else(session_missing)?;
+        let offer = rescue_offered(&session.editor)?;
+        Ok(RescueOffer {
+            copy: offer.copy.display().to_string(),
+            file: offer
+                .file
+                .as_deref()
+                .map(|file| file.display().to_string())
+                .unwrap_or_default(),
+            changed: offer.changed,
+        })
+    }
+
+    /// Restore the rescue copy offered.
+    ///
+    /// Its scene is shown in place of the one open, with changes not saved: its file is written
+    /// only by a saving, and the copy stays until then. Refused without a copy
+    /// (`editor.no_rescue`), and while the scene shown has changes not saved (`editor.unsaved`),
+    /// unless `discard` asks to forget them.
+    #[command(name = "editor.rescue.restore", effect = control,
+              errors(codes::NO_RESCUE, codes::MAKING, codes::UNSAVED),
+              example(args = "{}"))]
+    pub(crate) fn rescue_restore(
+        args: &RescueArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let editor = &mut session(ctx)?.editor;
+        rescue_restorable(editor, args.discard)?;
+        editor.rescue.asked = Some(crate::rescue::Asked::Restore);
+        editor
+            .kept_mut(writ())
+            .documents
+            .open_document(crate::documents::SCENE);
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn rescue_restore_plan(args: &RescueArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        if let Some(session) = observed(ctx) {
+            rescue_restorable(&session.editor, args.discard)?;
+        }
+        Ok(plan_of(
+            "the scene of the rescue copy is shown, not saved".to_owned(),
+        ))
+    }
+
+    /// Remove the rescue copy offered: this cannot be undone.
+    ///
+    /// Of the class that loses something for good (DEC-270): called by name, a person agrees
+    /// first, as the question of the window asks. Refused without a copy (`editor.no_rescue`).
+    #[command(name = "editor.rescue.remove", effect = destroy, errors(codes::NO_RESCUE),
+              example(args = "{}"))]
+    pub(crate) fn rescue_remove(
+        _args: &NoArgs,
+        ctx: &mut DestroyCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let editor = &mut session_in(ctx.world()?)?.editor;
+        rescue_offered(editor)?;
+        editor.rescue.asked = Some(crate::rescue::Asked::Remove);
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn rescue_remove_plan(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        if let Some(session) = observed(ctx) {
+            rescue_offered(&session.editor)?;
+        }
+        Ok(plan_of("the rescue copy is removed".to_owned()))
     }
 
     /// The history of the document in front can be played now: the one rule undo and redo refuse
@@ -6145,7 +6273,7 @@ impl LogTopic {
             "world" | "swarm" | "camera" | "camera_target" | "camera_speed" | "entity"
             | "entity_name" | "colour" | "colour_shown" | "tool" | "selection" | "position"
             | "visibility" | "edit" | "history" | "history_step" | "scene_part" | "scene_root"
-            | "document" => Self::Document,
+            | "document" | "rescue" => Self::Document,
             "folder" | "folder_branch" | "sort" | "files_view" | "collection" => Self::Library,
             "module" | "project" => Self::Project,
             _ => Self::Shell,
