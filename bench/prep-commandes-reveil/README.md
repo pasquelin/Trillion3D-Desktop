@@ -240,7 +240,7 @@ Ce que le résultat en écrit (`result.rules`), sans trancher à la place du des
 | Réglage | Défaut | Rôle |
 |---------|--------|------|
 | `T3DD_PREP_REVEIL_SERIES` | `paced,contention,control,counting,rest` | séries lancées : `paced`, les réveils cadencés (charges de `T3DD_PREP_REVEIL_LOADS`) ; `contention`, la série de contention (builds chronométré et qui compte) ; `control`, les séries de contrôle sur cœurs libres ; `control-saturated`, les séries de contrôle sur cœurs saturés ; `counting`, le build qui compte les allocations ; `rest`, les formes au repos. Le défaut est la mesure publiée, sans `control-saturated` ; un autre choix nomme le résultat d'après lui. Une série de contrôle demande les réveils cadencés de sa charge : sans eux, elle ne tourne pas, et le résultat dit pourquoi |
-| `T3DD_PREP_REVEIL_CANDIDATES` | `A1,B1,C1,C2,C3,T` | candidates |
+| `T3DD_PREP_REVEIL_CANDIDATES` | `A1,B1,C1,C2,C3,T` | candidates ; une partie d'entre elles, aux séries par défaut, nomme le résultat (« Format du résultat ») |
 | `T3DD_PREP_REVEIL_RATES` | `60,120,1000` | réveils par seconde |
 | `T3DD_PREP_REVEIL_WAKES` | `10000` | réveils chronométrés par série (candidate, cadence, charge), sur tous les lancements ; au moins 100 hors essai |
 | `T3DD_PREP_REVEIL_WARMUP` | `100` | réveils non chronométrés avant chaque série de chaque lancement |
@@ -256,7 +256,7 @@ Ce que le résultat en écrit (`result.rules`), sans trancher à la place du des
 | `T3DD_PREP_REVEIL_POLL_INTERVAL_US` | `1000` | intervalle de T, en µs |
 | `T3DD_PREP_REVEIL_CHANNEL_CAPACITY` | `1024` | borne du canal de C3 (assez grande pour que `try_send` passe par le chemin complet, sauf sous contention) |
 | `T3DD_PREP_REVEIL_ACK_TIMEOUT_MS` | `1000` | attente la plus longue du réveilleur pour que le réveillé ait vu un réveil |
-| `T3DD_PREP_REVEIL_RUNS` | `3` | lancements du build chronométré ; ceux d'une série de contrôle et de sa reprise, un de plus quand il est impair |
+| `T3DD_PREP_REVEIL_RUNS` | `3` | lancements du build chronométré ; ceux d'une série de contrôle et de sa reprise, un de plus quand il est impair ; ni eux ni ceux du build chronométré ne dépassent les réveils |
 | `T3DD_PREP_REVEIL_ALLOC_WAKES` | `10000` | réveils par candidate du build qui compte |
 | `T3DD_PREP_REVEIL_ALLOC_RATE` | `1000` | leur cadence |
 | `T3DD_PREP_REVEIL_ALLOC_CONTENTION_CALLS` | `10000` | appels par réveilleur de sa série de contention |
@@ -353,9 +353,10 @@ Un seul JSON, `bench/resultats/P1/prep-commandes-reveil.json` avec les séries p
 n'importe quel ordre). Un autre choix de séries prend un autre nom, pour qu'une remesure
 n'écrase jamais la mesure publiée (et `bench/shared/` refuse d'écrire sur un résultat qui
 existe) : au nom publié s'ajoutent les séries lancées, dans l'ordre du tableau des réglages ;
-ainsi `bench/resultats/P1/prep-commandes-reveil-paced-control-control-saturated.json`. Le nom
-ne dit ni les cadences ni les candidates : deux remesures aux mêmes séries et à d'autres
-cadences se distinguent par `--output`. `--output` choisit un autre fichier.
+ainsi `bench/resultats/P1/prep-commandes-reveil-paced-control-control-saturated.json`. Aux séries par
+défaut, une partie des candidates, des charges ou des formes au repos prend la place des séries
+dans le nom. Un nom qui dit les séries ne dit pas les candidates, et aucun ne dit les cadences :
+deux remesures qui ne diffèrent que par là se distinguent par `--output`. `--output` choisit un autre fichier.
 
 L'enveloppe de `bench/shared/`, puis `result` : `toolchain`, `resolved_versions` (`tokio`,
 `mio`, `nix`, `gdt-cpus`, `stats_alloc`, `serde_json`, avec leur licence), `builds` (le build

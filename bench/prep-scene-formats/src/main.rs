@@ -66,8 +66,9 @@ mod fields;
 
 use bench_runner::{
     Bench, CheckedBuild, Context, CpuLevel, PINNED_RELEASE, Resolved, RunFolder, Stop,
-    TimedProgram, bench_folder, known_names_in, mode_setting, named_level, noise_rule_text,
-    recorded_versions, setting_text, sorted_wholes_setting, text_in, whole_setting,
+    TimedProgram, VariantOutput, bench_folder, chosen_part, known_names_in, mode_setting,
+    named_level, noise_rule_text, recorded_versions, setting_text, sorted_wholes_setting, text_in,
+    whole_setting,
 };
 use forms::FORMS;
 use serde_json::{Map, Value, json};
@@ -118,6 +119,18 @@ const PARTS: [&str; 7] = [
     fields::MERGE,
     fields::DURABLE,
 ];
+
+/// The result file: the published one when the whole bench is measured, otherwise named after what
+/// is measured ([`variant_parts`]).
+static OUTPUT: VariantOutput = VariantOutput::new(bench_runner::result_file!("P1"));
+
+/// What the result file of a measure of `parts` adds to the published name: nothing when every part
+/// runs, else the parts run, in the order of [`PARTS`].
+fn variant_parts(parts: &[&str]) -> Vec<String> {
+    chosen_part(&PARTS, &|part| parts.contains(&part))
+        .into_iter()
+        .collect()
+}
 
 /// The settings of the bench, as read.
 struct Params {
@@ -210,7 +223,8 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     }
     let merge_base_objects = mode_setting(MERGE_BASE_OBJECTS_VAR, trial, 10_000, 1000, 1)?;
     let merge_changed = whole_setting(MERGE_CHANGED_VAR, 50, 1)?;
-    if 2 * merge_changed >= merge_base_objects {
+    // The half of the base rounded up, never twice the changed: no whole passes the largest.
+    if merge_changed >= merge_base_objects.div_ceil(2) {
         return Err(Stop::Usage(format!(
             "{MERGE_BASE_OBJECTS_VAR} must exceed twice {MERGE_CHANGED_VAR}"
         )));
@@ -429,12 +443,13 @@ impl Runner<'_> {
 
 impl Bench for PrepSceneFormats {
     bench_runner::bench_identity! {
-        default_output: bench_runner::result_file!("P1"),
+        variant_output: OUTPUT,
         programs: &[PROGRAM],
     }
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
         let p = read_params(root, trial)?;
+        OUTPUT.name(&variant_parts(&p.parts));
         let written = json!({
             "parts": p.parts,
             fields::SIZES: p.sizes,
@@ -568,13 +583,16 @@ impl Progress {
     }
 
     /// Records the end of a part: its duration and the conditions of the machine after it; the
-    /// log written again to the raw folder.
-    fn done(&mut self, context: &Context, mut entry: Value) -> Result<(), Stop> {
+    /// log written again to the raw folder. A log that cannot be written is said and stops
+    /// nothing: the result holds it too (`parts`), and hours of measure are not lost for a copy.
+    fn done(&mut self, context: &Context, mut entry: Value) {
         entry["seconds"] = json!(self.clock.elapsed().as_secs_f64());
         entry["conditions_after"] = context.machine.conditions();
         self.log.push(entry);
         self.clock = Instant::now();
-        write_raw(context, "parts", &json!(self.log)).map_err(Stop::Failed)
+        if let Err(e) = write_raw(context, "parts", &json!(self.log)) {
+            bench_runner::say!("the log of the parts is not kept, the measure goes on: {e}");
+        }
     }
 
     /// The raw result `key`, kept and written to the raw folder under `name`.
@@ -631,14 +649,16 @@ impl PrepSceneFormats {
     fn measure(&self, context: &Context, progress: &mut Progress) -> Result<Value, Stop> {
         let p = self.params()?;
         let (scratch_run, left) = RunFolder::make_marked(&p.scratch, WHO)?;
-        // Q-SC6's own run folder, unless its folder is the scratch's.
-        let (durable_run, durable_left) =
-            if p.runs_part(fields::DURABLE) && p.durable_dir.folder != p.scratch.folder {
-                let (folder, left) = RunFolder::make_marked(&p.durable_dir, WHO)?;
-                (Some(folder), left)
-            } else {
-                (None, Vec::new())
-            };
+        // Q-SC6's own run folder, unless its folder is the scratch's: compared once that one is
+        // made, so that another case or another name of one folder is seen as the same.
+        let (durable_run, durable_left) = if p.runs_part(fields::DURABLE)
+            && !bench_runner::same_folder(&p.scratch.folder, &p.durable_dir.folder)
+        {
+            let (folder, left) = RunFolder::make_marked(&p.durable_dir, WHO)?;
+            (Some(folder), left)
+        } else {
+            (None, Vec::new())
+        };
         let runner = Runner {
             context,
             cpu: bench_runner::read_before(&self.cpu, bench_runner::THE_CPU_LEVEL)?,
@@ -667,15 +687,16 @@ impl PrepSceneFormats {
                 ],
                 fields::GENERATE,
             )?;
-            progress.done(context, json!({ fields::PART: fields::GENERATE }))?;
+            progress.done(context, json!({ fields::PART: fields::GENERATE }));
             value
         } else {
             Value::Null
         };
 
         // The peak memory of kdl at each size, smallest first: a size whose peak, foreseen, passes
-        // the limit is not read by kdl (the demand). The foresight adds to kdl's own peak the
-        // other forms of the size, which the reading holds alongside.
+        // the limit is not read by kdl (the demand). The launch that measures the peak holds kdl
+        // alone, and is judged by it; the reading holds the other forms of the size alongside,
+        // and is judged by both.
         let mut kdl_skipped: Vec<u64> = Vec::new();
         if p.runs_part(fields::READ) || p.runs_part(fields::PEAK) {
             let mut kdl_by_size = Vec::new();
@@ -700,7 +721,10 @@ impl PrepSceneFormats {
                     ),
                 };
                 let foreseen = alone.saturating_add(alongside);
-                let skipped = foreseen > p.kdl_memory_limit;
+                let KdlForeseen {
+                    peak_skipped,
+                    reading_skipped,
+                } = KdlForeseen::of(alone, alongside, p.kdl_memory_limit);
                 let mut entry = json!({
                     fields::OBJECTS: n,
                     "foreseen_peak_footprint": foreseen,
@@ -708,11 +732,13 @@ impl PrepSceneFormats {
                     "foreseen_from": from,
                     "other_forms_bytes_held_alongside": alongside,
                     "limit": p.kdl_memory_limit,
-                    "skipped": skipped,
+                    "skipped": peak_skipped,
+                    "reading_skipped": reading_skipped,
                 });
-                if skipped {
+                if reading_skipped {
                     kdl_skipped.push(n);
-                } else {
+                }
+                if !peak_skipped {
                     let measured = peak_runs(&runner, p, n, forms::KDL_TREE)?;
                     if let Some(footprint) = measured["footprint"]["median"].as_f64() {
                         last = Some((n, footprint as u64));
@@ -722,7 +748,7 @@ impl PrepSceneFormats {
                 kdl_by_size.push(entry);
                 progress.keep(context, "kdl_by_size", "kdl-by-size", json!(kdl_by_size))?;
             }
-            progress.done(context, json!({ fields::PART: "kdl-peak" }))?;
+            progress.done(context, json!({ fields::PART: "kdl-peak" }));
         }
 
         if p.runs_part(fields::PEAK) {
@@ -742,7 +768,7 @@ impl PrepSceneFormats {
                 fields::PEAK,
                 json!({ fields::CASES: cases, "baselines": baselines }),
             )?;
-            progress.done(context, json!({ fields::PART: fields::PEAK }))?;
+            progress.done(context, json!({ fields::PART: fields::PEAK }));
         }
 
         if p.runs_part(fields::READ) {
@@ -795,7 +821,7 @@ impl PrepSceneFormats {
                     progress.done(
                         context,
                         json!({ fields::PART: fields::READ, "build": variant.name, fields::CASES: group, "run": run }),
-                    )?;
+                    );
                 }
             }
         }
@@ -814,7 +840,7 @@ impl PrepSceneFormats {
             args.extend(runner.timed(p.samples, p.seed));
             let value = runner.part(base, fields::PARALLEL, &args, fields::PARALLEL)?;
             progress.out.insert("q_sc2_raw".into(), value);
-            progress.done(context, json!({ fields::PART: fields::PARALLEL }))?;
+            progress.done(context, json!({ fields::PART: fields::PARALLEL }));
         }
 
         if p.runs_part(fields::FLOATS) {
@@ -829,7 +855,7 @@ impl PrepSceneFormats {
             args.extend(runner.timed(p.samples, p.seed));
             let value = runner.part(base, fields::FLOATS, &args, fields::FLOATS)?;
             progress.out.insert("q_sc4_floats_raw".into(), value);
-            progress.done(context, json!({ fields::PART: fields::FLOATS }))?;
+            progress.done(context, json!({ fields::PART: fields::FLOATS }));
         }
 
         if p.runs_part(fields::WRITE) {
@@ -842,7 +868,7 @@ impl PrepSceneFormats {
             args.extend(runner.timed(p.samples, p.seed));
             let value = runner.part(base, fields::WRITE, &args, fields::WRITE)?;
             progress.out.insert("q_sc4_write_raw".into(), value);
-            progress.done(context, json!({ fields::PART: fields::WRITE }))?;
+            progress.done(context, json!({ fields::PART: fields::WRITE }));
         }
 
         if p.runs_part(fields::MERGE) {
@@ -866,7 +892,7 @@ impl PrepSceneFormats {
             ];
             let value = runner.part(base, fields::MERGE, &args, fields::MERGE)?;
             progress.out.insert("q_sc5".into(), value);
-            progress.done(context, json!({ fields::PART: fields::MERGE }))?;
+            progress.done(context, json!({ fields::PART: fields::MERGE }));
         }
 
         let durable_filesystem = if p.runs_part(fields::DURABLE) {
@@ -892,7 +918,7 @@ impl PrepSceneFormats {
             let filesystem = filesystem_of(&p.durable_dir.folder);
             let value = runner.part(base, fields::DURABLE, &args, fields::DURABLE)?;
             progress.out.insert("q_sc6_raw".into(), value);
-            progress.done(context, json!({ fields::PART: fields::DURABLE }))?;
+            progress.done(context, json!({ fields::PART: fields::DURABLE }));
             filesystem
         } else {
             Value::Null
@@ -923,6 +949,25 @@ impl PrepSceneFormats {
             "parts": progress.log,
             "results": summary,
         }))
+    }
+}
+
+/// What the memory foreseen for kdl at a size leaves out.
+#[derive(Debug, PartialEq, Eq)]
+struct KdlForeseen {
+    /// The launch that measures its peak, which holds kdl alone (Q-SC3).
+    peak_skipped: bool,
+    /// The reading, which holds the other forms alongside (Q-SC1).
+    reading_skipped: bool,
+}
+
+impl KdlForeseen {
+    /// From the bytes kdl takes `alone`, those held `alongside` by the reading, and the `limit`.
+    fn of(alone: u64, alongside: u64, limit: u64) -> KdlForeseen {
+        KdlForeseen {
+            peak_skipped: alone > limit,
+            reading_skipped: alone.saturating_add(alongside) > limit,
+        }
     }
 }
 
@@ -1008,6 +1053,22 @@ fn peak_runs(runner: &Runner, p: &Params, n: u64, case: &str) -> Result<Value, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_choice_of_parts_never_takes_the_published_name() {
+        assert!(variant_parts(&PARTS).is_empty());
+        OUTPUT.name(&variant_parts(&[fields::READ, fields::MERGE]));
+        let bench = PrepSceneFormats::default();
+        assert_eq!(
+            bench.default_output(),
+            "bench/resultats/P1/prep-scene-formats-read-merge.json"
+        );
+        // The name of the whole is the one refused to a part.
+        assert_eq!(
+            bench.full_output(),
+            "bench/resultats/P1/prep-scene-formats.json"
+        );
+    }
     use bench_runner::test_support::{self, pinned_profile_mismatch, toolchain_mismatch};
 
     #[test]
@@ -1063,6 +1124,18 @@ mod tests {
         let off = "winnow v1.0.5\n└── winnow feature \"std\"";
         assert!(winnow_simd_on(on));
         assert!(!winnow_simd_on(off));
+    }
+
+    #[test]
+    fn the_peak_of_kdl_is_judged_alone_and_its_reading_with_the_other_forms() {
+        let skipped = |alone, alongside| {
+            let foreseen = KdlForeseen::of(alone, alongside, 100);
+            (foreseen.peak_skipped, foreseen.reading_skipped)
+        };
+        assert_eq!(skipped(60, 40), (false, false));
+        assert_eq!(skipped(60, 41), (false, true));
+        assert_eq!(skipped(101, 0), (true, true));
+        assert_eq!(skipped(100, u64::MAX), (false, true));
     }
 
     #[test]

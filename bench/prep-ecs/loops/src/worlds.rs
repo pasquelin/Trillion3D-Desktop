@@ -72,6 +72,15 @@ pub fn chunk_layout(rule: ChunkRule, shape: Shape, with_mass: bool) -> Result<Ch
     })
 }
 
+/// A fraction as the name of a case writes it, in percent (`0.07` → `7%`): 15 significant
+/// digits, all that a decimal keeps through an `f64`, so that the rounding of the product
+/// (`0.07 * 100.0` is 7.000000000000001) never shows.
+pub(crate) fn percent(fraction: f64) -> String {
+    let percent = fraction * 100.0;
+    let shown = format!("{percent:.14e}").parse().unwrap_or(percent);
+    format!("{shown}%")
+}
+
 /// The empty world of T1, `Position`, `Health` and `Mass` tracked by row, `Velocity` read only.
 pub(crate) fn t1_world(rule: ChunkRule) -> t1::World {
     let mut w = t1::World::new(rule);
@@ -252,6 +261,21 @@ pub fn t0(pop: &Population, shape: Shape) -> T0 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fraction_is_named_by_the_decimal_a_person_wrote() {
+        for (fraction, name) in [
+            (0.07, "7%"),
+            (0.29, "29%"),
+            (0.01, "1%"),
+            (0.0, "0%"),
+            (1.0, "100%"),
+            (0.0001, "0.01%"),
+            (0.12345, "12.345%"),
+        ] {
+            assert_eq!(percent(fraction), name);
+        }
+    }
 
     /// The rows per chunk of every column of `T` in `w`.
     fn rows_of<T: t1::Stored>(w: &t1::World) -> Vec<usize> {

@@ -36,7 +36,8 @@
 
 use bench_runner::{
     Bench, Context, Gap, IN_THE_NOISE, PINNED_DEV, REPOSITORY_CARGO_CONFIG, SplitMix64, Stop,
-    floor_cpu, noise_rule_text, pinned_release_stripped, text_in, whole_setting,
+    VariantOutput, chosen_part, floor_cpu, noise_rule_text, pinned_release_stripped, text_in,
+    whole_setting,
 };
 use prep_commandes_common::{self as common, EmptyList, Level, Scratch, list_setting};
 use serde_json::{Value, json};
@@ -230,7 +231,7 @@ fn read_levels(root: &Path) -> Result<Levels, Stop> {
     let path = root.join(REPOSITORY_CARGO_CONFIG);
     let config = std::fs::read_to_string(&path).map_err(bench_runner::failed_on(&path))?;
     Ok(Levels {
-        dev_cpu: floor_cpu(&config, &release.cpu.host).map(str::to_owned),
+        dev_cpu: floor_cpu(&config, &release.cpu.host).map_err(Stop::Usage)?,
         written: release.written(),
         toolchain: release.cpu.toolchain()?,
         release_gap: release.cpu.target_feature_flag(),
@@ -249,6 +250,28 @@ fn trials_warning(trials: u64, rule_min_trials: u64) -> Option<String> {
              and rule (a) can only say `not measured`"
         )
     })
+}
+
+/// The result file: the published one when the whole bench is measured, otherwise named after what
+/// is measured ([`variant_parts`]).
+static OUTPUT: VariantOutput = VariantOutput::new(bench_runner::result_file!("P1"));
+
+/// What the result file of a measure adds to the published name: the leaves measured, when some are
+/// left out; then the leaves weighed (`release`), when they are not all those measured that can be.
+fn variant_parts(leaves: &[String], release_leaves: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    out.extend(chosen_part(&LEAVES, &|leaf| {
+        leaves.iter().any(|l| l == leaf)
+    }));
+    let weighed: Vec<&str> = WEIGHED_LEAVES
+        .into_iter()
+        .filter(|w| leaves.iter().any(|l| l == w))
+        .collect();
+    if let Some(some) = chosen_part(&weighed, &|leaf| release_leaves.iter().any(|l| l == leaf)) {
+        out.push("release".to_owned());
+        out.extend((!some.is_empty()).then_some(some));
+    }
+    out
 }
 
 /// The default of the leaves built in release: the weighed leaves among `leaves`, in their
@@ -553,12 +576,13 @@ fn stats(values: &[f64]) -> Value {
 
 impl Bench for PrepCommandesCompilation {
     bench_runner::bench_identity! {
-        default_output: bench_runner::result_file!("P1"),
+        variant_output: OUTPUT,
         programs: &[],
     }
 
     fn settings(&mut self, root: &Path, _trial: bool) -> Result<Value, Stop> {
         let p = read_params(root)?;
+        OUTPUT.name(&variant_parts(&p.leaves, &p.release_leaves));
         let mut written = json!({
             "leaves": p.leaves,
             "trials": p.trials,
@@ -674,7 +698,7 @@ fn run_trials(
         log: Vec::new(),
     };
     let mut first: Vec<Option<(u64, Option<u64>)>> = vec![None; leaves.len()];
-    for number in 0..warmup + trials {
+    for number in 0..warmup.saturating_add(trials) {
         // A warm-up trial goes to the warm-up's leaves and log, ranked among the warm-up trials;
         // a measured one to the measured leaves and log, ranked among the measured trials.
         let (which, into, log) = if number < warmup {
@@ -1258,6 +1282,40 @@ mod tests {
         assert_eq!(c["executable_bytes"], Value::Null);
         assert_eq!(c["over_witness_bytes"], Value::Null);
         assert_eq!(c["executable_bytes_by_trial"], json!([200, 201]));
+    }
+
+    #[test]
+    fn the_trials_asked_past_the_largest_count_still_start() {
+        // The first trial stops the run: only the count of the trials is at stake.
+        let made = run_trials(
+            &["witness".to_owned()],
+            1,
+            u64::MAX,
+            7,
+            |_, _| Err(Stop::Failed("the first trial".to_owned())),
+            || json!({}),
+        );
+        assert!(matches!(made, Err(Stop::Failed(m)) if m == "the first trial"));
+    }
+
+    #[test]
+    fn a_choice_of_leaves_never_takes_the_published_name() {
+        let owned = |list: &[&str]| list.iter().map(|l| (*l).to_owned()).collect::<Vec<_>>();
+        let (all, weighed) = (owned(&LEAVES), owned(&WEIGHED_LEAVES));
+        assert!(variant_parts(&all, &weighed).is_empty());
+        assert_eq!(variant_parts(&owned(&["h-a"]), &owned(&["h-a"])), ["h-a"]);
+        assert_eq!(variant_parts(&all, &owned(&["h-a"])), ["release", "h-a"]);
+        assert_eq!(variant_parts(&all, &[]), ["release"]);
+        OUTPUT.name(&variant_parts(&owned(&["h-a"]), &owned(&["h-a"])));
+        let bench = PrepCommandesCompilation::default();
+        assert_eq!(
+            bench.default_output(),
+            "bench/resultats/P1/prep-commandes-compilation-h-a.json"
+        );
+        assert_eq!(
+            bench.full_output(),
+            "bench/resultats/P1/prep-commandes-compilation.json"
+        );
     }
 
     /// The warm-up trial, cold, is made first and thrown out: the medians are those of the

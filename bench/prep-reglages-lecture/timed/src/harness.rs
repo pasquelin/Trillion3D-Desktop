@@ -376,6 +376,7 @@ impl Steps {
 mod tests {
     use super::*;
     use crate::forms::WRITTEN;
+    use std::cell::Cell;
 
     fn columns(readers: usize, length: usize) -> Vec<Column> {
         (0..readers)
@@ -455,6 +456,31 @@ mod tests {
         assert_eq!(Writing::Nobody.words(), "nobody");
     }
 
+    /// Waits until `seen`, or until `ended`: a writer that stopped writes nothing more, and its end,
+    /// not the wait, is then read.
+    fn wait_for(mut seen: impl FnMut() -> bool, ended: impl Fn() -> bool) {
+        while !seen() && !ended() {
+            thread::yield_now();
+        }
+    }
+
+    /// The wait ends with the writer, its value never seen: a writer that fails fails its test,
+    /// never hangs it.
+    #[test]
+    fn the_wait_for_a_write_ends_with_the_writer() {
+        let looks = Cell::new(0);
+        let never_seen = || {
+            looks.set(looks.get() + 1);
+            assert!(
+                looks.get() <= 2,
+                "the wait goes on past the end of the writer"
+            );
+            false
+        };
+        wait_for(never_seen, || looks.get() == 2);
+        assert_eq!(looks.get(), 2);
+    }
+
     /// A writer of its own writes for real, whatever the time: started without a stop, it is
     /// watched until a reader sees the value of its first counted write, then stopped; it has
     /// counted that write at least. Every form it writes, each the way its readers read it.
@@ -471,10 +497,11 @@ mod tests {
                 let writer = scope
                     .spawn(|| write_on_a_thread(&sources, form, Schedule::Continuous, 1, &stop));
                 let (x, mut y) = ([1.0_f32], [0.0_f32]);
-                while y[0] != WRITTEN[1] {
+                let seen = || {
                     sources.pass(form, &x, &mut y);
-                    thread::yield_now();
-                }
+                    y[0] == WRITTEN[1]
+                };
+                wait_for(seen, || writer.is_finished());
                 stop.store(true, Ordering::Relaxed);
                 writer.join()
             });

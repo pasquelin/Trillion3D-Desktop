@@ -34,9 +34,24 @@ const WINDOWS_HOMES: &[&str] = &[":\\Users", ":\\\\Users"];
 /// text or a list of paths holds, or the end of the line, when the path is absolute (its first `/`
 /// after no character of a path), so that a folder `home` inside a relative path is no home.
 const NAME_ENDS: &[char] = &[
-    '"', '\'', '’', '”', '»', '`', '\\', ')', ']', '}', '>', ',', ';', ':', '|', '&', '!', '?',
-    '*', '#', '=',
+    '"', '\'', '’', '”', '»', '`', '\\', ')', ']', '}', '<', '>', ',', ';', ':', '|', '&', '!',
+    '?', '*', '#', '=', '%', '\t',
 ];
+/// The quotes a text puts around a path, each with the one that closes it. A name of several words
+/// ends at a closing quote only when its opening one stands right before the path: the quote of a
+/// sentence that goes on after a path ends no name.
+const QUOTES: &[(char, char)] = &[
+    ('"', '"'),
+    ('\'', '\''),
+    ('`', '`'),
+    ('‘', '’'),
+    ('“', '”'),
+    ('«', '»'),
+];
+/// What follows a path of a list of paths (`PATH`) before the next one, an absolute path: it ends
+/// a name of several words, where a `:` alone may be the one of a sentence. The two separators
+/// after the scheme of an address (`https://`) are no next path.
+const NEXT_OF_A_LIST: &str = ":/";
 
 /// Refuses what `text`, the text of `file`, holds: the section reads every file. A name is read
 /// as a C header after `header_stem_chars` characters (`dev.conformity.header_stem_chars`).
@@ -238,18 +253,28 @@ fn holds_local_path(line: &str) -> bool {
                 |character: char| character.is_alphanumeric() || "._-".contains(character);
             let rest = line.get(at + folder.len()..).unwrap_or_default();
             let after = rest.trim_start_matches(in_name);
-            let absolute = line
-                .get(..at)
-                .and_then(|before| before.chars().next_back())
-                .is_none_or(|before| !in_name(before) && before != '~');
+            let before = line.get(..at).and_then(|head| head.chars().next_back());
+            let absolute = before.is_none_or(|before| !in_name(before) && before != '~');
+            // Whether `end`, after the words of a name, closes the quote that opens the path.
+            let closes_its_quote = |end: &str| {
+                let closing = end.strip_prefix('\\').unwrap_or(end).chars().next();
+                QUOTES
+                    .iter()
+                    .any(|&(open, close)| before == Some(open) && closing == Some(close))
+            };
             after.len() < rest.len()
                 && match after.chars().next() {
                     Some('/') => true,
-                    // A name of several words, which a separator ends.
+                    // A name of several words, which a separator, the quote that closes the path
+                    // or the next path of a list ends.
                     Some(' ') => {
                         let end = after.trim_start_matches(|of| in_name(of) || of == ' ');
                         let words = after.strip_suffix(end).unwrap_or_default();
-                        absolute && end.starts_with('/') && !words.ends_with(' ')
+                        let next_of_a_list = end
+                            .strip_prefix(NEXT_OF_A_LIST)
+                            .is_some_and(|next| !next.starts_with('/'));
+                        let ends = end.starts_with('/') || next_of_a_list || closes_its_quote(end);
+                        absolute && ends && !words.ends_with(' ')
                     }
                     Some(after) => absolute && NAME_ENDS.contains(&after),
                     None => absolute,
@@ -285,7 +310,9 @@ mod tests {
         assert!(holds_local_path(&format!("{}ann", HOME_FOLDERS[0])));
         assert!(holds_local_path(&format!("\"{}ann\";", HOME_FOLDERS[1])));
         // A mark of a text, or of a list of paths, ends it too; a name may be accented.
-        for end in [")", ",", ";", "]", "}", ">", ":/tmp", "»", "”", "\\\""] {
+        for end in [
+            ")", ",", ";", "]", "}", "<br>", ">", ":/tmp", "»", "”", "\\\"", "%20x", "\tx",
+        ] {
             assert!(
                 holds_local_path(&format!("(see {}ann{end}", HOME_FOLDERS[0])),
                 "{end}"
@@ -294,7 +321,34 @@ mod tests {
         assert!(holds_local_path(&format!("{}zoé/x", HOME_FOLDERS[0])));
         // A name may hold spaces: the separator after it tells it from a sentence.
         assert!(holds_local_path(&home(HOME_FOLDERS[0], "ann de la tour")));
-        for sentence in ["ann and more", "ann and /tmp/x", "ann and more / less"] {
+        // So does the quote that opens the path, closed, or the next path of a list.
+        for (open, close) in QUOTES {
+            let quoted = format!("see {open}{}ann de la tour{close}", HOME_FOLDERS[0]);
+            assert!(holds_local_path(&quoted), "{quoted}");
+        }
+        let escaped = format!("\\\"{}ann de la tour\\\"", HOME_FOLDERS[0]);
+        assert!(holds_local_path(&escaped));
+        let list = format!("PATH={}ann de la tour:/bin", HOME_FOLDERS[0]);
+        assert!(holds_local_path(&list));
+        // A route of several words with a separator after them is refused wrongly: nothing tells
+        // it from a home (a limit the manual says).
+        assert!(holds_local_path(&format!(
+            "the route {}page or docs/x",
+            HOME_FOLDERS[1]
+        )));
+        // So is a quoted sentence that starts with such a route.
+        assert!(holds_local_path(&format!(
+            "\"{}page is shown first\"",
+            HOME_FOLDERS[1]
+        )));
+        for sentence in [
+            "ann and more",
+            "ann or https://example.org/x",
+            "ann and /tmp/x",
+            "ann and more / less",
+            "ann and the \"rest\"",
+            "ann and more: less",
+        ] {
             assert!(
                 !holds_local_path(&format!("{}{sentence}", HOME_FOLDERS[0])),
                 "{sentence}"

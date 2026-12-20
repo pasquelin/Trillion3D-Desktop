@@ -300,7 +300,7 @@ fn read_top(text: &str, pid: u32, interval_s: u64) -> Value {
 
 impl Bench for PrepFrame {
     bench_runner::bench_identity! {
-        default_output: OUTPUT.get(),
+        variant_output: OUTPUT,
         programs: &[TIMED_PROGRAM],
     }
 
@@ -387,11 +387,11 @@ mod tests {
         let read = machine_cpu(&timed);
         assert!(read.is_ok(), "{read:?}");
         let Ok(read) = read else { return };
-        let Some(floor) = bench_runner::floor_cpu(config, &read.host) else {
-            return;
-        };
+        let floor = bench_runner::floor_cpu(config, &read.host);
+        assert!(floor.is_ok(), "{floor:?}");
+        let Ok(Some(floor)) = floor else { return };
         // Read as every level a bench names is (`CpuLevel::named`), refused when unknown.
-        let at_floor = read.named(floor);
+        let at_floor = read.named(&floor);
         assert!(at_floor.is_ok(), "{at_floor:?}");
         assert_eq!(
             at_floor.map(|at| at.level_features).unwrap_or_default(),

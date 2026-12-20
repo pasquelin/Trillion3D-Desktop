@@ -236,7 +236,7 @@ pub fn play(posters: u32, retake: &Retake, topology: &CpuTopology) -> Result<Pla
     let config = config(posters);
     let levels = topology.levels().len();
     let scheduler = common::started(&config, topology, 0, &path)?;
-    let scheduler_config = format!("{config:?}");
+    let scheduler_config = common::settings_in_force(&config, &scheduler);
     STOPPED.store(false, Ordering::Release);
     CUT.store(0, Ordering::Release);
     if let Ok(mut first) = FIRST_ERROR.lock() {

@@ -300,19 +300,19 @@ le nom ; elles sont écrites dans les réglages.
 | `T3DD_PREP_TEMPS_SEED` | `20261119` | graine de l'ordre des formes et des numéros tirés |
 | `T3DD_PREP_TEMPS_SAMPLES` | `21` | échantillons par forme (T1) et par sens (T3) ; au moins 10 hors essai (la demande) |
 | `T3DD_PREP_TEMPS_WARMUP_ROUNDS` | `2` | tours d'échauffement, non gardés ; au moins 1, essai compris |
-| `T3DD_PREP_TEMPS_DAY_SECONDS` | `86400` | la journée de la demande : fin de la famille `day_end` de T1, étendue de T2 |
+| `T3DD_PREP_TEMPS_DAY_SECONDS` | `86400` | la journée de la demande : fin de la famille `day_end` de T1, étendue de T2 ; mêmes bornes que les points de T2 quand T2 tourne |
 | `T3DD_PREP_TEMPS_T1_RATES` | `60,120,1000,24000/1001,30000/1001,60000/1001` | cadences de T1 ; `num` ou `num/den`, réduites (`48/2` est `24`) ; un nombre décimal est refusé avec la fraction à écrire ; une période sous la nanoseconde est refusée |
 | `T3DD_PREP_TEMPS_T1_FAMILIES` | `start,day_end,past_64_bits` | familles d'indices de T1 |
 | `T3DD_PREP_TEMPS_T1_START_INDEX` | `0` | `k₀`, premier indice de la famille `start` ; refusé avant le build là où une forme de 64 bits déborderait ou un instant sortirait des 64 bits |
 | `T3DD_PREP_TEMPS_T1_CALLS` | `1000000` | appels par échantillon ; au moins 10⁶ hors essai (la demande) |
 | `T3DD_PREP_TEMPS_T2_RATES` | `24000/1001,30000/1001,60000/1001,120` | cadences de T2 |
-| `T3DD_PREP_TEMPS_T2_CHECKPOINTS_SECONDS` | `3600,86400` | points où la dérive des témoins est lue, en secondes |
+| `T3DD_PREP_TEMPS_T2_CHECKPOINTS_SECONDS` | `3600,86400` | points où la dérive des témoins est lue, en secondes ; chacun au plus 9 223 372 036 s (la moitié de ce que 64 bits tiennent en nanosecondes), et au plus 2³⁶ images à chaque cadence : T2 les compte une par une |
 | `T3DD_PREP_TEMPS_T2_PLAYED_AGAINST` | `30:30000/1001` | la cadence jouée contre une autre (`<cadence>:<cadence>`) |
 | `T3DD_PREP_TEMPS_T2_EXAMPLES` | `5` | premiers cas d'image perdue ou doublée écrits, par cadence |
 | `T3DD_PREP_TEMPS_T3_FORMATS` | `24000/1001,24,25,30000/1001,30000/1001:drop,30,50,60000/1001,60000/1001:drop,60` | formats de T3, écrits d'après la cadence réduite (`24` et `48/2` sont un seul format) ; `:drop` n'est admis qu'à `30000/1001` et `60000/1001` ; refusé sous une demi-image par seconde et au-delà de 65 536 |
 | `T3DD_PREP_TEMPS_T3_VALUES` | `1000000` | numéros des familles « consécutifs » et « tirés » ; au moins 10⁶ hors essai (la demande) |
-| `T3DD_PREP_TEMPS_T3_MINUTE_WINDOW` | `8` | numéros de chaque côté d'un changement de minute ou de jour : deux fois le plus de numéros qu'une minute saute (4) |
-| `T3DD_PREP_TEMPS_T3_DAYS` | `2` | changements de jour traversés et contrôlés ; au plus 2³² − 1 |
+| `T3DD_PREP_TEMPS_T3_MINUTE_WINDOW` | `8` | numéros de chaque côté d'un changement de minute ou de jour : deux fois le plus de numéros qu'une minute saute (4) ; au plus les images d'une minute du format le plus rapide |
+| `T3DD_PREP_TEMPS_T3_DAYS` | `2` | changements de jour traversés et contrôlés ; au plus 2³² − 1 ; deux fois les jours fois la fenêtre ne passent pas 2³⁶ |
 
 Restent des constantes, qui ne sont pas des réglages : les comptes de la règle du code temporel
 (60 secondes, 60 minutes, 24 heures, blocs de dix minutes) et les numéros sautés à chaque cadence

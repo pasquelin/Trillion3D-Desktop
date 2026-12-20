@@ -177,8 +177,12 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   épinglé de même, qu'un essai tient égal à la racine (`the_pinned_game_release_is_the_engine_s`) :
   servent `ordonnanceur`, `gpu-plan` et `gpu-encodage-copies`, par leur `Frame` (`pair` le donne à leurs builds).
   `floor_cpu(configuration, cible)`, le plancher d'une cible dans `.cargo/config.toml` du dépôt
-  (`REPOSITORY_CARGO_CONFIG`) : le `target-cpu` de sa table `[target.<cible>]`, son nom entre
-  guillemets ou non, les commentaires à part, `None` quand elle n'en pose pas ou en pose un vide ; la seule lecture
+  (`REPOSITORY_CARGO_CONFIG`) : le dernier `target-cpu` de sa table `[target.<cible>]`, son nom entre
+  guillemets ou non, les commentaires à part, comme le compilateur prend le dernier donné ; à
+  défaut de `rustflags` dans cette table, le dernier de `[build]`, que Cargo ne lit qu'alors ;
+  `None` quand rien n'en pose ou en pose un vide ; une erreur quand une table
+  `[target.'cfg(…)']`, sous toute forme que TOML lui donne (clé pointée, table en ligne), peut
+  décider du niveau, que cette lecture ne juge pas, ou quand le fichier n'est pas du TOML ; la seule lecture
   du plancher des bancs (`prep-commandes-compilation` pour ses builds `dev`,
   `prep-reglages-formats` pour son programme minimal, à l'hôte lu, `prep-frame-attente` dans un
   essai).
@@ -188,7 +192,9 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   `pinned_profile_mismatch(manifeste, profil, épinglés)`, ce qui sépare les réglages épinglés
   de la table `[profile.<profil>]` d'un manifeste (`None` quand chaque clé écrite est épinglée
   à sa valeur, `strip` passé quand il n'est pas épinglé, quatre clés au moins ; un profil qui
-  hérite, `inherits = "release"`, est lu effectif : ses lignes sur celles qu'il hérite), que
+  hérite, `inherits = "release"`, est lu effectif : ses lignes sur celles qu'il hérite ; ses
+  tables d'un paquet ou des scripts de build, `[profile.<profil>.package."*"]`,
+  `[profile.<profil>.build-override]`, sont lues et exigées comme ses lignes), que
   l'essai de chaque banc appelle sur le manifeste de son programme mesuré (`ordonnanceur` et
   `gpu-plan` sur leur `game-release`) ; `profile_table`, les lignes d'une table de profil ;
   `toolchain_mismatch(nom, manifeste, chaîne)`, ce qui sépare un projet d'un banc de la chaîne
@@ -211,7 +217,7 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   suite pour une graine sur toute machine, écrit une fois. `new(état)` part de l'état donné (la
   graine, ou la graine mêlée à la façon du banc) ; `labelled(graine, étiquette)` donne un flux à
   chaque étiquette (la graine mêlée au pas du générateur, puis aux octets de l'étiquette par
-  FNV-1a) ; `next_u64`, puis les tirages communs : `below(borne)` (le reste de la division),
+  FNV-1a) ; `next_u64`, puis les tirages communs : `below(borne)` (le reste de la division ; 0 pour une borne nulle),
   `unit()` (les 53 bits du haut, dans `[0, 1)`), `shuffle(ordre)` et `order(n)` (Fisher et
   Yates, du dernier rang au premier, chaque rang par `below`). Les premières valeurs d'une
   graine connue sont fixées par un essai : un chiffre publié se tire de nouveau à l'identique.
@@ -229,6 +235,26 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   alors aucune option à son `serde_json` (`preserve_order`, `float_roundtrip` sont celles du
   côté qui conduit un banc) ; ces quatre programmes pourraient donc la prendre ainsi, ce qui
   n'est pas fait.
+- **La configuration de Cargo hors du dépôt** (`cargo_configuration_outside` du résultat,
+  `src/cargo_configuration.rs`). Cargo fusionne, avec celle du dépôt, la configuration de chaque
+  dossier au-dessus et celle de son dossier à lui (<https://doc.rust-lang.org/cargo/reference/config.html>).
+  Le résultat nomme chacun de ces fichiers avec ses clés qui changent un build (tables `build`,
+  `env`, `include`, `patch`, `paths`, `profile`, `target`, `unstable`), et la commande les dit au
+  départ ; la liste est vide quand il n'y en a pas. Il dit leur place par rapport au dépôt
+  (`../.cargo/config.toml`) ou au dossier de Cargo (`$CARGO_HOME/config.toml`), jamais un dossier de
+  la personne, ni une valeur, ni l'adresse d'une source (`patch` seul). Un résultat versé avant ce
+  champ ne l'a pas ; aucun lecteur ne le demande. Elle est dite, pas refusée : un arbre de travail
+  placé sous le dépôt principal lit aussi la configuration de ce dépôt. La recherche de ces fichiers
+  est écrite ici une fois ; `xtask` l'emploie.
+- **Le lecteur TOML** (`toml_document`, sur `toml_parser`) : un document à plat, où toute forme
+  d'une clé est la même clé. Le seul de l'outillage : le contrôle de conformité et `xtask` le
+  prennent ici.
+- **Le nom du résultat complet** (`Bench::full_output`). Une mesure dont les réglages choisissent le
+  fichier (une partie, une variante) est refusée (sortie 2) quand `--output` donne le nom du
+  résultat complet, par quelque chemin que ce soit, la casse du nom à part. Une mesure dont une
+  liste de nombres (tailles, cadences, threads) omet une valeur de son défaut est refusée sous ce
+  nom aussi, avec ou sans `--output` : `list_text` retient ces listes, et `--output` donne un autre
+  nom. Une liste qui ajoute des valeurs au défaut garde le nom complet.
 - **Le nom du résultat d'une variante** (`VariantOutput`, `src/variant.rs`). `main` demande le
   fichier de résultat après les réglages, sous une durée de vie `'static`. Un banc dont le nom
   dépend de ses réglages garde un `static OUTPUT: VariantOutput = VariantOutput::new("<nom
@@ -237,7 +263,10 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   nom publié après un tiret (`variant_name`) : une remesure ne prend jamais le nom d'un
   résultat publié. Servent : `prep-frame-attente`, `prep-commandes-reveil`,
   `prep-commandes-socket`, `prep-reglages-lecture`, `prep-temps-rationnel` (ses parties et ses
-  réglages de couverture), `prep-pistes`, `prep-commandes-recherche`.
+  réglages de couverture), `prep-pistes`, `prep-commandes-recherche`, `prep-commandes-compilation`,
+  `prep-commandes-mcp-liste`, `prep-memoire`, `prep-ordonnanceur` et `prep-scene-formats`.
+  `chosen_part` dit la partie d'un choix parmi des noms (les parties, les builds, les transports) :
+  rien quand il les prend tous.
 - **Le cadre des bancs à deux bâtis** (`src/pair/`, `bench_runner::pair`), écrit une fois pour
   les bancs qui mesurent des crates du moteur sur une tête contre sa référence : un banc décrit
   ses crates (`Frame::crates`, une ou plusieurs, quand le changement mesuré passe par leurs
@@ -330,9 +359,13 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
       suffit donc à refuser le contrôle.
 
   Ce que la mesure lit en clair (ses réglages par variable, ceux de la partie « machine », sa
-  machine) est comparé **sous le même masquage que l'enveloppe écrite** (`hide_personal` : le
+  machine) est comparé **sous le même masquage que l'enveloppe écrite** (`hidden_value` : le
   dossier personnel, le nom d'utilisateur, le dossier temporaire), sans quoi un dossier de travail
   ou une valeur relevée qui les contient ferait refuser toute mesure.
+
+  Ce que la mesure garde du contrôle (sa date, son commit, sa tête, sa décision, ses p50 et p99
+  par chemin) est écrit une fois, dans `result.decision.control.control` ;
+  `bench_settings.control` nomme le fichier lu et dit où c'est (`kept_in`).
 
 - **La règle du bruit** (`src/noise.rs`, DEC-103). Deux valeurs, chacune avec son écart
   interquartile, ne se départagent qu'au-delà de `noise_iqrs()` (2 par défaut : le réglage
@@ -457,7 +490,9 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   propre choix, pour une moyenne au centième de nanoseconde.
 - **Les listes de variables, communes avec `xtask`** (`src/variables.rs`), une seule fois
   dans le dépôt : les variables qui changent un build (`BUILD_CHANGING_VARIABLES`, et les
-  familles de `BUILD_VARIABLE_PREFIXES`), celles qui le situent
+  familles de `BUILD_VARIABLE_PREFIXES`, sauf `BUILD_PLACING_VARIABLES` : `CARGO_TARGET_DIR` et
+  `CARGO_BUILD_TARGET_DIR` disent seulement où Cargo écrit, et `--target-dir`, que chaque banc
+  donne, passe avant elles ; elles sont enregistrées, jamais refusées), celles qui le situent
   (`BUILD_SITUATING_VARIABLES`), celles des outils C d'un script de build
   (`C_BUILD_VARIABLES`), du partage des tâches avec un autre outil de build
   (`JOB_SHARING_VARIABLES`) et du journal de Cargo (`BUILD_LOG_VARIABLES`) ; aucun nom
@@ -814,7 +849,9 @@ s'en servent.
 2. Trouve la racine du dépôt **depuis le manifeste du banc**, pas depuis le dossier courant :
    lancée depuis ailleurs, la commande mesure quand même la copie qu'elle nomme.
 3. Normalise le chemin de sortie (`..` et `.` retirés) ; refuse un fichier qui existe déjà,
-   et un essai écrit sous `bench/resultats/` ailleurs que dans `brut/`. Sans `--output`,
+   et un essai écrit sous `bench/resultats/` ailleurs que dans `brut/`, les dossiers comparés
+   tels que le système les résout (un lien, une autre casse ou un second nom mènent au même
+   dossier). Sans `--output`,
    une mesure écrit dans le fichier par défaut du banc, un essai dans
    `bench/resultats/brut/<banc>/<date>/trial.json`.
 4. Prend les verrous de la machine (voir « Un seul banc à la fois »).
@@ -823,26 +860,36 @@ s'en servent.
    un programme laissé par un lancement interrompu, par exemple après un arrêt forcé de la
    commande), si un compilateur ou Cargo tourne (`T3DD_BENCH_COMPILERS`, sauf ceux qui ont
    lancé le banc, et sauf `T3DD_BENCH_ALLOW_COMPILERS=1`), ou si l'arbre de travail a des
-   changements ; lit le commit (`HEAD`) à ce moment.
+   changements ; lit le commit (`HEAD`) à ce moment, et la dernière entrée de son journal qui a
+   changé de commit (`git reset --hard HEAD` ou `git checkout -b` n'en changent pas). Des
+   processus que `ps` ne donne pas sont un refus à part (`load_unreadable`), jamais « un autre
+   banc tourne ». Un lancement arrêté avant d'avoir rien écrit ne laisse pas de dossier brut vide.
 6. Appelle `build` du banc, fait une pause (`T3DD_BENCH_COOLDOWN_SECONDS`) pour que la puce
    refroidisse, attend une machine calme (la charge totale des autres programmes, somme des
    `%cpu` de `ps`, sous une limite, au plus une attente maximale), puis refait les refus du
-   point 5.
+   point 5 ; une mesure est refusée aussi (`tree_changed`) quand le commit a changé depuis, même
+   revenu à sa place : le journal de `HEAD` le dit, et le build a pu prendre l'autre commit.
 7. Relève les conditions, appelle `run`, relève les conditions à nouveau. Le banc peut
    relever les conditions entre ses parties (`Context::machine.conditions()`).
-8. Relit le commit et l'arbre, et regarde les programmes du point 5 : si le commit a
-   changé, si l'arbre est devenu sale (hors essai), ou si un autre banc ou un programme
-   mesuré tourne à la fin, le résultat est rangé en échec dans le dossier brut
+8. Relit le commit, son journal et l'arbre, et regarde les programmes du point 5 : si le commit a
+   changé (même revenu à sa place), si l'arbre est devenu sale (hors essai), si un autre banc ou un
+   programme mesuré tourne à la fin, ou si les processus ne se lisent plus (le résultat le dit en
+   ces mots), le résultat est rangé en échec dans le dossier brut
    (`failed.json`), jamais à la place du résultat (`integrity_problems`).
 9. Écrit un seul JSON, **sans jamais écraser un fichier** apparu entre-temps
    (`create_new`) : son format (`t3dd.bench-run.v1`), banc, essai ou non, **`machine_at_rest`** et ses raisons, ce que le système ne donne pas (`not_read`), date, commit,
-   changements de l'arbre, commande, variables `T3DD_*` posées, machine et OS, réglages,
+   changements de l'arbre, commande, variables `T3DD_*` posées, configuration de Cargo hors du dépôt
+   (`cargo_configuration_outside`), machine et OS, réglages,
    programmes mesurés, attente, conditions avant et après, compilateurs vus avant et
    après, durées, et le résultat du banc. Le dossier temporaire du système (`$TMPDIR`) y
    est écrit `<temp>`, comme dans les messages du terminal (sous ses deux noms : tel que le
    système le donne et sous sa forme canonique, `/var/folders/…` et `/private/var/folders/…`
    sur macOS, là où il est un dossier entier, ni le début ni la fin d'un nom plus long), le
-   dossier personnel `<home>`, le nom d'utilisateur `<user>` ; les programmes des relevés de
+   dossier personnel `<home>`, le nom d'utilisateur `<user>` là où il est un mot entier (jamais
+   dans un commit ni dans un autre mot). Chaque texte est masqué avant que JSON ne l'écrive : une
+   couleur de terminal ou un séparateur doublé ne cache pas un dossier. La racine d'un système ou
+   d'un disque n'est pas un dossier à masquer, et le nom d'un champ garde le nom
+   d'utilisateur ; les programmes des relevés de
    charge, par leur nom seul (voir « Les conditions relevées »). Une ligne d'avertissement le
    dit sur la sortie d'erreur quand la machine n'était pas au repos.
    Si le fichier ne peut pas être écrit, une copie est tentée dans le dossier brut
@@ -941,14 +988,16 @@ par git (`Context::raw`).
 
 - **Entre bancs de cette bibliothèque, et avec la série de `xtask`** : un fichier,
   `t3dd-bench.flock` dans le dossier temporaire que donne le système (`machine_lock()`, par
-  `std::env::temp_dir()` : `TMPDIR` sous macOS et Linux, le dossier temporaire de
-  l'utilisateur sous Windows), le même sur tous les systèmes, verrouillé par
+  `std::env::temp_dir()` : `TMPDIR` sous macOS et Linux ; sous macOS, sans `TMPDIR` (une session
+  `ssh`), le dossier que le système donne à l'utilisateur, celui de sa session ; le dossier
+  temporaire de l'utilisateur sous Windows), le même sur tous les systèmes, verrouillé par
   le système (`std::fs::File::try_lock`, stable depuis Rust 1.89). Deux lancements
   s'excluent quand ils voient le même dossier temporaire : ceux d'un même utilisateur,
   `TMPDIR` laissé tel que le système le pose. Le système le rend à la
   fin du processus, quelle qu'elle soit (Ctrl-C ou arrêt forcé compris) : aucun verrou
   laissé par un mort. Le numéro du processus qui le tient est écrit à côté, dans
-  `t3dd-bench.flock.pid`, pour le message de refus : sous Windows, un fichier verrouillé
+  `t3dd-bench.flock.pid`, par `MachineLock::take`, la seule prise de ce verrou, que la mesure du
+  temps de build de `xtask` emploie aussi, pour le message de refus : sous Windows, un fichier verrouillé
   ne se lit pas par une autre poignée. À la fin normale d'un lancement, ce fichier est
   retiré quand le verrou est rendu, tant que le verrou est encore tenu. Après un Ctrl-C ou
   un arrêt forcé, il reste jusqu'au lancement suivant, qui le réécrit dès qu'il prend le

@@ -57,7 +57,7 @@ fn line_slices(text: &[u8], from: usize, chunk: usize, out: &mut Vec<(usize, usi
     out.clear();
     let mut start = from;
     while start < text.len() {
-        let probe = (start + chunk).min(text.len());
+        let probe = start.saturating_add(chunk).min(text.len());
         let end = memchr::memchr(b'\n', &text[probe..]).map_or(text.len(), |p| probe + p + 1);
         out.push((start, end));
         start = end;
@@ -154,5 +154,8 @@ mod tests {
             assert_eq!(w[0].1, w[1].0);
             assert_eq!(text[w[0].1 - 1], b'\n');
         }
+        // A slice wider than any text: one slice, to the end.
+        line_slices(text, 2, usize::MAX, &mut out);
+        assert_eq!(out, [(2, text.len())]);
     }
 }

@@ -196,7 +196,7 @@ avant le verrou et le build, écrits dans le résultat (`bench_settings`, `envir
 | Réglage | Défaut | Rôle |
 |---------|--------|------|
 | `T3DD_PREP_SOCKET_FORMS` | `a,b,c` | formes ; une partie d'entre elles nomme le résultat d'après elles (`a` seule : la remesure, « Remesure ») |
-| `T3DD_PREP_SOCKET_TRANSPORTS` | `unix,tcp` | transports |
+| `T3DD_PREP_SOCKET_TRANSPORTS` | `unix,tcp` | transports ; un seul s'ajoute au nom du résultat |
 | `T3DD_PREP_SOCKET_SIZES` | `256,4096,65536,4194304` | tailles des messages, en octets |
 | `T3DD_PREP_SOCKET_ROUND_TRIPS` | `10000` | allers-retours chronométrés par client et par série, sur tous les lancements ; au moins 100 hors essai |
 | `T3DD_PREP_SOCKET_WARMUP` | `200` | allers-retours non chronométrés par client, avant chaque série de chaque lancement |
@@ -267,7 +267,8 @@ plus le build (environ 1 min), la pause de 60 s et l'attente réglée. Les aller
 contrôle (200 par client, série et lancement, soit 600 par client et par série contre 10 000
 chronométrés) y ajoutent environ 6 % : **total, environ 48 à 64 min**. Le champ `seconds` du
 résultat et `result.runs[].seconds` donneront la durée réelle. Pour une mesure plus courte :
-`T3DD_PREP_SOCKET_SIZES=256,4096,65536` (le résultat dit alors que 4 Mio n'est pas mesuré).
+`T3DD_PREP_SOCKET_SIZES=256,4096,65536`, et un autre nom donné par `--output` (le résultat dit
+alors que 4 Mio n'est pas mesuré).
 
 ## Remesure (troisième passe)
 

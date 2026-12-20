@@ -24,7 +24,9 @@ design = "docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace
 kind = "tool"
 
 [dependencies]
-# The one FNV-1a of the tooling and the benches (`fnv1a`), for the fingerprint of the sources.
+# The one FNV-1a of the tooling and the benches (`fnv1a`), for the fingerprint of the sources, and
+# their one reader of TOML (`toml_document`), for the manifests and the configurations of Cargo:
+# every form of a key is the same key (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, §15.7, §15.13).
 # It depends on nothing of the engine either.
 bench-runner = { path = "../../bench/shared" }
 # The Rust of the repository read as tokens, comments and the text of literals left out, and
@@ -32,9 +34,6 @@ bench-runner = { path = "../../bench/shared" }
 # `span-locations` keeps the line of each token, so that a refusal says it (`001-socle-du-moteur-et-reglages/amendements/014-ce-que-ecs-l1-demande-au-socle.md`).
 syn = { workspace = true }
 proc-macro2 = { workspace = true, features = ["span-locations"] }
-# The manifests and the configurations of Cargo read as TOML: every form of a key is the same
-# key (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, §15.7, §15.13).
-toml_parser = { workspace = true }
 # The answer of the binary with `--json`.
 serde_json = { workspace = true }
 

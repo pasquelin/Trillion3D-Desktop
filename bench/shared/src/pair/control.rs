@@ -8,10 +8,13 @@
 use serde_json::{Value, json};
 
 use super::Frame;
-use crate::{MachineSettings, Stop, hide_personal, machine_facts, read_json, utc_now};
+use crate::{MachineSettings, Stop, hidden_value, machine_facts, read_json, utc_now};
 
 /// Fixed (format): the characters of a date (`2026-12-03`) at the head of an RFC 3339 text.
 const DAY_CHARS: usize = 10;
+
+/// Fixed (format): where a result holds what a measure keeps of its control.
+const KEPT_IN: &str = "result.decision.control.control";
 
 /// What the rule knows of the control « A against A » of the session.
 #[derive(Clone, Debug, PartialEq)]
@@ -53,22 +56,12 @@ pub struct Measure<'a> {
     pub now: &'a str,
 }
 
-/// `value` as a result file writes it, the personal folders and names hidden: what the measure
-/// reads in clear is compared with what the control's envelope wrote masked, under the same mask.
-fn as_written(value: &Value) -> Result<Value, String> {
-    serde_json::from_str(&hide_personal(&value.to_string()))
-        .map_err(|e| format!("hiding the personal folders of {value}: {e}"))
-}
-
 impl Control {
     /// The control of a measure of `frame` that names no file of a control.
     pub fn unset(frame: &Frame) -> Control {
         Control::Missing {
             file: None,
-            why: vec![format!(
-                "{} unset: name the result of the control « A against A » of this session",
-                frame.control
-            )],
+            why: vec![format!("{} unset: name its result file", frame.control)],
         }
     }
 
@@ -102,7 +95,18 @@ impl Control {
         }
     }
 
-    /// The control as the settings of a run write it.
+    /// The control as the settings of a run name it: what a measure keeps of it is written once in
+    /// the result, in its decision ([`Control::written`]).
+    pub fn named(&self) -> Value {
+        match self {
+            Control::Passed { file, .. } => {
+                json!({ "read_from": file, "accepted": true, "kept_in": KEPT_IN })
+            }
+            Control::ThisRun | Control::Missing { .. } => self.written(),
+        }
+    }
+
+    /// The control as the decision of a run writes it, whole.
     pub fn written(&self) -> Value {
         match self {
             Control::ThisRun => json!({ "this_run_is_the_control": true }),
@@ -152,23 +156,17 @@ fn day_of(date: &str) -> Option<&str> {
 /// measure reads in clear is compared under the mask its result is written with.
 fn refusals(frame: &Frame, envelope: &Value, measure: &Measure) -> Vec<String> {
     let mut why = Vec::new();
-    let mut written = |value: &Value| {
-        as_written(value).unwrap_or_else(|e| {
-            why.push(e);
-            Value::Null
-        })
-    };
     // Every value of the measure compared with the envelope goes under the envelope's mask, the
-    // texts as much as the objects: a commit or a date holds what a user's name may be made of.
+    // texts as much as the objects: what the measure reads in clear, the envelope wrote masked.
     let (settings, machine, facts) = (
-        written(measure.settings),
-        written(measure.machine),
-        written(measure.machine_facts),
+        hidden_value(measure.settings),
+        hidden_value(measure.machine),
+        hidden_value(measure.machine_facts),
     );
     let (bench, commit, now) = (
-        written(&json!(frame.bench)),
-        written(&json!(measure.commit)),
-        written(&json!(measure.now)),
+        hidden_value(&json!(frame.bench)),
+        hidden_value(&json!(measure.commit)),
+        hidden_value(&json!(measure.now)),
     );
     let day = now.as_str().and_then(day_of);
     if envelope["bench"] != bench {
@@ -473,6 +471,7 @@ mod tests {
     fn a_missing_control_is_said_once() {
         let words = decision(&loss(), &Control::unset(&FRAME))["words"].to_string();
         assert_eq!(words.matches(FRAME.control).count(), 1, "{words}");
+        assert_eq!(words.matches("« A against A »").count(), 1, "{words}");
         let mut bare = control_file("h", true, "2026-12-03T08:00:00Z");
         bare["bench_settings"] = json!({});
         let Control::Missing { why, .. } = judged(&bare) else {
@@ -501,6 +500,10 @@ mod tests {
                 "p99": { "verdict": "in the noise" },
             }])
         );
+        // Once: the settings of the result name it, and say where it is.
+        let named = good.named();
+        assert_eq!(named["kept_in"], json!("result.decision.control.control"));
+        assert!(named["control"].is_null(), "{named}");
     }
 
     /// A control that ran at another commit of the bench checked another rule: it does not
@@ -585,8 +588,7 @@ mod tests {
         let mut here = facts();
         here["model"] = json!(format!("{home}/Mac14,6"));
         let mut control = control_file("h", true, "2026-12-03T08:00:00Z");
-        control["machine"] = serde_json::from_str(&hide_personal(&here.to_string()))
-            .unwrap_or_else(|e| panic!("{e}"));
+        control["machine"] = hidden_value(&here);
         assert_ne!(control["machine"], here, "the mask hid nothing");
         let judged = judged_on(&control, &here);
         assert_eq!(
@@ -596,18 +598,22 @@ mod tests {
         );
     }
 
-    /// (3), (4), (12) A user's name made of hexadecimal letters stands in a commit: the envelope
-    /// of the control writes that commit masked, the measure reads it in clear; compared under
-    /// the same mask, the control of the same commit serves.
+    /// (3), (4), (12) A user's name made of hexadecimal letters stands in a commit: it is no word of
+    /// its own there, so the envelope of the control writes the commit whole, and the control of
+    /// the same commit serves.
     #[test]
-    fn a_commit_that_holds_the_user_s_name_is_compared_under_the_mask() {
+    fn a_commit_that_holds_the_user_s_name_is_compared_whole() {
         let Ok(user) = std::env::var("USER") else {
             panic!("USER is not set: the mask of the result cannot be tried");
         };
         let commit = format!("0a{user}f1");
         let mut control = control_file("h", true, "2026-12-03T08:00:00Z");
-        control["commit"] = json!(hide_personal(&commit));
-        assert_ne!(control["commit"], json!(commit), "the mask hid nothing");
+        control["commit"] = hidden_value(&json!(commit));
+        assert_eq!(
+            control["commit"],
+            json!(commit),
+            "the mask broke the commit"
+        );
         let judged = judged_at(&control, &commit, &facts());
         assert_eq!(
             decision(&loss(), &judged)["issue"],

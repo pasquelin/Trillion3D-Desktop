@@ -470,7 +470,7 @@ pub fn probe_slices(
     let mut from = head_end;
     while from < len {
         // At least one byte further: `slices` ends a slice at a later block, never its own.
-        let probe = (from + chunk.max(1)).min(len);
+        let probe = from.saturating_add(chunk.max(1)).min(len);
         // A match at `found` in the searched text puts its `[[object]]` line at `probe + found`.
         let end = finder
             .find_iter(&text[probe - 1..])
@@ -608,6 +608,7 @@ mod tests {
             65_536,
             text.len(),
             text.len() + 1,
+            usize::MAX,
         ]
         .into_iter()
         .chain(commented)

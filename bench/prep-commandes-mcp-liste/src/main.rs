@@ -43,7 +43,7 @@ mod servers;
 #[path = "../timed/src/fields.rs"]
 mod fields;
 
-use bench_runner::{Bench, Context, Gap, Stop, whole_setting};
+use bench_runner::{Bench, Context, Gap, Stop, VariantOutput, chosen_part, whole_setting};
 use prep_commandes_common::{
     self as common, Build, EmptyList, Level, Scratch, list_setting, metric, numbers_setting,
 };
@@ -72,6 +72,26 @@ const RULE_PAGE_SIZE: u64 = 100;
 const RULE_WALK_PAGES: u64 = (RULE_TOOLS + 1).div_ceil(RULE_PAGE_SIZE);
 /// The transports the rule reads: each of the two, whatever the settings.
 const RULE_TRANSPORTS: [&str; 2] = [fields::STDIO, fields::HTTP];
+/// The transports and the kinds of requests of the bench, the defaults of their settings.
+const TRANSPORTS: [&str; 2] = [fields::STDIO, fields::HTTP];
+const KINDS: [&str; 4] = [fields::PAGE, fields::CURSOR, fields::FULL, fields::CALL];
+
+/// The result file: the published one when the whole bench is measured, otherwise named after what
+/// is measured ([`variant_parts`]).
+static OUTPUT: VariantOutput = VariantOutput::new(bench_runner::result_file!("P1"));
+
+/// What the result file of a measure adds to the published name: the servers, the transports and
+/// the kinds of requests measured, each when some of them are left out.
+fn variant_parts(servers: &[String], transports: &[String], kinds: &[String]) -> Vec<String> {
+    [
+        (&SERVERS[..], servers),
+        (&TRANSPORTS, transports),
+        (&KINDS, kinds),
+    ]
+    .into_iter()
+    .filter_map(|(all, chosen)| chosen_part(all, &|name| chosen.iter().any(|c| c == name)))
+    .collect()
+}
 /// The result of `prep-commandes-socket`, for the cost of `tools/call` beside it.
 const SOCKET_RESULT: &str = "bench/resultats/P1/prep-commandes-socket.json";
 
@@ -141,8 +161,8 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         servers,
         transports: list_setting(
             "T3DD_PREP_MCP_LISTE_TRANSPORTS",
-            "stdio,http",
-            &[fields::STDIO, fields::HTTP],
+            &TRANSPORTS.join(bench_runner::LIST_SEPARATOR),
+            &TRANSPORTS,
             EmptyList::Refused,
         )?,
         tools: numbers_setting(
@@ -153,8 +173,8 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         )?,
         kinds: list_setting(
             KINDS_VAR,
-            "page,cursor,full,call",
-            &[fields::PAGE, fields::CURSOR, fields::FULL, fields::CALL],
+            &KINDS.join(bench_runner::LIST_SEPARATOR),
+            &KINDS,
             EmptyList::Refused,
         )?,
         requests,
@@ -224,13 +244,14 @@ fn words(p: &Params, scratch: &Path, requests: u64, run: u64, output: &Path) -> 
 
 impl Bench for PrepCommandesMcpListe {
     bench_runner::bench_identity! {
-        default_output: bench_runner::result_file!("P1"),
+        variant_output: OUTPUT,
         programs: &[TIMED.program],
     }
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
         let p = read_params(root, trial)?;
         let level = Level::read(root)?;
+        OUTPUT.name(&variant_parts(&p.servers, &p.transports, &p.kinds));
         let mut written = json!({
             fields::SERVERS: p.servers,
             fields::TRANSPORTS: p.transports,
@@ -533,6 +554,39 @@ fn call_costs(series: &[Value], counted: &[Value], p: &Params, socket: Option<&V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_choice_of_servers_transports_or_kinds_never_takes_the_published_name() {
+        let owned = |list: &[&str]| list.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        let (servers, transports, kinds) = (owned(&SERVERS), owned(&TRANSPORTS), owned(&KINDS));
+        assert!(variant_parts(&servers, &transports, &kinds).is_empty());
+        for (parts, named) in [
+            (
+                variant_parts(&servers[..2], &transports, &kinds),
+                servers[..2].join("-"),
+            ),
+            (
+                variant_parts(&servers, &owned(&["http"]), &kinds),
+                "http".to_owned(),
+            ),
+            (
+                variant_parts(&servers, &transports, &owned(&["call", "page"])),
+                "page-call".to_owned(),
+            ),
+        ] {
+            assert_eq!(parts, [named]);
+        }
+        OUTPUT.name(&["http".to_owned()]);
+        let bench = PrepCommandesMcpListe::default();
+        assert_eq!(
+            bench.default_output(),
+            "bench/resultats/P1/prep-commandes-mcp-liste-http.json"
+        );
+        assert_eq!(
+            bench.full_output(),
+            "bench/resultats/P1/prep-commandes-mcp-liste.json"
+        );
+    }
 
     fn params(kinds: &[&str]) -> Params {
         Params {

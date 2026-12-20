@@ -3,7 +3,7 @@
 //! `bench-runner`'s.
 
 use crate::fields;
-use crate::span::{FAMILIES, LARGEST_NOMINAL, rate_text, span};
+use crate::span::{FAMILIES, LARGEST_NOMINAL, first_of_next_day, rate_text, span};
 use bench_runner::NANOS_PER_SECOND;
 use bench_runner::{Stop, known_names_in, setting_text, whole_setting};
 use serde_json::{Value, json};
@@ -72,6 +72,17 @@ const DROP_MARK: &str = ":drop";
 const DROP_RULE: [(Fraction, u64); 2] = [((30000, 1001), 2), ((60000, 1001), 4)];
 /// The most days a code gives apart: 32 bits (`core.md` §3.13).
 const LARGEST_DAYS: u64 = u32::MAX as u64;
+
+/// Fixed (structure): the most images T2 counts one by one for a rate, and T3 around the changes
+/// of day: those of the most days a code gives apart at the default window. Past it a run would not
+/// end; a day at 120 images a second holds ten million, this bound about eighteen years of them.
+const MOST_IMAGES: u64 = (LARGEST_DAYS + 1) * 2 * DEFAULT_T3_MINUTE_WINDOW;
+/// Fixed (math): the most seconds T2 reads a drift at: half of what 64 bits hold in nanoseconds
+/// (292 years), so that a sum of rounded periods, at most half as long again, stays in them.
+const MOST_T2_SECONDS: u64 = u64::MAX / bench_runner::NANOS_PER_SECOND / 2;
+/// Fixed (structure): the widest window around a change of minute, the images of a minute of the
+/// fastest format a code counts: a wider one only counts the next change again.
+const WIDEST_MINUTE_WINDOW: u64 = LARGEST_NOMINAL * bench_runner::SECONDS_PER_MINUTE;
 
 /// The settings, as read.
 pub struct Settings {
@@ -311,6 +322,10 @@ const T1_RATES_VAR: &str = "T3DD_PREP_TEMPS_T1_RATES";
 const T2_PLAYED_AGAINST_VAR: &str = "T3DD_PREP_TEMPS_T2_PLAYED_AGAINST";
 /// The variable of the setting `t3_days`.
 const T3_DAYS_VAR: &str = "T3DD_PREP_TEMPS_T3_DAYS";
+/// The variable of the setting `minute_window`.
+const T3_MINUTE_WINDOW_VAR: &str = "T3DD_PREP_TEMPS_T3_MINUTE_WINDOW";
+/// The variable of the setting `checkpoints_seconds`.
+const T2_CHECKPOINTS_VAR: &str = "T3DD_PREP_TEMPS_T2_CHECKPOINTS_SECONDS";
 
 /// Where each group of T1 falls (`span.rs`, shared with the timed program), or the first one
 /// that would leave 64 bits: refused here, before the lock and the build.
@@ -337,6 +352,50 @@ fn place_t1(
         }
     }
     Ok(placed)
+}
+
+/// Refuses, before the lock and the build, a time of T2 (the day, then each checkpoint, under the
+/// name of its setting) past [`MOST_T2_SECONDS`], or at which one of `rates` has more than
+/// [`MOST_IMAGES`]: the count would wrap, or not end.
+fn bound_t2(rates: &[Fraction], times: &[(&str, &[u64])]) -> Result<(), Stop> {
+    for &(name, seconds) in times {
+        for &seconds in seconds {
+            if seconds > MOST_T2_SECONDS {
+                return Err(Stop::Usage(format!(
+                    "{name}: {seconds} s is past {MOST_T2_SECONDS} s, whose instants leave 64 bits"
+                )));
+            }
+            for &(num, den) in rates {
+                let images = first_of_next_day(seconds, num, den);
+                if images > u128::from(MOST_IMAGES) {
+                    return Err(Stop::Usage(format!(
+                        "{name}: {seconds} s at {} are {images} images, more than T2 counts one \
+                         by one ({MOST_IMAGES})",
+                        rate_text(num, den)
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a window around a change of minute wider than [`WIDEST_MINUTE_WINDOW`], or one that,
+/// around each of `days` changes of day, counts more than [`MOST_IMAGES`].
+fn bound_t3(days: u64, window: u64) -> Result<(), Stop> {
+    if window > WIDEST_MINUTE_WINDOW {
+        return Err(Stop::Usage(format!(
+            "{T3_MINUTE_WINDOW_VAR}: {window} is past {WIDEST_MINUTE_WINDOW}, the images of a \
+             minute of the fastest format"
+        )));
+    }
+    if days.saturating_mul(2).saturating_mul(window) > MOST_IMAGES {
+        return Err(Stop::Usage(format!(
+            "{T3_DAYS_VAR} and {T3_MINUTE_WINDOW_VAR}: {days} changes of day with {window} images \
+             on each side are more than T3 counts one by one ({MOST_IMAGES})"
+        )));
+    }
+    Ok(())
 }
 
 /// Every setting of the bench, its default when unset; a trial lowers the least counts of a
@@ -419,7 +478,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
     }
 
     let checkpoints = covered(
-        "T3DD_PREP_TEMPS_T2_CHECKPOINTS_SECONDS",
+        T2_CHECKPOINTS_VAR,
         DEFAULT_T2_CHECKPOINTS_SECONDS,
         |item| {
             item.parse::<u64>()
@@ -437,9 +496,25 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
     if Ok((played, against)) != played_against(DEFAULT_T2_PLAYED_AGAINST) {
         t2_coverage.push("t2against".to_owned());
     }
+    let t2_rates = covered(
+        "T3DD_PREP_TEMPS_T2_RATES",
+        DEFAULT_T2_RATES,
+        rate,
+        "t2rates",
+        &mut t2_coverage,
+    )?;
+    if runs("T2") {
+        let counted = [t2_rates.as_slice(), &[played, against]].concat();
+        bound_t2(
+            &counted,
+            &[
+                (DAY_SECONDS_VAR, &[day_seconds]),
+                (T2_CHECKPOINTS_VAR, &checkpoints),
+            ],
+        )?;
+    }
     let t2 = json!({
-        fields::RATES: covered("T3DD_PREP_TEMPS_T2_RATES", DEFAULT_T2_RATES, rate, "t2rates", &mut t2_coverage)?
-            .into_iter().map(rate_json).collect::<Vec<_>>(),
+        fields::RATES: t2_rates.into_iter().map(rate_json).collect::<Vec<_>>(),
         fields::DAY_SECONDS: day_seconds,
         fields::CHECKPOINTS_SECONDS: checkpoints,
         fields::PLAYED: rate_json(played),
@@ -449,7 +524,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
 
     let days = covered_whole(T3_DAYS_VAR, DEFAULT_T3_DAYS, 1, "t3days", &mut t3_coverage)?;
     let minute_window = covered_whole(
-        "T3DD_PREP_TEMPS_T3_MINUTE_WINDOW",
+        T3_MINUTE_WINDOW_VAR,
         DEFAULT_T3_MINUTE_WINDOW,
         1,
         "t3window",
@@ -459,6 +534,9 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         return Err(Stop::Usage(format!(
             "{T3_DAYS_VAR}: {days} is more days than a code gives apart ({LARGEST_DAYS})"
         )));
+    }
+    if runs("T3") {
+        bound_t3(days, minute_window)?;
     }
     let t3 = json!({
         fields::FORMATS: covered("T3DD_PREP_TEMPS_T3_FORMATS", DEFAULT_T3_FORMATS, format, "t3formats", &mut t3_coverage)?,
@@ -604,6 +682,31 @@ mod tests {
         // 10¹¹ steps at 120: `k × 10⁹` leaves 64 bits for the whole forms.
         assert!(matches!(
             place(&[(120, 1)], &["start"], 100_000_000_000),
+            Err(Stop::Usage(_))
+        ));
+    }
+
+    /// A time or a window that would count without end, or leave 64 bits, is refused before the
+    /// lock and the build; the defaults and the most days a code gives apart are taken.
+    #[test]
+    fn a_count_without_end_is_refused_before_the_build() {
+        let t2 = |rate: Fraction, seconds: u64| bound_t2(&[rate], &[("X", &[seconds])]);
+        assert!(t2((60_000, 1001), 86_400).is_ok());
+        assert!(matches!(t2((1, 1), u64::MAX), Err(Stop::Usage(_))));
+        // The most seconds, taken while their images are countable: not one more, nor at 8 a second.
+        assert!(t2((1, 1), MOST_T2_SECONDS).is_ok());
+        assert!(matches!(
+            t2((1, 1), MOST_T2_SECONDS + 1),
+            Err(Stop::Usage(_))
+        ));
+        assert!(matches!(t2((8, 1), MOST_T2_SECONDS), Err(Stop::Usage(_))));
+        assert!(matches!(t2((120, 1), 1_000_000_000), Err(Stop::Usage(_))));
+        assert!(bound_t3(DEFAULT_T3_DAYS, DEFAULT_T3_MINUTE_WINDOW).is_ok());
+        assert!(bound_t3(LARGEST_DAYS, DEFAULT_T3_MINUTE_WINDOW).is_ok());
+        assert!(matches!(bound_t3(1, u64::MAX), Err(Stop::Usage(_))));
+        assert!(bound_t3(1, WIDEST_MINUTE_WINDOW).is_ok());
+        assert!(matches!(
+            bound_t3(LARGEST_DAYS, WIDEST_MINUTE_WINDOW),
             Err(Stop::Usage(_))
         ));
     }

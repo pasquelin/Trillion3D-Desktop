@@ -120,7 +120,8 @@ const PARTIAL_OUTPUTS: [(&[&str], &str); 1] = [(
     &[ROTATION_LOOP],
     bench_runner::result_file!("P1", "-rotation"),
 )];
-/// The result file of a measure of any other part of the loops.
+/// The result file of a measure of any other part of the loops, or of every loop in some of the
+/// variants only.
 const OTHER_PARTIAL_OUTPUT: &str = bench_runner::result_file!("P1", "-partial");
 
 /// The program the bench runs and measures, as `ps` names it.
@@ -143,9 +144,11 @@ struct Params {
 }
 
 /// The package of Trillion3D, as read.
-#[derive(PartialEq, Eq, Default)]
+#[derive(Debug, PartialEq, Eq, Default)]
 struct PackageState {
-    /// The tree of the package in the commit (`HEAD:packages/math/rust`).
+    /// The commit of its repository.
+    commit: String,
+    /// The tree of the package in that commit (`<commit>:packages/math/rust`).
     tree: String,
     /// Its tracked and untracked files with changes, ignored files left out.
     changes: Vec<String>,
@@ -154,7 +157,6 @@ struct PackageState {
 #[derive(Default)]
 struct PrepMaths {
     params: Option<Params>,
-    commit: String,
     package: PackageState,
     versions: Value,
     toolchain: Value,
@@ -173,7 +175,10 @@ impl PrepMaths {
     }
 
     fn package_state(motor: &Path) -> Result<PackageState, Stop> {
-        let tree = git(motor, &["rev-parse", &format!("HEAD:{PACKAGE}")]).map_err(Stop::Failed)?;
+        let commit = git(motor, &["rev-parse", "HEAD"]).map_err(Stop::Failed)?;
+        // Of the commit just read, not of `HEAD`, which another session may have moved since.
+        let tree =
+            git(motor, &["rev-parse", &format!("{commit}:{PACKAGE}")]).map_err(Stop::Failed)?;
         let status = git(
             motor,
             &[
@@ -186,6 +191,7 @@ impl PrepMaths {
         )
         .map_err(Stop::Failed)?;
         Ok(PackageState {
+            commit,
             tree,
             changes: status.lines().map(str::to_owned).collect(),
         })
@@ -195,7 +201,8 @@ impl PrepMaths {
     /// whose message gives both states (it lands in the result set aside, `failed.json`).
     fn unchanged(&self, when: &str) -> Result<(), Stop> {
         let again = Self::package_state(&self.params()?.motor)?;
-        if again != self.package {
+        // Another commit that leaves the package as it was changes nothing measured.
+        if (&again.tree, &again.changes) != (&self.package.tree, &self.package.changes) {
             return Err(Stop::Failed(format!(
                 "the maths package of Trillion3D changed {when}; it is read only. Before the \
                  build: tree {}, changes {:?}. Read again: tree {}, changes {:?}",
@@ -232,20 +239,38 @@ fn locate(root: &Path) -> Result<(PathBuf, &'static str), Stop> {
             (beside, "beside the main working tree")
         }
     };
+    let motor = checked_package(&given)
+        .map_err(|why| missing_package(&why, located_by == TRILLION3D_MOTOR_VAR))?;
+    Ok((motor, located_by))
+}
+
+/// The repository `given`, canonical, its maths package checked to be the one measured; or why
+/// not.
+fn checked_package(given: &Path) -> Result<PathBuf, String> {
     let motor = given.canonicalize().map_err(|e| {
-        Stop::Usage(format!(
-            "cannot find the repository of Trillion3D at {} ({e}); set {TRILLION3D_MOTOR_VAR}",
+        format!(
+            "cannot find the repository of Trillion3D at {} ({e})",
             given.display()
-        ))
+        )
     })?;
     let manifest = std::fs::read_to_string(motor.join(PACKAGE).join("Cargo.toml"))
-        .map_err(|e| Stop::Usage(format!("cannot read the maths package of Trillion3D ({e})")))?;
+        .map_err(|e| format!("cannot read the maths package of Trillion3D ({e})"))?;
     if !manifest.contains("name = \"trillion3d-math\"") {
-        return Err(Stop::Usage(
-            "the package found is not trillion3d-math".into(),
-        ));
+        return Err("the package found is not trillion3d-math".into());
     }
-    Ok((motor, located_by))
+    Ok(motor)
+}
+
+/// The stop of a run whose package is not there: a setting to correct when the variable names its
+/// place (`set`), else a failure, something the bench needs missing on the machine.
+fn missing_package(why: &str, set: bool) -> Stop {
+    if set {
+        Stop::Usage(format!("{TRILLION3D_MOTOR_VAR}: {why}"))
+    } else {
+        Stop::Failed(format!(
+            "a repository this bench needs is missing: {why}; put it there, or name its place by {TRILLION3D_MOTOR_VAR}"
+        ))
+    }
 }
 
 fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
@@ -300,10 +325,12 @@ fn chosen_loops(lookup: bench_runner::Lookup) -> Result<Option<Vec<&'static str>
     Ok((chosen.len() < fields::LOOP_NAMES.len()).then_some(chosen))
 }
 
-/// The result file of a measure of `loops` (`None`: every loop).
-fn output_of_loops(loops: Option<&[&str]>) -> &'static str {
+/// The result file of a measure of `loops` (`None`: every loop), in every variant or in some only
+/// (`every_variant`): the whole name is the one of every loop in every variant.
+fn output_of(loops: Option<&[&str]>, every_variant: bool) -> &'static str {
     match loops {
-        None => FULL_OUTPUT,
+        None if every_variant => FULL_OUTPUT,
+        None => OTHER_PARTIAL_OUTPUT,
         Some(part) => PARTIAL_OUTPUTS
             .iter()
             .find(|(names, _)| *names == part)
@@ -337,9 +364,15 @@ impl Bench for PrepMaths {
         programs: &[KERNELS_PROGRAM],
     }
 
-    /// Read after the settings: the loops measured choose the file.
+    /// Read after the settings: the loops and the variants measured choose the file.
     fn default_output(&self) -> &'static str {
-        output_of_loops(self.params.as_ref().and_then(|p| p.loops.as_deref()))
+        self.params.as_ref().map_or(FULL_OUTPUT, |p| {
+            output_of(p.loops.as_deref(), p.variants.len() == VARIANTS.len())
+        })
+    }
+
+    fn full_output(&self) -> &'static str {
+        FULL_OUTPUT
     }
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
@@ -363,7 +396,6 @@ impl Bench for PrepMaths {
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
         let root = &context.root;
         let motor = self.params()?.motor.clone();
-        self.commit = git(&motor, &["rev-parse", "HEAD"]).map_err(Stop::Failed)?;
         self.package = Self::package_state(&motor)?;
         if !self.package.changes.is_empty() && !context.trial {
             return Err(Stop::Refused(format!(
@@ -385,8 +417,11 @@ impl Bench for PrepMaths {
             }
             Err(_) => {}
         }
-        std::os::unix::fs::symlink(motor.join(PACKAGE), &link)
-            .map_err(bench_runner::failed_on(&link))?;
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(motor.join(PACKAGE), &link);
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_dir(motor.join(PACKAGE), &link);
+        linked.map_err(bench_runner::failed_on(&link))?;
 
         let wanted = [
             fields::GLAM,
@@ -547,7 +582,7 @@ impl Bench for PrepMaths {
                 "repository": SIBLING,
                 "package": PACKAGE,
                 "located_by": p.located_by,
-                "commit": self.commit,
+                "commit": self.package.commit,
                 "package_tree": self.package.tree,
                 // Read again after the build and after the run: a difference stops the launch
                 // (`unchanged`), its message giving both states. A result written here is one
@@ -756,6 +791,56 @@ mod tests {
     use super::*;
     use bench_runner::test_support::{self, pinned_profile_mismatch};
 
+    #[test]
+    fn the_tree_read_is_the_one_of_the_commit_read() {
+        let folder = test_support::TestFolder::new("prep-maths-package");
+        let at: &Path = &folder;
+        let package = at.join(PACKAGE);
+        assert!(std::fs::create_dir_all(&package).is_ok());
+        let commit = |text: &str| {
+            assert!(std::fs::write(package.join("Cargo.toml"), text).is_ok());
+            for args in [
+                &["init", "--quiet"][..],
+                &["add", "."],
+                &[
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "--quiet",
+                    "-m",
+                    "one",
+                ],
+            ] {
+                let ran = test_support::isolated_git(at).args(args).status();
+                assert!(ran.is_ok_and(|status| status.success()), "{args:?}");
+            }
+        };
+        commit("name = \"trillion3d-math\"");
+        let read = PrepMaths::package_state(at).unwrap_or_default();
+        let tree = git(at, &["rev-parse", &format!("{}:{PACKAGE}", read.commit)]);
+        assert_eq!(tree.as_ref(), Ok(&read.tree));
+        assert_eq!(git(at, &["rev-parse", "HEAD"]), Ok(read.commit));
+        assert!(checked_package(at).is_ok());
+    }
+
+    #[test]
+    fn a_missing_repository_is_a_failure_and_a_wrong_setting_a_usage_error() {
+        let why = checked_package(Path::new("/no/such/folder")).err();
+        assert!(
+            why.as_ref()
+                .is_some_and(|w| w.contains("cannot find the repository"))
+        );
+        let why = why.unwrap_or_default();
+        let missing = missing_package(&why, false);
+        assert_eq!(missing.code(), bench_runner::EXIT_FAILED);
+        assert!(missing.message().contains("is missing"));
+        assert_eq!(missing_package(&why, true).code(), bench_runner::EXIT_USAGE);
+    }
+
     fn case(id: &str, op: &str, precision: &str, candidate: &str, median: f64, iqr: f64) -> Value {
         json!({
             "id": id, "op": op, "precision": precision, "candidate": candidate,
@@ -839,12 +924,14 @@ mod tests {
         assert!(chosen_loops(&|_: &str| Ok(None)).is_ok_and(|l| l.is_none()));
         assert!(loops("M4").is_err());
         assert!(loops("").is_err());
-        assert_eq!(output_of_loops(None), FULL_OUTPUT);
+        assert_eq!(output_of(None, true), FULL_OUTPUT);
+        // Some variants only are no more the whole than some loops only.
+        assert_eq!(output_of(None, false), OTHER_PARTIAL_OUTPUT);
         assert_eq!(
-            output_of_loops(Some(&["M4-rotate"])),
+            output_of(Some(&["M4-rotate"]), false),
             "bench/resultats/P1/prep-maths-rotation.json"
         );
-        assert_eq!(output_of_loops(Some(&["M1", "M8"])), OTHER_PARTIAL_OUTPUT);
+        assert_eq!(output_of(Some(&["M1", "M8"]), true), OTHER_PARTIAL_OUTPUT);
         let files: Vec<&str> = PARTIAL_OUTPUTS.iter().map(|(_, f)| *f).collect();
         assert!(!files.contains(&FULL_OUTPUT) && !files.contains(&OTHER_PARTIAL_OUTPUT));
     }

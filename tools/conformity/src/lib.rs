@@ -26,7 +26,6 @@ mod repository;
 mod rust_source;
 mod sections;
 mod text;
-pub mod toml_document;
 pub mod vocabulary_patterns;
 mod words;
 
@@ -36,7 +35,7 @@ use std::path::Path;
 
 use bench_runner::{FNV_OFFSET_BASIS, fnv1a};
 
-pub use bench_runner::git_command;
+pub use bench_runner::{git_command, toml_document};
 use repository::Repository;
 pub use repository::root_of;
 pub use rust_source::WEB_LIST_LINTS;

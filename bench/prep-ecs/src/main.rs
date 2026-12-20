@@ -88,9 +88,9 @@ mod stats;
 mod fields;
 
 use bench_runner::{
-    Bench, CheckedBuild, Context, CpuLevel, SplitMix64, Stop, TimedProgram, bounded_real_setting,
-    bounded_reals_setting, machine_cpu, names_given_in, pinned_release_stripped, recorded_versions,
-    setting_text, sorted_wholes_setting, whole_setting,
+    Bench, CheckedBuild, Context, CpuLevel, SplitMix64, Stop, TimedProgram, VariantOutput,
+    bounded_real_setting, bounded_reals_setting, machine_cpu, names_given_in,
+    pinned_release_stripped, recorded_versions, setting_text, sorted_wholes_setting, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -155,6 +155,19 @@ const SECOND_ROUND_PARTS: &[&str] = &[
     fields::C,
     fields::E,
 ];
+/// The result file: the one of the second round (DEC-128; the first result stays as it is) with
+/// its parts, a name of its own with others.
+static OUTPUT: VariantOutput = VariantOutput::new(bench_runner::result_file!("P1", "-tour2"));
+
+/// What the result file of a measure of `parts` adds to its name: nothing for those of the second
+/// round, else each part measured.
+fn variant_parts(parts: &[&str]) -> Vec<String> {
+    if parts == SECOND_ROUND_PARTS {
+        return Vec::new();
+    }
+    parts.iter().map(|&part| part.to_owned()).collect()
+}
+
 /// The loads run by the main build, in this order.
 const MAIN_PARTS: [&str; 11] = [
     fields::A1,
@@ -309,6 +322,31 @@ const SAMPLES_VAR: &str = "T3DD_PREP_ECS_SAMPLES";
 /// The variable of the setting `segment_blocks`.
 const SEGMENT_BLOCKS_VAR: &str = "T3DD_PREP_ECS_SEGMENT_BLOCKS";
 
+/// Whether chunks of `min_rows` to `max_rows` rows, `segment_blocks` to a segment, can be built,
+/// or why not. A chunk holds a power of two of rows: the least is raised to one, the most lowered
+/// to one.
+fn rows_admitted(min_rows: u64, max_rows: u64, segment_blocks: u64) -> Result<(), String> {
+    if min_rows
+        .checked_next_power_of_two()
+        .is_none_or(|least| least > max_rows)
+    {
+        return Err(format!(
+            "{MIN_ROWS_VAR}, raised to a power of two, must not exceed {MAX_ROWS_VAR}"
+        ));
+    }
+    // The rows of a segment are counted by the row of an entity, a whole of 32 bits; a chunk of
+    // 2^32 rows would be taken for a column without chunks.
+    if max_rows.ilog2() + segment_blocks.ilog2() >= u32::BITS {
+        return Err(format!(
+            "{MAX_ROWS_VAR} ({max_rows}), lowered to a power of two, times {SEGMENT_BLOCKS_VAR} \
+             ({segment_blocks}) must stay below 2^{}: a row is counted on {} bits",
+            u32::BITS,
+            u32::BITS
+        ));
+    }
+    Ok(())
+}
+
 fn read_params(trial: bool) -> Result<Params, Stop> {
     let parts = names_given_in(
         &setting_text,
@@ -370,12 +408,7 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
     }
     let min_rows = whole_setting(MIN_ROWS_VAR, 64, 1)?;
     let max_rows = whole_setting(MAX_ROWS_VAR, 16384, 1)?;
-    // A chunk holds a power of two of rows: the least is raised to one.
-    if min_rows.next_power_of_two() > max_rows {
-        return Err(Stop::Usage(format!(
-            "{MIN_ROWS_VAR}, raised to a power of two, must not exceed {MAX_ROWS_VAR}"
-        )));
-    }
+    rows_admitted(min_rows, max_rows, segment_blocks).map_err(Stop::Usage)?;
     let fractions = sorted_reals_setting(
         "T3DD_PREP_ECS_B1_FRACTIONS",
         "0.125,0.25,0.5,1,2",
@@ -599,6 +632,17 @@ fn main() -> ExitCode {
     bench_runner::main(&mut PrepEcs::default())
 }
 
+/// Why the output of the launch `name` is not read, from its exit status (`code`, and `status` as
+/// the system says it); `None` when it is read: 0, or 1, a case that failed its check, the output
+/// written. After any other failure the output is missing or cut (a full disk).
+fn launch_failure(name: &str, code: Option<i32>, status: &str) -> Option<String> {
+    (!matches!(code, Some(0 | 1))).then(|| {
+        format!(
+            "the launch {name} failed ({status}); its output, if any, is not read; what it said is on the error output above (prep-ecs-loops: …)"
+        )
+    })
+}
+
 impl PrepEcs {
     fn params(&self) -> Result<&Params, Stop> {
         bench_runner::read_before(&self.params, bench_runner::THE_SETTINGS)
@@ -639,11 +683,8 @@ impl PrepEcs {
             .arg(&output)
             .status()
             .map_err(bench_runner::not_run(LOOPS_NAME))?;
-        // 1: a case failed its check, the output written; any other failure wrote nothing.
-        if !status.success() && status.code() != Some(1) {
-            return Err(Stop::Failed(format!(
-                "the launch {name} failed ({status}) and wrote no output; what it said is on the error output above (prep-ecs-loops: …)"
-            )));
+        if let Some(why) = launch_failure(name, status.code(), &status.to_string()) {
+            return Err(Stop::Failed(why));
         }
         bench_runner::read_json(&output).map_err(Stop::Failed)
     }
@@ -651,16 +692,13 @@ impl PrepEcs {
 
 impl Bench for PrepEcs {
     bench_runner::bench_identity! {
+        variant_output: OUTPUT,
         programs: &[LOOPS_NAME],
-    }
-
-    fn default_output(&self) -> &'static str {
-        // The second round (DEC-128): the first result stays as it is.
-        bench_runner::result_file!("P1", "-tour2")
     }
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
         let p = read_params(trial)?;
+        OUTPUT.name(&variant_parts(&p.parts));
         // The level of the builds, read by the compiler on this machine, never assumed (its
         // `rustc -vV` is the toolchain's): a level refused stops the run before the lock.
         let level = machine_cpu(&root.join(LOOPS))
@@ -937,6 +975,19 @@ impl PrepEcs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The output of a launch whose cases failed their check is read; after any other failure, the
+    /// message says it is not, without saying there is none.
+    #[test]
+    fn a_launch_that_failed_says_its_output_is_not_read() {
+        assert_eq!(launch_failure("a1", Some(0), "exit status: 0"), None);
+        assert_eq!(launch_failure("a1", Some(1), "exit status: 1"), None);
+        for (code, status) in [(Some(2), "exit status: 2"), (None, "signal: 9")] {
+            let why = launch_failure("a1", code, status).unwrap_or_default();
+            assert!(why.contains(status), "{why}");
+            assert!(why.contains("its output, if any, is not read"), "{why}");
+        }
+    }
     use bench_runner::test_support::{self, pinned_profile_mismatch};
 
     #[test]
@@ -1042,6 +1093,26 @@ mod tests {
             .filter(|p| !["A8", "D", "F"].contains(p))
             .collect();
         assert_eq!(SECOND_ROUND_PARTS, expected);
+    }
+
+    #[test]
+    fn rows_that_no_chunk_holds_are_refused() {
+        assert!(rows_admitted(64, 16384, 16).is_ok());
+        assert!(rows_admitted(65, 128, 16).is_ok());
+        assert!(rows_admitted(65, 127, 16).is_err());
+        // Raised to a power of two, it would pass the largest whole.
+        assert!(rows_admitted(u64::MAX, u64::MAX, 1).is_err());
+        assert!(rows_admitted(64, (1 << 32) - 1, 1).is_ok());
+        assert!(rows_admitted(64, 1 << 32, 1).is_err());
+        assert!(rows_admitted(64, 1 << 27, 16).is_ok());
+        assert!(rows_admitted(64, 1 << 28, 16).is_err());
+    }
+
+    #[test]
+    fn other_parts_never_take_the_name_of_the_second_round() {
+        assert!(variant_parts(SECOND_ROUND_PARTS).is_empty());
+        assert_eq!(variant_parts(&["A7", "F"]), ["A7", "F"]);
+        assert!(!variant_parts(ALL_PARTS).is_empty());
     }
 
     #[test]

@@ -357,10 +357,9 @@ ce ne sont pas des réglages du banc. L'architecte lit ces chiffres avec la règ
   rien. Un test compare les profils redits à ceux du `Cargo.toml` de la racine et aux
   `--config`. Les dépendances sont récupérées une fois (`cargo fetch --locked`) avant toute
   mesure.
-- **Environnement.** Les variables qui changeraient un build (`RUSTFLAGS`, `CARGO_PROFILE_*`,
-  `CARGO_TARGET_*`…) sont refusées avant tout build ; celles qui le situent sont relevées
-  (les listes de `bench-runner`, les seules, que `xtask` prend aussi : voir la fiche de
-  `prep-maths`), triées par nom.
+- **Environnement.** Les variables qui changeraient un build sont refusées avant tout
+  build ; celles qui le situent sont relevées, triées par nom (les listes de `bench-runner`, les
+  seules, que `xtask` prend aussi : `bench/shared/README.md`, « Les listes de variables, communes avec `xtask` »).
   Ce que cela ne couvre pas : un fichier de configuration de Cargo hors du dépôt (voir la
   fiche de `prep-maths`).
 - **Fichiers.** La commande crée `t3dd-prep-reglages-formats/run-<pid>` dans le dossier de

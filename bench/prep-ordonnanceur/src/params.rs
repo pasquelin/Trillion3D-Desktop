@@ -72,6 +72,10 @@ pub enum Kind {
     WholeIn(u64, u64),
     /// Whole numbers separated by commas, each at least this; at least one.
     Wholes(u64),
+    /// Whole numbers, each at least this: a set, a number given twice kept once.
+    WholesOnce(u64),
+    /// Whole numbers, each from the first to the second.
+    WholesIn(u64, u64),
     /// A real number, at least the first, at most the second.
     Real(f64, f64),
     /// Names separated by commas, each among these; at least one.
@@ -429,6 +433,9 @@ pub const C_PACKET_ROOM_SETTING: &str = "C_PACKET_ROOM";
 pub const C45_QUEUES_SETTING: &str = "C45_QUEUES";
 /// The setting `C45_PARTICIPANTS`.
 pub const C45_PARTICIPANTS_SETTING: &str = "C45_PARTICIPANTS";
+/// Fixed (limit of a library): the most blocks of a range of C4, the most entries a queue of `st3`
+/// holds (it stops the program past 2^31).
+const MOST_BLOCKS: u64 = 1 << 31;
 /// The setting `C4_BLOCKS`.
 pub const C4_BLOCKS_SETTING: &str = "C4_BLOCKS";
 /// The setting `C4_FRAMES`.
@@ -659,7 +666,7 @@ const SETTINGS: [Setting; 95] = [
         B4_ROUND_TRIPS_SETTING,
         "200,400",
         "200,400",
-        Kind::Wholes(1),
+        Kind::WholesOnce(1),
     ),
     s(B4_SPREAD_FACTOR_SETTING, "4", "4", Kind::Real(1.0, 1e6)),
     s(
@@ -714,7 +721,12 @@ const SETTINGS: [Setting; 95] = [
         "1,2,4,fast,all",
         Kind::Counts,
     ),
-    s(C4_BLOCKS_SETTING, "64,1024", "64,1024", Kind::Wholes(1)),
+    s(
+        C4_BLOCKS_SETTING,
+        "64,1024",
+        "64,1024",
+        Kind::WholesIn(1, MOST_BLOCKS),
+    ),
     s(C4_FRAMES_SETTING, "1000", "20", Kind::Whole(2)),
     s(C4_WARMUP_FRAMES_SETTING, "100", "3", Kind::Whole(0)),
     s(
@@ -894,7 +906,19 @@ pub fn read_in(
         let text = match lookup(&variable)? {
             Some(text) => {
                 given.insert(variable.clone(), json!(text));
-                text
+                if matches!(
+                    setting.kind,
+                    Kind::Wholes(_) | Kind::WholesOnce(_) | Kind::WholesIn(..)
+                ) {
+                    let default = if trial {
+                        setting.trial
+                    } else {
+                        setting.measure
+                    };
+                    bench_runner::list_text(&variable, Some(text), default)
+                } else {
+                    text
+                }
             }
             None if trial => setting.trial.to_owned(),
             None => setting.measure.to_owned(),
@@ -1006,6 +1030,17 @@ fn check(variable: &str, kind: Kind, text: &str) -> Result<String, Stop> {
             &bench_runner::listed_wholes_from(variable, text, least)?,
             bench_runner::LIST_SEPARATOR,
         )),
+        Kind::WholesOnce(least) => Ok(bench_runner::joined(
+            &bench_runner::wholes_from(variable, text, least)?,
+            bench_runner::LIST_SEPARATOR,
+        )),
+        Kind::WholesIn(least, most) => {
+            let list = bench_runner::listed_wholes_from(variable, text, least)?;
+            if let Some(past) = list.iter().find(|&&value| value > most) {
+                return Err(bad(format!("{past} is above {most}")));
+            }
+            Ok(bench_runner::joined(&list, bench_runner::LIST_SEPARATOR))
+        }
         Kind::Real(least, most) => {
             let value: f64 = text
                 .parse()
@@ -1313,6 +1348,16 @@ fn holds_what_the_rules_read(p: &Params) -> Result<(), Stop> {
 mod tests {
     use super::*;
 
+    /// A list of numbers that leaves out a value of its default is kept from the whole name.
+    #[test]
+    fn a_shorter_list_is_kept_from_the_whole_name() {
+        let variable = format!("{PREFIX}{C_PRODUCERS_SETTING}");
+        let given = |name: &str| Ok((name == variable).then(|| "1,4".to_owned()));
+        let read = read_in(true, &given);
+        assert!(read.is_ok(), "{:?}", read.err());
+        assert!(bench_runner::short_lists().contains(&variable));
+    }
+
     #[test]
     fn the_defaults_made_from_their_lists_are_the_texts_written_before() {
         assert_eq!(
@@ -1454,6 +1499,14 @@ mod tests {
         assert!(usage(with(&[("D2ND_THREADS", "many")], false)));
         assert!(usage(with(&[("C45_QUEUES", "bwos")], false)));
         assert!(usage(with(&[("C4_FRAMES", "1")], false)));
+        // A count of round trips given twice would write the same raw file twice.
+        assert!(
+            with(&[("B4_ROUND_TRIPS", "200,400,200")], false)
+                .is_ok_and(|p| p.text("B4_ROUND_TRIPS") == "200,400")
+        );
+        // The most entries a queue holds, and no more.
+        assert!(with(&[("C4_BLOCKS", "64,1024,2147483648")], false).is_ok());
+        assert!(usage(with(&[("C4_BLOCKS", "64,1024,2147483649")], false)));
         assert!(
             with(&[("ORDER_SEED", "42")], false)
                 .is_ok_and(|p| p.whole("ORDER_SEED").ok() == Some(42))

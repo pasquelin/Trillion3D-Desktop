@@ -127,7 +127,7 @@ impl Session {
             "reference": self.reference.written(frame),
             "mainline": self.mainline,
             "same_crate_both_sides": self.same_crate(),
-            "control": control.written(),
+            "control": control.named(),
             "settings_by_variable": by_variable,
             "work_folder": frame.work,
             "executions_per_build": executions,
@@ -432,21 +432,26 @@ fn enough_for_a_tail(
     // A trial lowers both to one lot and one launch: it proves the bench runs.
     let least_lots = crate::least_in(trial, LEAST_LOTS);
     let least_executions = crate::least_in(trial, LEAST_EXECUTIONS);
-    let what = if trial { "a trial" } else { "a measure" };
+    // Each refused for its own reason: a trial reads no tail, it plays something.
+    let refused = |name: &str, count: u64, least: u64, why: &str| {
+        let (what, why) = if trial {
+            ("a trial", "a trial plays one at least")
+        } else {
+            ("a measure", why)
+        };
+        Err(Stop::Usage(format!(
+            "{name} must be at least {least} in {what}, not {count}: {why}"
+        )))
+    };
     if lots < least_lots {
-        return Err(Stop::Usage(format!(
-            "{} must be at least {least_lots} in {what}, not {lots}: the 99th percentile of a \
-             launch of a measure needs a lot past it",
-            frame.lots
-        )));
+        let why = "the 99th percentile of a launch needs a lot past it";
+        return refused(frame.lots, lots, least_lots, why);
     }
     if executions < least_executions {
-        return Err(Stop::Usage(format!(
-            "{} must be at least {least_executions} in {what}, not {executions}: the quartiles \
-             of the 99th percentiles of the launches of a measure need {LEAST_EXECUTIONS} of \
-             them",
-            frame.executions
-        )));
+        let why = format!(
+            "the quartiles of the 99th percentiles of the launches need {LEAST_EXECUTIONS} of them"
+        );
+        return refused(frame.executions, executions, least_executions, &why);
     }
     Ok(())
 }
@@ -506,6 +511,11 @@ mod tests {
         assert!(said(100, 0, false).contains("at least 4 in a measure, not 0"));
         assert!(said(0, 1, true).contains("at least 1 in a trial, not 0"));
         assert!(said(1, 0, true).contains("at least 1 in a trial, not 0"));
+        // A trial reads no percentile: its refusal does not give the reason of a measure.
+        assert!(said(0, 4, false).contains("99th percentile"));
+        for trial in [said(0, 1, true), said(1, 0, true)] {
+            assert!(!trial.contains("percentile"), "{trial}");
+        }
     }
 
     /// A commit in the measured tree between the settings and the lock stops the bench.

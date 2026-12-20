@@ -288,7 +288,7 @@ construction) et **passe** quand aucun chemin n'y lit un écart au-delà du brui
 qui tient toutes les conditions écrites dans `bench/shared/README.md` (« Les treize conditions
 d'un contrôle »), avec les variables de ce banc (`T3DD_GPU_COPIES_CONTROL` ; la tête du contrôle
 égale à celle de la mesure ; tous les autres réglages égaux, sauf la référence et le fichier du
-contrôle). Le résultat de la mesure garde son contrôle entier (`decision.control.control`).
+contrôle). Le résultat de la mesure garde de son contrôle ce sur quoi sa décision repose (`decision.control.control`).
 
 ## Réglages
 
@@ -401,7 +401,8 @@ T3DD_GPU_COPIES_CONTROL="bench/resultats/brut/gpu-encodage-copies/controle-$(dat
 Le résultat `gpu-encodage-copies-ligne-2.json` décide de la ligne 2 (c) (`surface-turn`), et
 **ses chiffres de la tête (`paths[].head`, `per_command`) sont le « avant » de la ligne 1** que
 l'amendement 44 point (5) nomme : les crates de la fusion, avant tout code de la ligne 1 ; son
-contrôle, gardé entier dans `decision.control.control`, les redonne mesurés une seconde fois. La
+contrôle les redonne mesurés une seconde fois, dans ce que le résultat en garde, ce sur quoi sa
+décision repose (`decision.control.control`). La
 décision de la ligne 1 se lit, elle, à la séance 2, contre la base de son lot, qui comprend les
 changements de `develop` faits depuis.
 

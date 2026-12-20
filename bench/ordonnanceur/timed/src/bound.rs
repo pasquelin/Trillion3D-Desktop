@@ -180,7 +180,7 @@ pub fn play(path: Path, bound: &Bound, topology: &CpuTopology) -> Result<Played,
     common::fits(u64::from(bound.workers) + 1 + poster, topology, path.name())?;
     let config = config(path, bound);
     let scheduler = common::started(&config, topology, bound.workers, path.name())?;
-    let written = format!("{config:?}");
+    let written = common::settings_in_force(&config, &scheduler);
     let played =
         common::attach_conductor(&scheduler, AttachedRole::Main).and_then(|conductor| match path {
             Path::BoundNodes => bound_nodes(&scheduler, conductor, bound, written),

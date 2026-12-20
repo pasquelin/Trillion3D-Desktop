@@ -263,10 +263,12 @@ fichier existe au départ de la mesure, donc le contrôle la précède ; la mêm
 jour, le même commit du banc, la même tête et les mêmes réglages). **L'ordre de la séance reste à
 qui la conduit** : le contrôle joué juste avant la mesure, dans la même séance, rien entre les
 deux ; les treize conditions ne le remplacent pas, elles refusent seulement ce qui le contredit à
-coup sûr. **Le résultat de la mesure garde son contrôle entier**, sans dépendre d'un fichier
-qui part avec le dossier brut : `decision.control.control` (et `bench_settings.control.control`)
-recopie la date du contrôle, son commit du banc, sa tête, sa décision et, par chemin, ses
-lectures au p50 et au p99 ; `read_from` ne fait que dire d'où il a été lu pendant la séance.
+coup sûr. **Le résultat de la mesure garde de son contrôle ce sur quoi sa décision repose**, sans
+dépendre d'un fichier qui part avec le dossier brut : `decision.control.control` recopie la date
+du contrôle, son commit du banc, sa tête, sa décision et, par chemin, ses lectures au p50 et au
+p99 ; `read_from` ne fait que dire d'où il a été lu pendant la séance, et `bench_settings.control`
+dit où est la copie (`kept_in`). Les lancements du contrôle et ses conditions ne sont pas gardés :
+ils partent avec `brut/`.
 De même, un résultat dont l'enveloppe dit `"machine_at_rest": false`, ou qui est
 rangé en échec par `bench/shared` (`failed.json`), ne tranche rien, quelle que soit l'issue
 qu'il écrit : la mesure se rejoue. Le résultat écrit l'issue (`decision.issue`,
@@ -334,9 +336,14 @@ référence dans l'autre), sauf ces quatre, que le banc change :
 Les chemins `periodic-derived` et `one-shot` lisent en plus `task.timer.tolerance_fraction`,
 laissé au défaut de la crate bâtie (sur le délai nul de `one-shot`, la tolérance reste nulle). Le résultat écrit **tous** les réglages effectifs de l'ordonnanceur, ceux que le
 banc change et ceux laissés au défaut, pour chaque chemin de chaque lancement
-(`launches[].paths[].scheduler_config`, la forme `Debug` de `SchedulerConfig`), et une fois par
+(`launches[].paths[].scheduler_config`, la forme `Debug` de `SchedulerConfig`, puis les valeurs
+que l'ordonnanceur en a résolues et laisse lire : ses workers, les places de son arène, d'une
+étagère globale et de ses participants), et une fois par
 bâti (`scheduler_config.head`, `scheduler_config.reference`), avec `same_in_both_builds` : le
-banc ne change que la crate, et un défaut qui diffère entre les deux crates s'y voit.
+banc ne change que la crate, et un défaut qui diffère entre les deux crates s'y voit, comme une
+règle qui résout autrement une de ces valeurs laissée à la crate (`Auto`). Une autre valeur
+laissée à la crate, que l'ordonnanceur ne laisse pas lire, s'écrit comme demandée : `same_in_both_builds`
+ne dit rien de ce qu'elle devient.
 
 **N face au pas de l'horloge** (point 30 (b)). N doit être assez grand pour que 1,5 fois
 (`ONE_STEP_FACTOR`, `bench/shared/src/clock.rs`) le pas de l'horloge, divisé par N, reste sous
@@ -490,7 +497,7 @@ already »).
 La référence est donnée par la même règle que son défaut, pour qu'elle reste écrite telle
 quelle dans les variables du résultat (`environment`) ; son commit est de toute façon écrit dans
 les réglages (`bench_settings.reference.commit`). Les deux bâtis (référence et tête) sont faits
-et joués par chaque commande. Le résultat versé (il garde son contrôle entier), effacer
+et joués par chaque commande. Le résultat versé (il garde de son contrôle ce sur quoi sa décision repose), effacer
 `bench/resultats/brut/ordonnanceur/`, le fichier du contrôle compris, et
 `target/bench/ordonnanceur/` (DEC-131) ; les copies et leurs builds sont déjà effacés.
 

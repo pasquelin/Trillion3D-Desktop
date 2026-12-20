@@ -3,6 +3,8 @@
 //! `--config` comes before every file. And, for the tests of a bench, the check that it pins
 //! the profile its manifest writes.
 
+use crate::toml_document::Document;
+
 /// Fixed (format): the release profile of the engine (root `Cargo.toml`, T-BUILD-1), as the
 /// `--config` settings Cargo reads: the keys and the values are what the manifest writes, a copy
 /// that a test of each bench checks against it, not a choice of a bench. A bench gives them to its
@@ -57,30 +59,59 @@ pub const PINNED_DEV: [&str; 5] = [
 /// repository does not read it).
 pub const REPOSITORY_CARGO_CONFIG: &str = ".cargo/config.toml";
 
-/// The floor of `target` in [`REPOSITORY_CARGO_CONFIG`] (`config`, its text): the `target-cpu`
-/// of its table `[target.<target>]`, the name of the target quoted or not, comments left out;
-/// `None` when that table sets none, or an empty one. The only reading of the floor for the
-/// benches.
-pub fn floor_cpu<'a>(config: &'a str, target: &str) -> Option<&'a str> {
-    let headers = [
-        format!("[target.{target}]"),
-        format!("[target.\"{target}\"]"),
-    ];
-    let mut in_target = false;
-    for line in config.lines().map(str::trim) {
-        if line.starts_with('[') {
-            in_target = headers.iter().any(|h| h == line);
-        } else if in_target
-            && !line.starts_with('#')
-            && let Some((_, cpu)) = line.split_once("target-cpu=")
-        {
-            return cpu
-                .split(['"', '\'', ' ', ',', ']'])
-                .next()
-                .filter(|cpu| !cpu.is_empty());
+/// The floor of `target` in [`REPOSITORY_CARGO_CONFIG`] (`config`, its text): the last `target-cpu`
+/// of the flags of its table `[target.<target>]`, the name of the target quoted or not, comments
+/// left out, as the compiler takes the last one given; else, when that table gives no flags, the
+/// last one of `[build]`, which Cargo reads only then. `None` when they set none, or an empty one.
+/// The only reading of the floor for the benches.
+///
+/// # Errors
+///
+/// `config` is not TOML; or a table `[target.'cfg(…)']`, in any form TOML gives it, decides the
+/// level (it sets a `target-cpu`, or gives flags where the level is the one of `[build]`): Cargo
+/// adds its flags for the targets its condition names, which this reading does not judge.
+pub fn floor_cpu(config: &str, target: &str) -> Result<Option<String>, String> {
+    let document = Document::read(config).map_err(|e| format!("{REPOSITORY_CARGO_CONFIG}: {e}"))?;
+    // The flags of each place, `None` where none are given.
+    let (mut of_target, mut of_build, mut of_conditions) = (None, None, None::<Vec<&str>>);
+    for entry in &document.entries {
+        let path: Vec<&str> = entry.path.iter().map(String::as_str).collect();
+        match path.as_slice() {
+            ["target", named, "rustflags"] if *named == target => {
+                of_target = Some(entry.value.texts());
+            }
+            ["build", "rustflags"] => of_build = Some(entry.value.texts()),
+            ["target", named, "rustflags"] if named.starts_with("cfg(") => {
+                of_conditions
+                    .get_or_insert_default()
+                    .extend(entry.value.texts());
+            }
+            _ => {}
         }
     }
-    None
+    // The flags are a list, or one text that holds them all.
+    let level = |flags: &Option<Vec<&str>>| -> Option<String> {
+        let last = |flag: &&str| {
+            flag.rsplit_once("target-cpu=")
+                .map(|(_, cpu)| cpu.to_owned())
+        };
+        let cpu = flags.as_ref()?.iter().rev().find_map(last)?;
+        cpu.split(char::is_whitespace).next().map(str::to_owned)
+    };
+    let read = level(if of_target.is_some() {
+        &of_target
+    } else {
+        &of_build
+    });
+    if level(&of_conditions).is_some()
+        || (of_conditions.is_some() && of_target.is_none() && read.is_some())
+    {
+        return Err(format!(
+            "{REPOSITORY_CARGO_CONFIG}: a table [target.'cfg(…)'] may decide the level of {target}: \
+             write it in [target.{target}]"
+        ));
+    }
+    Ok(read.filter(|cpu| !cpu.is_empty()))
 }
 
 /// `strip` of the release profile of the engine, as a `--config` setting: pinned by a bench
@@ -127,10 +158,33 @@ pub fn profile_table(manifest: &str, header: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The lines of the table `[profile.<profile>]` of `manifest`, then those of each of its tables
+/// (`[profile.<profile>.package."*"]`), their keys under the rest of its name
+/// (`package."*".opt-level`), as a `--config` setting writes them.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+fn whole_profile(manifest: &str, profile: &str) -> Vec<(String, String)> {
+    let mut lines = profile_table(manifest, &format!("[profile.{profile}]"));
+    let start = format!("[profile.{profile}.");
+    let tables = manifest
+        .lines()
+        .filter_map(|line| line.strip_prefix(&start)?.strip_suffix(']'));
+    for table in tables {
+        let of_table = profile_table(manifest, &format!("{start}{table}]"));
+        lines.extend(
+            of_table
+                .into_iter()
+                .map(|(key, value)| (format!("{table}.{key}"), value)),
+        );
+    }
+    lines
+}
+
 /// Why the settings `pinned` do not give again the table `[profile.<profile>]` of `manifest`;
 /// `None` when they do: every key of the effective profile pinned with its value
 /// (`profile.<profile>.<key>=<value>`), four keys at least. The effective profile is the table,
-/// over the table it inherits (`inherits = "release"`), `inherits` itself left out. `strip` is
+/// over the table it inherits (`inherits = "release"`), `inherits` itself left out; with it its
+/// tables for a package or for the build scripts (`[profile.<profile>.package."*"]`,
+/// `[profile.<profile>.build-override]`), whose keys come before its own in a build. `strip` is
 /// passed over unless `pinned` pins it, since it changes no instruction.
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub fn pinned_profile_mismatch(manifest: &str, profile: &str, pinned: &[&str]) -> Option<String> {
@@ -140,13 +194,11 @@ pub fn pinned_profile_mismatch(manifest: &str, profile: &str, pinned: &[&str]) -
         pinned.iter().find_map(move |s| s.strip_prefix(&key))
     };
     let strip_pinned = pins("strip").is_some();
-    let own = profile_table(manifest, &format!("[profile.{profile}]"));
+    let own = whole_profile(manifest, profile);
     let inherited = own
         .iter()
         .find(|(key, _)| key == "inherits")
-        .map(|(_, parent)| {
-            profile_table(manifest, &format!("[profile.{}]", parent.trim_matches('"')))
-        })
+        .map(|(_, parent)| whole_profile(manifest, parent.trim_matches('"')))
         .unwrap_or_default();
     let mut written = inherited;
     for (key, value) in own {
@@ -431,6 +483,18 @@ mod tests {
         assert!(
             pinned_profile_mismatch(&tight, "release", &thin).is_some_and(|w| w.starts_with("lto"))
         );
+        // A table of a package or of the build scripts comes before the profile: named too.
+        for table in ["package.\"*\"", "package.x", "build-override"] {
+            let with = format!("{manifest}\n[profile.release.{table}]\nopt-level = 1\n");
+            let pins = format!("profile.release.{table}.opt-level=1");
+            let pinned = [PINNED_RELEASE.as_slice(), &[pins.as_str()]].concat();
+            assert!(
+                pinned_profile_mismatch(&with, "release", &PINNED_RELEASE)
+                    .is_some_and(|w| w.starts_with(table)),
+                "{table}"
+            );
+            assert_eq!(pinned_profile_mismatch(&with, "release", &pinned), None);
+        }
         // Too few keys written to tell: refused.
         let short = "[profile.release]\nopt-level = 3\n";
         assert!(pinned_profile_mismatch(short, "release", &PINNED_RELEASE).is_some());
@@ -439,27 +503,72 @@ mod tests {
     /// The floor is read in the table of its target, its name quoted or not, comments left out.
     #[test]
     fn the_floor_is_read_in_the_table_of_its_target() {
+        let floor = |config: &str, target: &str| {
+            super::floor_cpu(config, target).unwrap_or_else(|e| panic!("{e}"))
+        };
+        let floor_is = |config: &str, target: &str, level: Option<&str>| {
+            assert_eq!(
+                floor(config, target).as_deref(),
+                level,
+                "{target}: {config}"
+            );
+        };
         let config = "[build]\nx = 1\n[target.aarch64-apple-darwin]\n\
                       rustflags = [\"-C\", \"target-cpu=apple-m1\"]\n[alias]\ny = \"z\"\n";
-        assert_eq!(floor_cpu(config, "aarch64-apple-darwin"), Some("apple-m1"));
-        assert_eq!(floor_cpu(config, "x86_64-unknown-linux-gnu"), None);
+        floor_is(config, "aarch64-apple-darwin", Some("apple-m1"));
+        floor_is(config, "x86_64-unknown-linux-gnu", None);
         let quoted = "[target.\"x86_64-unknown-linux-gnu\"]\nrustflags = [\"-C\", \"target-cpu=x86-64-v2\"]\n";
-        assert_eq!(
-            floor_cpu(quoted, "x86_64-unknown-linux-gnu"),
-            Some("x86-64-v2")
-        );
+        floor_is(quoted, "x86_64-unknown-linux-gnu", Some("x86-64-v2"));
         let commented = "# [target.t]\n# rustflags = [\"-C\", \"target-cpu=x\"]\n[target.u]\n\
                          rustflags = [\"-C\", \"target-cpu=y\"]\n[target.t]\nrunner = \"r\"\n";
-        assert_eq!(floor_cpu(commented, "t"), None);
-        assert_eq!(floor_cpu(commented, "u"), Some("y"));
+        floor_is(commented, "t", None);
+        floor_is(commented, "u", Some("y"));
+        // The compiler takes the last level given, on one line or over several.
+        let twice = "[target.'t']\nrustflags = [\"-Ctarget-cpu=x\", \"-Ctarget-cpu=y\",\n\
+                     \"-Ctarget-cpu=z\"] # target-cpu=c\n";
+        floor_is(twice, "t", Some("z"));
+        // The flags of `[build]` are read only when the target gives none.
+        let build = "[build]\nrustflags = [\"-C\", \"target-cpu=b\"]\n[target.t]\n\
+                     rustflags = [\"-g\"]\n";
+        floor_is(build, "u", Some("b"));
+        floor_is(build, "t", None);
+        // A condition that may decide the level is said, never passed over.
+        let on_condition = "[target.t]\nrustflags = [\"-Ctarget-cpu=x\"]\n\
+                            [target.'cfg(unix)']\nrustflags = [\"-Ctarget-cpu=y\"]\n";
+        assert!(super::floor_cpu(on_condition, "t").is_err());
+        let over_build = "[build]\nrustflags = [\"-Ctarget-cpu=b\"]\n\
+                          [target.'cfg(unix)']\nrustflags = [\"-g\"]\n";
+        assert!(super::floor_cpu(over_build, "t").is_err());
+        // So is the most common one, whose header holds `=` and `,`: its flags are not those of the
+        // table above it.
+        let of_system = "[target.t]\nrustflags = [\"-Ctarget-cpu=x\"]\n\
+                         [target.'cfg(all(target_os = \"macos\", unix))']\n\
+                         rustflags = [\"-Ctarget-cpu=y\"]\n";
+        assert!(super::floor_cpu(of_system, "t").is_err());
+        // So is a condition in the other forms TOML gives it, `=` in its name or an inline table.
+        for condition in [
+            "'cfg(target_os = \"macos\")'.rustflags = [\"-Ctarget-cpu=y\"]",
+            "'cfg(unix)' = { rustflags = [\"-Ctarget-cpu=y\"] }",
+        ] {
+            let config = format!("[target]\n{condition}\nt.rustflags = [\"-Ctarget-cpu=x\"]\n");
+            assert!(super::floor_cpu(&config, "t").is_err(), "{config}");
+        }
+        // The target itself is read in those forms too, its flags a list or one text.
+        let inline = "[target]\nt = { rustflags = \"-C target-cpu=x -g\" }\n";
+        floor_is(inline, "t", Some("x"));
+        // What is not TOML has no floor to read: said, never taken for none.
+        assert!(super::floor_cpu("[target.t\n", "t").is_err());
+        // A `#` inside a text starts no comment.
+        let hash = "[target.t]\nrustflags = [\"-Clink-arg=#x\", \"-Ctarget-cpu=y\"]\n";
+        floor_is(hash, "t", Some("y"));
         // An empty level is no floor.
         let empty = "[target.t]\nrustflags = [\"-C\", \"target-cpu=\"]\n";
-        assert_eq!(floor_cpu(empty, "t"), None);
+        floor_is(empty, "t", None);
         // The floor of the repository: one for the aarch64 target of macOS, none for a target it
         // does not name.
         let root = include_str!("../../../.cargo/config.toml");
-        assert_eq!(floor_cpu(root, "aarch64-apple-darwin"), Some("apple-m1"));
-        assert_eq!(floor_cpu(root, "x86_64-unknown-linux-gnu"), None);
+        floor_is(root, "aarch64-apple-darwin", Some("apple-m1"));
+        floor_is(root, "x86_64-unknown-linux-gnu", None);
     }
 
     /// A project takes the `major.minor` of the channel of the root as its `rust-version`, and

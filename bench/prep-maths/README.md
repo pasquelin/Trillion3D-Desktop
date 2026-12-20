@@ -284,8 +284,10 @@ affines de glam.
   - un profil propre à des paquets (`[profile.release.package."*"]` ou
     `[profile.release.package.glam]`), qui passe avant le profil lui-même.
 
-  Le banc ne détecte pas ces cas. Le 2026-11-17, aucun fichier de configuration de Cargo
-  n'existait hors du dépôt sur la machine de mesure. Les variables d'environnement
+  Le banc le dit : le résultat nomme chaque fichier hors du dépôt et ses clés qui changent un
+  build (`cargo_configuration_outside`, `bench/shared/README.md`), et la commande l'écrit au
+  départ. Le 2026-11-17, aucun fichier de configuration de Cargo n'existait hors du dépôt sur
+  la machine de mesure. Les variables d'environnement
   équivalentes, elles, sont refusées (plus bas). La commande elle-même se construit en
   profil dev : elle ne mesure rien.
 - **Trois variantes**, chacune dans son dossier de build
@@ -314,12 +316,9 @@ affines de glam.
   la copie principale du dépôt, dont Cargo lit aussi le fichier, identique. Le profil
   donne bien `-C lto=fat -C codegen-units=1 -C panic=abort -C opt-level=3`.
   **À chaque lancement**, essai compris, la commande refuse (sortie 2), avant le verrou et
-  le premier build, une variable qui changerait un build derrière ces `--config`
-  (`RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `RUSTC`, ses enveloppes, `RUSTC_BOOTSTRAP`,
-  `CARGO_INCREMENTAL`, et toute `CARGO_BUILD_*`, `CARGO_PROFILE_*`, `CARGO_TARGET_*`,
-  `CARGO_UNSTABLE_*`) ; elle relève celles qui situent un build (`CARGO_HOME`,
-  `DEVELOPER_DIR`, `MACOSX_DEPLOYMENT_TARGET`, `SDKROOT`, `RUSTUP_TOOLCHAIN`, `CI`) dans
-  `bench_settings.build_environment`, triées par nom. Les deux listes sont celles de
+  le premier build, une variable qui changerait un build derrière ces `--config` ; elle relève
+  celles qui situent un build dans `bench_settings.build_environment`, triées par nom. Les deux
+  listes, et ce qu'elles laissent passer, sont écrites dans `bench/shared/README.md`, « Les listes de variables, communes avec `xtask` » : celles de
   `bench-runner` (`bench_runner::changes_a_build`, `bench_runner::situates_a_build`, lues
   par `bench_runner::build_environment_or_stop`), les seules : `xtask` les prend aussi, aucune copie
   n'est tenue à côté. Après chaque build, elle
@@ -495,7 +494,9 @@ Elle se lit, ne se modifie jamais, et son code n'entre pas dans le dépôt.
   demandé.
 - **Diffère de la demande : où le dépôt est trouvé.** La demande prévoit le fichier local des
   chemins des bases d'étude (ignoré par git) ; le banc prend `T3DD_TRILLION3D_MOTOR`, ou
-  à défaut le dépôt voisin de la copie principale. Deux raisons :
+  à défaut le dépôt voisin de la copie principale. Un dépôt voisin absent est un échec
+  (sortie 1) : il manque à la machine ; une variable qui nomme un mauvais dossier est un réglage
+  à corriger (sortie 2). Deux raisons :
   - ce fichier est du texte écrit pour une personne, sans format qu'un programme puisse
     lire sans risque ;
   - ignoré par git, il n'existe pas dans un arbre de travail de lot (vérifié dans celui de
@@ -513,7 +514,7 @@ Elle se lit, ne se modifie jamais, et son code n'entre pas dans le dépôt.
 - La commande relève le **commit complet** du dépôt au départ, refuse une mesure (sortie 3)
   quand le paquet de maths a des changements (un essai à blanc les liste dans
   `result.trillion3d.package_changes`), et vérifie après le build et après les mesures que
-  **le paquet** est inchangé : l'arbre du paquet dans le commit (`HEAD:packages/math/rust`)
+  **le paquet** est inchangé : l'arbre du paquet dans le commit relevé (`<commit>:packages/math/rust`)
   et ses fichiers suivis et non suivis (les fichiers ignorés exceptés). Elle ne compare pas
   le commit du dépôt entier, qui reçoit plusieurs commits par jour sans lien avec le paquet.
   Un écart, après le build ou après la mesure, arrête le lancement en échec. Le message
@@ -562,7 +563,7 @@ résultat (`environment`), les valeurs effectives aussi (`bench_settings`, `sett
 | `T3DD_PREP_MATHS_SAMPLE_MS` | `20` | durée minimale d'un échantillon, en ms ; au moins 1 |
 | `T3DD_PREP_MATHS_WARMUP_MS` | `300` | échauffement de chaque cas et taille dans chaque lancement, en ms ; au moins 1 |
 | `T3DD_PREP_MATHS_SEED` | `20261117` | graine des données et de l'ordre des échantillons |
-| `T3DD_PREP_MATHS_VARIANTS` | les trois | variantes à construire et à lancer |
+| `T3DD_PREP_MATHS_VARIANTS` | les trois | variantes à construire et à lancer ; toutes les boucles dans une partie des variantes s'écrivent par défaut dans `prep-maths-partial.json` |
 | `T3DD_PREP_MATHS_LOOPS` | les douze | boucles à mesurer, par nom (`M1`, `M4-rotate`…), séparées par des virgules, dans l'ordre de la demande quel que soit l'ordre donné ; un nom inconnu est refusé. Une partie des boucles écrit par défaut dans son propre fichier, jamais dans `prep-maths.json` : `prep-maths-rotation.json` pour `M4-rotate` seule, `prep-maths-partial.json` pour toute autre partie |
 | `T3DD_TRILLION3D_MOTOR` | `Trillion3D-Motor` à côté de la copie principale | dépôt de Trillion3D |
 | `T3DD_BENCH_*` | voir `bench/shared/README.md` | verrou, refus, pause, attente, relevés |
@@ -761,8 +762,7 @@ de la pause et de l'attente est `build_cooldown_and_wait` (voir plus haut).
   multiple de 8 : la commande refuse une autre taille.
 - Les mesures partielles : deux mesures partielles successives hors M4-rotate visent le même
   `prep-maths-partial.json` (la seconde est refusée : passer `--output`) ; un `--output` vers
-  `prep-maths.json` avec une partie des boucles écrirait un résultat partiel (il porte
-  `loops`) sous le nom du complet, ce qu'il ne faut pas faire.
+  `prep-maths.json` avec une partie des boucles est refusé : c'est le nom du résultat complet.
 
 ## Essai à blanc
 

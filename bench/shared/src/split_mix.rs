@@ -52,11 +52,11 @@ impl SplitMix64 {
         z ^ (z >> LAST_SHIFT)
     }
 
-    /// A whole number in `0..bound`, `bound` at least 1, by the remainder of the next number:
-    /// the low numbers are favoured by at most `bound / 2⁶⁴`, nothing an order or a data set of
-    /// a bench shows.
+    /// A whole number in `0..bound` by the remainder of the next number: the low numbers are
+    /// favoured by at most `bound / 2⁶⁴`, nothing an order or a data set of a bench shows. `0`
+    /// when `bound` is `0`: there is nothing to draw from, and the sequence goes on.
     pub fn below(&mut self, bound: u64) -> u64 {
-        self.next_u64() % bound
+        self.next_u64().checked_rem(bound).unwrap_or(0)
     }
 
     /// A number in `[0, 1)`, from the `UNIT_BITS` top bits of the next number: every step of
@@ -119,6 +119,14 @@ mod tests {
                 0x9860_F5CE_2FE1_9397,
             ]
         );
+    }
+
+    #[test]
+    fn a_draw_below_nothing_is_none() {
+        let mut rng = SplitMix64::new(SEED);
+        assert_eq!(rng.below(0), 0);
+        // One number of the sequence was taken, as by any draw.
+        assert_eq!(rng.next_u64(), 0xF431_37EC_E4D0_1579);
     }
 
     #[test]

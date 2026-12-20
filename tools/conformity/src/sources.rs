@@ -1,7 +1,8 @@
 //! The sources the binary was built from, their fingerprints carved into it at compile time,
 //! and their comparison with the fingerprints of the sources present: a binary older than its
 //! sources gives no verdict (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, §15.7). The sources are those of the
-//! package: its manifest, its code and its templates; its tests are not part of the binary.
+//! package (its manifest, its code and its templates; its tests are not part of the binary), and
+//! the reader of TOML it takes from the shared library of the benches ([`TOML_READER`]).
 //!
 //! The sources present are those of the list the check makes of the repository, ignored files
 //! left out (amendment 15, point 9), and read in its pass, once: a file of the system or of an
@@ -16,25 +17,34 @@ use conformity_check::{FileFingerprint, fingerprint};
 /// The package, relative to the root of the repository, with its last `/`.
 const PACKAGE: &str = "tools/conformity/";
 
+/// The reader of TOML of the check, relative to the root of the repository: its verdicts on the
+/// manifests rest on it, though its file is in the shared library of the benches.
+const TOML_READER: &str = "bench/shared/src/toml_document.rs";
+
 /// The folder of its code.
 const CODE_FOLDER: &str = "src/";
 /// The folder of its templates, and the extensions of a template.
 const TEMPLATE_FOLDER: &str = "templates/";
 const TEMPLATE_EXTENSIONS: &[&str] = &[MARKDOWN_EXTENSION, "txt"];
 
-/// The source at `$path`, relative to the package, with the fingerprint of the bytes of
-/// `$file` when the binary was built: a constant of its own each, so that no evaluation at
-/// compile time grows with the package.
+/// The source at `$path`, relative to the package (or to the root of the repository, `$path` then
+/// a constant given after `at`), with the fingerprint of the bytes of `$file` when the binary was
+/// built: a constant of its own each, so that no evaluation at compile time grows with the
+/// package.
 macro_rules! source {
-    ($path:literal, $file:literal) => {{
+    ($path:literal, $file:literal) => {
+        source!(at concat!("tools/conformity/", $path), $file)
+    };
+    (at $path:expr, $file:literal) => {{
         const FINGERPRINT: u64 = fingerprint(include_bytes!($file));
         ($path, FINGERPRINT)
     }};
 }
 
-/// Each source, relative to the package, with the fingerprint of the bytes it had when the
+/// Each source, relative to the root of the repository, with the fingerprint of the bytes it had when the
 /// binary was built.
 const SOURCES: &[(&str, u64)] = &[
+    source!(at TOML_READER, "../../../bench/shared/src/toml_document.rs"),
     source!("Cargo.toml", "../Cargo.toml"),
     source!("src/crate_map.rs", "crate_map.rs"),
     source!("src/layout.rs", "layout.rs"),
@@ -53,7 +63,6 @@ const SOURCES: &[(&str, u64)] = &[
     source!("src/sections/vocabulary.rs", "sections/vocabulary.rs"),
     source!("src/sources.rs", "sources.rs"),
     source!("src/text.rs", "text.rs"),
-    source!("src/toml_document.rs", "toml_document.rs"),
     source!("src/vocabulary_patterns.rs", "vocabulary_patterns.rs"),
     source!("src/words.rs", "words.rs"),
     source!("templates/crate-map.md", "../templates/crate-map.md"),
@@ -61,8 +70,11 @@ const SOURCES: &[(&str, u64)] = &[
 
 /// Whether the file at `path`, relative to the root of the repository, is a source of the
 /// binary: the manifest of the package, a file of Rust under its code, a template under its
-/// templates; never a hidden file.
+/// templates, never a hidden file; or the reader of TOML.
 pub fn is_source(path: &str) -> bool {
+    if path == TOML_READER {
+        return true;
+    }
     let Some(rest) = path.strip_prefix(PACKAGE) else {
         return false;
     };
@@ -84,7 +96,7 @@ pub fn changed(present: &[FileFingerprint]) -> Vec<String> {
     let built = |path: &str| {
         SOURCES
             .iter()
-            .find(|(source, _)| path.strip_prefix(PACKAGE) == Some(*source))
+            .find(|(source, _)| path == *source)
             .map(|(_, fingerprint)| *fingerprint)
     };
     let mut changed: Vec<String> = present
@@ -95,12 +107,8 @@ pub fn changed(present: &[FileFingerprint]) -> Vec<String> {
     changed.extend(
         SOURCES
             .iter()
-            .filter(|(source, _)| {
-                !present
-                    .iter()
-                    .any(|file| file.path.strip_prefix(PACKAGE) == Some(*source))
-            })
-            .map(|(source, _)| format!("{PACKAGE}{source} gone")),
+            .filter(|(source, _)| !present.iter().any(|file| file.path == *source))
+            .map(|(source, _)| format!("{source} gone")),
     );
     changed
 }
@@ -132,10 +140,7 @@ mod tests {
 
     #[test]
     fn the_list_of_the_sources_follows_the_package() -> Result<(), String> {
-        let listed: Vec<String> = SOURCES
-            .iter()
-            .map(|(path, _)| format!("{PACKAGE}{path}"))
-            .collect();
+        let listed: Vec<String> = SOURCES.iter().map(|(path, _)| (*path).to_owned()).collect();
         let present: Vec<String> = present(root())?.into_iter().map(|file| file.path).collect();
         assert_eq!(listed, present);
         // Sorted, as the pass gives them.
@@ -166,7 +171,7 @@ mod tests {
                 .map_err(|error| format!("{path}: {error}"))
         };
         for (path, _) in SOURCES {
-            copy(&format!("{PACKAGE}{path}"))?;
+            copy(path)?;
         }
         copy(".gitignore")?;
         git(&scratch, &["init", "-q"])?;
@@ -206,6 +211,11 @@ mod tests {
             changed(&present(&scratch)?),
             [format!("{PACKAGE}src/text.rs")]
         );
+        // So does a change of the reader of TOML, outside the package.
+        let reader = fs::read_to_string(root().join(TOML_READER)).map_err(|e| e.to_string())?;
+        write(&scratch.join(TOML_READER), "// changed\n")?;
+        assert!(changed(&present(&scratch)?).contains(&TOML_READER.to_owned()));
+        write(&scratch.join(TOML_READER), &reader)?;
         write_in(&scratch, "src/added.rs", "// added\n")?;
         assert_eq!(
             changed(&present(&scratch)?),

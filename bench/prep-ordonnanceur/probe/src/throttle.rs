@@ -1177,12 +1177,14 @@ fn play_with(
                         std::thread::scope(|inner| {
                             if let Phase::Loaded(threads) = *phase {
                                 let (stop, started) = (&stop, &started);
-                                inner.spawn(move || {
+                                let loading = inner.spawn(move || {
                                     wake::load(threads, started, &|| !stop.load(Ordering::Relaxed));
                                 });
                                 // The first probe waits for every thread of the load to run.
-                                while started.load(Ordering::Acquire) < threads {
-                                    std::thread::yield_now();
+                                // A load that ended first is joined by the scope, which gives its
+                                // panic on.
+                                if !wake::until_started(threads, started, &loading) {
+                                    return;
                                 }
                             }
                             for _ in 0..settings.count {

@@ -51,10 +51,41 @@ fn free_port() -> io::Result<u16> {
     Ok(TcpListener::bind((TRACY_ADDRESS, 0))?.local_addr()?.port())
 }
 
-/// The example, with its profiler client told to listen on `port`.
+/// Fixed (structure): the ports a test that talks to the client tries, each after the one before
+/// was taken by another process between the moment it was found free and the one the client
+/// listens. One such meeting is already rare: three in a row are no chance.
+const PORT_TRIES: u32 = 3;
+
+/// What `run` gives on a free port, run again on another one when it fails and another process
+/// holds its port once it ended: the port was taken before the client could listen on it, and
+/// the failure says nothing of the example. A failure on a port still free is given as it is.
+fn on_a_free_port<T>(
+    mut run: impl FnMut(u16) -> Result<T, Box<dyn Error>>,
+) -> Result<T, Box<dyn Error>> {
+    let mut tries = 1;
+    loop {
+        let port = free_port()?;
+        let given = run(port);
+        let taken = TcpListener::bind((TRACY_ADDRESS, port)).is_err();
+        if given.is_ok() || !taken || tries == PORT_TRIES {
+            return given;
+        }
+        tries += 1;
+    }
+}
+
+/// The variable that makes the profiler client hold the process at its end until a profiler has
+/// read everything. Left set by whoever runs the tests, no run of the example would end where
+/// the client honours it.
+const TRACY_NO_EXIT_VARIABLE: &str = "TRACY_NO_EXIT";
+
+/// The example, with its profiler client told to listen on `port`, and free to end without a
+/// profiler whatever the environment of the tests says.
 fn example_command(port: u16) -> Command {
     let mut command = Command::new(EXAMPLE);
-    command.env(TRACY_PORT_VARIABLE, port.to_string());
+    command
+        .env(TRACY_PORT_VARIABLE, port.to_string())
+        .env_remove(TRACY_NO_EXIT_VARIABLE);
     command
 }
 
@@ -197,6 +228,68 @@ fn a_command_line_that_is_not_understood_is_refused() -> TestResult {
     Ok(())
 }
 
+/// The variable that holds the client at its end is taken out of the environment of the example.
+#[test]
+fn the_example_never_inherits_the_variable_that_holds_it_at_its_end() -> TestResult {
+    let command = example_command(free_port()?);
+    assert!(
+        command
+            .get_envs()
+            .any(|(name, value)| name == TRACY_NO_EXIT_VARIABLE && value.is_none()),
+        "{command:?}"
+    );
+    Ok(())
+}
+
+/// A port another process takes is given up for another one; a failure on a port still free is
+/// given as it is, at once.
+#[test]
+fn a_port_taken_by_another_process_is_tried_again_elsewhere() -> TestResult {
+    let _exclusive = one_run_at_a_time();
+    let mut holders = Vec::new();
+    let served = on_a_free_port(|port| {
+        if holders.is_empty() {
+            holders.push(TcpListener::bind((TRACY_ADDRESS, port))?);
+            return Err("another process answers".into());
+        }
+        Ok(port)
+    })?;
+    assert_ne!(Some(served), holders[0].local_addr().ok().map(|a| a.port()));
+
+    let mut runs = 0;
+    let failed: Result<(), _> = on_a_free_port(|_| {
+        runs += 1;
+        Err("the example is wrong".into())
+    });
+    assert!(failed.is_err());
+    assert_eq!(runs, 1);
+    Ok(())
+}
+
+/// A standard output its reader closed ends the run with the status of a failure and a message,
+/// never with a panic.
+#[test]
+fn a_closed_output_ends_the_run_with_the_status_of_a_failure() -> TestResult {
+    let _exclusive = one_run_at_a_time();
+    for arguments in [&["--frames", "0", "--workers", "0"][..], &["--help"][..]] {
+        let (reader, writer) = io::pipe()?;
+        // Closed before the example starts: no line can slip through.
+        drop(reader);
+        let output = example_command(free_port()?)
+            .args(arguments)
+            .stdout(writer)
+            .output()?;
+        let message = String::from_utf8(output.stderr)?;
+        assert_eq!(
+            output.status.code(),
+            Some(i32::from(exit_status::FAILED)),
+            "{message}"
+        );
+        assert!(message.contains("standard output"), "{message}");
+    }
+    Ok(())
+}
+
 /// Plays the part of a profiler in front of an instrumented example.
 #[cfg(feature = "instrumentation")]
 mod profiler_link {
@@ -209,7 +302,7 @@ mod profiler_link {
 
     use t3dd_profiling::{TRACY_ADDRESS, TRACY_PROTOCOL_VERSION};
 
-    use super::{TestResult, example_command, free_port, one_run_at_a_time};
+    use super::{TestResult, example_command, on_a_free_port, one_run_at_a_time};
 
     /// What a profiler sends first, followed by its protocol version; then the two answers
     /// of the client this test expects. All three are fixed by the Tracy protocol.
@@ -327,24 +420,23 @@ mod profiler_link {
     #[test]
     fn the_embedded_client_welcomes_a_profiler_of_the_documented_protocol() -> TestResult {
         let _exclusive = one_run_at_a_time();
-        let port = free_port()?;
         let allowance = PROFILER_ALLOWANCE.as_millis().to_string();
-        let mut example = example_command(port)
-            .args(["--frames", WATCHED_FRAMES])
-            .args(["--frame-micros", WATCHED_FRAME_MICROS])
-            .args(["--workers", "0", "--wait-for-profiler-ms", &allowance])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
+        let (exchange, status) = on_a_free_port(|port| {
+            let mut example = example_command(port)
+                .args(["--frames", WATCHED_FRAMES])
+                .args(["--frame-micros", WATCHED_FRAME_MICROS])
+                .args(["--workers", "0", "--wait-for-profiler-ms", &allowance])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()?;
 
-        let exchange = play_profiler(port, &mut example);
-        // Whatever was exchanged, the example is waited for until a deadline, then killed:
-        // no test leaves a process behind. Reading its result, above, has no deadline of
-        // its own: what ends it is the example, whose waits all end by themselves.
-        let status = end_within(&mut example, EXIT_ALLOWANCE);
-
-        let exchange = exchange?;
-        let status = status?;
+            let exchange = play_profiler(port, &mut example);
+            // Whatever was exchanged, the example is waited for until a deadline, then killed:
+            // no test leaves a process behind. Reading its result, above, has no deadline of
+            // its own: what ends it is the example, whose waits all end by themselves.
+            let status = end_within(&mut example, EXIT_ALLOWANCE);
+            Ok((exchange?, status?))
+        })?;
         assert_eq!(exchange.refusal, HANDSHAKE_PROTOCOL_MISMATCH);
         assert_eq!(exchange.welcome, HANDSHAKE_WELCOME);
         assert!(status.success(), "{status:?}");
@@ -371,7 +463,7 @@ mod capture_after_start {
 
     use t3dd_profiling::{INSTRUMENTATION_MODE, InstrumentationMode, TRACY_ADDRESS};
 
-    use super::{TestResult, example_command, free_port, one_run_at_a_time};
+    use super::{TestResult, example_command, on_a_free_port, one_run_at_a_time};
 
     /// The tools of Tracy this test runs, found on the `PATH`: the capture, and the export
     /// of the zones of a capture as comma-separated values.
@@ -489,7 +581,23 @@ mod capture_after_start {
             .into());
         }
         let _exclusive = one_run_at_a_time();
-        let port = free_port()?;
+        let (zones, said) = on_a_free_port(captured_frame_zones)?;
+        assert!(
+            zones > 0,
+            "the capture started after the start received no `{FRAME_ZONE}` zone ({})",
+            said.trim_end()
+        );
+        assert!(
+            zones < u64::from(FRAMES),
+            "the capture received {zones} `{FRAME_ZONE}` zones of {FRAMES}: it received what \
+             came before it, which a recording on demand does not keep"
+        );
+        Ok(())
+    }
+
+    /// The `frame` zones a capture receives from an example whose client listens on `port`,
+    /// started while the example already runs; and the first line the example said.
+    fn captured_frame_zones(port: u16) -> Result<(u64, String), Box<dyn Error>> {
         let file = CaptureFile(
             Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("capture-{port}.tracy")),
         );
@@ -531,17 +639,6 @@ mod capture_after_start {
         captured?;
         ended?;
 
-        let zones = frame_zones(&file.0)?;
-        assert!(
-            zones > 0,
-            "the capture started after the start received no `{FRAME_ZONE}` zone ({})",
-            said.trim_end()
-        );
-        assert!(
-            zones < u64::from(FRAMES),
-            "the capture received {zones} `{FRAME_ZONE}` zones of {FRAMES}: it received what \
-             came before it, which a recording on demand does not keep"
-        );
-        Ok(())
+        Ok((frame_zones(&file.0)?, said))
     }
 }

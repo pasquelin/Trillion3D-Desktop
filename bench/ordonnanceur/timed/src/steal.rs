@@ -233,7 +233,7 @@ pub fn play(path: Path, steal: &Steal, topology: &CpuTopology) -> Result<Played,
     }
     let config = config(path, steal)?;
     let scheduler = common::started(&config, topology, steal.workers, path.name())?;
-    let scheduler_config = format!("{config:?}");
+    let scheduler_config = common::settings_in_force(&config, &scheduler);
     let units = u64::from(steal.tasks);
     let places = scheduler.participant_slots();
     OPENED.store(0, Ordering::Release);
