@@ -329,6 +329,13 @@ include!("../crates/t3dd_a/src/lib.rs");
 #[path = "../../elsewhere.rs"]
 mod elsewhere;
 
+### case rust-outside-the-repository-brought-in-by-a-module-inside | tool: 7 | report: include-path
+=== tools/a.rs
+mod outer {
+    #[path = "../../../elsewhere.rs"]
+    mod elsewhere;
+}
+
 ### case an-include-of-text-and-bytes | tool: -
 === tools/a.rs
 const T: &str = include_str!("table.txt");

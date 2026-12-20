@@ -13,7 +13,8 @@
 //! of Rust outside them, each configuration of Cargo and each manifest. The files these files of
 //! Rust bring in (`include!`, `#[path]`, `mod`) and the pass does not read, ignored by git or of a
 //! boundary crate, are read once it is done, with those they bring in themselves: they are
-//! compiled outside the boundary crates too. One outside the repository is refused.
+//! compiled outside the boundary crates too. One that only a place outside the repository may hold
+//! is refused.
 
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
@@ -171,7 +172,9 @@ impl Setup {
         let mut unread = Vec::new();
         for brought in reading.iter().flat_map(|reading| &reading.brought) {
             let places = places_of(path, brought);
-            if places.is_empty() {
+            let inside: Vec<&String> = places.iter().flatten().collect();
+            let is_file = |place: &str| repository.root.join(place).is_file();
+            if inside.len() < places.len() && !inside.iter().any(|place| is_file(place)) {
                 found.error(
                     "rust-outside-repository",
                     path,
@@ -183,12 +186,12 @@ impl Setup {
                     ),
                 );
             }
-            unread.extend(places.into_iter().filter(|place| {
+            unread.extend(places.into_iter().flatten().filter(|place| {
                 let read_by_the_pass = repository
                     .place(place)
                     .and_then(|at| repository.files.get(at))
                     .is_some_and(|file| self.is_rust(file));
-                !read_by_the_pass && repository.root.join(place).is_file()
+                !read_by_the_pass && is_file(place)
             }));
         }
         unread
@@ -271,11 +274,11 @@ fn shares_a_handle(line: &str) -> bool {
 }
 
 /// The places, relative to the root, where the compiler may look for what the file at `path`
-/// brings in as `brought`; none when all lie outside the repository. A module, and a path written
+/// brings in as `brought`, `None` for one outside the repository. A module, and a path written
 /// inside modules of the file, start from its folder when the file is the root of a crate, a
 /// `mod.rs` or itself reached by a `#[path]`, from the folder of its own name otherwise: which it
 /// is, the file does not say, so both are looked at.
-fn places_of(path: &str, brought: &Brought) -> Vec<String> {
+fn places_of(path: &str, brought: &Brought) -> Vec<Option<String>> {
     let names = match brought.way {
         Way::Include | Way::Path => vec![brought.target.clone()],
         Way::Module => vec![
@@ -289,7 +292,7 @@ fn places_of(path: &str, brought: &Brought) -> Vec<String> {
         Way::Module => false,
     };
     if beside_the_file {
-        return names.iter().filter_map(|name| beside(path, name)).collect();
+        return names.iter().map(|name| beside(path, name)).collect();
     }
     let own_name = path.strip_suffix(RUST_FILE_SUFFIX).unwrap_or(path);
     let own_name = own_name.rsplit('/').next().unwrap_or(own_name);
@@ -306,7 +309,7 @@ fn places_of(path: &str, brought: &Brought) -> Vec<String> {
                 format!("{own_name}/{inside}{name}"),
             ]
         })
-        .filter_map(|target| beside(path, &target))
+        .map(|target| beside(path, &target))
         .collect()
 }
 
