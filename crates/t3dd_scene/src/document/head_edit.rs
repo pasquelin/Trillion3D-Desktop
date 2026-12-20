@@ -178,14 +178,14 @@ impl Document {
     }
 
     /// Whether the header of `file` writes the same as this one: its keys, its tables, their
-    /// comments, the schema, the tables after the objects and the comments that end the file.
+    /// comments, the schema and the tables after the objects. The comments that end the file are
+    /// compared apart: without any object, they are read with the header.
     pub(crate) fn same_head(&self, file: &Document) -> bool {
         let (ours, theirs) = (&self.head, &file.head);
         ours.schema() == theirs.schema()
             && ours.format() == theirs.format()
             && same_tables(ours, ours.head_tables(), theirs, theirs.head_tables())
             && same_tables(ours, ours.trailer_tables(), theirs, theirs.trailer_tables())
-            && ours.tail_comments().eq(theirs.tail_comments())
     }
 
     /// Makes the header a copy of `tree`; the header of before goes into `previous`.

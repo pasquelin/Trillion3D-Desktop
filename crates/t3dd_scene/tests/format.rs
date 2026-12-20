@@ -13,12 +13,20 @@ mod remarks;
 use t3dd_base::StableId;
 use t3dd_base::test_support::allocations_of;
 use t3dd_collections::ContentHash;
+#[cfg(feature = "engine")]
+use t3dd_ecs::TypeRegistry;
+#[cfg(feature = "engine")]
+use t3dd_scene::document::DocumentWriter;
 use t3dd_scene::format::syntax::{
     CellBase, CellFingerprint, DocumentClass, LoadMode, SourceTree, SyntaxReader, TableKind,
     TreeWriter, shard_of, write_source_tree,
 };
 use t3dd_scene::format::{ParseProblem, SceneError, Unwritable, codes};
+#[cfg(feature = "engine")]
+use t3dd_scene::migrate::MigrationRegistry;
 use t3dd_scene::scan_types;
+#[cfg(feature = "engine")]
+use t3dd_scene::test_support::open_document;
 use t3dd_scene::test_support::tree_of;
 
 use remarks::{said, said_at};
@@ -364,8 +372,11 @@ id = "1f2c4a1b7e3d5f60-0000000000000003"
     for comment in comments {
         assert_eq!(once.matches(comment).count(), 1, "{comment} in\n{once}");
     }
-    // A comment that ends the line of an item goes to the field being read.
-    assert!(once.contains("list = [1, 2] # one\n"), "{once}");
+    // The comment after a value stays at the end of its line; one inside it goes above.
+    assert!(
+        once.contains("# one\nlist = [1, 2] # after the list\n"),
+        "{once}"
+    );
     Ok(())
 }
 
@@ -2021,4 +2032,58 @@ mod meaning {
         }
         Ok(())
     }
+}
+
+/// An object of many kept blocks, of a module absent, is written again by a warm writer
+/// without allocating: its blocks ordered in place.
+#[cfg(feature = "engine")]
+#[test]
+fn many_kept_blocks_are_written_again_without_allocating() -> Outcome {
+    let mut text =
+        "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\n"
+            .to_owned();
+    for rank in (0..400_u32).rev() {
+        text.push_str(&format!(
+            "\n[object.\"gone.thing{rank:03}@1\"]\nnote = {rank}\n"
+        ));
+    }
+    let types = TypeRegistry::new().freeze()?;
+    let (document, _) = open_document(&text, &types, &MigrationRegistry::new())?;
+    let mut writer = DocumentWriter::new();
+    let mut out = String::new();
+    writer.write_text(&document, &mut out)?;
+    let mut result = Ok(());
+    let counted = allocations_of!(|| {
+        out.clear();
+        result = writer.write_text(&document, &mut out).map(drop);
+    });
+    result?;
+    assert_eq!(counted, 0);
+    Ok(())
+}
+
+/// A text a person forgot to close ends at the delimiter of the next one, as TOML has it: the
+/// objects between are said, with the block at fault, and written back as they were.
+#[cfg(feature = "engine")]
+#[test]
+fn objects_swallowed_by_a_text_never_closed_are_said_and_kept() -> Outcome {
+    let object = |rank: u32, rest: &str| {
+        format!("[[object]]\nid = \"1f2c4a1b7e3d5f60-{rank:016x}\"\n{rest}\n")
+    };
+    let swallowed = format!(
+        "{}{}{}",
+        object(1, "note = '''forgotten\n"),
+        object(2, ""),
+        object(3, "note = '''\nclosed\n'''\n"),
+    );
+    let text = format!("format = \"t3dd.scene.v1\"\n\n{swallowed}{}", object(4, ""));
+    let types = TypeRegistry::new().freeze()?;
+    let (document, report) = open_document(&text, &types, &MigrationRegistry::new())?;
+    assert_eq!(document.slots().count(), 1, "the object after them is read");
+    assert_eq!(report.kept, 1);
+    assert!(!report.remarks.is_empty(), "the block is said");
+    let mut written = String::new();
+    DocumentWriter::new().write_text(&document, &mut written)?;
+    assert!(written.contains(swallowed.trim_end()), "{written}");
+    Ok(())
 }

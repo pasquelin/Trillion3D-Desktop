@@ -20,10 +20,10 @@ use crate::compose::overrides::{
 };
 use crate::document::values::{Level, ValueReader};
 use crate::document::walk::{each_handle_at, renumber as renumber_references, renumber_held};
-use crate::document::{Document, DocumentKey, ObjectSlot};
+use crate::document::{Document, DocumentKey, ObjectSlot, range_after};
 use crate::format::syntax::scalars::{push_ascii, write_key};
 use crate::format::syntax::{SourceTree, TableKind};
-use crate::format::{ComponentWriter, EntityIds, Remarks};
+use crate::format::{ComponentWriter, EntityIds, Remarks, SceneError};
 use crate::identity::derived_id;
 
 /// The generation of the numbers an identity table of the resolution refers by.
@@ -312,7 +312,42 @@ pub struct Resolution {
     pub(crate) steps: crate::document::StepCount,
 }
 
+/// How many decoded values and references a resolution holds: what a reading of overrides that
+/// fails goes back to.
+pub(crate) struct DecodedRoom {
+    /// The count of values of each column, by its type.
+    rows: Vec<u32>,
+    refs: usize,
+}
+
 impl Resolution {
+    /// The decoded values held now.
+    pub(crate) fn decoded_room(&self) -> DecodedRoom {
+        DecodedRoom {
+            rows: self
+                .values
+                .iter()
+                .map(|column| column.as_ref().map_or(0, |column| column.len()))
+                .collect(),
+            refs: self.value_refs.len(),
+        }
+    }
+
+    /// Forgets the values decoded since `before`, and the references they brought.
+    pub(crate) fn rewind_decoded(&mut self, before: &DecodedRoom) {
+        for (index, column) in self.values.iter_mut().enumerate() {
+            if let Some(column) = column {
+                column.truncate(before.rows.get(index).copied().unwrap_or(0));
+            }
+        }
+        for id in self
+            .value_refs
+            .drain(before.refs.min(self.value_refs.len())..)
+        {
+            self.value_ref_numbers.remove(&id);
+        }
+    }
+
     /// An empty resolution.
     pub fn new() -> Self {
         Self::default()
@@ -1230,14 +1265,15 @@ impl Resolution {
             .unwrap_or_default()
     }
 
-    /// Stores a text; its span.
-    pub(crate) fn store(&mut self, text: &str) -> Span {
-        let start = t3dd_base::saturated_u32(self.texts.len());
+    /// Stores a text; its span. Refused (`FileTooLarge`) when the texts of the resolution, which
+    /// come from every document it reads, would end past their 32-bit offsets.
+    pub(crate) fn store(&mut self, text: &str) -> Result<Span, SceneError> {
+        let range = range_after(self.texts.len(), text.len()).ok_or(SceneError::FileTooLarge)?;
         self.texts.push_str(text);
-        Span {
-            start,
-            end: t3dd_base::saturated_u32(self.texts.len()),
-        }
+        Ok(Span {
+            start: range.start,
+            end: range.start + range.len,
+        })
     }
 
     pub(crate) fn view(&self, at: u32) -> Option<OverrideView<'_>> {
@@ -1316,7 +1352,7 @@ pub(crate) struct DecodedTexts {
     pub(crate) entries: Vec<Decoded>,
     /// The key of the override being looked for.
     pub(crate) key: String,
-    /// The count of decodings, to tell the entries used by the last one.
+    /// The count of decodings, to tell the entries used by the last one; 0 is never a decoding.
     pub(crate) epoch: u32,
     /// What the values were decoded with: the stamps of the types and of the migration steps
     /// (amendment 16 point 1).
@@ -1382,6 +1418,20 @@ impl DecodedTexts {
             rank += 1;
             kept
         });
+    }
+
+    /// Opens a new decoding: the next epoch. Past the last one, every entry is marked as used
+    /// by none and the count starts again, so that an entry unused for 2³² decodings is never
+    /// taken for one used by this decoding.
+    pub(crate) fn next_epoch(&mut self) {
+        if let Some(next) = self.epoch.checked_add(1) {
+            self.epoch = next;
+            return;
+        }
+        for entry in &mut self.entries {
+            entry.epoch = 0;
+        }
+        self.epoch = 1;
     }
 
     /// The entry of the key written last.
@@ -1478,8 +1528,34 @@ mod tests {
 
     use super::*;
     use crate::compose::{ResolveContext, ResolveLimits, Resolver, ValueScratch};
+    use crate::document::{Thing, things};
     use crate::migrate::MigrationRegistry;
     use crate::test_support::{Shelf, open_document};
+
+    #[test]
+    fn a_decoding_begun_again_leaves_nothing_of_the_first() -> Outcome {
+        let types = things()?;
+        let key = types.type_by_name("test.thing")?;
+        let mut column = types.decl(key)?.detached();
+        column.push_reflected(&Thing { level: 1 })?;
+        let mut out = Resolution::new();
+        out.values.push(Some(column));
+        let (first, second) = (StableId::from_parts(1, 1), StableId::from_parts(1, 2));
+        out.value_refs.push(first);
+        out.value_ref_numbers.insert(first, 0);
+        let before = out.decoded_room();
+        if let Some(Some(column)) = out.values.first_mut() {
+            column.push_reflected(&Thing { level: 2 })?;
+        }
+        out.value_refs.push(second);
+        out.value_ref_numbers.insert(second, 1);
+        out.rewind_decoded(&before);
+        let rows = out.values.first().and_then(Option::as_ref);
+        assert_eq!(rows.map(|column| column.len()), Some(1));
+        assert_eq!(out.value_refs, [first]);
+        assert!(!out.value_ref_numbers.contains_key(&second));
+        Ok(())
+    }
 
     /// A source closed after the resolution is said not found, by the reading of the types
     /// of the whole resolution and by the one of a single object alike.
@@ -1524,5 +1600,30 @@ mod tests {
             Err(ComposeError::DocumentNotFound(source_key))
         );
         Ok(())
+    }
+
+    /// A text left unused while the count of decodings goes round is not taken for one used.
+    #[test]
+    fn a_text_unused_for_a_whole_round_of_decodings_stays_unused() {
+        let mut decoded = DecodedTexts::default();
+        decoded.next_epoch();
+        decoded.insert(Decoded {
+            key: None,
+            row: NONE,
+            path: t3dd_base::FieldPath::EMPTY,
+            state: OverrideState::Unreadable,
+            epoch: decoded.epoch,
+        });
+        // A whole round of decodings later, none of them using it: the count back where it was.
+        decoded.epoch = u32::MAX;
+        decoded.next_epoch();
+        decoded.next_epoch();
+        assert!(
+            decoded
+                .entries
+                .iter()
+                .all(|entry| entry.epoch != decoded.epoch),
+            "no decoding used it since"
+        );
     }
 }

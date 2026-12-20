@@ -138,6 +138,7 @@ Conséquences :
 | un objet renommé, déplacé, réordonné | rien ne casse : les surcharges visent des identifiants |
 | un type renommé | l'alias le résout (§3.5) |
 | un type monté de version | la valeur d'une surcharge porte la version du type (`component = "render.mesh_ref@4"`) ; les mêmes pas de migration la montent ; un champ qui n'existe plus rend la surcharge orpheline (gardée, listée) |
+| une valeur de surcharge est illisible | elle se signale seule ; les autres s'appliquent |
 | une valeur que l'instance a fixée change dans la source | l'instance garde sa valeur (c'est le sens de « fixée ») |
 | le document source disparaît ou ne s'ouvre pas | l'instance est projetée vide (une entité seule, à sa place) ; ses surcharges sont gardées ; `scene.document_not_found` ou l'erreur d'ouverture de la source |
 
@@ -258,7 +259,14 @@ de `scene.index.roots`, sans lire les objets. Si l'index ne connaît pas l'ident
 est essayée, et l'en-tête du fichier doit porter la bonne identité. Renommer ou déplacer un
 fichier ne casse donc aucun lien (EX-29) et ne laisse aucun objet de redirection (contraire de
 `OBJ-F29`, `AST-F6`) ; les indications périmées sont rafraîchies au prochain enregistrement du
-document qui les porte. En P4, le registre d'assets remplace cet index derrière la même interface
+document qui les porte. L'index donne un indice, jamais une preuve : qui ouvre le fichier vérifie la
+clé de son en-tête. Un fichier déplacé est relu une fois puis suivi. L'index compare les chemins sous
+une seule forme : accents composés (NFC), puis casse pliée, « ß » compris. Un indice écrit avec une
+autre forme des accents trouve le même fichier, et l'enregistrement ne le réécrit pas. Deux fichiers
+dont les noms diffèrent seulement par la forme des accents ou par la casse se signalent par
+`scene.document_path_case_clash`, et restent deux fichiers. Un fichier que l'index ne peut pas lire
+(un autre outil l'écrit) est demandé de nouveau avant de dire un document introuvable, sauf s'il est d'une version trop récente.
+`DocumentIndex::unreadable` nomme les fichiers des dossiers qui restent illisibles. En P4, le registre d'assets remplace cet index derrière la même interface
 (`DocumentResolver`) : une exigence transmise à `assets.md` (P4, §13 « Attendu des designs à
 venir »), qui n'existe pas encore.
 
@@ -308,7 +316,7 @@ changer un objet de bloc chaque fois qu'il bouge.
 
 **Précision A11.11.** l'index lit un en-tête par une fonction interne `cut_header` de `format::syntax`, écrite par L2 (exception à la propriété de L1), qui s'arrête au premier `[[object]]` : l'index ne parcourt jamais les objets
 
-**Précision A21.9.** (conformité finale du lot `scene-preuves`, 2026-11-30 ; **précise** le §3.10 et EX-29 ; vérifié sur le code) **Un renommage pendant la session ne casse aucun lien.** Le défaut : l'index des documents est bâti une fois ; `DocumentIndex::resolve` (`crates/t3dd_scene/src/index/resolve.rs`) rend le chemin indexé d'une identité sans vérifier que le fichier existe encore ni qu'il porte cette identité : un fichier renommé ou déplacé après la construction de l'index donne l'ancien chemin. **Règle** : le chargeur lit l'en-tête de chaque fichier qu'il ouvre (il le fait déjà) et vérifie qu'il porte l'identité attendue ; un fichier absent ou d'une autre identité marque l'entrée de l'index périmée, et la tâche de service relit les en-têtes sous `scene.index.roots` (un travail de fond, jamais dans la frame, sans lire les objets) avant un seul nouvel essai ; toujours introuvable : `scene.document_not_found`, comme aujourd'hui. Rien ne coûte quand rien n'a bougé. **Essai** `rename_during_session_keeps_links` (ouvrir A, renommer puis déplacer dans un autre dossier le document B que A instancie et inclut, ouvrir un document C lié à B : chaque lien se résout vers le nouveau chemin, jamais vers l'ancien, jamais vers un autre fichier). **Lot** : **`scene-L4`** (le chargeur), avec, par exception, les seules lignes de `src/index/resolve.rs` qui marquent une entrée périmée et la relisent (`scene-L2`, fusionné, tenait ce fichier)
+**Précision A21.9.** (conformité finale du lot `scene-preuves`, 2026-11-30 ; **précise** le §3.10 et EX-29 ; vérifié sur le code) **Un renommage pendant la session ne casse aucun lien.** Le défaut : l'index des documents était bâti une fois, et un fichier renommé ou déplacé ensuite donnait l'ancien chemin. `DocumentIndex::resolve` (`crates/t3dd_scene/src/index/resolve.rs`) lit l'en-tête du fichier trouvé. S'il ne porte pas l'identité attendue, il relit une fois les dossiers du dernier bâti, puis cherche de nouveau. Il s'appelle depuis une tâche de service, jamais dans l'image. **Règle** : le chargeur lit l'en-tête de chaque fichier qu'il ouvre (il le fait déjà) et vérifie qu'il porte l'identité attendue ; un fichier absent ou d'une autre identité marque l'entrée de l'index périmée, et la tâche de service relit les en-têtes sous `scene.index.roots` (un travail de fond, jamais dans la frame, sans lire les objets) avant un seul nouvel essai ; toujours introuvable : `scene.document_not_found`, comme aujourd'hui. Quand rien n'a bougé, seul l'en-tête du fichier trouvé est lu. **Essai** `rename_during_session_keeps_links` (ouvrir A, renommer puis déplacer dans un autre dossier le document B que A instancie et inclut, ouvrir un document C lié à B : chaque lien se résout vers le nouveau chemin, jamais vers l'ancien, jamais vers un autre fichier). **Lot** : **`scene-L4`** (le chargeur), avec, par exception, les seules lignes de `src/index/resolve.rs` qui marquent une entrée périmée et la relisent (`scene-L2`, fusionné, tenait ce fichier)
 
 **Précision A21.10.** (même conformité ; **précise** le §3.10, le §3.13 et EX-29) **Les indications de chemin périmées sont rafraîchies, et un essai le prouve.** Un lien dont l'indication de chemin ne désigne plus le fichier trouvé par l'index marque la tranche qui le porte : le prochain enregistrement qui écrit le document écrit cette tranche avec le chemin à jour ; un enregistrement d'un document propre n'écrit toujours rien (D16, `save_unchanged_writes_nothing`). **Essai** `stale_path_hints_refreshed_on_save` (B déplacé ; A ouvert, lié à B ; une édition de A puis `scene.save` : le fichier de A porte le nouveau chemin ; sans édition, `scene.save` rend `unchanged`). **Lot** : **`scene-L6`**
 

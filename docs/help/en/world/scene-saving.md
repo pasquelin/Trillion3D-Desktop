@@ -92,8 +92,17 @@ shard its identity chooses, so an object never moves between shards by itself, a
 who change different objects rarely touch the same file.
 
 A save writes **only the dirty shards** — those holding an object changed since the last save,
-or whose set of objects changed — and the header only when its own text changed. Whether a
+whose set of objects changed, or whose text outside any object changed (a block that cannot be
+read, the comments that end the file) — and the header only when its own text changed. Whether a
 shard is dirty is known without writing anything.
+
+A block that cannot be read is reported and **kept as it was written**, in its own shard file. An
+object written by hand in the wrong shard file is read all the same; the next save puts it in its
+own shard and takes it out of the other.
+
+If two unreadable blocks each leave a multi-line text open (`"""` or `'''` never closed), they
+cannot share a file. Going back to one file, or to fewer shards, is then refused before anything
+is written, and the error gives the place of both: close one of the texts, or keep the shards.
 
 A new document laid out in shards takes `scene.file.default_shard_count` shards (a power of
 two). A file a save writes that is larger than `scene.file.shard_warn_bytes` is written all the

@@ -9,7 +9,11 @@ use t3dd_base::{AssetId, Rate, RawHandle, StableId, Timecode, TimecodeFormat};
 use t3dd_collections::FastMap;
 use t3dd_reflect::{CellCoords, FieldDesc, TypeDesc, ValueKind, ValueVisitor, VariantDesc};
 
-use crate::document::{Document, DocumentLimits, DocumentWriter, DocumentWritten};
+use crate::document::{
+    Document, DocumentLimits, DocumentWriter, DocumentWritten, ObjectRecord, ShardsWritten,
+};
+use crate::format::SceneError;
+use crate::format::syntax::value::{NONE, to_u32};
 use crate::format::syntax::{SourceTree, TreeWriter};
 use crate::save::error::SaveError;
 use crate::save::shards::ShardLayout;
@@ -73,6 +77,11 @@ pub struct SaveSerializer {
     holds_bound: u32,
     /// The records a save in shards writes, by their place.
     written: Vec<bool>,
+    /// The rank of each record among `part`, by its place; `NONE` for one that is not there.
+    needed: Vec<u32>,
+    /// These records and all that is above them, by their place, and the rank of each in the
+    /// tree when it holds it.
+    part: Vec<(u32, Option<u32>)>,
 }
 
 impl SaveSerializer {
@@ -109,22 +118,81 @@ impl SaveSerializer {
         let mut written = core::mem::take(&mut self.written);
         written.clear();
         written.extend(layout.written(dirty));
+        let shards = ShardsWritten {
+            count: layout.count,
+            records: &written,
+        };
         let refused = self.refuse_heavy_inline(document, limits, Some(&written));
         let tree = refused.and_then(|()| {
+            document.refuse_texts_left_open(Some(shards))?;
             self.writer.migrate_all(limits.migrate_all);
             self.writer
-                .write_tree_of(document, Some(&written), &mut self.tree)
+                .write_tree_of(document, Some(shards), &mut self.tree)
                 .map_err(SaveError::from)
         });
-        self.written = written;
-        tree?;
+        if let Err(error) = tree {
+            self.written = written;
+            return Err(error);
+        }
         self.text.clear();
         self.trees.write_head(&self.tree, &mut self.text);
         self.trees.write_end(&self.tree, &mut self.text);
         self.shards.resize_with(layout.count as usize, String::new);
         self.shards.iter_mut().for_each(String::clear);
-        self.trees.write_shards(&self.tree, &mut self.shards)?;
+        document.shard_texts((shards, dirty), true, &mut self.shards);
+        let laid_out = self.write_objects(document, &written);
+        document.shard_texts((shards, dirty), false, &mut self.shards);
+        self.written = written;
+        laid_out?;
         Ok((&self.text, &self.shards))
+    }
+
+    /// Writes the objects of the tree, those of the records `written` marks, each into its shard,
+    /// in the order of the whole document: an object written may lie under one left out.
+    fn write_objects(&mut self, document: &Document, written: &[bool]) -> Result<(), SceneError> {
+        let records = &document.records;
+        let held = |at: usize| written.get(at) == Some(&true) && document.live_at(at).is_some();
+        // The objects written, then all that is above them.
+        self.needed.clear();
+        self.needed.resize(records.len(), NONE);
+        for at in (0..records.len()).filter(|&at| held(at)) {
+            let mut above = at;
+            while let Some(needed) = self.needed.get_mut(above).filter(|needed| **needed == NONE) {
+                *needed = 0;
+                above = records
+                    .get(above)
+                    .map_or(usize::MAX, |record| record.parent as usize);
+            }
+        }
+        // Their rank among them, in the order of the records, and that of those the tree holds.
+        self.part.clear();
+        let mut in_tree = 0;
+        for (at, needed) in self.needed.iter_mut().enumerate() {
+            if *needed == NONE {
+                continue;
+            }
+            *needed = to_u32(self.part.len());
+            let rank = held(at).then_some(in_tree);
+            in_tree += u32::from(rank.is_some());
+            self.part.push((to_u32(at), rank));
+        }
+        let (needed, part) = (&self.needed, &self.part);
+        let record = |rank: u32| {
+            let &(at, _) = part.get(rank as usize)?;
+            records.get(at as usize)
+        };
+        let parents = (0..to_u32(part.len())).map(|rank| {
+            let parent = record(rank).map_or(NONE, |record| record.parent);
+            needed.get(parent as usize).copied().unwrap_or(NONE)
+        });
+        let siblings = |a: u32, b: u32| {
+            let key = |record: &ObjectRecord| (document.text(record.order), record.id);
+            record(a).map(key).cmp(&record(b).map(key)).then(a.cmp(&b))
+        };
+        let rank_in_tree = |rank: u32| part.get(rank as usize).and_then(|&(_, rank)| rank);
+        let part = (parents, siblings, rank_in_tree);
+        self.trees
+            .write_shards_of_part(&self.tree, part, &mut self.shards)
     }
 
     /// The first list of a component longer than the bound, as a refusal; only the objects of

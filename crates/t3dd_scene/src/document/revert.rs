@@ -13,11 +13,11 @@ use core::fmt;
 use t3dd_base::StableId;
 use t3dd_ecs::FrozenTypes;
 
-use crate::document::compact::{WithTexts, moved};
+use crate::document::compact::{WithTexts, moved, texts_of};
 use crate::document::error::DocumentError;
 use crate::document::head_edit::same_tables;
 use crate::document::removed::Removed;
-use crate::document::store::{Document, LooseBlock, ObjectSlot, TextRange, flag};
+use crate::document::store::{Document, LooseBlock, ObjectSlot, TailComment, flag};
 use crate::document::write::DocumentWriter;
 use crate::format::syntax::SourceTree;
 
@@ -84,7 +84,7 @@ impl RevertDiff {
 pub struct LooseReplaced {
     texts: String,
     loose: Vec<LooseBlock>,
-    tail: Vec<TextRange>,
+    tail: Vec<TailComment>,
 }
 
 impl LooseReplaced {
@@ -92,7 +92,7 @@ impl LooseReplaced {
     pub fn bytes(&self) -> usize {
         self.texts.capacity()
             + self.loose.capacity() * size_of::<LooseBlock>()
-            + self.tail.capacity() * size_of::<TextRange>()
+            + self.tail.capacity() * size_of::<TailComment>()
     }
 }
 
@@ -111,13 +111,18 @@ impl Document {
         diff.changed.clear();
         diff.stack.clear();
         diff.writer
-            .write_tree(self, &mut diff.ours)
+            .write_objects(self, &mut diff.ours)
             .map_err(|_| DocumentError::Unwritable)?;
         diff.writer
-            .write_tree(file, &mut diff.theirs)
+            .write_objects(file, &mut diff.theirs)
             .map_err(|_| DocumentError::Unwritable)?;
         diff.head = !self.same_head(file);
         diff.loose = !self.same_loose(file);
+        // The comments that end the file are held by the header or by the objects: what is taken
+        // of the file takes both, or one would be there twice.
+        if (diff.head || diff.loose) && !self.holds_end_of(file) {
+            (diff.head, diff.loose) = (true, true);
+        }
         // The objects the file lacks, the top of each subtree.
         for record in &self.records {
             if !record.has(flag::LIVE) || file.index.contains_key(&record.id) {
@@ -219,43 +224,78 @@ impl Document {
     }
 
     /// Whether the blocks outside any object and the comments that end the file are those of
-    /// `file`.
+    /// `file`: held alike, or else written alike — the objects the blocks follow may have
+    /// changed place since the reading.
     fn same_loose(&self, file: &Document) -> bool {
+        self.holds_loose_of(file) || self.outside_as_written() == file.outside_as_written()
+    }
+
+    /// Whether these blocks and comments are held as `file` holds them: what `same_loose` asks
+    /// first, with nothing copied.
+    fn holds_loose_of(&self, file: &Document) -> bool {
         self.loose.len() == file.loose.len()
             && self.loose.iter().zip(&file.loose).all(|(ours, theirs)| {
-                ours.after == theirs.after
+                (ours.after, ours.twin, ours.past, ours.shard)
+                    == (theirs.after, theirs.twin, theirs.past, theirs.shard)
                     && ours.block.reason == theirs.block.reason
                     && ours.block.version == theirs.block.version
                     && self.text(ours.block.type_name) == file.text(theirs.block.type_name)
                     && self.text(ours.block.text) == file.text(theirs.block.text)
             })
+            && self.holds_end_of(file)
+    }
+
+    /// Whether the comments that end the file are held as `file` holds them.
+    fn holds_end_of(&self, file: &Document) -> bool {
+        self.head.tail_comments().eq(file.head.tail_comments())
             && self.tail.len() == file.tail.len()
-            && self
-                .tail
-                .iter()
-                .zip(&file.tail)
-                .all(|(&ours, &theirs)| self.text(ours) == file.text(theirs))
+            && self.tail.iter().zip(&file.tail).all(|(ours, theirs)| {
+                ours.shard == theirs.shard && self.text(ours.text) == file.text(theirs.text)
+            })
     }
 
     /// Gives the document the blocks outside any object and the comments that end the file of
     /// `file`; those it had go into `previous`.
-    pub fn take_loose_of(&mut self, file: &Document, previous: &mut LooseReplaced) {
-        self.loose_from((&file.texts, &file.loose, &file.tail), previous);
+    ///
+    /// # Errors
+    ///
+    /// `TextsFull` when the texts of the document have no room for them: nothing changed.
+    pub fn take_loose_of(
+        &mut self,
+        file: &Document,
+        previous: &mut LooseReplaced,
+    ) -> Result<(), DocumentError> {
+        self.loose_from((&file.texts, &file.loose, &file.tail), previous)
     }
 
     /// Gives the document the blocks outside any object and the comments that end the file
     /// `from` holds; those it had go into `previous`.
-    pub fn restore_loose(&mut self, from: &LooseReplaced, previous: &mut LooseReplaced) {
-        self.loose_from((&from.texts, &from.loose, &from.tail), previous);
+    ///
+    /// # Errors
+    ///
+    /// `TextsFull` when the texts of the document have no room for them: nothing changed.
+    pub fn restore_loose(
+        &mut self,
+        from: &LooseReplaced,
+        previous: &mut LooseReplaced,
+    ) -> Result<(), DocumentError> {
+        self.loose_from((&from.texts, &from.loose, &from.tail), previous)
     }
 
     /// Puts the blocks and comments `(texts, loose, tail)` in place of those of the document,
-    /// which go into `previous`.
+    /// which go into `previous`. Refused (`TextsFull`) before any change when their texts do
+    /// not hold in those of the document.
     fn loose_from(
         &mut self,
-        (texts, loose, tail): (&str, &[LooseBlock], &[TextRange]),
+        (texts, loose, tail): (&str, &[LooseBlock], &[TailComment]),
         previous: &mut LooseReplaced,
-    ) {
+    ) -> Result<(), DocumentError> {
+        let blocks: usize = loose
+            .iter()
+            .map(|block| texts_of(core::slice::from_ref(&block.block)))
+            .sum();
+        let comments: usize = tail.iter().map(|comment| comment.text.len as usize).sum();
+        self.texts_fit(blocks.saturating_add(comments))?;
         previous.texts.clear();
         previous.loose.clear();
         previous.tail.clear();
@@ -275,24 +315,28 @@ impl Document {
         // Their old texts, copied out whole, are dead room of the document.
         self.waste.texts += previous.texts.len();
         self.compact_if_wasteful();
+        Ok(())
     }
 }
 
 /// Appends the blocks `loose` and the comments `tail`, their texts in `texts`, to `to_loose`
 /// and `to_tail`, their texts copied to the end of `to_texts`.
 fn copy_loose(
-    (texts, loose, tail): (&str, &[LooseBlock], &[TextRange]),
-    (to_texts, to_loose, to_tail): (&mut String, &mut Vec<LooseBlock>, &mut Vec<TextRange>),
+    (texts, loose, tail): (&str, &[LooseBlock], &[TailComment]),
+    (to_texts, to_loose, to_tail): (&mut String, &mut Vec<LooseBlock>, &mut Vec<TailComment>),
 ) {
     for block in loose {
         to_loose.push(LooseBlock {
             block: block
                 .block
                 .with_texts(|range| moved(texts, range, to_texts)),
-            after: block.after,
+            ..*block
         });
     }
-    for &comment in tail {
-        to_tail.push(moved(texts, comment, to_texts));
+    for comment in tail {
+        to_tail.push(TailComment {
+            text: moved(texts, comment.text, to_texts),
+            ..*comment
+        });
     }
 }
