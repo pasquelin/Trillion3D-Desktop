@@ -14,7 +14,7 @@ Avant d'agir, lis `docs/specs/A-FAIRE-DANS-L-ORDRE.md` et `docs/regles/00-brief.
 - Ne retire jamais une promesse de la spec sans le mainteneur (DEC-264). Signale un écart au mainteneur : ne l'écris pas.
 - L'ordre vient seulement de `docs/specs/A-FAIRE-DANS-L-ORDRE.md` : un tableau, une ligne par dossier de spec à faire. Prends la première ligne. Supprime la ligne dans le commit de fusion : une spec faite n'y est plus (DEC-372). Une spec neuve a son dossier et sa ligne avant son départ.
 - N'écris ni bug, ni état, ni explication dans ce tableau. Le détail d'une spec est dans son dossier (DEC-371).
-- Un bug va dans une issue GitHub qui nomme sa spec. La base (les specs) d'abord, les issues ensuite (DEC-371).
+- Bug vu : crée tout de suite une issue GitHub qui nomme sa spec. Traite les issues `bug` avant la ligne suivante du tableau (DEC-373). Ferme l'issue quand sa correction est fusionnée.
 - Supprime une étude quand sa spec est écrite.
 - Noms : en français, compréhensibles sans ouvrir le fichier ; numéros à 3 chiffres ; un lot commence par le nom court de sa spec.
 

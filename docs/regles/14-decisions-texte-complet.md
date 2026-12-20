@@ -1192,3 +1192,9 @@ Questionnaire sur `docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-
 **Question.** Que devient la ligne d'une spec codée et fusionnée ?
 
 **Décision.** Le mainteneur : « au lieu de mettre un check je veux qu'on supprime la ligne pour économiser les token ». Le tableau ne garde que les specs à faire. La ligne part dans le commit de fusion. La liste des 228 lignes déjà faites reste dans l'historique de git (`cbb95339a`).
+
+## DEC-373 — un bug : une issue, puis la priorité (2026-12-20)
+
+**Question.** Quand traite-t-on les issues des bugs ?
+
+**Décision.** Le mainteneur : « si un bug on fait une issue pour ne jamais l'oublier puis on la traite en priorité ». L'issue se crée dès que le bug est vu. Les issues `bug` passent avant la spec suivante du tableau. Cette règle remplace l'ordre de DEC-371 (les issues après la base).
