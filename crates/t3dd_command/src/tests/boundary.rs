@@ -1026,7 +1026,8 @@ const fn reads_the_deadline(name: &'static str) -> CommandDecl {
 }
 
 /// The long edit, said to take several boundaries.
-static LONG_EDIT: CommandDecl = reads_the_deadline("demo.long.set").takes_several_boundaries();
+static LONG_EDIT: CommandDecl =
+    reads_the_deadline("demo.long.set_many_objects").takes_several_boundaries();
 
 /// The same edit, said to end at one boundary all the same.
 static UNSAID_LONG_EDIT: CommandDecl = reads_the_deadline("demo.unsaid.set");
@@ -1042,7 +1043,7 @@ struct LongStep;
 
 impl crate::history::UndoEntry for LongStep {
     fn label(&self) -> &'static str {
-        "demo.long.set"
+        "demo.long.set_many_objects"
     }
     fn bytes(&self) -> usize {
         0
@@ -1136,7 +1137,7 @@ fn assert_stops_at_the_deadline(
 /// its effect left.
 #[test]
 fn edit_reads_the_deadline_of_its_boundary() -> Outcome {
-    assert_stops_at_the_deadline(("demo.long.set", "{}"), true, |_, answer| {
+    assert_stops_at_the_deadline(("demo.long.set_many_objects", "{}"), true, |_, answer| {
         Ok(answer.result_as::<ValueResult>().ok_or("a result")?.value)
     })?;
     let steps = r#"{"steps":[{"name":"demo.unsaid.set","args":{}}]}"#;
@@ -1167,8 +1168,10 @@ fn undo_reads_the_deadline_of_its_boundary() -> Outcome {
 }
 
 /// A batch refuses an edit said to take several boundaries before any effect, all or nothing or
-/// not, and says to call it alone; a short edit stays a step of the same batch. Fault caught: the
-/// long edit run in the boundary of the batch, to its end or stopped halfway.
+/// not, and says to call it alone, its long name whole; a short edit stays a step of the same
+/// batch, and an atomic batch is refused before its first step. Faults caught: the long edit run
+/// in the boundary of the batch, to its end or stopped halfway; its name cut in the answer; the
+/// steps of an atomic batch applied, then undone.
 #[test]
 fn a_batch_refuses_a_long_edit_before_any_effect() -> Outcome {
     let registry = registry_with(&settings(), host(true), |builder| {
@@ -1181,7 +1184,7 @@ fn a_batch_refuses_a_long_edit_before_any_effect() -> Outcome {
         let documents = track.world.resource::<OpenDocuments>().ok_or("documents")?;
         Ok(test_document(documents.get_mut(document).ok_or("the document")?)?.value)
     };
-    let long = r#"{"name":"demo.long.set","args":{}}"#;
+    let long = r#"{"name":"demo.long.set_many_objects","args":{}}"#;
     let short = |value: i64| {
         format!(r#"{{"name":"demo.set_value","args":{{"document":"{document}","value":{value}}}}}"#)
     };
@@ -1195,20 +1198,33 @@ fn a_batch_refuses_a_long_edit_before_any_effect() -> Outcome {
     assert_eq!(result.steps[0].status, "failed", "{result:?}");
     let said = &result.steps[0].message;
     assert!(
-        said.contains("call demo.long.set alone, out of the batch"),
+        said.contains("call demo.long.set_many_objects alone, out of the batch"),
         "{said}"
     );
     assert_eq!(result.steps[1].status, "done", "{result:?}");
     assert_eq!(value(&mut track)?, 3, "the short edit is a step");
+    let revision = |track: &mut Track| -> Outcome<crate::ids::Revision> {
+        let documents = track.world.resource::<OpenDocuments>().ok_or("documents")?;
+        Ok(documents
+            .get_mut(document)
+            .ok_or("the document")?
+            .revision())
+    };
+    let before = revision(&mut track)?;
     let steps = format!(r#"{{"atomic":true,"steps":[{},{long}]}}"#, short(4));
     let request = CallRequest::json(crate::RUN_BATCH, &steps);
     let answer = call_on_track(&registry, &mut track, &mut source, request)?;
     assert_eq!(answer.status, Status::Failed, "{answer:?}");
     let said = answer.error_text().ok_or("a reason")?;
     assert!(
-        said.contains("call demo.long.set alone, out of the batch"),
+        said.contains("call demo.long.set_many_objects alone, out of the batch"),
         "{said}"
     );
     assert_eq!(value(&mut track)?, 3, "all or nothing");
+    assert_eq!(
+        revision(&mut track)?,
+        before,
+        "refused before the first step"
+    );
     Ok(())
 }

@@ -1141,6 +1141,11 @@ fn keys_stand_in_their_place() -> Result<(), String> {
              connection; the command `demo.sim.step` is `control`",
         ),
         (
+            quote!(takes_several_boundaries),
+            "`takes_several_boundaries` says that an edit may go on at the next boundary, refused \
+             as a step of a batch; the command `demo.sim.step` is `control`",
+        ),
+        (
             quote!(rate = 3 per second),
             "`rate` is the quota of a game action: the command `demo.sim.step` is not `play = input`",
         ),
@@ -1241,6 +1246,54 @@ fn keys_stand_in_their_place() -> Result<(), String> {
     holds(
         &text,
         "the edit `demo.name.set` is `immediate`: an edit is applied at the boundary of its track",
+    )?;
+    Ok(())
+}
+
+/// An edit says it may take several boundaries, and the declaration says it; unsaid, the field
+/// keeps its default; a background job of class `edit` is refused the key. Faults caught: the key
+/// read but not written into the declaration; the key let through on a job, refused only at its
+/// registration.
+#[test]
+fn long_edit_says_it_takes_several_boundaries() -> Result<(), String> {
+    let edit = |key: TokenStream| {
+        one_command(
+            quote!(name = "demo.many.set", effect = edit, undo = step, example(args = "{}") #key),
+            quote! {
+                /// Edit many.
+                fn step(args: &StepArgs, ctx: &mut EditCtx<'_>) -> Result<StepDone, CommandError> {
+                    Ok(StepDone::default())
+                }
+            },
+        )
+    };
+    let said = written(module(), edit(quote!(, takes_several_boundaries)))?;
+    holds(&said, "takes_several_boundaries : true")?;
+    let unsaid = written(module(), edit(TokenStream::new()))?;
+    lacks(&unsaid, "takes_several_boundaries")?;
+    // A background job of class `edit` is no edit of the boundary: the key is refused there too.
+    let job = refused(
+        module(),
+        one_command(
+            quote!(
+                name = "demo.bake.run",
+                effect = edit,
+                phase = background,
+                takes_several_boundaries,
+                example(args = "{}")
+            ),
+            quote! {
+                /// Bake, step by step.
+                fn step(args: &StepArgs, result: &mut StepDone, ctx: &mut JobCtx<'_>) -> Result<JobStep, CommandError> {
+                    Ok(JobStep::Done)
+                }
+            },
+        ),
+    )?;
+    holds(
+        &job,
+        "`takes_several_boundaries` says that an edit may go on at the next boundary, refused as \
+         a step of a batch; the command `demo.bake.run` is a background job",
     )?;
     Ok(())
 }

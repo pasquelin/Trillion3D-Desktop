@@ -118,8 +118,9 @@ anything; the `message` of the failed step says so. Call `history.undo` or `hist
 instead: it then goes on over several steps. A short undo stays a step of the batch.
 
 An edit that may take several steps of the engine is refused the same way, in every batch, before
-it changes anything. Call it alone: it then goes on over several steps, and each step keeps its
-time budget. A short edit stays a step of the batch.
+it changes anything; an `atomic` batch that holds one is refused before its first step. Call it
+alone: it then goes on over several steps, and each step keeps its time budget. A short edit stays
+a step of the batch.
 
 A reference holds these two keys alone. Anything else beside `$step`, or a step that does not come
 before, is refused before the first command runs (`command.ref_dangling`). When your own arguments

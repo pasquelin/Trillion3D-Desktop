@@ -213,6 +213,7 @@ pub(crate) struct CommandAttrs {
     pub(crate) idempotent: Option<Span>,
     pub(crate) alloc_free: Option<Span>,
     pub(crate) gesture: Option<LitStr>,
+    pub(crate) takes_several_boundaries: Option<Span>,
     pub(crate) priority: Option<At<PriorityWord>>,
     pub(crate) resumable: Option<At<ResumableWord>>,
     pub(crate) since: Option<u32>,
@@ -500,6 +501,8 @@ impl CommandAttrs {
             flag_at(&mut self.alloc_free, meta)
         } else if path.is_ident("gesture") {
             set_once(&mut self.gesture, text_value(meta)?, meta)
+        } else if path.is_ident("takes_several_boundaries") {
+            flag_at(&mut self.takes_several_boundaries, meta)
         } else if path.is_ident("priority") {
             let priority = word_value(meta, PriorityWord::WORDS, "a rank")?;
             set_once(&mut self.priority, priority.into(), meta)
@@ -528,7 +531,7 @@ impl CommandAttrs {
                 "a command takes `name`, `title`, `effect`, `phase`, `scope`, `undo`, `play`, \
                  `rate`, `errors`, `example`, `requires`, `when_module_off`, `admin`, \
                  `destructive`, `connection_state`, `idempotent`, `alloc_free`, `gesture`, \
-                 `priority`, `resumable`, \
+                 `takes_several_boundaries`, `priority`, `resumable`, \
                  `since`, `deprecated`, `available`, `checked_by`, `applied_at_boundary`, \
                  `prepared_at_boundary`, `switches_module` and `ending`",
             ))

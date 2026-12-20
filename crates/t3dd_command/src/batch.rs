@@ -509,6 +509,10 @@ fn check_step(
         Entry::Control(_) | Entry::Destroy(_) => !atomic,
         Entry::External(_) | Entry::Persist(_) | Entry::Background { .. } | Entry::Play(_) => false,
     };
+    // Atomic, a batch with a long edit fails whatever: refused here, before any step applies.
+    if atomic && decl.takes_several_boundaries {
+        return Err(too_long_in_batch(decl.name, decl.name));
+    }
     // A confirmation and `command.call` are refused by their phase, `immediate`, which
     // `commands.rs` checks at compile time.
     if !allowed
@@ -547,12 +551,11 @@ fn not_a_step(name: &str) -> CommandError {
 /// The refusal, before any effect, of a step of a batch that takes several boundaries, while a
 /// batch ends at one: `what` is the step, `alone` the command to call alone, out of the batch.
 pub(crate) fn too_long_in_batch(what: &str, alone: &str) -> CommandError {
-    CommandError::new(
+    // Built, not a template: a name of a command runs past the room of the values of a template.
+    built(
         codes::INVALID_ARGUMENTS,
-        t3dd_base::message!(
-            "{what} takes several steps of the engine and a batch ends at one: nothing was changed; call {alone} alone, out of the batch",
-            what = what,
-            alone = alone
+        format!(
+            "{what} takes several steps of the engine and a batch ends at one: nothing was changed; call {alone} alone, out of the batch"
         ),
     )
 }
@@ -723,6 +726,7 @@ fn run_step(
                 again: false,
             };
             let applied = handler(args.as_ref(), result.as_mut(), &mut inner);
+            // Only an edit said to end at one boundary that goes on all the same comes here.
             if inner.again {
                 return Err(built(
                     codes::INVALID_ARGUMENTS,

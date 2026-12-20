@@ -115,6 +115,7 @@
 //! | `destructive` | an `external` command that may lose data outside the engine |
 //! | `connection_state` | an `observe` command that opens or ends a state of its own connection (a subscription): said to MCP as no read only, idempotent only with `idempotent` |
 //! | `play = input`, `rate = <n> per second` | a game action (DEC-136), and its quota per player; the quota of the settings without `rate` |
+//! | `takes_several_boundaries` | an `edit` that may go on at the next boundary (it reads `EditCtx::past_deadline`): refused as a step of a batch, before any effect; an edit that cannot know says it |
 //! | `gesture = "drag"` | an `edit` whose argument `phase`, a choice of `begin`, `update`, `end` in this order, opens, feeds and closes one step |
 //! | `priority = interactive`, `normal` or `background`; `resumable = none`, `in_process` or `checkpoint` | a background job: its band, and whether it pauses or resumes from a checkpoint |
 //! | `applied_at_boundary = path` | a background job whose end is applied at the boundary of its track: `fn(&Args, &mut Result, &mut EditCtx<'_>) -> Result<JobStep, CommandError>` |
@@ -159,9 +160,9 @@
 //! - a class other than `observe` without its plan; a plan without its command;
 //! - a context that is not the one of its class; a handler of another shape, generic (a named
 //!   lifetime too) or `async`;
-//! - a key out of its place: `gesture` off an edit, `destructive` off an external command,
-//!   `connection_state` off an observe command, `rate` off a game action, `priority` and
-//!   `resumable` off a background job,
+//! - a key out of its place: `gesture` and `takes_several_boundaries` off an edit, `destructive`
+//!   off an external command, `connection_state` off an observe command, `rate` off a game
+//!   action, `priority` and `resumable` off a background job,
 //!   `applied_at_boundary` off a background job of class `edit`, `persist` or `destroy` (or a
 //!   prepared `control`), `prepared_at_boundary` off a global command of class `persist` or
 //!   `destroy` or a global background job, on an `immediate` one, or on a job resumable from

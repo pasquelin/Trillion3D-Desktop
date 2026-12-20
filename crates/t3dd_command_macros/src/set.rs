@@ -1007,6 +1007,23 @@ fn check_keys_in_place(command: &Command, refusals: &mut Refusals) {
             ),
         );
     }
+    let background = command.phase == PhaseWord::Background;
+    if let Some(several) = attrs.takes_several_boundaries
+        && (background || command.effect != EffectWord::Edit)
+    {
+        let class = if background {
+            "a background job".to_owned()
+        } else {
+            format!("`{}`", command.effect.word())
+        };
+        refusals.at(
+            several,
+            format!(
+                "`takes_several_boundaries` says that an edit may go on at the next boundary, \
+                 refused as a step of a batch; the command `{name}` is {class}"
+            ),
+        );
+    }
     if let Some(connection_state) = attrs.connection_state
         && command.effect != EffectWord::Observe
     {
@@ -1720,6 +1737,10 @@ fn write_decl(command: &Command, entry: TokenStream, shim_fields: TokenStream) -
         (attrs.connection_state, quote!(connection_state)),
         (attrs.idempotent, quote!(idempotent)),
         (attrs.alloc_free, quote!(alloc_free)),
+        (
+            attrs.takes_several_boundaries,
+            quote!(takes_several_boundaries),
+        ),
     ];
     for (_, field) in flags.iter().filter(|(given, _)| given.is_some()) {
         fields.extend(quote!(#field: true,));

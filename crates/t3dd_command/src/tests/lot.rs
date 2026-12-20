@@ -1158,7 +1158,10 @@ fn a_batch_refuses_a_long_undo_before_any_effect() -> Outcome {
             .ok_or("a result")?;
         assert_eq!(result.steps[0].status, "failed", "{name} {asked}");
         let said = &result.steps[0].message;
-        assert!(said.contains("alone, out of the batch"), "{said}");
+        assert!(
+            said.contains("call history.undo or history.redo alone, out of the batch"),
+            "{said}"
+        );
         assert_eq!(
             revisions(&mut track, ids)?,
             revisions_before,
