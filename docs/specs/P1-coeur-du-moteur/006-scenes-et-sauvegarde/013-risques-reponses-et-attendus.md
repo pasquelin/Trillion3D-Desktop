@@ -99,7 +99,7 @@ la passe, lues sur `develop` : `core.md` `1d68a3f`, `reglages.md` `41e2b07` et `
 | §3.11 : la source « scène » réservée au document racine d'une piste ; une erreur par entrée, avec sa position | **acceptée** (§3.16) |
 | §3.11 : la table vaut dès le pas 0 pour un monde qui naît de son document ; sinon à l'étape 1c du premier pas pas encore commencé | **acceptée** (§3.16) |
 | §3.11 : `setting.module_absent_kept` pour l'entrée d'un module absent | **pris** (§3.16, §9) |
-| §3.11 : même version de TOML, mêmes versions de `toml_parser`, `toml_writer`, `winnow` (les deux premières épinglées, `winnow` tenue par `Cargo.lock`, A1) ; `ReflectReader` commun | **accepté** (§3.4, §10) |
+| §3.11 : même version de TOML, mêmes versions de `toml_parser`, `toml_writer`, `winnow` (les deux premières épinglées, `winnow` tenue par `Cargo.lock`, `001-scene-sommaire-et-validation.md` A1) ; `ReflectReader` commun | **accepté** (§3.4, §10) |
 | §3.11 : `scene.*` déclarés par la macro, `history.*` dans `t3dd_command` | **accepté** (§9) |
 
 **`frame.md`** (`104e545`, puis `425f3ad`, qui a pris ces réponses)
@@ -162,7 +162,7 @@ propre à la scène et `scene.save.sync` sont retirés ; la scène garde ce qu'e
 
 **Seconde lecture de conformité (`cc0070f`).** `history.clear` suit `commandes.md` §3.8.2
 (`control`, réserve, `history.restore`) ; `scene.changes.clear` reste `destroy`, la seule de ce
-design (`commandes.md` dira qu'elle existe ; elle s'annule depuis A20, qui a retiré la
+design (`commandes.md` dira qu'elle existe ; elle s'annule depuis `001-scene-sommaire-et-validation.md` A20, qui a retiré la
 raison écrite alors au §3.14) ; la commande qui
 déplaçait les fichiers d'un document est retirée, déplacer, renommer et supprimer allant ensemble à
 P4, et un fichier déplacé hors du moteur est retrouvé par son identité (§3.13) ; la promesse de

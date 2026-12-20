@@ -6,7 +6,7 @@
 
 ## Contenu
 
-[`frame-attente-precise`](../../P1-coeur-du-moteur/002-boucle-d-image) (inscrit le 2026-12-19, choix du mainteneur) — le réveil précis du conducteur (A22.7, `014-decoupage-en-lots.md`), après `frame-attente-mesure`
+[`frame-attente-precise`](../../P1-coeur-du-moteur/002-boucle-d-image) (inscrit le 2026-12-19, choix du mainteneur) — le réveil précis du conducteur (`002-boucle-d-image/002-architecture-conducteur-et-lots.md` A22.7, `014-decoupage-en-lots.md`), après `frame-attente-mesure`
 
 ## Rapport
 

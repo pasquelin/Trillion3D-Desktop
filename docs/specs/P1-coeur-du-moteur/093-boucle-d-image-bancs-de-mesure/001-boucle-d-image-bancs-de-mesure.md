@@ -2,7 +2,7 @@
 
 - **Famille** : P1
 - **État** : PAS FAIT
-- **Ce que c'est** : bancs ; seconde passe : B6, B7, B8, cas à 480 Hz, profils de cœurs ; `002-boucle-d-image` A1
+- **Ce que c'est** : bancs ; seconde passe : B6, B7, B8, cas à 480 Hz, profils de cœurs ; `002-boucle-d-image/001-frame-sommaire-et-validation.md` A1
 
 ## La ligne du plan, telle qu'écrite
 

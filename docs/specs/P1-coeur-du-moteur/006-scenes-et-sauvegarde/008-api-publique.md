@@ -176,9 +176,9 @@ pub fn write_save(photo: &SavePhoto, ctx: &mut PersistCtx<'_>, target: &SaveTarg
 
 **Précision A12.3.** `set_component` rend `Replaced { blocks, fields }` (ce qu'il retire, que l'annulation de L5 remet) ; `set_order` rend si la clé a changé ; `order_key_for` prend `&mut self` et peut rendre `Renewed` (les clés des frères à égalité, lues par `renewed_order_keys()`) ; `order_key_between` rend un `OrderPlacement` ; `set_order` refuse une clé hors de l'alphabet
 
-**Précision A12.6.** précise A12.3 : `Renewed` porte toutes les clés renouvelées, celles des frères à égalité et celles des groupes englobés (A12.5) ; une clé que le moteur fabrique est toujours dans l'alphabet : une borne basse gardée hors de l'alphabet (`a_1`) se coupe à son premier caractère interdit, remplacé par le plus petit chiffre supérieur (`aa`), sinon `Tied` ; `order_key_for` ne renouvelle rien sous un parent en lecture seule (il refuse d'abord)
+**Précision A12.6.** précise A12.3 : `Renewed` porte toutes les clés renouvelées, celles des frères à égalité et celles des groupes englobés (`004-identites-compositions-et-documents.md` A12.5) ; une clé que le moteur fabrique est toujours dans l'alphabet : une borne basse gardée hors de l'alphabet (`a_1`) se coupe à son premier caractère interdit, remplacé par le plus petit chiffre supérieur (`aa`), sinon `Tied` ; `order_key_for` ne renouvelle rien sous un parent en lecture seule (il refuse d'abord)
 
-**Précision A13.3.** la condition A10.5 est remplie : sous `engine`, la révision d'un objet est `t3dd_command::Revision` ; sans `engine`, elle n'est pas publique
+**Précision A13.3.** la condition `003-architecture-format-et-migration.md` A10.5 est remplie : sous `engine`, la révision d'un objet est `t3dd_command::Revision` ; sans `engine`, elle n'est pas publique
 
 **Précision A13.4.** entrent au §4 tels que L2 les livre : `DocumentError`, `LookupError` et `DocumentNotFound` (au lieu de variantes de `SceneError`), chaque variante portant son code du §9 ; `DocumentWriter`, `DocumentRead`, `DocumentLimits`, `Replaced`, `Removed`, `Children`, `IndexReport`, les fonctions de chemin et les méthodes de `Document`
 
@@ -186,7 +186,7 @@ pub fn write_save(photo: &SavePhoto, ctx: &mut PersistCtx<'_>, target: &SaveTarg
 
 **Précision A13.12.** `restore_subtree` et `restore_component` sont tout ou rien : tout ce qui peut échouer (place, types, poignées) se vérifie avant la première écriture
 
-**Précision A13.13.** précise A13.1 (DEC-080) : toute opération qui place un objet reçoit sa place explicitement — `insert_object`, `set_parent`, `copy_subtrees` et `restore_subtree` prennent le frère d'après (`after`, ou rien pour la tête), comme `order_key_for` ; aucune place n'est gardée en mémoire cachée d'un appel à l'autre ; aucune opération d'édition ne cherche sa place en parcourant les frères (seule la lecture d'un fichier trie, une fois)
+**Précision A13.13.** précise `006-editions-annulation-et-reglages-de-scene.md` A13.1 (DEC-080) : toute opération qui place un objet reçoit sa place explicitement — `insert_object`, `set_parent`, `copy_subtrees` et `restore_subtree` prennent le frère d'après (`after`, ou rien pour la tête), comme `order_key_for` ; aucune place n'est gardée en mémoire cachée d'un appel à l'autre ; aucune opération d'édition ne cherche sa place en parcourant les frères (seule la lecture d'un fichier trie, une fois)
 
 **Précision A13.14.** un retrait n'alloue rien en régime établi : `remove_subtree` remplit un `Removed` donné par l'appelant, dont les tampons gardent leur capacité (l'historique de L5 les recycle) ; le budget d'allocation d'un pas ne change pas
 
@@ -194,7 +194,7 @@ pub fn write_save(photo: &SavePhoto, ctx: &mut PersistCtx<'_>, target: &SaveTarg
 
 **Précision A13.17.** précise les A13.13 et 15 : `set_order` refuse une clé qui ne se range pas entre les voisins de l'objet, et une copie refuse s'il n'y a pas de place pour ses clés à l'endroit donné, toutes deux avec `scene.order_anchor_invalid` (rien n'est changé, aucune identité n'est tirée) ; déplacer un objet juste après lui-même ne fait rien
 
-**Précision A13.20.** précise A13.2 : L2 livre aussi `restore_order_keys`, qui remet en un seul appel, sans contrôle, les anciennes clés que `renewed_order_keys()` a rendues (ou celles qu'une insertion a écrites) : l'annulation de L5 redonne les mêmes octets, même parmi des clés écrites à la main hors de l'alphabet ou des groupes englobés
+**Précision A13.20.** précise `003-architecture-format-et-migration.md` A13.2 : L2 livre aussi `restore_order_keys`, qui remet en un seul appel, sans contrôle, les anciennes clés que `renewed_order_keys()` a rendues (ou celles qu'une insertion a écrites) : l'annulation de L5 redonne les mêmes octets, même parmi des clés écrites à la main hors de l'alphabet ou des groupes englobés
 
 **Précision A13.21.** précise A13.8 : `Removed` a aussi `parent()`, `after()` et `clear()` ; `Replaced` prend la forme de `Removed` (rempli dans un tampon donné par l'appelant, sans allocation en régime établi) et porte aussi les champs inconnus et commentaires d'un composant retiré par `remove_component`
 
@@ -214,8 +214,8 @@ pub fn write_save(photo: &SavePhoto, ctx: &mut PersistCtx<'_>, target: &SaveTarg
 
 **Précision A27.16.** **La surface, accordée** : au §4, la signature du code est `apply_pending(track: TrackId, world: &mut World, budget: NanoDuration, service: &dyn SceneService) -> Result<ApplyProgress, ProjectionError>` (le budget en durée, l'hôte en paramètre, un refus de l'état de la scène en erreur) ; au tableau des signaux du §9, cinq codes neufs : `scene.already_projected`, `scene.nothing_asked`, `scene.component_not_projected`, `scene.order_key_unusual`, `scene.source_key_too_long`. `HandleReservation`, `ReservedSlices` et `SCENE_NODE_RANK` ne sont pas publics
 
-**Précision A29.4.** **La forme de `Edit`.** Les objets sont nommés par leur **identité** (`StableId`) : la commande résout la référence reçue (`ObjectRef` : identité, chemin, poignée, §4) avant de faire l'édition, une seule recherche, avec ses codes (`scene-L7`). Les valeurs sont **empruntées** (`&dyn Reflect`, `Edit<'a>`, `Copy`) : faire une édition n'alloue rien. Variantes de cette première partie : `SetField` (un champ ; chemin vide : le composant entier), `SetComponent` (ajouté ou remplacé), `RemoveComponent`, `Rename`, `Move`, `CreateObject` (un objet, ses composants, son identité tirée par l'appelant, la même au rejeu), `DestroyObject` (l'objet et son sous-arbre). Les autres variantes du §4 sont A29.10
+**Précision A29.4.** **La forme de `Edit`.** Les objets sont nommés par leur **identité** (`StableId`) : la commande résout la référence reçue (`ObjectRef` : identité, chemin, poignée, §4) avant de faire l'édition, une seule recherche, avec ses codes (`scene-L7`). Les valeurs sont **empruntées** (`&dyn Reflect`, `Edit<'a>`, `Copy`) : faire une édition n'alloue rien. Variantes de cette première partie : `SetField` (un champ ; chemin vide : le composant entier), `SetComponent` (ajouté ou remplacé), `RemoveComponent`, `Rename`, `Move`, `CreateObject` (un objet, ses composants, son identité tirée par l'appelant, la même au rejeu), `DestroyObject` (l'objet et son sous-arbre). Les autres variantes du §4 sont `006-editions-annulation-et-reglages-de-scene.md` A29.10
 
-**Précision A29.18.** **`EditedDocument::apply` reçoit la source d'identités** (`ids: &mut IdSource`) : seule une copie y tire ; l'appel par la piste en donne une part de la bonne taille (A29.16)
+**Précision A29.18.** **`EditedDocument::apply` reçoit la source d'identités** (`ids: &mut IdSource`) : seule une copie y tire ; l'appel par la piste en donne une part de la bonne taille (`006-editions-annulation-et-reglages-de-scene.md` A29.16)
 
 Le canal du journal de la scène, `CHANNEL` (`pub(crate)`, sous l'option `engine`), est décrit par le §15.100 de `core.md`, point 5 (core/amendements/102.md).

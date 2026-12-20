@@ -2,14 +2,14 @@
 
 - **Famille** : P1
 - **État** : PAS FAIT
-- **Ce que c'est** : point 1 de `002-boucle-d-image` A40 : la table des systèmes d'une piste (StepSystems) et les
+- **Ce que c'est** : point 1 de `002-boucle-d-image/001-frame-sommaire-et-validation.md` A40 : la table des systèmes d'une piste (StepSystems) et les
 
 ## La ligne du plan, telle qu'écrite
 
 Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
-- **Id** : `frame-systemes` (créé par le conducteur le 2026-12-09, demandes de l'amendement 44 d'`ecs.md` ; `002-boucle-d-image` A40.5)
-- **Contenu** : point 1 de `002-boucle-d-image` A40 : la table des systèmes d'une piste (`StepSystems`) et les commandes `system.*` qui la lisent et l'écrivent ; page du manuel `docs/help/en/world/systems.md` ; les lots de `002-boucle-d-image` A40 partent dans cet ordre, jamais deux en même temps (ils partagent `FrameStatus`, `src/commands/declared.rs`, `src/commands/board.rs`, `src/conductor/cycle.rs` et `src/service/nodes.rs`)
+- **Id** : `frame-systemes` (créé par le conducteur le 2026-12-09, demandes de l'amendement 44 d'`ecs.md` ; `002-boucle-d-image/014-decoupage-en-lots.md` A40.5)
+- **Contenu** : point 1 de `002-boucle-d-image/001-frame-sommaire-et-validation.md` A40 : la table des systèmes d'une piste (`StepSystems`) et les commandes `system.*` qui la lisent et l'écrivent ; page du manuel `docs/help/en/world/systems.md` ; les lots de `002-boucle-d-image/001-frame-sommaire-et-validation.md` A40 partent dans cet ordre, jamais deux en même temps (ils partagent `FrameStatus`, `src/commands/declared.rs`, `src/commands/board.rs`, `src/conductor/cycle.rs` et `src/service/nodes.rs`)
 - **Fichiers possédés** : `crates/t3dd_frame/src/commands/systems.rs` (neuf), `crates/t3dd_frame/src/commands/mod.rs`, `crates/t3dd_frame/src/commands/declared.rs`, `crates/t3dd_frame/src/step/mod.rs` (les codes), `crates/t3dd_frame/src/step/resources.rs`, `crates/t3dd_frame/src/step/template.rs`, `crates/t3dd_frame/src/conductor/cycle.rs` (`install_step`), `crates/t3dd_frame/tests/systems.rs` (neuf)
 - **Dépend de** : `tasks-interrupteur-systemes` (`ordonnanceur.md` amendement [`050-un-systeme-s-eteint-et-se-rallume-ses-executions-ses-sauts`](../005-ordonnanceur-de-taches/amendements/050-un-systeme-s-eteint-et-se-rallume-ses-executions-ses-sauts.md)), `ecs-L8b` (premier temps seul, `004-monde-entites-et-composants` 76.1, validé : la vue de `GraphSystems` et la marque de paire) ; et, vérifiées par `git diff --name-only develop...<branche>` le 2026-12-09 : `ecs-L7c` (`src/step/template.rs`), `doublons-10a` (`src/step/resources.rs`), `frame-suite-publication` (`src/commands/declared.rs`, `src/commands/mod.rs`, `src/conductor/cycle.rs`), `doublons-9-en-jeu` et `doublons-9-fiabilite` (`src/conductor/cycle.rs`)
 - **Critère de fin** : —
