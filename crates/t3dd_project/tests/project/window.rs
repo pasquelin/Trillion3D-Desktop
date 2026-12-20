@@ -775,6 +775,50 @@ fn a_creation_of_the_same_game_running_is_refused() -> Outcome {
     Ok(())
 }
 
+/// Writes on the disk, and notes at each file whether a creation holds the lock file `lock`.
+struct LooksAtTheLock {
+    inner: DiskWriter,
+    lock: std::path::PathBuf,
+    held: Vec<bool>,
+}
+
+impl t3dd_project::ProjectWriter for LooksAtTheLock {
+    fn replace_file(&mut self, path: &Path, bytes: &[u8]) -> Result<(), EngineError> {
+        let held = std::fs::File::options()
+            .write(true)
+            .open(&self.lock)
+            .is_ok_and(|lock| matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+        self.held.push(held);
+        self.inner.replace_file(path, bytes)
+    }
+}
+
+/// A creation holds the place of its game until the files of the game are written: another one that
+/// takes the place after it finds them.
+#[test]
+fn a_creation_holds_its_place_until_its_files_are_written() -> Outcome {
+    let fixture = Fixture::new("held")?;
+    let settings = t3dd_project::VcsSettings::default();
+    let git = t3dd_project::GitProgram::new(&settings);
+    let mut writer = LooksAtTheLock {
+        inner: DiskWriter::default(),
+        lock: fixture.directory.path().join(".kept.t3dd-creating.lock"),
+        held: Vec::new(),
+    };
+    fixture
+        .new_project("kept", Some(&["scene"]), Some(false))
+        .create(&settings, &git, &mut writer)?;
+    // The manifest, the main file and the list; then the lock file of the dependencies.
+    assert_eq!(
+        writer.held.get(..3),
+        Some(&[true; 3][..]),
+        "{:?}",
+        writer.held
+    );
+    assert!(!writer.lock.exists());
+    Ok(())
+}
+
 #[test]
 fn a_copy_made_apart_reads_every_level_of_configuration() -> Outcome {
     let fixture = Fixture::new("levels")?;

@@ -78,6 +78,17 @@ pub struct CreateSettings {
                         practice (docs/design/core.md, amendment 23, point 1)",
               sources = "user, session", writer = author)]
     pub lock_reopen_tries: u32,
+    /// How much longer than the one before each wait of a lock file that another program holds
+    /// lasts: before it is opened again, and, on Windows, before its removal is tried again. The
+    /// first wait lasts this value; 0 waits for nothing. A path that names another file is opened
+    /// again at once.
+    #[reflect(range(0..=1000), unit = "ms")]
+    #[setting(default = 50, machine = none,
+              origin = "reasoning: an antivirus, an indexer, a backup or a synchronization holds \
+                        a file of Windows for a moment; the tools that try again do it for about \
+                        two seconds, which the eight tries by default spend",
+              sources = "user, session", writer = author)]
+    pub lock_retry_wait_ms: u32,
 }
 
 /// The program of Cargo (`project.cargo.*`).
