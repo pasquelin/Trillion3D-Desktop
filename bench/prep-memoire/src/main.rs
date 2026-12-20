@@ -870,7 +870,14 @@ fn read_setting(
     s: &Setting,
     complements: bool,
 ) -> Result<Value, Stop> {
-    let given = lookup(s.variable)?;
+    let mut given = lookup(s.variable)?;
+    if let SettingDefault::List(d) | SettingDefault::Ordered(d) = s.default
+        && given.is_some()
+    {
+        let default = s.complements_default.filter(|_| complements).unwrap_or(d);
+        let default = bench_runner::joined(default, bench_runner::LIST_SEPARATOR);
+        given = Some(bench_runner::list_text(s.variable, given, &default));
+    }
     if given.is_none()
         && complements
         && let Some(default) = s.complements_default
@@ -3385,6 +3392,20 @@ mod tests {
             "bench/resultats/P1/prep-memoire-A1.json"
         );
         assert_eq!(part.full_output(), "bench/resultats/P1/prep-memoire.json");
+    }
+
+    /// A list is shorter than the default of the run: that of the complements when they are chosen.
+    #[test]
+    fn a_shorter_list_is_kept_from_the_whole_name() {
+        const VARIABLE: &str = "T3DD_PREP_MEMOIRE_OF_THE_TEST";
+        let setting = list(VARIABLE, "of_the_test", &[1000], 1).for_complements(&[100, 1000]);
+        let kept = |complements: bool| {
+            let read = read_setting(&lookup(&[(VARIABLE, "1000")]), &setting, complements);
+            assert!(read.is_ok_and(|v| v == json!([1000])));
+            bench_runner::short_lists().contains(&VARIABLE.to_owned())
+        };
+        assert!(!kept(false));
+        assert!(kept(true));
     }
 
     #[test]

@@ -145,7 +145,7 @@ pub use variables::{
     SHELL_PLAIN_PUNCTUATION, VariableTest, changes_a_build, is_build_variable, situates_a_build,
     sort_environment,
 };
-pub use variant::{VariantOutput, chosen_part, variant_name};
+pub use variant::{VariantOutput, chosen_part, list_text, short_lists, variant_name};
 
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
@@ -1126,13 +1126,13 @@ pub fn wholes_setting_in(
     default: &str,
     least: u64,
 ) -> Result<Vec<u64>, Stop> {
-    let text = lookup(name)?.unwrap_or_else(|| default.to_owned());
+    let text = list_text(name, lookup(name)?, default);
     wholes_from(name, &text, least)
 }
 
 /// [`wholes_setting_in`], read from the environment, sorted: a list whose order means nothing.
 pub fn sorted_wholes_setting(name: &str, default: &str, least: u64) -> Result<Vec<u64>, Stop> {
-    let text = setting_text(name)?.unwrap_or_else(|| default.to_owned());
+    let text = list_text(name, setting_text(name)?, default);
     sorted_wholes_from(name, &text, least)
 }
 
@@ -1175,7 +1175,7 @@ pub fn listed_wholes_from(name: &str, text: &str, least: u64) -> Result<Vec<u64>
 /// The numbers of the list setting `name` read from the environment (`default` when unset),
 /// comma-separated, whole or not, in the order given.
 pub(crate) fn reals_setting(name: &str, default: &str) -> Result<Vec<f64>, Stop> {
-    let text = setting_text(name)?.unwrap_or_else(|| default.to_owned());
+    let text = list_text(name, setting_text(name)?, default);
     items_from(name, &text).collect()
 }
 
@@ -1560,7 +1560,13 @@ fn drive(bench: &mut dyn Bench) -> Result<String, Stop> {
         None => root.join(bench.default_output()),
     };
     check_output(&root, &output, trial)?;
-    check_full_name(&root, &output, bench.default_output(), bench.full_output())?;
+    check_full_name(
+        &root,
+        &output,
+        bench.default_output(),
+        bench.full_output(),
+        &short_lists(),
+    )?;
 
     let cooldown = settings.cooldown_seconds();
     let kept = settings.clone();
@@ -2324,16 +2330,30 @@ fn check_output(root: &Path, output: &Path, trial: bool) -> Result<(), Stop> {
 }
 
 /// A measure whose settings choose the file `own` (a part, a variant) never takes the name of the
-/// whole one, `full`, both relative to the root: a later reader would take it for the whole.
-fn check_full_name(root: &Path, output: &Path, own: &str, full: &str) -> Result<(), Stop> {
+/// whole one, `full`, both relative to the root: a later reader would take it for the whole. Nor
+/// does a measure whose lists `short` leave out a value of their default ([`list_text`]).
+fn check_full_name(
+    root: &Path,
+    output: &Path,
+    own: &str,
+    full: &str,
+    short: &[String],
+) -> Result<(), Stop> {
     // The case of the name apart: on a disk that reads both as one file, it is the same name.
     let file = |path: &Path| {
         resolved(path)
             .map(|r| r.folder.as_os_str().to_ascii_lowercase())
             .map_err(Stop::Usage)
     };
-    if own == full || file(output)? != file(&root.join(full))? {
+    if (own == full && short.is_empty()) || file(output)? != file(&root.join(full))? {
         return Ok(());
+    }
+    if own == full {
+        return Err(Stop::Usage(format!(
+            "{full} is the name of the whole measure, and these settings leave out values of their \
+             defaults: {}; give the result another name with {OUTPUT_OPTION}",
+            short.join(", ")
+        )));
     }
     Err(Stop::Usage(format!(
         "{full} is the name of the whole measure, and these settings measure a part or a variant: \
@@ -4560,6 +4580,26 @@ mod tests {
     use super::*;
     use crate::test_support::TestFolder;
 
+    /// Each reader of a list of numbers keeps from the name of the whole result a list shorter than
+    /// its default. The variables read from the environment are those Cargo sets for every test: the
+    /// parts, 0, of the version of the package.
+    #[test]
+    fn every_reader_of_numbers_keeps_a_shorter_list_from_the_whole_name() {
+        let (major, minor, given) = (
+            "CARGO_PKG_VERSION_MAJOR",
+            "CARGO_PKG_VERSION_MINOR",
+            "T3DD_OF_THE_TEST",
+        );
+        let lookup = |_: &str| Ok(Some("4".to_owned()));
+        assert!(wholes_setting_in(&lookup, given, "4,8", 1).is_ok_and(|v| v == [4]));
+        assert!(sorted_wholes_setting(major, "0,1", 0).is_ok_and(|v| v == [0]));
+        assert!(reals_setting(minor, "0,0.5").is_ok_and(|v| v == [0.0]));
+        let kept = short_lists();
+        for name in [major, minor, given] {
+            assert!(kept.iter().any(|k| k == name), "{name}");
+        }
+    }
+
     /// A list of whole numbers is read in the order given: as a set (each once), or as cases in
     /// turn (each as often as given); a number under the least, or not a number, refused.
     #[test]
@@ -5431,7 +5471,7 @@ mod tests {
         assert!(fs::create_dir_all(&results).is_ok());
         let full = format!("{RESULTS}/P1/b.json");
         let part = format!("{RESULTS}/P1/b-part.json");
-        let check = |output: &Path, own: &str| check_full_name(root, output, own, &full);
+        let check = |output: &Path, own: &str| check_full_name(root, output, own, &full, &[]);
         assert!(matches!(
             check(&root.join(&full), &part),
             Err(Stop::Usage(m)) if m.contains("name of the whole measure")
@@ -5439,6 +5479,13 @@ mod tests {
         assert!(check(&results.join("B.json"), &part).is_err());
         assert!(check(&root.join(&part), &part).is_ok());
         assert!(check(&root.join(&full), &full).is_ok());
+        // Shorter lists are a part too: refused under the whole name, admitted under another.
+        let short = ["T3DD_X_SIZES".to_owned()];
+        assert!(matches!(
+            check_full_name(root, &root.join(&full), &full, &full, &short),
+            Err(Stop::Usage(m)) if m.contains("T3DD_X_SIZES") && m.contains(OUTPUT_OPTION)
+        ));
+        assert!(check_full_name(root, &root.join(&part), &full, &full, &short).is_ok());
         // Two names of one folder are one folder; a folder in another is not the other.
         #[cfg(unix)]
         {

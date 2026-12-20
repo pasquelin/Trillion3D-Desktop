@@ -255,6 +255,35 @@ mod tests {
         assert!(changing_keys("[build\nrustc = \"other\"\n").is_err_and(|e| e.contains("line 1")));
     }
 
+    /// What Cargo reads is never refused: a byte order mark, the ends of line of Windows, comments,
+    /// lists over several lines, lists of tables, dotted keys, inline tables, dates and floats.
+    #[test]
+    fn a_configuration_that_cargo_reads_is_never_refused() {
+        let text = "\u{feff}# above\n\
+                    include = [\"a.toml\", { path = \"b.toml\", optional = true }]\n\
+                    build.jobs = 4 # beside\n\
+                    [target.aarch64-apple-darwin]\n\
+                    rustflags = [\n  \"-C\", # inside\n  \"target-cpu=x\",\n]\n\
+                    [env]\nA = { value = \"a#b\", relative = true }\nB = \"\"\"\n[build]\n\"\"\"\n\
+                    [[other.list]]\nat = 2026-12-20T05:00:00Z\n[[other.list]]\nx = 1e3\n";
+        for text in [text.to_owned(), text.replace('\n', "\r\n")] {
+            let wanted = [
+                "env.A.relative",
+                "env.A.value",
+                "env.B",
+                "include",
+                "target.aarch64-apple-darwin.rustflags",
+            ];
+            let found = keys(&text);
+            assert!(
+                wanted.iter().all(|key| found.iter().any(|k| k == key)),
+                "{found:?}"
+            );
+            let floor = crate::floor_cpu(&text, "aarch64-apple-darwin");
+            assert_eq!(floor, Ok(Some("x".to_owned())));
+        }
+    }
+
     #[test]
     fn the_files_above_the_repository_and_of_the_home_are_said_once() {
         let folder = TestFolder::new("outside-configuration");

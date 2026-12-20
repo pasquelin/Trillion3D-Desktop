@@ -906,7 +906,19 @@ pub fn read_in(
         let text = match lookup(&variable)? {
             Some(text) => {
                 given.insert(variable.clone(), json!(text));
-                text
+                if matches!(
+                    setting.kind,
+                    Kind::Wholes(_) | Kind::WholesOnce(_) | Kind::WholesIn(..)
+                ) {
+                    let default = if trial {
+                        setting.trial
+                    } else {
+                        setting.measure
+                    };
+                    bench_runner::list_text(&variable, Some(text), default)
+                } else {
+                    text
+                }
             }
             None if trial => setting.trial.to_owned(),
             None => setting.measure.to_owned(),
@@ -1335,6 +1347,16 @@ fn holds_what_the_rules_read(p: &Params) -> Result<(), Stop> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A list of numbers that leaves out a value of its default is kept from the whole name.
+    #[test]
+    fn a_shorter_list_is_kept_from_the_whole_name() {
+        let variable = format!("{PREFIX}{C_PRODUCERS_SETTING}");
+        let given = |name: &str| Ok((name == variable).then(|| "1,4".to_owned()));
+        let read = read_in(true, &given);
+        assert!(read.is_ok(), "{:?}", read.err());
+        assert!(bench_runner::short_lists().contains(&variable));
+    }
 
     #[test]
     fn the_defaults_made_from_their_lists_are_the_texts_written_before() {

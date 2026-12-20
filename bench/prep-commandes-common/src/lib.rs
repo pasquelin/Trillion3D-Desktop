@@ -778,7 +778,7 @@ pub fn numbers_setting(
     least: u64,
     empty: EmptyList,
 ) -> Result<Vec<u64>, Stop> {
-    let text = setting_text(name)?.unwrap_or_else(|| default.to_owned());
+    let text = bench_runner::list_text(name, setting_text(name)?, default);
     numbers_from(name, &text, least, empty)
 }
 
@@ -1077,6 +1077,16 @@ mod tests {
         );
         assert!(socket_room(folder, "socket", 17).is_ok());
         assert!(socket_room(folder, "socket", UNIX_SOCKET_PATH_BYTES).is_err());
+    }
+
+    /// A list read from the environment, shorter than its default, is kept from the name of the
+    /// whole result. The variable is one Cargo sets for every test: the version, 0, of the package.
+    #[test]
+    fn a_shorter_list_is_kept_from_the_whole_name() {
+        let variable = "CARGO_PKG_VERSION_MAJOR";
+        let read = numbers_setting(variable, "0,1", 0, EmptyList::Refused);
+        assert_eq!(read.ok(), Some(vec![0]));
+        assert!(bench_runner::short_lists().contains(&variable.to_owned()));
     }
 
     #[test]

@@ -267,7 +267,8 @@ plus le build (environ 1 min), la pause de 60 s et l'attente réglée. Les aller
 contrôle (200 par client, série et lancement, soit 600 par client et par série contre 10 000
 chronométrés) y ajoutent environ 6 % : **total, environ 48 à 64 min**. Le champ `seconds` du
 résultat et `result.runs[].seconds` donneront la durée réelle. Pour une mesure plus courte :
-`T3DD_PREP_SOCKET_SIZES=256,4096,65536` (le résultat dit alors que 4 Mio n'est pas mesuré).
+`T3DD_PREP_SOCKET_SIZES=256,4096,65536`, et un autre nom donné par `--output` (le résultat dit
+alors que 4 Mio n'est pas mesuré).
 
 ## Remesure (troisième passe)
 

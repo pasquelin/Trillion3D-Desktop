@@ -100,7 +100,7 @@ pub struct Settings {
 
 /// The rates of a list setting, none twice, in the order given.
 fn rates(lookup: Lookup, name: &str, default: &str) -> Result<Vec<String>, Stop> {
-    let text = lookup(name)?.unwrap_or_else(|| default.to_owned());
+    let text = bench_runner::list_text(name, lookup(name)?, default);
     let mut out: Vec<String> = Vec::new();
     let mut seen: Vec<(u64, u64)> = Vec::new();
     for item in bench_runner::list_items(&text) {
@@ -458,6 +458,11 @@ mod tests {
         assert!(read_in(&given, false).is_ok_and(|s| s.keys == 4));
         let wrong = |name: &str| Ok((name == "T3DD_PREP_PISTES_SEED").then(|| "x".to_owned()));
         assert!(read_in(&wrong, false).is_err());
+        // A shorter list of rates is kept from the name of the whole result.
+        let rates = "T3DD_PREP_PISTES_CURVE_RATES";
+        let short = |name: &str| Ok((name == rates).then(|| "120".to_owned()));
+        assert!(read_in(&short, false).is_ok());
+        assert!(bench_runner::short_lists().contains(&rates.to_owned()));
         let mut other = defaults();
         other.wasm_runner = vec!["wasmer".into()];
         assert!(!other.wasm_runner_is_default());

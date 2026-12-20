@@ -251,7 +251,10 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   prennent ici.
 - **Le nom du résultat complet** (`Bench::full_output`). Une mesure dont les réglages choisissent le
   fichier (une partie, une variante) est refusée (sortie 2) quand `--output` donne le nom du
-  résultat complet, par quelque chemin que ce soit, la casse du nom à part.
+  résultat complet, par quelque chemin que ce soit, la casse du nom à part. Une mesure dont une
+  liste de nombres (tailles, cadences, threads) omet une valeur de son défaut est refusée sous ce
+  nom aussi, avec ou sans `--output` : `list_text` retient ces listes, et `--output` donne un autre
+  nom. Une liste qui ajoute des valeurs au défaut garde le nom complet.
 - **Le nom du résultat d'une variante** (`VariantOutput`, `src/variant.rs`). `main` demande le
   fichier de résultat après les réglages, sous une durée de vie `'static`. Un banc dont le nom
   dépend de ses réglages garde un `static OUTPUT: VariantOutput = VariantOutput::new("<nom
