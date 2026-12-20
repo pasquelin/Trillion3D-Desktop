@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use t3dd_base::{TickIndex, TrackId};
-use t3dd_command::{Envelope, Status};
+use t3dd_command::{Envelope, InvocationId, Status};
 use t3dd_ecs::World;
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::commands::{
@@ -18,9 +18,7 @@ use t3dd_frame::commands::{
 use t3dd_frame::service::{GROUP_CHECK_NODE, ServiceTemplate, ServiceVariant};
 use t3dd_frame::track::{FrameError, GroupCheck, TrackState};
 
-use super::bench::{
-    Bench, SERVICE_FAILS, SERVICE_HELD, Service, assert_failed, detail, paused_at, result_of,
-};
+use super::bench::{Bench, Service, ServiceGate, assert_failed, detail, paused_at, result_of};
 use super::holder::{GATE, holds};
 use crate::l2_common::{service_lots, wait_for, within};
 use t3dd_base::test_support::Lift;
@@ -131,8 +129,7 @@ fn group_pause_stops_at_common_step() {
 }
 
 /// A pause of a group while a track of it, at a fixed or a variable step, is out in a lot of
-/// service at the common step: back, that track pauses there and the pause is answered; the lot
-/// failed, the pause fails as at a lot of steps failed. Fault caught: that track awake at the step
+/// service at the common step: that track pauses there and the pause is answered; the lot failed, the pause fails as at a lot of steps failed. Fault caught: that track awake at the step
 /// it stops at, never paused, the pause never answered.
 #[test]
 fn a_group_pauses_a_track_out_in_its_service_at_the_common_step() {
@@ -150,13 +147,8 @@ fn a_group_pauses_a_track_out_in_its_service_at_the_common_step() {
             let now = bench.rig.conductor.time();
             let sim = bench.rig.sim_mut(second);
             sim.clock.set_step_mode(step_mode, now);
-            let lift = Lift::holding(&SERVICE_HELD);
-            bench.rig.ask_service(second);
-            let served = service_lots(&bench.rig, second);
-            wait_for("the lot of service out", || {
-                bench.cycle();
-                service_lots(&bench.rig, second) > served
-            });
+            let gate = Arc::clone(&bench.gate);
+            let lift = service_out(&mut bench, &gate, second);
             let out = bench.steps(second);
             if fails {
                 // The other track ahead: the one out fails before the common step.
@@ -167,15 +159,9 @@ fn a_group_pauses_a_track_out_in_its_service_at_the_common_step() {
                 });
             }
             let pause = bench.call(first, FramePauseCommand::NAME, "{}");
-            wait_for("the order judged", || {
-                bench.cycle();
-                bench.leap(1);
-                bench.answered(pause)
-            });
-            assert!(bench.rig.conductor.in_flight_of(second), "still out");
-            SERVICE_FAILS.store(fails, Ordering::Release);
-            drop(lift);
-            let answer = bench.final_answer(pause);
+            // Read by the lot as it is let go.
+            gate.fails.store(fails, Ordering::Release);
+            let answer = answer_past_service(&mut bench, (pause, second), lift);
             if fails {
                 assert_failed(&answer, control_codes::CONTROL_LOT_FAILED);
                 continue;
@@ -187,6 +173,112 @@ fn a_group_pauses_a_track_out_in_its_service_at_the_common_step() {
                 assert_eq!(bench.state(track), TrackState::Paused { at: TickIndex(at) });
             }
         }
+    });
+}
+
+/// A lot of service of `track`, whose graph of service is `Service::Held`, out until the lift
+/// given back falls.
+fn service_out<'a>(bench: &mut Bench, gate: &'a ServiceGate, track: TrackId) -> Lift<'a> {
+    let lift = Lift::holding(&gate.held);
+    bench.rig.ask_service(track);
+    let served = service_lots(&bench.rig, track);
+    wait_for("the lot of service out", || {
+        bench.cycle();
+        service_lots(&bench.rig, track) > served
+    });
+    lift
+}
+
+/// Cycles with the lot of service of `out` still out until the first answer to `call`, then the
+/// lot let go: the final answer.
+fn answer_past_service(
+    bench: &mut Bench,
+    (call, out): (InvocationId, TrackId),
+    lift: Lift<'_>,
+) -> Box<Envelope> {
+    wait_for("the order judged", || {
+        bench.cycle();
+        bench.leap(1);
+        bench.answered(call)
+    });
+    assert!(bench.rig.conductor.in_flight_of(out), "still out");
+    drop(lift);
+    bench.final_answer(call)
+}
+
+/// A pause of a group while a track of it, asleep, is out in a lot of service: woken at once, the
+/// steps it slept counted in the common step, it pauses there with the other. Fault caught: the
+/// common step taken without its slept steps, or the track left asleep: never paused there, the
+/// pause never answered.
+#[test]
+fn a_group_pauses_a_track_asleep_out_in_its_service() {
+    within(|| {
+        let mut bench = Bench::new();
+        let first = bench.track("l6b.slept.first", false);
+        let (second, _) = bench.track_of("l6b.slept.second", false, Service::Held, &[]);
+        bench.group(&[first, second], None);
+        bench.steps_of_time(WARM);
+        assert!(matches!(bench.state(second), TrackState::Asleep { .. }));
+        let gate = Arc::clone(&bench.gate);
+        let lift = service_out(&mut bench, &gate, second);
+        let pause = bench.call(first, FramePauseCommand::NAME, "{}");
+        let answer = answer_past_service(&mut bench, (pause, second), lift);
+        assert_eq!(answer.status, Status::Done, "{answer:?}");
+        let at = TickIndex(paused_at(&answer));
+        for track in [first, second] {
+            assert_eq!(bench.state(track), TrackState::Paused { at });
+        }
+    });
+}
+
+/// A resume of a group paused at two steps while the track behind is out in a lot of service: it
+/// plays up to the step of the other, then both play. Fault caught: that track left paused behind,
+/// the resume never answered.
+#[test]
+fn a_group_realigns_a_track_out_in_its_service() {
+    within(|| {
+        let mut bench = Bench::new();
+        let first = bench.track("l6b.behind.first", false);
+        let second = bench.track_served("l6b.behind.second", true, Service::Held);
+        bench.steps_of_time(WARM);
+        let pause = bench.call(first, FramePauseCommand::NAME, "{}");
+        let ahead = paused_at(&bench.final_answer(pause));
+        assert!(ahead > 0);
+        bench.group(&[first, second], None);
+        let gate = Arc::clone(&bench.gate);
+        let lift = service_out(&mut bench, &gate, second);
+        let resume = bench.call(first, FrameResumeCommand::NAME, "{}");
+        let answer = answer_past_service(&mut bench, (resume, second), lift);
+        assert_eq!(answer.status, Status::Done, "{answer:?}");
+        assert_eq!(result_of::<ResumeResult>(&answer).resumed_at, ahead);
+        bench.steps_of_time(WARM);
+        for track in [first, second] {
+            assert_eq!(bench.state(track), TrackState::Awake);
+        }
+    });
+}
+
+/// A track of a group paused by a lot of service that failed, no control holding the group: a
+/// pause called after it fails, as after a lot of steps that failed. Fault caught: the fault
+/// forgotten, the track played again up to the common step.
+#[test]
+fn a_pause_after_a_failed_lot_of_service_of_the_group_fails() {
+    within(|| {
+        let mut bench = Bench::new();
+        let first = bench.track("l6b.fault.first", false);
+        let second = bench.track_served("l6b.fault.second", false, Service::Failing);
+        bench.group(&[first, second], None);
+        bench.steps_of_time(WARM);
+        bench.rig.ask_service(second);
+        bench.steps_of_time(WARM);
+        let stopped = bench.state(second);
+        assert!(matches!(stopped, TrackState::Paused { .. }));
+        let pause = bench.call(first, FramePauseCommand::NAME, "{}");
+        assert_failed(
+            &bench.final_answer(pause),
+            control_codes::CONTROL_LOT_FAILED,
+        );
+        assert_eq!(bench.state(second), stopped, "it stays at its fault");
     });
 }
 

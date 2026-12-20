@@ -629,7 +629,7 @@ impl StageNames {
         t3dd_journal::journal!(
             warn,
             crate::CHANNEL,
-            "the name of the output stage {} is not kept ({}): frame.status counts those after it",
+            "the name of the output stage {} is not kept ({}): frame.status counts them",
             name,
             why
         );
@@ -5894,8 +5894,8 @@ impl FrameConductor {
         reloaded_due(&self.reloaded, &mut self.service_due, self.last_now);
         if let Some(lent) = group_lent {
             self.group_check_back(track, lent, verdict, (failed, fault), now);
-        } else {
-            self.group_service_back(track, (failed, fault), now);
+        } else if failed {
+            self.group_service_failed(track, fault, now);
         }
     }
 
@@ -7495,19 +7495,14 @@ impl FrameConductor {
         // refused lot planned is not lost. From here the track changes: its clock, its lots.
         let clock_before = sim.clock;
         self.touched.track(track);
-        let mut plan = if due {
+        // No step allowed, none planned: the real time a variable step takes as it is planned stays
+        // for the next one.
+        let mut plan = if due && cap > 0 {
             sim.plan_lot(now, pending)
         } else {
             LotPlan::none(sim.clock.next_tick(), sim.clock.anchor(), sim.clock.step())
         };
         plan.ticks = plan.ticks.min(cap);
-        // No cap stops a variable step it planned: a hook gives one step at least, and a track at
-        // the step it is to stop at is paused before it gets here (`hold`), a lot of service out
-        // meanwhile included (`group_service_back`). The time planned is then never lost.
-        debug_assert!(
-            plan.ticks > 0 || plan.variable_ns.is_none(),
-            "a variable step planned is played"
-        );
         let slot = if plan.ticks > 0 {
             // Free, continued, or else taken back from a stage that may skip: that stage and
             // the ones after it in the rings skip its steps, counted.
@@ -9845,6 +9840,43 @@ mod tests {
             said + 1,
             "the refused stage says nothing"
         );
+        let _ = conductor.close(&scheduler, &mut NoServices)?;
+        Ok(())
+    }
+
+    /// A variable step not allowed by the step a hold stops its track at is not planned: the real
+    /// time it was to take stays for the next one. Fault caught: the time taken by a step planned,
+    /// then cut to none, lost.
+    #[test]
+    fn a_variable_step_not_allowed_takes_no_time() -> Outcome {
+        let (scheduler, mut conductor, _board) = board_conductor(&FrameSettings::default())?;
+        let spec = TrackSpec {
+            name: t3dd_collections::intern("frame_test.not_allowed")?,
+            rate: Rate::whole(120),
+            step_mode: StepMode::Variable,
+            paused: false,
+            role: TrackRole::Authority,
+        };
+        let graphs = idle_graphs(&scheduler);
+        let world = crate::step::tests::world(0)?;
+        let track = conductor.add_track(&scheduler, spec, world, graphs)?;
+        let planned_to = |conductor: &FrameConductor| {
+            let sim = conductor.tracks.get(track)?;
+            Some((sim.clock.real_anchor().real, sim.clock.next_tick()))
+        };
+        let before = planned_to(&conductor).ok_or("the track")?;
+        entry_in(&mut conductor.entries, track)
+            .ok_or("its entry")?
+            .group
+            .stop = Some(before.1);
+        let later = conductor
+            .time()
+            .saturating_add(NanoDuration(t3dd_base::NS_PER_SECOND));
+        let _ = conductor.cycle(&scheduler, &mut NoServices, later)?;
+        assert!(
+            entry_in(&mut conductor.entries, track).is_some_and(|entry| entry.flight.is_none())
+        );
+        assert_eq!(planned_to(&conductor), Some(before));
         let _ = conductor.close(&scheduler, &mut NoServices)?;
         Ok(())
     }

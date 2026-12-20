@@ -63,11 +63,15 @@ const STEPS_TO_ANSWER: u32 = 64;
 /// Fixed (test): the workers of frame of the tests.
 const WORKERS: u32 = 2;
 
-/// While set, the lots of service of the tracks `Service::Held` wait.
-pub(super) static SERVICE_HELD: AtomicBool = AtomicBool::new(false);
-
-/// Once set, the next lot of service of a track `Service::Held` fails.
-pub(super) static SERVICE_FAILS: AtomicBool = AtomicBool::new(false);
+/// What the lots of service of the tracks `Service::Held` of a bench do: its own, since the tests
+/// run beside each other.
+#[derive(Default)]
+pub(super) struct ServiceGate {
+    /// While set, they wait.
+    pub(super) held: AtomicBool,
+    /// Once set, the next one fails.
+    pub(super) fails: AtomicBool,
+}
 
 /// What graph of service a track of the bench has.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -78,7 +82,7 @@ pub(super) enum Service {
     Checked,
     /// The graph of the template, without node S0.
     Plain,
-    /// A graph of service that waits while `SERVICE_HELD` is set.
+    /// A graph of service that waits while the `ServiceGate` of the bench holds it.
     Held,
     /// A graph of service whose lots fail.
     Failing,
@@ -88,6 +92,7 @@ pub(super) enum Service {
 /// the one that holds its answer, on simulated time.
 pub(super) struct Bench {
     pub(super) rig: Rig,
+    pub(super) gate: Arc<ServiceGate>,
     registry: Arc<Registry>,
     source: CallSource,
     now: u64,
@@ -126,6 +131,7 @@ impl Bench {
         assert!(rig.wake_for_calls_of(&registry));
         Self {
             rig,
+            gate: Arc::default(),
             registry,
             source: CallSource::interface(9),
             now,
@@ -163,7 +169,7 @@ impl Bench {
     }
 
     /// Adds a track `name`, of `systems`, with the graph of service `service`.
-    fn track_of(
+    pub(super) fn track_of(
         &mut self,
         name: &str,
         paused: bool,
@@ -188,19 +194,22 @@ impl Bench {
                     })
                 },
             )),
-            Service::Held => main_graph(graph_of(
-                &self.rig.scheduler,
-                "test.held_service",
-                |_, _| {
-                    t3dd_base::test_support::held_while(&SERVICE_HELD);
-                    if SERVICE_FAILS.swap(false, Ordering::AcqRel) {
-                        return Err(t3dd_tasks::TaskFault {
-                            code: t3dd_frame::track::codes::GROUP_INVALID,
-                        });
-                    }
-                    Ok(t3dd_tasks::ExclusiveOutcome::Finish)
-                },
-            )),
+            Service::Held => {
+                let gate = Arc::clone(&self.gate);
+                main_graph(graph_of(
+                    &self.rig.scheduler,
+                    "test.held_service",
+                    move |_, _| {
+                        t3dd_base::test_support::held_while(&gate.held);
+                        if gate.fails.swap(false, Ordering::AcqRel) {
+                            return Err(t3dd_tasks::TaskFault {
+                                code: t3dd_frame::track::codes::GROUP_INVALID,
+                            });
+                        }
+                        Ok(t3dd_tasks::ExclusiveOutcome::Finish)
+                    },
+                ))
+            }
         };
         let mut world = world_of(&tally_registry(), &t3dd_ecs::test_support::test_rules());
         // The tally a system of the tests may write.

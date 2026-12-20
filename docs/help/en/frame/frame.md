@@ -379,8 +379,8 @@ thread of the loop: the `Drop` of a stage must wait for nothing.
 Each stage added emits `frame.output_added {output, generation, name}` (the name by its number
 of name). The name may be missing, the number then the highest word and the name empty in
 `frame.status`: a name never leaves the table of names, so a loop keeps the first
-`frame.output.names_limit` new names of stages (65,536 by default). The stage works all the same;
-the journal says the first name not kept, `frame.status` counts them (`stage_names_not_kept`).
+`frame.output.names_limit` new names of stages (65,536 by default, read when the loop is made).
+The stage works all the same; the journal says the first name not kept, `frame.status` counts them (`stage_names_not_kept`).
 Each stage removed emits `frame.output_removed {output, generation, cause}`, its cause
 `lease_dropped` or `conductor_closed`. `frame.status` says, per stage, the generation of its
 place, whether it leaves, and its group; and for the loop, the stages added and removed, the

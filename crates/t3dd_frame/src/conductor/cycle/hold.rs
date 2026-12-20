@@ -14,7 +14,7 @@ use t3dd_collections::InlineVec;
 use t3dd_command::{CommandError, HeldCall, InvocationId};
 use t3dd_tasks::RunInput;
 
-use super::{FrameConductor, entry_in, next_track};
+use super::{FrameConductor, LotKind, entry_in, next_track};
 use crate::clock::{ClockMode, Due};
 use crate::commands::{
     ControlAsk, ControlEnd, ControlFailure, ControlFinish, ControlOrder, HoldWord,
@@ -199,23 +199,25 @@ impl FrameConductor {
         }
     }
 
-    /// A lot of service of `track` came back at `now`, without the check of its group. It plays no
-    /// step, so it matters to a hold in two cases only: the hold asked the track to stop, while
-    /// that lot was out, at the step it was already at, where it pauses now; or the lot failed,
-    /// the track paused, and so does the hold. Otherwise nothing: two fields read.
-    pub(super) fn group_service_back(
+    /// A lot of service of `track` failed, without the check of its group, and came back at `now`:
+    /// judged as a lot of steps that failed, for a track of a group or counted by a hold. One that
+    /// did not fail says nothing to a hold: it plays no step, and a hold stops and plays its track
+    /// while it is out (`step_flight_end`).
+    pub(super) fn group_service_failed(
         &mut self,
         track: TrackId,
-        (failed, fault): (bool, Option<ErrorCode>),
+        fault: Option<ErrorCode>,
         now: Nanos,
     ) {
-        let Some(member) = self.member(track) else {
-            return;
-        };
-        let (held, stop) = (member.held, member.stop);
-        let reached = stop.is_some_and(|stop| self.next_of(track) >= stop);
-        if reached || (failed && held) {
-            self.group_lot_back(track, None, (failed, fault), now);
+        let grouped = self
+            .tracks
+            .get(track)
+            .is_some_and(|sim| sim.group().is_some());
+        let counted = self
+            .member(track)
+            .is_some_and(|member| member.held || member.stop.is_some());
+        if grouped || counted {
+            self.group_lot_back(track, None, (true, fault), now);
         }
     }
 
@@ -1082,11 +1084,11 @@ impl FrameConductor {
     }
 
     /// `track`, counted by a hold, stops at `at`, or at its first step not planned (`None`): a
-    /// lot in flight finishes, never cut; a track at home pauses there or plays up to it; a
-    /// track paused before `at` plays again up to it, a fault included.
+    /// lot of steps in flight finishes, never cut; a track without one, a lot of service out or
+    /// not, pauses there or plays up to it; a track paused before `at` plays again up to it, a
+    /// fault included.
     fn stop_member(&mut self, track: TrackId, at: Option<TickIndex>, now: Nanos) {
-        let flight = entry_in(&mut self.entries, track)
-            .and_then(|entry| entry.flight.as_ref().map(|flight| flight.plan.end()));
+        let flight = self.step_flight_end(track);
         let Some(state) = self.tracks.get(track).map(|sim| sim.state) else {
             return;
         };
@@ -1119,13 +1121,11 @@ impl FrameConductor {
         }
     }
 
-    /// The first step `track` has not planned: the end of the plan of a lot in flight; else its
-    /// next step, an asleep track woken first, its slept steps counted (point 151).
+    /// The first step `track` has not planned: the end of the plan of a lot of steps in flight;
+    /// else its next step, an asleep track woken first, its slept steps counted (point 151): a
+    /// lot of service may be out, never one of steps, while it sleeps.
     fn first_unplanned(&mut self, track: TrackId, now: Nanos) -> TickIndex {
-        let in_flight =
-            entry_in(&mut self.entries, track).is_some_and(|entry| entry.flight.is_some());
-        if !in_flight
-            && let Some(sim) = self.tracks.get_mut(track)
+        if let Some(sim) = self.tracks.get_mut(track)
             && matches!(sim.state, TrackState::Asleep { .. })
         {
             self.rest.wake(sim, now);
@@ -1306,12 +1306,18 @@ impl FrameConductor {
             })
     }
 
-    /// The first step `track` has not planned, read without waking it: the end of its lot in
-    /// flight, or the step it is paused at, or its next step.
-    fn planned_end(&mut self, track: TrackId) -> TickIndex {
-        entry_in(&mut self.entries, track)
-            .and_then(|entry| entry.flight.as_ref().map(|flight| flight.plan.end()))
+    /// The first step `track` has not planned, read without waking it: the end of its lot of
+    /// steps in flight, or the step it is paused at, or its next step.
+    fn planned_end(&self, track: TrackId) -> TickIndex {
+        self.step_flight_end(track)
             .unwrap_or_else(|| self.next_of(track))
+    }
+
+    /// The end of the plan of the lot of steps of `track` in flight; none for a lot of service,
+    /// which plans no step: the track pauses, plays again or wakes while it is out.
+    fn step_flight_end(&self, track: TrackId) -> Option<TickIndex> {
+        let flight = self.entry(track)?.flight.as_ref()?;
+        (flight.kind == LotKind::Step).then(|| flight.plan.end())
     }
 
     /// The steps of a control `track` played end at its first step not planned
