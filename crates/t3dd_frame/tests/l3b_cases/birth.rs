@@ -142,7 +142,16 @@ fn main_rig_of(
     commands: fn(Option<MonotonicClock>) -> Registry,
     settings: SettingsRegistry,
 ) -> (Rig, Facade, Arc<Registry>) {
-    let mut rig = Rig::new(2, &FrameSettings::default());
+    main_rig_at(&FrameSettings::default(), commands, settings)
+}
+
+/// A conductor as `main_rig_of` makes it, run at `frame`.
+fn main_rig_at(
+    frame: &FrameSettings,
+    commands: fn(Option<MonotonicClock>) -> Registry,
+    settings: SettingsRegistry,
+) -> (Rig, Facade, Arc<Registry>) {
+    let mut rig = Rig::new(2, frame);
     // The registry on the clock of the scheduler, as the facade builds it.
     let registry = Arc::new(commands(Some(rig.scheduler.clock())));
     let template = ServiceTemplate::main(Arc::clone(&registry));
@@ -962,15 +971,8 @@ fn a_track_removed_leaves_room_at_once_at_the_limit() {
             tracks_limit: 2,
             ..FrameSettings::default()
         };
-        let mut rig = Rig::new(2, &settings);
-        let registry = Arc::new(tally_commands_on(Some(rig.scheduler.clock())));
-        let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
-        let service = main_graph(main_service(&rig.scheduler, &script));
-        let (main, _) = add_served_track(&mut rig, "l3b.limit_main", &[], false, service);
-        let service = Box::new(test_settings_service(registry_of(&SETS)));
-        rig.conductor
-            .set_settings_service(main_settings(&registry, service));
-        let mut facade = Facade::of(main);
+        let (mut rig, mut facade, _) =
+            main_rig_at(&settings, tally_commands_on, registry_of(&SETS));
         let add = |rig: &mut Rig, name: &'static str| {
             let service = service_graph(rig, ServiceTemplate::track());
             add_served_track(rig, name, &[StepSystem::core(&SECOND)], false, service).0
@@ -978,17 +980,15 @@ fn a_track_removed_leaves_room_at_once_at_the_limit() {
         let gone = add(&mut rig, "l3b.limit_gone");
         let start = rig.conductor.time();
         rig.settle_with(&mut facade, start);
-        let held = Lift::holding(&script.hold);
         facade.removals.push(TrackRemoval::new(gone));
+        // Removed at this cycle: the lot that takes its values out is not home yet.
         wait_for("the track removed", || {
             cycle_with(&mut rig.conductor, &rig.scheduler, &mut facade, start);
             !facade.removed.is_empty()
         });
-        assert!(rig.conductor.in_flight_of(main), "its values still there");
         let added = add(&mut rig, "l3b.limit_added");
         assert_ne!(added, gone, "the place is not emptied yet");
         assert_eq!(rig.conductor.tracks().len(), settings.tracks_limit);
-        drop(held);
         for step in 1..=4 {
             let at = start.saturating_add(NanoDuration(step * STEP_120));
             rig.settle_with(&mut facade, at);

@@ -16,7 +16,7 @@ use t3dd_frame::commands::{
     LOOP_HELD_PLACES, MemberStep, PauseResult, ResumeResult, StepResult, TRACK_STEPPED,
     control_codes,
 };
-use t3dd_frame::conductor::FrameSettings;
+use t3dd_frame::conductor::{FrameSettings, LotKind};
 use t3dd_frame::service::{GROUP_CHECK_NODE, ServiceTemplate, ServiceVariant};
 use t3dd_frame::step::{BoundarySettingsReader, StepVariant};
 use t3dd_frame::track::{FrameError, GroupCheck, TrackState};
@@ -837,13 +837,56 @@ fn a_refusal_is_kept_past_a_lot_of_service_that_fails() {
         let back = bench.change_mode_to(track, AuthorityCheck::Off, StepVariant::default());
         assert!(back.is_some(), "the lot failed before it bound the graph");
         bench.gate.breaks.store(false, Ordering::Release);
-        let resume = bench.call(track, FrameResumeCommand::NAME, "{}");
-        let answer = bench.final_answer_within(resume, PAST_A_STALL);
-        assert_failed(&answer, control_codes::CONTROL_LOT_FAILED);
-        let said = format!("{:?}", answer.error);
-        assert!(said.contains("refused the graph of steps"), "{said}");
-        assert_eq!(bench.describe(track).due, "graph");
+        assert_resume_says_the_refusal(&mut bench, track);
     });
+}
+
+/// The lot of service that brings the graph of another mode after a refusal does not leave, the
+/// scheduler refusing it, and no other graph comes: the refusal is still known, and a resume says
+/// it. Fault caught: the graph refused left in the lot, let go by the next one, the resume answered
+/// done on a track without a graph of steps.
+#[test]
+fn a_refusal_is_kept_past_a_lot_of_service_that_does_not_leave() {
+    within(|| {
+        let mut bench = Bench::new();
+        let _main = bench.track("l6b.not_left.main", true);
+        let track = bench.track_served("l6b.not_left.track", false, Service::Plain);
+        bench.steps_of_time(WARM);
+        bench.refuse_bound_steps(track);
+        bench.steps_of_time(WARM);
+        // The graph of service of the track out of its slot: each launch of its lot of service is
+        // refused, by construction.
+        let Some(slot) = bench
+            .rig
+            .conductor
+            .track_slots(track)
+            .map(|slots| slots.service)
+        else {
+            panic!("the slots of the track");
+        };
+        let Ok(Some(service)) = bench.rig.scheduler.clear_graph(slot) else {
+            panic!("the graph of service taken out");
+        };
+        let refused =
+            |bench: &Bench| bench.rig.conductor.status().run_refused[LotKind::Service.rank()];
+        let before = refused(&bench);
+        let back = bench.change_mode_to(track, AuthorityCheck::Off, StepVariant::default());
+        assert!(back.is_some(), "the graph came back with the lot refused");
+        assert!(refused(&bench) > before, "the lot did not leave");
+        assert!(bench.rig.scheduler.install_graph(slot, service).is_ok());
+        assert_resume_says_the_refusal(&mut bench, track);
+    });
+}
+
+/// A resume of `track`, whose graph of steps the scheduler refused, says the refusal, its slot of
+/// steps still empty.
+fn assert_resume_says_the_refusal(bench: &mut Bench, track: TrackId) {
+    let resume = bench.call(track, FrameResumeCommand::NAME, "{}");
+    let answer = bench.final_answer_within(resume, PAST_A_STALL);
+    assert_failed(&answer, control_codes::CONTROL_LOT_FAILED);
+    let said = format!("{:?}", answer.error);
+    assert!(said.contains("refused the graph of steps"), "{said}");
+    assert_eq!(bench.describe(track).due, "graph");
 }
 
 /// Fixed (test): the steps of time past `frame.command.hold_stall_ms` at its default, 5 s at 120
