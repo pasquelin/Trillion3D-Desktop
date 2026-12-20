@@ -86,6 +86,32 @@ fn two_sources_one_player_keep_all_actions() -> Outcome {
     Ok(())
 }
 
+/// A recording made when the replays of `script.run` took the numbers from 2^31 up plays as any
+/// other: the number of the replay that plays it stands in place of the one recorded.
+#[test]
+fn a_source_recorded_under_the_old_numbers_plays_again() -> Outcome {
+    for source in ["0r2147483648", "0r4294967295", "2147483647"] {
+        let registry = registry()?;
+        let mut track = Track::open(&registry, TrackId::MAIN)?;
+        let text = format!(
+            "{}\n{{\"call\":\"demo.move\",\"args\":{{\"dx\":1}},\"track\":0,\"player\":0,\"source\":\"{source}\",\"seq\":1}}\n",
+            r#"{"format":"t3dd.script.v1","seed":"00000000000000a1"}"#
+        );
+        let script = crate::record::Script::parse(&text)?;
+        let number = registry.take_source_number().ok_or("a number")?;
+        let mut run = crate::record::ScriptRun::new(script, number, Grants::interface(), true);
+        run.submit_due(&registry, TickIndex(0));
+        track.step(&registry);
+        for envelope in crate::tests::drain(&registry) {
+            run.collect(&registry, &envelope);
+        }
+        assert!(run.stopped().is_none(), "{source}: {:?}", run.stopped());
+        assert_eq!((run.is_done(), track.world.value), (true, 1), "{source}");
+        run.end(&registry);
+    }
+    Ok(())
+}
+
 #[test]
 fn play_duplicates_of_a_script_apply_once() -> Outcome {
     let registry = registry()?;

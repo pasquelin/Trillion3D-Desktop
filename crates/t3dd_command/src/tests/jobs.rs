@@ -2102,7 +2102,8 @@ fn a_registry_ended_during_a_write_leaves_its_point_to_the_next() -> Outcome {
 }
 
 /// On a storage that answers later, the end of a registry leaves its empty folder and its lock
-/// file; the services of the next registry opened there erase them, with no checkpoint written.
+/// file; the services of the next registry opened there erase them, with no checkpoint written,
+/// and leave those of another registry that lives.
 #[test]
 fn the_next_opening_harvests_a_storage_that_answers_later() -> Outcome {
     let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
@@ -2110,6 +2111,8 @@ fn the_next_opening_harvests_a_storage_that_answers_later() -> Outcome {
     storage.answer_later(true);
     let gone = lock_of(&registry_in_memory(&storage, &settings())?.checkpoint_token)?;
     assert!(storage.snapshot().contains_key(&gone), "left by its end");
+    let neighbour = registry_in_memory(&storage, &settings())?;
+    let lives = lock_of(&neighbour.checkpoint_token)?;
     let next = registry_in_memory(&storage, &settings())?;
     let own = lock_of(&next.checkpoint_token)?;
     for _ in 0..64 {
@@ -2119,6 +2122,10 @@ fn the_next_opening_harvests_a_storage_that_answers_later() -> Outcome {
     let left = storage.snapshot();
     assert!(!left.contains_key(&gone), "harvested");
     assert!(left.contains_key(&own), "its own stays");
+    assert!(
+        left.contains_key(&lives),
+        "that of a registry that lives stays"
+    );
     // Ended: the services after it ask nothing more.
     let begun = storage.begun();
     next.service_storage();
