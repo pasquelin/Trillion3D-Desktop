@@ -203,9 +203,14 @@ pub fn replay_logged_inputs(registry: &Registry, log: &PlayLog, tick: TickIndex,
 #[cfg(feature = "paired-tracks")] pub struct PairQueue { /* lanes built from the input declarations */ }
 #[cfg(feature = "paired-tracks")]
 impl PairQueue {
-    pub fn reserve(&mut self, command: CommandId) -> Result<PairSlot, CommandError>;   // full: play.pair_queue_full; no lane: play.not_an_input
-    pub fn commit<C: PlayInput>(&mut self, slot: PairSlot, stamp: &PlayStamp, args: &C::Args);
-    pub fn cancel(&mut self, slot: PairSlot);                                // the mirror refused the action after reserving
+    pub fn reserve(&mut self, command: CommandId) -> Result<PairSlot<'_>, CommandError>;   // full: play.pair_queue_full; no lane: play.not_an_input
+}
+/// One place reserved, one at a time; dropped without `commit`, it goes back (the mirror refused
+/// the action after reserving).
+#[cfg(feature = "paired-tracks")] pub struct PairSlot<'q> { /* &'q mut PairQueue, the lane, the place */ }
+#[cfg(feature = "paired-tracks")]
+impl PairSlot<'_> {
+    pub fn commit<C: PlayInput>(self, stamp: &PlayStamp, args: &C::Args) -> Result<(), CommandError>;   // arguments of another command: refused, given back
 }
 /// Not sealable (the macro writes the impl in the game's crate): the lane table, built from the
 /// `play = input` declarations, is the guard.

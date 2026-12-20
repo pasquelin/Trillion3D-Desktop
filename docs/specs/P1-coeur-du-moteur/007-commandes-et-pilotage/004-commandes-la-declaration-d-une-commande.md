@@ -236,6 +236,14 @@ ici et plus bas, avec `full` ; avec `none`, rien ne l'est.
 6. **fin** : la fiche de reprise est retirée ; seulement alors l'écriture est réussie et la
    commande répond.
 
+Règles d'un lot :
+
+- Un chemin écrit nomme un fichier une fois : le même chemin deux fois dans un lot est refusé. Un retrait qui nomme deux fois un chemin le retire une fois.
+- Chaque appel d'une même commande ouvre son propre lot : une commande écrit ou retire deux fois le même fichier, en deux appels.
+- Une fiche qui attend sur un des fichiers se règle d'abord, aussi pour une écriture ou un retrait sans copie gardée.
+- Le nom du lot écrit dans une fiche est celui de son fichier ; sinon la fiche est abîmée.
+- Quand un lot crée un dossier, le dossier qui le contient est synchronisé aussi, jusqu'au premier qui existait.
+
 La réserve de copies et les fiches de reprise vivent dans un dossier de données de l'utilisateur, jamais dans un cache : `$XDG_DATA_HOME` sous Linux, `~/Library/Application Support` sous macOS, `%LOCALAPPDATA%` sous Windows, puis `t3dd/backup` (réglage `persist.backup_dir`). Le choix d'un dossier de données, et non d'un cache, est
 voulu : ce qui rend `persist` récupérable ne doit pas disparaître sous un nettoyeur. La
 spécification « XDG Base Directory » 0.8 réserve `$XDG_CACHE_HOME` aux « données non
