@@ -71,6 +71,17 @@ pub struct RegistrySettings {
               sources = "project", writer = author, admin)]
     pub max_list_items: u32,
 
+    /// The most memory a reader of values keeps from one value to the next, to read the next
+    /// one without asking the system for memory. Past it, the largest pieces are given back as
+    /// soon as the value is read. At 0, nothing is kept.
+    #[reflect(range(0..=1_073_741_824), unit = "bytes")]
+    #[setting(default = 1_048_576, machine = none,
+              origin = "reasoning: holds the longest list setting.max_list_items admits by \
+                        default, 1024 items, at 1024 bytes each; a larger value is rare, and \
+                        reading it costs far more than asking for its memory again",
+              sources = "project", writer = author)]
+    pub reader_kept_bytes: u32,
+
     /// The longest chain of parents of a profile.
     #[reflect(range(1..=64), unit = "count(profiles)")]
     #[setting(default = 8, machine = none,

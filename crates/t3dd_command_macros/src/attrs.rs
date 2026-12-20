@@ -592,8 +592,12 @@ impl Description {
         let mut summary = String::new();
         let mut details = String::new();
         let mut part = DescriptionPart::Before;
-        for line in attrs.iter().filter_map(doc_line) {
-            let line = line.strip_prefix(' ').unwrap_or(&line).trim_end();
+        let mut lines = Vec::new();
+        for doc in attrs.iter().filter_map(doc_line) {
+            doc_text_lines(&doc, &mut lines);
+        }
+        for line in &lines {
+            let line = line.as_str();
             match (part, line.is_empty()) {
                 (DescriptionPart::Before, true) => {}
                 (DescriptionPart::Before | DescriptionPart::Summary, false) => {
@@ -616,6 +620,40 @@ impl Description {
         details.truncate(kept);
         (!summary.is_empty()).then_some(Self { summary, details })
     }
+}
+
+/// The lines of the text of one `doc` attribute, added to `lines`, each without its trailing
+/// spaces. A `///` line is one line, without the one space after the slashes. A text of
+/// several lines (a `/** … */` comment, a `#[doc = "…"]` with line feeds) is cut at its line
+/// feeds: the `*` that opens each of its lines, when all do, is taken out, then the
+/// indentation they share.
+fn doc_text_lines(doc: &str, lines: &mut Vec<String>) {
+    if !doc.contains('\n') {
+        lines.push(doc.strip_prefix(' ').unwrap_or(doc).trim_end().to_owned());
+        return;
+    }
+    let mut cut: Vec<&str> = doc.lines().map(str::trim_end).collect();
+    let starred = cut
+        .iter()
+        .skip(1)
+        .filter(|line| !line.trim_start().is_empty())
+        .all(|line| line.trim_start().starts_with('*'));
+    if starred {
+        for line in cut.iter_mut().skip(1) {
+            let trimmed = line.trim_start();
+            *line = trimmed.strip_prefix('*').unwrap_or(trimmed);
+        }
+    }
+    let shared = cut
+        .iter()
+        .filter(|line| !line.trim_start().is_empty())
+        .map(|line| line.len() - line.trim_start().len())
+        .min()
+        .unwrap_or(0);
+    lines.extend(
+        cut.iter()
+            .map(|line| line.get(shared..).unwrap_or("").to_owned()),
+    );
 }
 
 /// Fixed (format): the key of the reflection that leaves a field out of the walk: never on a

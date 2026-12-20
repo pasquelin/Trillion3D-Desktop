@@ -62,6 +62,19 @@ pub(crate) const SETTING_VALUE_BYTES: usize = 24;
 
 const _: () = assert!(core::mem::size_of::<SettingValue>() <= SETTING_VALUE_BYTES);
 
+impl SettingValue {
+    /// The bytes the value holds beyond its own size: those of its text or of its items.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        match self {
+            Self::Text(text) => text.len(),
+            Self::List(items) => {
+                size_of_val::<[Self]>(items) + items.iter().map(Self::heap_bytes).sum::<usize>()
+            }
+            _ => 0,
+        }
+    }
+}
+
 impl PartialEq for SettingValue {
     /// Exact: two floats are equal when their bits are, so that `0.0` and `-0.0`, whose
     /// texts differ, are two values.

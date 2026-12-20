@@ -15,6 +15,7 @@ pub use t3dd_reflect_macros::compiled_text_pattern;
 
 use crate::desc::{FieldDesc, NumericRange, TypeDesc, TypeKind, ValueKind};
 use crate::error::ReflectError;
+use crate::provided::BITS_32;
 use crate::reflect::{Reflect, Reflected, boxed_default};
 use crate::unit::Unit;
 
@@ -45,18 +46,28 @@ impl<T> WithoutDefault<T> for DefaultProbe<T> {}
 
 /// A value of `T` made from `value` (`Reflected::from_reflected`), or why not: a value read
 /// whole made from a value of another kind is `TypeMismatch`; a composite or a container
-/// without a starting value is `NoDefault`.
+/// without a starting value is `NoDefault`; one with a starting value that refuses `value`
+/// gives the error of that refusal.
 ///
 /// # Errors
 ///
 /// When `T` cannot be made from `value`.
 pub fn made_from<T: Reflected>(value: &dyn Reflect) -> Result<T, ReflectError> {
     T::from_reflected(value).ok_or_else(|| {
-        if T::TYPE_DESC.value_kind.is_scalar() || T::starting().is_some() {
-            ReflectError::TypeMismatch
-        } else {
-            ReflectError::NoDefault
+        if T::TYPE_DESC.value_kind.is_scalar() {
+            return ReflectError::TypeMismatch;
         }
+        // The descriptor shows a starting value whenever the type has one: no value is made
+        // to learn it.
+        if T::TYPE_DESC.default_value.is_none() {
+            return ReflectError::NoDefault;
+        }
+        // Why its starting value refuses `value`, as its own `set_from` says.
+        T::starting().map_or(ReflectError::NoDefault, |mut made| {
+            made.set_from(value)
+                .err()
+                .unwrap_or(ReflectError::TypeMismatch)
+        })
     })
 }
 
@@ -106,7 +117,7 @@ impl NamedBound<f64> {
 /// The kind of the numbers of a field: the kind of its item (`Reflected::ITEM_KIND`), or,
 /// for a wrapper of one number (`desc`, the descriptor of the field's type), the kind of the
 /// number it wraps, read in that descriptor. Any other kind when the field holds no number.
-pub const fn number_kind(item_kind: ValueKind, desc: &TypeDesc) -> ValueKind {
+pub(crate) const fn number_kind(item_kind: ValueKind, desc: &TypeDesc) -> ValueKind {
     if is_number(item_kind) {
         return item_kind;
     }
@@ -129,13 +140,20 @@ const fn is_number(kind: ValueKind) -> bool {
 /// The bounds `range(min..=max)` give numbers of `kind` (`number_kind`): bounds of an
 /// integer for an integer, within what its width holds; finite bounds for a float or a
 /// position. `None` when the field holds no number, when the bounds do not fit its kind, when
-/// a bound of a float is not finite (a named one may be), or when `min` is above `max`. On a
+/// a bound of a float is not finite (a named one may be), when `min` is above `max`, or when
+/// both lie past the floats of 32 bits of the field, on one side: no value is within. On a
 /// wrapper, the reader crosses them with the bounds of the field inside.
 const fn number_range(kind: ValueKind, min: Bound, max: Bound) -> Option<NumericRange> {
     let range = match kind {
         ValueKind::Int { bits, signed } => match (min, max) {
             (Bound::Int(min), Bound::Int(max)) => integer_range(bits, signed, min, max),
             _ => None,
+        },
+        ValueKind::Float { bits: BITS_32 } => match float_range(min, max) {
+            NumericRange::Float { min, max } if min > f32::MAX as f64 || max < f32::MIN as f64 => {
+                None
+            }
+            range => Some(range),
         },
         ValueKind::Float { .. } | ValueKind::WorldPosition => Some(float_range(min, max)),
         _ => None,
@@ -188,14 +206,10 @@ pub const fn checked_length(
     field.with_length(min, max)
 }
 
-/// Whether `length(a..=b)` fits a field of these kinds: a text, a list, or an optional text;
-/// never a wrapper.
-pub const fn takes_length(value_kind: ValueKind, item_kind: ValueKind) -> bool {
-    matches!(value_kind, ValueKind::Text | ValueKind::List { .. })
-        || matches!(
-            (value_kind, item_kind),
-            (ValueKind::Optional, ValueKind::Text)
-        )
+/// Whether `length(a..=b)` fits a field whose value, past every optional value
+/// (`Reflected::HELD_KIND`), is of `held_kind`: a text or a list; never a wrapper.
+pub const fn takes_length(held_kind: ValueKind) -> bool {
+    matches!(held_kind, ValueKind::Text | ValueKind::List { .. })
 }
 
 /// Whether `pattern = "…"` fits a field whose item is of `item_kind`: a text, or the texts
@@ -487,6 +501,14 @@ mod tests {
             number_range(float, Bound::Int(0), Bound::Float(1.5)),
             Some(NumericRange::Float { min: 0.0, max: 1.5 })
         );
+        // Bounds past every float of 32 bits, on one side: no value of the field within.
+        let (far, farther) = (Bound::Float(1e300), Bound::Float(f64::MAX));
+        assert_eq!(number_range(float, far, farther), None);
+        let (low, lower) = (Bound::Float(-1e300), Bound::Float(f64::MIN));
+        assert_eq!(number_range(float, lower, low), None);
+        let wide = ValueKind::Float { bits: 64 };
+        assert!(number_range(wide, far, farther).is_some());
+        assert!(number_range(float, lower, farther).is_some());
         // Not a number: no bounds.
         assert_eq!(
             number_range(ValueKind::Composite, Bound::Int(0), Bound::Int(9)),
@@ -519,14 +541,16 @@ mod tests {
             number_kind(ValueKind::Text, <String as Reflected>::TYPE_DESC),
             ValueKind::Text
         );
-        assert!(takes_length(ValueKind::Text, ValueKind::Text));
+        assert!(takes_length(<String as Reflected>::HELD_KIND));
+        assert!(takes_length(<Vec<bool> as Reflected>::HELD_KIND));
+        assert!(takes_length(<Option<String> as Reflected>::HELD_KIND));
+        // Past every optional value, the list itself, whatever its items.
+        assert!(takes_length(<Option<Vec<u32>> as Reflected>::HELD_KIND));
         assert!(takes_length(
-            ValueKind::List { fixed: None },
-            ValueKind::Bool
+            <Option<Option<Vec<u32>>> as Reflected>::HELD_KIND
         ));
-        assert!(takes_length(ValueKind::Optional, ValueKind::Text));
-        assert!(!takes_length(ValueKind::Composite, ValueKind::Composite));
-        assert!(!takes_length(ValueKind::Optional, ValueKind::Bool));
+        assert!(!takes_length(ValueKind::Composite));
+        assert!(!takes_length(<Option<bool> as Reflected>::HELD_KIND));
         assert!(takes_pattern(ValueKind::Text));
         assert!(!takes_pattern(ValueKind::Composite));
     }

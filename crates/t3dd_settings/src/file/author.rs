@@ -783,7 +783,7 @@ pub fn parse_settings_file(
             return parsed;
         }
     };
-    let values = ValueReader::new(index);
+    let values = ValueReader::of_many(index, own);
     let max_depth = index.max_value_depth() + LIMIT_DEPTH;
     let mut reading = AuthorReading {
         lines,

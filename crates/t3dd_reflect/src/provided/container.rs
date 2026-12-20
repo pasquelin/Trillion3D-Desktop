@@ -3,14 +3,41 @@
 //! (`Reflected::starting`), unboxed.
 
 use super::resize_fixed;
-use crate::desc::{FieldDesc, TypeDesc, ValueKind};
+use crate::desc::{FieldDesc, TypeDesc, ValueKind, copies_freely, holds_no_heap};
 use crate::error::ReflectError;
-use crate::reflect::{Reflect, Reflected, boxed_default, value_as};
+use crate::reflect::{Reflect, Reflected, boxed_default, check_copy, heap_bytes_of, value_as};
 use crate::visit::ValueVisitor;
+
+/// Checks the copy of each of `theirs` onto the item of `mine` at its place, or its making past
+/// the end of `mine`. Costs nothing for items whose copy is never refused. An item of a type
+/// without a starting value is made to know it: only its type says what it is made from
+/// (`Reflected::from_reflected`).
+fn check_items<T: Reflected>(theirs: &[T], mine: &[T]) -> Result<(), ReflectError> {
+    for (at, item) in theirs.iter().enumerate() {
+        match mine.get(at) {
+            Some(_) if const { copies_freely(T::TYPE_DESC) } => {}
+            None if T::TYPE_DESC.default_value.is_none() => {
+                T::from_reflected(item).ok_or(ReflectError::NoDefault)?;
+            }
+            target => check_copy(item, target.map(|target| target as &dyn Reflect))?,
+        }
+    }
+    Ok(())
+}
+
+/// The bytes the items of a list hold beyond their own size.
+fn items_heap_bytes<T: Reflected>(items: &[T]) -> usize {
+    if const { holds_no_heap(T::TYPE_DESC) } {
+        return 0;
+    }
+    items.iter().map(|item| heap_bytes_of(item)).sum()
+}
 
 impl<T: Reflected> Reflected for Option<T> {
     const VALUE_KIND: ValueKind = ValueKind::Optional;
     const ITEM_KIND: ValueKind = T::ITEM_KIND;
+    const NUMBER_KIND: ValueKind = T::NUMBER_KIND;
+    const HELD_KIND: ValueKind = T::HELD_KIND;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
         core::any::TypeId::of::<Self>(),
         "std.option",
@@ -44,7 +71,8 @@ impl<T: Reflected> Reflect for Option<T> {
     }
 
     /// From an optional value of the same type, or from a value for the inside (of its
-    /// type, or of the type that carries its kind), which fills an empty one.
+    /// type, or of the type that carries its kind), which fills an empty one. Refused, it is
+    /// left as it was: a value copied in place is checked whole first.
     fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
         let (inside, missing) = match value_as::<Self>(other) {
             Some(None) => {
@@ -55,12 +83,28 @@ impl<T: Reflected> Reflect for Option<T> {
             None => (other, ReflectError::TypeMismatch),
         };
         match self {
-            Some(value) => value.set_from(inside),
+            Some(value) => {
+                if !const { copies_freely(T::TYPE_DESC) }
+                    && let Some(theirs) = value_as::<T>(inside)
+                {
+                    check_copy(theirs, Some(&*value))?;
+                }
+                value.set_from(inside)
+            }
             None => {
                 *self = Some(T::from_reflected(inside).ok_or(missing)?);
                 Ok(())
             }
         }
+    }
+
+    fn check_copy(&self, onto: Option<&dyn Reflect>) -> Result<(), ReflectError> {
+        let mine = onto.and_then(value_as::<Self>);
+        check_items(self.as_slice(), mine.map_or(&[], |mine| mine.as_slice()))
+    }
+
+    fn heap_bytes(&self) -> usize {
+        items_heap_bytes(self.as_slice())
     }
 
     fn visit(&self, visitor: &mut dyn ValueVisitor) {
@@ -88,6 +132,7 @@ impl<T: Reflected> Reflect for Option<T> {
 impl<T: Reflected> Reflected for Vec<T> {
     const VALUE_KIND: ValueKind = ValueKind::List { fixed: None };
     const ITEM_KIND: ValueKind = T::ITEM_KIND;
+    const NUMBER_KIND: ValueKind = T::NUMBER_KIND;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
         core::any::TypeId::of::<Self>(),
         "std.list",
@@ -114,14 +159,17 @@ impl<T: Reflected> Reflect for Vec<T> {
         self.get_mut(index).map(|item| item as &mut dyn Reflect)
     }
 
-    /// From a list of the same type: the items past the length of this one are made first,
-    /// at its end, and an item that cannot be made leaves the list as it was; then the list
-    /// is cut to the length of `other`, and the items both have are assigned in place, their
-    /// buffers kept. A list of items without a starting value copies as long as it does not
-    /// grow.
+    /// From a list of the same type, all or nothing: the copy of each item both have is
+    /// checked first, then the items past the length of this one are made, at its end, cut off
+    /// again when one cannot be; then the list is cut to the length of `other`, and the items
+    /// both have are assigned in place, their buffers kept. A list of items without a starting
+    /// value copies as long as it does not grow.
     fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
         let other = value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
         let kept = self.len().min(other.len());
+        if !const { copies_freely(T::TYPE_DESC) } {
+            check_items(&other[..kept], self)?;
+        }
         if let Some(added) = other.get(self.len()..) {
             self.reserve(added.len());
             for theirs in added {
@@ -137,6 +185,15 @@ impl<T: Reflected> Reflect for Vec<T> {
             mine.set_from(theirs)?;
         }
         Ok(())
+    }
+
+    fn check_copy(&self, onto: Option<&dyn Reflect>) -> Result<(), ReflectError> {
+        let mine = onto.and_then(value_as::<Self>);
+        check_items(self.as_slice(), mine.map_or(&[], |mine| mine.as_slice()))
+    }
+
+    fn heap_bytes(&self) -> usize {
+        self.capacity() * size_of::<T>() + items_heap_bytes(self)
     }
 
     fn visit(&self, visitor: &mut dyn ValueVisitor) {
@@ -180,6 +237,7 @@ impl<T: Reflected + Default, const N: usize> Reflected for [T; N] {
         fixed: Some(t3dd_base::saturated_u32(N)),
     };
     const ITEM_KIND: ValueKind = T::ITEM_KIND;
+    const NUMBER_KIND: ValueKind = T::NUMBER_KIND;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
         core::any::TypeId::of::<Self>(),
         "std.array",
@@ -206,20 +264,24 @@ impl<T: Reflected + Default, const N: usize> Reflect for [T; N] {
         self.get_mut(index).map(|item| item as &mut dyn Reflect)
     }
 
-    /// From an array of the same type: every item made first, on the stack, then each one
-    /// replaced; an item that cannot be made leaves the array as it was.
+    /// From an array of the same type, all or nothing: the copy of every item is checked
+    /// first, then each is assigned in place, its buffers kept.
     fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
         let other = value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
-        let made: [Option<T>; N] = core::array::from_fn(|at| T::from_reflected(&other[at]));
-        if made.iter().any(Option::is_none) {
-            return Err(ReflectError::NoDefault);
-        }
-        for (mine, made) in self.iter_mut().zip(made) {
-            if let Some(made) = made {
-                *mine = made;
-            }
+        check_items(other, self)?;
+        for (mine, theirs) in self.iter_mut().zip(other) {
+            mine.set_from(theirs)?;
         }
         Ok(())
+    }
+
+    fn check_copy(&self, onto: Option<&dyn Reflect>) -> Result<(), ReflectError> {
+        let mine = onto.and_then(value_as::<Self>);
+        check_items(self.as_slice(), mine.map_or(&[], |mine| mine.as_slice()))
+    }
+
+    fn heap_bytes(&self) -> usize {
+        items_heap_bytes(self)
     }
 
     fn visit(&self, visitor: &mut dyn ValueVisitor) {

@@ -223,8 +223,11 @@ impl NumericRange {
         }
     }
 
-    /// The values within both `self` and `other`, of the same kind of number. Bounds of two
-    /// kinds of number (never declared on one value) keep `other`, the inner one.
+    /// The values within both `self` and `other`. Two ranges of one kind meet in that kind.
+    /// A signed and an unsigned range meet exactly, as signed when their common bounds fit,
+    /// else as unsigned. A range of floats and one of integers meet as floats, the integer
+    /// bounds taken at their nearest float, as `contains_float` compares them. Ranges with no
+    /// value in common give a range with `min` above `max`, which holds no value.
     pub fn intersect(self, other: Self) -> Self {
         match (self, other) {
             (
@@ -257,17 +260,67 @@ impl NumericRange {
                 min: min.max(low),
                 max: max.min(high),
             },
-            (_, inner) => inner,
+            (
+                Self::Signed { min, max },
+                Self::Unsigned {
+                    min: low,
+                    max: high,
+                },
+            )
+            | (
+                Self::Unsigned {
+                    min: low,
+                    max: high,
+                },
+                Self::Signed { min, max },
+            ) => Self::signed_and_unsigned(min, max, low, high),
+            (Self::Float { .. }, integers) => self.intersect(integers.as_floats()),
+            (integers, Self::Float { .. }) => integers.as_floats().intersect(other),
+        }
+    }
+
+    /// The meeting of the signed range `min..=max` and the unsigned range `low..=high`.
+    fn signed_and_unsigned(min: i64, max: i64, low: u64, high: u64) -> Self {
+        // The common values are at least `low` (never below 0) and at most `max` (never past
+        // i64::MAX): when `low` fits a signed integer, both bounds do.
+        match i64::try_from(low) {
+            Ok(low) => Self::Signed {
+                min: min.max(low),
+                max: max.min(i64::try_from(high).unwrap_or(i64::MAX)),
+            },
+            // `low` past every signed value: nothing in common.
+            Err(_) => Self::Unsigned {
+                min: low,
+                max: u64::try_from(max).unwrap_or(0).min(high),
+            },
+        }
+    }
+
+    /// The bounds of a range, each at its nearest float.
+    fn as_floats(self) -> Self {
+        match self {
+            Self::Signed { min, max } => Self::Float {
+                min: nearest_float_of_signed(min),
+                max: nearest_float_of_signed(max),
+            },
+            Self::Unsigned { min, max } => Self::Float {
+                min: nearest_float_of_unsigned(min),
+                max: nearest_float_of_unsigned(max),
+            },
+            floats => floats,
         }
     }
 
     /// The bounds of a float, each rounded to the nearest 32-bit float: what a value
-    /// narrowed to 32 bits is compared to. Bounds of integers stay as they are.
+    /// narrowed to 32 bits is compared to. A finite bound past the 32-bit floats never
+    /// admits an infinity: it stays at the greatest of them on the side that admits them all,
+    /// and leaves a range without a value (`min` above `max`) on the other. Bounds of integers
+    /// stay as they are.
     pub fn narrowed_to_f32(self) -> Self {
         match self {
             Self::Float { min, max } => Self::Float {
-                min: f64::from(narrow_to_f32(min)),
-                max: f64::from(narrow_to_f32(max)),
+                min: narrow_least(min),
+                max: -narrow_least(-max),
             },
             integers => integers,
         }
@@ -311,6 +364,18 @@ impl NumericRange {
 /// and that a JSON number keeps in most clients: 2⁵³ (the rule of the 64-bit integers of the
 /// commands).
 pub const EXACT_JSON_INTEGER: i64 = 1 << f64::MANTISSA_DIGITS;
+
+/// The least bound of a range, rounded to the nearest float of 32 bits; a finite one below them
+/// all, at the least of them. One above them all rounds to the infinity, above any finite
+/// greatest bound. The greatest bound is the least of the opposite values.
+fn narrow_least(bound: f64) -> f64 {
+    let narrow = f64::from(narrow_to_f32(bound));
+    if bound.is_finite() {
+        narrow.max(f64::from(f32::MIN))
+    } else {
+        narrow
+    }
+}
 
 /// A float of 64 bits rounded to the nearest of 32 bits; past their range, an infinity.
 pub(crate) fn narrow_to_f32(value: f64) -> f32 {
@@ -913,6 +978,72 @@ impl WalkedFrom<'_> {
     }
 }
 
+/// Whether a value of the type copied over another of the type is never refused, as its
+/// descriptor alone tells at compile time: scalars, at most in lists and optional values, at
+/// most in the fields of one composite. `false` when only the values tell. The descriptors of
+/// the fields are not entered: a type that holds itself has an answer.
+pub(crate) const fn copies_freely(desc: &TypeDesc) -> bool {
+    match desc.kind {
+        TypeKind::Opaque | TypeKind::Struct | TypeKind::Tuple => every_field(desc.fields, COPIES),
+        // A variant may be made anew, a field the reflection skips with it.
+        TypeKind::Enum => !desc.skips_fields && every_variant_field(desc.variants, COPIES),
+    }
+}
+
+/// Whether a value of the type holds no memory beyond its own size, as its descriptor alone
+/// tells at compile time: scalars that are no text, alone or in the fields of one composite.
+pub(crate) const fn holds_no_heap(desc: &TypeDesc) -> bool {
+    match desc.kind {
+        TypeKind::Opaque => is_flat(desc.value_kind),
+        TypeKind::Struct | TypeKind::Tuple => !desc.skips_fields && every_field(desc.fields, FLAT),
+        TypeKind::Enum => !desc.skips_fields && every_variant_field(desc.variants, FLAT),
+    }
+}
+
+/// What `every_field` asks of each field: that its copy is never refused.
+const COPIES: bool = true;
+/// What `every_field` asks of each field: that it holds no memory of its own.
+const FLAT: bool = false;
+
+/// Whether each of `fields` copies freely (`COPIES`), or holds no memory (`FLAT`).
+const fn every_field(fields: &[FieldDesc], asked: bool) -> bool {
+    let mut rest = fields;
+    while let [field, others @ ..] = rest {
+        let kept = if asked {
+            is_whole(field.item_kind)
+        } else {
+            is_flat(field.value_kind)
+        };
+        if !kept {
+            return false;
+        }
+        rest = others;
+    }
+    true
+}
+
+/// `every_field` of each of `variants`.
+const fn every_variant_field(variants: &[VariantDesc], asked: bool) -> bool {
+    let mut rest = variants;
+    while let [variant, others @ ..] = rest {
+        if !every_field(variant.fields, asked) {
+            return false;
+        }
+        rest = others;
+    }
+    true
+}
+
+/// Whether a value of `kind` is copied whole, from itself alone.
+const fn is_whole(kind: ValueKind) -> bool {
+    kind.is_scalar() || matches!(kind, ValueKind::WorldPosition)
+}
+
+/// Whether a value of `kind` is whole and holds no memory of its own: every one but a text.
+const fn is_flat(kind: ValueKind) -> bool {
+    is_whole(kind) && !matches!(kind, ValueKind::Text | ValueKind::TextKey)
+}
+
 /// `TypeDesc::assigns_whole` of `desc`, met `depth` types down, under the types `from`: no for
 /// a type already on the walk (a type that holds itself), and past `ASSIGN_WALK_DEPTH`.
 fn assigns_whole_at(desc: &TypeDesc, depth: u32, from: Option<&WalkedFrom<'_>>) -> bool {
@@ -1037,6 +1168,63 @@ mod tests {
         };
         assert_eq!((min, max), (f64::from(0.1f32), f64::from(0.7f32)));
         assert_eq!(outer.narrowed_to_f32(), outer);
+        // Finite bounds past the 32-bit floats stay finite: no infinity is within them.
+        let widest = NumericRange::Float {
+            min: f64::MIN,
+            max: f64::MAX,
+        }
+        .narrowed_to_f32();
+        assert!(!widest.contains_float(f64::INFINITY));
+        assert!(!widest.contains_float(f64::NEG_INFINITY));
+        assert!(widest.contains_float(f64::from(f32::MAX)));
+        // Past every float of 32 bits, on one side: no value is within, the greatest neither.
+        for (min, max) in [(1e300, f64::MAX), (f64::MIN, -1e300)] {
+            let none = NumericRange::Float { min, max }.narrowed_to_f32();
+            for value in [f32::MAX, f32::MIN, 0.0, f32::INFINITY, f32::NEG_INFINITY] {
+                assert!(
+                    !none.contains_float(f64::from(value)),
+                    "{value} in {none:?}"
+                );
+            }
+        }
+        // Infinite bounds stay infinite.
+        let open = NumericRange::Float {
+            min: f64::NEG_INFINITY,
+            max: f64::INFINITY,
+        };
+        assert_eq!(open.narrowed_to_f32(), open);
+    }
+
+    #[test]
+    fn ranges_of_two_kinds_keep_both_bounds() {
+        let signed = NumericRange::Signed { min: -5, max: 5 };
+        let float = NumericRange::Float {
+            min: 0.5,
+            max: 100.0,
+        };
+        let unsigned = NumericRange::Unsigned { min: 3, max: 50 };
+        for (outer, inner) in [(signed, float), (float, signed)] {
+            let both = outer.intersect(inner);
+            assert_eq!(both, NumericRange::Float { min: 0.5, max: 5.0 });
+            assert!(!both.contains_float(50.0) && !both.contains_float(0.0));
+            assert!(both.contains_float(2.0));
+        }
+        for (outer, inner) in [(signed, unsigned), (unsigned, signed)] {
+            assert_eq!(
+                outer.intersect(inner),
+                NumericRange::Signed { min: 3, max: 5 }
+            );
+        }
+        // Past every signed value: nothing in common, and nothing within.
+        let high = NumericRange::Unsigned {
+            min: u64::MAX - 1,
+            max: u64::MAX,
+        };
+        let none = signed.intersect(high);
+        assert!(!none.contains_unsigned(u64::MAX) && !none.contains_signed(0));
+        // Disjoint ranges of one kind: nothing within.
+        let apart = signed.intersect(NumericRange::Signed { min: 20, max: 30 });
+        assert!(!(-5..=30).any(|value| apart.contains_signed(value)));
     }
 
     #[test]

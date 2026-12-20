@@ -129,7 +129,7 @@ pub fn read_command_line(
     own: &RegistrySettings,
 ) -> CommandLineRead {
     let mut read = CommandLineRead::default();
-    let mut values = ValueReader::new(index);
+    let mut values = ValueReader::of_many(index, own);
     let mut at = 0;
     while at < arguments.len() {
         let rank = t3dd_base::saturated_u32(at);
