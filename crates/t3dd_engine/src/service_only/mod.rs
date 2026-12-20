@@ -340,7 +340,7 @@ pub(crate) struct FacadeTrack {
 /// steps before the one waited for, where nothing is due, need no lot.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct StepWait {
-    /// When the last lot began, and the step it was.
+    /// When the step of the last lot began, and that step.
     from: (Nanos, u64),
     /// The step waited for, after that of the last lot.
     until: u64,
@@ -349,7 +349,7 @@ pub(crate) struct StepWait {
 }
 
 impl StepWait {
-    /// The wait, from a lot that began at `began` as the step `tick`, for the step `dated` of the
+    /// The wait, from the step `tick` that began at `began`, for the step `dated` of the
     /// nearest action: the next step when none is known (an action dated by an instant) or when it
     /// is come already.
     fn new(began: Nanos, tick: u64, dated: Option<TickIndex>, step: NanoDuration) -> Self {
@@ -368,12 +368,24 @@ impl StepWait {
         self.from.0.saturating_add(NanoDuration(wait))
     }
 
-    /// The step a lot that begins at `now` is: the steps gone by are counted, never past the one
-    /// waited for, so that no action is late; the one after the last lot at the least.
-    fn tick_at(&self, now: Nanos) -> u64 {
+    /// When the step of a lot that begins at `now` began, and that step: the steps gone by are
+    /// counted, never past the one waited for, so that no action is late; the one after the last
+    /// lot at the least. A lot that comes within a step keeps the beginning of that step, so that
+    /// no lot puts the date off; one that begins a step early, or a whole step late, begins its own.
+    fn step_at(&self, now: Nanos) -> (Nanos, u64) {
         let gone = now.0.saturating_sub(self.from.0.0);
-        let steps = gone.checked_div(self.step.0).unwrap_or(0);
-        self.from.1.saturating_add(steps.max(1)).min(self.until)
+        let steps = gone
+            .checked_div(self.step.0)
+            .unwrap_or(0)
+            .min(self.until.saturating_sub(self.from.1));
+        let tick = self.from.1.saturating_add(steps.max(1));
+        let into = gone.saturating_sub(self.step.0.saturating_mul(steps));
+        let began = if steps > 0 && into < self.step.0 {
+            Nanos(now.0.saturating_sub(into))
+        } else {
+            now
+        };
+        (began, tick)
     }
 }
 
@@ -497,8 +509,9 @@ impl ServiceOnlyLoop {
         t3dd_journal::disarm_idle_wake();
         let now = self.clock.now();
         let deadline = now.saturating_add(self.lot_budget);
+        let mut step_began = now;
         if let Some(wait) = self.next_step.take() {
-            self.tick = wait.tick_at(now);
+            (step_began, self.tick) = wait.step_at(now);
         }
         let service = &mut self.lent.service;
         service.begin_lot(now, &self.commands);
@@ -526,7 +539,7 @@ impl ServiceOnlyLoop {
                 // only by the wakes of other work. The steps before it run no lot.
                 self.next_step = (track.commands.dated() > 0).then(|| {
                     let dated = track.commands.next_dated_step();
-                    StepWait::new(now, self.tick, dated, self.lot_budget)
+                    StepWait::new(step_began, self.tick, dated, self.lot_budget)
                 });
                 boundary.applied
             }
@@ -780,10 +793,10 @@ impl ServiceOnlyLoop {
     }
 
     /// When the loop has work next, `None` when it has none until a wake: among them, when the
-    /// facade holds the main track, the step of the nearest game action that waits for its date, and the
-    /// due by which a lot lets `engine.stop` pass calls stuck
-    /// before it (`Registry::stop_due`). When the program holds it, that due is no due of a lot:
-    /// the sleep reads it (`sleep_due`), and its end wakes the track of the program.
+    /// facade holds the main track, the step of the nearest game action that waits for its date,
+    /// and the due by which a lot lets `engine.stop` pass calls stuck before it
+    /// (`Registry::stop_due`). When the program holds it, that due is no due of a lot: the sleep
+    /// reads it (`sleep_due`), and its end wakes the track of the program.
     pub fn next_due(&self) -> Option<Nanos> {
         let stop_passes = self
             .facade_track

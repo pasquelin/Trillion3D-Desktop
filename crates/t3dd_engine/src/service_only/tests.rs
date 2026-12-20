@@ -1051,11 +1051,26 @@ fn a_lot_before_the_date_counts_the_steps_gone_by() {
     let step = NanoDuration(10);
     let wait = StepWait::new(Nanos(100), 7, Some(TickIndex(12)), step);
     assert_eq!(wait.due(), Nanos(150));
-    assert_eq!(wait.tick_at(Nanos(101)), 8, "a step at the least");
-    assert_eq!(wait.tick_at(Nanos(130)), 10);
-    let again = StepWait::new(Nanos(130), 10, Some(TickIndex(12)), step);
-    assert_eq!(again.due(), wait.due(), "never put off");
-    assert_eq!(wait.tick_at(Nanos(900)), 12, "never past it");
+    assert_eq!(
+        wait.step_at(Nanos(101)),
+        (Nanos(101), 8),
+        "a step at the least"
+    );
+    // Lots that each come in the middle of a step never add the parts of steps gone by (fault
+    // planted: each wait counted from the lot).
+    let mut again = wait;
+    for now in [Nanos(119), Nanos(138)] {
+        let (began, tick) = again.step_at(now);
+        again = StepWait::new(began, tick, Some(TickIndex(12)), step);
+        assert_eq!(again.due(), wait.due(), "never put off");
+    }
+    assert_eq!(again.from, (Nanos(130), 10));
+    assert_eq!(wait.step_at(Nanos(153)), (Nanos(150), 12), "at its step");
+    assert_eq!(
+        wait.step_at(Nanos(900)),
+        (Nanos(900), 12),
+        "never past it, the time lost never counted"
+    );
     // Dated by an instant, or come already: the next step.
     for dated in [None, Some(TickIndex(5))] {
         let next = StepWait::new(Nanos(100), 7, dated, step);
