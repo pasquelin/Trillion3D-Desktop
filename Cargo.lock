@@ -196,6 +196,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
  "serde_json",
+ "toml_parser",
 ]
 
 [[package]]
@@ -499,7 +500,6 @@ dependencies = [
  "proc-macro2",
  "serde_json",
  "syn 3.0.10",
- "toml_parser",
 ]
 
 [[package]]

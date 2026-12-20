@@ -10,6 +10,8 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::toml_document::Document;
+
 /// Fixed (format of Cargo): the tables and the keys of a configuration that change what a build
 /// compiles.
 const CHANGING_TABLES: &[&str] = &[
@@ -134,11 +136,11 @@ pub(crate) fn outside_configurations(root: &Path, home: Option<&Path>) -> Vec<St
                 }
                 CargoConfigurationPlace::CargoHome => format!("${CARGO_HOME_VARIABLE}"),
             };
-            let said = match fs::read_to_string(&file.path) {
-                Ok(text) => changing_keys(&text)
-                    .into_iter()
-                    .collect::<Vec<_>>()
-                    .join(", "),
+            let keys = fs::read_to_string(&file.path)
+                .map_err(|e| e.to_string())
+                .and_then(|text| changing_keys(&text));
+            let said = match keys {
+                Ok(keys) => keys.into_iter().collect::<Vec<_>>().join(", "),
                 Err(e) => format!("cannot be read ({e})"),
             };
             (!said.is_empty()).then(|| format!("{place}/{}: {said}", file.name))
@@ -148,12 +150,18 @@ pub(crate) fn outside_configurations(root: &Path, home: Option<&Path>) -> Vec<St
 
 /// The keys of the configuration `text` that change a build, each with its table; `patch` alone for
 /// what is under it, which names the address of a source, maybe a private one.
-fn changing_keys(text: &str) -> BTreeSet<String> {
-    entries(text)
-        .into_iter()
-        .filter_map(|(key, _)| {
-            let table = key.split('.').next().unwrap_or_default();
-            let table = table.trim_matches(['"', '\'', ' ']);
+///
+/// # Errors
+///
+/// `text` is not TOML: where, and why.
+fn changing_keys(text: &str) -> Result<BTreeSet<String>, String> {
+    let document = Document::read(text).map_err(|e| e.to_string())?;
+    Ok(document
+        .entries
+        .iter()
+        .filter_map(|entry| {
+            let table = entry.path.first()?.as_str();
+            let key = written_key(&entry.path);
             if !CHANGING_TABLES.contains(&table) || PLACING_KEYS.contains(&key.as_str()) {
                 None
             } else if table == PATCH_TABLE {
@@ -162,58 +170,29 @@ fn changing_keys(text: &str) -> BTreeSet<String> {
                 Some(key)
             }
         })
-        .collect()
+        .collect())
 }
 
-/// Each key the configuration of Cargo `text` sets, with its table, as written
-/// (`target.'cfg(unix)'.rustflags`), and its value, over several lines or not, without the comments:
-/// the one reading of a configuration for the benches.
-pub(crate) fn entries(text: &str) -> Vec<(String, String)> {
-    let mut found: Vec<(String, String)> = Vec::new();
-    let mut table = String::new();
-    // How many brackets of the last value are still open: the lines up to its end are its own.
-    let mut open = 0_i64;
-    for line in text.lines() {
-        let (line, brackets) = read_line(line);
-        if open > 0 {
-            open += brackets;
-            if let Some((_, value)) = found.last_mut() {
-                value.push_str(line);
+/// The key `path`, with its tables, in the one form a text says it, whatever form the file wrote it
+/// in: a part that TOML does not take bare is between quotes (`target.'cfg(unix)'.rustflags`).
+fn written_key(path: &[String]) -> String {
+    let parts: Vec<String> = path
+        .iter()
+        .map(|part| {
+            let bare = !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
+            if bare {
+                part.clone()
+            } else if part.contains('\'') || part.contains(char::is_control) {
+                format!("{part:?}")
+            } else {
+                format!("'{part}'")
             }
-            continue;
-        }
-        let header = line
-            .strip_prefix('[')
-            .and_then(|rest| rest.strip_suffix(']'))
-            .filter(|_| brackets == 0);
-        if let Some(header) = header {
-            // `[[name]]`, a list of tables, is read as `[name]`.
-            table = header.trim_matches(['[', ']', ' ']).to_owned() + ".";
-        } else if let Some((key, value)) = line.split_once('=') {
-            open = brackets;
-            found.push((format!("{table}{}", key.trim()), value.trim().to_owned()));
-        }
-    }
-    found
-}
-
-/// A line without its comment nor the spaces around it, and the brackets it opens less those it
-/// closes, both read outside the texts between quotes.
-fn read_line(line: &str) -> (&str, i64) {
-    let mut quote = None;
-    let mut brackets = 0;
-    for (at, c) in line.char_indices() {
-        match (quote, c) {
-            (Some(open), _) if open == c => quote = None,
-            (Some(_), _) => {}
-            (None, '"' | '\'') => quote = Some(c),
-            (None, '#') => return (line[..at].trim(), brackets),
-            (None, '[' | '{') => brackets += 1,
-            (None, ']' | '}') => brackets -= 1,
-            (None, _) => {}
-        }
-    }
-    (line.trim(), brackets)
+        })
+        .collect();
+    parts.join(".")
 }
 
 #[cfg(test)]
@@ -222,7 +201,10 @@ mod tests {
     use crate::test_support::TestFolder;
 
     fn keys(text: &str) -> Vec<String> {
-        changing_keys(text).into_iter().collect()
+        changing_keys(text)
+            .unwrap_or_else(|e| panic!("{e}: {text}"))
+            .into_iter()
+            .collect()
     }
 
     #[test]
@@ -246,7 +228,7 @@ mod tests {
             [
                 "build.rustc-wrapper",
                 "paths",
-                "profile.release.package.\"*\".opt-level"
+                "profile.release.package.'*'.opt-level"
             ]
         );
         assert!(keys("[term]\ncolor = \"always\"\n").is_empty());
@@ -255,6 +237,22 @@ mod tests {
             keys("[patch.\"https://private.invalid/x\"]\na = { path = \"b\" }"),
             ["patch"]
         );
+    }
+
+    /// A key is found in every form TOML gives it, an `=` in the name of a table or an inline table
+    /// included, and said in one form; a text that is not TOML is said, never read as empty.
+    #[test]
+    fn every_form_of_a_key_that_changes_a_build_is_found() {
+        let condition = "target.'cfg(target_os = \"macos\")'.rustflags";
+        for text in [
+            "[target.'cfg(target_os = \"macos\")']\nrustflags = [\"-g\"]\n",
+            "[target]\n'cfg(target_os = \"macos\")'.rustflags = [\"-g\"]\n",
+            "[target]\n'cfg(target_os = \"macos\")' = { rustflags = [\"-g\"] }\n",
+            "target = { \"cfg(target_os = \\\"macos\\\")\" = { rustflags = \"-g\" } }\n",
+        ] {
+            assert_eq!(keys(text), [condition], "{text}");
+        }
+        assert!(changing_keys("[build\nrustc = \"other\"\n").is_err_and(|e| e.contains("line 1")));
     }
 
     #[test]

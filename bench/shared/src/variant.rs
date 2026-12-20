@@ -54,9 +54,25 @@ pub fn variant_name(published: &str, parts: &[String]) -> String {
     format!("{stem}-{}{EXTENSION}", parts.join("-"))
 }
 
+/// What a choice among the names `all` (the parts, the builds, the transports of a bench) adds to
+/// the name of its result: nothing when `chosen` takes them all, in any order; otherwise those it
+/// takes, in the order of `all`, joined by dashes: a measure of a part never takes the name of the
+/// whole.
+pub fn chosen_part(all: &[&str], chosen: &dyn Fn(&str) -> bool) -> Option<String> {
+    let taken: Vec<&str> = all.iter().copied().filter(|name| chosen(name)).collect();
+    (taken.len() < all.len()).then(|| taken.join("-"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_choice_of_some_names_is_said_and_the_whole_is_not() {
+        let part = |chosen: &[&str]| chosen_part(&["a", "b", "c"], &|name| chosen.contains(&name));
+        assert_eq!(part(&["c", "a", "b"]), None);
+        assert_eq!(part(&["c", "a"]).as_deref(), Some("a-c"));
+    }
 
     #[test]
     fn a_variant_adds_its_parts_and_the_defaults_keep_the_published_name() {

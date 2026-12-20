@@ -181,7 +181,8 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   guillemets ou non, les commentaires à part, comme le compilateur prend le dernier donné ; à
   défaut de `rustflags` dans cette table, le dernier de `[build]`, que Cargo ne lit qu'alors ;
   `None` quand rien n'en pose ou en pose un vide ; une erreur quand une table
-  `[target.'cfg(…)']` peut décider du niveau, que cette lecture ne juge pas ; la seule lecture
+  `[target.'cfg(…)']`, sous toute forme que TOML lui donne (clé pointée, table en ligne), peut
+  décider du niveau, que cette lecture ne juge pas, ou quand le fichier n'est pas du TOML ; la seule lecture
   du plancher des bancs (`prep-commandes-compilation` pour ses builds `dev`,
   `prep-reglages-formats` pour son programme minimal, à l'hôte lu, `prep-frame-attente` dans un
   essai).
@@ -245,6 +246,9 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   champ ne l'a pas ; aucun lecteur ne le demande. Elle est dite, pas refusée : un arbre de travail
   placé sous le dépôt principal lit aussi la configuration de ce dépôt. La recherche de ces fichiers
   est écrite ici une fois ; `xtask` l'emploie.
+- **Le lecteur TOML** (`toml_document`, sur `toml_parser`) : un document à plat, où toute forme
+  d'une clé est la même clé. Le seul de l'outillage : le contrôle de conformité et `xtask` le
+  prennent ici.
 - **Le nom du résultat complet** (`Bench::full_output`). Une mesure dont les réglages choisissent le
   fichier (une partie, une variante) est refusée (sortie 2) quand `--output` donne le nom du
   résultat complet, par quelque chemin que ce soit, la casse du nom à part.
@@ -256,7 +260,10 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   nom publié après un tiret (`variant_name`) : une remesure ne prend jamais le nom d'un
   résultat publié. Servent : `prep-frame-attente`, `prep-commandes-reveil`,
   `prep-commandes-socket`, `prep-reglages-lecture`, `prep-temps-rationnel` (ses parties et ses
-  réglages de couverture), `prep-pistes`, `prep-commandes-recherche`.
+  réglages de couverture), `prep-pistes`, `prep-commandes-recherche`, `prep-commandes-compilation`,
+  `prep-commandes-mcp-liste`, `prep-memoire`, `prep-ordonnanceur` et `prep-scene-formats`.
+  `chosen_part` dit la partie d'un choix parmi des noms (les parties, les builds, les transports) :
+  rien quand il les prend tous.
 - **Le cadre des bancs à deux bâtis** (`src/pair/`, `bench_runner::pair`), écrit une fois pour
   les bancs qui mesurent des crates du moteur sur une tête contre sa référence : un banc décrit
   ses crates (`Frame::crates`, une ou plusieurs, quand le changement mesuré passe par leurs
@@ -850,7 +857,8 @@ s'en servent.
    un programme laissé par un lancement interrompu, par exemple après un arrêt forcé de la
    commande), si un compilateur ou Cargo tourne (`T3DD_BENCH_COMPILERS`, sauf ceux qui ont
    lancé le banc, et sauf `T3DD_BENCH_ALLOW_COMPILERS=1`), ou si l'arbre de travail a des
-   changements ; lit le commit (`HEAD`) à ce moment, et la dernière entrée de son journal. Des
+   changements ; lit le commit (`HEAD`) à ce moment, et la dernière entrée de son journal qui a
+   changé de commit (`git reset --hard HEAD` ou `git checkout -b` n'en changent pas). Des
    processus que `ps` ne donne pas sont un refus à part (`load_unreadable`), jamais « un autre
    banc tourne ». Un lancement arrêté avant d'avoir rien écrit ne laisse pas de dossier brut vide.
 6. Appelle `build` du banc, fait une pause (`T3DD_BENCH_COOLDOWN_SECONDS`) pour que la puce

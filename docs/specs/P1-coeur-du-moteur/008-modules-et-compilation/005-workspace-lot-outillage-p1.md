@@ -374,7 +374,9 @@ dépendances illisibles qui échoue.
 **Il se porte** (question A1), dans **un paquet à lui, sans dépendance au moteur** :
 `tools/conformity/` (paquet `conformity-check`, membre du workspace hors couches, comme
 `xtask` et `bench-runner` ; pas membre par défaut), une bibliothèque et un binaire. Ses seules
-dépendances sont tierces : `syn`, `toml_parser`, `serde_json` (§15.13). Il ne dépend ni de
+dépendances sont tierces (`syn`, `toml_parser`, `serde_json`, §15.13), avec `bench-runner`, qui
+ne dépend pas non plus du moteur et porte l'unique lecteur TOML de l'outillage et des bancs
+(`bench/shared/src/toml_document.rs`, compté parmi les sources du binaire). Il ne dépend ni de
 `t3dd_command`, ni de `t3dd_settings`, ni d'aucune crate de `crates/`. `xtask` le lie et
 l'expose au registre sous `dev.conformity.check` (`observe` : il ne lit que des fichiers et
 `git ls-files`) ; l'étape `conformity` de `tools/check.sh` lance **son binaire**, pas

@@ -43,6 +43,10 @@ test-support = []
 [dependencies]
 # Pinned without features, as every bench pins it: the features come from `driver`.
 serde_json = "=1.0.154"
+# The configurations of Cargo, and the manifests the tooling checks, read as TOML by the one reader
+# of the tooling (`toml_document`): every form of a key is the same key. Pinned as the workspace
+# pins it, and without its option `simd`: a timed program that times this reader chooses it itself.
+toml_parser = { version = "=1.1.5", default-features = false, features = ["std"] }
 
 # The class of service of a thread read back (`thread_class`), on macOS only: the system of the
 # measuring machine.

@@ -82,6 +82,7 @@ pub mod test_support;
 mod thermal;
 mod thread_class;
 pub mod timing;
+pub mod toml_document;
 mod variables;
 mod variant;
 
@@ -144,7 +145,7 @@ pub use variables::{
     SHELL_PLAIN_PUNCTUATION, VariableTest, changes_a_build, is_build_variable, situates_a_build,
     sort_environment,
 };
-pub use variant::{VariantOutput, variant_name};
+pub use variant::{VariantOutput, chosen_part, variant_name};
 
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
@@ -1635,8 +1636,9 @@ impl Drop for RawFolder {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Head {
     commit: String,
-    /// The last entry of the journal of the head: the commit it took, when, and how; empty in a
-    /// repository that keeps none (`core.logAllRefUpdates` off).
+    /// The last entry of the journal of the head that changed its commit ([`last_move`]): the
+    /// commit it took, when, and how; empty in a repository that keeps none
+    /// (`core.logAllRefUpdates` off).
     last_move: String,
 }
 
@@ -1651,12 +1653,12 @@ impl Head {
                 &[
                     "log",
                     "--walk-reflogs",
-                    "-1",
                     "--format=%H %gd %gs",
                     "--date=unix",
                     "HEAD",
                 ],
             )
+            .map(|journal| last_move(&journal).to_owned())
             .unwrap_or_default(),
         })
     }
@@ -1673,6 +1675,26 @@ impl Head {
             Err(error) => Some(format!("{} then unreadable: {error}", self.commit)),
         }
     }
+}
+
+/// The last entry of `journal` that changed the commit of the head: the entries of its journal, the
+/// newest first, each starting with the commit it took. An entry that took the commit the head
+/// already had (`git reset --hard HEAD`, `git checkout -b`) moved nothing. The oldest entry, with
+/// none before it to compare, is a move; empty without an entry.
+fn last_move(journal: &str) -> &str {
+    fn taken(entry: &str) -> &str {
+        entry.split_once(' ').map_or(entry, |(commit, _)| commit)
+    }
+    let mut entries = journal.lines().peekable();
+    while let Some(entry) = entries.next() {
+        if entries
+            .peek()
+            .is_none_or(|older| taken(older) != taken(entry))
+        {
+            return entry;
+        }
+    }
+    ""
 }
 
 /// The machine side of one run, from the lock to the result: taken by [`main`] around a bench,
@@ -5414,15 +5436,20 @@ mod tests {
             check(&root.join(&full), &part),
             Err(Stop::Usage(m)) if m.contains("name of the whole measure")
         ));
-        let link = root.join("link");
-        assert!(std::os::unix::fs::symlink(&results, &link).is_ok());
-        assert!(check(&link.join("b.json"), &part).is_err());
         assert!(check(&results.join("B.json"), &part).is_err());
         assert!(check(&root.join(&part), &part).is_ok());
         assert!(check(&root.join(&full), &full).is_ok());
         // Two names of one folder are one folder; a folder in another is not the other.
-        let [direct, linked] = [&results, &link].map(|path| resolved(path).map(|r| r.folder));
-        assert!(direct.is_ok_and(|a: PathBuf| linked.is_ok_and(|b: PathBuf| same_folder(&a, &b))));
+        #[cfg(unix)]
+        {
+            let link = root.join("link");
+            assert!(std::os::unix::fs::symlink(&results, &link).is_ok());
+            assert!(check(&link.join("b.json"), &part).is_err());
+            let [direct, linked] = [&results, &link].map(|path| resolved(path).map(|r| r.folder));
+            assert!(
+                direct.is_ok_and(|a: PathBuf| linked.is_ok_and(|b: PathBuf| same_folder(&a, &b)))
+            );
+        }
         assert!(!same_folder(root, &results) && !same_folder(&results, root));
     }
 
@@ -5471,6 +5498,10 @@ mod tests {
             panic!("{start:?}");
         };
         assert_eq!(head.moved(&start), None);
+        // Entries of the journal that keep the commit are no move.
+        git(&["reset", "--quiet", "--hard", "HEAD"]);
+        git(&["checkout", "--quiet", "-b", "other"]);
+        assert_eq!(head.moved(&Head::read(&root)), None);
         git(&["checkout", "--quiet", "--detach", "HEAD~1"]);
         let away = head.moved(&Head::read(&root));
         assert!(away.is_some_and(|said| said.contains(" then ")));
@@ -5481,7 +5512,22 @@ mod tests {
                 .is_some_and(|said| said.contains("taken again")),
             "{back:?}"
         );
+        // Nor do they hide the move made before them.
+        git(&["reset", "--quiet", "--hard", "HEAD"]);
+        assert_eq!(head.moved(&Head::read(&root)), back);
         assert!(head.moved(&Err("gone".to_owned())).is_some());
+    }
+
+    /// The last move is the last entry whose commit is not the one before it; the oldest entry is
+    /// one, and a journal without an entry has none.
+    #[test]
+    fn the_last_move_of_a_journal_changed_the_commit() {
+        assert_eq!(
+            last_move("b 4 reset\nb 3 checkout\na 2 c\nb 1 c"),
+            "b 3 checkout"
+        );
+        assert_eq!(last_move("a 2 reset\na 1 clone"), "a 1 clone");
+        assert_eq!(last_move(""), "");
     }
 
     #[test]

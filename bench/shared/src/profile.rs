@@ -3,6 +3,8 @@
 //! `--config` comes before every file. And, for the tests of a bench, the check that it pins
 //! the profile its manifest writes.
 
+use crate::toml_document::Document;
+
 /// Fixed (format): the release profile of the engine (root `Cargo.toml`, T-BUILD-1), as the
 /// `--config` settings Cargo reads: the keys and the values are what the manifest writes, a copy
 /// that a test of each bench checks against it, not a choice of a bench. A bench gives them to its
@@ -65,31 +67,36 @@ pub const REPOSITORY_CARGO_CONFIG: &str = ".cargo/config.toml";
 ///
 /// # Errors
 ///
-/// A table `[target.'cfg(…)']` decides the level (it sets a `target-cpu`, or gives flags where the
-/// level is the one of `[build]`): Cargo adds its flags for the targets its condition names, which
-/// this reading does not judge.
+/// `config` is not TOML; or a table `[target.'cfg(…)']`, in any form TOML gives it, decides the
+/// level (it sets a `target-cpu`, or gives flags where the level is the one of `[build]`): Cargo
+/// adds its flags for the targets its condition names, which this reading does not judge.
 pub fn floor_cpu(config: &str, target: &str) -> Result<Option<String>, String> {
-    let own = ["", "\"", "'"].map(|quote| format!("target.{quote}{target}{quote}.rustflags"));
+    let document = Document::read(config).map_err(|e| format!("{REPOSITORY_CARGO_CONFIG}: {e}"))?;
     // The flags of each place, `None` where none are given.
-    let (mut of_target, mut of_build, mut of_conditions) = (None, None, None::<String>);
-    for (key, flags) in crate::cargo_configuration::entries(config) {
-        if own.contains(&key) {
-            of_target = Some(flags);
-        } else if key == "build.rustflags" {
-            of_build = Some(flags);
-        } else if key.ends_with(".rustflags")
-            && ["target.'cfg(", "target.\"cfg("]
-                .iter()
-                .any(|head| key.starts_with(head))
-        {
-            of_conditions.get_or_insert_default().push_str(&flags);
+    let (mut of_target, mut of_build, mut of_conditions) = (None, None, None::<Vec<&str>>);
+    for entry in &document.entries {
+        let path: Vec<&str> = entry.path.iter().map(String::as_str).collect();
+        match path.as_slice() {
+            ["target", named, "rustflags"] if *named == target => {
+                of_target = Some(entry.value.texts());
+            }
+            ["build", "rustflags"] => of_build = Some(entry.value.texts()),
+            ["target", named, "rustflags"] if named.starts_with("cfg(") => {
+                of_conditions
+                    .get_or_insert_default()
+                    .extend(entry.value.texts());
+            }
+            _ => {}
         }
     }
-    let level = |flags: &Option<String>| -> Option<String> {
-        let (_, cpu) = flags.as_deref()?.rsplit_once("target-cpu=")?;
-        cpu.split(['"', '\'', ' ', ',', ']'])
-            .next()
-            .map(str::to_owned)
+    // The flags are a list, or one text that holds them all.
+    let level = |flags: &Option<Vec<&str>>| -> Option<String> {
+        let last = |flag: &&str| {
+            flag.rsplit_once("target-cpu=")
+                .map(|(_, cpu)| cpu.to_owned())
+        };
+        let cpu = flags.as_ref()?.iter().rev().find_map(last)?;
+        cpu.split(char::is_whitespace).next().map(str::to_owned)
     };
     let read = level(if of_target.is_some() {
         &of_target
@@ -538,6 +545,19 @@ mod tests {
                          [target.'cfg(all(target_os = \"macos\", unix))']\n\
                          rustflags = [\"-Ctarget-cpu=y\"]\n";
         assert!(super::floor_cpu(of_system, "t").is_err());
+        // So is a condition in the other forms TOML gives it, `=` in its name or an inline table.
+        for condition in [
+            "'cfg(target_os = \"macos\")'.rustflags = [\"-Ctarget-cpu=y\"]",
+            "'cfg(unix)' = { rustflags = [\"-Ctarget-cpu=y\"] }",
+        ] {
+            let config = format!("[target]\n{condition}\nt.rustflags = [\"-Ctarget-cpu=x\"]\n");
+            assert!(super::floor_cpu(&config, "t").is_err(), "{config}");
+        }
+        // The target itself is read in those forms too, its flags a list or one text.
+        let inline = "[target]\nt = { rustflags = \"-C target-cpu=x -g\" }\n";
+        floor_is(inline, "t", Some("x"));
+        // What is not TOML has no floor to read: said, never taken for none.
+        assert!(super::floor_cpu("[target.t\n", "t").is_err());
         // A `#` inside a text starts no comment.
         let hash = "[target.t]\nrustflags = [\"-Clink-arg=#x\", \"-Ctarget-cpu=y\"]\n";
         floor_is(hash, "t", Some("y"));

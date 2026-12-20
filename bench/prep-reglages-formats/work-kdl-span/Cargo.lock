@@ -15,6 +15,7 @@ dependencies = [
  "objc2",
  "objc2-foundation",
  "serde_json",
+ "toml_parser",
 ]
 
 [[package]]
