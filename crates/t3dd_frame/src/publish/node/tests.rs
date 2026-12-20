@@ -1701,6 +1701,40 @@ fn a_slot_out_keeps_its_part_when_a_stage_is_added_before_a_trim() {
     }
 }
 
+/// A lot that goes on in the slot of a late view allocates nothing at its steps: the lanes and
+/// the room of its index were made as it left (`PublishFeed::make_ready`,
+/// `FrameSlot::reserve_steps`).
+#[test]
+fn a_step_during_a_delay_allocates_nothing() {
+    let Ok(account) = t3dd_alloc::declare_account("test.frame.ring_delay") else {
+        panic!("an account");
+    };
+    let mut slot = FrameSlot::new(TrackId::MAIN, 2);
+    let mut reserves = PublishReserves::default();
+    let mut case = t3dd_alloc::FrameBuffer::new(account, 64);
+    let steps = 4;
+    let mut counted = 0;
+    for lot in 0..10 {
+        slot.reserve_steps(steps);
+        reserves.make_ready(&mut slot, steps);
+        let made = t3dd_base::test_support::allocations_of!(|| {
+            for _ in 0..steps {
+                case.recycle();
+                case.push(TransformRecord::default());
+                let reserve = &mut reserves.transforms;
+                let lanes = slot.publication_mut().transforms_mut();
+                lanes.exchange_reserved(&mut case, reserve);
+                reserve.note_step(1, 1, account);
+                assert!(slot.close_tick(crate::clock::SimClock::default()).is_ok());
+            }
+        });
+        // The first lot raises the marks of the reserve.
+        counted += if lot == 0 { 0 } else { made };
+    }
+    assert_eq!(slot.ticks(), 40);
+    assert_eq!(counted, 0);
+}
+
 /// Three backlogs as deep as a slot holds in a ring whose stages show every step, the first read
 /// and its slot free: the launch of the next lot takes its lanes back, and the third, in a slot
 /// already taken, allocates nothing.
@@ -1755,7 +1789,7 @@ fn the_lanes_of_a_backlog_read_serve_another_slot() {
     ring.publish(read, &[]);
     let mut image = Vec::new();
     // In lockstep, so that the stage takes the only slot published.
-    ring.take_for_image_kept(0, true, None, |slot| {
+    ring.take_for_image(0, true, |slot| {
         image.push(slot);
         Ok(())
     });

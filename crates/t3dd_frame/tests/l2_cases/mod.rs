@@ -34,7 +34,7 @@ fn every_step_kept(run_with: fn(&FrameSettings) -> ConductorStatus) -> Result<()
     }
     let settings = FrameSettings {
         track_clock: TrackClockSettings {
-            max_pending_ticks: Some(4),
+            max_pending_ticks: Some(3),
             ..defaults.track_clock
         },
         pipeline_slots: 16,

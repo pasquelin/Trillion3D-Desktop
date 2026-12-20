@@ -292,8 +292,8 @@ const DEEPEST: u64 = 24;
 /// Several backlogs as deep as they may be, one after the other, each in the slots the ring gives
 /// it, the placements and a channel written at every step: no step allocates, the lanes of the
 /// slots read before going back to the reserve; for the phase master alone, which shows every step,
-/// and with a second stage, which may skip, late through all of them: the slots the master read
-/// wait for it uncounted, each with its backlog.
+/// and with a second stage, which may skip, late through all of them: the values of the channel wait
+/// for it, every step, in a room that grew once, off the steps, at the first delay as long.
 #[test]
 fn deep_backlogs_in_a_row_allocate_nothing() {
     for skipping in [false, true] {
@@ -309,16 +309,24 @@ fn deep_backlogs_in_a_row_allocate_nothing() {
                 }
             };
             trial.play(32);
-            let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
-            stall_second(true);
-            for calm in [1, 2, 3, 1, 2, 3] {
-                trial.stall(true);
-                trial.play(DEEPEST);
-                trial.stall(false);
-                trial.play(calm);
+            let delays = |trial: &mut Trial| {
+                stall_second(true);
+                for calm in [1, 2, 3, 1, 2, 3] {
+                    trial.stall(true);
+                    trial.play(DEEPEST);
+                    trial.stall(false);
+                    trial.play(calm);
+                }
+                stall_second(false);
+                trial.play(3);
+            };
+            if skipping {
+                for _ in 0..SLOTS {
+                    delays(&mut trial);
+                }
             }
-            stall_second(false);
-            trial.play(3);
+            let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
+            delays(&mut trial);
             let allocated = window.allocated_bytes();
             if let Some((_, images)) = &second {
                 assert!(images.load(Ordering::Acquire) > 0, "the second stage drew");
@@ -336,7 +344,8 @@ fn deep_backlogs_in_a_row_allocate_nothing() {
 #[test]
 fn slots_away_while_the_marks_rose_allocate_nothing() {
     within_alone(|| {
-        let mut trial = Trial::with_channel(SLOTS, false);
+        // Shown every step: its slots wait one by one.
+        let mut trial = Trial::with_channel(SLOTS, true);
         trial.play(32);
         trial.stall(true);
         trial.play(3);

@@ -1313,8 +1313,8 @@ fn a_view_at_rest_is_not_hidden() {
         );
         let end = quiet + u64::from(hops);
         play(&mut rig, start, 0, end);
-        // A view on news draws only on news: it holds the last jumps at its third image after them.
-        play_images(&mut rig, start, end, &on_news, 3);
+        // A view on news draws only on news: it holds the last jumps at its second image after them.
+        play_images(&mut rig, start, end, &on_news, 2);
         assert_eq!(on_news.rows(), truth);
         assert_eq!(
             master.completes(),
@@ -1691,7 +1691,7 @@ fn a_track_added_after_its_views_keeps_its_complete_publication() {
 
 #[test]
 fn a_view_on_news_at_rest_is_paid_by_a_lot_of_nothing() {
-    // C draws on news: the slots of nothing the lots that carry its debt publish pass it at rest.
+    // C draws on news: the slots of nothing pass it at rest.
     an_apparent_loss_is_paid_by_a_lot_of_nothing(OutputRedraw::OnDemand);
 }
 
@@ -1700,9 +1700,9 @@ fn a_debt_lot_that_publishes_nothing_pays_an_apparent_loss() {
     an_apparent_loss_is_paid_by_a_lot_of_nothing(OutputRedraw::WhileAwake);
 }
 
-/// An apparent loss for C, drawn by `rule`: the complete publication of a view back from hidden,
-/// placed before it. Nothing changes since: the lots that carry its debt publish nothing, and
-/// pay it (`frame.md` amendment 38 point 2 (f)).
+/// C, drawn by `rule`, behind a view back from hidden whose complete publication it reads too.
+/// Nothing changes since: nothing is published again for C, which is late no more (`frame.md`
+/// amendment 38 point 2 (f)).
 fn an_apparent_loss_is_paid_by_a_lot_of_nothing(rule: OutputRedraw) {
     within(move || {
         let hops = 4;

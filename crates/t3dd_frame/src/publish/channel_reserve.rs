@@ -85,6 +85,9 @@ pub(crate) trait ChannelReserve: Any + Send {
     /// Takes back the lanes a free slot keeps past those of a step (`LaneFamily::give_idle_lanes`).
     fn take_idle(&mut self, kept: &mut KeptLane);
 
+    /// Lanes for `steps` more steps in `kept` (`LaneFamily::make_ready`).
+    fn make_ready(&mut self, kept: &mut KeptLane, steps: usize);
+
     /// The end of a step that wrote the channel in `kept`: the marks raised, the lanes made for
     /// `spare_steps` steps and the families of the slots that miss them. Whether the room or the
     /// width of a family moved.
@@ -131,6 +134,13 @@ impl<T: Copy + Send + 'static> ChannelReserve for ChannelReserves<T> {
         if let Some(families) = kept.families_mut::<T>() {
             families.head.give_idle_lanes(&mut self.head);
             families.blocks.give_idle_lanes(&mut self.blocks);
+        }
+    }
+
+    fn make_ready(&mut self, kept: &mut KeptLane, steps: usize) {
+        if let Some(families) = kept.families_mut::<T>() {
+            families.head.make_ready(&mut self.head, steps);
+            families.blocks.make_ready(&mut self.blocks, steps);
         }
     }
 
@@ -283,6 +293,17 @@ impl ChannelsReserve {
                 && let Some(kept) = channels.kept_at_mut(rank)
             {
                 reserve.take_idle(kept);
+            }
+        }
+    }
+
+    /// Lanes for `steps` more steps in each channel `channels` holds (`LaneFamily::make_ready`).
+    pub(crate) fn make_ready(&mut self, channels: &mut SlotChannels, steps: usize) {
+        for (rank, reserve) in self.channels.iter_mut().enumerate() {
+            if let Some(reserve) = reserve
+                && let Some(kept) = channels.kept_at_mut(rank)
+            {
+                reserve.make_ready(kept, steps);
             }
         }
     }

@@ -91,6 +91,10 @@ pub struct TrackLot {
     /// point 4 (d)): node 1 gives it to the publication at the first step of the lot, and
     /// empties it. None in an ordinary lot; kept by a lot without a step for the next one.
     pub(crate) resume: Option<PublishCursor>,
+    /// Where the last two steps of the lot publish from while a view is late, set by the conductor
+    /// at each lot of steps (`FrameRing::late_since`): node 1 gives it to the publication at the
+    /// last step but one, or at the only one, and empties it.
+    pub(crate) rejoin: Option<PublishCursor>,
     /// Set by the conductor on the first lot of steps after the track was resumed from a pause
     /// (`SimTrack::resume`) or woken by the loop (`Rest::wake`): the steps the sleep would have
     /// skipped end there, since either wakes an asleep track (`docs/design/frame.md` amendment
@@ -163,6 +167,7 @@ impl TrackLot {
             service: ServiceLoad::default(),
             boundary,
             resume: None,
+            rejoin: None,
             resumed: false,
             turn_steps: 0,
             images_wanted: None,

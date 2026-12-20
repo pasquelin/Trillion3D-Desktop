@@ -61,66 +61,81 @@ fn tracks_run_concurrently() {
     });
 }
 
+/// A stage that shows every step, stopped, holds the track (`frame.md` amendment 9 point 30): a
+/// stall of five steps is caught up, one of twenty drops time, counted.
 #[test]
 fn output_stall_bounded() {
-    within(|| {
-        // Four steps pending at most, eight of lag before time is dropped: a stall of five
-        // steps is caught up, one of twenty drops time.
-        let settings = FrameSettings {
-            track_clock: TrackClockSettings {
-                max_backlog_ticks: Some(8),
-                max_pending_ticks: Some(4),
-                ..FrameSettings::default().track_clock
-            },
-            ..FrameSettings::default()
-        };
-        let mut rig = Rig::new(2, &settings);
-        let probe = Arc::new(Probe::default());
-        let service = idle_service(&rig.scheduler);
-        let track = rig.add_track("l2.stall", Rate::whole(120), false, &probe, service);
-        let start = rig.conductor.time();
-        let (images, stage) = rig.image_stage(120, start);
-        let stalled = Arc::clone(&stage.stalled);
-        rig.add_stage(MAIN_OUTPUT, stage);
-        let mut step = 0;
-        let mut run = |rig: &mut Rig, count: u64| {
-            rig.play_steps(start, step + 1, count);
-            step += count;
-        };
-        run(&mut rig, 10);
-        let dropped = |rig: &Rig| rig.track_clock(track).dropped().events;
-        let dropped_ticks = |rig: &Rig| rig.track_clock(track).dropped().ticks;
-        stalled.store(true, Ordering::Release);
-        run(&mut rig, 5);
-        stalled.store(false, Ordering::Release);
-        run(&mut rig, 10);
-        assert_eq!(dropped(&rig), 0, "a stall of five steps drops nothing");
-        let played = probe.steps_of(track);
-        assert_eq!(
-            played,
-            (0..played.len() as u64).collect::<Vec<_>>(),
-            "no step lost"
-        );
-        // Every step of the time gone by is played: at 25 periods, the steps 0 to 25.
-        assert_eq!(played.len(), 26, "the steps of the time elapsed");
-        let caught_up = played.len();
-        stalled.store(true, Ordering::Release);
-        run(&mut rig, 20);
-        stalled.store(false, Ordering::Release);
-        run(&mut rig, 10);
-        assert!(dropped(&rig) >= 1, "a stall of twenty steps drops time");
-        let played = probe.steps_of(track);
-        assert!(played.len() > caught_up);
-        // What was not played was dropped, and counted: at 55 periods, 56 steps in all.
-        assert_eq!(played.len() as u64 + dropped_ticks(&rig), 56);
-        assert_eq!(
-            played,
-            (0..played.len() as u64).collect::<Vec<_>>(),
-            "no step played twice"
-        );
-        // No slot ever held more steps than its index was reserved for.
-        assert!(images.images.locked().iter().all(|seen| seen.ticks() <= 4));
-    });
+    within(|| output_stall(true));
+}
+
+/// The phase master, stopped as long, holds no step back and drops no time.
+#[test]
+fn a_late_window_never_holds_the_steps() {
+    within(|| output_stall(false));
+}
+
+/// A stage stopped for five steps, then for twenty; one that shows every step when `every_step`.
+fn output_stall(every_step: bool) {
+    // Four steps pending at most, eight of lag before time is dropped.
+    let settings = FrameSettings {
+        track_clock: TrackClockSettings {
+            max_backlog_ticks: Some(8),
+            max_pending_ticks: Some(4),
+            ..FrameSettings::default().track_clock
+        },
+        ..FrameSettings::default()
+    };
+    let mut rig = Rig::new(2, &settings);
+    let probe = Arc::new(Probe::default());
+    let service = idle_service(&rig.scheduler);
+    let track = rig.add_track("l2.stall", Rate::whole(120), false, &probe, service);
+    let start = rig.conductor.time();
+    let (images, mut stage) = rig.image_stage(120, start);
+    stage.every_step = every_step;
+    let stalled = Arc::clone(&stage.stalled);
+    rig.add_stage(MAIN_OUTPUT, stage);
+    let mut step = 0;
+    let mut run = |rig: &mut Rig, count: u64| {
+        rig.play_steps(start, step + 1, count);
+        step += count;
+    };
+    run(&mut rig, 10);
+    let dropped = |rig: &Rig| rig.track_clock(track).dropped().events;
+    let dropped_ticks = |rig: &Rig| rig.track_clock(track).dropped().ticks;
+    stalled.store(true, Ordering::Release);
+    run(&mut rig, 5);
+    stalled.store(false, Ordering::Release);
+    run(&mut rig, 10);
+    assert_eq!(dropped(&rig), 0, "a stall of five steps drops nothing");
+    let played = probe.steps_of(track);
+    assert_eq!(
+        played,
+        (0..played.len() as u64).collect::<Vec<_>>(),
+        "no step lost"
+    );
+    // Every step of the time gone by is played: at 25 periods, the steps 0 to 25.
+    assert_eq!(played.len(), 26, "the steps of the time elapsed");
+    let caught_up = played.len();
+    stalled.store(true, Ordering::Release);
+    run(&mut rig, 20);
+    stalled.store(false, Ordering::Release);
+    run(&mut rig, 10);
+    assert_eq!(
+        dropped(&rig) >= 1,
+        every_step,
+        "a stall of twenty steps drops time for a stage that shows every step alone"
+    );
+    let played = probe.steps_of(track);
+    assert!(played.len() > caught_up);
+    // What was not played was dropped, and counted: at 55 periods, 56 steps in all.
+    assert_eq!(played.len() as u64 + dropped_ticks(&rig), 56);
+    assert_eq!(
+        played,
+        (0..played.len() as u64).collect::<Vec<_>>(),
+        "no step played twice"
+    );
+    // No slot ever held more steps than its index was reserved for.
+    assert!(images.images.locked().iter().all(|seen| seen.ticks() <= 4));
 }
 
 /// A task that counts nothing: what fills the queues.
@@ -446,7 +461,9 @@ fn refused_image_keeps_its_slots_in_order() {
         let service = idle_service(&rig.scheduler);
         let _track = rig.add_track("l2.ordered", Rate::whole(120), false, &probe, service);
         let start = rig.conductor.time();
-        let (images, stage) = rig.image_stage(60, start);
+        let (images, mut stage) = rig.image_stage(60, start);
+        // Shown every step: its slots wait one by one.
+        stage.every_step = true;
         let stalled = Arc::clone(&stage.stalled);
         stalled.store(true, Ordering::Release);
         rig.add_stage(MAIN_OUTPUT, stage);
@@ -542,13 +559,13 @@ fn two_stages_pass_each_slot_on_and_bound_the_pending_steps() {
         let service = idle_service(&rig.scheduler);
         let track = rig.add_track("l2.two_stages", Rate::whole(120), false, &probe, service);
         let start = rig.conductor.time();
-        let (main_images, _) = rig.add_image_stage(MAIN_OUTPUT, 120, start);
+        let (main_images, main) = rig.add_image_stage(MAIN_OUTPUT, 120, start);
         let (wall_images, mut wall) = rig.image_stage(120, start);
         // It must show every step: it never skips, and its steps count as pending.
         wall.every_step = true;
         let stalled = Arc::clone(&wall.stalled);
         stalled.store(true, Ordering::Release);
-        rig.add_stage(name_key("wall"), wall);
+        let wall = rig.add_stage(name_key("wall"), wall);
         // The port holds a lot per track and one per stage.
         assert!(rig.conductor.port_capacity() >= settings.tracks_limit + 2);
         let pending = |rig: &Rig| {
@@ -556,8 +573,8 @@ fn two_stages_pass_each_slot_on_and_bound_the_pending_steps() {
                 .ring(track)
                 .map_or(u32::MAX, t3dd_frame::ring::FrameRing::pending_ticks)
         };
-        // The second stage stalled: the first reads each slot, which waits for the second;
-        // its steps count until the second takes them, and the track holds.
+        // The stage that shows every step stalled: it reads each slot before the master, which may
+        // skip; its steps count until it takes them, and the track holds.
         for step in 1..=12 {
             rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
             assert!(pending(&rig) <= 4, "{} pending", pending(&rig));
@@ -571,11 +588,10 @@ fn two_stages_pass_each_slot_on_and_bound_the_pending_steps() {
                 .map(|image| u64::from(image.ticks()))
                 .sum()
         };
-        assert!(ticks(&main_images) > 0);
+        assert_eq!(ticks(&main_images), 0, "nothing new to show");
         assert_eq!(ticks(&wall_images), 0);
         assert!(probe.count_of(track) < 12, "the track held");
-        // The second stage goes on: it takes each slot after the first, and every step played
-        // is shown by both.
+        // It goes on: it shows every step played, and the master each one too, or skips it.
         stalled.store(false, Ordering::Release);
         rig.play_steps(start, 13, 18);
         let _ = rig
@@ -583,8 +599,10 @@ fn two_stages_pass_each_slot_on_and_bound_the_pending_steps() {
             .pause(start.saturating_add(NanoDuration(30 * STEP_120)));
         rig.play_steps(start, 31, 6);
         let played = probe.count_of(track) as u64;
-        assert_eq!(ticks(&main_images), played);
+        let skipped = rig.conductor.steps_skipped(main);
+        assert_eq!(ticks(&main_images) + skipped.unwrap_or(u64::MAX), played);
         assert_eq!(ticks(&wall_images), played);
+        assert_eq!(rig.conductor.steps_skipped(wall), Some(0));
         assert_eq!(pending(&rig), 0);
     });
 }

@@ -1964,9 +1964,8 @@ fn channel_values_come_in_block_order_whatever_the_workers() {
     });
 }
 
-/// A module's channel follows the resume (`frame.md` amendment 57 point 12 (b)): after slots of
-/// a stage that may skip were taken back, the cursor of the channels goes back and every writer
-/// runs again although none of its types moved since, reading from that cursor; then a consumer
+/// A module's channel follows the resume (`frame.md` amendment 57 point 12 (b)): a late stage that
+/// may skip steps loses no value of it, which no writer gives twice; then a consumer
 /// inscribed in play asks a resume « never », and the writer gives every row, its head saying
 /// « complete ».
 #[test]
@@ -2013,11 +2012,12 @@ fn a_module_channel_follows_the_resume() {
         assert_eq!(
             wall_consumer.seen().channel_rows,
             truth,
-            "read again from the cursor"
+            "every value kept for it"
         );
-        assert!(
-            channel_entry(&rig).rounds_redone > redone,
-            "the writer ran again without a change"
+        assert_eq!(
+            channel_entry(&rig).rounds_redone,
+            redone,
+            "no value written twice"
         );
         // The wall's consumer leaves, a consumer of another key is inscribed in play: a resume
         // « never », a complete publication of the channel though nothing moves.

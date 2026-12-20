@@ -407,6 +407,78 @@ impl<T> LaneFamily<T> {
         self.note_missing(before.lanes.len());
     }
 
+    /// Adds the lanes in use of `newer` after its own, in their order: each exchanged against a lane
+    /// it keeps past those in use, while it has one, moved past them otherwise. Its vector may
+    /// grow: off the steps. No value copied. `newer` is left to start again, short of the lanes
+    /// moved.
+    pub(crate) fn append(&mut self, newer: &mut Self) {
+        for family in [&mut *self, &mut *newer] {
+            // A consumer may have taken the lanes for a shorter vector: the place of each stays.
+            let account = family
+                .account
+                .or_else(|| Some(family.lanes.first()?.account()));
+            if let Some(account) = account {
+                family.hold_closed_steps(account);
+            }
+        }
+        let added = newer.used.min(newer.lanes.len());
+        let mut at = 0;
+        while at < added {
+            let (Some(idle), Some(lane)) = (self.lanes.get_mut(self.used), newer.lanes.get_mut(at))
+            else {
+                break;
+            };
+            core::mem::swap(idle, lane);
+            self.used += 1;
+            at += 1;
+        }
+        if at < added {
+            self.lanes.extend(newer.lanes.drain(at..added));
+            self.used = self.lanes.len();
+        }
+        self.lot_need = self.lot_need.max(newer.lot_need);
+        self.lot_width = self.lot_width.max(newer.lot_width);
+        self.own_need = None;
+        self.by_hand = None;
+    }
+
+    /// Takes the lanes of `range` out of those in use: kept past them, for the next steps. The
+    /// lanes after them come down in their order. Words moved, no value.
+    pub(crate) fn forget(&mut self, range: Range<u32>) {
+        let used = self.used.min(self.lanes.len());
+        let end = (range.end as usize).min(used);
+        let start = (range.start as usize).min(end);
+        if let Some(lanes) = self.lanes.get_mut(start..used) {
+            lanes.rotate_left(end - start);
+        }
+        self.used -= end - start;
+        self.by_hand = None;
+    }
+
+    /// Lanes for `steps` more steps of the width of `reserve`, at its room, past those in use: a
+    /// spare while one is left, one made otherwise. Off the steps, before a lot writes in a slot
+    /// whose lanes a late view keeps, or kept: so that no step makes one. Nothing before a step
+    /// marked the reserve.
+    pub(crate) fn make_ready(&mut self, reserve: &mut LaneReserve<T>, steps: usize) {
+        let Some(account) = reserve.account else {
+            return;
+        };
+        if self.used == 0 {
+            // A slot taken free: its part and its vector, kept for it, as at its first step.
+            self.settle(reserve, reserve.slot_steps);
+        }
+        self.hold_closed_steps(account);
+        let wanted = self
+            .used
+            .saturating_add(steps.saturating_mul(reserve.width));
+        self.lanes.reserve(wanted.saturating_sub(self.lanes.len()));
+        while self.lanes.len() < wanted {
+            let lane = reserve.take_spare();
+            self.lanes
+                .push(lane.unwrap_or_else(|| FrameBuffer::new(account, reserve.room)));
+        }
+    }
+
     /// The lanes it holds, in use or not.
     #[inline]
     pub(crate) fn held(&self) -> &[FrameBuffer<T>] {
@@ -1552,6 +1624,8 @@ pub struct SlotPublication {
     sheared: u64,
     /// Whether the step under way is a complete publication.
     complete: bool,
+    /// The cursor the placements of the step under way were published after.
+    step_after: Option<PublishCursor>,
     /// The oldest cursor its steps that published published after (« never » for a complete
     /// publication), and the version its last step that published published at: written by
     /// the closing node of a step that publishes only (`frame.md` amendment 21 point 4 (b),
@@ -1594,6 +1668,8 @@ pub(crate) struct StepClose {
     pub(crate) complete: bool,
     /// Whether it changed anything an image shows.
     pub(crate) changed: bool,
+    /// The cursor its placements were published after, none when it published none.
+    pub(crate) after: Option<PublishCursor>,
 }
 
 /// The end of a step's segments in the two families of lanes, as the slot's index keeps it.
@@ -1603,6 +1679,24 @@ pub struct SegmentEnds {
     pub transforms: u32,
     /// The lanes of the display sets in use when the step closed.
     pub sets: u32,
+}
+
+impl SegmentEnds {
+    /// Where they end once their lanes come after those that end at `base`.
+    pub(crate) fn past(self, base: Self) -> Self {
+        Self {
+            transforms: self.transforms.saturating_add(base.transforms),
+            sets: self.sets.saturating_add(base.sets),
+        }
+    }
+
+    /// Where they end once the lanes from `start` to `stop`, before them, left.
+    pub(crate) fn less(self, start: Self, stop: Self) -> Self {
+        Self {
+            transforms: self.transforms - (stop.transforms - start.transforms),
+            sets: self.sets - (stop.sets - start.sets),
+        }
+    }
 }
 
 /// A step the slot holds, as its consumers read it.
@@ -1624,6 +1718,9 @@ pub struct PublishedStep<'s> {
     /// Whether it is a complete publication, which opens a run of publications: its consumer
     /// replaces its whole state of the track by it before taking its records.
     pub complete: bool,
+    /// Whether placements of steps before it were left out, its stage being late
+    /// (`SlotStep::after_gap`): its records say all they said; no entity slides into it.
+    pub after_gap: bool,
 }
 
 /// The steps of a slot, in their order, as their consumers read them (`FrameSlot::steps`):
@@ -1670,6 +1767,7 @@ impl<'s> Iterator for PublishedSteps<'s> {
                 .segment(before.transforms..step.ends.transforms),
             sets: self.publication.sets().segment(before.sets..step.ends.sets),
             complete: step.complete,
+            after_gap: step.after_gap,
         })
     }
 
@@ -1690,6 +1788,7 @@ impl SlotPublication {
             sets: Lanes::default(),
             sheared: 0,
             complete: false,
+            step_after: None,
             after: None,
             through: None,
             noted: None,
@@ -1773,6 +1872,13 @@ impl SlotPublication {
     #[inline]
     pub(crate) fn mark_complete(&mut self) {
         self.complete = true;
+    }
+
+    /// Notes the cursor the placements of the step under way are published after: by the closing
+    /// node of a step that hands some over.
+    #[inline]
+    pub(crate) fn note_placements(&mut self, after: PublishCursor) {
+        self.step_after = Some(after);
     }
 
     /// Notes a step that publishes, after `after`, the cursor of its round, up to `through`: by
@@ -1888,18 +1994,56 @@ impl SlotPublication {
             ends,
             complete,
             changed,
+            after: self.step_after.take(),
         }
     }
 
+    /// Whether the same consumers took, or were lent, what it and `other` hold, by family and by
+    /// channel: what two slots joined must share, the marks being those of a slot.
+    pub(crate) fn taken_as(&self, other: &Self) -> bool {
+        same_takers(
+            (self.transforms_taken_by, self.transforms_lent_to),
+            (other.transforms_taken_by, other.transforms_lent_to),
+        ) && self.channels.taken_as(&other.channels)
+    }
+
+    /// Adds what `newer`, whose steps come next, published after its own: lanes exchanged, no
+    /// value copied (`LaneFamily::append`). The settings of the render `newer` lacks stay. Off the
+    /// steps.
+    pub(crate) fn join(&mut self, newer: &mut Self) {
+        self.transforms.family.append(&mut newer.transforms.family);
+        self.sets.family.append(&mut newer.sets.family);
+        self.channels.join(&mut newer.channels);
+        self.sheared = self.sheared.saturating_add(newer.sheared);
+        if let Some(after) = newer.after {
+            self.after = Some(PublishCursor::merge(self.after, after));
+        }
+        self.through = newer.through.or(self.through);
+        self.real = newer.real.or(self.real);
+        self.noted = None;
+        // A copy that cannot be written is lost, said by the refusal of the same field at the
+        // extraction.
+        let _lost = newer.settings.carry_from(&self.settings);
+        core::mem::swap(&mut self.settings, &mut newer.settings);
+    }
+
+    /// Takes the lanes from `start` to `stop` out of both families (`LaneFamily::forget`).
+    pub(crate) fn forget_placements(&mut self, start: SegmentEnds, stop: SegmentEnds) {
+        self.transforms
+            .family
+            .forget(start.transforms..stop.transforms);
+        self.sets.family.forget(start.sets..stop.sets);
+    }
+
     /// Starts again empty, when a lot of steps takes a free slot: the lanes kept with their
-    /// capacity, no anchor. `keep_settings`: a slot a stage that may skip did not read, whose
-    /// copies of the settings that stage still needs.
+    /// capacity, no anchor.
     #[inline]
-    pub(crate) fn restart(&mut self, keep_settings: bool) {
+    pub(crate) fn restart(&mut self) {
         self.transforms.restart();
         self.sets.restart();
         self.sheared = 0;
         self.complete = false;
+        self.step_after = None;
         self.after = None;
         self.through = None;
         self.noted = None;
@@ -1907,9 +2051,7 @@ impl SlotPublication {
         self.transforms_taken_by = 0;
         self.transforms_lent_to = 0;
         self.channels.restart();
-        if !keep_settings {
-            self.settings.restart();
-        }
+        self.settings.restart();
     }
 
     /// Empties the publication and gives back the capacity of each lane, and of each lane of a
@@ -1946,9 +2088,16 @@ impl SlotPublication {
         if !reserved.sets {
             given += self.sets.release_capacity_keeping(share, gone);
         }
-        self.restart(false);
+        self.restart();
         given
     }
+}
+
+/// Whether the marks of two slots, the key that took them and the key they were lent to, name the
+/// same consumers.
+pub(super) fn same_takers(one: (u32, u32), other: (u32, u32)) -> bool {
+    let holds = |marks: (u32, u32), key: u32| key == 0 || marks.0 == key || marks.1 == key;
+    holds(one, other.0) && holds(one, other.1) && holds(other, one.0) && holds(other, one.1)
 }
 
 /// Which families of lanes of a slot the reserve of the publication of its track brings at the

@@ -40,6 +40,7 @@ use crate::conductor::TrackLot;
 use crate::family::FamilyReads;
 use crate::history::StepHistory;
 use crate::publish::PublishFeed;
+use crate::ring::STATES_KEPT;
 use crate::track::{DatedItem, ReplayedValues, StepValue};
 
 /// Node 1 of the graph of a step of the world `world`, whose graph has `nodes` nodes.
@@ -296,6 +297,15 @@ impl ExclusiveTask for BoundaryNode {
                     slot.note_resumed(resume);
                 }
             }
+        }
+        // A view is late: the last step but one says again what waits for it, then the last one only
+        // what it changed. An ordinary lot reads one empty field.
+        if lot.rejoin.is_some()
+            && usize::try_from(lot.plan.ticks).is_ok_and(|left| left <= STATES_KEPT)
+            && let Some(since) = lot.rejoin.take()
+            && let Some(publication) = &self.publication
+        {
+            publication.rejoin(since);
         }
         // The settings of the publication of this step, read again only when the copies moved.
         if let Some(publication) = &self.publication {

@@ -11,7 +11,7 @@ use core::marker::PhantomData;
 use t3dd_alloc::{FrameBuffer, MemoryAccount};
 
 use super::channel_reserve::ChannelReserves;
-use super::lanes::{GoneLanes, KeptLanes, LaneFamily, TrimShare};
+use super::lanes::{GoneLanes, KeptLanes, LaneFamily, TrimShare, same_takers};
 
 /// A channel of publication carrying values of `T`: its rank among the channels declared.
 pub struct PublishChannel<T: Copy + Send + 'static> {
@@ -170,6 +170,11 @@ trait ChannelLane: Any + Send {
     /// Whether a lane in use from `before` to `ends` holds a value: a step that opened a lane and
     /// wrote nothing in it changed nothing.
     fn holds_values_between(&self, before: LaneEnds, ends: LaneEnds) -> bool;
+    /// Adds the lanes in use of `newer`, families of the same type, after its own
+    /// (`LaneFamily::append`).
+    fn append(&mut self, newer: &mut dyn ChannelLane);
+    /// Empty families of the same type and account.
+    fn empty_like(&self) -> Box<dyn ChannelLane>;
     /// Starts both families again, their lanes kept with their capacity.
     fn recycle(&mut self);
     /// Empties every lane and gives back its capacity above what `share` keeps of it, but for the
@@ -205,6 +210,23 @@ impl<T: Send + 'static> ChannelLane for ChannelFamilies<T> {
         let held = |lanes: &[FrameBuffer<T>]| lanes.iter().any(|lane| !lane.is_empty());
         held(self.head.segment(before.head..ends.head))
             || held(self.blocks.segment(before.blocks..ends.blocks))
+    }
+
+    fn append(&mut self, newer: &mut dyn ChannelLane) {
+        let newer: &mut dyn Any = newer;
+        if let Some(newer) = newer.downcast_mut::<Self>() {
+            self.head.append(&mut newer.head);
+            self.blocks.append(&mut newer.blocks);
+        }
+    }
+
+    fn empty_like(&self) -> Box<dyn ChannelLane> {
+        Box::new(Self {
+            head: LaneFamily::default(),
+            blocks: LaneFamily::default(),
+            account: self.account,
+            measured: (None, None),
+        })
     }
 
     fn recycle(&mut self) {
@@ -344,6 +366,15 @@ impl KeptLane {
         }
     }
 
+    /// Where the lanes of the step of rank `step` start, and where they end.
+    fn ends_of(&self, step: usize) -> (LaneEnds, LaneEnds) {
+        let end_at = |at: usize| self.ends.get(at).copied().unwrap_or_default();
+        (
+            step.checked_sub(1).map(end_at).unwrap_or_default(),
+            end_at(step),
+        )
+    }
+
     /// Starts its families again, their lanes kept with their capacity, and forgets who took it.
     #[inline]
     pub(crate) fn recycle(&mut self) {
@@ -366,8 +397,11 @@ impl KeptLane {
 /// step are read apart (`of_step`), even when a slot holds several steps.
 pub struct SlotChannels {
     lanes: Vec<Option<KeptLane>>,
-    /// The steps the slot holds at most: what the index of each channel is reserved for.
+    /// The steps the lots of its track write in the slot at most: what the index of each channel
+    /// is reserved for.
     steps: usize,
+    /// The steps the slot holds at most now (`reserve_steps`).
+    room: usize,
     /// The steps closed in the slot.
     closed: usize,
 }
@@ -387,6 +421,7 @@ impl SlotChannels {
         Self {
             lanes: Vec::new(),
             steps,
+            room: steps,
             closed: 0,
         }
     }
@@ -554,7 +589,7 @@ impl SlotChannels {
     /// allocation.
     #[inline]
     pub(crate) fn close_step(&mut self) -> bool {
-        if self.closed >= self.steps {
+        if self.closed >= self.room {
             return false;
         }
         self.closed += 1;
@@ -568,10 +603,91 @@ impl SlotChannels {
         wrote
     }
 
+    /// Room for `steps` steps in the index of each channel: off the steps.
+    pub(crate) fn reserve_steps(&mut self, steps: usize) {
+        self.room = self.room.max(steps);
+        for kept in self.lanes.iter_mut().flatten() {
+            kept.reserve_steps(steps);
+        }
+    }
+
+    /// Whether the step of rank `step` wrote a value in any channel.
+    pub(crate) fn wrote_at(&self, step: usize) -> bool {
+        self.lanes.iter().flatten().any(|kept| {
+            let (start, end) = kept.ends_of(step);
+            start != end && kept.values.holds_values_between(start, end)
+        })
+    }
+
+    /// Takes the step of rank `step`, which wrote no value (`wrote_at`), out of the index of every
+    /// channel.
+    pub(crate) fn forget_step(&mut self, step: usize) {
+        for kept in self.lanes.iter_mut().flatten() {
+            if step < kept.ends.len() {
+                kept.ends.remove(step);
+            }
+        }
+        self.closed = self.closed.saturating_sub(1);
+    }
+
+    /// Whether the same consumers took, or were lent, each channel both hold lanes of.
+    pub(crate) fn taken_as(&self, other: &Self) -> bool {
+        self.lanes.iter().zip(&other.lanes).all(|pair| match pair {
+            (Some(one), Some(other)) => {
+                same_takers((one.taken_by, one.lent_to), (other.taken_by, other.lent_to))
+            }
+            _ => true,
+        })
+    }
+
+    /// Adds the steps of `newer` after its own, channel by channel: lanes exchanged, no value
+    /// copied, each step's kept apart (`of_step`). Off the steps.
+    pub(crate) fn join(&mut self, newer: &mut Self) {
+        let (held, added) = (self.closed, newer.closed);
+        if self.lanes.len() < newer.lanes.len() {
+            self.lanes.resize_with(newer.lanes.len(), || None);
+        }
+        for (rank, kept) in self.lanes.iter_mut().enumerate() {
+            let other = newer.lanes.get_mut(rank).and_then(Option::as_mut);
+            match (kept.as_mut(), other) {
+                (None, None) => {}
+                (Some(kept), None) => {
+                    let end = kept.ends.last().copied().unwrap_or_default();
+                    kept.ends.resize(held + added, end);
+                }
+                (Some(kept), Some(other)) => {
+                    let base = kept.ends.last().copied().unwrap_or_default();
+                    kept.values.append(&mut *other.values);
+                    kept.ends.extend(other.ends.iter().map(|ends| LaneEnds {
+                        head: base.head.saturating_add(ends.head),
+                        blocks: base.blocks.saturating_add(ends.blocks),
+                    }));
+                }
+                (None, Some(other)) => {
+                    // The steps before wrote nothing in them.
+                    let empty = KeptLane {
+                        values: other.values.empty_like(),
+                        ends: Vec::with_capacity(newer.steps),
+                        taken_by: 0,
+                        lent_to: 0,
+                    };
+                    let mut taken = core::mem::replace(other, empty);
+                    taken
+                        .ends
+                        .splice(0..0, core::iter::repeat_n(LaneEnds::default(), held));
+                    *kept = Some(taken);
+                }
+            }
+        }
+        self.closed = held + added;
+        self.room = self.room.max(self.closed);
+    }
+
     /// Starts every channel again, its lanes kept with their capacity, and forgets who took them.
     #[inline]
     pub(crate) fn restart(&mut self) {
         self.closed = 0;
+        self.room = self.steps;
         for kept in self.lanes.iter_mut().flatten() {
             kept.recycle();
         }

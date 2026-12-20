@@ -766,13 +766,20 @@ fn a_lot_of_settings_alone_takes_no_slot() {
                 )
             })
         };
-        let Nanos(mut now) = rig.fill_ring(track, start, 0);
+        let mut now = start.0;
+        for _ in 0..10 {
+            now += STEP_120;
+            rig.settle(Nanos(now));
+        }
         let _ = rig.sim_mut(track).pause(Nanos(now));
         // The master reads what is left for it: every slot then waits for the second stage.
         now += STEP_120;
         rig.settle(Nanos(now));
         let before = ring(&rig);
-        assert_eq!(before, Some((0, 4, 0)));
+        assert!(
+            before.is_some_and(|(_, waiting, pending)| waiting > 0 && pending == 0),
+            "{before:?}"
+        );
         let skipped = rig.conductor.steps_skipped(wall);
         script.write("trial.track.weight@short", 9);
         rig.ask_service(main);
@@ -787,7 +794,6 @@ fn a_lot_of_settings_alone_takes_no_slot() {
             skipped,
             "nothing skipped"
         );
-        assert_eq!(skipped, Some(0));
     });
 }
 

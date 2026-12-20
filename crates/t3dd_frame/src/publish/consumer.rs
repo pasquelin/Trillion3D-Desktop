@@ -202,6 +202,10 @@ pub struct TakenStep {
     pub complete: bool,
     /// The real anchor of the lot that played it.
     pub real: Option<RealAnchor>,
+    /// Whether placements of steps before it were left out, its stage being late: its records say
+    /// all they said, and what each entity was at the step before is not known, so that none
+    /// slides into it.
+    pub after_gap: bool,
     /// Its rank among the steps of its slot: what its values in a channel are read by.
     rank: u32,
     /// Where its segment of the lanes of the transforms starts and ends.
@@ -219,6 +223,7 @@ impl TakenStep {
                 clock: step.clock,
                 complete: step.complete,
                 real: step.real,
+                after_gap: step.after_gap,
                 rank: t3dd_base::saturated_u32(rank),
                 from: before,
                 to: step.ends.transforms,

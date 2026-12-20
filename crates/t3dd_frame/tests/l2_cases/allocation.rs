@@ -353,8 +353,8 @@ fn a_stage_added_while_slots_are_out_allocates_nothing_at_their_return() {
 }
 
 /// C-2 for the ring itself: every passage of a slot (taken, continued, published, read on to
-/// a second stage, given back unread, taken back from a stage that may skip, freed by an image
-/// of that stage which takes only its newest, point 31) allocates nothing.
+/// a view, given back unread, joined to the one that waits for that view before it) allocates
+/// nothing, however late the view is.
 #[test]
 fn ring_passages_allocate_nothing() {
     let mut ring = match FrameRing::new(TrackId::MAIN, 4, 16, RingOrder::new(2, 1)) {
@@ -362,20 +362,12 @@ fn ring_passages_allocate_nothing() {
         Err(error) => panic!("a ring of 4 slots: {error}"),
     };
     let mut taken: Vec<FrameSlot> = Vec::with_capacity(8);
-    // The steps of the slots taken back by the lots, and of those freed by the second stage.
-    let skipped = Cell::new(0_u32);
-    let freed = Cell::new(0_u32);
+    // The slots the image of the view took, and the steps it read.
+    let read = Cell::new((0_usize, 0_u32));
     let round = |ring: &mut FrameRing, taken: &mut Vec<FrameSlot>, first: u64| {
         // Two lots, the second continuing the first while no image took it.
         for at in [first, first + 1] {
-            let slot = ring.take_for_steps(TickIndex(at)).or_else(|| {
-                ring.take_back_for_steps(TickIndex(at))
-                    .map(|(slot, _, ticks)| {
-                        skipped.set(skipped.get() + ticks);
-                        slot
-                    })
-            });
-            let Some(mut slot) = slot else {
+            let Some(mut slot) = ring.take_for_steps(TickIndex(at)) else {
                 panic!("a slot for steps");
             };
             assert!(
@@ -386,7 +378,7 @@ fn ring_passages_allocate_nothing() {
         }
         // The master takes them, now and then gives them back unread once, then reads them.
         for _ in 0..2 {
-            ring.take_for_image(0, |slot| {
+            ring.take_for_image(0, false, |slot| {
                 taken.push(slot);
                 Ok(())
             });
@@ -399,15 +391,16 @@ fn ring_passages_allocate_nothing() {
         for slot in taken.drain(..) {
             ring.read_by(slot, 0, &[]);
         }
-        // The second stage reads only now and then: it takes its newest slot, and frees the
-        // older ones (amendment 9, point 31).
+        // The view reads only now and then: what waited for it is in one slot.
         if first.is_multiple_of(8) {
-            let older = ring.take_for_image(1, |slot| {
+            ring.take_for_image(1, false, |slot| {
                 taken.push(slot);
                 Ok(())
             });
-            freed.set(freed.get() + older);
+            assert!(taken.len() <= 1, "one slot per image");
             for slot in taken.drain(..) {
+                let (slots, ticks) = read.get();
+                read.set((slots + 1, ticks.max(slot.ticks())));
                 ring.read_by(slot, 1, &[]);
             }
         }
@@ -415,19 +408,18 @@ fn ring_passages_allocate_nothing() {
     for at in 0..64 {
         round(&mut ring, &mut taken, at * 2);
     }
-    let (skipped_before, freed_before) = (skipped.get(), freed.get());
+    read.set((0, 0));
     let allocations = allocations_of!(|| {
         for at in 64..4_096 {
             round(&mut ring, &mut taken, at * 2);
         }
     });
     assert_eq!(allocations, 0, "the ring allocates nothing");
-    // Each passage took place in the window measured.
-    assert!(skipped.get() > skipped_before, "slots were taken back");
-    assert!(
-        freed.get() > freed_before,
-        "slots were freed by the second stage"
-    );
+    // Each passage took place in the window measured: one slot per image of the view, and no step
+    // without anything in it kept past the two last.
+    let (slots, ticks) = read.get();
+    assert!(slots > 500, "{slots} slots read by the view");
+    assert!(ticks <= 3, "{ticks} steps kept");
 }
 
 /// C-2 when a stage is added while the main track's lot of service is out (`frame.md`

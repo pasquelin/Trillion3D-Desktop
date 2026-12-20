@@ -137,12 +137,12 @@ fn long_images_in_simulated_time(stages: Stages) {
     assert!(long.images_count() >= 8, "{stages:?}: the long images left");
     let status = rig.conductor.status();
     assert_eq!(status.holds.slot_blocked, 0, "{stages:?}: {status:?}");
-    assert_eq!(
-        rig.conductor.steps_skipped(master),
-        Some(0),
-        "{stages:?}: the master skips nothing"
-    );
     if stages == Stages::SecondLong {
+        assert_eq!(
+            rig.conductor.steps_skipped(master),
+            Some(0),
+            "{stages:?}: the master, in time, skips nothing"
+        );
         // The second stage, long, skipped steps rather than hold the track; counted.
         let skipped = wall.and_then(|wall| rig.conductor.steps_skipped(wall));
         assert!(
