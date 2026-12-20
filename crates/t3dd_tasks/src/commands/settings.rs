@@ -483,6 +483,51 @@ pub(crate) fn lifted_to_floor(class: ThreadClass, floor: ThreadClass) -> ThreadC
     }
 }
 
+/// The class, on `system`, of a role whose threads a person waits for, `elsewhere` on the systems
+/// that share the cores by weight or by class. Under Windows `prompt`, the normal priority: the
+/// system there gives the cores to the highest priority that is ready, so that a thread below the
+/// normal one gets nothing while other programs fill the cores, but the rare boosts against
+/// starvation; at the normal one it takes its turn among them, still under the threads of the
+/// image (`critical`).
+fn awaited_class(system: SystemKind, elsewhere: DedicatedClass) -> DedicatedClass {
+    if system == SystemKind::Windows {
+        DedicatedClass::Prompt
+    } else {
+        elsewhere
+    }
+}
+
+/// The class of the waited workers on `system`.
+fn waited_class_of_system(system: SystemKind) -> DedicatedClass {
+    awaited_class(system, DedicatedClass::Standard)
+}
+
+/// The class of the thread of the timekeeper on `system`.
+fn timekeeper_class_of_system(system: SystemKind) -> DedicatedClass {
+    awaited_class(system, DedicatedClass::Standard)
+}
+
+/// The class of the thread of the link on `system`: it carries the requests of a person or of
+/// an agent.
+fn link_class_of_system(system: SystemKind) -> DedicatedClass {
+    awaited_class(system, DedicatedClass::Economy)
+}
+
+/// `task.waited_class`, on the facts.
+fn waited_class_setting_rule(view: &FactView<'_>) -> SettingValue {
+    waited_class_of_system(system_of(view)).to_value()
+}
+
+/// `task.timekeeper_class`, on the facts.
+fn timekeeper_class_setting_rule(view: &FactView<'_>) -> SettingValue {
+    timekeeper_class_of_system(system_of(view)).to_value()
+}
+
+/// `task.dedicated_class.link`, on the facts.
+fn link_class_setting_rule(view: &FactView<'_>) -> SettingValue {
+    link_class_of_system(system_of(view)).to_value()
+}
+
 /// Whether a host of `kind` plays images: every kind but `tool` and `server`; a kind unknown
 /// reads as a host that plays images.
 pub(crate) fn host_plays_images(kind: Option<HostKind>) -> bool {
@@ -689,7 +734,7 @@ impl FrameClass {
 }
 
 /// The class of a dedicated thread (`task.dedicated_class.*`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, t3dd_settings::SettingChoice, Reflect)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, t3dd_settings::SettingChoice, Reflect)]
 #[reflect(name = "task.dedicated_class_choice")]
 pub enum DedicatedClass {
     /// The interactive class.
@@ -697,6 +742,7 @@ pub enum DedicatedClass {
     /// Prompt.
     Prompt,
     /// The default class.
+    #[default]
     Standard,
     /// Below the default.
     Economy,
@@ -963,17 +1009,18 @@ pub struct TaskSettings {
     /// The class of the thread of the timekeeper, which sleeps until the deadline of the timers
     /// and fires what is due. The thread is made with the first worker of service (at the start
     /// of the host, or when a first one is added), at the class in force then; a change in play
-    /// is taken at its next wake.
-    #[setting(default = DedicatedClass::Standard, machine = none,
-              origin = "reasoning: a timer fires on time at the class standard; the lower classes let the system delay it",
+    /// is taken at its next wake. Standard; prompt under Windows.
+    #[setting(default = derived(timekeeper_class_setting_rule, reads = [OS]),
+              origin = "reasoning: a timer fires on time at the class standard; the lower classes let the system delay it; under Windows every class below the normal priority waits while normal threads fill the cores (Microsoft, Scheduling Priorities)",
               sources = "project", writer = author)]
     pub timekeeper_class: DedicatedClass,
 
     /// The class of the waited workers, which play the work a person waits for: the steps of the
     /// commands declared `interactive`, and the work of the engine marked so (a module switched
-    /// on, its graphs, an application of `task.*`); taken at the next wake of each.
-    #[setting(default = DedicatedClass::Standard, machine = none,
-              origin = "reasoning: the normal class, which the system neither holds back nor raises above the images, for the work whose result the user waits for (maintainer, 2026-12-09); prompt if TM-14 (bench/ordonnanceur, waited part, standard against prompt) finds standard too slow",
+    /// on, its graphs, an application of `task.*`); taken at the next wake of each. Standard;
+    /// prompt under Windows.
+    #[setting(default = derived(waited_class_setting_rule, reads = [OS]),
+              origin = "reasoning: the normal class, which the system neither holds back nor raises above the images, for the work whose result the user waits for (maintainer, 2026-12-09); under Windows that class is prompt, the normal priority: below it a thread waits while normal threads fill the cores (Microsoft, Scheduling Priorities); elsewhere prompt if TM-14 (bench/ordonnanceur, waited part, standard against prompt) finds standard too slow",
               sources = "project", writer = author)]
     pub waited_class: DedicatedClass,
 
@@ -1702,9 +1749,10 @@ pub struct TaskDedicatedStackSettings {
 #[reflect(name = "task.dedicated_class_settings", version = 1, default)]
 #[settings(domain = "task.dedicated_class", group = none)]
 pub struct TaskDedicatedClassSettings {
-    /// The class of the thread of the link; taken when the thread is made.
-    #[setting(default = DedicatedClass::Economy, machine = none,
-              origin = "reasoning: one request to the system per role",
+    /// The class of the thread of the link; taken when the thread is made. Economy; prompt under
+    /// Windows.
+    #[setting(default = derived(link_class_setting_rule, reads = [OS]),
+              origin = "reasoning: one request to the system per role, asleep at rest; under Windows a thread below the normal priority waits while normal threads fill the cores, and a person waits for the answers of the link (Microsoft, Scheduling Priorities)",
               sources = "project", writer = author)]
     pub link: DedicatedClass,
 
@@ -2767,10 +2815,14 @@ impl TaskSettingSets {
     /// domains at theirs: what `SchedulerConfig::default()` gives on the declared defaults.
     /// No registry resolved the class of service: the scheduler takes the rule of its host
     /// (`service_class_of_host`, lifted to `service_class_floor_of_system`), the ones the settings
-    /// derive.
+    /// derive. Nor the classes that follow the system: their rules are applied here.
     pub(crate) fn defaults_config(&self) -> SchedulerConfig {
+        let system = SystemKind::current();
         SchedulerConfig {
             service_class: None,
+            timekeeper_class: timekeeper_class_of_system(system).class(),
+            waited_class: waited_class_of_system(system).class(),
+            dedicated_class: link_class_of_system(system).class(),
             ..self.config(&|_| false, OtherDomains::before_the_facade())
         }
     }
@@ -3202,6 +3254,41 @@ mod tests {
                     service_class_floor_setting_rule(&FactView::of_facts(&given, READS)),
                     floor.to_value(),
                     "{os}, {host:?}"
+                );
+            }
+        }
+    }
+
+    /// No thread a person waits for is left under the normal priority under Windows, which serves
+    /// the highest priority ready first; the other systems keep the classes they had, and no such
+    /// thread reaches the class of the images. Fault seen failing: the rule without Windows.
+    #[test]
+    fn a_thread_a_person_waits_for_takes_its_turn_on_every_system() {
+        use DedicatedClass::{Economy, Prompt, Standard};
+        for (os, waited, timekeeper, link) in [
+            ("windows", Prompt, Prompt, Prompt),
+            ("macos", Standard, Standard, Economy),
+            ("ios", Standard, Standard, Economy),
+            ("linux", Standard, Standard, Economy),
+            ("android", Standard, Standard, Economy),
+            ("web", Standard, Standard, Economy),
+        ] {
+            let given = facts(vec![level("all", 8, 8)], os);
+            let view = FactView::of_facts(&given, READS);
+            let told = [
+                waited_class_setting_rule(&view),
+                timekeeper_class_setting_rule(&view),
+                link_class_setting_rule(&view),
+            ];
+            assert_eq!(
+                told,
+                [waited.to_value(), timekeeper.to_value(), link.to_value()],
+                "{os}"
+            );
+            for class in [waited, timekeeper, link] {
+                assert!(
+                    class.class().priority() < ThreadClass::Critical.priority(),
+                    "{os}"
                 );
             }
         }

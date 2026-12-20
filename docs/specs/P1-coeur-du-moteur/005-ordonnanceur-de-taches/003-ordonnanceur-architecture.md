@@ -195,9 +195,42 @@ l'**affinité** (ci-dessous) qui le fait.
 | conducteur de frame (attaché, `frame.md`) | `Critical` | il décide et lance chaque étape ; un retard chez lui retarde toute la frame |
 | worker de frame | `Critical` | travail de frame ; classe que la documentation d'Apple réserve au travail que l'utilisateur voit (§8) ; le mainteneur a choisi de garder cette classe du système (question 2, DEC-108) : `FixedRealtime` reste un réglage que l'auteur peut prendre, jamais le défaut, même si `prep-ordonnanceur` A la trouve meilleure |
 | thread principal (attaché) | `Critical` (le système le lui donne déjà : relu « interactive » dans l'essai) | boucle d'événements (P2) |
-| worker de service | `auto` : sur une machine qui a des niveaux plus lents, **`Idle` sous macOS, défaut pris en attendant la remesure** (à trancher par la mesure, TM-1 ; §3.25 point 1, §13) : la règle commune le lit dans la mesure faite ; dans le bruit à la remesure, `Economy`, le repli (la combinaison `Idle` pendant qu'une image calcule et `Economy` sinon reste une candidate, seulement là où elle est mesurée) ; ailleurs, `Economy`, conçu, non mesuré ; `Standard` sur une machine d'un seul niveau, où ses workers aident la frame (§3.6) | la documentation d'Apple : utilitaire = équilibre entre réactivité, vitesse et énergie ; arrière-plan = un thread qui peut ne pas tourner du tout pendant longtemps. Mesuré (partie A, machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`, sous charge étrangère) : un thread seul, de quelque classe, tourne aussi vite qu'un interactif tant que la machine n'est pas occupée ; à N = 4, l'utilitaire n'envoie que 7,3 % du service sur les cœurs efficacité, l'arrière-plan 74 % ; la classe exprime donc une intention, et le système place selon la charge. Sur un seul niveau, il n'y a pas de cœurs lents vers lesquels l'orienter, et une classe basse le ralentirait quand il aide la frame |
-| thread dédié du point d'entrée (`commandes.md`) | `Economy` | demandé par `commandes.md` §5 : il ne doit pas prendre un cœur performance au repos |
-| travail de fond très long et sans attente de l'utilisateur | reste sur les workers de service, à leur classe (`task.service_class` : `Idle` sous macOS en attendant TM-1, `Economy` ailleurs) ; aucun thread n'est posé `Idle` en dehors de cette règle | l'exposé technique d'Apple prévient qu'un thread en arrière-plan peut ne pas tourner du tout pendant longtemps (§8) : c'est pourquoi les workers de frame prennent les pas de fond entre deux exécutions (§3.13) et pourquoi TM-1 se tranche au calme, avec le repli `Economy` dans le bruit |
+| worker de service | `auto`, relevé au plancher `task.service_class_floor` ([`064-un-plancher-pour-la-classe-des-ouvriers-de-service-sous`](amendements/064-un-plancher-pour-la-classe-des-ouvriers-de-service-sous.md)) : sous les systèmes d'Apple, la classe posée est au moins `Economy`, l'utilitaire du système. La règle, avant le plancher : sur une machine qui a des niveaux plus lents, **`Idle` sous macOS, défaut pris en attendant la remesure** (à trancher par la mesure, TM-1 ; §3.25 point 1, §13) : la règle commune le lit dans la mesure faite ; dans le bruit à la remesure, `Economy`, le repli (la combinaison `Idle` pendant qu'une image calcule et `Economy` sinon reste une candidate, seulement là où elle est mesurée) ; ailleurs, `Economy`, conçu, non mesuré ; `Standard` sur une machine d'un seul niveau, où ses workers aident la frame (§3.6) | la documentation d'Apple : utilitaire = équilibre entre réactivité, vitesse et énergie ; arrière-plan = un thread qui peut ne pas tourner du tout pendant longtemps. Mesuré (partie A, machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`, sous charge étrangère) : un thread seul, de quelque classe, tourne aussi vite qu'un interactif tant que la machine n'est pas occupée ; à N = 4, l'utilitaire n'envoie que 7,3 % du service sur les cœurs efficacité, l'arrière-plan 74 % ; la classe exprime donc une intention, et le système place selon la charge. Sur un seul niveau, il n'y a pas de cœurs lents vers lesquels l'orienter, et une classe basse le ralentirait quand il aide la frame |
+| thread dédié du point d'entrée (`commandes.md`) | `Economy` ; `Prompt` sous Windows | demandé par `commandes.md` §5 : il ne doit pas prendre un cœur performance au repos. Il dort au repos, donc `Prompt` ne coûte rien alors (« Les fils qu'une personne attend », ci-dessous) |
+| worker de l'attente, gardien du temps | `Standard` ; `Prompt` sous Windows | une personne attend leur travail (« Les fils qu'une personne attend », ci-dessous) |
+| travail de fond très long et sans attente de l'utilisateur | reste sur les workers de service, à leur classe (`task.service_class`, relevée au plancher : au moins `Economy` sous les systèmes d'Apple ; `Economy` ailleurs) ; aucun thread n'est posé `Idle` en dehors de cette règle | l'exposé technique d'Apple prévient qu'un thread en arrière-plan peut ne pas tourner du tout pendant longtemps (§8) : c'est pourquoi les workers de frame prennent les pas de fond entre deux exécutions (§3.13) et pourquoi TM-1 se tranche au calme, avec le repli `Economy` dans le bruit |
+
+**Les fils qu'une personne attend, système par système.** Une personne attend le travail de trois
+fils : le worker de l'attente (une écriture de réglage), le gardien du temps et le point d'entrée.
+Aucun d'eux ne doit rester sans temps de calcul quand d'autres programmes chargent la machine.
+
+| Système | Ce que fait le système sous charge | Classe posée |
+|---------|-----------------------------------|--------------|
+| Apple | La classe arrière-plan reste surtout sur les cœurs d'efficacité. Un fil y a attendu au moins 600 s. | Au moins l'utilitaire : le plancher couvre aussi les workers de service. |
+| Windows | Priorité stricte : le système sert d'abord la plus haute priorité prête. Sous la priorité normale, un fil n'a plus que les relèvements contre la famine. | `Prompt` (`THREAD_PRIORITY_NORMAL`) : le fil prend son tour parmi les autres programmes. |
+| Linux, Android | Partage selon un poids : 110 pour une gentillesse de 10, 335 pour 5, 1 024 pour 0. La part est petite, jamais nulle. | Inchangée : `Standard`, et `Economy` pour le point d'entrée. |
+
+Les fils de l'image gardent `Critical`. Sous Windows, ils passent donc toujours avant `Prompt`.
+Les trois défauts viennent d'une règle qui lit le fait `os` : `task.waited_class`,
+`task.timekeeper_class` et `task.dedicated_class.link`. Sans registre, l'ordonnanceur applique la même règle.
+L'ordonnanceur ne pose jamais la politique `SCHED_IDLE` de Linux, plus basse qu'une gentillesse de 19.
+
+**Limite sous Windows.** Les workers de service y restent à `Economy` (`THREAD_PRIORITY_LOWEST`).
+Sous une longue charge, une tâche de service n'y avance que par les relèvements du système. C'est aussi
+le cas d'un travail attendu qui revient aux workers de service, et d'un arrêt qui attend leur tâche.
+Les monter à `Prompt` supprimerait le worker de l'attente : la règle `service_class_not_below` n'en crée
+pas quand le service n'est pas plus bas que lui. Une écriture de réglage attendrait alors derrière un
+travail long, même sur une machine libre. Un auteur peut faire ce choix : `task.service_class_floor = prompt`.
+Windows est conçu, non mesuré.
+
+Essais : `the_threads_of_service_of_a_game_read_a_class_that_keeps_a_core` (chaque fil lit sa propre
+classe) et `a_thread_a_person_waits_for_takes_its_turn_on_every_system` (la règle de chaque système).
+Sources, lues le 2026-12-20 :
+[Windows, *Scheduling Priorities*](https://learn.microsoft.com/en-us/windows/win32/procthread/scheduling-priorities),
+[Windows, *Priority Boosts*](https://learn.microsoft.com/en-us/windows/win32/procthread/priority-boosts),
+[Linux, `sched(7)`](https://man7.org/linux/man-pages/man7/sched.7.html),
+[Linux, table `sched_prio_to_weight`](https://github.com/torvalds/linux/blob/master/kernel/sched/core.c),
+[Apple, classes de qualité de service](https://developer.apple.com/library/archive/documentation/Performance/Conceptual/power_efficiency_guidelines_osx/PrioritizeWorkAtTheTaskLevel.html).
 
 **Poser.** Chaque thread créé par l'ordonnanceur pose sa classe **sur lui-même, en
 premier**, avant tout autre code (pour les ouvriers, remplacé par le amendement [`053-un-ouvrier-fait-ce-qu-il-garde-avant-de-poser-sa-classe`](amendements/053-un-ouvrier-fait-ce-qu-il-garde-avant-de-poser-sa-classe.md), point 2) (le système ne permet de la poser que sur le thread

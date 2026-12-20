@@ -32,7 +32,8 @@ again.
 The entry point serves every connection on **one thread**, `t3dd-link`, listed by
 `task.thread.list` with the role `dedicated:service`. Its class and its
 stack are the settings `task.dedicated_class.link` and `task.stack_bytes.dedicated.link` (see
-[The scheduler](../scheduler/scheduler.md)). At rest the thread sleeps in the wait of the system: a host
+[The scheduler](../scheduler/scheduler.md)); its class is `economy`, and `prompt` under Windows, so
+that it still answers while other programs fill the cores. At rest the thread sleeps in the wait of the system: a host
 nobody talks to pays nothing per image. When answers wait for a client, the frame rings the
 thread once, by one call to the system, without a lock and without an allocation. The queue
 the link reads carries the answers of its connections only: a window of the program that calls

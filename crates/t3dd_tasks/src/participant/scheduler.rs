@@ -4030,6 +4030,54 @@ mod tests {
         }
     }
 
+    /// The thread that plays the work of service of a game, and the one that plays the work a
+    /// person waits for, read their own class: never the lowest of the system, which leaves a
+    /// thread without a core for as long as other programs fill the machine. Nothing loads the
+    /// machine here: the class alone is read. Fault seen failing: the floor of the class of
+    /// service at `idle` under the systems of Apple.
+    #[test]
+    fn the_threads_of_service_of_a_game_read_a_class_that_keeps_a_core() -> Result<(), TaskError> {
+        let topology = levels_machine(&[("Performance", 4), ("Efficiency", 4)]);
+        let mut config = SchedulerConfig::for_tests(0, 1);
+        config.host_kind = Some(t3dd_base::HostKind::Game);
+        config.service_class = None;
+        config.waited_workers = 1;
+        config.waited_class = SchedulerConfig::default().waited_class;
+        let waited_class = config.waited_class;
+        let scheduler = Scheduler::start(&config, &topology)?;
+        for (waited, expected) in [(false, ThreadClass::Economy), (true, waited_class)] {
+            let read = Arc::new(std::sync::OnceLock::new());
+            let told = Arc::clone(&read);
+            let _task = scheduler.spawn_boxed(
+                Band::Service,
+                TaskTraits {
+                    waited,
+                    ..TaskTraits::default()
+                },
+                Box::new(move |_| {
+                    let _first = told.set((
+                        crate::participant::posed_class_here(),
+                        t3dd_topology::current_thread_class(),
+                    ));
+                }),
+            )?;
+            assert!(until(|| read.get().is_some()), "waited: {waited}");
+            let Some((posed, system)) = read.get().copied() else {
+                return Ok(());
+            };
+            assert_eq!(posed, Some(expected), "waited: {waited}");
+            // A system that reads no class back says so; under Apple and Android it reads it.
+            assert!(
+                system == t3dd_topology::ReadBack::Exact(expected)
+                    || (system == t3dd_topology::ReadBack::NotReadable
+                        && !cfg!(any(target_vendor = "apple", target_os = "android"))),
+                "waited: {waited}, {system:?}"
+            );
+        }
+        scheduler.stop();
+        Ok(())
+    }
+
     /// Every frame worker has a unit: in its domain while the units of the frame hold it, then
     /// the units of the frame again from the first, `rank % count` (a choice of the agent that
     /// drives the work, 2026-12-18), so that no worker vanishes from the count of each level.

@@ -137,7 +137,7 @@ event.
 
 The preparation of the module opens its device on a thread of its own, `t3dd-gpu-open`,
 whatever thread plays the preparation. That thread takes the higher of two classes: the class of
-the work a person waits for, `task.waited_class` (`standard` by default), since a person waits
+the work a person waits for, `task.waited_class` (`standard` by default, `prompt` under Windows), since a person waits
 for that device — the first window of a game, a module switched on —; and the class of the
 thread that plays the preparation, so that a launch the conductor helps never opens lower than
 the conductor. The class taken from that thread is `critical` at most: the thread that opens is
