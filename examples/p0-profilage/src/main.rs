@@ -24,9 +24,10 @@
 
 use std::env;
 use std::env::consts::EXE_SUFFIX;
+use std::ffi::OsStr;
 use std::fmt;
 use std::hint::black_box;
-use std::io;
+use std::io::{self, Write};
 use std::num::NonZeroU16;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -201,7 +202,13 @@ impl fmt::Display for UsageError {
 /// A run that could not go through.
 #[derive(Debug)]
 enum RunError {
-    WorkerNotStarted { index: u32, source: io::Error },
+    WorkerNotStarted {
+        index: u32,
+        source: io::Error,
+    },
+    /// The standard output takes no more (its reader closed it, a full disk): the run went
+    /// through, its result did not come out.
+    NotPrinted(io::Error),
 }
 
 impl fmt::Display for RunError {
@@ -211,6 +218,9 @@ impl fmt::Display for RunError {
                 formatter,
                 "cannot start worker thread {index} ({source}): lower `{WORKERS_OPTION}`",
             ),
+            Self::NotPrinted(source) => {
+                write!(formatter, "cannot write to the standard output: {source}")
+            }
         }
     }
 }
@@ -296,7 +306,8 @@ Options, where <n> is a whole number:
 {options}  {HELP_OPTION:<OPTION_COLUMN$}print this text
 
 Result: one line of JSON on the standard output. Exit status {usage} for a command
-line that is not understood, {failed} for a run that could not start.
+line that is not understood, {failed} for a run that could not start, or whose result could
+not be written.
 
 To see the run in Tracy, build with `--features {INSTRUMENTATION_FEATURE}` and use the
 profiler of Tracy {TRACY_RELEASE} (protocol {TRACY_PROTOCOL_VERSION}). The run listens on:
@@ -457,9 +468,9 @@ fn wait_for_profiler(limit: Duration, poll: Duration) {
 /// not say which port it took.
 ///
 /// `port_variable` is the value of the environment variable that gives the client one
-/// port to listen on, when that variable is set.
-fn profiler_address(port_variable: Option<&str>) -> String {
-    let Some(value) = port_variable else {
+/// port to listen on, when that variable is set, text or not.
+fn profiler_address(port_variable: Option<&OsStr>) -> String {
+    let Some(value) = port_variable.map(OsStr::to_string_lossy) else {
         return format!(
             "{TRACY_ADDRESS}, on the first free port of the {TRACY_PORT_ATTEMPTS} from \
              {TRACY_FIRST_PORT} up"
@@ -539,43 +550,58 @@ fn summary(settings: Settings) -> String {
     )
 }
 
+/// Prints `text` and a line break on the standard output. A `println!` would stop the program
+/// on a reader that closed it; here the run ends with its status instead.
+fn print(text: &str) -> Result<(), RunError> {
+    let mut output = io::stdout().lock();
+    writeln!(output, "{text}")
+        .and_then(|()| output.flush())
+        .map_err(RunError::NotPrinted)
+}
+
+/// Says `text` on the error output, after the name of the program. An error output that takes
+/// nothing more leaves the run as it is: there is nowhere left to say it, and the status still
+/// tells how the run ended.
+fn say(text: &str) {
+    let _unsaid = writeln!(io::stderr(), "{PROGRAM}: {text}");
+}
+
+/// The status of a run that ended as `ended`, its failure said.
+fn status_of(ended: Result<(), RunError>) -> ExitCode {
+    match ended {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            say(&error.to_string());
+            ExitCode::from(exit_status::FAILED)
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let arguments: Vec<String> = env::args().skip(1).collect();
     let settings = match parse_request(&arguments) {
         Ok(Request::Run(settings)) => settings,
-        Ok(Request::Help) => {
-            println!("{}", help());
-            return ExitCode::SUCCESS;
-        }
+        Ok(Request::Help) => return status_of(print(&help())),
         Err(error) => {
-            eprintln!("{PROGRAM}: {error}");
+            say(&error.to_string());
             return ExitCode::from(exit_status::USAGE);
         }
     };
 
     if INSTRUMENTED {
-        eprintln!(
-            "{PROGRAM}: instrumentation on. Open the profiler of Tracy {TRACY_RELEASE} \
+        say(&format!(
+            "instrumentation on. Open the profiler of Tracy {TRACY_RELEASE} \
              (protocol {TRACY_PROTOCOL_VERSION}) and connect it to {}.",
-            profiler_address(env::var(TRACY_PORT_VARIABLE).ok().as_deref()),
-        );
+            profiler_address(env::var_os(TRACY_PORT_VARIABLE).as_deref()),
+        ));
     } else {
-        eprintln!(
-            "{PROGRAM}: instrumentation off, nothing is recorded. Build with \
+        say(&format!(
+            "instrumentation off, nothing is recorded. Build with \
              `--features {INSTRUMENTATION_FEATURE}` to record."
-        );
+        ));
     }
 
-    let status = match run(settings) {
-        Ok(()) => {
-            println!("{}", summary(settings));
-            ExitCode::SUCCESS
-        }
-        Err(error) => {
-            eprintln!("{PROGRAM}: {error}");
-            ExitCode::from(exit_status::FAILED)
-        }
-    };
+    let status = status_of(run(settings).and_then(|()| print(&summary(settings))));
     // Every event of the run has been emitted, and the result is out without waiting:
     // before the process ends, the profiler client is given the time to send the last
     // events.
@@ -585,6 +611,7 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
     use std::io;
     use std::sync::atomic::AtomicBool;
     use std::thread;
@@ -805,17 +832,29 @@ mod tests {
         );
 
         assert_eq!(
-            profiler_address(Some("9000")),
+            profiler_address(Some(OsStr::new("9000"))),
             format!("{TRACY_ADDRESS}, port 9000")
         );
 
         // Not a port number: the run does not guess what the client makes of it.
         for unclear in ["0", "many", "", "70000"] {
-            let said = profiler_address(Some(unclear));
+            let said = profiler_address(Some(OsStr::new(unclear)));
             assert!(
                 said.ends_with(&format!("`{TRACY_PORT_VARIABLE}={unclear}`")),
                 "{said}"
             );
         }
+    }
+
+    /// A value that is not text is set all the same: the client reads it, and the message must
+    /// not send the profiler to the ports of a client that was given none.
+    #[cfg(unix)]
+    #[test]
+    fn a_port_that_is_not_text_is_not_read_as_absent() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let said = profiler_address(Some(OsStr::from_bytes(b"90\xff")));
+        assert!(said.contains(TRACY_PORT_VARIABLE), "{said}");
+        assert_ne!(said, profiler_address(None));
     }
 }
