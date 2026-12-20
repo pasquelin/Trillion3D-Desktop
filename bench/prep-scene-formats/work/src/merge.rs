@@ -91,6 +91,8 @@ fn toml_text(scene: &Scene, indices: &[usize], list: Option<&Tree>) -> String {
 /// (an option there, `merge.conflictStyle` for one, would change what is counted).
 const GIT_NO_SYSTEM_CONFIG: (&str, &str) = ("GIT_CONFIG_NOSYSTEM", "1");
 const GIT_NO_USER_CONFIG: (&str, &str) = ("GIT_CONFIG_GLOBAL", "/dev/null");
+/// The variable of the folders above which git looks for no repository.
+const GIT_CEILING: &str = "GIT_CEILING_DIRECTORIES";
 
 fn change(object: &mut Object, field: &str, rng: &mut Rng) {
     let (position, rotation, scale) = data::placement(rng);
@@ -136,6 +138,27 @@ struct Outcome {
     merged: String,
 }
 
+/// A `git` command that merges in `dir` by what it is given alone: none of the variables that
+/// point git elsewhere or add to its configuration, the configuration files of the system and of
+/// the user set aside, and no repository looked for above `dir` (its own configuration would be
+/// read).
+fn git_alone(git: &str, dir: &Path) -> Result<Command, String> {
+    // Canonical: git compares it with the folder the system gives it.
+    let dir = dir
+        .canonicalize()
+        .map_err(bench_runner::io_failed_on(dir))?;
+    let mut command = Command::new(git);
+    for variable in bench_runner::GIT_REDIRECTING_VARIABLES {
+        command.env_remove(variable);
+    }
+    command
+        .env(GIT_NO_SYSTEM_CONFIG.0, GIT_NO_SYSTEM_CONFIG.1)
+        .env(GIT_NO_USER_CONFIG.0, GIT_NO_USER_CONFIG.1)
+        .env(GIT_CEILING, dir.parent().unwrap_or(&dir))
+        .current_dir(&dir);
+    Ok(command)
+}
+
 fn merge_file(
     git: &str,
     dir: &Path,
@@ -150,10 +173,7 @@ fn merge_file(
     ] {
         std::fs::write(dir.join(name), text).map_err(|e| format!("{name}: {e}"))?;
     }
-    let output = Command::new(git)
-        .current_dir(dir)
-        .env(GIT_NO_SYSTEM_CONFIG.0, GIT_NO_SYSTEM_CONFIG.1)
-        .env(GIT_NO_USER_CONFIG.0, GIT_NO_USER_CONFIG.1)
+    let output = git_alone(git, dir)?
         .args([
             "merge-file",
             "-p",
@@ -425,7 +445,7 @@ pub fn merge(p: &Params) -> Result<Value, String> {
         fields::GIT: version,
         "command": "git merge-file -p -L ours -L base -L theirs ours.toml base.toml theirs.toml",
         "command_environment": format!(
-            "{}={} {}={}: the system's and the user's git configuration set aside",
+            "{}={} {}={}: the system's and the user's git configuration set aside; no repository looked for above the folder of the merge, and the variables that point git elsewhere removed",
             GIT_NO_SYSTEM_CONFIG.0, GIT_NO_SYSTEM_CONFIG.1, GIT_NO_USER_CONFIG.0, GIT_NO_USER_CONFIG.1
         ),
         "trials": p.trials,
@@ -457,6 +477,36 @@ mod tests {
         assert!(low < 0.5 && high > 0.5 && low > 0.39 && high < 0.61);
         assert!(wilson(0, 1000).0 < 1e-12);
         assert!(wilson(1000, 1000).1 >= 0.999);
+    }
+
+    /// The repository above the folder of a merge asks for another style of conflict: the merge
+    /// never reads it, nor a configuration given by the environment.
+    #[test]
+    fn a_merge_reads_no_configuration_but_its_own() {
+        let folder = bench_runner::test_support::TestFolder::new("merge-alone");
+        let repository: &Path = &folder;
+        let made = |args: &[&str]| {
+            bench_runner::test_support::isolated_git(repository)
+                .args(args)
+                .status()
+                .is_ok_and(|status| status.success())
+        };
+        assert!(made(&["init", "--quiet"]));
+        assert!(made(&["config", "merge.conflictStyle", "diff3"]));
+        let dir = repository.join("merge");
+        assert!(std::fs::create_dir(&dir).is_ok());
+        let merged = merge_file("git", &dir, "a = 1\n", "a = 0\n", "a = 2\n")
+            .map(|outcome| (outcome.conflicts, outcome.merged.contains("|||||||")));
+        assert_eq!(merged, Ok((1, false)));
+        let removed: Vec<_> = git_alone("git", &dir)
+            .iter()
+            .flat_map(Command::get_envs)
+            .filter(|(_, value)| value.is_none())
+            .map(|(name, _)| name.to_owned())
+            .collect();
+        for variable in ["GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_DIR"] {
+            assert!(removed.iter().any(|name| name == variable), "{variable}");
+        }
     }
 
     /// Fields changed, identifiers kept: the base's order by identifier writes the changed
