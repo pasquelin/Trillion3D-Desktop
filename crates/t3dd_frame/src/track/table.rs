@@ -157,9 +157,9 @@ impl SimTrack {
 /// steady state, counted (`growths`). `frame.tracks.limit` guards against a loop that would
 /// create worlds without end, within the identifiers a track may have (`u16::MAX` tracks); read
 /// as the table is made, as everything sized by it is. A track's identifier is its place in the
-/// table; the place of a removed track is free at once, given to the next one added: what the removed track
-/// leaves acts later only in the generation of its own table of commands, never on the track born
-/// at its place (`docs/design/frame.md` amendment 46).
+/// table; the place of a removed track is free at once, given to the next one added: what the
+/// removed track leaves acts later only in the generation of its own table of commands, never on
+/// the track born at its place (`docs/design/frame.md` amendment 46).
 #[derive(Debug)]
 pub struct TrackTable {
     tracks: Vec<Option<SimTrack>>,

@@ -919,7 +919,8 @@ mod set {
     /// Its place, the generation of its place, and its name: a place left by a stage that was
     /// removed is taken again with a generation one higher.
     ///
-    /// Its words: `{output, generation, name}`, the name by its number of name.
+    /// Its words: `{output, generation, name}`, the name by its number of name; the largest word
+    /// for a name the table of names did not keep.
     #[event_topic(name = "frame.output_added")]
     pub type OutputAdded;
 

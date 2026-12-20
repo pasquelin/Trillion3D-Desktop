@@ -346,7 +346,8 @@ impl TrackEntry {
 struct StageEntry {
     name: NameKey,
     /// The number of its name, interned when it was added (off the frame): what `frame.status`
-    /// says of it (`frame.md` amendment 14 point 137 (c)); none when the table of names is full.
+    /// says of it (`frame.md` amendment 14 point 137 (c)); none when the table of names is full, or
+    /// past the names the conductor puts there (`StageNames`).
     name_number: Option<u32>,
     stage: Box<dyn OutputStage>,
     /// The slot of the graph of its image, which the conductor reserved and holds (`frame.md`
@@ -586,10 +587,29 @@ t3dd_base::define_choice_table!(pub(crate) StageEnd {
     ConductorClosed
 } wide);
 
-/// The word of the name `name` in an event: its number of name, interned off the frame; the
-/// largest word when it cannot be kept.
-fn name_word(name: NameKey) -> u64 {
-    t3dd_collections::intern(name.as_str()).map_or(u64::MAX, |name| u64::from(name.raw()))
+/// Fixed (structure): the names of stages a conductor puts in the table of names of the process at
+/// most, as many as the places of its stages, 65 536: a name never leaves that table while the
+/// process lives, and a module may add and remove stages of new names without end.
+const STAGE_NAMES_MAX: u32 = 1 << u16::BITS;
+
+/// The names of stages a conductor may still put in the table of names of the process.
+struct StageNames {
+    left: u32,
+}
+
+impl StageNames {
+    /// The number of the name `name` of a stage added: the one it has, or a new one while some are
+    /// left; none past them, or when the table cannot keep it. Off the frame.
+    fn number(&mut self, name: NameKey) -> Option<u32> {
+        let text = name.as_str();
+        if let Some(known) = t3dd_collections::find_name(text) {
+            return Some(known.raw());
+        }
+        let left = self.left.checked_sub(1)?;
+        let number = t3dd_collections::intern(text).ok()?.raw();
+        self.left = left;
+        Some(number)
+    }
 }
 
 /// The drawing of an output stage, as the conductor keeps it (`FrameConductor::output_drawing`).
@@ -996,6 +1016,8 @@ pub struct FrameConductor {
     graphs_to_release: Vec<GraphSlot>,
     /// The places of stages given back, by their bound, to take again.
     free_places: FreePlaces,
+    /// The names of stages it may still put in the table of names of the process.
+    stage_names: StageNames,
     /// Whether a stage was ever kept: until then, a track in lockstep refuses the start.
     stage_added: bool,
     /// The mode `frame.clock_mode` asked just before its last switch to lockstep; `None` before
@@ -1596,6 +1618,9 @@ impl FrameConductor {
             image_pass: 0,
             graphs_to_release: Vec::new(),
             free_places: FreePlaces::default(),
+            stage_names: StageNames {
+                left: STAGE_NAMES_MAX,
+            },
             stage_added: false,
             mode_before_lockstep: None,
             lockstep_in_force: settings.clock_mode == ClockMode::Lockstep,
@@ -2349,7 +2374,7 @@ impl FrameConductor {
 
     /// The number of the name of the stage of `output`, interned when it was added: what
     /// `frame.status` says of it (`frame.md` amendment 14 point 137 (c)); none for a place no
-    /// stage holds, or a name the table of names had no room for.
+    /// stage holds, or a name not kept (`StageNames`).
     pub(crate) fn output_name(&self, output: OutputId) -> Option<u32> {
         held_at(&self.stages, usize::from(output.0))?.name_number
     }
@@ -3231,11 +3256,10 @@ impl FrameConductor {
             .image_history
             .get_or_set(usize::from(place), || Arc::new(HistoryPost::new()))
             .map(|post| ImageHistory::new(images_for(span_ms, ceiling), Arc::clone(post)));
+        let name_number = self.stage_names.number(name);
         let entry = StageEntry {
             name,
-            name_number: t3dd_collections::intern(name.as_str())
-                .ok()
-                .map(t3dd_collections::NameId::raw),
+            name_number,
             graph: slot,
             generation,
             leaving: false,
@@ -3313,7 +3337,7 @@ impl FrameConductor {
             [
                 u64::from(place),
                 u64::from(generation),
-                name_word(name),
+                name_number.map_or(u64::MAX, u64::from),
                 0,
                 0,
                 0,
@@ -9905,6 +9929,38 @@ mod tests {
             }
         );
         drop(added);
+        let _ = conductor.close(&scheduler, &mut NoServices)?;
+        Ok(())
+    }
+
+    /// Stages of new names added and removed without end put no name past the conductor's bound in
+    /// the table of names, which lets none go: past it a stage is added all the same, its name not
+    /// said; a name known keeps its number.
+    #[test]
+    fn stages_of_new_names_never_fill_the_table_of_names() -> Outcome {
+        let (scheduler, mut conductor, board) = board_conductor(&FrameSettings::default())?;
+        conductor.stage_names.left = 1;
+        let now = conductor.time();
+        for (name, kept) in [
+            ("names_bound_a", true),
+            ("names_bound_b", false),
+            ("names_bound_a", true),
+            ("names_bound_c", false),
+        ] {
+            let Ok(mut lease) = board.add_stage(unseen_request(&scheduler, name)?) else {
+                return Err("the request came back".into());
+            };
+            let _ = conductor.cycle(&scheduler, &mut NoServices, now)?;
+            let StageState::Added { output, .. } = lease.state() else {
+                return Err("the stage is added, its name kept or not".into());
+            };
+            let known = t3dd_collections::find_name(name).map(t3dd_collections::NameId::raw);
+            assert_eq!(known.is_some(), kept, "{name}");
+            assert_eq!(conductor.output_name(output), known, "{name}");
+            drop(lease);
+            let _ = conductor.cycle(&scheduler, &mut NoServices, now)?;
+            assert_eq!(conductor.stage_count(), 0);
+        }
         let _ = conductor.close(&scheduler, &mut NoServices)?;
         Ok(())
     }

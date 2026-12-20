@@ -379,6 +379,22 @@ impl StageActivity {
         }
     }
 
+    /// What `read` says of the stage that holds the place, and the generation of that stage: read
+    /// again when the stage left meanwhile, what was read being of two stages. `None` when no stage
+    /// holds the place.
+    fn of_one_stage<T>(&self, mut read: impl FnMut() -> T) -> Option<(T, u32)> {
+        let mut life = self.life.load(Ordering::Acquire);
+        while life & PLACE_HELD != 0 {
+            let generation = place_generation(life);
+            let said = read();
+            life = self.life.load(Ordering::Acquire);
+            if held_by(life, generation) {
+                return Some((said, generation));
+            }
+        }
+        None
+    }
+
     /// Whether the stage of generation `generation` still holds the place, read in the one total
     /// order of `SeqCst` with the place given back (`Board::give_place_back`).
     #[inline]
@@ -1009,17 +1025,9 @@ impl OutputBoard {
             let Some(activity) = self.board.stage(place) else {
                 continue;
             };
-            let mut life = activity.life.load(Ordering::Acquire);
             // A place no stage holds: nothing to say.
-            while life & PLACE_HELD != 0 {
-                let view = activity.view(place, now);
-                let after = activity.life.load(Ordering::Acquire);
-                if held_by(after, place_generation(life)) {
-                    views.push(view);
-                    break;
-                }
-                // The stage left meanwhile: what was read is of two stages, read again.
-                life = after;
+            if let Some((view, _)) = activity.of_one_stage(|| activity.view(place, now)) {
+                views.push(view);
             }
         }
         views
@@ -1038,8 +1046,8 @@ impl OutputBoard {
         module: &str,
         holder: &str,
     ) -> Result<u64, FrameError> {
-        let (_, place, _) = self.place_of(output, module, holder)?;
-        Ok(count_of(place.word.load(Ordering::Acquire)))
+        let found = self.place_of(output, module, holder)?;
+        Ok(count_of(found.place.word.load(Ordering::Acquire)))
     }
 
     /// Clears the holds of the place of `holder` of `module` on `output`
@@ -1057,8 +1065,12 @@ impl OutputBoard {
     ) -> Result<u64, FrameError> {
         let stage = output.to_raw();
         loop {
-            let (activity, place, epoch) = self.place_of(output, module, holder)?;
-            let generation = place_generation(activity.life.load(Ordering::Acquire));
+            let FoundPlace {
+                activity,
+                generation,
+                place,
+                epoch,
+            } = self.place_of(output, module, holder)?;
             #[cfg(test)]
             tests::meanwhile(tests::Point::PlaceFound);
             // Given back since it was found: the holder may have taken a place again, this one or
@@ -1075,14 +1087,14 @@ impl OutputBoard {
         }
     }
 
-    /// The stage `output`, its taken place whose holder is `holder` of `module`, and the epoch of
-    /// that taking: a reset acts only on that taking.
+    /// The taken place of the stage `output` whose holder is `holder` of `module`, of one stage
+    /// whole: a reset acts only on that taking, and is counted to that stage alone.
     fn place_of(
         &self,
         output: OutputId,
         module: &str,
         holder: &str,
-    ) -> Result<(&StageActivity, &Place, u64), FrameError> {
+    ) -> Result<FoundPlace<'_>, FrameError> {
         let activity = self
             .board
             .stage(usize::from(output.to_raw()))
@@ -1093,17 +1105,35 @@ impl OutputBoard {
                 .ok_or_else(|| unknown_holder(output))
         };
         let (holder, module) = (name_of(holder)?, name_of(module)?);
-        activity
-            .places
-            .iter()
-            .find_map(|place| {
+        let search = || {
+            activity.places.iter().find_map(|place| {
                 let (taking, word) = place.standing_taking()?;
                 taking
                     .is_of(holder, module)
-                    .then_some((activity, place, epoch_of(word)))
+                    .then_some((place, epoch_of(word)))
             })
-            .ok_or_else(|| unknown_holder(output))
+        };
+        match activity.of_one_stage(search) {
+            Some((Some((place, epoch)), generation)) => Ok(FoundPlace {
+                activity,
+                generation,
+                place,
+                epoch,
+            }),
+            Some((None, _)) | None => Err(unknown_holder(output)),
+        }
     }
+}
+
+/// The place of a holder, as a search found it (`OutputBoard::place_of`).
+struct FoundPlace<'b> {
+    /// The activity of its stage.
+    activity: &'b StageActivity,
+    /// The generation of that stage.
+    generation: u32,
+    place: &'b Place,
+    /// The epoch of its taking.
+    epoch: u64,
 }
 
 /// One stage, as `frame.output.activity.list` reads it.
@@ -2277,6 +2307,36 @@ mod tests {
         };
         assert!(played());
         assert_eq!(error.code, codes::UNKNOWN_ACTIVITY_HOLDER);
+        Ok(())
+    }
+
+    /// A stage that leaves while a clear looks for a holder, its places not given back yet: the
+    /// clear finds none, and counts none to the stage that takes the place next.
+    #[test]
+    fn a_clear_under_a_stage_that_leaves_is_not_counted_to_the_next() -> Result<(), FrameError> {
+        const MODULE: &str = "frame_test.leaving";
+        let board = Arc::new(board(1));
+        let activity = board.output_activity(OutputId(0), 0, ModuleName(MODULE))?;
+        let key = activity.register("view")?;
+        let leaving = Arc::clone(&board);
+        // What `Board::give_place_back` writes first, before it gives the places back.
+        play_at(Point::PlaceRead, move || {
+            if let Some(stage) = leaving.board.stage(0) {
+                stage.life.store(1, Ordering::SeqCst);
+                stage.resets.restart(1);
+            }
+        });
+        let cleared = board.reset(OutputId(0), MODULE, "view");
+        assert!(played());
+        assert_eq!(
+            cleared.map_err(|error| error.code),
+            Err(codes::UNKNOWN_ACTIVITY_HOLDER)
+        );
+        assert_eq!(
+            board.board.stage(0).map(|stage| stage.resets.read()),
+            Some(0)
+        );
+        drop(key);
         Ok(())
     }
 
