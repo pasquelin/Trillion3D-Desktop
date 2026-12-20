@@ -43,7 +43,9 @@ pub use consumer::{
     SlotConsumer, SlotFeed, TakenSlot, TakenSlots, TakenStep,
 };
 pub(crate) use consumer::{FeedEntry, NotTaken, Package, Taking};
-pub(crate) use join_room::{PublicationRoom, fit_from, give_room_back, hold_in};
+pub(crate) use join_room::{
+    PublicationRoom, RoomPool, fit_from, give_room_back, hold_in, trim_pool,
+};
 #[cfg(test)]
 pub(crate) use lanes::LaneReserve;
 pub(crate) use lanes::TrimShare;

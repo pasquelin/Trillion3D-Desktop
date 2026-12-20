@@ -398,6 +398,14 @@ impl KeptLane {
         )
     }
 
+    /// Whether it holds no value and no consumer took it nor had it lent: a part the reserve put
+    /// in place before a join (`SlotChannels::place_part`), or lanes no step wrote. Such lanes
+    /// join whatever consumer took the others.
+    #[inline]
+    fn holds_nothing(&self) -> bool {
+        self.taken_by == 0 && self.lent_to == 0 && self.values.ends() == LaneEnds::default()
+    }
+
     /// Starts its families again, their lanes kept with their capacity, and forgets who took it.
     #[inline]
     pub(crate) fn recycle(&mut self) {
@@ -699,11 +707,14 @@ impl SlotChannels {
         self.closed = self.closed.saturating_sub(1);
     }
 
-    /// Whether the same consumers took, or were lent, each channel both hold lanes of.
+    /// Whether the same consumers took, or were lent, each channel both hold lanes of. Lanes that
+    /// hold nothing (`KeptLane::holds_nothing`) join any others, as a channel one does not hold.
     pub(crate) fn taken_as(&self, other: &Self) -> bool {
         self.lanes.iter().zip(&other.lanes).all(|pair| match pair {
             (Some(one), Some(other)) => {
-                same_takers((one.taken_by, one.lent_to), (other.taken_by, other.lent_to))
+                one.holds_nothing()
+                    || other.holds_nothing()
+                    || same_takers((one.taken_by, one.lent_to), (other.taken_by, other.lent_to))
             }
             _ => true,
         })
@@ -734,6 +745,12 @@ impl SlotChannels {
                     kept.ends.resize(total, end);
                 }
                 (Some(kept), Some(other)) => {
+                    // A part put in place before the join takes the takers of the newer, as the
+                    // lanes of the newer would, moved whole, had it held none.
+                    if kept.holds_nothing() {
+                        kept.taken_by = other.taken_by;
+                        kept.lent_to = other.lent_to;
+                    }
                     let base = kept.ends.last().copied().unwrap_or_default();
                     let room = rooms.get_mut(rank).and_then(Option::as_mut);
                     kept.values
@@ -766,21 +783,23 @@ impl SlotChannels {
     }
 
     /// Gives back to the room of the track (`ends`, `rooms`, by rank) the room of each index past
-    /// the steps of the slot and of each vector of lanes past its shape: a free slot, at the
-    /// launch of a lot.
+    /// the steps of the slot and of each vector of lanes past its shape: a slot started again, at
+    /// the launch of a lot. Still roomy while a vector keeps room it could not give back.
     pub(crate) fn give_room_back(
         &mut self,
         ends: &mut [Vec<LaneEnds>],
         rooms: &mut [Option<Box<dyn Any + Send>>],
     ) {
-        self.roomy = false;
+        let mut roomy = false;
         for (rank, kept) in self.lanes.iter_mut().enumerate() {
             if let Some(kept) = kept {
                 give_room_back(&mut kept.ends, self.steps, ends);
                 let room = rooms.get_mut(rank).and_then(Option::as_mut);
                 kept.values.give_room_back(room.map(|room| &mut **room));
+                roomy |= kept.ends.capacity() > self.steps || kept.values.room_past_shape();
             }
         }
+        self.roomy = roomy;
     }
 
     /// Starts every channel again, its lanes kept with their capacity, and forgets who took them.
@@ -968,6 +987,31 @@ mod tests {
         assert_eq!(values_of(slot.of_step(bones, 2)), [10]);
         slot.restart();
         assert!(!slot.had_by(bones.rank().raw(), 3));
+    }
+
+    /// A part the reserve put in place before a join holds no value and no consumer took it: it
+    /// never refuses the slot after it, whatever consumer took the lanes of that slot, and the
+    /// join keeps the takers of that slot.
+    #[test]
+    fn a_part_put_in_place_never_refuses_a_join() {
+        let bones = crate::test_support::test_channel("test.frame.channel_part");
+        let rank = bones.rank().raw();
+        let mut older = SlotChannels::new(4);
+        older.close_step();
+        older.place_part(rank, |steps| KeptLane::empty::<u32>(bones.account(), steps));
+        let mut newer = SlotChannels::new(4);
+        if let Some(lane) = newer.lane_mut(bones) {
+            lane.push(7);
+        }
+        newer.close_step();
+        let mut empty = KeptLane::empty::<u32>(bones.account(), 4);
+        assert!(newer.take_lane(rank, &mut empty, 3));
+        assert!(older.taken_as(&newer), "an empty part joins");
+        older.join(&mut newer, &mut [], &mut []);
+        assert!(
+            older.had_by(rank, 3),
+            "the join keeps the takers of the newer"
+        );
     }
 
     /// The head lanes and the lanes of the blocks of a channel are two families: a step reads its

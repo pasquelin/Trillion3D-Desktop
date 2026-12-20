@@ -334,6 +334,7 @@ impl TrackEntry {
         lot.service.after_peak = self.peak.due();
         self.ring
             .lend_free(&mut lot.service.trim_slots, &mut lot.reserves);
+        self.ring.lend_room(&mut lot.service.join_room);
         if let Some(nodes) = self.trim_nodes.as_ref().filter(|_| whole) {
             nodes.set_present();
             lot.world.set_trim_requested(true);
@@ -350,6 +351,7 @@ impl TrackEntry {
             return;
         }
         self.ring.take_back_lent(&mut lot.service.trim_slots);
+        self.ring.take_back_room(&mut lot.service.join_room);
         if let Some(nodes) = self.trim_nodes.as_ref() {
             nodes.set_absent();
         }
@@ -7780,8 +7782,9 @@ impl FrameConductor {
         }
         // The slot each view that may skip joins the steps of this lot to gets the room of that
         // join, and of the joins of the slots that wait behind it: a stage that shows every step
-        // may hand it many at once.
-        if lot.slot.is_some() && entry.ring.joins_ahead() {
+        // may hand it many at once. In an ordinary lot, whose joins fit in their slots, two tests
+        // of the ring and no walk (`FrameRing::joins_ahead`).
+        if lot.slot.is_some() && entry.ring.joins_ahead(plan.end()) {
             entry.ring.ready_joins(plan.end(), &mut lot.reserves);
         }
         if let Some(history) = lot.history.as_mut() {

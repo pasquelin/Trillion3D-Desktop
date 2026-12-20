@@ -463,6 +463,49 @@ fn slots_a_join_emptied_allocate_nothing_after_the_delay() {
     }
 }
 
+/// Two stages that may skip, late at once beside the phase master that shows every step, as a
+/// stall of the graphics card delays every window: each join finds its own room. A second delay
+/// as long, whatever slots it falls in, allocates nothing, on any thread, nor at the images after.
+#[test]
+fn two_views_late_at_once_allocate_nothing() {
+    within_alone(|| {
+        let mut trial = Trial::with_channel(SLOTS, true);
+        let start = trial.start;
+        let views = [
+            add_view(&mut trial.rig, "late_slot_first", start, false, false),
+            add_view(&mut trial.rig, "late_slot_second", start, false, false),
+        ];
+        let stall = |late: bool| {
+            for (stalled, _) in &views {
+                stalled.store(late, Ordering::Release);
+            }
+        };
+        trial.play(32);
+        let delay = |trial: &mut Trial| {
+            stall(true);
+            trial.play(DEEPEST);
+            stall(false);
+            trial.play(8);
+        };
+        // The room grows once, at the first delay as long.
+        delay(&mut trial);
+        let drawn: Vec<u64> = views
+            .iter()
+            .map(|(_, images)| images.load(Ordering::Acquire))
+            .collect();
+        let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
+        delay(&mut trial);
+        let allocated = window.allocated_bytes();
+        for ((_, images), before) in views.iter().zip(drawn) {
+            assert!(
+                images.load(Ordering::Acquire) > before,
+                "each view drew again"
+            );
+        }
+        assert_eq!(allocated, 0, "bytes a second delay of two views allocated");
+    });
+}
+
 /// Slots that waited for a late stage while the marks rose come back with their older lanes: the
 /// steps that take them then allocate nothing.
 #[test]

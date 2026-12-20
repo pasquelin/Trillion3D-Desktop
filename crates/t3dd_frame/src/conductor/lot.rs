@@ -32,7 +32,7 @@ use crate::history::{HistoryWaits, ImageRecord, ImageShown};
 use crate::idle::ImagesWanted;
 use crate::interp::DisplayInstant;
 use crate::publish::{FeedReport, FreeTask, PublishCursor};
-use crate::ring::{FrameRing, FrameSlot, RingOrder};
+use crate::ring::{FrameRing, FrameSlot, JoinRoom, RingOrder};
 use crate::service::{BornTrack, ServiceHook, SettingsFanout};
 use crate::step::{CLOCK_RELOADS, ClockWaits, TrackBoundary};
 use crate::track::{DatedQueue, FrameError, GROUP_TRACKS, GroupCheck};
@@ -362,6 +362,10 @@ pub struct ServiceLoad {
     /// while the ring grew (`FrameRing::take_back_lent`): the list keeps its room then, never
     /// given back on the thread of the conductor, until the next lot that trims takes it.
     pub trim_slots: Vec<FrameSlot>,
+    /// The room of the joins of the track (`JoinRoom`), lent with the free slots to a lot of
+    /// service that trims (`FrameRing::lend_room`): node S5 gives back what it holds past the
+    /// share kept, on the worker. Empty in every other lot.
+    pub(crate) join_room: JoinRoom,
     /// Whether the lot gives back the memory a peak of publication took (`PeakWatch`): node S5
     /// trims the lanes of the publication alone, unless its demand carries the whole trim, and
     /// lets it down.

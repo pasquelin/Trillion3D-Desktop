@@ -2067,13 +2067,15 @@ impl SlotPublication {
     }
 
     /// Gives back to `room` what its vectors hold past their own room (`LaneFamily::give_room_back`,
-    /// `SlotChannels::give_room_back`): a free slot, at the launch of a lot.
+    /// `SlotChannels::give_room_back`): a slot started again, at the launch of a lot. Still roomy
+    /// while a vector of lanes holds more lanes than its shape, until its next step gives them
+    /// back to the reserve.
     pub(crate) fn give_room_back(&mut self, room: &mut PublicationRoom) {
-        self.roomy = false;
         self.transforms.family.give_room_back(&mut room.transforms);
         self.sets.family.give_room_back(&mut room.sets);
         self.channels
             .give_room_back(&mut room.ends, &mut room.channels);
+        self.roomy = self.transforms.family.room_past_shape() || self.sets.family.room_past_shape();
     }
 
     /// Whether a join or a consumer left one of its vectors with room past its own, to give back

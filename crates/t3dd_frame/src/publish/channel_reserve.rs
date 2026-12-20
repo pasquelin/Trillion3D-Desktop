@@ -98,17 +98,28 @@ pub(crate) trait ChannelReserve: Any + Send {
     /// (`ChannelReserves::take_part`).
     fn part(&mut self, steps: usize) -> KeptLane;
 
-    /// Makes sure the room of the joins of the channel, at `rank` among `rooms`, a `ChannelRoom`
-    /// of its type made the first time one is needed, holds a vector for each family of `kept`
-    /// that `steps` more steps would make short (`LaneFamily::room_wanted`). At the launch of a
-    /// lot, off the steps; nothing when none is short.
+    /// Sets apart in the room of the joins of the channel, a `ChannelRoom` of its type made the
+    /// first time one is needed, `at` its rank among `rooms` and the round of the launch
+    /// (`hold_in`), a vector for each family of `kept` that `steps` more steps would make short
+    /// (`LaneFamily::room_wanted`). At the launch of a lot, off the steps; nothing when none is
+    /// short.
     fn hold_join_room(
         &self,
         kept: &KeptLane,
         steps: usize,
         rooms: &mut Vec<Option<Box<dyn Any + Send>>>,
-        rank: usize,
+        at: (usize, u64),
     );
+
+    /// Gives back what the room of the joins of the channel, `room`, a `ChannelRoom` of its type,
+    /// holds past `keep_permille` thousandths of its vectors (`ChannelRoom::trim`), those given up
+    /// left in `gone`; the bytes given back. On the worker of the lot of service that trims.
+    fn trim_join_room(
+        &self,
+        room: &mut (dyn Any + Send),
+        keep_permille: u32,
+        gone: &mut GoneLanes,
+    ) -> usize;
 
     /// The end of a step that wrote the channel in `kept`: the marks raised, the lanes made for
     /// `spare_steps` steps and the families of the slots that miss them. Whether the room or the
@@ -181,7 +192,7 @@ impl<T: Copy + Send + 'static> ChannelReserve for ChannelReserves<T> {
         kept: &KeptLane,
         steps: usize,
         rooms: &mut Vec<Option<Box<dyn Any + Send>>>,
-        rank: usize,
+        (rank, round): (usize, u64),
     ) {
         let Some(families) = kept.families::<T>() else {
             return;
@@ -201,12 +212,23 @@ impl<T: Copy + Send + 'static> ChannelReserve for ChannelReserves<T> {
             &mut **place.get_or_insert_with(|| Box::new(ChannelRoom::<T>::default()));
         if let Some(room) = room.downcast_mut::<ChannelRoom<T>>() {
             if let Some(total) = head {
-                hold_in(&mut room.head, total, 1);
+                hold_in(&mut room.head, total, 1, round);
             }
             if let Some(total) = blocks {
-                hold_in(&mut room.blocks, total, 1);
+                hold_in(&mut room.blocks, total, 1, round);
             }
         }
+    }
+
+    fn trim_join_room(
+        &self,
+        room: &mut (dyn Any + Send),
+        keep_permille: u32,
+        gone: &mut GoneLanes,
+    ) -> usize {
+        let room: &mut dyn Any = room;
+        room.downcast_mut::<ChannelRoom<T>>()
+            .map_or(0, |room| room.trim(keep_permille, gone))
     }
 
     fn end_step(&mut self, kept: &mut KeptLane, spare_steps: usize) -> bool {
@@ -400,9 +422,28 @@ impl ChannelsReserve {
                 continue;
             };
             short += usize::from(!kept.holds_steps(total));
-            reserve.hold_join_room(kept, steps, &mut room.channels, rank);
+            reserve.hold_join_room(kept, steps, &mut room.channels, (rank, room.round));
         }
-        hold_in(&mut room.ends, total.next_power_of_two(), short);
+        hold_in(&mut room.ends, total.next_power_of_two(), short, room.round);
+    }
+
+    /// Gives back what the room of the joins of each channel, by rank among `rooms`, holds past
+    /// `keep_permille` thousandths of its vectors (`ChannelReserve::trim_join_room`), those given
+    /// up left in `gone`; the bytes given back. On the worker of the lot of service that trims.
+    pub(crate) fn trim_join_room(
+        &self,
+        rooms: &mut [Option<Box<dyn Any + Send>>],
+        keep_permille: u32,
+        gone: &mut GoneLanes,
+    ) -> usize {
+        let mut given = 0_usize;
+        for (rank, room) in rooms.iter_mut().enumerate() {
+            if let (Some(room), Some(Some(reserve))) = (room.as_mut(), self.channels.get(rank)) {
+                given =
+                    given.saturating_add(reserve.trim_join_room(&mut **room, keep_permille, gone));
+            }
+        }
+        given
     }
 
     /// The reserves of `channel`, made the first time a step writes it; `None` for a channel of
