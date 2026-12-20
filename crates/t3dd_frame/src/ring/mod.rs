@@ -206,6 +206,11 @@ impl FrameSlot {
     /// so that a lot of the shape before grows none; below, it gives back down to that share of
     /// its room, at 0 everything.
     pub fn release_capacity_keeping(&mut self, keep_permille: u32) -> usize {
+        self.release_unreserved_keeping(keep_permille, Reserved::default())
+    }
+
+    /// `release_capacity_keeping`, the families of `left` left as they are.
+    fn release_unreserved_keeping(&mut self, keep_permille: u32, left: Reserved) -> usize {
         let whole = t3dd_base::PERMILLE_U32;
         let share = match self.trimmed_at {
             None if self.steps.is_empty() && keep_permille >= whole => return 0,
@@ -223,7 +228,7 @@ impl FrameSlot {
         self.trimmed_at = Some(keep_permille);
         self.steps.clear();
         self.last_changed = None;
-        self.publication.release_capacity_keeping(share)
+        self.publication.release_unreserved_keeping(share, left)
     }
 
     /// The trim of the slot at the lot of service when the track's publication keeps its lanes
@@ -237,7 +242,9 @@ impl FrameSlot {
     /// a lot that closed no step (refused, or failed before its first step entered the index:
     /// its room stands for its need), or a second trim at a lower share — the trim of the slot
     /// is `release_capacity_keeping`'s for every family, and what the lanes of a family the
-    /// reserve brings kept is what the reserve comes down to. A second trim at a share as high,
+    /// reserve brings kept is what the reserve comes down to; a family whose lanes were only made
+    /// ahead (`make_free_ready`) measures nothing and is left to the reserve: shrunk below a room
+    /// that stays, it would be raised in a step. A second trim at a share as high,
     /// or a slot without a step at the whole share, gives nothing and keeps nothing. The bytes
     /// given back, and what each family the reserve brings keeps.
     pub(crate) fn trim_measured(
@@ -251,7 +258,11 @@ impl FrameSlot {
                 self.publication.sets().has_lanes(),
             );
             let trimmed_before = self.trimmed_at;
-            let given = self.release_capacity_keeping(keep_permille);
+            let left = Reserved {
+                transforms: reserved.transforms && !had.0,
+                sets: reserved.sets && !had.1,
+            };
+            let given = self.release_unreserved_keeping(keep_permille, left);
             if self.trimmed_at == trimmed_before {
                 // Nothing applied: a second trim at a share as high, or the whole share.
                 return (given, None, None);

@@ -199,8 +199,10 @@ impl<T> LaneFamily<T> {
     /// Gives the family of a free slot of `steps` steps the shape `reserve` keeps
     /// (`LaneReserve::shape`), off the steps: a slot that stayed free while the marks rose would
     /// otherwise make its vector and raise its lanes in the first step that takes it, however
-    /// late. One comparison per lane kept, and two of lengths, for a family that has the shape;
-    /// nothing for a reserve no step marked yet. Whether the family was given the shape.
+    /// late. A lane past the width below the room, which an older backlog left, is freed as
+    /// `settle` frees it, never made again for a step that keeps none of it. One comparison per
+    /// lane kept, and two of lengths, for a family that has the shape; nothing for a reserve no
+    /// step marked yet. Whether the family was given the shape.
     #[inline]
     fn make_ready(&mut self, reserve: &LaneReserve<T>, steps: usize) -> bool {
         let Some(account) = reserve.account else {
@@ -210,6 +212,11 @@ impl<T> LaneFamily<T> {
         if shape.held_by(&self.lanes, self.lanes.capacity()) {
             return false;
         }
+        let mut rank = 0;
+        self.lanes.retain(|lane| {
+            rank += 1;
+            rank <= shape.kept || lane.capacity() >= shape.room
+        });
         shape.give_to(&mut self.lanes, account);
         true
     }
@@ -1266,14 +1273,10 @@ impl SlotPublication {
 
     /// Empties the publication and gives back the capacity of each lane, and of each lane of a
     /// channel, above what `share` keeps of it; returns the bytes given back. On a free slot, at
-    /// the trim of the lot of service (node S5): its lanes stay.
-    pub(crate) fn release_capacity_keeping(&mut self, share: TrimShare) -> usize {
-        self.release_unreserved_keeping(share, Reserved::default())
-    }
-
-    /// `release_capacity_keeping`, but for the families of lanes the reserve of the publication
-    /// of the track brings itself (`reserved`, `PublishReserves::trim`), which are left as they
-    /// are: never shrunk here first, to be freed and made again at the room after.
+    /// the trim of the lot of service (node S5): its lanes stay. But for the families of lanes the
+    /// reserve of the publication of the track brings itself (`reserved`,
+    /// `PublishReserves::trim`), which are left as they are: never shrunk here first, to be freed
+    /// and made again at the room after.
     pub(crate) fn release_unreserved_keeping(
         &mut self,
         share: TrimShare,
@@ -1393,7 +1396,7 @@ mod tests {
         for value in 0..16_u32 {
             lane.push(value);
         }
-        assert!(publication.release_capacity_keeping(OF_WHOLE_NEED) > 0);
+        assert!(publication.release_unreserved_keeping(OF_WHOLE_NEED, Reserved::default()) > 0);
         let Some(lane) = publication.channels_mut().lane_mut(bones) else {
             panic!("the lane stays");
         };
@@ -1401,12 +1404,20 @@ mod tests {
         assert!(lane.capacity() < peak, "the room of the peak goes back");
         assert!(lane.capacity() >= 16, "the need of the last lot stays");
         // Its need is now nothing: a trim at 0 thousandths gives everything back.
-        assert!(publication.release_capacity_keeping(TrimShare::OfNeed { keep_permille: 0 }) > 0);
+        assert!(
+            publication.release_unreserved_keeping(
+                TrimShare::OfNeed { keep_permille: 0 },
+                Reserved::default()
+            ) > 0
+        );
         let Some(lane) = publication.channels_mut().lane_mut(bones) else {
             panic!("the lane stays");
         };
         assert_eq!(lane.capacity(), 0);
-        assert_eq!(publication.release_capacity_keeping(OF_WHOLE_NEED), 0);
+        assert_eq!(
+            publication.release_unreserved_keeping(OF_WHOLE_NEED, Reserved::default()),
+            0
+        );
     }
 
     /// A lot of `lanes`: one step per count of `records`, each written in `case` then exchanged
@@ -1435,7 +1446,10 @@ mod tests {
             placements: true,
             channels: super::super::ChannelRanks::new(),
         });
-        publication.release_capacity_keeping(TrimShare::OfNeed { keep_permille: 500 });
+        publication.release_unreserved_keeping(
+            TrimShare::OfNeed { keep_permille: 500 },
+            Reserved::default(),
+        );
         let room = publication
             .transforms
             .family
@@ -1869,6 +1883,48 @@ mod tests {
         let _trim = trim_as_node_s5(&mut slots, &mut reserve, &mut case, 500);
         assert_eq!(reserve.room(), 128, "half the need of the slot that played");
         assert_eq!(largest_lane(&mut slots[1]), 128, "and its lanes with it");
+    }
+
+    /// A slot that held a backlog, made ready after the room rose, keeps the lanes of one step:
+    /// those of the backlog, below the room, are freed, never made again at it.
+    #[test]
+    fn a_slot_made_ready_never_makes_its_old_backlog_again() {
+        let mut case = FrameBuffer::new(lanes_account(), 0);
+        let mut reserve = LaneReserve::default();
+        let mut lanes = Lanes::default();
+        for _ in 0..2 {
+            reserved_lot(
+                &mut lanes,
+                &mut case,
+                &mut reserve,
+                TRIM_STEPS,
+                &[60; TRIM_STEPS],
+            );
+        }
+        assert_eq!(lanes.family.lanes.len(), TRIM_STEPS);
+        reserve.note_step(1, 1_000, lanes_account());
+        lanes.make_ready(&reserve, TRIM_STEPS);
+        assert_eq!(lanes.family.lanes.len(), 1, "the lanes of one step");
+        assert!(lanes.family.lanes[0].capacity() >= reserve.room());
+    }
+
+    /// A trim that finds no slot that played free measures nothing, and the reserve stays: the
+    /// lanes made ahead stay with it, so that the first step after allocates nothing.
+    #[test]
+    fn a_trim_that_measures_nothing_leaves_the_lanes_made_ahead() {
+        let mut case = FrameBuffer::new(lanes_account(), 0);
+        let (_played, mut reserve) = reserved_slot(1_000, &mut case);
+        let mut late = crate::ring::FrameSlot::new(t3dd_base::TrackId::MAIN, TRIM_STEPS);
+        late.publication_mut()
+            .transforms_mut()
+            .make_ready(&reserve, TRIM_STEPS);
+        let mut slots = [late];
+        let _trim = trim_as_node_s5(&mut slots, &mut reserve, &mut case, 500);
+        assert_eq!(reserve.room(), 1_024, "nothing measured, the marks stay");
+        let counted = t3dd_base::test_support::allocations_of!(|| {
+            slot_lot(&mut slots[0], &mut case, &mut reserve, &[1_000]);
+        });
+        assert_eq!(counted, 0, "a step made a lane because of a trim");
     }
 
     /// `settle` walks every lane past the width: one below the room behind one at the room the
