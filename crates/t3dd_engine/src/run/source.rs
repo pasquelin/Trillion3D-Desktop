@@ -4095,14 +4095,13 @@ mod tests {
     const STOP_SKIPS_MOST: u64 = 1_000;
 
     /// What the conductor of the engine of `commands` says of itself, read by the shared aid
-    /// (`crate::test_support::loop_look`); a loop that never ran a cycle, or a status that
+    /// (`crate::test_support::ran_loop_look`); a loop that never ran a cycle, or a status that
     /// answers wrong, is an error that says it.
     fn look_of(commands: &t3dd_command::Registry) -> Result<crate::test_support::LoopLook, String> {
-        crate::test_support::loop_look(
+        crate::test_support::ran_loop_look(
             commands,
             &mut t3dd_command::test_support::interface_person(),
-        )?
-        .ok_or_else(|| String::from("frame.status: the loop ran no cycle yet"))
+        )
     }
 
     /// The drain of the stop, while a lot is out and an emitter on another thread keeps the mark

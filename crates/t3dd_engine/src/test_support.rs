@@ -193,6 +193,12 @@ pub fn loop_look(registry: &Registry, source: &mut CallSource) -> Result<Option<
     )
 }
 
+/// `loop_look`, the loop past its first cycle: a loop that never ran one is an error that says it.
+pub fn ran_loop_look(registry: &Registry, source: &mut CallSource) -> Result<LoopLook, String> {
+    loop_look(registry, source)?
+        .ok_or_else(|| String::from("frame.status: the loop has run no cycle yet"))
+}
+
 /// Whether the main track of the engine of `registry` sleeps, as `frame.status` says it to
 /// `source` (`loop_look`): not before the first cycle, nor when the status answers wrong.
 pub fn main_asleep(registry: &Registry, source: &mut CallSource) -> bool {

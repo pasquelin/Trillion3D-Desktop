@@ -32,7 +32,7 @@ use self::common::{Project, alone};
 use self::service::service_classes_requested;
 use t3dd_command::{COMMAND_LIST, EVENT_READ, SESSION_INFO};
 use t3dd_engine::test_support::{
-    LoopLook, RestCount, RestWait, loop_look, main_asleep, workers_awake,
+    LoopLook, RestCount, RestWait, loop_look, main_asleep, ran_loop_look, workers_awake,
 };
 use t3dd_engine::{
     EngineInfoCommand, EngineLoadingOpenCommand, EngineLoadingStatusCommand, EngineStopCommand,
@@ -1694,25 +1694,18 @@ fn look(registry: &Registry) -> Result<Option<LoopLook>, String> {
 }
 
 /// The waits the conductor of `registry` ended, and its lots of service that did nothing, as
-/// `frame.status` says them; and whether its main track sleeps. None before its first cycle.
-fn loop_counts(registry: &Registry) -> Result<Option<(u64, u64, bool)>, String> {
-    Ok(look(registry)?.map(|look| {
-        (
-            look.waits(),
-            look.conductor.tallies.events.service_lots_idle,
-            look.asleep,
-        )
-    }))
+/// `frame.status` says them. An error before its first cycle.
+fn ran_counts(registry: &Registry) -> Result<(u64, u64), String> {
+    let look = ran_look(registry)?;
+    Ok((
+        look.waits(),
+        look.conductor.tallies.events.service_lots_idle,
+    ))
 }
 
-/// What `loop_counts` says once the loop ran a cycle.
-fn ran_counts(registry: &Registry) -> Result<(u64, u64, bool), String> {
-    loop_counts(registry)?.ok_or_else(|| String::from("frame.status says no count"))
-}
-
-/// What `look` says once the loop ran a cycle.
+/// What `look` says once the loop ran a cycle (`ran_loop_look`).
 fn ran_look(registry: &Registry) -> Result<LoopLook, String> {
-    look(registry)?.ok_or_else(|| String::from("frame.status: the loop has run no cycle yet"))
+    ran_loop_look(registry, &mut interface_person())
 }
 
 /// The waits of the conductor of `registry` once it rests: its main track asleep, the count of
@@ -1817,7 +1810,7 @@ fn waits_of_a_call(
     }
     let rest_opened = journal_mark();
     std::thread::sleep(IDLE_REST);
-    let (rested, _, _) = ran_counts(registry)?;
+    let (rested, _) = ran_counts(registry)?;
     if quiet {
         nothing_written(rest_opened, "the rest")?;
     }
@@ -1843,7 +1836,7 @@ fn run_counted(
             let (waits, rest) = waits_of_a_call(lent, call, quiet)?;
             counted.push((call.0, waits, rest));
         }
-        let (_, idle, _) = ran_counts(lent)?;
+        let (_, idle) = ran_counts(lent)?;
         Ok((counted, idle))
     })
 }
@@ -2197,11 +2190,11 @@ fn a_due_at_rest_is_served_on_time() {
     .unwrap_or_else(|said| panic!("{said}"));
 }
 
-/// The counts of the loop of `registry` (as `loop_counts` reads them) and the services of the
-/// module that ticks, read together at a moment when the last of these services is wholly in
-/// the counts: no service between the two reads of `TICKS`, and the state of the loop published
-/// by a cycle that began after that service ended, with no lot out — the cycle at the return of
-/// its lot, or a later one. So each service the counts hold is counted with its waits, the
+/// The counts of the loop of `registry` (as `ran_counts` reads them), whether its main track
+/// sleeps, and the services of the module that ticks, read together at a moment when the last
+/// of these services is wholly in the counts: no service between the two reads of `TICKS`, and
+/// the state of the loop published by a cycle that began after that service ended, with no lot
+/// out — the cycle at the return of its lot, or a later one. So each service the counts hold is counted with its waits, the
 /// sleep until its due and the sleep of its lot, both ended before that cycle; and the sleep in
 /// progress, toward the next due, is in neither. The conductor publishes its state at the end of
 /// its cycle, after it launched its lots: a service read before that publication would leave the
@@ -2271,11 +2264,8 @@ fn every_clock_of_the_host_reads_one_origin() {
                 ),
                 false,
             )?;
-            let status = answer(lent, FrameStatusCommand::NAME, "{}")
-                .ok_or_else(|| String::from("frame.status waits"))?;
+            let cycle = ran_look(lent)?.conductor.cycle.now_ns;
             let after = journal.now();
-            let cycle = count_of(&status["result"]["conductor"]["now_ns"])
-                .ok_or_else(|| format!("frame.status says now_ns: {status}"))?;
             Ok((before.0, cycle, after.0))
         })
         .unwrap_or_else(|said| panic!("{said}"));
@@ -2427,7 +2417,7 @@ fn a_rest_with_its_sources(registry: &Registry) -> Result<(u64, u64), String> {
                 answer(registry, TaskTimerListCommand::NAME, "{}").unwrap_or_default()
             ));
         }
-        let (opened, _, _) = ran_counts(registry)?;
+        let (opened, _) = ran_counts(registry)?;
         let before = t3dd_journal::newest_sequence();
         for _ in 0..REST_RECORDS {
             t3dd_journal::journal!(warn, "test.rest", "a record written at rest");
@@ -2438,7 +2428,7 @@ fn a_rest_with_its_sources(registry: &Registry) -> Result<(u64, u64), String> {
             continue;
         }
         std::thread::sleep(SOURCES_REST);
-        let (closed, _, _) = ran_counts(registry)?;
+        let (closed, _) = ran_counts(registry)?;
         let (_, fired_after) = timers(registry)?;
         return Ok((closed - opened, fired_after - fired));
     }
@@ -2475,14 +2465,14 @@ fn a_rest_with_its_sources_costs_at_most_two_waits_at(class: &str) {
     );
     let (rests, idle) = driven(engine, lent, move |lent| {
         at_rest(lent)?;
-        let (_, idle_before, _) = ran_counts(lent)?;
+        let (_, idle_before) = ran_counts(lent)?;
         let mut rests = Vec::new();
         for call in calls {
             let _counted = waits_of_a_call(lent, call, false)?;
             at_rest(lent)?;
             rests.push((call.0, a_rest_with_its_sources(lent)?));
         }
-        let (_, idle_after, _) = ran_counts(lent)?;
+        let (_, idle_after) = ran_counts(lent)?;
         Ok((rests, idle_after - idle_before))
     })
     .unwrap_or_else(|said| panic!("{said}"));
