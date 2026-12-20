@@ -12,6 +12,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use t3dd_base::sync::MutexThroughPoison;
+use t3dd_command::persist::{
+    FileWrite, StorageBackend, StorageCalls, StoragePath, StorageRoot, put_by_temporary,
+};
+use t3dd_command::{NativeFiles, StorageError};
 use t3dd_link::{
     ClientCall, ClientIdentity, HostAnnouncement, LinkClient, LinkCutter, LinkError, SessionToken,
 };
@@ -223,24 +227,59 @@ fn keep(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// Writes `bytes` at `path` by a file beside it, named by the process and by the write, renamed
 /// over it: a reader finds the whole file or none, and two writes — of two processes, or of two
-/// threads of one — never share the file beside. Readable by the user alone when `private`. The
-/// file beside is removed when it fails.
+/// threads of one — never share the file beside. Readable by the user alone, from its creation,
+/// when `private`. The file beside is removed when it fails. The bytes reach the disk before the
+/// file takes its name, and the name after: a power cut leaves the file as it was or as it is
+/// written, never empty.
 pub(crate) fn write_by_rename(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
+    let folder = path
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let files = NativeFiles::new(vec![(StorageRoot::Local, folder.to_path_buf())]);
+    write_on(&files, folder, path, bytes, private)
+}
+
+/// [`write_by_rename`] in `files`, whose root of the machine is `folder`, that of `path`: by the
+/// synced writing of the registry (`put_by_temporary`), but for a private file, which no storage
+/// of the registry makes. That one is made, filled and synced by the one writing of a file of the
+/// user alone (`t3dd_link::write_private_file`), then renamed and its folder synced by `files`.
+fn write_on(
+    files: &dyn StorageBackend,
+    folder: &Path,
+    path: &Path,
+    bytes: &[u8],
+    private: bool,
+) -> io::Result<()> {
     static WRITES: AtomicU64 = AtomicU64::new(0);
     let write = WRITES.fetch_add(1, Ordering::Relaxed);
-    let mut beside = path.as_os_str().to_owned();
-    beside.push(format!(".{}.{write}", std::process::id()));
-    let beside = PathBuf::from(beside);
-    let written = if private {
-        t3dd_link::write_private_file(&beside, bytes).map_err(io::Error::other)
-    } else {
-        std::fs::write(&beside, bytes)
-    };
-    written
-        .and_then(|()| std::fs::rename(&beside, path))
-        .inspect_err(|_| {
-            let _removed = std::fs::remove_file(&beside);
-        })
+    let refused = || io::Error::new(io::ErrorKind::InvalidInput, "not the path of a file");
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(refused)?;
+    let beside = format!("{name}.{}.{write}", std::process::id());
+    let named = |name: &str| StoragePath::new(StorageRoot::Local, name).ok_or_else(refused);
+    let (file, temporary) = (named(name)?, named(&beside)?);
+    let mut calls = StorageCalls::immediate(files);
+    if !private {
+        let write = FileWrite { path: &file, bytes };
+        return put_by_temporary(&mut calls, &write, &temporary, (true, None))
+            .map_err(refused_by_storage);
+    }
+    t3dd_link::write_private_file(&folder.join(&beside), bytes).map_err(io::Error::other)?;
+    if let Err(failure) = calls.rename(&temporary, &file) {
+        let _removed = calls.remove(&temporary);
+        return Err(refused_by_storage(failure));
+    }
+    calls
+        .sync_folder(&file.folder())
+        .map_err(refused_by_storage)
+}
+
+/// An error of the storage of the registry, as an error of the system.
+fn refused_by_storage(failure: StorageError) -> io::Error {
+    io::Error::other(format!("{}: {}", failure.path, failure.cause))
 }
 
 /// The text field `field` of the result of an envelope of `command.get_catalog`; a malformed
@@ -259,8 +298,127 @@ fn catalog_field(envelope: &[u8], field: &'static str) -> Result<String, LinkErr
 #[cfg(test)]
 mod tests {
     use t3dd_base::test_support::TestFolder;
+    use t3dd_command::persist::{
+        StorageLock, StorageOp, StorageResult, StorageStart, StorageTicket, StorageWake,
+    };
 
     use super::*;
+
+    /// The files of the system, with what is asked of them, in its order.
+    struct Asked {
+        files: NativeFiles,
+        folder: PathBuf,
+        asked: Mutex<Vec<&'static str>>,
+    }
+
+    impl Asked {
+        fn in_folder(folder: &Path) -> Self {
+            Self {
+                files: NativeFiles::new(vec![(StorageRoot::Local, folder.to_path_buf())]),
+                folder: folder.to_path_buf(),
+                asked: Mutex::default(),
+            }
+        }
+    }
+
+    /// Whether the user alone may read and write the file at `path`: always said where the system
+    /// has no such rights, as the writing of a private file promises none there.
+    fn of_the_user_alone(path: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::metadata(path).is_ok_and(|file| file.permissions().mode() & 0o777 == 0o600)
+        }
+        #[cfg(not(unix))]
+        path.exists()
+    }
+
+    impl StorageBackend for Asked {
+        fn begin(&self, op: StorageOp<'_>, wake: StorageWake) -> StorageStart {
+            let named = match op {
+                StorageOp::Write { .. } => Some("written in place"),
+                StorageOp::Rename { from, .. } => {
+                    // A private file is the user's alone before it takes its name.
+                    Some(if of_the_user_alone(&self.folder.join(from.file_name())) {
+                        "renamed, private"
+                    } else {
+                        "renamed"
+                    })
+                }
+                StorageOp::SyncFolder(_) => Some("folder synced"),
+                _ => None,
+            };
+            self.asked.locked().extend(named);
+            self.files.begin(op, wake)
+        }
+
+        fn take(&self, ticket: StorageTicket) -> Option<StorageResult> {
+            self.files.take(ticket)
+        }
+
+        fn woken(&self, out: &mut dyn FnMut(StorageWake)) {
+            self.files.woken(out);
+        }
+
+        fn answers_at_once(&self) -> bool {
+            self.files.answers_at_once()
+        }
+
+        fn try_lock(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError> {
+            self.files.try_lock(path)
+        }
+
+        fn write_locked(
+            &self,
+            path: &StoragePath,
+            bytes: &[u8],
+            sync: bool,
+        ) -> Result<Option<StorageLock>, StorageError> {
+            let named = if sync { "written, synced" } else { "written" };
+            self.asked.locked().push(named);
+            self.files.write_locked(path, bytes, sync)
+        }
+
+        fn create_locked(
+            &self,
+            path: &StoragePath,
+            attempts: u32,
+        ) -> Result<StorageLock, StorageError> {
+            self.files.create_locked(path, attempts)
+        }
+
+        fn holds_root(&self, root: StorageRoot) -> bool {
+            self.files.holds_root(root)
+        }
+    }
+
+    /// A file of the terminal is on the disk before it takes its name, and its name after; a
+    /// private one is the user's alone before it is named, its bytes synced by the writing of the
+    /// link (`t3dd_link::write_private_file`, whose tests hold that sync). Nothing stays beside.
+    /// Fault seen failing: the file beside renamed by the system alone, neither it nor its folder
+    /// synced, which a power cut left empty under its name.
+    #[test]
+    fn a_file_is_synced_before_it_takes_its_name_and_its_folder_after() -> io::Result<()> {
+        let folder = TestFolder::new("cli-synced-writes");
+        let path = folder.path().join("kept");
+        let files = Asked::in_folder(folder.path());
+        write_on(&files, folder.path(), &path, b"catalogue", false)?;
+        assert_eq!(
+            std::mem::take(&mut *files.asked.locked()),
+            ["written, synced", "renamed", "folder synced"]
+        );
+        assert_eq!(std::fs::read(&path)?, b"catalogue");
+        // Over the file that was readable by all.
+        write_on(&files, folder.path(), &path, b"token", true)?;
+        assert_eq!(
+            std::mem::take(&mut *files.asked.locked()),
+            ["renamed, private", "folder synced"]
+        );
+        assert_eq!(std::fs::read(&path)?, b"token");
+        assert!(of_the_user_alone(&path));
+        assert_eq!(std::fs::read_dir(folder.path())?.count(), 1);
+        Ok(())
+    }
 
     #[test]
     fn a_catalogue_is_kept_by_its_fingerprint() -> io::Result<()> {
