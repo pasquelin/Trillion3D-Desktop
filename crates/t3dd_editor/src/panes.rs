@@ -152,6 +152,37 @@ pub(crate) struct Pane {
     pointer: widgets::Cursor,
     /// The screen its window was on last.
     screen: ScreenOf,
+    /// Whether its display still works.
+    pub(crate) health: Health,
+}
+
+/// Whether the display of a window other than the main one works: once it failed, the window draws
+/// nothing more and is closed alone, the editor and its other windows going on.
+#[derive(Debug, Default)]
+pub(crate) struct Health {
+    failed: bool,
+    /// Why it failed, until it is told.
+    why: Option<String>,
+}
+
+impl Health {
+    /// Plays `act`, which the display may fail, unless it failed before: then nothing, `rest`
+    /// given back. The first failure is kept to be told ([`Self::take_failure`]).
+    fn play<T>(&mut self, rest: T, act: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        if self.failed {
+            return Ok(rest);
+        }
+        let came = act();
+        if let Err(why) = &came {
+            (self.failed, self.why) = (true, Some(why.clone()));
+        }
+        came
+    }
+
+    /// Why the display failed, told once; none while it works.
+    pub(crate) fn take_failure(&mut self) -> Option<String> {
+        self.why.take()
+    }
 }
 
 /// The main button over a window, as its host follows it: whether it went down there and is not
@@ -317,6 +348,7 @@ impl Pane {
             cursor: None,
             grip: Grip::default(),
             pointer: widgets::Cursor::Default,
+            health: Health::default(),
         })
     }
 
@@ -364,7 +396,8 @@ impl Pane {
     /// When its presenter cannot take it yet, it stays stale, drawn again once it can
     /// ([`Self::wants_drawing`]).
     pub(crate) fn present(&mut self, gpu: &mut Gpu) -> Result<(), String> {
-        let handed = self.presenter.present(gpu, self.canvas.bytes())?;
+        let (presenter, bytes) = (&mut self.presenter, self.canvas.bytes());
+        let handed = self.health.play(true, || presenter.present(gpu, bytes))?;
         self.stale = !handed;
         Ok(())
     }
@@ -372,7 +405,7 @@ impl Pane {
     /// Whether it is to be drawn now: what it shows changed, and its presenter can take an image,
     /// the one before taken by the screen (else the loop is woken when it can).
     pub(crate) fn wants_drawing(&mut self, gpu: &Gpu) -> bool {
-        self.stale && self.presenter.ready(gpu, true)
+        self.stale && !self.health.failed && self.presenter.ready(gpu, true)
     }
 
     /// Follows its thread of presentation, never waiting ([`Presenter::follow`]), at the size its
@@ -380,12 +413,15 @@ impl Pane {
     /// one already passed. Cost: the size of the window read of the system; off the image when it
     /// changed.
     pub(crate) fn follow(&mut self, gpu: &mut Gpu, main: MainThreadMarker) -> Result<(), String> {
-        let extent = pane_extent(&self.window);
-        if extent != self.presenter.extent() {
-            let screen = crate::presenter::screen_pixels(&self.window);
-            self.presenter.resize(gpu, (extent, screen))?;
-        }
-        self.presenter.follow(gpu, main)
+        let (window, presenter) = (&self.window, &mut self.presenter);
+        self.health.play((), || {
+            let extent = pane_extent(window);
+            if extent != presenter.extent() {
+                let screen = crate::presenter::screen_pixels(window);
+                presenter.resize(gpu, (extent, screen))?;
+            }
+            presenter.follow(gpu, main)
+        })
     }
 
     /// Takes `period_ms` as the period of a screen that gives none (`editor.present.
@@ -404,7 +440,9 @@ impl Pane {
     /// changed. On the main thread. Cost: the period of the screen read of the system.
     pub(crate) fn follow_screen(&mut self, main: MainThreadMarker) -> Result<(), String> {
         let period_ms = screen_period_ms(&self.window, self.presenter.assumed_period_ms());
-        self.presenter.follow_screen(period_ms, main)
+        let presenter = &mut self.presenter;
+        self.health
+            .play((), || presenter.follow_screen(period_ms, main))
     }
 
     /// Follows the screen its window is on, moved or of a density changed: its link asked the rate
@@ -413,7 +451,11 @@ impl Pane {
     /// another screen.
     pub(crate) fn follow_moved(&mut self, main: MainThreadMarker) -> Result<(), String> {
         match self.screen.changed(&self.window) {
-            Some(period_ms) => self.presenter.follow_screen(period_ms, main),
+            Some(period_ms) => {
+                let presenter = &mut self.presenter;
+                self.health
+                    .play((), || presenter.follow_screen(period_ms, main))
+            }
             None => Ok(()),
         }
     }
@@ -447,7 +489,24 @@ fn pane_extent(window: &Window) -> LayerExtent {
 
 #[cfg(test)]
 mod tests {
-    use super::Grip;
+    use super::{Grip, Health};
+
+    /// A window whose display fails is told once, and plays nothing more until it is closed. The
+    /// fault: its failure ended the editor, or was told at each turn of the loop.
+    #[test]
+    fn a_window_that_fails_plays_nothing_more_and_is_told_once() {
+        let mut health = Health::default();
+        assert_eq!(health.play(0, || Ok(7)), Ok(7));
+        assert_eq!(health.take_failure(), None);
+        let failed = health.play(0, || Err("the surface is gone".to_owned()));
+        assert!(failed.is_err());
+        assert_eq!(
+            health.take_failure().as_deref(),
+            Some("the surface is gone")
+        );
+        assert_eq!(health.play(3, || panic!("played once failed")), Ok(3));
+        assert_eq!(health.take_failure(), None, "told once");
+    }
 
     #[test]
     fn a_drag_held_out_of_a_window_goes_on_and_its_last_point_waits_for_the_release() {

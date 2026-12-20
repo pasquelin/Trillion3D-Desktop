@@ -246,11 +246,35 @@ fn closing_the_test_image_removes_its_file() {
     launch_at(&mut children, (2, 1), BackendChoice::Reference);
     delivered(&mut children);
     assert!(!folder.path().join("images").join("2-1").exists());
-    drop(children);
+    let ended = children.end().wait(std::time::Instant::now() + BOUND);
+    assert_eq!(ended, Ok(()));
     assert!(
         !folder.path().join("images").exists(),
         "the folder of the images goes"
     );
+}
+
+/// The disk of the folder of the images answers no more: the close waits no longer than its limit,
+/// and names the folder that stays. The fault: the folder was removed on the thread that closes,
+/// held for ever.
+#[test]
+fn a_folder_the_disk_does_not_remove_is_named_at_the_limit() {
+    let folder = TestFolder::new("calibrator-silent");
+    // Never told: the thread that removes is held by its disk.
+    let (held, removed) = channel();
+    let end = FolderEnd {
+        folder: folder.path().to_path_buf(),
+        removed,
+    };
+    let (closed, close) = channel();
+    std::thread::spawn(move || {
+        let _ = closed.send(end.wait(std::time::Instant::now() + Duration::from_millis(50)));
+    });
+    let Ok(Err(why)) = close.recv_timeout(BOUND) else {
+        panic!("the close waited for the disk");
+    };
+    assert!(why.contains(&folder.path().display().to_string()), "{why}");
+    drop(held);
 }
 
 /// Whether the process numbered `pid` is still there (alive, or ended and not reaped).
@@ -584,7 +608,8 @@ fn the_first_launch_sweeps_the_folders_dead_editors_left() {
         starting_lock.exists(),
         "the lock of an editor that starts is removed"
     );
-    drop(children);
+    let ended = children.end().wait(std::time::Instant::now() + BOUND);
+    assert_eq!(ended, Ok(()));
     assert!(!own_lock.exists(), "its lock outlives the editor");
     drop((alive_held, alone_alive));
 }

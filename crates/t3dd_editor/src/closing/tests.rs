@@ -7,6 +7,12 @@ use std::collections::{HashSet, VecDeque};
 /// Fixed (test): the notice of a close that waits.
 const NOTICE: Duration = Duration::from_secs(2);
 
+/// Fixed (test): the longest wait of a close, the notice passing twice: told, then too long.
+const WAIT: Wait = Wait {
+    notice: NOTICE,
+    most: Duration::from_secs(4),
+};
+
 /// Fixed (test): how many events follow one another, at most: the loop asleep after each, or a turn
 /// late after any.
 const DEPTH: usize = 8;
@@ -88,6 +94,9 @@ struct World {
     answers: Vec<(u64, u64, bool)>,
     next_save: u64,
     last_save: Option<u64>,
+    /// The state the last saving asked holds, and the one left to the disk by a close too late.
+    asked_at: Option<u64>,
+    late: Option<u64>,
     /// The answer of the person, not read yet.
     answer: Option<Keep>,
     exited: bool,
@@ -197,6 +206,12 @@ impl CloseWindow for World {
         std::mem::take(&mut self.given_up)
     }
 
+    fn close_late(&mut self) {
+        self.late = self.asked_at;
+        let asked_at = self.asked_at.map(Point::Edit);
+        self.close = Some(late(self.close, Point::Edit(self.change), asked_at));
+    }
+
     fn close_step(&mut self) -> CloseStep {
         let unsaved = self.unsaved().then_some(Point::Edit(self.change));
         let writing = self.now().writing;
@@ -224,6 +239,8 @@ impl World {
             answers: Vec::new(),
             next_save: 0,
             last_save: None,
+            asked_at: None,
+            late: None,
             answer: None,
             exited: false,
             consent: None,
@@ -271,6 +288,7 @@ impl World {
             Call::Leave(_) => {
                 self.change += 1;
                 (self.saved, self.last_save) = (self.change, None);
+                self.asked_at = None;
             }
             Call::Cancel => {
                 (self.close, self.given_up) = (None, true);
@@ -282,6 +300,7 @@ impl World {
                 self.next_save += 1;
                 self.disk.push_back((id, self.change));
                 self.last_save = Some(id);
+                self.asked_at = Some(self.change);
                 return CallAnswer::Saving(id);
             }
             Call::Change => self.change += 1,
@@ -298,7 +317,10 @@ impl World {
     /// The turns of the loop, the window showing nothing, until it sleeps.
     fn turns(&mut self) {
         for _ in 0..TURNS {
-            let _due = questions(self, self.at, NOTICE);
+            let _due = questions(self, self.at, WAIT);
+            if self.exited {
+                return;
+            }
             boundary(self);
             if self.exited {
                 return;
@@ -369,7 +391,7 @@ impl World {
         if self.exited {
             assert!(!self.cancelled, "closed once given up: {events:?}");
             assert!(
-                !self.unsaved() || self.consent == Some(self.change),
+                [self.consent, self.late].contains(&Some(self.change)) || !self.unsaved(),
                 "changes lost without a word: {events:?}"
             );
             return;
@@ -447,6 +469,127 @@ fn a_wait_is_told_at_the_turn_its_notice_passes() {
     assert!(world.leaves.since.is_some(), "the loop wakes for it");
     let world = played(&[Event::Save, Event::CloseForgets, Event::Time]);
     assert!(world.leaves.shown.is_some_and(|shown| shown.waits));
+}
+
+/// The disk silent as long as it may be: the editor closes by itself, the question of the wait shown
+/// or not, whether the window or a terminal asked. The fault: it waited for ever.
+#[test]
+fn a_wait_too_long_closes_the_editor() {
+    let terminal = [Event::Save, Event::CloseForgets];
+    let window = [Event::Quit, Event::Answer(Keep::Save)];
+    for asked in [terminal, window] {
+        let mut world = played(&asked);
+        assert!(world.happens(Event::Time));
+        world.turns();
+        assert!(!world.exited, "told first: {asked:?}");
+        let now = world.at;
+        let due = questions(&mut world, now, WAIT);
+        assert_eq!(due, Some(now + NOTICE), "the loop wakes for the limit");
+        assert!(world.happens(Event::Time));
+        world.turns();
+        world.check(&asked);
+        assert!(world.exited && !world.disk.is_empty(), "{asked:?}");
+    }
+}
+
+/// One limit for the whole close: a close that waited in the window has what is left of it, the end
+/// always its last part, and a close asked without waiting that part alone. The fault: the window
+/// waited, then the end waited as long again.
+#[test]
+fn the_waits_of_a_close_share_one_limit() {
+    let settings = SceneFileSettings {
+        close_wait_most_ms: 30_000,
+        rescue_wait_most_ms: 8_000,
+        ..SceneFileSettings::default()
+    };
+    let secs = Duration::from_secs;
+    assert_eq!(Wait::of(&settings).most, secs(22));
+    let began = Instant::now();
+    let at =
+        |waited: Duration, unwaited| CloseLimits::of(&settings, (began, began + waited), unwaited);
+    let failed = at(Duration::ZERO, false);
+    assert_eq!(failed.savings, Some(began + secs(22)));
+    assert_eq!(failed.files, began + secs(29));
+    assert_eq!(failed.journal, began + secs(30));
+    // The graphics card never past the limit, the journal still able to say it.
+    assert!(failed.files < failed.graphics && failed.graphics < failed.journal);
+    assert_eq!(at(secs(10), false), failed, "what the window waited counts");
+    let unwaited = at(secs(3), true);
+    assert_eq!(unwaited.savings, None);
+    assert_eq!(unwaited.journal, began + secs(11));
+    // The limit of the window passed: the end has its last part, and no more.
+    assert_eq!(at(secs(22), true).journal, began + secs(30));
+}
+
+/// The last part of the close follows the stop of the engine: enough by default and for a longer
+/// stop, a saving always keeping half of the close; written too low, it is said. The fault: a
+/// person who gave the engine more time had a second setting to find, or its stop cut in silence.
+#[test]
+fn the_last_part_of_a_close_holds_the_stop_of_the_engine() {
+    let stop = crate::engine_host::stop_bound((None, None));
+    let settings = SceneFileSettings::default();
+    assert_eq!(settings.rescue_wait_most_ms, 8_000);
+    assert_eq!(last_too_short(&settings, stop), None);
+    let secs = Duration::from_secs;
+    for stop in [Duration::ZERO, secs(1), stop, secs(13)] {
+        let Ok(stop_ms) = u64::try_from(stop.as_millis()) else {
+            panic!("a short stop");
+        };
+        let given = SceneFileSettings {
+            rescue_wait_most_ms: t3dd_base::saturated_u32_of(last_needed_ms(stop_ms)),
+            ..SceneFileSettings::default()
+        };
+        assert_eq!(last_too_short(&given, stop), None, "{stop:?}");
+        let now = Instant::now();
+        let limits = CloseLimits::of(&given, (now, now), true);
+        assert!(limits.files - now >= stop, "{stop:?}: cut");
+    }
+    let low = SceneFileSettings {
+        rescue_wait_most_ms: 3_000,
+        ..SceneFileSettings::default()
+    };
+    assert_eq!(last_too_short(&low, stop), Some((3_000, 8_000)));
+    assert_eq!(
+        last_too_short(&settings, secs(60)).map(|(given, _)| given),
+        Some(8_000),
+        "a longer stop of the engine, the last part left as it was"
+    );
+    let long = SceneFileSettings {
+        rescue_wait_most_ms: 60_000,
+        ..SceneFileSettings::default()
+    };
+    assert_eq!(Wait::of(&long).most, secs(15), "a saving keeps half");
+}
+
+/// « Wait » begins the longest wait again, from the answer. The fault: the editor closed while the
+/// person had just asked it to wait.
+#[test]
+fn asked_to_wait_the_longest_wait_begins_again() {
+    let mut world = played(&[
+        Event::Save,
+        Event::CloseForgets,
+        Event::Time,
+        Event::Answer(Keep::Save),
+        Event::Time,
+    ]);
+    assert!(!world.exited, "waited for anew");
+    assert!(world.happens(Event::Time));
+    world.turns();
+    assert!(world.exited);
+}
+
+/// A change made after the last saving asked is in no file: past the longest wait the person is
+/// asked about it, and the editor stays. The fault: the change was lost without a word.
+#[test]
+fn a_change_made_since_the_last_saving_is_asked_about_at_the_limit() {
+    let mut world = played(&[Event::Quit, Event::Answer(Keep::Save), Event::Change]);
+    for _ in 0..2 {
+        assert!(world.happens(Event::Time));
+    }
+    world.turns();
+    world.check(&[Event::Time]);
+    assert!(!world.exited && world.quits_shown());
+    assert!(world.leaves.shown.is_some_and(|shown| !shown.waits));
 }
 
 /// The scene changed while the saving that closes it is written: the person is asked again, for
@@ -580,4 +723,17 @@ fn the_last_scene_asked_opens_and_a_quit_stays() {
     assert_eq!(open("Attic").over(Some(open("Hall"))), open("Attic"));
     assert_eq!(open("Attic").over(Some(Leaving::Quit)), Leaving::Quit);
     assert_eq!(Leaving::Quit.over(None), Leaving::Quit);
+}
+
+/// The last part of the close too short is said once for each values, and read only when a setting
+/// changed. The fault: the log said it at each turn of the loop.
+#[test]
+fn a_last_part_too_short_is_said_once() {
+    let mut last = LastFiles::default();
+    let short = Some((3_000, 8_000));
+    assert_eq!(last.told((0, 0, 0), || short), short, "from the opening");
+    assert_eq!(last.told((0, 0, 0), || panic!("no setting changed")), None);
+    assert_eq!(last.told((1, 0, 0), || short), None, "the same");
+    assert_eq!(last.told((1, 1, 0), || None), None, "long enough");
+    assert_eq!(last.told((1, 1, 1), || short), short, "too short again");
 }

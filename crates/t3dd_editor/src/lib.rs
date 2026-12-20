@@ -84,6 +84,9 @@ mod handoff;
 mod history;
 #[cfg(target_os = "macos")]
 mod input;
+// The files of the person's preferences, written off the images and at the close.
+#[cfg(target_os = "macos")]
+mod kept_files;
 #[cfg(target_os = "macos")]
 mod labels;
 #[cfg(target_os = "macos")]
@@ -115,6 +118,9 @@ mod presenter;
 // The readout of the engine: the power left, in the header and the status bar.
 #[cfg(target_os = "macos")]
 mod readout;
+// The rescue copies of the scenes, written as the display fails, offered at the next launch.
+#[cfg(target_os = "macos")]
+mod rescue;
 #[cfg(target_os = "macos")]
 mod sample_data;
 // The file of a scene, read and written off the images.

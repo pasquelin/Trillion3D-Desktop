@@ -229,6 +229,12 @@ impl History {
             .any(|(known, _)| *known == stamp)
     }
 
+    /// The scene shown is held by no file as it stands (a rescue copy restored): it has changes not
+    /// saved until it is written, whatever is undone.
+    pub(crate) fn mark_unsaved(&mut self) {
+        self.saved = Saved::Lost;
+    }
+
     /// A new document: every edit forgotten, their room kept, the scene as its file holds it.
     pub(crate) fn reset(&mut self) {
         self.trimmed = false;

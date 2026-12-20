@@ -249,6 +249,7 @@ fn the_thread_of_the_files_opens_and_saves_off_the_images() {
                 rate_hz: 60,
                 forgetting: false,
                 project: None,
+                rescue: None,
             })
             .is_ok()
     );
@@ -758,6 +759,7 @@ fn closing_while_a_scene_is_read_does_not_wait_for_the_reading() {
                 rate_hz: 60,
                 forgetting: false,
                 project: None,
+                rescue: None,
             })
             .is_ok()
     );
@@ -816,6 +818,7 @@ fn the_end_of_the_thread_of_the_files_on_a_panic_is_read() {
                 rate_hz: 60,
                 forgetting: false,
                 project: None,
+                rescue: None,
             })
             .is_ok()
     );
