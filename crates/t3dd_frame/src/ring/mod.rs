@@ -449,8 +449,9 @@ pub struct FrameRing {
     kept_of: Vec<Option<usize>>,
     /// The lanes of the last slot a lot of steps gave back: what a slot added is made with.
     like: BornLanes,
-    /// What the slots the ring was last grown by were made with.
+    /// What the slots past the first `born_from` were made with, all of them.
     born: BornLanes,
+    born_from: usize,
 }
 
 /// What the two families of lanes of a slot added to a ring are made with: the placements, then
@@ -516,6 +517,7 @@ impl FrameRing {
             kept_of: vec![None; usize::from(order.stages())],
             like: BornLanes::default(),
             born: BornLanes::default(),
+            born_from: 0,
         })
     }
 
@@ -524,9 +526,13 @@ impl FrameRing {
         self.slots
     }
 
-    /// The shapes of the families of the slots it was last grown by.
+    /// The shapes every slot past the first `slots` was made with, by family; none when they were
+    /// not all made alike (the ring grew twice, its steps publishing more in between).
     #[inline]
-    pub(crate) fn born(&self) -> (Option<FamilyShape>, Option<FamilyShape>) {
+    pub(crate) fn born_past(&self, slots: usize) -> (Option<FamilyShape>, Option<FamilyShape>) {
+        if self.born_from > slots {
+            return (None, None);
+        }
         let shape = |born: Option<(FamilyShape, MemoryAccount)>| born.map(|(shape, _)| shape);
         (shape(self.born.0), shape(self.born.1))
     }
@@ -544,12 +550,15 @@ impl FrameRing {
     pub fn grow_to(&mut self, slots: usize) {
         let total = slots.max(self.slots);
         self.free.reserve(total.saturating_sub(self.free.len()));
+        if self.slots < slots && self.born != self.like {
+            self.born = self.like;
+            self.born_from = self.slots;
+        }
         while self.slots < slots {
             let mut slot = FrameSlot::new(self.track, self.capacity);
             let publication = slot.publication_mut();
             publication.transforms_mut().make_as(self.like.0);
             publication.sets_mut().make_as(self.like.1);
-            self.born = self.like;
             self.free.push(slot);
             self.slots += 1;
         }
@@ -1770,6 +1779,29 @@ mod tests {
         ring.grow_to(4);
         assert_eq!(ring.slots(), 4);
         assert_eq!(ring.free_slots(), 4);
+    }
+
+    /// A ring grown twice between two lots, its steps having published more in between, never says
+    /// the slots of the first growth were made as those of the second: the reserve makes their part
+    /// (`LaneReserve::follow_ring`). Grown twice alike, it says what they were made with.
+    #[test]
+    fn slots_added_before_a_rise_are_never_said_made_at_it() {
+        let Ok(account) = t3dd_alloc::declare_account("test.frame.ring_born") else {
+            panic!("an account");
+        };
+        let shape = FamilyShape {
+            lanes: 4,
+            kept: 1,
+            room: 64,
+        };
+        let mut ring = ring_of(3, ONE);
+        ring.grow_to(4);
+        ring.like = (Some((shape, account)), None);
+        ring.grow_to(5);
+        assert_eq!(ring.born_past(3), (None, None), "the fourth was made bare");
+        assert_eq!(ring.born_past(4), (Some(shape), None));
+        ring.grow_to(6);
+        assert_eq!(ring.born_past(4), (Some(shape), None), "two made alike");
     }
 
     /// No slot free nor to continue, a slot waiting for the second stage: it is taken back,

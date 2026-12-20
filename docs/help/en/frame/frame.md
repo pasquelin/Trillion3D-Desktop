@@ -635,9 +635,8 @@ step or an image, and never on the thread of the loop: everything below runs on 
   more than the room, it also makes the lanes of one step for every slot of the ring, so that a
   slot that was away then allocates nothing when a late image makes a step take it. Its memory is
   about `max_pending_ticks − 1` times, plus once per slot of the ring, the largest step published
-  since the last trim, rounded up to a
-  power of two: about 1 GB for a peak of a million entities published (64 bytes each) and a
-  16-step index. Lower it when your worlds publish many entities: a backlog deeper than it then
+  since the last trim, rounded up to a power of two: for a peak of a million entities published
+  (64 bytes each) and a 16-step index, about 1 GB, plus 64 MB per slot of the ring. Lower it when your worlds publish many entities: a backlog deeper than it then
   makes its lanes in the step. The trim brings the reserve down with the slots it trims, never
   in a step. The lanes the consumers' packages are given are counted under the memory account
   `frame.consumer_lanes`; those of the publication under `frame.publish`.

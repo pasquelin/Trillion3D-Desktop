@@ -684,7 +684,7 @@ fn the_trim_raises_only_the_cases_a_plan_writes() -> Outcome {
     feed.last_parts.store(1, Ordering::Relaxed);
     let mut reserves = crate::publish::PublishReserves::default();
     reserves.transforms.note_step(1, 100, account);
-    let bytes = feed.bring_cases(&reserves, true, false);
+    let bytes = feed.bring_cases(&reserves);
     feed.output.begin(4).map_err(|_| "a round")?;
     let mut rooms = Vec::new();
     for part in 0..4 {

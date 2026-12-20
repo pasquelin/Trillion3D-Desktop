@@ -281,10 +281,10 @@ impl PublishReserves {
     }
 
     /// Follows the ring of the track (`LaneReserve::follow_ring`), each family by the shape the
-    /// slots it was last grown by were made with.
+    /// slots added since were made with.
     #[inline]
     pub(crate) fn follow_ring(&mut self, ring: &FrameRing) {
-        let (transforms, sets) = ring.born();
+        let (transforms, sets) = ring.born_past(self.transforms.slots());
         self.transforms.follow_ring(ring.slots(), transforms);
         self.sets.follow_ring(ring.slots(), sets);
     }
@@ -316,18 +316,14 @@ impl PublishReserves {
             if !reserve.marked() {
                 continue;
             }
-            let kept = kept.or_else(|| reserve.unmeasured(keep_permille));
-            reserve.begin_trim(slots.len(), keep_permille);
-            if let Some(kept) = kept {
-                reserve.lower_marks(kept);
-            }
+            reserve.begin_trim(kept, slots.len(), keep_permille);
             for slot in slots.iter_mut() {
                 bytes.add(family.of(slot).bring_to(reserve));
             }
             bytes.add(reserve.settle_spares());
         }
         if let Some(feed) = feed {
-            bytes.add(feed.bring_cases(self, self.transforms.marked(), self.sets.marked()));
+            bytes.add(feed.bring_cases(self));
         }
         if self.transforms.marked() {
             for slot in slots {
@@ -725,15 +721,11 @@ impl PublishFeed {
     /// parts it wrote, brought to the room of `reserves` (`LaneReserve::bring`), raised below it
     /// and given back down to it past twice it; the cases past them, which a plan of this many
     /// parts never writes, only given back down to the room, never made (`LaneReserve::lower`);
-    /// each family only when the trim measured it (`transforms`, `sets`). Nothing when a round
+    /// each family only when a step marked its reserve. Nothing when a round
     /// is left open (a step that failed after node 9, whose cases the next plan throws). What
     /// was freed and made.
-    pub(crate) fn bring_cases(
-        &self,
-        reserves: &PublishReserves,
-        transforms: bool,
-        sets: bool,
-    ) -> TrimBytes {
+    pub(crate) fn bring_cases(&self, reserves: &PublishReserves) -> TrimBytes {
+        let Reserved { transforms, sets } = reserves.reserved();
         let mut bytes = TrimBytes::default();
         if self.output.cases() != 0 {
             return bytes;

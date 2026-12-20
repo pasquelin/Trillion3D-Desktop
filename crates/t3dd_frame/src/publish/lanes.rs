@@ -455,8 +455,14 @@ impl<T> LaneReserve<T> {
         self.slot_steps.saturating_mul(self.width)
     }
 
+    /// The slots of the ring it last followed.
+    #[inline]
+    pub(crate) fn slots(&self) -> usize {
+        self.slots
+    }
+
     /// Follows the ring of the track, at the launch of each lot of steps: its slots, and the
-    /// shape `born` those it was last grown by were made with. Slots made short of the marks (the
+    /// shape `born` every slot added since the last one it followed was made with. Slots made short of the marks (the
     /// ring grew while a lot raised them) get their part at the next step, on its worker, the
     /// step after that rise. Counts only: nothing allocated nor given back.
     #[inline]
@@ -552,7 +558,7 @@ impl<T> LaneReserve<T> {
     /// measured a need: that share of the need the steps marked, so that the reserve gives back
     /// what the setting says, at 0 everything. None at the whole share, or at a share as high as
     /// that of a trim before with no step since.
-    pub(crate) fn unmeasured(&self, keep_permille: u32) -> Option<KeptLanes> {
+    fn unmeasured(&self, keep_permille: u32) -> Option<KeptLanes> {
         let share = match self.trimmed_at {
             None if keep_permille < t3dd_base::PERMILLE_U32 => TrimShare::OfNeed { keep_permille },
             Some(kept_permille) if keep_permille < kept_permille => TrimShare::OfRoom {
@@ -567,11 +573,20 @@ impl<T> LaneReserve<T> {
         })
     }
 
-    /// The start of the trim of `lent` free slots at `keep_permille` thousandths, its marks
-    /// lowered or not: the parts of the slots that are not lent stay, those of the slots lent are
-    /// counted again as each is brought to the marks (`LaneFamily::bring_to`).
-    pub(crate) fn begin_trim(&mut self, lent: usize, keep_permille: u32) {
-        let out = self.slots.saturating_sub(lent);
+    /// The start of the trim of `lent` free slots at `keep_permille` thousandths: the marks
+    /// lowered to `kept`, what those slots measured, or to what `unmeasured` keeps; then the parts
+    /// of the slots that are not lent stay, at the width kept, those of the slots lent are counted
+    /// again as each is brought to the marks (`LaneFamily::bring_to`), at no room none stays; and
+    /// the vector of the spares is made to hold the spares asked.
+    pub(crate) fn begin_trim(&mut self, kept: Option<KeptLanes>, lent: usize, keep_permille: u32) {
+        if let Some(kept) = kept.or_else(|| self.unmeasured(keep_permille)) {
+            self.lower_marks(kept);
+        }
+        let out = if self.room == 0 {
+            0
+        } else {
+            self.slots.saturating_sub(lent)
+        };
         self.round = self.round.wrapping_add(1);
         self.slack = self.slack.min(out.saturating_mul(self.width));
         self.vectors.truncate(out);
@@ -579,6 +594,9 @@ impl<T> LaneReserve<T> {
             self.trimmed_at
                 .map_or(keep_permille, |kept| kept.min(keep_permille)),
         );
+        let wanted = self.spares_wanted();
+        self.spares
+            .reserve_exact(wanted.saturating_sub(self.spares.len()));
     }
 
     /// The trim of the lot of service, off the steps (`frame.md` amendment 71): the slots it
@@ -587,20 +605,13 @@ impl<T> LaneReserve<T> {
     /// only come down — the width to the most lanes one of their steps wrote, the need to that
     /// part, the room to the power of two above it, the margin a growing vector keeps, so that a
     /// step that writes a few more values than the last lot raises nothing; at 0, nothing is
-    /// kept —; the vector of the spares made to hold the spares asked. The lanes of the slots are
-    /// then brought to the marks (`bring_to`), and the spares last (`settle_spares`).
-    pub(crate) fn lower_marks(&mut self, kept: KeptLanes) {
+    /// kept. The lanes of the slots are then brought to the marks (`bring_to`), and the spares
+    /// last (`settle_spares`).
+    fn lower_marks(&mut self, kept: KeptLanes) {
         self.width = self.width.min(kept.width);
         self.need = self.need.min(kept.need);
         self.room = self.room.min(room_above(kept.need));
         self.owed = 0;
-        if self.room == 0 {
-            self.slack = 0;
-            self.vectors.clear();
-        }
-        let wanted = self.spares_wanted();
-        self.spares
-            .reserve_exact(wanted.saturating_sub(self.spares.len()));
     }
 
     /// The spares asked: the steps of spares asked at the last `fill`, of the width of the
@@ -1826,11 +1837,7 @@ mod tests {
             kept = KeptLanes::join(kept, transforms);
         }
         let mut bytes = TrimBytes::default();
-        let kept = kept.or_else(|| reserve.unmeasured(keep_permille));
-        reserve.begin_trim(slots.len(), keep_permille);
-        if let Some(kept) = kept {
-            reserve.lower_marks(kept);
-        }
+        reserve.begin_trim(kept, slots.len(), keep_permille);
         for slot in slots.iter_mut() {
             bytes.add(slot.publication_mut().transforms_mut().bring_to(reserve));
         }
@@ -2129,6 +2136,42 @@ mod tests {
             assert_eq!(account.stats().reserved_bytes, 0, "everything given back");
             slot_lot(&mut slots[1], &mut case, &mut reserve, &[1_000]);
         }
+    }
+
+    /// At the whole share, a trim that measures nothing leaves the marks and the lanes made ahead:
+    /// the first step after, as large as before, allocates nothing.
+    #[test]
+    fn a_whole_trim_that_measures_nothing_leaves_the_lanes_made_ahead() {
+        let mut case = FrameBuffer::new(lanes_account(), 0);
+        let (mut slots, mut reserve) = fresh_ring(2);
+        slot_lot(&mut slots[0], &mut case, &mut reserve, &[1_000]);
+        let _trim = trim_as_node_s5(&mut slots[1..], &mut reserve, &mut case, 1_000);
+        assert_eq!(reserve.room(), 1_024, "the marks stay");
+        let counted = t3dd_base::test_support::allocations_of!(|| {
+            slot_lot(&mut slots[1], &mut case, &mut reserve, &[1_000]);
+        });
+        assert_eq!(counted, 0, "a step made a lane because of a trim");
+    }
+
+    /// The part of a slot out while a trim narrows the family comes down to the width kept: no
+    /// spare stays for the lanes no step writes any more.
+    #[test]
+    fn the_part_of_a_slot_out_at_a_trim_has_the_width_kept() {
+        /// Fixed (test): the lanes the step of the peak writes.
+        const WIDE: usize = 8;
+        let mut case = FrameBuffer::new(lanes_account(), 0);
+        let (mut slots, mut reserve) = fresh_ring(2);
+        slot_lot(&mut slots[0], &mut case, &mut reserve, &[100]);
+        reserve.note_step(WIDE, 100, lanes_account());
+        let _moved = reserve.fill(TRIM_STEPS - 1);
+        slot_lot(&mut slots[0], &mut case, &mut reserve, &[100]);
+        let _trim = trim_as_node_s5(&mut slots[..1], &mut reserve, &mut case, 1_000);
+        assert_eq!(reserve.width, 1, "the width of the last lot");
+        assert_eq!(
+            reserve.spares(),
+            TRIM_STEPS,
+            "the steps of spares and one lane for the slot out"
+        );
     }
 
     /// `settle` walks every lane past the width: one below the room behind one at the room the
