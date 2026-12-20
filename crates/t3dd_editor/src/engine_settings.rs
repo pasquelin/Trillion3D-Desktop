@@ -955,7 +955,7 @@ impl EngineSettings {
     }
 
     /// [`Self::stop_wait`] from the values as the window holds them.
-    fn stop_bound_now(&self) -> std::time::Duration {
+    pub(crate) fn stop_bound_now(&self) -> std::time::Duration {
         crate::engine_host::stop_bound((
             self.stop_budget(),
             Some(self.followed.engine_host.now().stop_margin_ms),
@@ -4719,6 +4719,14 @@ mod tests {
         assert!(settings.serve_until(&mut link, |settings| {
             !settings.waits() && settings.stop_bound_now() == wanted
         }));
+        // The last part of the close follows both, with no setting of its own to change.
+        let last = t3dd_base::saturated_u32_of(crate::closing::last_needed_ms(1_234 + 2_345));
+        assert!(
+            settings.serve_until(&mut link, |settings| {
+                settings.followed().scene_file.now().rescue_wait_most_ms == last
+            }),
+            "the last part of the close holds the stop asked"
+        );
         assert_eq!(
             settings.stop_wait(Some(&mut link), TEST_WAIT_LIMIT, &mut || {}),
             wanted

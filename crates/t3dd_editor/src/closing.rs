@@ -178,11 +178,29 @@ impl Wait {
 }
 
 /// The longest a close waits for the disk in all, and the last part of it, kept for what is written
-/// as the editor ends.
+/// as the editor ends: never more than its share ([`LAST_SHARE`]), so that a saving keeps its own.
 fn spans(settings: &SceneFileSettings) -> (Duration, Duration) {
     let most = Duration::from_millis(settings.close_wait_most_ms.into());
     let last = Duration::from_millis(settings.rescue_wait_most_ms.into());
-    (most, last.min(most))
+    (most, last.min(most / LAST_SHARE))
+}
+
+/// Fixed (structure): the share of the whole close its last part takes at most: half.
+const LAST_SHARE: u32 = 2;
+
+/// The last part of a close, in milliseconds, that leaves `stop_ms` to the stop of the engine host
+/// beside the share of the journal of the events ([`JOURNAL_SHARE`]), rounded up.
+pub(crate) fn last_needed_ms(stop_ms: u64) -> u64 {
+    let shares = u64::from(JOURNAL_SHARE);
+    stop_ms.saturating_mul(shares).div_ceil(shares - 1)
+}
+
+/// The last part of the close `settings` give and the one a stop of the engine host of `stop`
+/// needs, in milliseconds, when it is too short for it.
+pub(crate) fn last_too_short(settings: &SceneFileSettings, stop: Duration) -> Option<(u64, u64)> {
+    let ms = |span: Duration| u64::try_from(span.as_millis()).unwrap_or(u64::MAX);
+    let (given, needed) = (ms(spans(settings).1), last_needed_ms(ms(stop)));
+    (given < needed).then_some((given, needed))
 }
 
 /// Fixed (structure): the share of the last part of the close kept for the journal of the events

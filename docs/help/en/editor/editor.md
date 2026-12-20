@@ -309,8 +309,11 @@ measure and are never saved.
   It waits `editor.scene_file.close_wait_most_ms` at most (30 seconds by default; Wait begins it
   again), then closes without the disk and writes each saving not finished in its journal of the
   events. That limit is for the whole close. Its last part, `editor.scene_file.rescue_wait_most_ms`
-  (8 seconds by default), is kept for what the editor writes as it ends: the rescue copy, your
-  layout, your shortcuts, the projects opened. Close without waiting waits for that part alone.
+  (8 seconds by default, half of the limit at most), is kept for what the editor writes as it ends: the rescue copy, your
+  layout, your shortcuts, the projects opened, the stop of the engine. It follows
+  `engine.stop.user_files_budget_ms` and `editor.engine_host.stop_margin_ms` by itself; if you write
+  it lower than they need, the log says so. Close without waiting waits for that part alone. A
+  graphics card that answers no more does not hold the close either: the journal says it.
   The file of the scene holds all of what it held, or all of the new scene. A change made
   after the last saving asked is never dropped: the editor asks about it instead.
 - **Rescue copy**: when the display of the main window fails, the editor must close. If the scene

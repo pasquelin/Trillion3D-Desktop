@@ -518,6 +518,46 @@ fn the_waits_of_a_close_share_one_limit() {
     assert_eq!(at(secs(22), true).journal, began + secs(30));
 }
 
+/// The last part of the close follows the stop of the engine: enough by default and for a longer
+/// stop, a saving always keeping half of the close; written too low, it is said. The fault: a
+/// person who gave the engine more time had a second setting to find, or its stop cut in silence.
+#[test]
+fn the_last_part_of_a_close_holds_the_stop_of_the_engine() {
+    let stop = crate::engine_host::stop_bound((None, None));
+    let settings = SceneFileSettings::default();
+    assert_eq!(settings.rescue_wait_most_ms, 8_000);
+    assert_eq!(last_too_short(&settings, stop), None);
+    let secs = Duration::from_secs;
+    for stop in [Duration::ZERO, secs(1), stop, secs(13)] {
+        let Ok(stop_ms) = u64::try_from(stop.as_millis()) else {
+            panic!("a short stop");
+        };
+        let given = SceneFileSettings {
+            rescue_wait_most_ms: t3dd_base::saturated_u32_of(last_needed_ms(stop_ms)),
+            ..SceneFileSettings::default()
+        };
+        assert_eq!(last_too_short(&given, stop), None, "{stop:?}");
+        let now = Instant::now();
+        let limits = CloseLimits::of(&given, (now, now), true);
+        assert!(limits.files - now >= stop, "{stop:?}: cut");
+    }
+    let low = SceneFileSettings {
+        rescue_wait_most_ms: 3_000,
+        ..SceneFileSettings::default()
+    };
+    assert_eq!(last_too_short(&low, stop), Some((3_000, 8_000)));
+    assert_eq!(
+        last_too_short(&settings, secs(60)).map(|(given, _)| given),
+        Some(8_000),
+        "a longer stop of the engine, the last part left as it was"
+    );
+    let long = SceneFileSettings {
+        rescue_wait_most_ms: 60_000,
+        ..SceneFileSettings::default()
+    };
+    assert_eq!(Wait::of(&long).most, secs(15), "a saving keeps half");
+}
+
 /// « Wait » begins the longest wait again, from the answer. The fault: the editor closed while the
 /// person had just asked it to wait.
 #[test]

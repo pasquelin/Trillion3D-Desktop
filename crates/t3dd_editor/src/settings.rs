@@ -8,8 +8,9 @@
 //! the platform nor a scene, T-EDI-6); the source Global joins them with the demand A of
 //! `editeur-reglages.md`.
 
+use t3dd_engine::settings::foundation::{DEFAULT_STOP_USER_FILES_BUDGET_MS, StopSettings};
 use t3dd_reflect::{Reflect, Reflected, TypeDesc};
-use t3dd_settings::{SettingChoice, SettingList, SettingSetDecl, Settings};
+use t3dd_settings::{FactView, SettingChoice, SettingList, SettingSetDecl, SettingValue, Settings};
 
 /// Every set of settings of the editor, in the order the editor inscribes them.
 pub(crate) const SETTING_SETS: &[(&SettingSetDecl, &TypeDesc)] = &[
@@ -380,6 +381,21 @@ pub(crate) struct ProjectSettings {
     pub(crate) path: String,
 }
 
+/// `editor.scene_file.rescue_wait_most_ms`: what the longest stop of the engine host needs as the
+/// editor closes ([`crate::closing::last_needed`]).
+fn last_files_wait_ms(view: &FactView<'_>) -> SettingValue {
+    let budget = view.setting_u32_or(
+        StopSettings::USER_FILES_BUDGET_MS_NAME,
+        DEFAULT_STOP_USER_FILES_BUDGET_MS,
+    );
+    let margin = view.setting_u32_or(
+        EngineHostSettings::STOP_MARGIN_MS_NAME,
+        EngineHostSettings::STOP_MARGIN_MS_DEFAULT,
+    );
+    let needed = crate::closing::last_needed_ms(u64::from(budget) + u64::from(margin));
+    SettingValue::Unsigned(needed)
+}
+
 /// The files of the scenes the editor opens and saves (`editor.scene_file.*`,
 /// `009-editeur`).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -429,10 +445,13 @@ pub(crate) struct SceneFileSettings {
 
     /// The last part of `close_wait_most_ms`, kept for what the editor writes as it ends: the
     /// rescue copy of a scene whose saving did not finish, the preferences, the files of the
-    /// engine. It is all a close asked « without waiting » waits for.
-    #[reflect(range(0..=600_000), unit = "ms", editor(title = "Wait for the last files when closing", category = "general"))]
-    #[setting(default = 8_000, machine = none,
-              origin = "reasoning: more than the default stop of the engine host (5 s and its margin of 2 s), written at the same time",
+    /// engine. It is all a close asked « without waiting » waits for; half of the whole at most, so
+    /// that a saving keeps its part. By default it follows the longest stop of the engine host;
+    /// written lower, that stop may be cut, which the log of the editor says.
+    #[reflect(range(0..=800_000), unit = "ms", editor(title = "Wait for the last files when closing", category = "general"))]
+    #[setting(default = derived(last_files_wait_ms,
+                                reads = [StopSettings::USER_FILES_BUDGET_MS_NAME, EngineHostSettings::STOP_MARGIN_MS_NAME]),
+              origin = "reasoning: engine.stop.user_files_budget_ms and editor.engine_host.stop_margin_ms, the share of the journal of the events added (8 s at their defaults): the stop of the engine is never cut by the close, with no second setting to change",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) rescue_wait_most_ms: u32,
 

@@ -681,6 +681,10 @@ pub(crate) struct Gpu {
     /// The wait of the threads of presentation for the token of its queue, each wait bounded by
     /// `editor.present.busy_wait_most_us`.
     token_wait: Arc<TokenWait>,
+    /// How long the end of a thread of presentation is waited for (`editor.present.close_wait_ms`,
+    /// as the end of the device), and the limit of the close of the editor, once it closes.
+    end_wait: Duration,
+    end_by: Option<Instant>,
     /// The times of presentation the next presenter made keeps, at most: set by the main window
     /// before its presenter while the journal of the events is open (the journal of the images),
     /// taken by that presenter; none for every other window.
@@ -720,6 +724,8 @@ impl Gpu {
             late_retries,
             changed_most,
             token_wait: Arc::new(TokenWait::new(busy_wait_most)),
+            end_wait: close_wait,
+            end_by: None,
             keep_times: 0,
         })
     }
@@ -728,6 +734,17 @@ impl Gpu {
     /// (`editor.present.changed_rects_most`, read at the creation of each presenter).
     pub(crate) fn set_changed_most(&mut self, most: u32) {
         self.changed_most = usize::try_from(most).unwrap_or(usize::MAX);
+    }
+
+    /// The editor closes: the threads of presentation are waited for until `until` at the latest.
+    pub(crate) fn closes_by(&mut self, until: Instant) {
+        self.end_by = Some(until);
+    }
+
+    /// Until when the end of a thread of presentation asked now is waited for.
+    fn ends_until(&self) -> Instant {
+        let own = Instant::now() + self.end_wait;
+        self.end_by.map_or(own, |by| own.min(by))
     }
 
     /// The path of Metal the device is opened on.
@@ -901,6 +918,7 @@ impl Presenter {
             (
                 images.saturating_mul(crate::numbers::TWICE_USIZE),
                 gpu.late_retries,
+                gpu.end_wait,
             ),
             Arc::clone(&gpu.token_wait),
             wake,
@@ -1029,7 +1047,7 @@ impl Presenter {
             opened,
             ..
         } = self;
-        let screen = handoff.finish()?;
+        let screen = handoff.finish(gpu.ends_until())?;
         // Its regions let go, then its ring with the last of them, before the service point.
         drop((free, opened, ring));
         let mut kept = KeptTimes::default();

@@ -32,9 +32,9 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_controls::widgets::{ImagePane, Look, Rect};
@@ -462,18 +462,77 @@ impl Children {
     }
 }
 
-impl Drop for Children {
-    /// The editor closes: every program it launched is stopped, and the folder of its images
-    /// removed (the closing of the editor, not an image).
-    fn drop(&mut self) {
+impl Children {
+    /// The editor closes: every program it launched is stopped, and the folder of its images is
+    /// removed on a thread of its own ([`FolderEnd::wait`]).
+    pub(crate) fn end(mut self) -> FolderEnd {
+        self.begin_end()
+    }
+
+    /// The body of [`Self::end`]: never waits for the disk.
+    fn begin_end(&mut self) -> FolderEnd {
         self.closed.store(true, Ordering::Release);
         for run in &self.runs {
             run.shared.stop();
         }
-        let _ = std::fs::remove_dir_all(&self.setup.folder);
-        // Its lock, removed while held: let go with the last thread of a launch. A launch that
-        // takes it after this removes it at its end.
-        let _unlocked = std::fs::remove_file(lock_beside(&self.setup.folder));
+        let (tell, removed) = channel();
+        let (folder, held) = (self.setup.folder.clone(), Arc::clone(&self.held));
+        // Not started, its end of the way is dropped: what the wait then says.
+        let _started = std::thread::Builder::new()
+            .name(FOLDER_THREAD.to_owned())
+            .spawn(move || {
+                let _ = tell.send(remove_own(&folder));
+                drop(held);
+            });
+        FolderEnd {
+            folder: self.setup.folder.clone(),
+            removed,
+        }
+    }
+}
+
+impl Drop for Children {
+    /// Let go without an end asked: ended all the same, nothing waited for.
+    fn drop(&mut self) {
+        if !self.closed.load(Ordering::Acquire) {
+            let _left_to_its_thread = self.begin_end();
+        }
+    }
+}
+
+/// Fixed (structure): the name of the thread that removes the folder of the images at the close.
+const FOLDER_THREAD: &str = "t3dd-test-image-folder";
+
+/// Removes `folder`, the images of this editor, and its lock: why not, if it stays.
+fn remove_own(folder: &Path) -> Result<(), String> {
+    let removed = std::fs::remove_dir_all(folder);
+    // Its lock, removed while held: let go with the last thread of a launch. A launch that takes
+    // it after this removes it at its end.
+    let _unlocked = std::fs::remove_file(lock_beside(folder));
+    match removed {
+        Err(error) if folder.exists() => Err(error.to_string()),
+        _ => Ok(()),
+    }
+}
+
+/// The folder of the images of an editor that closes, being removed.
+pub(crate) struct FolderEnd {
+    folder: PathBuf,
+    removed: Receiver<Result<(), String>>,
+}
+
+impl FolderEnd {
+    /// Waits for the folder to be removed, until `until` at the latest: why it stays, if it does.
+    /// A folder left is removed by the first launch of a test image of a later editor
+    /// ([`sweep_left`]).
+    pub(crate) fn wait(self, until: Instant) -> Result<(), String> {
+        let left = until.saturating_duration_since(Instant::now());
+        let removed = match self.removed.recv_timeout(left) {
+            Ok(removed) => removed,
+            Err(RecvTimeoutError::Timeout) => Err(crate::scene_thread::NO_ANSWER.to_owned()),
+            Err(RecvTimeoutError::Disconnected) => Err("its thread did not run".to_owned()),
+        };
+        removed.map_err(|why| format!("{}: {why}", self.folder.display()))
     }
 }
 

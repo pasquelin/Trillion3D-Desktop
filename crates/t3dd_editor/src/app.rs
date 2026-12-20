@@ -1367,6 +1367,9 @@ struct Running {
     live_versions: (u64, u64),
     /// The versions of the settings of the history and of the presentation taken last.
     kept_versions: (u64, u64),
+    /// The versions of the settings the last part of the close was last judged with, and what was
+    /// said of it ([`Running::follow_last_files`]).
+    last_files: ((u64, u64, u64), Option<(u64, u64)>),
     /// The least size of the window it holds, as the chart gave it last
     /// (`editor.chart.window_least_*`); none for the self-test, which holds none.
     least_size: Option<(f64, f64)>,
@@ -2836,6 +2839,7 @@ impl Running {
         self.follow_look_values();
         self.follow_readout_and_full_screen();
         self.follow_history_and_rate();
+        self.follow_last_files();
     }
 
     /// The window of settings open shows what the last ask of `editor.settings.open` asked, once:
@@ -2947,6 +2951,43 @@ impl Running {
             self.events
                 .fact(format_args!("the rate assumed of the screens: {message}"));
         }
+        self.woken = true;
+    }
+
+    /// The last part of the close (`editor.scene_file.rescue_wait_most_ms`) too short for the stop
+    /// of the engine it holds: said in the log, once for each values. Off the images; nothing when
+    /// no version moved.
+    fn follow_last_files(&mut self) {
+        let settings = &self.session.settings;
+        let followed = settings.followed();
+        let versions = (
+            followed.scene_file.version(),
+            followed.engine_host.version(),
+            settings.version(),
+        );
+        if std::mem::replace(&mut self.last_files.0, versions) == versions {
+            return;
+        }
+        let stop = settings.stop_bound_now();
+        let short = closing::last_too_short(followed.scene_file.now(), stop);
+        if std::mem::replace(&mut self.last_files.1, short) == short {
+            return;
+        }
+        let Some((given, needed)) = short else {
+            return;
+        };
+        let said = format!("{given} ms < {needed} ms");
+        self.events.fact(format_args!(
+            "the last part of the close is too short for the stop of the engine: {said}"
+        ));
+        self.log.noted(
+            [
+                Label::LastFilesShortLog.text(self.language),
+                &said,
+                LAST_FILES_SETTINGS,
+            ],
+            (LogLevel::Warning, LogTopic::Shell),
+        );
         self.woken = true;
     }
 
@@ -9681,6 +9722,7 @@ impl App {
             navigation_version,
             live_versions: live_versions(followed),
             kept_versions: kept_versions(followed),
+            last_files: Default::default(),
             least_size: (!self.options.self_testing()).then_some(least),
             adapter_name: adapter.name,
             layer: made.layer,
@@ -11707,7 +11749,7 @@ impl App {
         self.finished = true;
         let Some(mut running) = self.running.take() else {
             // Never opened: no settings of the session to read.
-            let most = crate::settings::SceneFileSettings::RESCUE_WAIT_MOST_MS_DEFAULT;
+            let most = crate::settings::SceneFileSettings::default().rescue_wait_most_ms;
             self.events
                 .close(Instant::now() + Duration::from_millis(most.into()));
             return;
@@ -11760,6 +11802,8 @@ impl App {
         // rescue copy, written while the rest ends.
         let lost = (self.failure.is_some(), refused.as_slice());
         let rescue = begin_rescue(&mut running.session, lost, start);
+        // The programs of the test images stopped, their folder removed meanwhile too.
+        let images = running.children.take().map(crate::child::Children::end);
         // The layout and the shortcuts kept for the next session, where the person's preferences
         // lie.
         if let Some(path) = self.preferences_file(crate::layout::FILE_NAME) {
@@ -11817,6 +11861,12 @@ impl App {
         }
         for end in running.kept_files.finish(limits.files) {
             tell_kept(&end, &mut running.events);
+        }
+        if let Some(Err(why)) = images.map(|images| images.wait(limits.files)) {
+            let message = format!(
+                "the folder of the test images stays, left to the next launch of one: {why}"
+            );
+            tell_end(&message, &mut running.events);
         }
         #[cfg(feature = "self-test")]
         if self.self_test.is_some() && !self.self_test_passed && self.failure.is_none() {
@@ -11930,6 +11980,7 @@ impl App {
         );
         // Every window closed by its own end: its thread ends, its surface with it, and what it
         // holds on the device is let go, before the device ends.
+        running.gpu.closes_by(limits.journal);
         let panes = running
             .settings_pane
             .take()
@@ -11938,22 +11989,22 @@ impl App {
             .chain(running.detached.drain(..).map(|one| one.pane));
         for pane in panes {
             if let Err(message) = pane.close(&mut running.gpu) {
-                eprintln!("t3dd-editor: {message}");
+                tell_end(&message, &mut running.events);
             }
         }
         if let Err(message) = running.tip_surface.close(&mut running.gpu) {
-            eprintln!("t3dd-editor: {message}");
+            tell_end(&message, &mut running.events);
         }
         if let Err(message) = running.sub_surface.close(&mut running.gpu) {
-            eprintln!("t3dd-editor: {message}");
+            tell_end(&message, &mut running.events);
         }
         if let Err(message) = running.surface.close(&mut running.gpu) {
-            eprintln!("t3dd-editor: {message}");
+            tell_end(&message, &mut running.events);
         }
         if let Some(picker) = running.picker.take()
             && let Err(message) = picker.pane.close(&mut running.gpu)
         {
-            eprintln!("t3dd-editor: {message}");
+            tell_end(&message, &mut running.events);
         }
         // The main window's last, then the device; the window itself after its surface.
         let Running {
@@ -11965,11 +12016,22 @@ impl App {
         let sent = presenter.sent();
         match presenter.close_keeping_times(&mut gpu) {
             Ok(kept) => write_kept_times((&mut events, limits.journal), &kept, sent),
-            Err(message) => eprintln!("t3dd-editor: {message}"),
+            Err(message) => tell_end(&message, &mut events),
         }
         events.close(limits.journal);
         drop(gpu);
     }
+}
+
+/// Fixed (text): the settings a last part of the close too short is put right by.
+const LAST_FILES_SETTINGS: &str =
+    "editor.scene_file.rescue_wait_most_ms, editor.scene_file.close_wait_most_ms";
+
+/// Says `message`, of something that did not end as it should as the editor closes, on the stream of
+/// errors and in the journal of the events.
+fn tell_end(message: &str, events: &mut EventsLog) {
+    eprintln!("t3dd-editor: {message}");
+    events.fact(format_args!("{message}"));
 }
 
 /// Says in the journal of the events, and on the stream of errors, what became of the rescue copies
