@@ -1182,9 +1182,11 @@ fn assert_stops_at_the_deadline(
 /// its effect left.
 #[test]
 fn edit_reads_the_deadline_of_its_boundary() -> Outcome {
-    assert_stops_at_the_deadline(("demo.long.set_many_objects", DOCUMENT), true, |_, answer| {
-        Ok(answer.result_as::<ValueResult>().ok_or("a result")?.value)
-    })?;
+    assert_stops_at_the_deadline(
+        ("demo.long.set_many_objects", DOCUMENT),
+        true,
+        |_, answer| Ok(answer.result_as::<ValueResult>().ok_or("a result")?.value),
+    )?;
     let steps = format!(r#"{{"steps":[{{"name":"demo.unsaid.set","args":{DOCUMENT}}}]}}"#);
     assert_stops_at_the_deadline(("command.run_batch", &steps), false, |_, answer| {
         let result = answer
@@ -1258,7 +1260,10 @@ fn a_batch_refuses_a_long_edit_before_any_effect() -> Outcome {
     assert_eq!(result.steps[1].status, "failed", "{result:?}");
     refused(&result.steps[1].message);
     let (value, before) = read(&mut track)?;
-    assert_eq!(value, 3, "the short edit is a step, the long one wrote nothing");
+    assert_eq!(
+        value, 3,
+        "the short edit is a step, the long one wrote nothing"
+    );
     assert_eq!(
         before,
         crate::ids::Revision(first.0 + 1),

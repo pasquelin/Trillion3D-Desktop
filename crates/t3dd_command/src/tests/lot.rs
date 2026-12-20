@@ -3667,8 +3667,14 @@ fn the_marks_of_what_a_command_does_stand_in_their_class() {
         (&DESTRUCTIVE_SET_OF, "destructive"),
         (&DESTRUCTIVE_READ_OF, "destructive"),
         (&CONTROL_OF_CONNECTION_OF, "state of its connection"),
-        (&CONTROL_OF_SEVERAL_BOUNDARIES_OF, "only an edit command says whether"),
-        (&EDIT_UNSAID_OF, "an edit says whether it takes several boundaries"),
+        (
+            &CONTROL_OF_SEVERAL_BOUNDARIES_OF,
+            "only an edit command says whether",
+        ),
+        (
+            &EDIT_UNSAID_OF,
+            "an edit says whether it takes several boundaries",
+        ),
     ] {
         let name = set.commands[0].name;
         let refused = registry_with(&settings(), host(true), |builder| {

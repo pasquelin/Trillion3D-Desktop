@@ -994,7 +994,11 @@ fn context_follows_the_class() -> Result<(), String> {
     }
     // An edit says besides whether it may go on at the next boundary.
     for (effect, variant, said) in [
-        (quote!(edit), "Edit", quote!(takes_several_boundaries = false,)),
+        (
+            quote!(edit),
+            "Edit",
+            quote!(takes_several_boundaries = false,),
+        ),
         (quote!(persist), "Persist", TokenStream::new()),
         (quote!(destroy), "Destroy", TokenStream::new()),
         (quote!(external), "External", TokenStream::new()),
