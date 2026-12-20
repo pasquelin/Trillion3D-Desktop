@@ -16,8 +16,8 @@ use t3dd_command::{
     Author, AuthorId, AuthorKind, BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest,
     CallSource, CallTicket, ChangeKey, CommandError, DocumentAccess, DocumentId, Envelope,
     HistoryStore, InvocationId, OpenDocuments, PlayLimits, PlayerTable, Registry, Status,
-    StepGroup, StepScope, StepSink, TrackCommands, UndoCtx, UndoEntry, UndoProgress, UndoRequest,
-    WorldAccess, WorldRead, apply_surface_writes,
+    StepGroup, StepScope, StepSink, TrackCommands, UndoCall, UndoCtx, UndoEntry, UndoProgress,
+    UndoRequest, WorldAccess, WorldRead, apply_surface_writes,
 };
 use t3dd_ecs::spatial::{SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::test_support::test_rules;
@@ -453,6 +453,9 @@ impl UndoEntry for Endless {
     fn keys(&self) -> &[ChangeKey] {
         &[]
     }
+    fn takes_several_boundaries(&self) -> bool {
+        true
+    }
     fn revert(
         &self,
         _target: &mut dyn DocumentAccess,
@@ -492,9 +495,12 @@ fn an_edit_during_an_undo_changes_nothing() -> Outcome {
     let document = document_id(1);
     bench.history.record(&scope, document, Box::new(Endless))?;
     let documents = &mut bench.track.documents;
-    let undone = bench
-        .history
-        .undo(document, UndoRequest::Last, documents, TickIndex(0))?;
+    let undone = bench.history.undo(
+        document,
+        UndoRequest::Last,
+        documents,
+        UndoCall::at(TickIndex(0)),
+    )?;
     assert!(undone.unfinished);
     let revision = |bench: &mut Bench| {
         let access = bench.track.documents.get_mut(document);

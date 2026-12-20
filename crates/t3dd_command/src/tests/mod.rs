@@ -265,6 +265,9 @@ impl UndoEntry for SetValue {
     fn keys(&self) -> &[ChangeKey] {
         &[]
     }
+    fn takes_several_boundaries(&self) -> bool {
+        false
+    }
     fn revert(
         &self,
         target: &mut dyn DocumentAccess,

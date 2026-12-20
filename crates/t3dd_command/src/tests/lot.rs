@@ -853,6 +853,9 @@ impl UndoEntry for SlowSet {
     fn keys(&self) -> &[ChangeKey] {
         &[]
     }
+    fn takes_several_boundaries(&self) -> bool {
+        true
+    }
     fn revert(
         &self,
         target: &mut dyn DocumentAccess,
@@ -1009,6 +1012,9 @@ impl UndoEntry for SlowBoth {
     fn keys(&self) -> &[ChangeKey] {
         &[]
     }
+    fn takes_several_boundaries(&self) -> bool {
+        true
+    }
     fn revert(
         &self,
         target: &mut dyn DocumentAccess,
@@ -1092,10 +1098,22 @@ fn values(track: &mut Track, ids: [DocumentId; 3]) -> [Option<i64>; 3] {
     ids.map(|id| value_of(track, id))
 }
 
-/// An undo or a redo that goes on over several boundaries is refused as a step of a batch: what
-/// it did is put back, in every document, and the next step edits them.
+/// The revisions of `ids`: one more at each slice of a `SlowBoth` and each run of a `SetValue`.
+fn revisions(track: &mut Track, ids: [DocumentId; 3]) -> Outcome<[crate::ids::Revision; 3]> {
+    let documents = track.world.resource::<OpenDocuments>().ok_or("documents")?;
+    let mut read = [crate::ids::Revision::default(); 3];
+    for (revision, id) in read.iter_mut().zip(ids) {
+        *revision = documents.get_mut(id).ok_or("a document")?.revision();
+    }
+    Ok(read)
+}
+
+/// An undo or a redo that takes several boundaries is refused as a step of a batch before any
+/// effect: no slice is run in any document, the steps before it in a cascade or a group neither.
+/// The answer says to launch it alone. Fault caught: the long undo begun, or run to its end, in
+/// the boundary of the batch.
 #[test]
-fn a_batch_puts_back_the_undo_it_refuses() -> Outcome {
+fn a_batch_refuses_a_long_undo_before_any_effect() -> Outcome {
     let registry = registry()?;
     for (name, asked) in [
         ("history.undo", r#""document":"DOC2""#),
@@ -1116,15 +1134,16 @@ fn a_batch_puts_back_the_undo_it_refuses() -> Outcome {
                 .record(&call, ids[2], Box::new(SetValue { before, after }))?;
         }
         if name == "history.redo" {
-            let tick = TickIndex(0);
+            let call = crate::history::UndoCall::at(TickIndex(0));
             let documents = track.world.resource::<OpenDocuments>().ok_or("documents")?;
             while track
                 .history
-                .undo(ids[2], crate::history::UndoRequest::Last, documents, tick)?
+                .undo(ids[2], crate::history::UndoRequest::Last, documents, call)?
                 .unfinished
             {}
         }
         let before = values(&mut track, ids);
+        let revisions_before = revisions(&mut track, ids)?;
         let applied = |track: &Track| ids.map(|id| track.history.steps(id).map(|(_, count)| count));
         let applied_before = applied(&track);
         let mut asked = asked.to_owned();
@@ -1138,6 +1157,13 @@ fn a_batch_puts_back_the_undo_it_refuses() -> Outcome {
             .result_as::<crate::batch::BatchResult>()
             .ok_or("a result")?;
         assert_eq!(result.steps[0].status, "failed", "{name} {asked}");
+        let said = &result.steps[0].message;
+        assert!(said.contains("alone, out of the batch"), "{said}");
+        assert_eq!(
+            revisions(&mut track, ids)?,
+            revisions_before,
+            "{name} {asked}: no slice"
+        );
         assert_eq!(values(&mut track, ids), before, "{name} {asked}");
         assert_eq!(applied(&track), applied_before, "{name} {asked}");
         for id in ids {
@@ -1153,6 +1179,29 @@ fn a_batch_puts_back_the_undo_it_refuses() -> Outcome {
         )
         .commands;
         registry.close_track_for_good(commands, None);
+    }
+    Ok(())
+}
+
+/// A short undo and its redo stay steps of a batch that is not all or nothing.
+#[test]
+fn a_batch_plays_a_short_undo() -> Outcome {
+    let registry = registry()?;
+    let (mut track, ids) = three_documents(&registry)?;
+    let step = |name: &str| format!(r#"{{"name":"{name}","args":{{"document":"{}"}}}}"#, ids[0]);
+    for (names, value) in [
+        (vec!["history.undo"], 0),
+        (vec!["history.redo", "history.undo", "history.redo"], 10),
+    ] {
+        let steps: Vec<String> = names.iter().map(|name| step(name)).collect();
+        let steps = format!(r#"{{"steps":[{}]}}"#, steps.join(","));
+        let request = CallRequest::json(RUN_BATCH, &steps);
+        let answer = call_on_track(&registry, &mut track, &mut interface(), request)?;
+        let result = answer
+            .result_as::<crate::batch::BatchResult>()
+            .ok_or("a result")?;
+        assert_eq!(result.status, "done", "{result:?}");
+        assert_eq!(value_of(&mut track, ids[0]), Some(value));
     }
     Ok(())
 }
@@ -1329,6 +1378,9 @@ impl UndoEntry for LongUndo {
     }
     fn keys(&self) -> &[ChangeKey] {
         &[]
+    }
+    fn takes_several_boundaries(&self) -> bool {
+        true
     }
     fn revert(
         &self,

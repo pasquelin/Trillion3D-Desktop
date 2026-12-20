@@ -476,6 +476,11 @@ impl UndoEntry for SceneStep {
         self.keys.as_slice()
     }
 
+    // Undone and redone whole at one boundary.
+    fn takes_several_boundaries(&self) -> bool {
+        false
+    }
+
     fn revert(
         &self,
         target: &mut dyn DocumentAccess,
@@ -551,6 +556,11 @@ impl UndoEntry for GestureGoesOn {
 
     fn keys(&self) -> &[ChangeKey] {
         &[]
+    }
+
+    // Undone and redone whole at one boundary.
+    fn takes_several_boundaries(&self) -> bool {
+        false
     }
 
     // Recorded alone only when its gesture's step has left the history (a trim of the

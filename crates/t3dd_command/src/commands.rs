@@ -81,9 +81,9 @@ mod declared {
     use crate::envelope::Status;
     use crate::error::{CommandError, built};
     use crate::history::{
-        HistoryFailed, OpenDocuments, UndoRequest, selective_blocked, unknown_document,
+        HistoryFailed, OpenDocuments, UndoCall, UndoRequest, selective_blocked, unknown_document,
     };
-    use crate::ids::{DocumentId, JobId, StepNumber};
+    use crate::ids::{DocumentId, JobId, StepGroup, StepNumber};
     use crate::persist::{self, StoragePath};
     use crate::play::{PlayerKnown, PlayerTable};
     use crate::registry::Registry;
@@ -1996,7 +1996,7 @@ mod declared {
         DocumentId,
         &HistoryArgs,
         &mut OpenDocuments,
-        t3dd_base::TickIndex,
+        UndoCall,
     ) -> Result<crate::history::HistoryOutcome, Box<HistoryFailed>>;
 
     fn history_edit(
@@ -2008,12 +2008,16 @@ mod declared {
     ) -> HandlerResult {
         let document = document_of(&args.document)?;
         let tick = ctx.site.tick;
+        let mut call = UndoCall::at(tick);
+        if matches!(ctx.scope.group, StepGroup::Batch(_)) {
+            call = call.in_batch();
+        }
         let EditCtx { world, steps, .. } = ctx;
         let store = steps.store().ok_or_else(unknown_document)?;
         let invocation = ctx.scope.invocation;
         let (outcome, changed) =
             crate::context::with_resource_mut::<OpenDocuments, _>(&mut **world, |documents| {
-                let outcome = act(store, document, args, documents, tick)
+                let outcome = act(store, document, args, documents, call)
                     .map_err(|failed| store.give_up(invocation, failed));
                 if outcome.as_ref().is_ok_and(|done| done.unfinished) {
                     store.claim_cut(invocation);
@@ -2099,9 +2103,9 @@ mod declared {
             out,
             ctx,
             codes::NOTHING_TO_UNDO,
-            |store, document, args, documents, tick| {
+            |store, document, args, documents, call| {
                 let request = undo_request(args, store)?;
-                store.undo(document, request, documents, tick)
+                store.undo(document, request, documents, call)
             },
         )
     }
@@ -2128,7 +2132,7 @@ mod declared {
             out,
             ctx,
             codes::NOTHING_TO_REDO,
-            |store, document, _, documents, tick| store.redo(document, documents, tick),
+            |store, document, _, documents, call| store.redo(document, documents, call),
         )
     }
     /// What `history.redo` would change.

@@ -191,6 +191,9 @@ pub struct BatchStepResult {
     /// The code of its error, when failed.
     #[reflect(trusted)]
     pub error: String,
+    /// What its error says, when failed.
+    #[reflect(untrusted)]
+    pub message: String,
     /// Its result, JSON.
     #[reflect(untrusted)]
     pub result: String,
@@ -604,6 +607,7 @@ pub(crate) fn run_batch(
                     name: step.name.clone(),
                     status: "failed".to_owned(),
                     error: error.code().as_str().to_owned(),
+                    message: crate::envelope::message_text(&error),
                     ..BatchStepResult::default()
                 });
                 results.push(None);
@@ -701,7 +705,6 @@ fn run_step(
             };
             let applied = handler(args.as_ref(), result.as_mut(), &mut inner);
             if inner.again {
-                put_back(ctx)?;
                 return Err(built(
                     codes::INVALID_ARGUMENTS,
                     format!(
@@ -746,28 +749,6 @@ fn documents_named(args: &str, store: &HistoryStore, out: &mut Vec<DocumentId>) 
     if let Some(group) = args.get("group").and_then(Value::as_u64) {
         store.documents_of_group(group, out);
     }
-}
-
-/// Puts back what a step of a batch that goes on over several boundaries undid or redid before
-/// it is refused: its documents are as before it, and free.
-fn put_back(ctx: &mut EditCtx<'_>) -> Result<(), CommandError> {
-    let (by, tick) = (ctx.scope.invocation, ctx.site.tick);
-    let EditCtx {
-        site, world, steps, ..
-    } = ctx;
-    let Some(store) = steps.store().filter(|store| store.has_cuts()) else {
-        return Ok(());
-    };
-    let (failed, changed) = with_resource_mut::<OpenDocuments, _>(&mut **world, |documents| {
-        let failed = store.put_back(by, documents, tick).err();
-        let changed = failed
-            .as_ref()
-            .map_or_else(Vec::new, |failed| documents.revisions_of(&failed.changed()));
-        (failed, changed)
-    })?;
-    site.registry
-        .history_changed(site.track, tick, by, &changed);
-    failed.map_or(Ok(()), |failed| Err(failed.said()))
 }
 
 /// The refusal of a reference to a step that gave no result before this one.
