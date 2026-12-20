@@ -2194,8 +2194,9 @@ fn a_due_at_rest_is_served_on_time() {
 /// sleeps, and the services of the module that ticks, read together at a moment when the last
 /// of these services is wholly in the counts: no service between the two reads of `TICKS`, and
 /// the state of the loop published by a cycle that began after that service ended, with no lot
-/// out — the cycle at the return of its lot, or a later one. So each service the counts hold is counted with its waits, the
-/// sleep until its due and the sleep of its lot, both ended before that cycle; and the sleep in
+/// out — the cycle at the return of its lot, or a later one. So each service the counts hold is
+/// counted with its waits, the sleep until its due and the sleep of its lot, both ended before
+/// that cycle; and the sleep in
 /// progress, toward the next due, is in neither. The conductor publishes its state at the end of
 /// its cycle, after it launched its lots: a service read before that publication would leave the
 /// sleep until its due in the window, and the service out of it — on a loaded machine, a wait
