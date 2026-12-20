@@ -55,13 +55,21 @@ skipped and counted with `gpu.usage_mismatch` ("a copy inside a render pass"), o
 API and on the reference. A read back skipped this way reads as never written. Record the copies
 in a pass of copies or of compute.
 
-Metal writes no cut inside a render pass. A cut recorded inside one is kept, and written when
-the pass ends: what it orders for the passes that follow holds. What it orders for the draws left
-in the same pass does not: such a cut (it holds back the render passes) is skipped and counted
-with `gpu.path_blocked` (`cut_inside_render_pass`), and kept all the same. The reference skips it
-the same way. When a render pass
-reads what an earlier pass wrote (its indirect arguments, for example), record the cut at the end
-of the earlier pass: the encoding writes it at the start of the render pass.
+A cut recorded inside a render pass orders the draws of that pass, and the passes that follow. On a
+card that renders by tiles, as every card Metal drives here, no draw of a pass can wait for the
+fragments of another draw of the same pass. So the encoding writes the cut around the pass:
+
+| Where the cut is recorded | What the encoding does | What it costs |
+|---------------------------|------------------------|---------------|
+| before the first draw | writes it before the pass: the clears and the loads wait too | nothing more |
+| after a draw, and a draw follows | ends the pass, writes the cut, opens the pass again | one store and one load of the targets |
+| after the last draw | writes it when the pass ends, for the passes that follow | nothing more |
+
+When the pass opens again, its targets, its pipeline and its pushed data are those it had: the image
+is the same. A cut between attachments alone (colour and depth on both sides) does not end the pass:
+the draws reach each texel in their order.
+
+To keep a pass fast, record its cuts before its first draw.
 
 ## Passes of compute
 

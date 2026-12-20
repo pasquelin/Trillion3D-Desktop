@@ -179,6 +179,18 @@ impl Opcode {
             Self::CopyBuffer | Self::CopyTexture | Self::FillBuffer | Self::ReadBack
         )
     }
+
+    /// Whether the command draws, with direct or indirect arguments.
+    pub const fn draws(self) -> bool {
+        matches!(
+            self,
+            Self::Draw
+                | Self::DrawIndirect
+                | Self::DrawOneIndirect
+                | Self::DrawMesh
+                | Self::DrawMeshIndirect
+        )
+    }
 }
 
 /// The header word of a command of `opcode` followed by `words` words.

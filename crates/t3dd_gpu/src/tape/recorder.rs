@@ -36,7 +36,8 @@ use crate::settings::tape::WORD_BYTES;
 use crate::settings::timing::TimingScopes;
 use crate::tape::chunk_pool::ChunkPool;
 use crate::tape::cut::{
-    AccessMask, PassKinds, StageMask, command_kinds, object_of, object_word, raw_of,
+    AccessMask, PassKinds, RenderCuts, StageMask, SyncCut, command_kinds, object_of, object_word,
+    raw_of,
 };
 use crate::tape::format::{
     ATTACHMENT_WORDS, AccelBuild, BufferCopy, BufferRange, BufferRef, BufferTexels, CommandWords,
@@ -330,6 +331,8 @@ pub struct PassRecorder<'d> {
     /// yet (§3.9, `010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 1 (a)).
     serves: PassKinds,
     owes: PassKinds,
+    /// What the cuts recorded inside its render pass ask of it; nothing in another pass.
+    cuts_inside: RenderCuts,
     /// `gpu.timing.scopes` read once when the pass began: the same for all its ranges.
     timing: TimingScopes,
     /// The ranges of timing open in the tape, recorded or not.
@@ -408,6 +411,7 @@ impl<'d> PassRecorder<'d> {
             names_upload_ring: false,
             serves: PassKinds::NONE,
             owes: PassKinds::NONE,
+            cuts_inside: RenderCuts::opened(false),
             timing: device.timing.scopes(),
             timing_depth: 0,
         };
@@ -502,10 +506,23 @@ impl<'d> PassRecorder<'d> {
         let (serves, owes) = command_kinds(opcode, CommandWords::new(written));
         self.owes = self.owes.followed_by(serves, owes);
         self.serves = self.serves.with(serves);
+        // `opcode` is a constant of each recorder: the test costs nothing once compiled.
+        if opcode.draws() {
+            self.cuts_inside.draw();
+        }
         writing.at = sink.at;
         self.names_upload_ring |= sink.names_upload_ring;
         self.words += u64::from(1 + words);
         self.commands += 1;
+    }
+
+    /// Notes `cuts` for its render pass, if it is one.
+    pub(crate) fn note_cuts_inside(&mut self, cuts: &[SyncCut]) {
+        if self.kind == PassKind::Render {
+            for cut in cuts {
+                self.cuts_inside.cut(cut);
+            }
+        }
     }
 
     /// The tape that starts at `first` is refused for the reservoir empty: refused as
@@ -528,6 +545,7 @@ impl<'d> PassRecorder<'d> {
 
     /// Opens the render pass `pass`: its attachments and their actions.
     fn begin_pass(&mut self, pass: &RenderPassDesc<'_>) {
+        self.cuts_inside = RenderCuts::opened(pass.resumes);
         let colors = t3dd_base::saturated_u32(pass.colors.len());
         let depth = u32::from(pass.depth.is_some());
         // Counted whole: a pass of more attachments than one command holds is refused for its
@@ -1093,6 +1111,7 @@ impl<'d> PassRecorder<'d> {
                 names_upload_ring: self.names_upload_ring,
                 serves: self.serves,
                 owes: self.owes,
+                cuts_inside: self.cuts_inside,
             },
             owns_chunks: true,
             encoded: AtomicBool::new(false),
@@ -1214,6 +1233,8 @@ pub(crate) struct TapeShape {
     /// it owes to the work after it on its native queue, in its image, the next one or a
     /// background batch.
     pub(crate) owes: PassKinds,
+    /// What the cuts recorded inside its render pass ask of it.
+    pub(crate) cuts_inside: RenderCuts,
 }
 
 /// A finished tape: its chunks, its words and its pass. Thrown away, it gives its chunks back,
@@ -1334,6 +1355,12 @@ impl CommandTape {
         }
         let held = words.get(1..widen(1 + length))?;
         Some((CommandWords::new(held), length))
+    }
+
+    /// What the cuts recorded inside its render pass ask of it: what it waits for, and the times
+    /// a draw splits it, known before its first command is encoded.
+    pub fn cuts_inside(&self) -> RenderCuts {
+        self.shape.cuts_inside
     }
 
     /// The kind of its pass.

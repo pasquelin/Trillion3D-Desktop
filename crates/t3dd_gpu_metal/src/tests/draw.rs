@@ -24,6 +24,8 @@ use t3dd_gpu::{
     TextureRegion, TextureUsage, ViewDesc, ViewResource,
 };
 
+use crate::encode_draw::SPLITS;
+
 use super::{
     AFTER_COLOUR, AFTER_COPY, Card, SECOND, WARM_ROUNDS, account, all_texels, encode_alone, name,
     paths, reach, run_tapes, served_until, settle_service_points,
@@ -888,59 +890,55 @@ fn a_read_back_after_a_refused_pass_reads_unwritten() {
     }
 }
 
-/// `a_cut_inside_a_render_pass_is_kept_for_its_end` (spec
+/// The writes of colour made visible to the draws that follow.
+pub(crate) const COLOUR_TO_DRAWS: SyncCut = SyncCut::Stages {
+    before: StageMask::COLOR_OUTPUT,
+    after: StageMask::FRAGMENT,
+    before_access: AccessMask::COLOR_WRITE,
+    after_access: AccessMask::SHADER_READ,
+};
+
+/// `a_cut_inside_a_render_pass_is_encoded` (spec
 /// `331-carte-graphique-metal-dessin-et-calcul` point 20): the boundary writes no cut inside a
-/// render pass; the realization keeps such a cut and writes it once the pass ends. A cut from the
-/// colour to the copies, recorded inside the pass, is encoded, nothing skipped. A cut that also
-/// holds back the draws left in the pass is kept too, and skipped by its path, said and counted,
-/// never silently. On each path. Fault seen failing: the cut given to the boundary inside the
-/// pass, refused by `gpu.invalid_description`.
+/// render pass; the realization writes it before the pass, between its two parts, or at its end. A
+/// cut to the copies or to the draws, before a draw, between two draws or after the last one, is
+/// encoded, nothing skipped by its path: the two draws alone, without a pipeline, are. The cut to
+/// the draws splits the pass once, between the two; the cut to the copies never. On each path. Fault seen failing: the cut given to the boundary inside the pass, refused by
+/// `gpu.invalid_description`; the cut to the draws skipped (`gpu.path_blocked`); the second draw let
+/// go without the split.
 #[test]
-fn a_cut_inside_a_render_pass_is_kept_for_its_end() {
-    /// The writes of colour made visible to the draws that follow.
-    const COLOUR_TO_DRAWS: SyncCut = SyncCut::Stages {
-        before: StageMask::COLOR_OUTPUT,
-        after: StageMask::FRAGMENT,
-        before_access: AccessMask::COLOR_WRITE,
-        after_access: AccessMask::SHADER_READ,
-    };
+fn a_cut_inside_a_render_pass_is_encoded() {
     for api in paths() {
         let Some(mut card) = Card::on(api) else {
             continue;
         };
         let target = card.texture(COLOUR, TextureUsage::RENDER_TARGET);
         card.settle();
-        let with_cut = |cut: SyncCut| {
-            render_tape(
+        for (cut, splits) in [(AFTER_COLOUR, 0), (COLOUR_TO_DRAWS, 1)] {
+            let tape = render_tape(
                 &card.device,
                 QueueRole::Main,
                 PassRegion::without(),
                 (&[cleared(target, BLACK.0)], None),
-                |pass| pass.cuts(&[cut]),
-            )
-        };
-        let report = encode_alone(&card.device, &[&with_cut(AFTER_COLOUR)]);
-        assert_eq!(
-            (report.commands, report.skipped),
-            (2, [0; SkipReason::COUNT]),
-            "{api:?}: {report:?}"
-        );
-        let report = encode_alone(&card.device, &[&with_cut(COLOUR_TO_DRAWS)]);
-        assert_eq!(
-            report.skipped[SkipReason::PathBlocked.rank()],
-            1,
-            "{api:?}: {report:?}"
-        );
-        assert!(
-            matches!(
-                report.first_skip,
-                Some(GpuError::PathBlocked {
-                    capability: "cut_inside_render_pass",
-                    ..
-                })
-            ),
-            "{api:?}: {report:?}"
-        );
+                |pass| {
+                    pass.cuts(&[cut]);
+                    pass.draw(&ONE_TRIANGLE);
+                    pass.cuts(&[cut]);
+                    pass.draw(&ONE_TRIANGLE);
+                    pass.cuts(&[cut]);
+                },
+            );
+            let before = SPLITS.get();
+            let report = encode_alone(&card.device, &[&tape]);
+            assert_eq!(SPLITS.get() - before, splits, "{api:?}");
+            let mut skipped = [0; SkipReason::COUNT];
+            skipped[SkipReason::Faulty.rank()] = 2;
+            assert_eq!(
+                (report.commands, report.skipped, report.first_skip),
+                (4, skipped, Some(DRAW_WITHOUT_PIPELINE)),
+                "{api:?}"
+            );
+        }
     }
 }
 

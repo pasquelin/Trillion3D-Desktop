@@ -41,10 +41,9 @@ pub use submit::{
     DeclaredView, DeclaredWait, EncodeReport, EntryPlaces, HeadCuts, INDIRECT_ALIGN, KeptBatch,
     KeptEntry, KeptStale, NativeBatch, OUTSIDE_ITS_RESOURCE, PASS_COMMAND_REFUSED,
     PIPELINE_ON_ANOTHER_OBJECT, READ_OF_ANOTHER_FORMAT, RENDER_PIPELINE_OUTSIDE_ITS_PASS,
-    ReadRingId, SKIPPED_CUT_INSIDE_RENDER_PASS, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason,
-    SkippedCommand, SlotRead, SubmitBackend, WaitOutcome, check_apart, check_copy_destination,
-    check_copy_source, check_fill, check_inside, check_rows_hold, check_rows_steps,
-    cut_holds_draws, faulty_command, misused_command,
+    ReadRingId, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand, SlotRead, SubmitBackend,
+    WaitOutcome, check_apart, check_copy_destination, check_copy_source, check_fill, check_inside,
+    check_rows_hold, check_rows_steps, faulty_command, misused_command,
 };
 pub use surface::{
     ChainImage, CopiedOutput, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc,

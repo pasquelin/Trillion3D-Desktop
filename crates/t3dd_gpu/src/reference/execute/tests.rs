@@ -652,19 +652,18 @@ fn a_batch_of_draws_without_a_pipeline_is_refused_by_its_pipeline_first() {
     );
 }
 
-/// `a_cut_inside_a_render_pass_that_holds_back_its_draws_is_skipped` (spec
-/// `331-carte-graphique-metal-dessin-et-calcul` point 20): no realization writes yet a cut inside
-/// a render pass that holds back the draws left in it; the reference skips it as Metal does
-/// (`gpu.path_blocked`, `cut_inside_render_pass`), counted. A cut from the colour to the copies
-/// passes. Fault seen failing: the reference took every cut.
+/// `a_cut_inside_a_render_pass_is_encoded` (spec `331-carte-graphique-metal-dessin-et-calcul`
+/// point 20): the reference executes the draws in their order; a cut inside a render pass, whether
+/// it holds back the draws left in it or the passes after, is encoded, as Metal does. Fault seen
+/// failing: the cut that holds back the draws skipped by its path.
 #[test]
-fn a_cut_inside_a_render_pass_that_holds_back_its_draws_is_skipped() {
+fn a_cut_inside_a_render_pass_is_encoded() {
     use crate::tape::cut::SyncCut;
     let device = device(&DeviceOptions::default());
     let colors = discarded_target(&device);
     let pass = render_pass(&colors);
-    let with_cut = |after: StageMask| {
-        device
+    for after in [StageMask::COPY, StageMask::FRAGMENT] {
+        let with_cut = device
             .begin_render(&pass, &HEADER)
             .and_then(|mut recorder| {
                 recorder.cuts(&[SyncCut::Stages {
@@ -675,23 +674,14 @@ fn a_cut_inside_a_render_pass_that_holds_back_its_draws_is_skipped() {
                 }]);
                 recorder.finish()
             })
-            .unwrap_or_else(|error| panic!("a render pass: {error}"))
-    };
-    let report = run(&device, &[&with_cut(StageMask::COPY)]);
-    assert_eq!(
-        (report.commands, report.skipped),
-        (2, [0; SkipReason::COUNT]),
-        "{report:?}"
-    );
-    let report = run(&device, &[&with_cut(StageMask::FRAGMENT)]);
-    assert_eq!(
-        (
-            report.skipped[SkipReason::PathBlocked.rank()],
-            report.first_skip
-        ),
-        (1, Some(crate::SKIPPED_CUT_INSIDE_RENDER_PASS.1)),
-        "{report:?}"
-    );
+            .unwrap_or_else(|error| panic!("a render pass: {error}"));
+        let report = run(&device, &[&with_cut]);
+        assert_eq!(
+            (report.commands, report.skipped),
+            (2, [0; SkipReason::COUNT]),
+            "{report:?}"
+        );
+    }
 }
 
 /// `pushed_data_takes_its_slice_as_on_a_realization` (spec

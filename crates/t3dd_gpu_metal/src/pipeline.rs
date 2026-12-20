@@ -37,18 +37,22 @@ pub(crate) static MADE_ON: Mutex<Vec<(t3dd_collections::NameId, Option<String>)>
 pub(crate) enum PipelinePose {
     /// A pipeline of render: its state of depth, none for a pipeline that tests no depth, and the
     /// state of the rasterizer its fixed state gives.
-    Render {
-        /// The state of depth posed with it.
-        depth: Option<bridge::NativeSlot>,
-        /// The faces not drawn.
-        cull: bridge::CullFaces,
-        /// The winding of the front faces.
-        front: bridge::FrontWinding,
-        /// The bias of depth: the constant, the slope, the clamp.
-        bias: [f32; bridge::DEPTH_BIAS_VALUES],
-    },
+    Render(RenderPose),
     /// A pipeline of compute: its group of threads is the boundary's.
     Compute,
+}
+
+/// How a pipeline of render is posed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct RenderPose {
+    /// The state of depth posed with it.
+    pub(crate) depth: Option<bridge::NativeSlot>,
+    /// The faces not drawn.
+    pub(crate) cull: bridge::CullFaces,
+    /// The winding of the front faces.
+    pub(crate) front: bridge::FrontWinding,
+    /// The bias of depth: the constant, the slope, the clamp.
+    pub(crate) bias: [f32; bridge::DEPTH_BIAS_VALUES],
 }
 
 /// Fixed (structure): the comparisons of depth, the eight of [`CompareOp`].
@@ -203,7 +207,7 @@ fn unposed(desc: &PipelineDesc<'_>) -> Option<GpuError> {
 /// The pose of the rasterizer the fixed state of `desc` gives, and its state of depth.
 fn render_pose(desc: &PipelineDesc<'_>, depth: Option<bridge::NativeSlot>) -> PipelinePose {
     let raster = &desc.fixed.raster;
-    PipelinePose::Render {
+    PipelinePose::Render(RenderPose {
         depth,
         cull: match raster.cull {
             CullMode::None => bridge::CullFaces::None,
@@ -219,7 +223,7 @@ fn render_pose(desc: &PipelineDesc<'_>, depth: Option<bridge::NativeSlot>) -> Pi
             raster.bias.slope,
             raster.bias.clamp,
         ],
-    }
+    })
 }
 
 /// The constant of a bias of depth, a count of the smallest steps of depth, as Metal takes it: a
