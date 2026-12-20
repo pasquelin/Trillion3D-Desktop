@@ -8,15 +8,19 @@ use t3dd_base::{ErrorCode, ErrorMessage, HostSet, KnownModule, ModuleName, Nanos
 use t3dd_collections::InlineVec;
 use t3dd_command::test_support::KeptAnswers;
 use t3dd_command::{CallRequest, CallSource, Envelope, InvocationId, Registry, Status};
-use t3dd_ecs::{EcsError, World, WorldId, system};
+use t3dd_ecs::{AuthorityCheck, EcsError, World, WorldId, system};
 use t3dd_frame::commands::{
     FRAME_SET, FrameHistoryReadCommand, FrameTrackDescribeCommand, HistoryPage, PauseResult,
     StatusBoard, TrackEntry,
 };
-use t3dd_frame::conductor::FrameSettings;
-use t3dd_frame::service::{ServiceGraph, ServiceTemplate, ServiceVariant};
-use t3dd_frame::step::{StepSystem, StepTemplate};
+use t3dd_frame::conductor::{FrameSettings, ServiceBundle, ServiceDemand, ServiceSource, TrackLot};
+use t3dd_frame::service::{
+    CompiledTrackGraphs, ServiceGraph, ServicePlace, ServiceTemplate, ServiceVariant,
+};
+use t3dd_frame::step::{StepSystem, StepTarget, StepTemplate};
 use t3dd_frame::track::{GroupCheck, GroupId, TrackGroup, TrackState};
+use t3dd_tasks::test_support::{exclusive_node, exclusive_task};
+use t3dd_tasks::{AttachedRole, BoundGraph, CoreOccupancy, GraphSpec, Scheduler};
 
 use super::commands::commands_on;
 use super::holder::holds;
@@ -86,6 +90,9 @@ pub(super) enum Service {
     Held,
     /// A graph of service whose lots fail.
     Failing,
+    /// The graph of the template, whose lot that brings graphs of a mode of authority hands back a
+    /// graph of steps the scheduler refuses for good: its node runs on a thread gone.
+    Unplaced,
 }
 
 /// A conductor of tracks whose boundaries play the commands `frame.*`, those of the tally and
@@ -194,6 +201,30 @@ impl Bench {
                     })
                 },
             )),
+            Service::Unplaced => {
+                let unplaced = Mutex::new(Some(unplaced(&self.rig.scheduler)));
+                let node = exclusive_task(move |_, input| {
+                    if let Some(lot) = input.as_any_mut().downcast_mut::<TrackLot>()
+                        && let Some(bundle) = lot.service.bundle.as_mut()
+                        && bundle.graphs.take().is_some()
+                    {
+                        lot.service.next_step_graph = unplaced
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .take();
+                    }
+                    Ok(t3dd_tasks::ExclusiveOutcome::Continue)
+                });
+                service_graph(
+                    &self.rig,
+                    ServiceTemplate::track().with_node(
+                        ServicePlace::AfterTrim,
+                        "test.hands_unplaced",
+                        ModuleName("tally"),
+                        node,
+                    ),
+                )
+            }
             Service::Held => {
                 let gate = Arc::clone(&self.gate);
                 main_graph(graph_of(
@@ -274,6 +305,28 @@ impl Bench {
     pub(super) fn step(&mut self) {
         self.rig.settle(Nanos(self.now));
         self.now += STEP_120;
+    }
+
+    /// Plays what is due at the next step of time, the facade handing `track`, whose graph of
+    /// service is `Service::Unplaced`, the graphs of another mode of authority: its slot of steps
+    /// is emptied, then the new graph refused.
+    pub(super) fn refuse_steps(&mut self, track: TrackId) {
+        let target = StepTarget::of(&self.rig.home_lot(track).world);
+        let step = StepTemplate::ordinary()
+            .assemble(&target, &[])
+            .and_then(|graph| graph.compile(&self.rig.scheduler, None))
+            .unwrap_or_else(|error| panic!("the step compiles: {error}"));
+        let mut facade = ModeOnce {
+            track,
+            graphs: Some(Box::new(CompiledTrackGraphs {
+                step: Some(step),
+                service: None,
+                authority: Some(AuthorityCheck::Remote),
+            })),
+        };
+        self.rig.settle_with(&mut facade, Nanos(self.now));
+        self.now += STEP_120;
+        assert!(facade.graphs.is_none(), "a lot of service took the graphs");
     }
 
     /// Plays one cycle at the time of the bench, without waiting for the lots out: what a test
@@ -359,6 +412,57 @@ impl Bench {
     pub(super) fn steps(&self, track: TrackId) -> u64 {
         self.rig.conductor.track_steps(track).unwrap_or_default()
     }
+}
+
+/// A facade that hands its graphs to the next lot of service of `track`, once.
+struct ModeOnce {
+    track: TrackId,
+    graphs: Option<Box<CompiledTrackGraphs>>,
+}
+
+impl ServiceSource for ModeOnce {
+    fn pending(&self, track: TrackId) -> ServiceDemand {
+        if self.track == track && self.graphs.is_some() {
+            ServiceDemand::GRAPHS
+        } else {
+            ServiceDemand::NONE
+        }
+    }
+
+    fn take(&mut self, track: TrackId, demand: ServiceDemand) -> ServiceBundle {
+        let mut bundle = ServiceBundle::new(track, demand);
+        if self.track == track {
+            bundle.graphs = self.graphs.take();
+        }
+        bundle
+    }
+
+    fn give_back(&mut self, _bundle: ServiceBundle) {}
+}
+
+/// A graph whose node runs on an attached thread gone: the scheduler refuses to install it.
+fn unplaced(scheduler: &Scheduler) -> BoundGraph {
+    let gone = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                scheduler
+                    .attach_current_thread(
+                        AttachedRole::Participant("test.gone"),
+                        CoreOccupancy::Sleeping,
+                    )
+                    .ok()
+                    .and_then(|attached| attached.id())
+            })
+            .join()
+            .ok()
+            .flatten()
+    });
+    let mut node = exclusive_node("test.unplaced", ModuleName("tally"), |_, _| {
+        Ok(t3dd_tasks::ExclusiveOutcome::Finish)
+    });
+    assert!(gone.is_some(), "an attached thread had a place");
+    node.affinity = gone;
+    t3dd_tasks::test_support::bound(scheduler, GraphSpec::new("test.unplaced", vec![node]))
 }
 
 /// The detail `name` of the error of `answer`, built by node 1 (`frame.md` amendment 69 point

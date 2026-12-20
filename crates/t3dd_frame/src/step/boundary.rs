@@ -28,7 +28,7 @@ use super::reads::ReadsKeys;
 use super::state::{BoundaryCommands, TrackBoundary};
 use super::variant::ActionSource;
 use t3dd_base::TickIndex;
-use t3dd_command::{HeldEnd, HeldOutcome, Registry};
+use t3dd_command::{HeldEnd, HeldOutcome};
 use t3dd_reflect::{Reflect, value_as_mut};
 
 use crate::clock::{LotPlan, SimClock, SimStep};
@@ -36,6 +36,7 @@ use crate::commands::{
     ControlEnd, ControlFinish, IdleCheckResult, IdleRecord, IdleWriter, IdleWriterEntry,
     MemberStep, MemberSteps, PauseResult, ResumeResult, StepResult,
 };
+use crate::conductor::TrackLot;
 use crate::family::FamilyReads;
 use crate::history::StepHistory;
 use crate::publish::PublishFeed;
@@ -136,18 +137,8 @@ impl ExclusiveTask for BoundaryNode {
         // step only, at the rank of an end of work applied at the boundary, in the order they
         // were posted (`frame.md` amendment 17 point 156 (c)): a lot that opens a step tests
         // nothing more.
-        if !opens_step
-            && let Some(on) = &self.commands
-            && lot.control.has_finish()
-        {
-            for finish in lot.control.take_finish().as_mut_slice() {
-                give_end(
-                    &mut lot.boundary,
-                    (&on.registry, &lot.control.idle),
-                    tick,
-                    finish,
-                );
-            }
+        if !opens_step && self.commands.is_some() {
+            give_ends(lot);
         }
         // Step (b): the calls of the surfaces, after the commands of the systems in the same
         // order of ranks; a lot without a step gives the step still to open, so that the ranks
@@ -379,12 +370,25 @@ fn idle_writers(found: &[(IdleWriter, TickIndex)]) -> Vec<IdleWriterEntry> {
         .collect()
 }
 
+/// Gives back the ends of the calls of control the conductor posted in the cell of `lot`, in
+/// their order, at the step still to open: by node 1 of a lot without a step, or by node S6 of a
+/// lot of service, the one lot a track whose slot of steps is empty plays. One test without any.
+pub(crate) fn give_ends(lot: &mut TrackLot) {
+    if !lot.control.has_finish() {
+        return;
+    }
+    let tick = lot.plan.first;
+    for finish in lot.control.take_finish().as_mut_slice() {
+        give_end(&mut lot.boundary, &lot.control.idle, tick, finish);
+    }
+}
+
 /// Gives back the end of a call of control `finish`, at the boundary of `tick`: its values
 /// written into the result its handler left, or its error; what a `frame.idle.check` found is
 /// read from `idle`.
 fn give_end(
     boundary: &mut TrackBoundary,
-    (registry, idle): (&Registry, &IdleRecord),
+    idle: &IdleRecord,
     tick: TickIndex,
     finish: &mut ControlFinish,
 ) {
@@ -457,7 +461,6 @@ fn give_end(
         ControlEnd::Failed(_) | ControlEnd::FailedWith(_) => {}
     };
     boundary.answer_held(
-        registry,
         tick,
         held,
         HeldEnd {

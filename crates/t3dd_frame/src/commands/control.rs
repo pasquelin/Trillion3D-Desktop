@@ -585,7 +585,7 @@ impl StepHold {
     }
 
     /// The end of the steps, the track's next step being `next`.
-    fn end(&self, next: TickIndex, cut_short: bool) -> Option<ControlFinish> {
+    pub(crate) fn end(&self, next: TickIndex, cut_short: bool) -> Option<ControlFinish> {
         let held = self.held?;
         let end = if self.check {
             ControlEnd::IdleChecked {
@@ -754,7 +754,8 @@ pub mod codes {
         pub NOT_PAUSED = "frame.not_paused";
         /// A control already holds the track, or this boundary already applied an order.
         pub CONTROL_IN_PROGRESS = "frame.control_in_progress";
-        /// A lot of a track under a control failed: the control ends, the track paused.
+        /// A lot of a track under a control failed, or the scheduler refused its new graph of
+        /// steps: the control ends, the track paused.
         pub CONTROL_LOT_FAILED = "frame.control_lot_failed";
         /// A pause that came during the check of a group kept the group paused: the resume or
         /// the steps it checked for do not happen.

@@ -20,7 +20,7 @@ use t3dd_frame::track::{FrameError, GroupCheck, TrackState};
 
 use super::bench::{Bench, Service, ServiceGate, assert_failed, detail, paused_at, result_of};
 use super::holder::{GATE, holds};
-use crate::l2_common::{service_lots, wait_for, within};
+use crate::l2_common::{service_lots, wait_for, within, within_alone};
 use t3dd_base::test_support::Lift;
 
 /// Fixed (test): the steps of time played before a call, so that the tracks have played some.
@@ -129,8 +129,9 @@ fn group_pause_stops_at_common_step() {
 }
 
 /// A pause of a group while a track of it, at a fixed or a variable step, is out in a lot of
-/// service at the common step: that track pauses there and the pause is answered; the lot failed, the pause fails as at a lot of steps failed. Fault caught: that track awake at the step
-/// it stops at, never paused, the pause never answered.
+/// service at the common step: that track pauses there and the pause is answered; the lot failed,
+/// the pause fails as at a lot of steps failed. Fault caught: that track awake at the step it stops
+/// at, never paused, the pause never answered.
 #[test]
 fn a_group_pauses_a_track_out_in_its_service_at_the_common_step() {
     within(|| {
@@ -297,6 +298,204 @@ fn a_failed_lot_of_service_ends_the_steps_of_a_track_alone() {
         let answer = bench.final_answer(step);
         assert_failed(&answer, control_codes::CONTROL_LOT_FAILED);
         assert!(matches!(bench.state(alone), TrackState::Paused { .. }));
+    });
+}
+
+/// A lot of service of a track of a group fails while the group plays the steps of a
+/// `frame.step`: both tracks pause and the call says the fault, whichever track received it.
+/// Fault caught: the other track playing on to the last step, the call never answered.
+#[test]
+fn a_failed_lot_of_service_ends_the_steps_of_a_group() {
+    within(|| {
+        for on_the_failing in [false, true] {
+            let mut bench = Bench::new();
+            let first = bench.track("l6b.step_fault.first", true);
+            let second = bench.track_served("l6b.step_fault.second", true, Service::Failing);
+            bench.group(&[first, second], None);
+            let called = if on_the_failing { second } else { first };
+            let step = bench.call(called, FrameStepCommand::NAME, r#"{"steps":1000}"#);
+            assert_eq!(bench.first_answer(step).status, Status::Pending);
+            bench.steps_of_time(WARM);
+            bench.rig.ask_service(second);
+            let answer = bench.final_answer(step);
+            assert_failed(&answer, control_codes::CONTROL_LOT_FAILED);
+            assert_both_stopped(&mut bench, [first, second], step);
+        }
+    });
+}
+
+/// `tracks` are paused, and `call`, answered, is not answered again.
+fn assert_both_stopped(bench: &mut Bench, tracks: [TrackId; 2], call: InvocationId) {
+    bench.steps_of_time(WARM);
+    for track in tracks {
+        let state = bench.state(track);
+        assert!(matches!(state, TrackState::Paused { .. }), "{state:?}");
+    }
+    assert!(!bench.answered(call), "answered once");
+}
+
+/// Fixed (test): the steps of time an answer that needs no step of its track takes at most: the
+/// lot of service that gives it back leaves one step after the refusal.
+const SOON: u32 = 3;
+
+/// The scheduler refuses the graph of steps of a new mode of authority while the steps of a
+/// `frame.step` play: the track pauses, and the call says the refusal at once, though no lot of
+/// steps can leave. On a track alone, and on a group, whichever track received the call. Fault
+/// caught: the call left without an answer, its slot of steps empty.
+#[test]
+fn a_graph_of_steps_refused_ends_the_steps_of_a_control() {
+    within(|| {
+        for (grouped, on_the_refused) in [(false, true), (true, true), (true, false)] {
+            let mut bench = Bench::new();
+            let other = bench.track("l6b.unplaced.other", true);
+            let refused = bench.track_served("l6b.unplaced.track", true, Service::Unplaced);
+            if grouped {
+                bench.group(&[other, refused], None);
+            }
+            let called = if on_the_refused { refused } else { other };
+            let step = bench.call(called, FrameStepCommand::NAME, r#"{"steps":1000}"#);
+            assert_eq!(bench.first_answer(step).status, Status::Pending);
+            bench.steps_of_time(WARM);
+            bench.refuse_steps(refused);
+            let answer = bench.final_answer_within(step, SOON);
+            assert_failed(&answer, control_codes::CONTROL_LOT_FAILED);
+            let inbox = t3dd_tasks::graph_codes::INBOX_TOO_SMALL;
+            assert_eq!(detail(&answer, "fault").as_deref(), Some(inbox.as_str()));
+            assert!(
+                bench.rig.conductor.status().events.step_graphs_refused > 0,
+                "refused by the scheduler"
+            );
+            assert_both_stopped(&mut bench, [other, refused], step);
+        }
+    });
+}
+
+/// A group realigned while the track behind is out in a lot of no step, which plays a call: that
+/// track plays up to the step of the other, and the resume is answered. Alone: it raises `GATE`.
+/// Fault caught: the track left paused behind, the resume never answered.
+#[test]
+fn a_group_realigns_a_track_out_in_a_lot_of_no_step() {
+    within_alone(|| {
+        let mut bench = Bench::new();
+        let ahead = bench.track("l6b.no_step.ahead", false);
+        let behind = bench.track("l6b.no_step.behind", true);
+        bench.steps_of_time(WARM);
+        let pause = bench.call(ahead, FramePauseCommand::NAME, "{}");
+        let at = paused_at(&bench.final_answer(pause));
+        assert!(at > 0);
+        bench.group(&[ahead, behind], None);
+        let gate = Lift::holding(&GATE);
+        let held = bench.call(behind, holds::GateCommand::NAME, "{}");
+        wait_for("the lot of the track behind out", || {
+            bench.cycle();
+            bench.rig.conductor.track_lot(behind).is_none()
+        });
+        let resume = bench.call(ahead, FrameResumeCommand::NAME, "{}");
+        wait_for("the resume judged", || {
+            bench.cycle();
+            bench.describe(ahead).hold == HoldWord::GroupStopping.as_str()
+        });
+        drop(gate);
+        let answer = bench.final_answer(resume);
+        assert_eq!(answer.status, Status::Done, "{answer:?}");
+        assert_eq!(result_of::<ResumeResult>(&answer).resumed_at, at);
+        assert_eq!(bench.final_answer(held).status, Status::Done);
+    });
+}
+
+/// A track that leaves its group during the steps of a `frame.step`, then resumed alone, plays on
+/// past the last step asked. Fault caught: the stop of the group kept on the track, which pauses
+/// there by itself.
+#[test]
+fn a_track_that_left_its_group_keeps_no_stop() {
+    within(|| {
+        let mut bench = Bench::new();
+        let (first, second) = pair(&mut bench, "l6b.no_stop", true);
+        let step = bench.call(first, FrameStepCommand::NAME, r#"{"steps":12}"#);
+        assert_eq!(bench.first_answer(step).status, Status::Pending);
+        let group = bench.rig.conductor.tracks().get(first);
+        let group = group
+            .and_then(t3dd_frame::track::SimTrack::group)
+            .unwrap_or_else(|| panic!("the pair is a group"));
+        assert!(bench.rig.conductor.dissolve_group(group).is_some());
+        assert_failed(
+            &bench.final_answer(step),
+            control_codes::CONTROL_GROUP_CHANGED,
+        );
+        bench.steps_of_time(WARM);
+        for track in [first, second] {
+            assert!(bench.steps(track) < 12, "stopped before the last step");
+            let resume = bench.call(track, FrameResumeCommand::NAME, "{}");
+            assert_eq!(bench.final_answer(resume).status, Status::Done);
+        }
+        bench.steps_of_time(24);
+        for track in [first, second] {
+            assert_eq!(bench.state(track), TrackState::Awake);
+            assert!(bench.steps(track) > 12);
+        }
+    });
+}
+
+/// A track that enters a group while it plays alone the steps of a `frame.step`: they end there,
+/// cut short, the track paused; a pause of the group is then answered. Fault caught: the track
+/// paused at its own last step, before the common step of the group, neither call answered.
+#[test]
+fn a_group_formed_ends_the_steps_of_a_track_alone() {
+    within(|| {
+        let mut bench = Bench::new();
+        let first = bench.track("l6b.entering.first", false);
+        let second = bench.track("l6b.entering.second", true);
+        bench.steps_of_time(4 * WARM);
+        let step = bench.call(second, FrameStepCommand::NAME, r#"{"steps":6}"#);
+        assert_eq!(bench.first_answer(step).status, Status::Pending);
+        bench.group(&[first, second], None);
+        let pause = bench.call(first, FramePauseCommand::NAME, "{}");
+        let paused = bench.final_answer(pause);
+        let ended = result_of::<StepResult>(&bench.final_answer(step));
+        assert!(ended.cut_short && ended.steps_played < 6, "{ended:?}");
+        assert_eq!(paused.status, Status::Done, "{paused:?}");
+        let at = TickIndex(paused_at(&paused));
+        assert!(at.0 > 6);
+        for track in [first, second] {
+            assert_eq!(bench.state(track), TrackState::Paused { at });
+        }
+    });
+}
+
+/// A pause that stops a realigned group once the last step asked is planned: the answer of the
+/// `frame.step` says every step played, not cut short, and where the group was realigned from.
+/// Fault caught: `cut_short` said for steps all played, `realigned_from` forgotten.
+#[test]
+fn a_pause_at_the_last_step_of_a_group_cuts_nothing() {
+    within(|| {
+        let mut bench = Bench::new();
+        let behind = bench.track("l6b.last_step.behind", true);
+        let ahead = bench.track("l6b.last_step.ahead", false);
+        bench.steps_of_time(WARM);
+        let pause = bench.call(ahead, FramePauseCommand::NAME, "{}");
+        let at = paused_at(&bench.final_answer(pause));
+        bench.group(&[behind, ahead], None);
+        let step = bench.call(behind, FrameStepCommand::NAME, r#"{"steps":2}"#);
+        wait_for("the steps begun", || {
+            bench.cycle();
+            let begun = bench.describe(ahead).hold == HoldWord::GroupStepping.as_str();
+            if !begun {
+                bench.leap(1);
+            }
+            begun
+        });
+        // The last step due, both tracks home: one plans it, the pause cuts the lot of the other.
+        bench.step();
+        bench.leap(4);
+        let pause = bench.call(ahead, FramePauseCommand::NAME, "{}");
+        assert_eq!(paused_at(&bench.final_answer(pause)), at + 2);
+        let ended = result_of::<StepResult>(&bench.final_answer(step));
+        assert_eq!((ended.steps_played, ended.cut_short), (2, false));
+        assert_eq!(
+            ended.realigned_from,
+            [member(behind, 0), member(ahead, at)],
+            "{ended:?}"
+        );
     });
 }
 

@@ -23,7 +23,7 @@ use crate::history::{FRAME_HISTORY, HistoryWaits};
 use crate::publish::{KeptLanes, PublishFeed, PublishReserves, TrimBytes};
 use crate::ring::{FrameRing, FrameSlot};
 use crate::settings::{FrameServiceSettings, read_copy, trim_keep_permille};
-use crate::step::{CLOCK_RELOADS, ClockWaits, StepBindRefused, lot_of};
+use crate::step::{CLOCK_RELOADS, ClockWaits, StepBindRefused, give_ends, lot_of};
 use crate::track::GROUP_TRACKS;
 
 /// Node S1, the intake of the settings service: the lot begins and its budget is read, the
@@ -559,7 +559,8 @@ fn trim_slots(
     bytes
 }
 
-/// Node S6, the binding and the end of the lot, out of a step: the reload of the clock the lot
+/// Node S6, the binding and the end of the lot, out of a step: the ends of the calls of control
+/// the conductor posted given back (`give_ends`); the reload of the clock the lot
 /// carries (the facts of the step given to the world, `World::apply_step_facts`, then the ring
 /// of the new `max_pending_ticks` reserved); the mode of
 /// authority the graphs of the bundle were compiled for set on the world, then those graphs
@@ -567,8 +568,8 @@ fn trim_slots(
 /// given when they changed, or taken back when `costs` is `None`; the mode of authority
 /// the world waits for noted; the deadline of the lot, which the conductor keeps in its sleep:
 /// the nearer of the deadline of the settings service and the due of the modules node S3 posed
-/// (`MainServiceLoad::modules_due`). A lot without a reload, graphs nor costs pays three tests
-/// of an `Option`, one comparison, and the comparison of two `Option`. The last node of the graph.
+/// (`MainServiceLoad::modules_due`). A lot without an end, a reload, graphs nor costs pays
+/// four tests of an `Option`, one comparison, and the comparison of two `Option`. The last node of the graph.
 /// Adds to the progress of the lot the graphs it bound, one for a reload of the clock taken and
 /// one for the costs given or taken back.
 pub(crate) struct ServiceEnd;
@@ -580,6 +581,7 @@ impl ExclusiveTask for ServiceEnd {
         input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
         let lot = lot_of(input)?;
+        give_ends(lot);
         let track = lot.track();
         let TrackLot {
             world,

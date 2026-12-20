@@ -847,8 +847,9 @@ falls on the same step on every machine and in a replay.
 | `frame.resume` | lets a paused track play again from the step it stopped at, its next step due at once, with no burst of the steps the pause covered. On a track that plays, `unchanged`. |
 
 A `frame.pause` or a `frame.resume` sent while the steps of a `frame.step` play stops them: the
-`frame.step` answers first, `cut_short: true` with the steps it played, and the track is paused
-there, or plays on from where it is. A second `frame.step` while one plays is refused
+`frame.step` answers first, `cut_short: true` with the steps it played (`false` when the last step
+asked was already planned), and the track is paused there, or plays on from where it is. A track put
+in a group while it plays such steps ends them the same way, paused. A second `frame.step` while one plays is refused
 `frame.control_in_progress`, worth retrying.
 
 A track in a group (the two tracks of a pair) is controlled with its group: the call on either
@@ -868,8 +869,9 @@ track acts on both, and its answer comes once the group is where the call asked.
   `frame.control_superseded`.
 - A track that leaves its group during a control stops at its next step, and the calls it
   received answer `frame.control_group_changed`.
-- A step, or a lot of service, that fails during a control ends it: every track of the group stops at its next step,
-  and the calls answer `frame.control_lot_failed`.
+- A step, or a lot of service, that fails during a control ends it: every track of the group stops
+  at its next step, and the calls answer `frame.control_lot_failed`. So does a new graph of steps
+  the scheduler refuses as the mode of authority of a track changes, on a track alone too.
 - A control whose tracks all wait for what will not come (an image no stage draws, the beat of
   an external source that is not there), on a track alone or on a group, ends after `frame.command.hold_stall_ms` (5 000 ms by
   default): the tracks are paused where they are, and the calls answer `frame.control_stalled`.
@@ -946,7 +948,7 @@ them, and answers `command.not_found`. Before the first cycle of the loop they a
 | `frame.unknown_track` | no track has this number or this name: `frame.track.list` lists them |
 | `frame.not_paused` | `frame.step` or `frame.idle.check` on a track that plays: pause it first with `frame.pause` |
 | `frame.control_in_progress` | the steps of a `frame.step` play on the track, or its boundary already applied a pause, a step or a resume: retry after `retry_after_ms`, or stop them with `frame.pause` or `frame.resume`. Its details: `track`, `retry_after_ms`, and `hold`, what holds the track (a hold word of `frame.status`, `order_at_boundary` when its boundary already applied an order, `answers_full` when it holds all the answers it can) |
-| `frame.control_lot_failed` | a step, or a lot of service, failed while a `frame.step` played, or while a group stopped: the track is paused at its fault. Its details: `track` and `tick`, the track and the step of the fault, `fault`, the code of the fault (absent for a lot that ended inside a step without one), for each track of the group at its rank `member_0_track`, `member_0_paused_at`, `member_1_track`, `member_1_paused_at`, and, for a `frame.step` or a `frame.idle.check`, `steps_played` |
+| `frame.control_lot_failed` | a step, or a lot of service, failed, or the scheduler refused the graph of steps of a new mode of authority, while a `frame.step` played, or while a group stopped: the track is paused at its fault. Its details: `track` and `tick`, the track and the step of the fault, `fault`, the code of the fault (absent for a lot that ended inside a step without one), for each track of the group at its rank `member_0_track`, `member_0_paused_at`, `member_1_track`, `member_1_paused_at`, and, for a `frame.step` or a `frame.idle.check`, `steps_played` |
 | `frame.control_superseded` | a `frame.pause` came while the check of a group ran: the group stays paused, and the resume or the steps it was checked for do not happen. Its details: `track`, and `superseded_by`, the call of the pause that won |
 | `frame.control_group_changed` | the track left its group, or the group was undone, during the control: the track is paused at its next step |
 | `frame.control_stalled` | no track of the control advanced for `frame.command.hold_stall_ms`, each waiting for an image, a beat or a place that does not come: the tracks are paused where they are; show a stage, give back the source, or raise the setting. Its details: `track`, `stall_after_ms`, for each track at its rank the step it is paused at and what it waited for (`member_0_waited`: `paused`, `place`, `beat` or `image`), and `steps_played` for a `frame.step` or a `frame.idle.check` |

@@ -2140,7 +2140,9 @@ impl FrameConductor {
     }
 
     /// Groups the tracks of `group` (`TrackTable::form_group`), between two cycles. Each track is
-    /// marked changed, and the next cycle counts the tracks awake again.
+    /// marked changed, and the next cycle counts the tracks awake again. The steps of a
+    /// `frame.step` a track played alone end there, cut short, the track paused: a group is
+    /// controlled whole.
     ///
     /// # Errors
     ///
@@ -2149,7 +2151,12 @@ impl FrameConductor {
     pub fn form_group(&mut self, group: TrackGroup) -> Result<GroupId, FrameError> {
         self.rest.recount();
         self.touched.every_track(&self.tracks);
-        self.tracks.form_group(group)
+        let tracks = group.tracks.clone();
+        let formed = self.tracks.form_group(group)?;
+        for track in tracks.iter() {
+            self.end_alone_steps(*track, self.last_now);
+        }
+        Ok(formed)
     }
 
     /// Dissolves the group `group`, between two cycles: its tracks are alone again, and the
@@ -5600,6 +5607,11 @@ impl FrameConductor {
         );
         entry.flight = None;
         self.touched.track(track);
+        // The ends it left with, given back by node S6.
+        if entry.finish_due && !lot.control.has_finish() && entry.group.finishes.is_empty() {
+            entry.finish_due = false;
+            self.finishes_due -= 1;
+        }
         // Its rings of the history reserved anew by node S6, for the reserve in force or for its
         // rate. A lot that did not reach node S6 (it failed) is not sent again for a reserve
         // owed, never in a loop: the track keeps the rings it had, said in the journal.
@@ -5640,6 +5652,8 @@ impl FrameConductor {
         // The graph of steps the lot bound; else the one kept from a refusal, installed again.
         let kept = entry.step_kept.take();
         let retried = step_graph.is_none() && kept.is_some();
+        // The code of a refusal that paused the track, its slot of steps empty.
+        let mut unplaced = None;
         if let Some(step) = step_graph.or(kept) {
             let nodes = step.node_count();
             let refused = Self::install_step(
@@ -5664,7 +5678,8 @@ impl FrameConductor {
                     lot.reserve_writers(nodes);
                     services.step_graph_installed(track);
                 }
-                Some(refused) => {
+                Some((refused, code)) => {
+                    unplaced = entry.step_kept.is_some().then_some(code);
                     if let Some(bundle) = bundle.as_mut() {
                         bundle.step_graph_refused = Some(refused);
                     }
@@ -5757,25 +5772,6 @@ impl FrameConductor {
             sim.pause(self.last_now);
             entry.paused_by = InvocationId::NONE;
             self.rest.moved(before, sim.state);
-            // Paused, it plays no more of the steps of a `frame.step`: they end at this fault, the
-            // call answered, as at a lot of steps failed.
-            if entry.hold.is_some()
-                && let Some(lot) = track_lot(&mut entry.carrier)
-            {
-                let posted = apply_order(
-                    sim,
-                    &mut entry.hold,
-                    &mut lot.control,
-                    (None, true, fault),
-                    (track, now),
-                );
-                if posted && !entry.finish_due {
-                    entry.finish_due = true;
-                    self.finishes_due += 1;
-                }
-                count_change(&mut self.alone_holds, true, entry.hold.is_some());
-                entry.steps_ended_at = Some(sim.clock.next_tick());
-            }
             // Its next lot of service waits, longer at each failure in a row: never at each
             // cycle, never given up (`frame.md` amendment 69 point 18).
             let first = first
@@ -5808,6 +5804,28 @@ impl FrameConductor {
             );
             entry.service_failures = 0;
             entry.fail_wait = None;
+        }
+        // Paused, by the fault of the lot or by its graph of steps refused, it plays no more of the
+        // steps of a `frame.step`: they end there, the call answered, as at a lot of steps failed.
+        let stopped = failed || unplaced.is_some();
+        let fault = fault.or(unplaced);
+        if stopped
+            && entry.hold.is_some()
+            && let Some(lot) = track_lot(&mut entry.carrier)
+        {
+            let posted = apply_order(
+                sim,
+                &mut entry.hold,
+                &mut lot.control,
+                (None, true, fault),
+                (track, now),
+            );
+            if posted && !entry.finish_due {
+                entry.finish_due = true;
+                self.finishes_due += 1;
+            }
+            count_change(&mut self.alone_holds, true, entry.hold.is_some());
+            entry.steps_ended_at = Some(sim.clock.next_tick());
         }
         if authority != entry.authority_told {
             entry.authority_told = authority;
@@ -5893,8 +5911,8 @@ impl FrameConductor {
         self.say_history_reloaded();
         reloaded_due(&self.reloaded, &mut self.service_due, self.last_now);
         if let Some(lent) = group_lent {
-            self.group_check_back(track, lent, verdict, (failed, fault), now);
-        } else if failed {
+            self.group_check_back(track, lent, verdict, (stopped, fault), now);
+        } else if stopped {
             self.group_service_failed(track, fault, now);
         }
     }
@@ -6111,7 +6129,7 @@ impl FrameConductor {
     /// between two lots of the track. A refusal is counted as a refusal of a graph of steps and
     /// given back: the slot holding a graph, the graph before stays; the slot emptied, the graph
     /// is kept for the next lot of service and the track paused, said in the journal once
-    /// (`retried`: the graph is the one kept).
+    /// (`retried`: the graph is the one kept). The refusal, and the code the scheduler gave.
     fn install_step(
         scheduler: &Scheduler,
         track: TrackId,
@@ -6119,7 +6137,7 @@ impl FrameConductor {
         graph: BoundGraph,
         retried: bool,
         (status, rest, now): (&mut ConductorStatus, &mut Rest, Nanos),
-    ) -> Option<FrameError> {
+    ) -> Option<(FrameError, ErrorCode)> {
         let refused = match scheduler.install_graph(entry.slots.step, graph) {
             Ok(()) => {
                 entry.step_retired = false;
@@ -6154,7 +6172,7 @@ impl FrameConductor {
                 code.as_str()
             );
         }
-        Some(errors::graph(&refused.error))
+        Some((errors::graph(&refused.error), code))
     }
 
     /// The reload of the clock of `track`, back from its lot of service: when node S6 took
@@ -7115,6 +7133,11 @@ impl FrameConductor {
         };
         let over_half = lot.returns.over_half();
         lot.prepare(LotKind::Service, true);
+        // The ends it has to give back, for node S6: while its slot of steps is empty, no lot of no
+        // step leaves with them.
+        if entry.finish_due {
+            entry.group.hand_ends(&mut lot.control);
+        }
         // A removal accepted as the lot leaves is something done (`note_progress`).
         lot.service.progress = accepted;
         lot.wants_service = false;
@@ -7615,9 +7638,7 @@ impl FrameConductor {
         lot.control.set_view(view);
         // The ends a hold of its group posted, in their order, for node 1 to give back.
         if finishing {
-            while let Some(finish) = entry.group.finishes.remove(0) {
-                lot.control.post(finish);
-            }
+            entry.group.hand_ends(&mut lot.control);
         }
         lot.plan = plan;
         lot.slot = slot;
