@@ -202,7 +202,7 @@ pub trait Bench {
     fn default_output(&self) -> &'static str;
     /// Result file of the whole measure, with the defaults: [`Bench::default_output`] unless the
     /// settings choose the file. A measure of a part is refused under this name
-    /// ([`check_full_name`]).
+    /// (`check_full_name`).
     fn full_output(&self) -> &'static str {
         self.default_output()
     }
@@ -2365,7 +2365,7 @@ fn check_full_name(
 /// when the process ends, however it ends (Ctrl-C or a forced stop included): no lock is left
 /// by a run that died.
 ///
-/// The process that holds it is written beside it, in a file of its own ([`holder_file`]): on
+/// The process that holds it is written beside it, in a file of its own (`holder_file`): on
 /// some systems (Windows), a file locked cannot be read by another handle, so the lock file
 /// itself could not tell a refused run who holds it. That file is removed at a normal end; a
 /// run stopped by Ctrl-C or killed leaves it until the next run, which writes it again as soon
@@ -2383,7 +2383,7 @@ pub struct MachineLock {
 
 impl MachineLock {
     /// The lock at `file`, or a refusal when another run holds it; the refusal names the
-    /// process that holds it, read in its [`holder_file`].
+    /// process that holds it, read in its `holder_file`.
     pub fn take(file: &Path) -> Result<MachineLock, Stop> {
         // Built first: a holder that cannot be written drops it, which releases the lock.
         let lock = MachineLock {
@@ -2408,7 +2408,7 @@ pub fn machine_free(lock: &Path) -> Result<(), Stop> {
 }
 
 /// The file `file`, opened and locked; refused when another run holds the lock, with the process
-/// that holds it, read in its [`holder_file`]: the one taking of the lock of the machine.
+/// that holds it, read in its `holder_file`: the one taking of the lock of the machine.
 fn locked_or_refused(file: &Path) -> Result<File, Stop> {
     let handle = OpenOptions::new()
         .read(true)
