@@ -482,9 +482,10 @@ type SendSignal<'a> = &'a mut dyn FnMut(Signal, &[u32]) -> BTreeSet<u32>;
 /// Stops the process `id` and every process it started, at any depth (the compilers Cargo
 /// runs), one whose parent ended included: it stays in the group of processes the build leads
 /// (`t3dd_process_transport::HeldTree`), by which the list of processes still gives it to the tree
-/// (`bench_runner::ProcessList::tree_below`). The process `id` is frozen at once, before anything is read, so that it starts nothing more while the list is
-/// read; each process read is frozen in turn, and the tree read again until it holds no new one
-/// (a frozen process starts no other), then all are stopped at once. No signal goes to a number
+/// (`bench_runner::ProcessList::tree_below`). The process `id` is frozen at once, before anything
+/// is read, so that it starts nothing more while the list is read; each process read is frozen in
+/// turn, and the tree read again until it holds no new one (a frozen process starts no other),
+/// then all are stopped at once. No signal goes to a number
 /// the system may have given again to another process (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, amendment
 /// 43). Each reading is tried as `tries` says. `end_held` ends the whole group at once, last.
 #[cfg(unix)]
@@ -525,8 +526,10 @@ fn stop(
 /// no reading can be made any more, the frozen are ended as they are: a frozen process does not
 /// end by itself, and its parent, frozen or the build, cannot take back its number.
 ///
-/// When the build gets the end, its group gets it too, by `end_held`: what no reading showed, or
-/// no freeze reached, ends with it. The number of the group is that of the build, held as long.
+/// Once the stop has begun, its group gets the end too, by `end_held`, even when the build ended by
+/// itself meanwhile: what no reading showed, or no freeze reached, ends with it. The number of the
+/// group is that of the build, which is not taken back before the stop ends; a group no longer
+/// held gets nothing (`t3dd_process_transport::TreeEnder::end_all`).
 #[cfg(unix)]
 fn stop_tree(
     id: u32,
@@ -624,9 +627,8 @@ fn stop_tree(
         // A number not reached has ended: nothing more to do.
         send(STOP_SIGNAL, &numbers);
     }
-    if end_root {
-        end_held();
-    }
+    // Even when the build ended by itself meanwhile: what it left in its group ends too.
+    end_held();
 }
 
 /// The signal that freezes a process, which it cannot ignore.
@@ -1282,11 +1284,9 @@ mod tests {
             },
             &mut || group_ends += 1,
         );
-        // The group ends with the build, and only with it: its number is the build's.
-        let build_ended = signals
-            .iter()
-            .any(|(signal, ids)| *signal == STOP_SIGNAL && ids.contains(&10));
-        assert_eq!(group_ends, usize::from(build_ended));
+        // The group ends once the stop has begun, the build ended by itself meanwhile included:
+        // its number stays the build's until the watch is joined.
+        assert_eq!(group_ends, usize::from(waited_at > 0));
         (signals, readings.count)
     }
 
@@ -1720,8 +1720,8 @@ mod tests {
             let outcome = builder_in(&directory, &options, |builder| {
                 // A stand-in for Cargo: says its group; a shell of its own starts a process far
                 // longer than the limit, says its number and ends, which leaves that process no
-                // parent of the tree; then it starts a child as long, says its number, and waits. Each file is written whole, then renamed:
-                // one there is one said entirely.
+                // parent of the tree; then it starts a child as long, says its number, and waits.
+                // Each file is written whole, then renamed: one there is one said entirely.
                 let mut command = Command::new("sh");
                 command
                     .arg("-c")
