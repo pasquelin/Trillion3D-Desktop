@@ -1576,7 +1576,7 @@ mod tests {
         assert!(!awaited(&answers.table(), invocation));
     }
 
-    /// The registry keeps the waker of a gate for its life, never the answers of the gate.
+    /// The registry keeps the waker of a gate until the gate closes, never the answers of the gate.
     #[test]
     fn the_waker_kept_by_the_registry_holds_nothing_of_a_gate_gone() {
         let answers = Arc::new(Answers::new(1));
