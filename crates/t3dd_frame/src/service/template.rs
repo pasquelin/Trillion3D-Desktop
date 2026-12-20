@@ -17,7 +17,9 @@ use t3dd_tasks::{
 };
 
 use super::ServiceGraph;
-use super::nodes::{GroupCheckNode, ServiceEnd, ServiceTrim, SettingsIntake, SettingsPublication};
+use super::nodes::{
+    GroupCheckNode, ServiceAnswers, ServiceEnd, ServiceTrim, SettingsIntake, SettingsPublication,
+};
 use super::swap::ServiceHookNode;
 use crate::step::{FRAME_MODULE, StepTarget, errors};
 use crate::track::FrameError;
@@ -25,6 +27,8 @@ use crate::track::FrameError;
 /// Fixed (format): the name of the graph of service, as `task.graph.list` shows it.
 const SERVICE_GRAPH_NAME: &str = "frame.service";
 
+/// Fixed (format): the name of the head node, the answers of a lot that follows one that failed.
+const ANSWERS_NODE: &str = "frame.service.answers";
 /// Fixed (format): the name of node S0, the check of a group.
 pub const GROUP_CHECK_NODE: &str = "frame.service.group_check";
 /// Fixed (format): the name of node S1, the intake of the settings service.
@@ -50,8 +54,8 @@ struct MainService {
 /// Where a node a crate above the frame adds goes in the graph of service.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ServicePlace {
-    /// After the hook of the service lot (at the head, out of the main track) and before node
-    /// S5, the trim: the nodes of this place by their rank, the lowest first, then in the order
+    /// After the hook of the service lot (after the head node, out of the main track) and before
+    /// node S5, the trim: the nodes of this place by their rank, the lowest first, then in the order
     /// they were added at an equal rank.
     BeforeTrim(u8),
     /// After node S5 and before node S6, in the order they were added.
@@ -65,8 +69,8 @@ pub enum ServiceVariant {
     /// The graph of any track: no node S0.
     #[default]
     Plain,
-    /// The graph of the first track of a group that has a check: node S0 at its head, which
-    /// runs the check in the lot the conductor launches for it.
+    /// The graph of the first track of a group that has a check: node S0 after the head node,
+    /// which runs the check in the lot the conductor launches for it.
     CheckedGroup,
 }
 
@@ -183,6 +187,7 @@ impl ServiceTemplate {
             trim: _,
         } = self;
         let mut spec = GraphSpec::new(SERVICE_GRAPH_NAME, Vec::new());
+        push_after(&mut spec, ANSWERS_NODE, Box::new(ServiceAnswers));
         if variant == ServiceVariant::CheckedGroup {
             push_after(&mut spec, GROUP_CHECK_NODE, Box::new(GroupCheckNode));
         }

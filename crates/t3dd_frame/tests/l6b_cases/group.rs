@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use t3dd_base::{TickIndex, TrackId};
 use t3dd_command::{Envelope, InvocationId, Status};
-use t3dd_ecs::World;
+use t3dd_ecs::{AuthorityCheck, World};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::commands::{
     FrameIdleCheckCommand, FramePauseCommand, FrameResumeCommand, FrameStepCommand, HoldWord,
@@ -17,10 +17,12 @@ use t3dd_frame::commands::{
     control_codes,
 };
 use t3dd_frame::service::{GROUP_CHECK_NODE, ServiceTemplate, ServiceVariant};
+use t3dd_frame::step::{BoundarySettingsReader, StepVariant};
 use t3dd_frame::track::{FrameError, GroupCheck, TrackState};
 
 use super::bench::{Bench, Service, ServiceGate, assert_failed, detail, paused_at, result_of};
 use super::holder::{GATE, holds};
+use super::tally::{TALLY_READER, read_boundary, spent};
 use crate::l2_common::{service_lots, wait_for, within, within_alone};
 use t3dd_base::test_support::Lift;
 
@@ -458,6 +460,8 @@ fn a_call_after_a_graph_of_steps_refused_says_the_refusal() {
                 }
                 let inbox = t3dd_tasks::graph_codes::INBOX_TOO_SMALL;
                 assert_eq!(detail(&answer, "fault").as_deref(), Some(inbox.as_str()));
+                let said = format!("{:?}", answer.error);
+                assert!(said.contains("refused the graph of steps"), "{said}");
                 assert_both_stopped(&mut bench, [other, refused], call);
             }
             let pause = bench.call(called, FramePauseCommand::NAME, "{}");
@@ -585,6 +589,196 @@ fn a_track_asleep_that_waits_for_a_mode_pauses_past_its_sleep() {
         let pause = bench.call(asleep, FramePauseCommand::NAME, "{}");
         let at = paused_at(&bench.final_answer_within(pause, SOON));
         assert!(at >= played, "{at} < {played}");
+    });
+}
+
+/// One track of a group, or both, wait for a mode of authority, one at the common step, the other
+/// behind: each takes lots of service without end, which play no step, and the pause ends stalled
+/// all the same, calls sent meanwhile included. Fault caught: the delay started again at each lot
+/// of service of the track paused, or at each call it plays.
+#[test]
+fn a_group_whose_tracks_both_wait_for_a_mode_stalls() {
+    within(|| {
+        for (both, polled) in [(true, false), (true, true), (false, true)] {
+            let mut bench = Bench::new();
+            let ahead = bench.track_served("l6b.both_wait.ahead", false, Service::Plain);
+            let behind = bench.track_served("l6b.both_wait.behind", false, Service::Plain);
+            bench.group(&[ahead, behind], None);
+            bench.steps_of_time(WARM);
+            let held = [Some(behind), both.then_some(ahead)].map(|track| {
+                let track = track?;
+                let binding = match bench.rig.home_lot(track).world.storage_binding() {
+                    Ok(binding) => binding,
+                    Err(error) => panic!("a binding of the storage: {error}"),
+                };
+                assert!(bench.change_mode(track).is_some(), "the mode waits");
+                Some(binding)
+            });
+            bench.steps_of_time(WARM);
+            assert!(bench.steps(ahead) > bench.steps(behind), "one is behind");
+            let pause = bench.call(ahead, FramePauseCommand::NAME, "{}");
+            let mut answer = None;
+            for step in 0..PAST_A_STALL {
+                if polled && step % POLL == 0 {
+                    let _asked = bench.call(ahead, FramePauseCommand::NAME, "{}");
+                }
+                answer = bench.final_answer_at_step(pause);
+                if answer.is_some() {
+                    break;
+                }
+            }
+            let Some(answer) = answer else {
+                panic!("the pause never ends, both {both}, polled {polled}");
+            };
+            assert_failed(&answer, control_codes::CONTROL_STALLED);
+            let waited = |rank: usize| detail(&answer, &format!("member_{rank}_waited"));
+            assert_eq!(waited(0).as_deref(), Some("paused"));
+            assert_eq!(waited(1).as_deref(), Some("graph"));
+            drop(held);
+        }
+    });
+}
+
+/// Fixed (test): the steps of time between two calls of a person who asks again.
+const POLL: u32 = 60;
+
+/// Every lot of service of a track whose slot of steps is empty fails before node S6: the steps in
+/// progress and each call sent after are answered all the same, by the head of the lots that
+/// follow, on a track alone and on a group. Fault caught: the answers left to a node no lot
+/// reaches.
+#[test]
+fn lots_of_service_that_all_fail_still_answer() {
+    within(|| {
+        for grouped in [false, true] {
+            let mut bench = Bench::new();
+            let other = bench.track("l6b.all_fail.other", true);
+            let track = bench.track_served("l6b.all_fail.track", true, Service::Breaking);
+            if grouped {
+                bench.group(&[other, track], None);
+            }
+            let step = bench.call(track, FrameStepCommand::NAME, r#"{"steps":1000}"#);
+            assert_eq!(bench.first_answer(step).status, Status::Pending);
+            let _held = match bench.rig.home_lot(track).world.storage_binding() {
+                Ok(binding) => binding,
+                Err(error) => panic!("a binding of the storage: {error}"),
+            };
+            assert!(bench.change_mode(track).is_some(), "the mode waits");
+            bench.gate.breaks.store(true, Ordering::Release);
+            let ended = bench.final_answer_within(step, PAST_A_STALL);
+            assert_failed(&ended, control_codes::CONTROL_LOT_FAILED);
+            for (name, args) in [
+                (FrameStepCommand::NAME, r#"{"steps":2}"#),
+                (FrameResumeCommand::NAME, "{}"),
+                (FrameIdleCheckCommand::NAME, r#"{"ticks":2}"#),
+            ] {
+                let call = bench.call(track, name, args);
+                let answer = bench.final_answer_within(call, PAST_A_STALL);
+                assert_failed(&answer, control_codes::CONTROL_LOT_FAILED);
+                assert!(!bench.answered(call), "answered once");
+            }
+            let pause = bench.call(track, FramePauseCommand::NAME, "{}");
+            let answer = bench.final_answer_within(pause, PAST_A_STALL);
+            assert_eq!(answer.status, Status::Unchanged, "{answer:?}");
+            let read = bench.call(track, "tally.total.get", "{}");
+            let answer = bench.final_answer_within(read, PAST_A_STALL);
+            assert_eq!(answer.status, Status::Done, "{answer:?}");
+        }
+    });
+}
+
+/// The reads a boundary leaves, its budget spent, while the slot of steps is empty: the next lot of
+/// service plays them, each answered. Fault caught: the reads left without a lot that plays them.
+#[test]
+fn reads_left_while_a_mode_waits_are_played() {
+    within(|| {
+        let mut bench = Bench::new();
+        bench.reader = BoundarySettingsReader {
+            read: |world, rate| {
+                let (budget, limits) = read_boundary(world, rate);
+                (spent(budget), limits)
+            },
+            ..TALLY_READER
+        };
+        let track = bench.track_served("l6b.reads_left.track", false, Service::Plain);
+        bench.steps_of_time(WARM);
+        let _held = match bench.rig.home_lot(track).world.storage_binding() {
+            Ok(binding) => binding,
+            Err(error) => panic!("a binding of the storage: {error}"),
+        };
+        assert!(bench.change_mode(track).is_some(), "the mode waits");
+        let reads = [(); 4].map(|()| bench.call(track, "tally.total.get", "{}"));
+        for read in reads {
+            let answer = bench.final_answer(read);
+            assert_eq!(answer.status, Status::Done, "{answer:?}");
+        }
+    });
+}
+
+/// A resume played by the lot of service that brings a new graph, after a refusal: judged on that
+/// graph, once it is in place, or refused in its turn. Faults caught: the resume refused for the
+/// graph before; the resume answered done before the new graph is refused.
+#[test]
+fn a_resume_is_judged_on_the_graph_that_comes_with_it() {
+    within(|| {
+        for good in [true, false] {
+            let mut bench = Bench::new();
+            let _main = bench.track("l6b.same_lot.main", true);
+            let track = bench.track_served("l6b.same_lot.track", false, Service::Unplaced);
+            bench.steps_of_time(WARM);
+            bench.refuse_steps(track);
+            bench.steps_of_time(WARM);
+            let stopped = bench.steps(track);
+            let resume = bench.call(track, FrameResumeCommand::NAME, "{}");
+            if !good {
+                bench.refuse_bound_steps(track);
+                let answer = bench.final_answer(resume);
+                assert_failed(&answer, control_codes::CONTROL_LOT_FAILED);
+                continue;
+            }
+            let mut back = bench.change_mode(track);
+            wait_for("the good graph bound", || {
+                let Some(graphs) = back.take() else {
+                    return true;
+                };
+                back = bench.hand_graphs(track, graphs);
+                false
+            });
+            let answer = bench.final_answer(resume);
+            assert_eq!(answer.status, Status::Done, "{answer:?}");
+            assert_eq!(result_of::<ResumeResult>(&answer).resumed_at, stopped);
+            bench.steps_of_time(WARM);
+            assert!(bench.steps(track) > stopped);
+        }
+    });
+}
+
+/// A graph of steps bound to the world and refused for good by the scheduler does not hold the
+/// world: the graph of another mode of authority takes its place, and the track plays at a resume.
+/// Fault caught: the graph refused kept bound, the world refusing every mode after it.
+#[test]
+fn another_mode_takes_the_place_of_a_graph_refused_for_good() {
+    within(|| {
+        let mut bench = Bench::new();
+        let _main = bench.track("l6b.other_mode.main", true);
+        let track = bench.track_served("l6b.other_mode.track", false, Service::Plain);
+        bench.steps_of_time(WARM);
+        bench.refuse_bound_steps(track);
+        bench.steps_of_time(WARM);
+        let stopped = bench.steps(track);
+        assert_eq!(bench.describe(track).due, "graph");
+        assert!(matches!(bench.state(track), TrackState::Paused { .. }));
+        let mut back = bench.change_mode_to(track, AuthorityCheck::Off, StepVariant::default());
+        wait_for("the graph of the other mode bound", || {
+            let Some(graphs) = back.take() else {
+                return true;
+            };
+            back = bench.hand_graphs(track, graphs);
+            false
+        });
+        let resume = bench.call(track, FrameResumeCommand::NAME, "{}");
+        assert_eq!(bench.final_answer(resume).status, Status::Done);
+        bench.steps_of_time(WARM);
+        assert!(bench.steps(track) > stopped);
     });
 }
 
@@ -1018,7 +1212,8 @@ fn no_group_check_node_without_a_checked_group() {
         };
         assert!(!names(ServiceTemplate::track()).contains(&GROUP_CHECK_NODE));
         let checked = names(ServiceTemplate::track().with_variant(ServiceVariant::CheckedGroup));
-        assert_eq!(checked.first(), Some(&GROUP_CHECK_NODE), "{checked:?}");
+        // After the head node, which gives the answers a lot that failed left.
+        assert_eq!(checked.get(1), Some(&GROUP_CHECK_NODE), "{checked:?}");
         // A checked group whose first track has no node S0: its resume fails, said.
         let mut bench = Bench::new();
         let other = bench.track("l6b.no_node.other", true);

@@ -439,7 +439,8 @@ fn main_service_overrunning(
         }
         Ok(ExclusiveOutcome::Continue)
     };
-    service_with_node(rig, template, 1, true, run)
+    // After the head node and the intake, which dates the budget.
+    service_with_node(rig, template, 2, true, run)
 }
 
 #[test]

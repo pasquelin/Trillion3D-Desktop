@@ -19,11 +19,13 @@ use t3dd_frame::conductor::{FrameSettings, ServiceBundle, ServiceDemand, Service
 use t3dd_frame::service::{
     CompiledTrackGraphs, ServiceGraph, ServicePlace, ServiceTemplate, ServiceVariant,
 };
-use t3dd_frame::step::{StepSystem, StepTarget, StepTemplate};
+use t3dd_frame::step::{
+    BoundarySettingsReader, SideNodes, StepSystem, StepTarget, StepTemplate, StepVariant,
+};
 use t3dd_frame::track::{GroupCheck, GroupId, TrackGroup, TrackState};
 use t3dd_settings::PublishTarget;
 use t3dd_tasks::test_support::{exclusive_node, exclusive_task};
-use t3dd_tasks::{AttachedRole, BoundGraph, CoreOccupancy, GraphSpec, Scheduler};
+use t3dd_tasks::{AttachedRole, BoundGraph, CoreOccupancy, GraphSpec, NodeSpec, Scheduler};
 
 use super::commands::commands_on;
 use super::holder::holds;
@@ -79,6 +81,8 @@ pub(super) struct ServiceGate {
     pub(super) held: AtomicBool,
     /// Once set, the next one fails.
     pub(super) fails: AtomicBool,
+    /// While set, the lots of service of the tracks `Service::Breaking` fail before node S6.
+    pub(super) breaks: AtomicBool,
 }
 
 /// What graph of service a track of the bench has.
@@ -92,6 +96,9 @@ pub(super) enum Service {
     Plain,
     /// A graph of service that waits while the `ServiceGate` of the bench holds it.
     Held,
+    /// The graph of the template, whose lots fail before node S6 while the `ServiceGate` of the
+    /// bench breaks them.
+    Breaking,
     /// A graph of service whose lots fail.
     Failing,
     /// The graph of the template, whose first lot that brings graphs of a mode of authority hands
@@ -111,6 +118,8 @@ pub(super) struct Bench {
     answers: KeptAnswers,
     /// The registry the board of the state is published with, for `frame.track.describe`.
     pub(super) status: Arc<Registry>,
+    /// What reads the budget of the boundaries of the tracks added.
+    pub(super) reader: BoundarySettingsReader,
 }
 
 impl Bench {
@@ -149,6 +158,7 @@ impl Bench {
             now,
             answers: KeptAnswers::default(),
             status,
+            reader: TALLY_READER,
         }
     }
 
@@ -189,7 +199,7 @@ impl Bench {
         systems: &[StepSystem],
     ) -> (TrackId, WorldId) {
         let template =
-            StepTemplate::ordinary().with_commands(Arc::clone(&self.registry), TALLY_READER);
+            StepTemplate::ordinary().with_commands(Arc::clone(&self.registry), self.reader);
         let service: ServiceGraph = match service {
             Service::Idle => idle(&self.rig),
             Service::Checked => service_graph(
@@ -206,6 +216,26 @@ impl Bench {
                     })
                 },
             )),
+            Service::Breaking => {
+                let gate = Arc::clone(&self.gate);
+                let node = exclusive_task(move |_, _| {
+                    if gate.breaks.load(Ordering::Acquire) {
+                        return Err(t3dd_tasks::TaskFault {
+                            code: t3dd_frame::track::codes::GROUP_INVALID,
+                        });
+                    }
+                    Ok(t3dd_tasks::ExclusiveOutcome::Continue)
+                });
+                service_graph(
+                    &self.rig,
+                    ServiceTemplate::track().with_node(
+                        ServicePlace::BeforeTrim(0),
+                        "test.breaks",
+                        ModuleName("tally"),
+                        node,
+                    ),
+                )
+            }
             Service::Unplaced => {
                 let unplaced = Mutex::new(Some(unplaced(&self.rig.scheduler)));
                 let node = exclusive_task(move |_, input| {
@@ -285,12 +315,20 @@ impl Bench {
         steps: u32,
     ) -> Box<Envelope> {
         for _ in 0..steps {
-            self.step();
-            if let Some(answer) = self.answers.take_final(&self.registry, invocation) {
+            if let Some(answer) = self.final_answer_at_step(invocation) {
                 return answer;
             }
         }
         panic!("no final answer to {invocation} in {steps} steps");
+    }
+
+    /// Plays a step of time: the final answer to `invocation`, if it came back.
+    pub(super) fn final_answer_at_step(
+        &mut self,
+        invocation: InvocationId,
+    ) -> Option<Box<Envelope>> {
+        self.step();
+        self.answers.take_final(&self.registry, invocation)
     }
 
     /// Groups `tracks`, with `check` before they resume.
@@ -318,11 +356,20 @@ impl Bench {
     /// mode of authority: its slot of steps is emptied. The graphs given back, the world still
     /// waiting for their mode.
     pub(super) fn change_mode(&mut self, track: TrackId) -> Option<Box<CompiledTrackGraphs>> {
-        let mode = AuthorityCheck::Remote;
+        self.change_mode_to(track, AuthorityCheck::Remote, StepVariant::default())
+    }
+
+    /// `change_mode` to `mode`, its graph of steps compiled as `variant`.
+    pub(super) fn change_mode_to(
+        &mut self,
+        track: TrackId,
+        mode: AuthorityCheck,
+        variant: StepVariant,
+    ) -> Option<Box<CompiledTrackGraphs>> {
         let mut target = StepTarget::of(&self.rig.home_lot(track).world);
         target.authority = mode;
-        let step = StepTemplate::ordinary()
-            .with_commands(Arc::clone(&self.registry), TALLY_READER)
+        let step = StepTemplate::new(variant)
+            .with_commands(Arc::clone(&self.registry), self.reader)
             .assemble(&target, &[StepSystem::core(&AWAKE)])
             .and_then(|graph| graph.compile(&self.rig.scheduler, None))
             .unwrap_or_else(|error| panic!("the step compiles: {error}"));
@@ -358,6 +405,24 @@ impl Bench {
     /// steps is refused by the scheduler.
     pub(super) fn refuse_steps(&mut self, track: TrackId) {
         assert!(self.change_mode(track).is_none(), "the graph was bound");
+    }
+
+    /// Changes the mode of authority of `track` to one whose graph of steps, bound to its world,
+    /// the scheduler refuses for good: a node of it runs on a thread gone.
+    pub(super) fn refuse_bound_steps(&mut self, track: TrackId) {
+        let side = refused_node(&self.rig.scheduler);
+        let variant = StepVariant {
+            side_nodes: SideNodes(vec![side]),
+            ..StepVariant::default()
+        };
+        let mut back = self.change_mode_to(track, AuthorityCheck::Remote, variant);
+        crate::l2_common::wait_for("the graph bound", || match back.take() {
+            Some(graphs) => {
+                back = self.hand_graphs(track, graphs);
+                false
+            }
+            None => true,
+        });
     }
 
     /// Fails node 1 of the next lot of `track`, after its calls: a version of settings due, and no
@@ -431,8 +496,7 @@ impl Bench {
     /// answers passed.
     pub(super) fn final_answer(&mut self, invocation: InvocationId) -> Box<Envelope> {
         for _ in 0..STEPS_TO_ANSWER {
-            self.step();
-            if let Some(answer) = self.answers.take_final(&self.registry, invocation) {
+            if let Some(answer) = self.final_answer_at_step(invocation) {
                 return answer;
             }
         }
@@ -509,6 +573,12 @@ impl ServiceSource for ModeOnce {
 
 /// A graph whose node runs on an attached thread gone: the scheduler refuses to install it.
 fn unplaced(scheduler: &Scheduler) -> BoundGraph {
+    let node = refused_node(scheduler);
+    t3dd_tasks::test_support::bound(scheduler, GraphSpec::new("test.unplaced", vec![node]))
+}
+
+/// A node that runs on an attached thread gone: the scheduler installs no graph that holds it.
+fn refused_node(scheduler: &Scheduler) -> NodeSpec {
     let gone = std::thread::scope(|scope| {
         scope
             .spawn(|| {
@@ -525,11 +595,11 @@ fn unplaced(scheduler: &Scheduler) -> BoundGraph {
             .flatten()
     });
     let mut node = exclusive_node("test.unplaced", ModuleName("tally"), |_, _| {
-        Ok(t3dd_tasks::ExclusiveOutcome::Finish)
+        Ok(t3dd_tasks::ExclusiveOutcome::Continue)
     });
     assert!(gone.is_some(), "an attached thread had a place");
     node.affinity = gone;
-    t3dd_tasks::test_support::bound(scheduler, GraphSpec::new("test.unplaced", vec![node]))
+    node
 }
 
 /// The detail `name` of the error of `answer`, built by node 1 (`frame.md` amendment 69 point

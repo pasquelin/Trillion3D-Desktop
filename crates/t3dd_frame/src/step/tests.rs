@@ -720,6 +720,7 @@ fn held_steps_allocate_nothing() -> Outcome {
             grouped: false,
             idle_check: false,
             refused: None,
+            served: false,
         });
         let request = CallRequest {
             track: Some(lot.track()),

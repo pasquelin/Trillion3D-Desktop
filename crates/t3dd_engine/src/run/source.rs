@@ -3943,6 +3943,59 @@ mod tests {
         );
     }
 
+    /// Fixed (test): the most changes of workers a host of a test says between two looks.
+    const EVENTS_AT_MOST: usize = 16;
+
+    /// The workers of service alone change by an application of `task.*` that ends on a host at
+    /// rest, the pump long gone by: `task.workers.changed` comes to who waits for it. Fault
+    /// caught: the pump not asked again at the end of the application, the event kept until
+    /// something else wakes the host.
+    #[test]
+    fn the_workers_changed_are_told_on_a_host_at_rest() {
+        let _alone = ONE_AT_A_TIME.locked();
+        let (mut engine, _folder) = engine_with(
+            "workers-told",
+            &["--set=task.frame_workers=1", "--set=task.service_workers=1"],
+        );
+        let commands = commands_of(&engine);
+        let (_topic, mut heard) = heard_by_the_host(&commands, "task.workers.changed");
+        let Some(control) = engine
+            .running
+            .as_ref()
+            .map(|running| running.scheduler.control())
+        else {
+            panic!("the engine runs");
+        };
+        let driver = {
+            let commands = Arc::clone(&commands);
+            std::thread::spawn(move || {
+                let asleep =
+                    until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || main_asleep(&commands));
+                // What the start left to tell is told, and the pump gone by, before the change.
+                let _left = until_within(HALF_SECOND, TEST_PAUSE, &mut || false);
+                let _start = heard.since(&commands, EVENTS_AT_MOST);
+                let _topology = crate::tasks::upkeep::apply_task_values(
+                    &control,
+                    Some(t3dd_tasks::SchedulerConfig {
+                        frame_workers: t3dd_tasks::Count::Set(1),
+                        service_workers: t3dd_tasks::Count::Set(2),
+                        ..t3dd_tasks::SchedulerConfig::default()
+                    }),
+                );
+                let told = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+                    !heard.since(&commands, EVENTS_AT_MOST).is_empty()
+                });
+                ask_stop(&commands);
+                (asleep, told)
+            })
+        };
+        run_to_its_end(&mut engine);
+        let (asleep, told) = driver.join().unwrap_or_else(|_| panic!("the driver ends"));
+        let _report = engine.stop();
+        assert!(asleep, "the host is at rest");
+        assert!(told, "the change of the workers is told");
+    }
+
     /// Fixed (test): how long the task of a test holds the one worker of the frame, a lot of
     /// steps out meanwhile.
     const HELD_FRAME: Duration = Duration::from_millis(200);

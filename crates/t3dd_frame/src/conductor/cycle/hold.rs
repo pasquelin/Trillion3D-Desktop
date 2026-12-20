@@ -9,7 +9,7 @@
 //! Cost: nothing without a group under a control (an empty list, an empty field per track). A
 //! hold lives in a list whose room is reserved when a track is added: no allocation in a cycle.
 
-use t3dd_base::{ErrorCode, NS_PER_MS, Nanos, TickIndex, TrackId};
+use t3dd_base::{NS_PER_MS, Nanos, TickIndex, TrackId};
 use t3dd_collections::InlineVec;
 use t3dd_command::{CommandError, HeldCall, InvocationId};
 use t3dd_tasks::RunInput;
@@ -17,7 +17,7 @@ use t3dd_tasks::RunInput;
 use super::{FrameConductor, LotKind, entry_in, next_track};
 use crate::clock::{ClockMode, Due};
 use crate::commands::{
-    ControlAsk, ControlEnd, ControlFailure, ControlFinish, ControlOrder, HoldWord,
+    ControlAsk, ControlEnd, ControlFailure, ControlFinish, ControlOrder, Fault, HoldWord,
     LOOP_HELD_PLACES, MemberFact, MemberFacts, MemberSteps, TrackControl, TrackHold, Waited,
     control_errors, stepped,
 };
@@ -39,7 +39,7 @@ pub(super) struct MemberHold {
     /// Paused by a fault of one of its lots, and not played since (point 155 (a)).
     pub(super) faulted: bool,
     /// The code of that fault; none for a lot ended inside a step without one.
-    pub(super) fault: Option<ErrorCode>,
+    pub(super) fault: Option<Fault>,
     /// Its next lot of service runs the check of its group (node S0, point 153).
     pub(super) checks: bool,
     /// The steps its group plays are those of a `frame.idle.check` (`frame.md` amendment 66
@@ -104,7 +104,7 @@ enum HoldKind {
     Failing {
         track: TrackId,
         tick: TickIndex,
-        fault: Option<ErrorCode>,
+        fault: Option<Fault>,
     },
 }
 
@@ -154,6 +154,16 @@ impl FrameConductor {
         }
     }
 
+    /// A lot of `track`, held, that played steps came back: the hold that counts it advanced. A
+    /// lot that plays none says nothing of a hold that waits.
+    pub(super) fn hold_advanced(&mut self, track: TrackId) {
+        if let Some(place) = self.hold_of(track)
+            && let Some(hold) = self.holds.get_mut(place)
+        {
+            hold.quiet_since = None;
+        }
+    }
+
     /// A lot of `track`, of a group or counted by a hold, came back at `now`: a fault noted and
     /// the hold made to fail, the track paused at the step its hold stops it at, the order the
     /// lot carried judged, and the hold moved on.
@@ -161,7 +171,7 @@ impl FrameConductor {
         &mut self,
         track: TrackId,
         order: Option<ControlOrder>,
-        (failed, fault): (bool, Option<ErrorCode>),
+        (failed, fault): (bool, Option<Fault>),
         now: Nanos,
     ) {
         let Some((state, next)) = self
@@ -173,12 +183,6 @@ impl FrameConductor {
         };
         let paused = matches!(state, TrackState::Paused { .. });
         let mut reached = false;
-        // A lot of a held track came back: the hold advanced.
-        if let Some(place) = self.hold_of(track)
-            && let Some(hold) = self.holds.get_mut(place)
-        {
-            hold.quiet_since = None;
-        }
         if let Some(member) = self.member(track) {
             if failed {
                 member.faulted = true;
@@ -218,7 +222,7 @@ impl FrameConductor {
         &mut self,
         track: TrackId,
         order: Option<ControlOrder>,
-        (failed, fault): (bool, Option<ErrorCode>),
+        (failed, fault): (bool, Option<Fault>),
         now: Nanos,
     ) {
         let grouped = self
@@ -393,23 +397,30 @@ impl FrameConductor {
     }
 
     /// What `track`, counted by a hold, waits for when it is what will not come, none otherwise:
-    /// its slot of steps empty, whatever lot of service tries to fill it; or at home, no lot in
-    /// flight, and either paused (it waits for the others) or waiting for an image no stage will
-    /// draw, a beat with no source, or a place of its ring no image will free. A wait for the hour
-    /// of a step never stalls: the clock brings it, at any time scale.
+    /// paused, it waits for the others, and a lot that plays no step (its service, its calls)
+    /// moves nothing; its slot of steps empty, whatever lot of service tries to fill it; or at
+    /// home, no lot in flight, an image no stage will draw, a beat with no source, or a place of
+    /// its ring no image will free. A wait for the hour of a step never stalls: the clock brings
+    /// it, at any time scale.
     fn waits_on(&self, track: TrackId) -> Option<Waited> {
         let (Some(entry), Some(sim)) = (self.entry(track), self.tracks.get(track)) else {
             return None;
         };
-        if entry.step_retired && !matches!(sim.state, TrackState::Paused { .. }) {
+        if matches!(sim.state, TrackState::Paused { .. }) {
+            let steps = entry
+                .flight
+                .as_ref()
+                .is_some_and(|flight| flight.plan.ticks > 0);
+            return (!steps).then_some(Waited::Paused);
+        }
+        if entry.step_retired {
             return Some(Waited::Graph);
         }
         if entry.flight.is_some() {
             return None;
         }
         match sim.state {
-            TrackState::Paused { .. } => Some(Waited::Paused),
-            TrackState::Asleep { .. } => None,
+            TrackState::Paused { .. } | TrackState::Asleep { .. } => None,
             TrackState::Awake if entry.blocked != super::Blocked::No => {
                 (self.held_stages == 0).then_some(Waited::Place)
             }
@@ -572,7 +583,7 @@ impl FrameConductor {
         track: TrackId,
         lent: GroupLent,
         verdict: Option<Result<(), FrameError>>,
-        (failed, fault): (bool, Option<ErrorCode>),
+        (failed, fault): (bool, Option<Fault>),
         now: Nanos,
     ) {
         self.give_group_back(track, lent, false);
@@ -653,7 +664,7 @@ impl FrameConductor {
         if order.ask != ControlAsk::Pause
             && let Some(refused) = members.iter().find_map(|member| {
                 let code = self.entry(*member)?.step_refusal()?;
-                Some((*member, self.next_of(*member), Some(code)))
+                Some((*member, self.next_of(*member), Some(Fault::Graph(code))))
             })
         {
             if let Some(receipt) = receipt {
@@ -1007,7 +1018,7 @@ impl FrameConductor {
     fn fail_hold(
         &mut self,
         place: usize,
-        (track, tick, fault): (TrackId, TickIndex, Option<ErrorCode>),
+        (track, tick, fault): (TrackId, TickIndex, Option<Fault>),
         now: Nanos,
     ) {
         let Some(hold) = self.holds.get_mut(place) else {
@@ -1427,7 +1438,7 @@ fn steps_of(receipt: &Receipt, next: TickIndex) -> Option<u64> {
 /// group as `members` says it, the steps it played counted up to `next`.
 fn lot_failed(
     receipt: &Receipt,
-    (track, tick, fault): (TrackId, TickIndex, Option<ErrorCode>),
+    (track, tick, fault): (TrackId, TickIndex, Option<Fault>),
     members: MemberFacts,
     next: TickIndex,
 ) -> ControlEnd {

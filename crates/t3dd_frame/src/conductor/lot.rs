@@ -296,9 +296,15 @@ pub struct ServiceLoad {
     /// on the return: used by one thread at a time.
     pub(crate) group_check: Option<Box<dyn GroupCheck>>,
     /// Set by the conductor on a lot that leaves while the slot of the graph of steps of the track
-    /// is empty and calls wait for it: node S6 plays them (`play_calls`), since no lot of steps
+    /// is empty and calls wait for it: the lot plays them (`play_calls`), since no lot of steps
     /// can; taken on the return, with the order of control they left.
     pub(crate) plays_calls: bool,
+    /// Set by the conductor when the lot of service before failed: the head node gives the answers
+    /// node S6 gives otherwise, so that a lot that fails at each try answers all the same.
+    pub(crate) answers_first: bool,
+    /// The graph of steps of a mode of authority the scheduler refused, replaced by the one the
+    /// lot carries: node S6 lets it go before it sets the mode of the new one.
+    pub(crate) superseded_graph: Option<BoundGraph>,
     /// What node S0 found; none where no node S0 ran.
     pub(crate) group_verdict: Option<Result<(), FrameError>>,
     /// The reserve anew of the rings of the history of the track the conductor asks: node S6

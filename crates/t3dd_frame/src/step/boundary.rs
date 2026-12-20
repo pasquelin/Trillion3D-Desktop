@@ -371,8 +371,8 @@ fn idle_writers(found: &[(IdleWriter, TickIndex)]) -> Vec<IdleWriterEntry> {
 }
 
 /// Gives back the ends of the calls of control the conductor posted in the cell of `lot`, in
-/// their order, at the step still to open: by node 1 of a lot without a step, or by node S6 of a
-/// lot of service, the one lot a track whose slot of steps is empty plays. One test without any.
+/// their order, at the step still to open: by node 1 of a lot without a step, or by a lot of
+/// service, the one lot a track whose slot of steps is empty plays. One test without any.
 pub(crate) fn give_ends(lot: &mut TrackLot) {
     if !lot.control.has_finish() {
         return;
@@ -383,8 +383,8 @@ pub(crate) fn give_ends(lot: &mut TrackLot) {
     }
 }
 
-/// Node S6 of a lot of service of a track whose slot of steps is empty: the calls that wait for the
-/// track, played as node 1 of a lot without a step plays them, since none can leave. The commands
+/// A lot of service of a track whose slot of steps is empty: the calls that wait for the track,
+/// played as node 1 of a lot without a step plays them, since none can leave. The commands
 /// of the systems first, then the ends the conductor posted, the calls of the surfaces, and the
 /// reads, which no node 2 plays here. The budget is the one node 1 last read: the versions of
 /// settings wait in the mailbox for a lot of steps, so no copy moved since.

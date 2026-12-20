@@ -51,7 +51,7 @@ use crate::commands::{
     ConductorEvents, ConductorHolds, CycleTally, OnceTable, StatusBoard, TouchedMarks, TrackAsked,
     TrackCounts, count_of,
 };
-use crate::commands::{ControlOrder, StepHold, TrackControl, apply_order, view_of};
+use crate::commands::{ControlOrder, Fault, StepHold, TrackControl, apply_order, view_of};
 use crate::history::{
     FRAME_HISTORY, HistoryLimits, HistoryPost, HistoryWaits, ImageHistory, ImageRecord,
     PrintHistory, PrintRecord, QuotaHistory, QuotaRecord, StepHistory, case_rank, every_ticks,
@@ -5220,7 +5220,9 @@ impl FrameConductor {
             }
         }
         let [step, service] = graphs;
-        let kept = entry.step_kept.take().map(|(graph, _)| graph);
+        let kept = entry.step_kept.take().map(|(graph, _)| graph).or_else(|| {
+            track_lot(&mut entry.carrier).and_then(|lot| lot.service.superseded_graph.take())
+        });
         // Its group, if any, is dissolved; the tracks awake are counted again this cycle. Its
         // place is free at once: what it leaves acts later only in its own generation of the
         // table of commands (`TrackCommands`), never on a track born at its place.
@@ -5510,7 +5512,7 @@ impl FrameConductor {
             control_alone(
                 (sim, entry),
                 &mut lot.control,
-                (control_order, failed, fault),
+                (control_order, failed, fault.map(Fault::Lot)),
                 (track, now),
                 (&mut self.finishes_due, &mut self.alone_holds),
             );
@@ -5521,7 +5523,10 @@ impl FrameConductor {
         // Every track that waited on this one is asked again.
         release_waiting_on(&mut self.entries, &mut self.waiting, track);
         if group_back {
-            self.group_lot_back(track, group_order, (failed, fault), now);
+            if stepped {
+                self.hold_advanced(track);
+            }
+            self.group_lot_back(track, group_order, (failed, fault.map(Fault::Lot)), now);
         }
         if is_main {
             if markers && stepped {
@@ -5587,7 +5592,7 @@ impl FrameConductor {
         // What a lot that checked a group was lent, and what node S0 found.
         let group_lent = take_group_lent(lot);
         let verdict = lot.service.group_verdict.take();
-        // The order of control a call left at node S6: read only from a lot that played calls.
+        // The order of control a call left in this lot: read only from a lot that played calls.
         let mut control_order = if core::mem::take(&mut lot.service.plays_calls) {
             lot.control.take_order()
         } else {
@@ -5606,7 +5611,7 @@ impl FrameConductor {
         );
         entry.flight = None;
         self.touched.track(track);
-        // The ends it left with, given back by node S6.
+        // The ends it left with, given back by one of its nodes.
         if entry.finish_due && !lot.control.has_finish() && entry.group.finishes.is_empty() {
             entry.finish_due = false;
             self.finishes_due -= 1;
@@ -5807,7 +5812,11 @@ impl FrameConductor {
         // Paused, by the fault of the lot or by its graph of steps refused, it plays no more of the
         // steps of a `frame.step`: they end there, the call answered, as at a lot of steps failed.
         let stopped = failed || unplaced.is_some();
-        let fault = fault.or(unplaced);
+        let fault = if failed {
+            fault.map(Fault::Lot)
+        } else {
+            unplaced.map(Fault::Graph)
+        };
         let group_order = if sim.group().is_some() {
             control_order.take()
         } else {
@@ -7137,14 +7146,25 @@ impl FrameConductor {
         };
         let over_half = lot.returns.over_half();
         lot.prepare(LotKind::Service, true);
-        // The ends it has to give back, for node S6: while its slot of steps is empty, no lot of no
+        // The ends it has to give back: while its slot of steps is empty, no lot of no
         // step leaves with them.
         if entry.finish_due {
             entry.group.hand_ends(&mut lot.control);
         }
+        // After a lot of service that failed, at the head of this one, which may fail too.
+        lot.service.answers_first = entry.service_failures != 0;
+        // A graph of steps that comes takes the place of the one the scheduler refused, let go on
+        // the worker before node S6 sets the mode: bound to the world, it would hold it.
+        let brings_steps = bundle
+            .graphs
+            .as_ref()
+            .is_some_and(|graphs| graphs.step.is_some());
+        if brings_steps && let Some((kept, _)) = entry.step_kept.take() {
+            lot.service.superseded_graph = Some(kept);
+        }
         // Its slot of steps already empty, no lot of steps plays the calls that wait for the track:
-        // node S6 of this one does, the track out of its sleep first, as before a lot of no step.
-        // One test of a flag for any other lot.
+        // this one does, the track out of its sleep first, as before a lot of no step. One test of
+        // a flag for any other lot.
         lot.service.plays_calls = false;
         if emptied
             && (lot.boundary.calls_waiting(track) || lot.world.sent_commands_pending())
@@ -7153,7 +7173,9 @@ impl FrameConductor {
             if matches!(sim.state, TrackState::Asleep { .. }) {
                 self.rest.wake(sim, now);
             }
-            tell_view(sim, entry, &mut lot.control);
+            // Judged on the return: the graph it brings, or its failure as the lot before.
+            let served = brings_steps || lot.service.answers_first;
+            tell_view(sim, entry, &mut lot.control, served);
             lot.service.plays_calls = true;
         }
         // A removal accepted as the lot leaves is something done (`note_progress`).
@@ -7644,7 +7666,7 @@ impl FrameConductor {
             return StepsLaunch::Nothing;
         };
         lot.prepare(LotKind::Step, notify);
-        tell_view(sim, entry, &mut lot.control);
+        tell_view(sim, entry, &mut lot.control, false);
         // The ends a hold of its group posted, in their order, for node 1 to give back.
         if finishing {
             entry.group.hand_ends(&mut lot.control);
@@ -8483,9 +8505,10 @@ impl FrameConductor {
 }
 
 /// What the handlers of control of a track judge on, written in its cell `control` as a lot that
-/// plays its calls leaves, only when it changed.
+/// plays its calls leaves, `served` (`ControlView::served`) when a resume is judged on its return, only
+/// when it changed.
 #[inline]
-fn tell_view(sim: &SimTrack, entry: &TrackEntry, control: &mut TrackControl) {
+fn tell_view(sim: &SimTrack, entry: &TrackEntry, control: &mut TrackControl, served: bool) {
     let mut view = view_of(sim, entry.hold);
     if entry.group.idle_check {
         // The steps of a `frame.idle.check` of its group: its notes start empty.
@@ -8495,6 +8518,7 @@ fn tell_view(sim: &SimTrack, entry: &TrackEntry, control: &mut TrackControl) {
         view.idle_check = true;
     }
     view.refused = entry.step_refusal();
+    view.served = served;
     control.set_view(view);
 }
 
@@ -8505,7 +8529,7 @@ fn tell_view(sim: &SimTrack, entry: &TrackEntry, control: &mut TrackControl) {
 fn control_alone(
     (sim, entry): (&mut SimTrack, &mut TrackEntry),
     control: &mut TrackControl,
-    (order, failed, fault): (Option<ControlOrder>, bool, Option<ErrorCode>),
+    (order, failed, fault): (Option<ControlOrder>, bool, Option<Fault>),
     (track, now): (TrackId, Nanos),
     (finishes_due, alone_holds): (&mut u32, &mut u32),
 ) {
