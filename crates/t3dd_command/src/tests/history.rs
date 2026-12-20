@@ -1398,12 +1398,14 @@ fn a_group_undo_resumed_gives_the_revision_of_the_document_named() -> Outcome {
     Ok(())
 }
 
-/// The first document changed by someone else while the second is cut: the group cannot go on.
-/// Its failure names the second, left halfway, and holds it no more; the first, redone since, is
-/// not said undone.
+/// The first document changed, by an edit that did not name it, while the second is cut: the group
+/// cannot go on. Its failure names the second, left halfway, and holds it no more; the first,
+/// redone since, is not said undone.
 #[test]
 fn a_group_undo_refused_on_its_way_frees_the_document_cut() -> Outcome {
     let (mut store, mut documents, [first, second], group) = group_cut()?;
+    let by = scope(9, StepGroup::Call).invocation;
+    store.claim_cut(by);
     store.redo(first, &mut documents, TickIndex(0))?;
     let newer = crate::tests::SetValue {
         before: 5,
@@ -1419,10 +1421,45 @@ fn a_group_undo_refused_on_its_way_frees_the_document_cut() -> Outcome {
         )
         .err()
         .ok_or("covered by the newer step")?;
+    let failed = store.give_up(by, failed);
     assert_eq!(failed.code(), codes::SELECTIVE_UNDO_BLOCKED);
     assert_eq!(failed.steps, []);
     assert_eq!(failed.halfway, [(second, StepNumber(1))]);
     assert!(!store.is_sliced(second), "free for its next edit");
+    Ok(())
+}
+
+/// A step left halfway then dropped by a new edit takes no place any more; its part stays in the
+/// document, which is still not at what was saved before.
+#[test]
+fn a_step_halfway_then_dropped_gives_its_place_back() -> Outcome {
+    let (mut store, mut documents, id, most) = few_slices();
+    store.mark_saved(id);
+    for seq in 1..4 {
+        let never = Sliced::new(Some(1), 1 + most);
+        store.record(&scope(seq, StepGroup::Call), id, never)?;
+        store.undo(id, UndoRequest::Last, &mut documents, TickIndex(0))?;
+        while store
+            .redo(id, &mut documents, TickIndex(0))
+            .is_ok_and(|outcome| outcome.unfinished)
+        {}
+        assert_eq!(
+            store.halves(id),
+            1,
+            "only the step that can still be redone"
+        );
+        assert!(!store.is_clean(id));
+    }
+    let edit = crate::tests::SetValue {
+        before: 0,
+        after: 5,
+    };
+    store.record(&scope(9, StepGroup::Call), id, Box::new(edit))?;
+    assert_eq!(store.halves(id), 0);
+    store.undo(id, UndoRequest::Last, &mut documents, TickIndex(0))?;
+    assert!(!store.is_clean(id), "the part of the dropped steps stays");
+    store.mark_saved(id);
+    assert!(store.is_clean(id));
     Ok(())
 }
 

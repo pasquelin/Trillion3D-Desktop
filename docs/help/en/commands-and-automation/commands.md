@@ -111,6 +111,11 @@ earlier one: write `{"$step": n, "pointer": "/field"}` in the place of a value. 
 of the earlier step, from 0; `pointer` is the JSON pointer of the value in its result, and without
 it the whole result is taken.
 
+With `"atomic": true`, the batch is all or nothing, so it refuses what it could not undo: a control
+command, and `history.undo`, `history.redo`, `history.clear` or `history.restore`. Without it, an undo
+or a redo too large for one step fails as a step of the batch, and its documents are put back as they
+were.
+
 A reference holds these two keys alone. Anything else beside `$step`, or a step that does not come
 before, is refused before the first command runs (`command.ref_dangling`). When your own arguments
 hold a key named `$step`, write it `$$step`: the command receives `$step`.

@@ -975,6 +975,425 @@ fn sliced_undo_finishes_alone() -> Outcome {
     Ok(())
 }
 
+/// An edit of a document from `before` to `after`, undone and redone in three slices.
+struct SlowBoth {
+    before: i64,
+    after: i64,
+}
+
+impl SlowBoth {
+    fn run(
+        &self,
+        target: &mut dyn DocumentAccess,
+        slice: u32,
+        to: i64,
+    ) -> Result<UndoProgress, CommandError> {
+        let document = test_document(target)?;
+        document.revision += 1;
+        if slice < 2 {
+            document.value = self.before.midpoint(self.after);
+            return Ok(UndoProgress::Continue);
+        }
+        document.value = to;
+        Ok(UndoProgress::Done)
+    }
+}
+
+impl UndoEntry for SlowBoth {
+    fn label(&self) -> &'static str {
+        "demo.set_value"
+    }
+    fn bytes(&self) -> usize {
+        16
+    }
+    fn keys(&self) -> &[ChangeKey] {
+        &[]
+    }
+    fn revert(
+        &self,
+        target: &mut dyn DocumentAccess,
+        ctx: &mut UndoCtx,
+    ) -> Result<UndoProgress, CommandError> {
+        self.run(target, ctx.slice, self.before)
+    }
+    fn reapply(
+        &self,
+        target: &mut dyn DocumentAccess,
+        ctx: &mut UndoCtx,
+    ) -> Result<UndoProgress, CommandError> {
+        self.run(target, ctx.slice, self.after)
+    }
+    fn absorb(&mut self, _next: &dyn UndoEntry) -> bool {
+        false
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// The main track with three documents, each at 10 by one step: the group 7 on the first
+/// (undone at once) and the second (undone in three slices); the third, a step of its own,
+/// undone in three slices too.
+fn three_documents(registry: &Registry) -> Outcome<(Track, [DocumentId; 3])> {
+    let mut track = Track::open(registry, TrackId::MAIN)?;
+    open_doc(&mut track, 10)?;
+    let ids = [0, 1, 2].map(|rank| DocumentId::from_raw(handle_at(rank)));
+    for id in &ids[1..] {
+        track
+            .world
+            .resource::<OpenDocuments>()
+            .ok_or("documents")?
+            .open(
+                *id,
+                Box::new(TestDocument {
+                    value: 10,
+                    revision: 0,
+                }),
+            );
+    }
+    let (before, after) = (0, 10);
+    let group = super::history::scope(1, StepGroup::Batch(crate::ids::BatchId(7)));
+    let alone = super::history::scope(2, StepGroup::Call);
+    track
+        .history
+        .record(&group, ids[0], Box::new(SetValue { before, after }))?;
+    track
+        .history
+        .record(&group, ids[1], Box::new(SlowBoth { before, after }))?;
+    track
+        .history
+        .record(&alone, ids[2], Box::new(SlowBoth { before, after }))?;
+    Ok((track, ids))
+}
+
+/// The call queued of `name` with `args`.
+fn queued(
+    registry: &Registry,
+    source: &mut CallSource,
+    name: &str,
+    args: &str,
+) -> Outcome<InvocationId> {
+    match registry.call(source, CallRequest::json(name, args)) {
+        CallTicket::Queued(invocation) => Ok(invocation),
+        CallTicket::Ready(envelope) => Err(format!("{name} answered: {envelope:?}").into()),
+    }
+}
+
+/// The calls answered, in their order.
+fn answered(registry: &Registry) -> Vec<(InvocationId, Status)> {
+    drain(registry)
+        .iter()
+        .map(|answer| (answer.invocation, answer.status))
+        .collect()
+}
+
+/// The values of `ids`.
+fn values(track: &mut Track, ids: [DocumentId; 3]) -> [Option<i64>; 3] {
+    ids.map(|id| value_of(track, id))
+}
+
+/// An undo or a redo that goes on over several boundaries is refused as a step of a batch: what
+/// it did is put back, in every document, and the next step edits them.
+#[test]
+fn a_batch_puts_back_the_undo_it_refuses() -> Outcome {
+    let registry = registry()?;
+    for (name, asked) in [
+        ("history.undo", r#""document":"DOC2""#),
+        (
+            "history.undo",
+            r#""document":"DOC2","step":1,"cascade":true"#,
+        ),
+        ("history.undo", r#""document":"DOC0","group":7"#),
+        ("history.redo", r#""document":"DOC2""#),
+    ] {
+        let (mut track, ids) = three_documents(&registry)?;
+        let mut source = interface();
+        if asked.contains("cascade") {
+            let call = super::history::scope(3, StepGroup::Call);
+            let (before, after) = (10, 10);
+            track
+                .history
+                .record(&call, ids[2], Box::new(SetValue { before, after }))?;
+        }
+        if name == "history.redo" {
+            let tick = TickIndex(0);
+            let documents = track.world.resource::<OpenDocuments>().ok_or("documents")?;
+            while track
+                .history
+                .undo(ids[2], crate::history::UndoRequest::Last, documents, tick)?
+                .unfinished
+            {}
+        }
+        let before = values(&mut track, ids);
+        let applied = |track: &Track| ids.map(|id| track.history.steps(id).map(|(_, count)| count));
+        let applied_before = applied(&track);
+        let mut asked = asked.to_owned();
+        for (rank, id) in ids.iter().enumerate() {
+            asked = asked.replace(&format!("DOC{rank}"), &id.to_string());
+        }
+        let steps = format!(r#"{{"steps":[{{"name":"{name}","args":{{{asked}}}}}]}}"#);
+        let request = CallRequest::json(RUN_BATCH, &steps);
+        let answer = call_on_track(&registry, &mut track, &mut source, request)?;
+        let result = answer
+            .result_as::<crate::batch::BatchResult>()
+            .ok_or("a result")?;
+        assert_eq!(result.steps[0].status, "failed", "{name} {asked}");
+        assert_eq!(values(&mut track, ids), before, "{name} {asked}");
+        assert_eq!(applied(&track), applied_before, "{name} {asked}");
+        for id in ids {
+            assert!(!track.history.is_sliced(id), "{name} {asked}: free");
+        }
+        let edit = format!(r#"{{"document":"{}","value":3}}"#, ids[2]);
+        let request = CallRequest::json("demo.set_value", &edit);
+        let answer = call_on_track(&registry, &mut track, &mut source, request)?;
+        assert_eq!(answer.status, Status::Done, "{answer:?}");
+        let commands = core::mem::replace(
+            &mut track,
+            Track::open(&crate::tests::registry()?, TrackId::MAIN)?,
+        )
+        .commands;
+        registry.close_track_for_good(commands, None);
+    }
+    Ok(())
+}
+
+/// An undo is no step of a batch all or nothing: the failure of the batch would not redo it. Run
+/// dry, the batch says it too.
+#[test]
+fn an_atomic_batch_refuses_an_undo() -> Outcome {
+    let registry = registry()?;
+    for name in [
+        "history.undo",
+        "history.redo",
+        "history.clear",
+        "history.restore",
+    ] {
+        let steps = format!(
+            r#"{{"atomic":true,"steps":[{{"name":"{name}","args":{{"document":"0v1"}}}}]}}"#
+        );
+        for dry_run in [false, true] {
+            let request = CallRequest {
+                dry_run,
+                ..CallRequest::json(RUN_BATCH, &steps)
+            };
+            let CallTicket::Ready(refused) = registry.call(&mut interface(), request) else {
+                return Err("refused at once".into());
+            };
+            let said = refused.error_text().ok_or("a reason")?;
+            assert!(said.contains("cannot be a step of a batch"), "{said}");
+        }
+    }
+    Ok(())
+}
+
+/// The calls that name a document whose undo goes on wait for its end and are applied in their
+/// order: an edit, a batch, a read. A call on another document does not wait.
+#[test]
+fn calls_on_a_document_being_undone_wait_in_their_order() -> Outcome {
+    let registry = registry()?;
+    let (mut track, ids) = three_documents(&registry)?;
+    let mut source = interface();
+    let held = ids[2];
+    let edit = |id: DocumentId, value| format!(r#"{{"document":"{id}","value":{value}}}"#);
+    let undo = queued(
+        &registry,
+        &mut source,
+        "history.undo",
+        &format!(r#"{{"document":"{held}"}}"#),
+    )?;
+    let first = queued(&registry, &mut source, "demo.set_value", &edit(held, 3))?;
+    let steps = format!(
+        r#"{{"steps":[{{"name":"demo.set_value","args":{}}}]}}"#,
+        edit(held, 4)
+    );
+    let batch = queued(&registry, &mut source, RUN_BATCH, &steps)?;
+    let list = queued(
+        &registry,
+        &mut source,
+        "history.list",
+        &format!(r#"{{"document":"{held}"}}"#),
+    )?;
+    let other = queued(&registry, &mut source, "demo.set_value", &edit(ids[0], 8))?;
+    track.step(&registry);
+    assert_eq!(answered(&registry), [(other, Status::Done)]);
+    assert_eq!(values(&mut track, ids), [Some(8), Some(10), Some(5)]);
+    track.step(&registry);
+    assert_eq!(answered(&registry), []);
+    // One more, come meanwhile: behind those that wait.
+    let last = queued(&registry, &mut source, "demo.set_value", &edit(held, 6))?;
+    track.step(&registry);
+    let answers = answered(&registry);
+    assert_eq!(
+        answers,
+        [undo, first, batch, list, last].map(|call| (call, Status::Done))
+    );
+    assert_eq!(value_of(&mut track, held), Some(6));
+    let applied = track
+        .history
+        .steps(held)
+        .map(|(steps, count)| (steps.len(), count));
+    assert_eq!(applied, Some((2, 2)), "each edit has its step");
+    Ok(())
+}
+
+/// The documents of a group being undone are held together: the one already undone, and one the
+/// undo has still to reach; another undo of the group waits too.
+#[test]
+fn calls_on_any_document_of_a_group_being_undone_wait() -> Outcome {
+    let registry = registry()?;
+    let (mut track, ids) = three_documents(&registry)?;
+    let fourth = DocumentId::from_raw(handle_at(3));
+    let document = TestDocument {
+        value: 10,
+        revision: 0,
+    };
+    let documents = track.world.resource::<OpenDocuments>().ok_or("documents")?;
+    documents.open(fourth, Box::new(document));
+    let group = super::history::scope(1, StepGroup::Batch(crate::ids::BatchId(7)));
+    let (before, after) = (0, 10);
+    track
+        .history
+        .record(&group, fourth, Box::new(SetValue { before, after }))?;
+    let mut source = interface();
+    let undo = format!(r#"{{"document":"{}","group":7}}"#, ids[0]);
+    let undone = queued(&registry, &mut source, "history.undo", &undo)?;
+    let mut waiting = Vec::new();
+    for id in [ids[0], fourth] {
+        let edit = format!(r#"{{"document":"{id}","value":3}}"#);
+        waiting.push(queued(&registry, &mut source, "demo.set_value", &edit)?);
+    }
+    let second = format!(r#"{{"document":"{}","group":7}}"#, ids[2]);
+    let second = queued(&registry, &mut source, "history.undo", &second)?;
+    for _ in 0..2 {
+        track.step(&registry);
+        assert_eq!(answered(&registry), []);
+        assert_eq!(value_of(&mut track, ids[0]), Some(0));
+        assert_eq!(value_of(&mut track, fourth), Some(10));
+    }
+    track.step(&registry);
+    let answers = answered(&registry);
+    assert_eq!(answers[0], (undone, Status::Done));
+    assert_eq!(answers[1], (waiting[0], Status::Done));
+    assert_eq!(answers[2], (waiting[1], Status::Done));
+    // Nothing of the group is left for the other undo: it says so, and undid nothing twice.
+    assert_eq!(answers[3], (second, Status::Failed));
+    assert_eq!(value_of(&mut track, ids[1]), Some(0));
+    assert_eq!(value_of(&mut track, fourth), Some(3));
+    Ok(())
+}
+
+/// An undo that fails on its way lets go the calls that wait for it.
+#[test]
+fn a_call_that_waits_for_an_undo_that_fails_is_applied() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    open_doc(&mut track, 10)?;
+    let half = super::history::ByHalves {
+        undo: None,
+        mended: Default::default(),
+    };
+    let call = super::history::scope(1, StepGroup::Call);
+    track.history.record(&call, doc(), Box::new(half))?;
+    let mut source = interface();
+    let undo = queued(
+        &registry,
+        &mut source,
+        "history.undo",
+        r#"{"document":"0v1"}"#,
+    )?;
+    let edit = r#"{"document":"0v1","value":3}"#;
+    let edit = queued(&registry, &mut source, "demo.set_value", edit)?;
+    track.step(&registry);
+    assert_eq!(answered(&registry), []);
+    track.step(&registry);
+    assert_eq!(
+        answered(&registry),
+        [(undo, Status::Failed), (edit, Status::Done)]
+    );
+    assert_eq!(doc_value(&mut track), Some(3));
+    Ok(())
+}
+
+/// A track closed during an undo answers the calls that wait; opened again on the same
+/// histories, its documents wait for no call that is over, and the abandon is announced.
+#[test]
+fn an_undo_abandoned_by_its_track_holds_nothing() -> Outcome {
+    let registry = registry()?;
+    let (changed, mut sorter, _) = subscribed_rig(&registry, ["history.changed"])?;
+    let (mut track, ids) = three_documents(&registry)?;
+    let mut source = interface();
+    let held = ids[2];
+    let undo = format!(r#"{{"document":"{held}"}}"#);
+    let edit = format!(r#"{{"document":"{held}","value":3}}"#);
+    let undo = queued(&registry, &mut source, "history.undo", &undo)?;
+    let waits = queued(&registry, &mut source, "demo.set_value", &edit)?;
+    track.step(&registry);
+    assert_eq!(answered(&registry), []);
+    let limits = track.limits;
+    let reads = registry.close_track(TrackId::MAIN);
+    assert!(reads);
+    let closed = core::mem::replace(
+        &mut track.commands,
+        registry.open_track(TrackId::MAIN, &limits)?,
+    );
+    registry.close_track_for_good(closed, None);
+    assert_eq!(
+        answered(&registry),
+        [(waits, Status::Failed), (undo, Status::Failed)]
+            .iter()
+            .rev()
+            .copied()
+            .collect::<Vec<_>>()
+    );
+    let again = queued(&registry, &mut source, "demo.set_value", &edit)?;
+    track.step(&registry);
+    assert_eq!(answered(&registry), [(again, Status::Done)]);
+    assert_eq!(value_of(&mut track, held), Some(3));
+    registry.sort_events(&mut sorter);
+    let told = registry.read_events(&changed, 0, 64).events;
+    assert_eq!(
+        told.first().map(|event| event.payload[0]),
+        Some(held.raw().to_word())
+    );
+    Ok(())
+}
+
+/// A gesture closed behind an edit of its source that waits closes after it: the edit joins it.
+#[test]
+fn a_gesture_closes_after_its_edits_that_wait() -> Outcome {
+    let registry = registry()?;
+    let (mut track, ids) = three_documents(&registry)?;
+    let mut source = interface();
+    let held = ids[2];
+    let opened = call_on_track(
+        &registry,
+        &mut track,
+        &mut source,
+        CallRequest::json("gesture.open", r#"{"label":"drag"}"#),
+    )?;
+    let gesture = opened
+        .result_as::<crate::commands::GestureList>()
+        .ok_or("the gesture")?
+        .opened;
+    let undo = format!(r#"{{"document":"{held}"}}"#);
+    let edit = format!(r#"{{"document":"{held}","value":3}}"#);
+    queued(&registry, &mut source, "history.undo", &undo)?;
+    queued(&registry, &mut source, "demo.set_value", &edit)?;
+    let close = format!(r#"{{"id":{gesture}}}"#);
+    queued(&registry, &mut source, "gesture.close", &close)?;
+    for _ in 0..3 {
+        track.step(&registry);
+    }
+    assert_eq!(answered(&registry).len(), 3);
+    let (steps, applied) = track.history.steps(held).ok_or("the history")?;
+    assert_eq!(applied, 1);
+    assert_eq!(
+        steps[0].group,
+        StepGroup::Gesture(crate::ids::GestureId(gesture))
+    );
+    Ok(())
+}
+
 // --- Events ----------------------------------------------------------------------------------
 
 /// Undoing a group that fails in its second document leaves the first undone: the error names it,

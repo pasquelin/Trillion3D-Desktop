@@ -607,6 +607,16 @@ impl<'a> EditCtx<'a> {
         self.again = true;
     }
 
+    /// Refused while an undo or a redo of `document` goes on over several boundaries: what edits a
+    /// document its arguments do not name asks it before it changes anything, as no step could be
+    /// recorded.
+    pub fn check_free(&mut self, document: DocumentId) -> Result<(), CommandError> {
+        match self.steps.store() {
+            Some(store) if store.is_sliced(document) => Err(crate::history::sliced()),
+            _ => Ok(()),
+        }
+    }
+
     /// Records the step of `entry` on `document` and announces the steps the bound of the
     /// history removed (`history.trimmed`).
     pub fn record_step(

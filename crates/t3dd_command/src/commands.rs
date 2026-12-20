@@ -7,8 +7,8 @@
 /// The commands and topics of the foundation this crate owns.
 pub use declared::SET as CORE_SET;
 pub(crate) use declared::{
-    COUNTER_MAX, NAME_ARG_MAX_BYTES, NODE1_READS, PATH_ARG_MAX_BYTES, ScriptArgs, TRACK_ARG_MAX,
-    event_page, track_of,
+    COUNTER_MAX, GestureArgs, NAME_ARG_MAX_BYTES, NODE1_READS, PATH_ARG_MAX_BYTES, ScriptArgs,
+    TRACK_ARG_MAX, event_page, track_of,
 };
 /// The results the tests of the crate read.
 #[cfg(test)]
@@ -2010,9 +2010,19 @@ mod declared {
         let tick = ctx.site.tick;
         let EditCtx { world, steps, .. } = ctx;
         let store = steps.store().ok_or_else(unknown_document)?;
+        let invocation = ctx.scope.invocation;
+        if args.group.is_some() && store.holds_from(invocation, None, args.group) {
+            // Another call is undoing a document of the group: this one waits for its end.
+            ctx.again();
+            return Ok(Applied::Done);
+        }
         let (outcome, changed) =
             crate::context::with_resource_mut::<OpenDocuments, _>(&mut **world, |documents| {
-                let outcome = act(store, document, args, documents, tick);
+                let outcome = act(store, document, args, documents, tick)
+                    .map_err(|failed| store.give_up(invocation, failed));
+                if outcome.as_ref().is_ok_and(|done| done.unfinished) {
+                    store.claim_cut(invocation);
+                }
                 // The documents it changed, each at its own revision; none while it goes on.
                 let changed = match &outcome {
                     Ok(done) if done.unfinished => Vec::new(),
@@ -2023,7 +2033,7 @@ mod declared {
             })?;
         ctx.site
             .registry
-            .history_changed(ctx.site.track, tick, ctx.scope.invocation, &changed);
+            .history_changed(ctx.site.track, tick, invocation, &changed);
         let outcome = outcome.map_err(|failed| failed.said())?;
         if outcome.unfinished {
             // An entry goes on over several boundaries: the call runs again at the next one,

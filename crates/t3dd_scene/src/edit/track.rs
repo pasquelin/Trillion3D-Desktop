@@ -49,6 +49,7 @@ pub fn edit_in_track(
     edit: &Edit<'_>,
     label: &'static str,
 ) -> Result<EditDone, CommandError> {
+    ctx.check_free(document)?;
     let gesture = ctx.gesture(document);
     // The settings of the edits as the module last gave the world (`follow_edit_settings`),
     // taken by the document when they changed; a world without the scene keeps those it has.

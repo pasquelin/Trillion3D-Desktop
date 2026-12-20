@@ -13,9 +13,11 @@ use t3dd_base::test_support::Outcome;
 use t3dd_base::{HostSet, KnownModule, ModuleName, RawHandle, StableId, TickIndex, TrackId};
 use t3dd_command::test_support::{local_person, test_registry_after};
 use t3dd_command::{
-    BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource, CallTicket, DocumentId,
-    Envelope, HistoryStore, OpenDocuments, PlayLimits, PlayerTable, Registry, Status,
-    TrackCommands, WorldAccess, WorldRead, apply_surface_writes,
+    Author, AuthorId, AuthorKind, BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest,
+    CallSource, CallTicket, ChangeKey, CommandError, DocumentAccess, DocumentId, Envelope,
+    HistoryStore, InvocationId, OpenDocuments, PlayLimits, PlayerTable, Registry, Status,
+    StepGroup, StepScope, StepSink, TrackCommands, UndoCtx, UndoEntry, UndoProgress, UndoRequest,
+    WorldAccess, WorldRead, apply_surface_writes,
 };
 use t3dd_ecs::spatial::{SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::test_support::test_rules;
@@ -434,6 +436,77 @@ fn an_edit_of_a_document_edited_elsewhere_is_refused() -> Outcome {
     )?;
     let error = refused.error.ok_or("a refusal")?;
     assert_eq!(error.0.code.as_str(), "scene.wrong_track");
+    assert_eq!(bench.world_mass(CRATE)?, 2.0);
+    Ok(())
+}
+
+/// A step whose undo goes on at each boundary, and changes nothing.
+struct Endless;
+
+impl UndoEntry for Endless {
+    fn label(&self) -> &'static str {
+        "test.endless"
+    }
+    fn bytes(&self) -> usize {
+        0
+    }
+    fn keys(&self) -> &[ChangeKey] {
+        &[]
+    }
+    fn revert(
+        &self,
+        _target: &mut dyn DocumentAccess,
+        _ctx: &mut UndoCtx,
+    ) -> Result<UndoProgress, CommandError> {
+        Ok(UndoProgress::Continue)
+    }
+    fn reapply(
+        &self,
+        _target: &mut dyn DocumentAccess,
+        _ctx: &mut UndoCtx,
+    ) -> Result<UndoProgress, CommandError> {
+        Ok(UndoProgress::Done)
+    }
+    fn absorb(&mut self, _next: &dyn UndoEntry) -> bool {
+        false
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// An edit that reaches a document whose undo goes on is refused before it changes it: no step
+/// could be recorded, and the change could not be undone.
+#[test]
+fn an_edit_during_an_undo_changes_nothing() -> Outcome {
+    let mut bench = Bench::open()?;
+    let scope = StepScope {
+        invocation: InvocationId::NONE,
+        group: StepGroup::Call,
+        label: "test.endless",
+        author: Author {
+            kind: AuthorKind::Person,
+            id: AuthorId(0),
+        },
+    };
+    let document = document_id(1);
+    bench.history.record(&scope, document, Box::new(Endless))?;
+    let documents = &mut bench.track.documents;
+    let undone = bench
+        .history
+        .undo(document, UndoRequest::Last, documents, TickIndex(0))?;
+    assert!(undone.unfinished);
+    let revision = |bench: &mut Bench| {
+        let access = bench.track.documents.get_mut(document);
+        access.map(|access| access.revision())
+    };
+    let before = revision(&mut bench);
+    let refused = bench.call(
+        "test.crate.mass.set",
+        r#"{"document": "1v1", "second": false, "along": false, "label": "", "mass": 7.5}"#,
+    )?;
+    assert_eq!(refused.status, Status::Failed);
+    assert_eq!(revision(&mut bench), before);
     assert_eq!(bench.world_mass(CRATE)?, 2.0);
     Ok(())
 }

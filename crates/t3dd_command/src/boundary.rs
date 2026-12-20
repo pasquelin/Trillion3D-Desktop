@@ -281,8 +281,8 @@ pub struct TrackCommands {
     generation: u64,
     waiting: VecDeque<Box<Envelope>>,
     deferred: VecDeque<Box<Envelope>>,
-    /// Calls not over, run again first at the next boundary: a sliced undo, the end of a
-    /// job applied in several slices.
+    /// Calls not over, run again first at the next boundary: a sliced undo and the calls that
+    /// wait for its end, the end of a job applied in several slices.
     again: VecDeque<Box<Envelope>>,
     #[expect(
         clippy::vec_box,
@@ -1265,6 +1265,28 @@ impl TrackCommands {
         }
     }
 
+    /// Whether the call of `envelope` waits for an undo or a redo cut between two boundaries: it
+    /// names a document another call holds; or it opens or closes a gesture behind an edit of its
+    /// source that waits, which joins the gestures open when it is applied.
+    fn waits_for_a_cut(
+        &self,
+        store: &crate::history::HistoryStore,
+        envelope: &Envelope,
+        decl: &'static CommandDecl,
+    ) -> bool {
+        let Some(args) = envelope.args.as_deref() else {
+            return false;
+        };
+        if t3dd_reflect::value_as::<crate::commands::GestureArgs>(args).is_some() {
+            return self
+                .again
+                .iter()
+                .any(|left| left.invocation.source == envelope.invocation.source);
+        }
+        let document = named_document(decl, args);
+        document.is_some() && store.holds_from(envelope.invocation, document, None)
+    }
+
     /// The budget of the boundary is spent before the call of `envelope`, a call `before_stop` or
     /// not: it goes back to the head of those left, none of them applied now, each counted once
     /// however many boundaries leave it. How many are left.
@@ -2080,6 +2102,25 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     while let Some(envelope) = commands.again.pop_back() {
         commands.deferred.push_front(envelope);
     }
+    // An undo or a redo whose call is over, its track closed on the way: let go, or the calls
+    // that wait for it would wait for ever.
+    if let Some(store) = steps.store().filter(|store| store.has_cuts()) {
+        let gone = store.let_go_of_ended(|by| {
+            commands
+                .deferred
+                .iter()
+                .any(|envelope| envelope.invocation == by)
+        });
+        for (by, steps) in gone {
+            crate::context::with_resource_mut::<crate::history::OpenDocuments, _>(
+                &mut *world,
+                |documents| {
+                    registry.history_changed(track, tick, by, &documents.revisions_of(&steps));
+                },
+            )
+            .ok();
+        }
+    }
     registry.calls_about_to_be_read(inbound);
     // The stop of the host held in its place waits for this read of the main track, which
     // finds the calls deposited before it: one atomic read, for the main track only.
@@ -2238,6 +2279,17 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             commands.out(registry, envelope, &mut woke);
             continue;
         };
+        // A call on a document another call undoes or redoes over several boundaries waits for
+        // its end, behind it and in its order; the calls on other documents pass.
+        if decl.scope != Scope::Global
+            && let Some(store) = steps.store().filter(|store| store.has_cuts())
+            && commands.waits_for_a_cut(store, &envelope, decl)
+        {
+            envelope.applied_at_tick = None;
+            again_before_stop += usize::from(before_stop);
+            commands.again.push_back(envelope);
+            continue;
+        }
         if envelope.kind == CallKind::JobEnd {
             let ran = apply_job_end(
                 registry,
@@ -3126,8 +3178,8 @@ pub(crate) fn is_files_in_job(outcome: &crate::decl::HandlerResult) -> bool {
         .is_err_and(|error| error.code() == codes::FILES_IN_JOB)
 }
 
-/// The document an `edit` call names in its argument `document`, when it names one.
-fn edit_document(decl: &'static CommandDecl, args: &dyn Reflect) -> Option<DocumentId> {
+/// The document a call names in its argument `document`, when it names one.
+fn named_document(decl: &'static CommandDecl, args: &dyn Reflect) -> Option<DocumentId> {
     let field = args.field(decl.args.field_rank("document")?)?;
     let text = t3dd_reflect::value_as::<String>(field)?;
     DocumentId::parse(text).ok()
@@ -3163,7 +3215,7 @@ fn gesture_group(
         .iter()
         .any(|gesture| gesture.explicit && gesture.document.is_some())
     {
-        edit_document(decl, args)
+        named_document(decl, args)
     } else {
         None
     };

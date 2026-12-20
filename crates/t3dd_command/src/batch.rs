@@ -17,13 +17,13 @@ use t3dd_reflect::{Reflect, ValueToSerde, value_as};
 
 use crate::codes;
 use crate::context::{CallSite, ControlCtx, DestroyCtx, EditCtx, ObserveCtx, with_resource_mut};
-use crate::decl::{Applied, CommandDecl, Entry, HandlerResult, Phase, PlayKind, Scope};
+use crate::decl::{Applied, CommandDecl, Entry, HandlerResult, Phase, PlayKind, Scope, UndoKind};
 use crate::endpoint::{CallSource, Grants};
 use crate::envelope::{Envelope, Warnings};
 use crate::error::{CommandError, built};
 use crate::gate::{CallRequest, CallTicket};
 use crate::history::OpenDocuments;
-use crate::ids::{BatchId, StepGroup, StepScope};
+use crate::ids::{BatchId, DocumentId, StepGroup, StepScope};
 use crate::registry::Registry;
 use crate::settings::{LiveSettings, names};
 
@@ -497,10 +497,11 @@ fn check_step(
             ),
         ));
     }
-    // Atomic, a batch holds only what it undoes: reads and edits. A command leaving the
+    // Atomic, a batch holds only what it undoes: reads, and edits that record their step (an undo or a redo does not). A command leaving the
     // machine is never a step: `run_step` does not play it.
     let allowed = match decl.entry {
-        Entry::Observe(_) | Entry::Edit(_) => true,
+        Entry::Observe(_) => true,
+        Entry::Edit(_) => !atomic || decl.undo == UndoKind::Step,
         Entry::Control(_) | Entry::Destroy(_) => !atomic,
         Entry::External(_) | Entry::Persist(_) | Entry::Background { .. } | Entry::Play(_) => false,
     };
@@ -555,6 +556,11 @@ pub(crate) fn run_batch(
     ctx: &mut EditCtx<'_>,
 ) -> HandlerResult {
     let registry = ctx.site.registry;
+    if args.steps.iter().any(|step| is_held(ctx, &step.args)) {
+        // An undo or a redo of a document of a step goes on: the whole batch waits for its end.
+        ctx.again();
+        return Ok(Applied::Done);
+    }
     let batch = BatchId(registry.counters.groups.fetch_add(1, Ordering::Relaxed) + 1);
     let scope = StepScope {
         group: StepGroup::Batch(batch),
@@ -636,6 +642,10 @@ fn run_step(
             .cloned()
             .ok_or_else(|| dangling("the pointer names nothing in the result cited"))
     })?;
+    if is_held(ctx, &text) {
+        // Named by the result of a step before, when the batch can wait no more.
+        return Err(crate::history::sliced());
+    }
     let args = crate::gate::read_args(decl, &text)?;
     let mut result = (decl
         .result
@@ -689,6 +699,7 @@ fn run_step(
             };
             let applied = handler(args.as_ref(), result.as_mut(), &mut inner);
             if inner.again {
+                put_back(ctx)?;
                 return Err(built(
                     codes::INVALID_ARGUMENTS,
                     format!(
@@ -706,6 +717,46 @@ fn run_step(
     }
     let value = serde_json::to_value(ValueToSerde(result.as_ref())).unwrap_or(Value::Null);
     Ok((applied, value))
+}
+
+/// Whether another call undoes or redoes, over several boundaries, a document the text of
+/// arguments `args` names, or one of the group it names. The text is read only during such a call.
+fn is_held(ctx: &mut EditCtx<'_>, args: &str) -> bool {
+    let by = ctx.scope.invocation;
+    let Some(store) = ctx.steps.store().filter(|store| store.has_cuts()) else {
+        return false;
+    };
+    let Ok(args) = serde_json::from_str::<Value>(args) else {
+        return false;
+    };
+    let document = args
+        .get("document")
+        .and_then(Value::as_str)
+        .and_then(|text| DocumentId::parse(text).ok());
+    let group = args.get("group").and_then(Value::as_u64);
+    store.holds_from(by, document, group)
+}
+
+/// Puts back what a step of a batch that goes on over several boundaries undid or redid before
+/// it is refused: its documents are as before it, and free.
+fn put_back(ctx: &mut EditCtx<'_>) -> Result<(), CommandError> {
+    let (by, tick) = (ctx.scope.invocation, ctx.site.tick);
+    let EditCtx {
+        site, world, steps, ..
+    } = ctx;
+    let Some(store) = steps.store().filter(|store| store.has_cuts()) else {
+        return Ok(());
+    };
+    let (failed, changed) = with_resource_mut::<OpenDocuments, _>(&mut **world, |documents| {
+        let failed = store.put_back(by, documents, tick).err();
+        let changed = failed
+            .as_ref()
+            .map_or_else(Vec::new, |failed| documents.revisions_of(&failed.changed()));
+        (failed, changed)
+    })?;
+    site.registry
+        .history_changed(site.track, tick, by, &changed);
+    failed.map_or(Ok(()), |failed| Err(failed.said()))
 }
 
 /// The refusal of a reference to a step that gave no result before this one.
