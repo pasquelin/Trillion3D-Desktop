@@ -44,7 +44,7 @@ t3dd_base::error_codes! {
     pub LIMIT_EXCEEDED = "command.limit_exceeded";
     /// An error of input or output.
     pub IO_FAILED = "command.io_failed";
-    /// A file of the project written through a link whose target, once resolved, lies out of
+    /// A file of the project written or removed through a link whose target, once resolved, lies out of
     /// the folder of the project: refused before any effect, the link and its target said.
     pub LINK_OUTSIDE_PROJECT = "command.link_outside_project";
     /// A path setting is not text (UTF-8): refused when the setting is written.

@@ -1779,14 +1779,16 @@ pub struct RemovedFiles {
 /// synced per `persist.sync`, and only then removed: cut, a removal leaves the file and its
 /// copy, never the file gone without its copy. The oldest copies past `persist.backups_kept`
 /// go once every file is removed. A path that holds no file is passed over; a path given twice
-/// is removed once. A removal that keeps no copy (`keeps_copies` false) leaves none, and touches
-/// none kept before. A removal that fails on the way, the sync of a folder included, puts back
+/// is removed once. A file of the project that leads out of the folder of the project by a link
+/// is refused before any effect (`command.link_outside_project`). A removal that keeps no copy
+/// (`keeps_copies` false) leaves none, and touches none kept before. A removal that fails on the way, the sync of a folder included, puts back
 /// what it removed; the error names each file it could not put back, with its kept copy.
 pub fn remove_files(
     storage: &mut StorageCalls<'_>,
     paths: &[&StoragePath],
     options: &PersistOptions,
 ) -> Result<RemovedFiles, CommandError> {
+    within_project(storage, paths.iter().copied())?;
     let sync = options.sync == PersistSync::Full;
     let (resumed, unreadable_records) = settle_interrupted(storage, paths, options)?;
     let mut removed = RemovedFiles {
@@ -1956,7 +1958,7 @@ pub fn replace_files(
     options: &PersistOptions,
 ) -> Result<WrittenFiles, CommandError> {
     written_once(files)?;
-    within_project(storage, files)?;
+    within_project(storage, files.iter().map(|file| file.path))?;
     if !options.keeps_copies {
         let [file] = files else {
             return Err(built(
@@ -2189,21 +2191,25 @@ fn erase_failed_temporary(
     }
 }
 
-/// The refusal of a write of `files` when a file of the project is a link, or lies in a folder
-/// that is one, whose target is out of the folder of the project (`command.link_outside_project`):
-/// asked before any effect, so nothing is touched. A project received from elsewhere may hold a
-/// link to a file of the person; the files of the other roots are not asked.
-fn within_project(storage: &StorageCalls<'_>, files: &[FileWrite<'_>]) -> Result<(), CommandError> {
-    for file in files
-        .iter()
-        .filter(|file| file.path.root == StorageRoot::Project)
+/// The refusal of a write or a removal of `paths` when a file of the project is a link, or lies in
+/// a folder that is one, whose target is out of the folder of the project
+/// (`command.link_outside_project`): asked before any effect, so nothing is touched. A project
+/// received from elsewhere may hold a link to a file of the person; the files of the other roots
+/// are not asked.
+fn within_project<'p>(
+    storage: &StorageCalls<'_>,
+    paths: impl IntoIterator<Item = &'p StoragePath>,
+) -> Result<(), CommandError> {
+    for path in paths
+        .into_iter()
+        .filter(|path| path.root == StorageRoot::Project)
     {
-        if let Some(place) = storage.link_out_of_project(file.path).map_err(io)? {
+        if let Some(place) = storage.link_out_of_project(path).map_err(io)? {
             return Err(built(
                 codes::LINK_OUTSIDE_PROJECT,
                 format!(
-                    "{} leads by a link to {place}, out of the folder of the project: a write never leaves the project by a link, and nothing is written",
-                    file.path.to_text()
+                    "{} leads by a link to {place}, out of the folder of the project: a file is never written or removed out of the project by a link, and nothing is touched",
+                    path.to_text()
                 ),
             ));
         }
@@ -4990,6 +4996,37 @@ mod tests {
         }];
         replace_files(&mut calls, &write, &options(PersistSync::None, None))?;
         assert_eq!(std::fs::read(away.join("target.toml"))?, b"four");
+        Ok(())
+    }
+
+    /// A removal of a file of the project that lies in a folder that is a link out of the folder
+    /// of the project is refused before any effect (`command.link_outside_project`): the file out
+    /// of the project stays, no copy is kept. Fault seen failing: the removal copied the file of
+    /// the person into the kept copies, then removed it.
+    #[cfg(unix)]
+    #[test]
+    fn a_removal_never_leaves_the_project_by_a_link() -> Outcome {
+        let folder = TestFolder::new("t3dd-persist-link-removal");
+        let (project, away) = (folder.path().join("project"), folder.path().join("away"));
+        for made in [&project, &away] {
+            std::fs::create_dir_all(made)?;
+        }
+        std::fs::write(away.join("mine.toml"), b"mine")?;
+        std::os::unix::fs::symlink(&away, project.join("profiles"))?;
+        let backup = folder.path().join("backup");
+        let storage = NativeFiles::new(vec![
+            (StorageRoot::Project, project),
+            (StorageRoot::Backup, backup.clone()),
+        ]);
+        let mut calls = StorageCalls::immediate(&storage);
+        let file = path("profiles/mine.toml")?;
+        let refused = remove_files(&mut calls, &[&file], &options(PersistSync::Full, None))
+            .err()
+            .ok_or("refused")?;
+        assert_eq!(refused.code(), codes::LINK_OUTSIDE_PROJECT);
+        assert!(refused.to_string().contains(&file.to_text()), "{refused}");
+        assert_eq!(std::fs::read(away.join("mine.toml"))?, b"mine");
+        assert!(!backup.exists(), "nothing kept, no record");
         Ok(())
     }
 
