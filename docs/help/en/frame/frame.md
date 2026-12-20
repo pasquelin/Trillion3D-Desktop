@@ -589,10 +589,18 @@ the copy of the index of its steps (a few numbers, never a record).
 
 ## Giving memory back
 
-A track gives memory back only at a lot of service whose demand carries a trim. Today one
-asks it: a trim of the modules that stopped before its end, taken again at the next lot of
-service. The command `memory.trim` will ask it too, once it is written. A trim never runs in a
-step or an image, and never on the thread of the loop: everything below runs on a worker.
+A track gives memory back only at a lot of service that trims. Today two things ask it: a trim of
+the modules that stopped before its end, taken again at the next lot of service, and a peak of
+publication gone (below), which trims what the publication keeps and nothing of the world. The
+command `memory.trim` will ask it too, once it is written. A trim never runs in a
+step or an image. What a track keeps is trimmed on a worker, never on the thread of the loop. Only the
+empty packages of the slot consumers and the lanes they share are brought down on that thread, between
+two images. A background worker frees their memory too, and that of the reserve of a consumer that
+leaves. When its queue is full, the loop frees it and the journal says so.
+
+The steps of the track wait for its lot of service. That lot only sets the buffers of the publication
+aside: a background worker frees them, so that no step waits for the system to take them back. The
+stores and the world are still freed in the lot itself, when the trim asks them.
 
 - **The stores of its world.** A graph of service compiled for the world of the track
   (`ServiceTemplate::for_world`, as the graphs of the modules are) holds one node per store of
@@ -619,7 +627,8 @@ step or an image, and never on the thread of the loop: everything below runs on 
     and makes again at that room the lanes the slot keeps. With the default, that is the power of
     two above the need: a step that publishes a few more records than the last lot raises
     nothing. At 500, each lane keeps the power of two above half its need.
-  - The lanes of the channels of the modules keep that share of their own need.
+  - The lanes of the channels of the modules go through the reserve too, each channel by its own
+    need: the most values its writers reserved a case for.
   - A second trim before a lot uses the slot again gives nothing more at the same share, and
     down to the lower share of what the first kept when you lowered it. A slot whose last lot
     played no step (a lot refused, or failed before its first step) has no need measured: its
@@ -637,21 +646,59 @@ step or an image, and never on the thread of the loop: everything below runs on 
   each slot keeps; empty, its rule `auto`, it is the steps a slot holds at most less one
   (`frame.pipeline.max_pending_ticks` − 1), so that no backlog allocates. When a step publishes
   more than the room, it also makes the lanes of one step for every slot of the ring, so that a
-  slot that was away then allocates nothing when a late image makes a step take it. One limit
-  stands: the reserve covers one deepest backlog, so several deep backlogs in a row, in different
-  slots, may still make lanes in a step. Its memory is
-  about `max_pending_ticks − 1` times, plus once per slot of the ring, the largest step published
-  since the last trim, rounded up to a power of two: for a peak of a million entities published
-  (64 bytes each) and a 16-step index, about 1 GB, plus 64 MB per slot of the ring. Lower it when your worlds publish many entities: a backlog deeper than it then
-  makes its lanes in the step. The trim brings the reserve down with the slots it trims, never
-  in a step. The lanes the consumers' packages are given are counted under the memory account
-  `frame.consumer_lanes`; those of the publication under `frame.publish`.
+  slot that was away then allocates nothing when a late image makes a step take it. Several deep
+  backlogs in a row allocate nothing either:
+  - The reserve holds those steps of lanes for every backlog the ring may hold at once: one without
+    a stage; two when every stage shows every step (one waits, one is read); one per slot of the
+    ring when a stage may skip steps.
+  - The lanes of a backlog already read go back to the reserve when the next lot of steps starts.
+  - The channels the modules write have a reserve of the same kind, one per channel. After a stage
+    is added, the next step makes its added lanes, once.
+  - **Its memory** is about `(max_pending_ticks − 1) × backlogs + slots` times the largest step
+    published since the last trim, rounded up to a power of two. For a million entities published at
+    each step (64 bytes each), a 16-step index and 3 slots, that is about 2.1 GB when every stage
+    shows every step, and 3.1 GB when a stage may skip. These figures are computed, not measured.
+    The first stage, the phase master, shows every step; a stage added after it may skip by default.
+  - Nothing is taken at the start: a step that publishes more than every step before takes the
+    memory for its size. Opening a scene publishes its whole world in one step, so a large scene
+    takes the reserve of its whole world too, and gives it back by itself once the peak is gone.
+  - Lower `frame.publish.reserve_ticks` when your worlds publish many entities: a backlog deeper
+    than it then makes its lanes in the step.
+
+  The trim brings the reserve down with the slots it trims, never in a step. The lanes the
+  consumers' packages are given are counted under the memory account `frame.consumer_lanes`; those
+  of the publication under `frame.publish`.
+- **After a peak**, such as the opening of a scene, the memory goes back by itself. The loop watches
+  the steps by windows of `frame.publish.peak_release_ms` (10 000 by default). At the end of a
+  window, it compares the memory the publication keeps with what the largest step of that window
+  needs:
+  - When the need is at most `frame.publish.peak_release_permille` thousandths of what is kept (250
+    by default), and at least `frame.publish.peak_release_min_bytes` would go back (16 MiB by
+    default), one lot of service brings the reserve down to the largest step of the window.
+  - Otherwise nothing is given back, and another window opens. A load that comes back within a
+    window keeps its memory: no trim at its troughs, nothing made at its peaks.
+  - The memory goes back between one and two windows after the peak. A track where nothing moves any
+    more gives it back too: the loop wakes once, at the end of the window.
+  - A slot that an image still read during the trim gives its lanes back at a later window, once the
+    track writes in it again. While nothing moves, a slot an image still holds keeps its lanes.
+  - No step allocates while the load stays under the room kept. When a load of the size of the
+    peak comes back later, the step that brings it takes the memory again, once.
+  - The three settings `frame.publish.peak_release_*` are read when a window opens: a change takes
+    effect at the next window.
+  - Leave `frame.publish.peak_release_ms` empty to never give it back by itself. Lower it to free
+    memory sooner; raise it when your peaks come back at longer intervals.
 - **The reserves of the slot consumers** are not trimmed: they live with the stage, which only
   the head of an image reaches. A reserve holds at most the packages of the images in flight its
   consumer said, plus `frame.consumers.reserve_growth_max_images` images (4 by default, the
   margin included), times the slots an image takes, each of the size of the last lots; past that
-  bound its slots are lent, never held. Its vectors go back to the slots at the next images, where
-  the trim reaches them. `frame.consumer.list` shows the bytes each reserve holds.
+  bound its slots are lent, never held. Its packages share the lanes of one deep backlog (15 steps
+  for a 16-step index, about 1 GB for a million entities published at each step): while images in
+  flight hold them, the next deep slot is lent too, and nothing is allocated. These shared lanes come
+  down at the point of service of the stage, after a trim of the track or when you lower
+  `frame.publish.reserve_ticks`. A consumer that follows several tracks keeps the lanes the
+  largest of them asks, and comes down when that one does or is removed. Its vectors
+  go back to the slots at the next images, where the trim reaches them. `frame.consumer.list` shows
+  the bytes each reserve holds.
 
 The journal says, at each trim, what the stores, the world and the free slots gave back, and,
 apart, the bytes the reserve of lanes gave back and those it made again at its room: the total it

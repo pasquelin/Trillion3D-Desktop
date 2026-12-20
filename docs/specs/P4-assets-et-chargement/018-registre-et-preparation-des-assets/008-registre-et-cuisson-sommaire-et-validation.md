@@ -11,8 +11,8 @@
 
 Sources de ce design, lues le 2026-12-18 : la spec et les six études ci-dessus en entier ; les
 décisions DEC-145, DEC-167, DEC-295, DEC-298, DEC-313, DEC-323, DEC-327 à DEC-329, DEC-331,
-DEC-332, DEC-334, DEC-336, DEC-338, DEC-342 (précision sur `AssetHandle`) et DEC-344 (C et C++ par `cc`, astc-encoder épinglé au commit du RDO, HDR en BC6H et ASTC HDR, programme de cuisson actif 30 min, `compress_to` fourni par 017) (`docs/regles/13-decisions.md`, texte de DEC-323 et suivantes dans
-`docs/regles/14-decisions-texte-complet.md`) ; les règles `docs/regles/02` à `05` et `07` à `11` ; les
+DEC-332, DEC-334, DEC-336, DEC-338, DEC-342 (précision sur `AssetHandle`) et DEC-344 (C et C++ par `cc`, astc-encoder épinglé au commit du RDO, HDR en BC6H et ASTC HDR, programme de cuisson actif 30 min, `compress_to` fourni par 017) (« Choix du mainteneur » des specs, texte de DEC-323 et suivantes dans
+les specs) ; les règles `docs/regles/02` à `05` et `07` à `11` ; les
 designs ci-dessus, aux sections citées dans la partie 009 ; les manifestes vides de
 `crates/t3dd_asset`, `crates/t3dd_cook`, `crates/t3dd_import` ; le code de `ContentHash`
 (`crates/t3dd_collections/src/content_hash.rs`) et d'`AssetId` (`crates/t3dd_base/src/id.rs`) ;

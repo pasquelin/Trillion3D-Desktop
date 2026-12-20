@@ -139,14 +139,28 @@ pub(crate) fn fits(
 }
 
 /// The cuts of the border of `tape`: those it holds before its first command that serves a
-/// sort of pass.
+/// sort of pass. The opening of a render pass is passed even when it clears: the cuts recorded
+/// between it and the first draw order the whole pass, its clears included ([`RenderCuts`]); one
+/// that holds back no render pass is there for the passes after, not for its border.
+///
+/// [`RenderCuts`]: crate::tape::cut::RenderCuts
 fn border_cuts(tape: &CommandTape) -> impl Iterator<Item = SyncCut> + '_ {
     tape.read()
-        .take_while(|&(opcode, words)| {
-            opcode == Opcode::Cuts || command_kinds(opcode, words).0 == PassKinds::NONE
+        .scan(false, |inside, (opcode, words)| {
+            *inside |= opcode == Opcode::BeginRender;
+            (matches!(opcode, Opcode::Cuts | Opcode::BeginRender)
+                || command_kinds(opcode, words).0 == PassKinds::NONE)
+                .then_some((*inside, opcode, words))
         })
-        .filter(|&(opcode, _)| opcode == Opcode::Cuts)
-        .flat_map(|(_, words)| read_cuts(words))
+        .filter(|&(_, opcode, _)| opcode == Opcode::Cuts)
+        .flat_map(|(inside, _, words)| {
+            read_cuts(words).filter(move |cut| match cut {
+                SyncCut::Stages { after, .. } => {
+                    !inside || PassKinds::of_stages(*after).contains(PassKinds::RENDER)
+                }
+                _ => true,
+            })
+        })
 }
 
 /// The stages a cut at the head of a tape holds back, by the bits of the sorts of its mark: the

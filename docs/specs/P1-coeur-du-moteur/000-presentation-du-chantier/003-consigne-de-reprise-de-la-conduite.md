@@ -15,7 +15,7 @@ de cette page sont relatifs à la racine du dépôt ; les chemins locaux de la m
 de l'app de référence, Trillion3D) sont dans `.ue-ref/chemins.md`, non versionné. Le mainteneur est Alban.
 
 **Avant toute action, lis dans cet ordre :** `CLAUDE.md`, `AGENTS.md`, `docs/specs/A-FAIRE-DANS-L-ORDRE.md`,
-`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/001-chantier-coeur.md`, `docs/regles/12-lancer-les-agents.md`, `docs/regles/13-decisions.md` (jusqu'à
+`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/001-chantier-coeur.md`, `docs/regles/12-lancer-les-agents.md`, « Choix du mainteneur » des specs (jusqu'à
 DEC-106). Ces règles l'emportent sur cette page. Les plus importantes, à ne jamais enfreindre :
 
 - **Les portes sont au mainteneur.** Tu n'écris jamais `Statut : VALIDÉ` ni rien dans un
@@ -193,7 +193,7 @@ fois) refusé par l'auteur, mesure à l'appui (~1 s par lancement) : accepté.
 
 ## 3. Les réponses du mainteneur (2026-11-17), à écrire dans le dépôt
 
-Rien de ceci n'est encore dans le dépôt. **Ajoute à `docs/regles/13-decisions.md` une décision
+Rien de ceci n'est encore dans le dépôt. **Ajoute à « Choix du mainteneur » des specs une décision
 par sujet, à partir de DEC-107**, au format des précédentes (décision en gras, citation du
 mainteneur, portée, fichiers touchés). Puis fais amender les designs concernés par leur
 architecte (`architecte`, opus) — un design `SOUMIS` qui change repasse sous ta relecture et

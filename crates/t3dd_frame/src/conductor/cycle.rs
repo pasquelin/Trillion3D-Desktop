@@ -40,6 +40,7 @@ use super::output::{
     FrameLoad, FrameLoadCell, ImageGroup, ImageReason, ImageReport, ImageRequest, OutputId,
     OutputRedraw, OutputStage,
 };
+use super::peak::PeakWatch;
 use super::port::{FrameCompletionPort, LotKind, LotKinds, Returned, RunEndHook};
 use super::request::ImageRequestHandle;
 use super::service::{RunOwner, ServiceBundle, ServiceDemand, ServiceSource};
@@ -62,7 +63,7 @@ use crate::idle::{
     wakes_with_images,
 };
 use crate::pacing::{PacingMarker, PacingMarkers, PresentationClock};
-use crate::publish::{ConsumerTracks, PublishCursor};
+use crate::publish::{ConsumerTracks, FreeTask, GoneLanes, PublishCursor};
 use crate::ring::{FrameRing, FrameSlot, RingOrder, SkippedRun};
 use crate::service::{BornTrack, ServiceGraph, ServiceHook};
 use crate::settings::{
@@ -314,6 +315,8 @@ struct TrackEntry {
     finish_due: bool,
     /// What a hold of its group asks of it (`hold::MemberHold`); empty without a group.
     group: MemberHold,
+    /// The watch of the memory its publication keeps after a peak.
+    peak: PeakWatch,
 }
 
 impl TrackEntry {
@@ -332,13 +335,15 @@ impl TrackEntry {
         }
     }
 
-    /// A lot of service that trims leaves with `lot`: the free slots lent to it, the nodes of the
-    /// trim of the stores present and the request of the world raised. On the thread of the
-    /// conductor: exchanges of lists and stores of flags, nothing allocated nor given back.
-    fn begin_trim(&mut self, lot: &mut TrackLot) {
+    /// A lot of service that trims leaves with `lot`: the free slots lent to it and, when it trims
+    /// the world too (`whole`), the nodes of the trim of the stores present and the request of the
+    /// world raised; asked by a peak of publication gone, the lot says so to node S5. On the
+    /// thread of the conductor: exchanges of lists and stores of flags, nothing allocated nor given back.
+    fn begin_trim(&mut self, lot: &mut TrackLot, whole: bool) {
+        lot.service.after_peak = self.peak.due();
         self.ring
             .lend_free(&mut lot.service.trim_slots, &mut lot.reserves);
-        if let Some(nodes) = self.trim_nodes.as_ref() {
+        if let Some(nodes) = self.trim_nodes.as_ref().filter(|_| whole) {
             nodes.set_present();
             lot.world.set_trim_requested(true);
         }
@@ -347,7 +352,9 @@ impl TrackEntry {
 
     /// The lot that trimmed came back, or was refused: the slots free again, the nodes of the
     /// stores absent and the request of the world let down. Nothing for a lot that did not trim.
-    fn end_trim(&mut self, lot: &mut TrackLot) {
+    /// Back at the instant `back`, none when it was refused, which leaves the trim after a peak
+    /// asked.
+    fn end_trim(&mut self, lot: &mut TrackLot, back: Option<Nanos>) {
         if !core::mem::take(&mut self.trimming) {
             return;
         }
@@ -356,6 +363,12 @@ impl TrackEntry {
             nodes.set_absent();
         }
         lot.world.set_trim_requested(false);
+        // Node S5 let the flag down: raised still, the lot never reached it.
+        let reached = !core::mem::take(&mut lot.service.after_peak);
+        if let Some(now) = back.filter(|_| self.peak.due()) {
+            self.peak
+                .came_back(reached, &mut lot.reserves, &lot.world, now);
+        }
     }
 }
 
@@ -378,6 +391,8 @@ struct StageEntry {
     /// A lease of a consumer dropped while its image was out: its consumers are looked at again
     /// once its image is home, and only then.
     consumers_leaving: bool,
+    /// A track was removed since its consumers last forgot those gone: done once its image is home.
+    tracks_gone: bool,
     /// The rank of the entry of its group of images, if it has one.
     group: Option<u16>,
     carrier: Option<Box<dyn RunInput>>,
@@ -796,6 +811,8 @@ struct ServiceReasons {
     retry: bool,
     /// A measure of the costs of the propagation its world had not taken.
     costs_stale: bool,
+    /// The memory of a peak of publication to give back.
+    after_peak: bool,
     /// Rings of the history not of the reserve in force (`docs/design/frame.md` amendment 67
     /// point 8).
     history_stale: bool,
@@ -1314,15 +1331,17 @@ fn steps_room(tracks: &TrackTable) -> usize {
 /// Takes the consumer at `at` out of `input` (`ConsumerHall::take_out`), says why when `end`
 /// names it (`frame.consumer_removed` `{output, consumer, generation, cause}`; none for a
 /// consumer never said added), and lets it fall here, on the conductor's thread, waiting for
-/// nothing. Off the image.
+/// nothing; the memory of its reserve is left in `gone`, for a worker of the background. Off the
+/// image.
 fn take_out_consumer(
     hall: &mut ConsumerHall,
     board: &OutputBoard,
     input: &mut ImageInput,
     at: usize,
     end: Option<ConsumerEnd>,
+    gone: &mut GoneLanes,
 ) {
-    let Some(entry) = hall.take_out(board.consumers(), input, at) else {
+    let Some(entry) = hall.take_out(board.consumers(), input, at, gone) else {
         return;
     };
     let Some(end) = end else {
@@ -1467,6 +1486,44 @@ fn fail_wait_after(first: NanoDuration, most: NanoDuration, failures: u32) -> Na
         .checked_pow(failures.saturating_sub(1))
         .unwrap_or(u64::MAX);
     NanoDuration(first.0.saturating_mul(growth)).min(most)
+}
+
+/// Lets `what` fall on a worker of the background, never on the thread of the conductor: how long
+/// the system takes to take its memory back follows its size. Off the steady state.
+///
+/// # Errors
+///
+/// The background refused the task: `what` fell here.
+fn drop_apart(scheduler: &Scheduler, what: impl Send + 'static) -> Result<(), TaskError> {
+    post_apart(scheduler, Box::new(move |_context| drop(what)))
+}
+
+/// Posts `body`, made already, to the background. Nothing allocated.
+///
+/// # Errors
+///
+/// The background refused the task: what `body` held fell here.
+fn post_apart(scheduler: &Scheduler, body: FreeTask) -> Result<(), TaskError> {
+    scheduler
+        .spawn_boxed(Band::Service, TaskTraits::default(), body)
+        .map(drop)
+}
+
+/// Posts the task `gone` that frees buffers given up (`GoneLanes::into_task`); one test when there
+/// is none.
+fn free_lanes_apart(scheduler: &Scheduler, gone: Option<FreeTask>) {
+    let Some(body) = gone else {
+        return;
+    };
+    if let Err(refused) = post_apart(scheduler, body) {
+        // Said, never hidden.
+        t3dd_journal::journal!(
+            warn,
+            crate::CHANNEL,
+            "the memory a publication gave back was freed on the conductor: the background refused it ({})",
+            refused.code().as_str()
+        );
+    }
 }
 
 /// `frame.service.fail_retry_ms` and `frame.service.fail_retry_max_ms` as the copies of `world`
@@ -3013,6 +3070,7 @@ impl FrameConductor {
             hold: None,
             finish_due: false,
             group: MemberHold::default(),
+            peak: PeakWatch::default(),
         };
         // The views already there wait for its first, complete, publication: kept for them.
         recount_runs(&mut entry, &self.ring_stages, self.ring_order);
@@ -3318,6 +3376,7 @@ impl FrameConductor {
             generation,
             leaving: false,
             consumers_leaving: false,
+            tracks_gone: false,
             group,
             stage,
             carrier: Some(Box::new(input)),
@@ -3622,9 +3681,11 @@ impl FrameConductor {
     /// short and each channel presented late that overflowed grows, for every stage whose image
     /// is home; what touches a stage whose image is out waits for its return. Off the steady
     /// state: a consumer inscribed or a reserve grown allocates; a cycle without news never comes
-    /// here.
-    fn apply_consumer_news(&mut self) {
+    /// here. The buffers the reserves give up as they come down are freed by a worker of the
+    /// background, never on this thread.
+    fn apply_consumer_news(&mut self, scheduler: &Scheduler) {
         self.consumer_news = false;
+        let mut gone = GoneLanes::default();
         let board = self.board.clone();
         let desk = board.consumers();
         let leaving = desk.take_leaving();
@@ -3648,10 +3709,16 @@ impl FrameConductor {
                             input,
                             at,
                             Some(ConsumerEnd::LeaseDropped),
+                            &mut gone,
                         );
                     } else {
                         at += 1;
                     }
+                }
+            }
+            if core::mem::take(&mut stage.tracks_gone) {
+                for entry in &mut input.consumers {
+                    entry.keep_tracks(&|track| self.tracks.get(track).is_some());
                 }
             }
             // A reserve short grows by the margin, one image at least (a margin of 0 asks none at
@@ -3671,6 +3738,7 @@ impl FrameConductor {
                         )
                     });
                     entry.grow(if short { margin } else { 0 }, steps, most);
+                    entry.take_gone(&mut gone);
                 }
             }
             if growth.is_some() {
@@ -3686,8 +3754,9 @@ impl FrameConductor {
             .into_iter()
             .chain(core::iter::from_fn(|| desk.desk.next()))
         {
-            self.apply_consumer_request(case, request, steps);
+            self.apply_consumer_request(case, request, steps, &mut gone);
         }
+        free_lanes_apart(scheduler, gone.into_task());
     }
 
     /// Applies one request of inscription (`apply_consumer_news`): dropped when its lease
@@ -3696,7 +3765,13 @@ impl FrameConductor {
     /// `ConsumerHall::inscribe`. Inscribed, each track it follows that published opens a run of
     /// publications for it with a complete one at its next lot (amendment 55 point 7), and
     /// `frame.consumer_added` says it. Off the steady state.
-    fn apply_consumer_request(&mut self, case: u16, request: ConsumerRequest, steps: usize) {
+    fn apply_consumer_request(
+        &mut self,
+        case: u16,
+        request: ConsumerRequest,
+        steps: usize,
+        gone: &mut GoneLanes,
+    ) {
         let board = self.board.clone();
         let desk = board.consumers();
         if desk.desk.cancelled_given_back(case) {
@@ -3734,7 +3809,7 @@ impl FrameConductor {
                         .and_then(|stage| image_input(&mut stage.carrier))
                         && let Some(at) = input.consumers.len().checked_sub(1)
                     {
-                        take_out_consumer(&mut self.consumer_hall, &board, input, at, None);
+                        take_out_consumer(&mut self.consumer_hall, &board, input, at, None, gone);
                     }
                     return;
                 }
@@ -3872,7 +3947,8 @@ impl FrameConductor {
                 self.drop_a_spare();
             }
             self.drop_a_spare();
-            // Its consumers leave with it, each said, and fall here.
+            // Its consumers leave with it, each said, and fall here, but the memory of their reserves.
+            let mut gone = GoneLanes::default();
             while !input.consumers.is_empty() {
                 let last = input.consumers.len() - 1;
                 take_out_consumer(
@@ -3881,8 +3957,10 @@ impl FrameConductor {
                     input,
                     last,
                     Some(ConsumerEnd::StageRemoved),
+                    &mut gone,
                 );
             }
+            free_lanes_apart(scheduler, gone.into_task());
         }
         drop(carrier);
         self.copies_removed(name);
@@ -4813,7 +4891,7 @@ impl FrameConductor {
             // Consumers asked or left, reserves short, channels presented late overflowed:
             // applied between two cycles, each stage whose image is home (`frame.md` amendment 55
             // point 2 (c)). A cycle without news reads one flag.
-            self.apply_consumer_news();
+            self.apply_consumer_news(scheduler);
         }
         // A channel whose writers lost values, said between two cycles (`frame.md` amendment 57
         // point 6 (c)). One word read per cycle while nothing was lost.
@@ -5236,6 +5314,11 @@ impl FrameConductor {
         let _gone = self.tracks.remove(track);
         self.removed.push(track);
         self.vacated.push(track);
+        // The consumers keep no memory for it.
+        for stage in self.stages.iter_mut().flatten() {
+            stage.tracks_gone = true;
+        }
+        self.consumer_news = true;
         self.touched.track(track);
         self.lockstep_recount = true;
         self.period_stale = true;
@@ -5247,11 +5330,7 @@ impl FrameConductor {
             more,
             entry,
         };
-        if let Err(refused) = scheduler.spawn_boxed(
-            Band::Service,
-            TaskTraits::default(),
-            Box::new(move |_context| drop(departed)),
-        ) {
+        if let Err(refused) = drop_apart(scheduler, departed) {
             // The world fell with the task refused, here, its calls answered: said, never hidden.
             t3dd_journal::journal!(
                 warn,
@@ -5569,6 +5648,7 @@ impl FrameConductor {
         // The waits after a failure, as the copies of its world say them: read only then.
         let fail_retry = failed.then(|| fail_retry_of(&lot.world));
         let progress = lot.service.progress;
+        free_lanes_apart(scheduler, lot.service.gone.take());
         let mut bundle = lot.service.bundle.take();
         let step_graph = lot.service.next_step_graph.take();
         let graph = lot.service.next_service_graph.take();
@@ -5650,7 +5730,7 @@ impl FrameConductor {
         // waits for its slots at home; its nodes of the stores absent again and the request of
         // the world let down, whether the lot ended or failed (`ecs.md` amendment 31 point 31
         // (c)), before a new graph of service is installed.
-        entry.end_trim(lot);
+        entry.end_trim(lot, Some(now));
         // The base a lot reached is the base of the next, of steps or of service (§3.6).
         entry.version_base = back.report.version_base_end;
         // A stage added while the lot was out: its steps per image now, as a track at home took
@@ -6122,6 +6202,7 @@ impl FrameConductor {
             asked,
             retry,
             costs_stale,
+            after_peak,
             history_stale,
             refused,
             returns_half,
@@ -6130,13 +6211,14 @@ impl FrameConductor {
         t3dd_journal::journal!(
             warn,
             crate::CHANNEL,
-            "a lot of service of the main track did nothing: launched for the demand of bits {}, the deadline of {}, rings or clocks reloaded {}, asked by a lot {}, a retry due {}, costs to give {}, rings of the history to reserve {}, entries refused {}, returns over half {}, tracks born or removed {}; the next ones that do nothing are counted in service_lots_idle",
+            "a lot of service of the main track did nothing: launched for the demand of bits {}, the deadline of {}, rings or clocks reloaded {}, asked by a lot {}, a retry due {}, costs to give {}, the memory of a peak to give back {}, rings of the history to reserve {}, entries refused {}, returns over half {}, tracks born or removed {}; the next ones that do nothing are counted in service_lots_idle",
             demand.bits(),
             due.unwrap_or("none"),
             reloaded,
             asked,
             retry,
             costs_stale,
+            after_peak,
             history_stale,
             refused,
             returns_half,
@@ -6541,6 +6623,7 @@ impl FrameConductor {
         }
         // Requests of consumers, or leases dropped, waited for this image.
         self.consumer_news |= stage.consumers_leaving
+            || stage.tracks_gone
             || self
                 .consumer_hall
                 .waiting
@@ -6848,13 +6931,18 @@ impl FrameConductor {
                 (retry_at, fail_wait),
                 home,
                 global,
-                checks,
+                (checks, after_peak),
             )) = entry_in(&mut self.entries, track)
                 .filter(|entry| {
                     entry.flight.is_none() && entry.carrier.is_some() && !entry.removing
                 })
                 .map(|entry| {
-                    let lot = track_lot(&mut entry.carrier);
+                    let mut lot = track_lot(&mut entry.carrier);
+                    let slots = entry.ring.slots();
+                    let after_peak = lot.as_deref_mut().is_some_and(|lot| {
+                        let watched = (&lot.world, slots);
+                        entry.peak.asks(&mut lot.reserves, watched, now)
+                    });
                     let global = reads_global
                         && lot
                             .as_deref()
@@ -6873,7 +6961,7 @@ impl FrameConductor {
                         (entry.retry_at, entry.fail_wait),
                         home,
                         global,
-                        entry.group.checks,
+                        (entry.group.checks, after_peak),
                     )
                 })
             else {
@@ -6905,7 +6993,7 @@ impl FrameConductor {
                 .lot
                 .map_or((false, false), |lot| (lot.wants_service, lot.wait_retry));
             let retry = retries && !retry_at.is_some_and(|retry| retry.holds(now));
-            let wants = costs_stale || history_stale || asks || retry;
+            let wants = costs_stale || history_stale || asks || retry || after_peak;
             // After a lot of service that failed, none leaves before its wait, whatever asks
             // for it, but the values of tracks removed, which the registry must let go: nothing
             // is held back nor counted for a lot that does not leave.
@@ -6943,6 +7031,7 @@ impl FrameConductor {
                         asked: asks,
                         retry,
                         costs_stale,
+                        after_peak,
                         history_stale,
                         refused,
                         returns_half,
@@ -7227,9 +7316,11 @@ impl FrameConductor {
         // slots of the track: node S5 gives back their room on the worker (`frame.md`
         // amendment 21 point 5); and its nodes of the trim of the stores are present, the
         // request of the world raised. In any other lot, nothing: the nodes of the stores
-        // stay absent, the scheduler ends them on the spot.
-        if demand.contains(ServiceDemand::TRIM) && lot.world.rules().facts.returns_to_system {
-            entry.begin_trim(lot);
+        // stay absent, the scheduler ends them on the spot. Asked by a peak of publication gone
+        // alone, the lot trims what the publication keeps and nothing of the world.
+        let whole = demand.contains(ServiceDemand::TRIM);
+        if (whole || entry.peak.due()) && lot.world.rules().facts.returns_to_system {
+            entry.begin_trim(lot, whole);
         }
         lot.service.bundle = Some(bundle);
         lot.service.main = main;
@@ -7295,7 +7386,7 @@ impl FrameConductor {
                 if let Some(lot) = input.as_any_mut().downcast_mut::<TrackLot>() {
                     // Retried at the next cycle: the lot still waits.
                     lot.wants_service = true;
-                    entry.end_trim(lot);
+                    entry.end_trim(lot, None);
                     entry.keep_superseded(lot);
                     lent = (lot.service.bundle.take(), lot.service.main.take());
                     group_lent = take_group_lent(lot);
@@ -7675,7 +7766,7 @@ impl FrameConductor {
             return StepsLaunch::Nothing;
         };
         lot.prepare(LotKind::Step, notify);
-        lot.reserves.follow_ring(&entry.ring);
+        lot.reserves.follow_ring(&mut entry.ring);
         tell_view(sim, entry, &mut lot.control, false);
         // The ends a hold of its group posted, in their order, for node 1 to give back.
         if finishing {
@@ -8372,6 +8463,12 @@ impl FrameConductor {
             }
             // A lot of service after one that failed: tried again once its wait is over.
             if let Some(at) = entry.fail_wait
+                && at > now
+            {
+                deadline = earlier(deadline, at);
+            }
+            // The memory of a peak, given back though nothing moves any more.
+            if let Some(at) = entry.peak.wakes_at()
                 && at > now
             {
                 deadline = earlier(deadline, at);
@@ -9907,6 +10004,31 @@ mod tests {
         let _ = conductor.cycle(&scheduler, &mut NoServices, now)?;
         drop(lease);
         let _ = conductor.close(&scheduler, &mut NoServices)?;
+        Ok(())
+    }
+
+    /// The background refuses the task that frees the buffers given up: they are freed at once, on
+    /// the thread of the conductor, and the journal says it.
+    #[test]
+    fn buffers_the_background_refuses_are_freed_and_said() -> Outcome {
+        let mut config = t3dd_tasks::SchedulerConfig::for_tests(0, 0);
+        config.attached_participants_max = 0;
+        // The fewest the setting takes.
+        config.boxed_task_slots = t3dd_tasks::Count::Set(64);
+        let scheduler = Scheduler::start(&config, &one_level_machine(TEST_CORES))?;
+        // No worker takes a task: the reserve of the tasks fills.
+        let mut posts = 0;
+        while drop_apart(&scheduler, ()).is_ok() {
+            posts += 1;
+            assert!(posts < 1_000_000, "the background refuses at last");
+        }
+        let account = t3dd_alloc::declare_account("test.frame.free_refused")?;
+        let mut gone = GoneLanes::default();
+        gone.add(&mut vec![t3dd_alloc::FrameBuffer::<u64>::new(account, 64)]);
+        assert!(account.stats().reserved_bytes > 0);
+        free_lanes_apart(&scheduler, gone.into_task());
+        assert_eq!(account.stats().reserved_bytes, 0, "freed");
+        assert_eq!(frame_lines("was freed on the conductor"), 1);
         Ok(())
     }
 

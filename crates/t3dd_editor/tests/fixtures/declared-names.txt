@@ -690,6 +690,9 @@ setting frame.pacing.markers
 setting frame.pipeline.max_pending_ticks
 setting frame.pipeline.slots
 setting frame.pipeline.trim_keep_permille
+setting frame.publish.peak_release_min_bytes
+setting frame.publish.peak_release_ms
+setting frame.publish.peak_release_permille
 setting frame.publish.probe.bytes
 setting frame.publish.probe.min_gain_permille
 setting frame.publish.probe.rounds

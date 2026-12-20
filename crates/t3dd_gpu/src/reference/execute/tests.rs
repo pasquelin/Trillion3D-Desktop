@@ -23,8 +23,8 @@ use crate::retire::tests::{buffer_desc, buffer_with, device, heap_desc, referenc
 use crate::settings::memory::{OBJECTS_LOWEST, RESOURCE_SLOTS_LOWEST, SAMPLER_SLOTS_LOWEST};
 use crate::tape::cut::{AccessMask, StageMask};
 use crate::tape::format::{
-    BufferCopy, BufferRange, BufferRef, BufferTexels, ColorAttachment, DrawArgs, IndirectBatch,
-    RenderPassDesc, StoreAction, TextureCopy, TextureRegion,
+    BufferCopy, BufferRange, BufferRef, BufferTexels, ColorAttachment, DRAW_ARGS_BYTES, DrawArgs,
+    IndirectBatch, RenderPassDesc, StoreAction, TextureCopy, TextureRegion,
 };
 use crate::tape::kept::KeptTape;
 use crate::tape::kept::tests::resubmit;
@@ -34,6 +34,8 @@ use crate::tape::recorder::{DeclaredAccess, PassHeader, PassRegion};
 const DEADLINE: Duration = Duration::from_millis(60);
 /// Fixed (test): the main native queue of the reference.
 const MAIN: NativeQueue = NativeQueue(0);
+/// Fixed (format): the step between two records of the arguments of a draw, packed.
+const DRAW_ARGS_STRIDE: u32 = t3dd_base::saturated_u32_of(DRAW_ARGS_BYTES);
 /// The header of a pass of these tests, on the main queue, region 0 of the upload ring.
 const HEADER: PassHeader<'static> = PassHeader::main(3, PassRegion::image(0));
 
@@ -465,7 +467,7 @@ fn indirect_batch_count_from_gpu() {
                 args: whole(args, 64),
                 count: whole(count, 4),
                 max_count: 2,
-                stride: 16,
+                stride: DRAW_ARGS_STRIDE,
             });
             recorder.finish()
         })
@@ -492,7 +494,7 @@ fn indirect_batch_count_from_gpu() {
                 args: whole(args, 64),
                 count: whole(count, 4),
                 max_count: 5,
-                stride: 16,
+                stride: DRAW_ARGS_STRIDE,
             });
             recorder.finish()
         })
@@ -578,7 +580,7 @@ fn a_draw_without_a_pipeline_is_skipped() {
             args: whole(args, 32),
             count: whole(count, 4),
             max_count: 2,
-            stride: 16,
+            stride: DRAW_ARGS_STRIDE,
         });
         recorder.draw_one_indirect(whole(args, 16));
     };
@@ -637,7 +639,7 @@ fn a_batch_of_draws_without_a_pipeline_is_refused_by_its_pipeline_first() {
                 },
                 count: whole(count, 4),
                 max_count: 1,
-                stride: 16,
+                stride: DRAW_ARGS_STRIDE,
             });
             recorder.finish()
         })
@@ -650,19 +652,18 @@ fn a_batch_of_draws_without_a_pipeline_is_refused_by_its_pipeline_first() {
     );
 }
 
-/// `a_cut_inside_a_render_pass_that_holds_back_its_draws_is_skipped` (spec
-/// `331-carte-graphique-metal-dessin-et-calcul` point 20): no realization writes yet a cut inside
-/// a render pass that holds back the draws left in it; the reference skips it as Metal does
-/// (`gpu.path_blocked`, `cut_inside_render_pass`), counted. A cut from the colour to the copies
-/// passes. Fault seen failing: the reference took every cut.
+/// `a_cut_inside_a_render_pass_is_encoded` (spec `331-carte-graphique-metal-dessin-et-calcul`
+/// point 20): the reference executes the draws in their order; a cut inside a render pass, whether
+/// it holds back the draws left in it or the passes after, is encoded, as Metal does. Fault seen
+/// failing: the cut that holds back the draws skipped by its path.
 #[test]
-fn a_cut_inside_a_render_pass_that_holds_back_its_draws_is_skipped() {
+fn a_cut_inside_a_render_pass_is_encoded() {
     use crate::tape::cut::SyncCut;
     let device = device(&DeviceOptions::default());
     let colors = discarded_target(&device);
     let pass = render_pass(&colors);
-    let with_cut = |after: StageMask| {
-        device
+    for after in [StageMask::COPY, StageMask::FRAGMENT] {
+        let with_cut = device
             .begin_render(&pass, &HEADER)
             .and_then(|mut recorder| {
                 recorder.cuts(&[SyncCut::Stages {
@@ -673,23 +674,95 @@ fn a_cut_inside_a_render_pass_that_holds_back_its_draws_is_skipped() {
                 }]);
                 recorder.finish()
             })
-            .unwrap_or_else(|error| panic!("a render pass: {error}"))
+            .unwrap_or_else(|error| panic!("a render pass: {error}"));
+        let report = run(&device, &[&with_cut]);
+        assert_eq!(
+            (report.commands, report.skipped),
+            (2, [0; SkipReason::COUNT]),
+            "{report:?}"
+        );
+    }
+}
+
+/// `a_draw_of_nothing_begins_no_draw_of_its_pass` (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 20): a draw of no vertex, then a cut, then a
+/// draw: the cut still orders the whole pass, its clears included, as the strict verifier reads its
+/// border, and no draw splits the pass. Fault seen failing: the draw of nothing counted as the first
+/// draw, the pass split and its clears left unordered.
+#[test]
+fn a_draw_of_nothing_begins_no_draw_of_its_pass() {
+    use crate::tape::cut::{PassKinds, SyncCut};
+    let device = device(&DeviceOptions::default());
+    let colors = discarded_target(&device);
+    let nothing = DrawArgs {
+        vertex_count: 0,
+        instance_count: 1,
+        first_vertex: 0,
+        first_instance: 0,
     };
-    let report = run(&device, &[&with_cut(StageMask::COPY)]);
-    assert_eq!(
-        (report.commands, report.skipped),
-        (2, [0; SkipReason::COUNT]),
-        "{report:?}"
-    );
-    let report = run(&device, &[&with_cut(StageMask::FRAGMENT)]);
-    assert_eq!(
-        (
+    let tape = device
+        .begin_render(&render_pass(&colors), &HEADER)
+        .and_then(|mut recorder| {
+            recorder.draw(&nothing);
+            recorder.cuts(&[SyncCut::Stages {
+                before: StageMask::COPY,
+                after: StageMask::COLOR_OUTPUT,
+                before_access: AccessMask::COPY_WRITE,
+                after_access: AccessMask::COLOR_WRITE,
+            }]);
+            recorder.draw(&DrawArgs {
+                vertex_count: 3,
+                ..nothing
+            });
+            recorder.finish()
+        })
+        .unwrap_or_else(|error| panic!("a render pass: {error}"));
+    let cuts = tape.cuts_inside();
+    assert_eq!((cuts.entry(), cuts.splits()), (PassKinds::COPY, 0));
+}
+
+/// `a_cut_left_to_the_next_tape_of_a_pass_is_said` (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 20): a cut recorded after the last draw of a
+/// tape that suspends its render pass holds back draws of the next tape, which no realization
+/// orders: it is said by its path and counted, never lost in silence; without the suspension, nothing
+/// is skipped. Fault seen failing: the cut encoded, its order lost unsaid.
+#[test]
+fn a_cut_left_to_the_next_tape_of_a_pass_is_said() {
+    use crate::tape::cut::SyncCut;
+    let device = device(&DeviceOptions::default());
+    let colors = discarded_target(&device);
+    for suspends in [false, true] {
+        let tape = device
+            .begin_render(
+                &RenderPassDesc {
+                    suspends,
+                    ..render_pass(&colors)
+                },
+                &HEADER,
+            )
+            .and_then(|mut recorder| {
+                recorder.draw(&DrawArgs {
+                    vertex_count: 3,
+                    instance_count: 1,
+                    first_vertex: 0,
+                    first_instance: 0,
+                });
+                recorder.cuts(&[SyncCut::Stages {
+                    before: StageMask::COLOR_OUTPUT,
+                    after: StageMask::FRAGMENT,
+                    before_access: AccessMask::COLOR_WRITE,
+                    after_access: AccessMask::SHADER_READ,
+                }]);
+                recorder.finish()
+            })
+            .unwrap_or_else(|error| panic!("a render pass: {error}"));
+        let report = run(&device, &[&tape]);
+        assert_eq!(
             report.skipped[SkipReason::PathBlocked.rank()],
-            report.first_skip
-        ),
-        (1, Some(crate::SKIPPED_CUT_INSIDE_RENDER_PASS.1)),
-        "{report:?}"
-    );
+            u32::from(suspends),
+            "{report:?}"
+        );
+    }
 }
 
 /// `pushed_data_takes_its_slice_as_on_a_realization` (spec
@@ -2415,7 +2488,7 @@ fn indirect_draws(device: &GpuDevice, args: BufferId, count: BufferId) -> Comman
                 args: whole(args, 16),
                 count: whole(count, 4),
                 max_count: 1,
-                stride: 16,
+                stride: DRAW_ARGS_STRIDE,
             });
             recorder.finish()
         })

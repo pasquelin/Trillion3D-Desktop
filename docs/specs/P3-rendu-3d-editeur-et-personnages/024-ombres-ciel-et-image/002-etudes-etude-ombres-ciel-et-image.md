@@ -31,7 +31,7 @@ Le texte de ce document est rangé en parties ; ce fichier garde l'en-tête, la 
 - **DEC-163** : base de tonalité neutre à table 3D plus deux courbes prêtes dont une adaptée à la crête ; flou de mouvement, profondeur de champ, grain, éclats en modules éteints ; exposition, bloom et tonalité actifs ; aucun rejet d'historique par moyenne ± écart-type.
 - **DEC-161, DEC-199** : un conseil en brevets relit les ombres (avant P10), les effets visuels et la transparence à voxels adaptatifs ; WBOIT est le repli (T-NON-34).
 - **DEC-146 (2), DEC-149, DEC-148, DEC-071, DEC-313, DEC-323** : Voie lactée à nous ; pas de famille ReSTIR ; toutes les plateformes à égalité ; rien de l'app de référence ; recherche d'état de l'art à chaque design ; Unreal comme concurrent.
-- Le point (3) « Moteur de ciel » du texte complet des décisions (`14-decisions-texte-complet.md`, ligne 253) : atmosphère à diffusion multiple, perspective aérienne, nuages, heure du jour, soleil, lune, étoiles, brouillard, météo ; rien recalculé quand le ciel ne change pas.
+- Le point (3) « Moteur de ciel » de DEC-138 : atmosphère à diffusion multiple, perspective aérienne, nuages, heure du jour, soleil, lune, étoiles, brouillard, météo ; rien recalculé quand le ciel ne change pas.
 
 **La question que l'étude tranche.** Pour ces six sujets, quelles techniques battent Unreal sur le temps d'image, la mémoire, la beauté et le « rien recalculé », sans refaire `025`, `032`, `015`, `014` ? Et quels brevets touchent ces techniques ?
 

@@ -7,7 +7,7 @@ Tout est en français, sauf `help/` (anglais, c'est la référence). Le code, lu
 | Dossier | Ce qu'il contient |
 |---------|-------------------|
 | `help/` | La documentation technique du moteur, rangée par langue (`help/en/` d'abord). Elle sert l'aide de l'application et reste à la fin. |
-| `regles/` | Les règles (`00-brief.md` à `12-lancer-les-agents.md`), les décisions (`13-decisions.md`, une ligne chacune ; texte complet dans `14-decisions-texte-complet.md`), le plan (`15-plan-d-action.md`), le découpage en crates (`16-decoupage-en-crates.md`) et les gabarits (`gabarits/` : spec, design, rapport, banc). |
+| `regles/` | Les règles (`00-brief.md` à `12-lancer-les-agents.md`), le plan (`15-plan-d-action.md`), le découpage en crates (`16-decoupage-en-crates.md`) et les gabarits (`gabarits/` : spec, design, rapport, banc). |
 | `specs/` | Le travail, chantier par chantier. Provisoire : tout sauf `help/` est supprimé quand le travail est fait. |
 
 ## Par où commencer
@@ -36,6 +36,6 @@ Les documents se citent par identifiants stables.
 | `PIL-…` | exigence de pilotage | `regles/09-tout-pilotable.md` |
 | `REG-…` | exigence de réglage | `regles/10-tout-reglable.md` |
 | `T3D-…` | obligation envers Trillion3D | `regles/11-trillion3d.md` |
-| `DEC-…`, `O-…` | décision, question ouverte | `regles/13-decisions.md` |
+| `DEC-…`, `O-…` | décision, question ouverte | « Choix du mainteneur » de la spec du sujet |
 | `P0`–`P11`, `P3b`, `P3c`, `P6b`… | chantier | `regles/15-plan-d-action.md` |
 | `EX-…`, `Q-…`, `INV-…`, `CL-…` | exigence, question, invariant, cas limite d'une spec | la spec |

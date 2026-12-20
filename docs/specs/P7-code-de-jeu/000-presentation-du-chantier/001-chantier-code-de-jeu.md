@@ -213,3 +213,7 @@ les commandes, pas par un langage visuel.
 - [ ] L'exemple de jeu est modifié à chaud sans redémarrage ; le délai est publié.
 - [ ] Un test montre qu'une erreur du code de jeu est contenue.
 - [ ] Le dépôt ne contient ni C++ ni script visuel ; le rapport est déposé.
+
+## Choix du mainteneur
+
+- Les jeux créés avec le moteur vivent dans des dépôts séparés. Ce dépôt garde seulement de petits exemples (DEC-053).

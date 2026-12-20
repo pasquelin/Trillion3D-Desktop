@@ -18,11 +18,13 @@ use t3dd_gpu::{
     BufferUsage, COPY_INSIDE_RENDER_PASS, ColorAttachment, CommandTape, DRAW_ARGS_BYTES,
     DRAW_WITHOUT_PIPELINE, DeclaredAccess, DepthAttachment, DeviceObject, DeviceOptions, DrawArgs,
     GpuDevice, GpuError, GpuTapeSettings, GpuUploadSettings, GpuValidateSettings, INDIRECT_ALIGN,
-    IndirectBatch, LoadAction, MetalApi, PassHeader, PassRecorder, PassRegion, PipelineDesc,
-    PipelineId, PipelineState, QueueRole, ReadOutcome, ReadSource, ReadTicket, ReadbackRing,
-    RenderPassDesc, SkipReason, StageMask, StoreAction, SyncCut, TextureFormat, TextureId,
-    TextureRegion, TextureUsage, ViewDesc, ViewResource,
+    IndirectBatch, LoadAction, MetalApi, PassHeader, PassKinds, PassRecorder, PassRegion,
+    PipelineDesc, PipelineId, PipelineState, QueueRole, ReadOutcome, ReadSource, ReadTicket,
+    ReadbackRing, RenderPassDesc, SkipReason, StageMask, StoreAction, SyncCut, TextureFormat,
+    TextureId, TextureRegion, TextureUsage, ViewDesc, ViewResource,
 };
+
+use crate::encode_draw::{ENTRIES, REFUSE_REOPENING, SPLITS};
 
 use super::{
     AFTER_COLOUR, AFTER_COPY, Card, SECOND, WARM_ROUNDS, account, all_texels, encode_alone, name,
@@ -575,7 +577,7 @@ fn a_draw_without_a_pipeline_is_skipped() {
             args: range(args, 0, DRAW_ARGS_BYTES),
             count: range(args, 0, INDIRECT_ALIGN),
             max_count: 1,
-            stride: 16,
+            stride: t3dd_base::saturated_u32_of(DRAW_ARGS_BYTES),
         };
         let draw_all = |recorder: &mut PassRecorder<'_>| {
             recorder.draw(&ONE_TRIANGLE);
@@ -888,21 +890,17 @@ fn a_read_back_after_a_refused_pass_reads_unwritten() {
     }
 }
 
-/// `a_cut_inside_a_render_pass_is_kept_for_its_end` (spec
-/// `331-carte-graphique-metal-dessin-et-calcul` point 20): the boundary writes no cut inside a
-/// render pass; the realization keeps such a cut and writes it once the pass ends. A cut from the
-/// colour to the copies, recorded inside the pass, is encoded, nothing skipped. A cut that also
-/// holds back the draws left in the pass is kept too, and skipped by its path, said and counted,
-/// never silently. On each path. Fault seen failing: the cut given to the boundary inside the
-/// pass, refused by `gpu.invalid_description`.
+/// `a_cut_splits_a_pass_for_a_draw_of_its_own_tape_alone` (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 20): a draw of nothing before the cut begins
+/// no draw, so the cut splits nothing; a cut after the last draw of a tape that suspends its pass
+/// holds back draws of the next tape: said by its path, counted. On each path. Fault seen failing:
+/// the draw of nothing counted, one split; the cut left to the next tape unsaid.
 #[test]
-fn a_cut_inside_a_render_pass_is_kept_for_its_end() {
-    /// The writes of colour made visible to the draws that follow.
-    const COLOUR_TO_DRAWS: SyncCut = SyncCut::Stages {
-        before: StageMask::COLOR_OUTPUT,
-        after: StageMask::FRAGMENT,
-        before_access: AccessMask::COLOR_WRITE,
-        after_access: AccessMask::SHADER_READ,
+fn a_cut_splits_a_pass_for_a_draw_of_its_own_tape_alone() {
+    /// Fixed (test): a draw of no vertex.
+    const NOTHING: DrawArgs = DrawArgs {
+        vertex_count: 0,
+        ..ONE_TRIANGLE
     };
     for api in paths() {
         let Some(mut card) = Card::on(api) else {
@@ -910,37 +908,212 @@ fn a_cut_inside_a_render_pass_is_kept_for_its_end() {
         };
         let target = card.texture(COLOUR, TextureUsage::RENDER_TARGET);
         card.settle();
-        let with_cut = |cut: SyncCut| {
+        for (first, suspends, left) in [(NOTHING, false, 0), (ONE_TRIANGLE, true, 1)] {
+            let pass = RenderPassDesc {
+                colors: &[cleared(target, BLACK.0)],
+                depth: None,
+                resumes: false,
+                suspends,
+            };
+            let header = PassHeader::on(1, QueueRole::Main, PassRegion::without());
+            let tape = card
+                .device
+                .begin_render(&pass, &header)
+                .and_then(|mut recorder| {
+                    recorder.draw(&first);
+                    recorder.cuts(&[COLOUR_TO_DRAWS]);
+                    if !suspends {
+                        recorder.draw(&ONE_TRIANGLE);
+                    }
+                    recorder.finish()
+                })
+                .unwrap_or_else(|error| panic!("a render pass: {error:?}"));
+            SPLITS.take();
+            let report = encode_alone(&card.device, &[&tape]);
+            assert_eq!(SPLITS.take(), [], "{api:?}");
+            assert_eq!(
+                report.skipped[SkipReason::PathBlocked.rank()],
+                left,
+                "{api:?}: {report:?}"
+            );
+        }
+    }
+}
+
+/// `the_next_part_of_a_split_pass_waits_for_the_one_before` (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 20): a cut that waits for the copies or the
+/// dispatches alone, between two draws, splits the pass; the cut given to the boundary waits for the
+/// render passes too, since the next part loads what the one before stores. On each path. Fault seen
+/// failing: the cut given as recorded, the next part loading targets nothing ordered.
+#[test]
+fn the_next_part_of_a_split_pass_waits_for_the_one_before() {
+    for api in paths() {
+        let Some(mut card) = Card::on(api) else {
+            continue;
+        };
+        let target = card.texture(COLOUR, TextureUsage::RENDER_TARGET);
+        card.settle();
+        for (before, sort) in [
+            (StageMask::COPY, PassKinds::COPY),
+            (StageMask::COMPUTE, PassKinds::COMPUTE),
+        ] {
+            let tape = render_tape(
+                &card.device,
+                QueueRole::Main,
+                PassRegion::without(),
+                (&[cleared(target, BLACK.0)], None),
+                |pass| {
+                    pass.draw(&ONE_TRIANGLE);
+                    pass.cuts(&[SyncCut::Stages {
+                        before,
+                        after: StageMask::FRAGMENT,
+                        before_access: AccessMask::ALL,
+                        after_access: AccessMask::SHADER_READ,
+                    }]);
+                    pass.draw(&ONE_TRIANGLE);
+                },
+            );
+            SPLITS.take();
+            let _ = encode_alone(&card.device, &[&tape]);
+            let waits = t3dd_metal_bridge::Cut {
+                before: sort.with(PassKinds::RENDER),
+                after: PassKinds::RENDER,
+            };
+            assert_eq!(SPLITS.take(), [waits], "{api:?}");
+        }
+    }
+}
+
+/// `a_tape_that_resumes_its_pass_waits_for_the_one_before` (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 20 (f)): of a pass in three tapes without a
+/// cut, each tape but the first gives the boundary a cut that waits for the render passes, since it
+/// loads what the one before stores; the first, as a pass of one tape, gives none. On each path.
+/// Fault seen failing: no cut before a tape that resumes, its image right by chance of the card.
+#[test]
+fn a_tape_that_resumes_its_pass_waits_for_the_one_before() {
+    for api in paths() {
+        let Some(mut card) = Card::on(api) else {
+            continue;
+        };
+        let target = card.texture(COLOUR, TextureUsage::RENDER_TARGET);
+        card.settle();
+        let tapes = [(false, false), (false, true), (true, true), (true, false)].map(
+            |(resumes, suspends)| {
+                let pass = RenderPassDesc {
+                    colors: &[cleared(target, BLACK.0)],
+                    depth: None,
+                    resumes,
+                    suspends,
+                };
+                let header = PassHeader::on(1, QueueRole::Main, PassRegion::without());
+                card.device
+                    .begin_render(&pass, &header)
+                    .and_then(|recorder| recorder.finish())
+                    .unwrap_or_else(|error| panic!("a tape of the pass: {error:?}"))
+            },
+        );
+        ENTRIES.take();
+        let report = encode_alone(&card.device, &tapes.each_ref());
+        assert_eq!(report.skipped, [0; SkipReason::COUNT], "{api:?}");
+        let waits = Some(t3dd_metal_bridge::Cut {
+            before: PassKinds::RENDER,
+            after: PassKinds::RENDER,
+        });
+        assert_eq!(ENTRIES.take(), [None, None, waits, waits], "{api:?}");
+    }
+}
+
+/// `a_split_refused_skips_the_rest_of_its_tape` (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 20): the pass not opened again, the draw that
+/// asked the split and every command after it are skipped by the refusal and counted: no draw runs
+/// unordered or on targets lost. The next tape is encoded. On each path. Fault seen failing: the
+/// refusal not kept, the commands after it encoded or skipped for another reason.
+#[test]
+fn a_split_refused_skips_the_rest_of_its_tape() {
+    for api in paths() {
+        let Some(mut card) = Card::on(api) else {
+            continue;
+        };
+        let target = card.texture(COLOUR, TextureUsage::RENDER_TARGET);
+        card.settle();
+        let tape = |record: &dyn Fn(&mut PassRecorder<'_>)| {
             render_tape(
                 &card.device,
                 QueueRole::Main,
                 PassRegion::without(),
                 (&[cleared(target, BLACK.0)], None),
-                |pass| pass.cuts(&[cut]),
+                record,
             )
         };
-        let report = encode_alone(&card.device, &[&with_cut(AFTER_COLOUR)]);
-        assert_eq!(
-            (report.commands, report.skipped),
-            (2, [0; SkipReason::COUNT]),
-            "{api:?}: {report:?}"
-        );
-        let report = encode_alone(&card.device, &[&with_cut(COLOUR_TO_DRAWS)]);
-        assert_eq!(
-            report.skipped[SkipReason::PathBlocked.rank()],
-            1,
-            "{api:?}: {report:?}"
-        );
-        assert!(
-            matches!(
-                report.first_skip,
-                Some(GpuError::PathBlocked {
-                    capability: "cut_inside_render_pass",
-                    ..
-                })
-            ),
-            "{api:?}: {report:?}"
-        );
+        let split = tape(&|pass| {
+            pass.draw(&ONE_TRIANGLE);
+            pass.cuts(&[COLOUR_TO_DRAWS]);
+            pass.draw(&ONE_TRIANGLE);
+            pass.cuts(&[AFTER_COLOUR]);
+            pass.draw(&ONE_TRIANGLE);
+        });
+        let next = tape(&|_| {});
+        REFUSE_REOPENING.set(true);
+        let report = encode_alone(&card.device, &[&split, &next]);
+        assert!(!REFUSE_REOPENING.take(), "{api:?}: the pass was split");
+        let mut skipped = [0; SkipReason::COUNT];
+        // The first draw, without a pipeline; then the draw of the split, the cut and the last draw.
+        skipped[SkipReason::Faulty.rank()] += 1;
+        skipped[SkipReason::PathBlocked.rank()] += 3;
+        assert_eq!((report.commands, report.skipped), (3, skipped), "{api:?}");
+    }
+}
+
+/// The writes of colour made visible to the draws that follow.
+pub(crate) const COLOUR_TO_DRAWS: SyncCut = SyncCut::Stages {
+    before: StageMask::COLOR_OUTPUT,
+    after: StageMask::FRAGMENT,
+    before_access: AccessMask::COLOR_WRITE,
+    after_access: AccessMask::SHADER_READ,
+};
+
+/// `a_cut_inside_a_render_pass_is_encoded` (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 20): the boundary writes no cut inside a
+/// render pass; the realization writes it before the pass, between its two parts, or at its end. A
+/// cut to the copies or to the draws, before a draw, between two draws or after the last one, is
+/// encoded, nothing skipped by its path: the two draws alone, without a pipeline, are. The cut to
+/// the draws splits the pass once, between the two; the cut to the copies never. On each path. Fault
+/// seen failing: the cut given to the boundary inside the pass, refused by
+/// `gpu.invalid_description`; the cut to the draws skipped (`gpu.path_blocked`); the second draw let
+/// go without the split.
+#[test]
+fn a_cut_inside_a_render_pass_is_encoded() {
+    for api in paths() {
+        let Some(mut card) = Card::on(api) else {
+            continue;
+        };
+        let target = card.texture(COLOUR, TextureUsage::RENDER_TARGET);
+        card.settle();
+        for (cut, splits) in [(AFTER_COLOUR, 0), (COLOUR_TO_DRAWS, 1)] {
+            let tape = render_tape(
+                &card.device,
+                QueueRole::Main,
+                PassRegion::without(),
+                (&[cleared(target, BLACK.0)], None),
+                |pass| {
+                    pass.cuts(&[cut]);
+                    pass.draw(&ONE_TRIANGLE);
+                    pass.cuts(&[cut]);
+                    pass.draw(&ONE_TRIANGLE);
+                    pass.cuts(&[cut]);
+                },
+            );
+            SPLITS.take();
+            let report = encode_alone(&card.device, &[&tape]);
+            assert_eq!(SPLITS.take().len(), splits, "{api:?}");
+            let mut skipped = [0; SkipReason::COUNT];
+            skipped[SkipReason::Faulty.rank()] = 2;
+            assert_eq!(
+                (report.commands, report.skipped, report.first_skip),
+                (4, skipped, Some(DRAW_WITHOUT_PIPELINE)),
+                "{api:?}"
+            );
+        }
     }
 }
 

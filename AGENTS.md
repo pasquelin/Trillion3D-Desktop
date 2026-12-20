@@ -12,9 +12,10 @@ Avant d'agir, lis `docs/specs/A-FAIRE-DANS-L-ORDRE.md` et `docs/regles/00-brief.
 - Il contient seulement des fichiers `NNN-<nom>.md` (la spec, son design, ses études tant que la spec n'est pas écrite) et `rapport.md` quand la spec est faite. Un seul sous-dossier permis : `amendements/`, qui range les anciens amendements d'un design, et seulement s'il en a (DEC-365).
 - Aucun nouvel amendement, aucune note, aucun fichier à côté. Écris une précision dans le texte de la spec, sur la branche du lot. La conformité la relit.
 - Ne retire jamais une promesse de la spec sans le mainteneur (DEC-264). Signale un écart au mainteneur : ne l'écris pas.
-- L'ordre vient seulement de `docs/specs/A-FAIRE-DANS-L-ORDRE.md` : un tableau, une ligne par dossier de spec à faire. Prends la première ligne. Supprime la ligne dans le commit de fusion : une spec faite n'y est plus (DEC-372). Une spec neuve a son dossier et sa ligne avant son départ.
-- N'écris ni bug, ni état, ni explication dans ce tableau. Le détail d'une spec est dans son dossier (DEC-371).
-- Bug vu : crée tout de suite une issue GitHub qui nomme sa spec. Traite les issues `bug` avant la ligne suivante du tableau (DEC-373). Ferme l'issue quand sa correction est fusionnée.
+- L'ordre vient seulement de `docs/specs/A-FAIRE-DANS-L-ORDRE.md` : un tableau, une ligne par dossier de spec à faire. Prends la première ligne. Supprime la ligne dans le commit de fusion : une spec faite n'y est plus. Une spec neuve a son dossier et sa ligne avant son départ.
+- N'écris ni bug, ni état, ni explication dans ce tableau. Le détail d'une spec est dans son dossier.
+- Bug vu : crée tout de suite une issue GitHub qui nomme sa spec. Traite les issues `bug` avant la ligne suivante du tableau. Ferme l'issue quand sa correction est fusionnée.
+- Le mainteneur tranche : écris son choix tout de suite dans la spec du sujet, nulle part ailleurs. Une règle de travail va dans ce fichier. N'ajoute plus de décision numérotée ni d'autre fichier de suivi.
 - Supprime une étude quand sa spec est écrite.
 - Noms : en français, compréhensibles sans ouvrir le fichier ; numéros à 3 chiffres ; un lot commence par le nom court de sa spec.
 
@@ -37,21 +38,21 @@ Un agent s'arrête à chaque porte et rend la main. Seul le mainteneur la franch
 
 - **Aucun code dans une crate tant que son design n'est pas `VALIDÉ`** ; le contrôle automatique le refuse. P0 en est dispensé (DEC-013). Un agent n'écrit jamais `Statut : VALIDÉ`.
 - Exceptions : designs de P2 pendant la fin de P1 (DEC-240) ; code des crates-frontière du design de la carte graphique (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`) dès leur design validé (DEC-242) ; lots du chemin de la première fenêtre avant la porte de P1 (DEC-258 ; liste : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md`).
-- **Mainteneur absent** (DEC-090) : ne pose pas de question et ne t'arrête pas pour un doute. Cherche dans les specs, sinon regarde comment font les autres applications 3D, choisis, consigne le choix dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md` et dans le rapport. Les portes restent au mainteneur.
+- **Mainteneur absent** (DEC-090) : ne pose pas de question et ne t'arrête pas pour un doute. Cherche dans les specs, sinon regarde comment font les autres applications 3D, choisis, écris le choix dans la spec du sujet et dans le rapport. Les portes restent au mainteneur.
 - **Doute sur un comportement** (DEC-277) : regarde comment fait l'app de référence. Reprends ce que voit et obtient la personne, jamais le code, les noms ni la structure ; fais au moins aussi bien. Une règle écrite par le mainteneur passe avant.
 
 ## Tout en Rust
 
-Moteur, éditeur, outils et jeux : Rust. Aucun script visuel ni C++. Exception : les shaders (Slang ou Rust). Un graphe de matière reste permis : il décrit une apparence, pas une logique.
+Moteur, éditeur, outils et jeux : Rust. Aucun script visuel ni C++. Exception : les shaders (Slang ou Rust). Exceptions accordées : le module Jolt partagé avec le web (DEC-296), les encodeurs C et C++ derrière un pont natif de crate-frontière (DEC-332), une couche minuscule en Swift et en Kotlin pour les achats (DEC-366). Un graphe de matière reste permis : il décrit une apparence, pas une logique.
 
 ## Ce qui ne doit jamais entrer dans le dépôt
 
 - Du code de l'app de référence, même une ligne ; ses commentaires copiés ou traduits ; un nom de fichier, classe, fonction ou variable qui en vient ; une structure de classes calquée sur la sienne.
-- Une dépendance GPL, LGPL, MPL ou CDLA : seules les licences de la liste blanche de `deny.toml` passent (DEC-061).
+- Une dépendance GPL, LGPL, MPL ou CDLA : seules les licences de la liste blanche de `deny.toml` passent (DEC-061). Deux exceptions : la licence TOSL 1.0 d'OpenUSD (DEC-183) et les deux fichiers GameInput de Microsoft (DEC-273).
 
-Nomme l'app de référence seulement dans les specs, rapports, fiches de bancs, règles et plan. Dans un design : seulement pour dire ce qu'il évite ou dépasse. Dans une étude de Trillion3D : seulement pour signaler ce qui en vient. Ses chemins vivent dans `.ue-ref/` (ignoré par git). Tout agent peut la lire, et la lancer quand la lecture ne suffit pas (DEC-068). Lis Trillion3D sans le modifier depuis ce dépôt ; ne reprends aucun nom qu'il tient de l'app de référence.
+Nomme l'app de référence seulement dans les specs, rapports, fiches de bancs, règles et plan. Dans un design : seulement pour dire ce qu'il évite ou dépasse. Dans une étude de Trillion3D : seulement pour signaler ce qui en vient. Aucun chemin personnel dans le dépôt. Ses chemins vivent dans `.ue-ref/` (ignoré par git). Tout agent peut la lire, et la lancer quand la lecture ne suffit pas (DEC-068). Lis Trillion3D sans le modifier depuis ce dépôt ; ne reprends aucun nom qu'il tient de l'app de référence.
 
-**Nos noms, partout** : crates, fichiers, modules, types, fonctions, variables, commandes, formats, messages. Un nom dit ce que la chose fait. Aucun nom de l'app de référence, même adapté ou traduit ; aucune référence à elle dans le code, pas même un commentaire. Les termes génériques du métier restent permis.
+**Nos noms, partout** : crates, fichiers, modules, types, fonctions, variables, commandes, formats, messages. Un nom dit ce que la chose fait. Aucun nom de l'app de référence, même adapté ou traduit ; aucune référence à elle dans le code, pas même un commentaire ; l'outil de conformité est le seul code qui la nomme (DEC-119). Les termes génériques du métier restent permis.
 
 ## Où est quoi
 
@@ -61,7 +62,7 @@ Nomme l'app de référence seulement dans les specs, rapports, fiches de bancs, 
 | Les specs | `docs/specs/P#-<chantier>/NNN-<sujet>/` |
 | Brief d'un chantier | `docs/specs/P#-<chantier>/000-presentation-du-chantier/` |
 | Les règles | `docs/regles/` |
-| Décisions et questions ouvertes | `docs/regles/13-decisions*.md` ; texte intégral : `14-decisions-texte-complet*.md` |
+| Décisions du mainteneur | dans la spec de leur sujet, sous « Choix du mainteneur » ; cherche par numéro (`git grep DEC-123 docs/specs`) |
 | Le plan et la ligne de conduite | `docs/regles/15-plan-d-action.md` |
 | Ton rôle | `.claude/agents/<role>.md` ; détail des rôles : `docs/regles/18-details-des-roles.md` ; lancement : `docs/regles/12-lancer-les-agents.md` |
 | Les gabarits (spec, design, rapport, banc) | `docs/regles/gabarits/` |
@@ -103,9 +104,10 @@ Détail : `docs/regles/07-conventions-rust.md`.
 - Rien ne bloque une frame (I/O, compilation, lecture GPU). Rien n'est recalculé quand rien ne change.
 - Toute action est une commande enregistrée. Toute valeur de comportement est un réglage déclaré, avec un défaut.
 - Chaque fonctionnalité est un module au choix du projet (DEC-101) : non choisi, absent du jeu livré ; éteint, il ne coûte rien. Un nouveau projet part d'un jeu de modules actifs par défaut.
-- Rust propre : aucun `unsafe`, rien qui contourne le compilateur. Exception : les crates-frontière de `tools/frontieres-autorisees.txt`. `unsafe` n'y est admis que si l'on ne peut pas faire autrement, après une recherche web d'une solution qui s'en passe : écris ce que tu as cherché, tes sources, pourquoi rien ne convient (DEC-083). Un gain de vitesse ne le justifie qu'en dernier recours, mesure à l'appui (DEC-086).
+- Un manifeste n'écrit que les dépendances que son code emploie (DEC-234). Une crate neuve inscrit sa ligne dans `tools/crates.tsv` et régénère la carte des crates dans le même commit (DEC-226).
+- Rust propre : aucun `unsafe`, rien qui contourne le compilateur. Exception : les crates-frontière de `tools/frontieres-autorisees.txt`. `unsafe` n'y est admis que si l'on ne peut pas faire autrement, après une recherche web d'une solution qui s'en passe : écris ce que tu as cherché, tes sources, pourquoi rien ne convient (DEC-083). Évite-le si une voie sûre fait aussi bien. Sinon prends la voie la plus rapide, dossier fait : la performance prime (DEC-086, DEC-311).
 - Interface en composants (DEC-265) : une seule écriture par sorte de champ, bouton, liste ou ligne, pour tous les panneaux. Ne dessine jamais un champ à la main ; un composant qui manque se demande.
-- Code, identifiants et commentaires en anglais. Documentation de développement en français, provisoire ; documentation technique en anglais dans `docs/help/en/`, une langue par dossier (DEC-309).
+- Code, identifiants et commentaires en anglais. Documentation de développement en français, provisoire ; documentation technique en anglais dans `docs/help/en/`, une langue par dossier (DEC-309). Un sujet fini à 100 % reçoit sa documentation technique ; une fois validée, sa spec, son étude et son plan sont supprimés, jamais avant (DEC-309).
 
 ## Machine de mesure
 

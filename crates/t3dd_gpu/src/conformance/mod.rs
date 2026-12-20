@@ -400,8 +400,13 @@ pub fn play_against_reference(
 ///
 /// The refusal of the backend, of the system or of the opening.
 pub fn open_reference() -> Result<GpuDevice, GpuError> {
+    open_reference_with(&DeviceOptions::default())
+}
+
+/// [`open_reference`], opened with `options`.
+pub fn open_reference_with(options: &DeviceOptions) -> Result<GpuDevice, GpuError> {
     let backend = (REFERENCE_REALIZATION.make)(&BackendOptions::default())?;
-    GpuSystem::new(backend, None)?.open(REFERENCE_ADAPTER, &DeviceOptions::default())
+    GpuSystem::new(backend, None)?.open(REFERENCE_ADAPTER, options)
 }
 
 /// The footprint of `bytes`: the one FNV-1a of the engine.

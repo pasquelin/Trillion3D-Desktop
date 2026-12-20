@@ -593,3 +593,17 @@ Chaque ancien amendement est écrit dans la partie qui porte maintenant sa règl
 - Statut : VALIDÉ
 - Date : 2026-12-05
 - Décision et remarques : validé par le mainteneur, questionnaire du 2026-12-05 (DEC-289) ; lignes écrites à sa demande par l'agent qui conduit, comme pour les designs de P1 (DEC-225).
+
+## Choix du mainteneur
+
+- Après un clic sur la barre d'outils, la vue perd ses lettres d'outil. La touche Retour arrière supprime la sélection. C'est le comportement de l'app de référence (DEC-286).
+- Un éditeur d'asset travaille sur une copie de l'asset (DEC-301).
+- Chaque document a sa propre pile d'annulation (DEC-301).
+- Les extensions de l'éditeur tournent hors du processus de l'éditeur, isolées (DEC-301).
+- Le bouton « Jouer » ne demande pas d'enregistrer d'abord (DEC-301).
+- Un changement de sélection n'entre pas dans l'historique d'annulation (DEC-291).
+- La position de la caméra de chaque vue se garde dans les réglages de l'utilisateur, jamais dans le fichier de scène (DEC-291).
+- Une scène neuve s'ouvre sur une seule vue en perspective (DEC-291).
+- Dupliquer ou coller sans aimantation décale toujours les copies d'un petit écart visible. La grille d'aimantation est en mètres ; son pas de départ n'est pas 0,1 m (DEC-291).
+- Une disposition de panneaux d'une ancienne version est migrée. À défaut, elle est gardée telle quelle avec un message, jamais remplacée (DEC-291).
+- La molette d'une vue 3D porte une valeur continue (DEC-291).
