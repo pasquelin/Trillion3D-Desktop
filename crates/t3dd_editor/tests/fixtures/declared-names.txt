@@ -635,6 +635,7 @@ setting engine.stop.last_drain_ms
 setting engine.stop.second_signal_exit_ms
 setting engine.stop.system_signals
 setting engine.stop.user_files_budget_ms
+setting engine.track_names
 setting event.max_source_subscriptions
 setting event.max_subscriptions
 setting event.read_limit
@@ -957,6 +958,7 @@ setting profiling.zone_text_max_bytes
 setting project.build_mark.max_variants
 setting project.cargo.program
 setting project.create.lock_reopen_tries
+setting project.create.lock_retry_wait_ms
 setting project.presence.read_block_bytes
 setting project.rustc.program
 setting project.vcs.ignore_patterns

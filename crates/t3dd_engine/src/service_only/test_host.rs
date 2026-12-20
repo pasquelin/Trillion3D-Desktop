@@ -45,6 +45,11 @@ fn files_of_the_test(_roots: Vec<(StorageRoot, PathBuf)>) -> Box<dyn StorageBack
 /// `more` arguments; the reading of the pressure off unless `more` turns it on. It waits for
 /// the host of another test to end.
 pub(crate) fn host(more: &[&str]) -> TestHost {
+    host_of(ProgramCommands::NONE, more)
+}
+
+/// `host`, whose program adds `program`.
+pub(crate) fn host_of(program: ProgramCommands, more: &[&str]) -> TestHost {
     let alone = ONE_AT_A_TIME.locked();
     let files = Arc::new(MemoryStorage::new());
     FILES.with(|held| *held.borrow_mut() = Some(Arc::clone(&files)));
@@ -62,7 +67,7 @@ pub(crate) fn host(more: &[&str]) -> TestHost {
         profile: HostProfile::Headless,
         arguments,
         sets: &[],
-        program: ProgramCommands::NONE,
+        program,
     };
     match start_on(launch, None, files_of_the_test) {
         Ok(host) => TestHost {

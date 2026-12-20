@@ -6,7 +6,6 @@
 //! declared for one platform only all come out resolved.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::env;
 use std::path::{Path, PathBuf};
 
 use crate::document::{self, Shape};
@@ -40,11 +39,13 @@ const REQUIRED_FEATURES_KEY: &str = "required-features";
 pub use conformity_check::layout::MANIFEST;
 
 /// The git command that lists, NUL-separated, every file git tracks or would track: the
-/// files of the repository, what a copy of the workspace holds.
+/// files of the repository, what a copy of the workspace holds. Each once, even while a merge
+/// with conflicts holds several versions of it in the index.
 const LIST_REPOSITORY_FILES: &[&str] = &[
     "ls-files",
     "--cached",
     "--others",
+    "--deduplicate",
     "--exclude-standard",
     "-z",
 ];
@@ -352,6 +353,23 @@ impl Workspace {
         Self::others_reached(&next, index)
     }
 
+    /// [`Self::dependents_of`], with the members whose tests, examples or benchmarks use one of
+    /// them, or the member itself: those a development dependency leads from. What depends on
+    /// such a member does not depend on its tests: it is not followed further.
+    pub fn dependents_with_tests_of(&self, index: usize) -> Vec<usize> {
+        let mut changed = self.dependents_of(index);
+        changed.push(index);
+        let using: BTreeSet<usize> = self
+            .edges()
+            .iter()
+            .filter(|edge| edge.kind == DependencyKind::Development && changed.contains(&edge.to))
+            .map(|edge| edge.from)
+            .chain(changed.iter().copied())
+            .filter(|&member| member != index)
+            .collect();
+        using.into_iter().collect()
+    }
+
     /// For every member, by index, the members that depend on it, as [`Self::dependents_of`]
     /// gives them: the dependencies are read once for all of them.
     pub fn dependents_of_every_member(&self) -> Vec<Vec<usize>> {
@@ -440,84 +458,6 @@ pub fn description(directory: &Path) -> Result<String> {
     )
 }
 
-/// Directory, in the workspace root and in each directory above it, where Cargo looks
-/// for configuration. In the home directory, it is also the default home of Cargo.
-pub const CARGO_CONFIGURATION_DIRECTORY: &str = ".cargo";
-
-/// The names Cargo accepts for a configuration file, the current one first.
-pub const CARGO_CONFIGURATION_FILES: &[&str] = &["config.toml", "config"];
-
-/// Variable that names the home of Cargo, where its user-wide configuration lives.
-pub const CARGO_HOME_VARIABLE: &str = "CARGO_HOME";
-
-/// Where a configuration file of Cargo lies, for a build started at a root.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CargoConfigurationPlace {
-    /// In the configuration directory of the root (`0`), or of the directory that many
-    /// levels above it.
-    Above(usize),
-    /// In the home of Cargo.
-    CargoHome,
-}
-
-/// A configuration file Cargo merges for a build.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CargoConfigurationFile {
-    /// The file.
-    pub path: PathBuf,
-    /// Its name, one of [`CARGO_CONFIGURATION_FILES`].
-    pub name: &'static str,
-    /// Where it lies.
-    pub place: CargoConfigurationPlace,
-}
-
-/// The home of Cargo: the directory its variable names, or the configuration directory
-/// of the home directory.
-pub fn cargo_home() -> Option<PathBuf> {
-    env::var_os(CARGO_HOME_VARIABLE)
-        .map(PathBuf::from)
-        .or_else(|| env::home_dir().as_deref().map(default_cargo_home))
-}
-
-/// Where Cargo makes its home when its variable is not set: the configuration directory
-/// of the home directory `home`.
-pub fn default_cargo_home(home: &Path) -> PathBuf {
-    home.join(CARGO_CONFIGURATION_DIRECTORY)
-}
-
-/// The configuration files Cargo merges for a build started at `root`, as Cargo finds
-/// them: those of `root` and of every directory above it, nearest first, then the one of
-/// `cargo_home`, the home of Cargo. A home that is itself one of those directories is
-/// listed once, in its place, as the home.
-pub fn cargo_configuration_files(
-    root: &Path,
-    cargo_home: Option<&Path>,
-) -> Vec<CargoConfigurationFile> {
-    let mut found = Vec::new();
-    let mut list = |directory: &Path, place| {
-        for name in CARGO_CONFIGURATION_FILES {
-            let path = directory.join(name);
-            if path.is_file() {
-                found.push(CargoConfigurationFile { path, name, place });
-            }
-        }
-    };
-    let mut home_is_above = false;
-    for (depth, directory) in root.ancestors().enumerate() {
-        let directory = directory.join(CARGO_CONFIGURATION_DIRECTORY);
-        if cargo_home == Some(directory.as_path()) {
-            home_is_above = true;
-            list(&directory, CargoConfigurationPlace::CargoHome);
-        } else {
-            list(&directory, CargoConfigurationPlace::Above(depth));
-        }
-    }
-    if let Some(home) = cargo_home.filter(|_| !home_is_above) {
-        list(home, CargoConfigurationPlace::CargoHome);
-    }
-    found
-}
-
 /// Every file of the repository at `root` git tracks or would track, relative to `root`,
 /// as git lists them, NUL-separated: what git ignores, a build directory or another working
 /// tree, is not among them.
@@ -593,6 +533,27 @@ fn path_dependency(dependency: &Value) -> Result<Option<PathDependency>> {
 mod tests {
     use super::*;
     use crate::error::Error;
+    use crate::test_support::{TemporaryDirectory, commit, git};
+
+    /// During a merge with a conflict, git keeps several versions of a file in its index: the file
+    /// is listed once.
+    #[test]
+    fn a_file_in_conflict_is_listed_once() -> Result<()> {
+        let directory = TemporaryDirectory::create("files-in-conflict");
+        directory.write("a.txt", "base\n");
+        commit(&directory)?;
+        git(&directory, &["checkout", "--quiet", "-b", "other"])?;
+        directory.write("a.txt", "other\n");
+        commit(&directory)?;
+        git(&directory, &["checkout", "--quiet", "main"])?;
+        directory.write("a.txt", "main\n");
+        commit(&directory)?;
+        assert!(git(&directory, &["merge", "--quiet", "other"]).is_err());
+        let staged = git(&directory, &["ls-files", "--unmerged"])?;
+        assert_eq!(staged.lines().count(), 3, "{staged}");
+        assert_eq!(repository_files(directory.path())?, "a.txt\0");
+        Ok(())
+    }
 
     const DESCRIPTION: &str = r#"{
         "packages": [
@@ -770,6 +731,10 @@ mod tests {
             .replace(r#""kind": "build", "path": "/w/tool""#, r#""kind": null"#);
         let workspace = Workspace::from_metadata(&description)?;
         assert!(workspace.dependents_of(0).is_empty());
+        // A build of the tests follows it: the tests of `top` use `base`.
+        assert_eq!(workspace.dependents_with_tests_of(0), [2]);
+        assert!(workspace.dependents_with_tests_of(1).is_empty());
+        assert!(workspace.dependents_with_tests_of(2).is_empty());
         assert_eq!(workspace.members_built_by_default(), [0, 2]);
         Ok(())
     }

@@ -6,8 +6,8 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use t3dd_ecs::change::VersionRange;
 use t3dd_ecs::{
     Component, ComponentSet, DeferredWriter, EcsError, Event, EventInbox, EventKey, EventOutbox,
-    GraphSlot, GraphSystems, Query, ReflectedValues, Resource, ResourceSet, ResourceWrite,
-    RowsAdded, SystemDecl, SystemNeeds, TestWorld, World, component_set, system,
+    Query, ReflectedValues, Resource, ResourceSet, ResourceWrite, RowsAdded, SystemDecl,
+    SystemNeeds, TestWorld, World, component_set, system,
 };
 use t3dd_reflect::Reflect;
 
@@ -549,12 +549,9 @@ pub fn lose_one_then_fail(
 
 /// `world` out of the test world, prepared for the graph of the tests with no system: every
 /// reader of its events retired.
-pub fn without_readers(world: TestWorld) -> Result<World, EcsError> {
-    let mut world = world.into_world();
-    let types = world.types().clone();
-    let none = GraphSystems::new(world.id(), &types);
-    world.prepare_systems(GraphSlot::TESTS, &none)?;
-    Ok(world)
+pub fn without_readers(mut world: TestWorld) -> Result<World, EcsError> {
+    world.prepare_without_systems()?;
+    Ok(world.into_world())
 }
 
 /// The readers of the events `Wrapped` that `world` lists.

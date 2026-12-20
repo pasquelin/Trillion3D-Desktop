@@ -87,7 +87,9 @@ fn finish(repository: &Repository, setup: &Setup, mut found: Found) -> Outcome {
                 }
             }
             Section::CleanCode => {
-                clean_code::conclude(repository, &gathered.clean_code, &mut found);
+                if let Some(clean_code) = &setup.clean_code {
+                    clean_code::conclude(clean_code, repository, &gathered.clean_code, &mut found);
+                }
             }
             Section::Languages
             | Section::Documentation

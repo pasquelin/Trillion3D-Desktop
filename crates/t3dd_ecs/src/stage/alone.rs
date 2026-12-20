@@ -258,7 +258,7 @@ impl TestWorld {
         }
         // Every system kept named: none of their writers is retired.
         self.world
-            .prepare_systems(GraphSlot::TESTS, &self.systems)?;
+            .prepare_graph(GraphSlot::TESTS, &self.systems, Preparation::Replace)?;
         let node = self
             .kept
             .get_mut(at)
@@ -299,9 +299,10 @@ impl TestWorld {
     /// A refusal of the new keys (`ecs.rekey_refused`, or `ecs.binding_open` while a binding
     /// lives) leaves the world as it was, but its systems are built again all the same: each
     /// then runs as at its first run, its own state started again, as after
-    /// `set_authority_check`. New keys taken, a building of a system that fails gives its own
-    /// error (a type the new freeze does not have, `ecs.unknown_type`, or a rule of the classes),
-    /// never one of those of a refusal: the world then holds the new types, and each run gives
+    /// `set_authority_check`; the refusal is what is said, a system that cannot be built then
+    /// fails again at its next run. New keys taken, a building of a system that fails gives its
+    /// own error (a type the new freeze does not have, `ecs.unknown_type`, or a rule of the
+    /// classes), never one of those of a refusal: the world then holds the new types, and each run gives
     /// that error again until new keys for which every system kept can be built.
     pub fn rekey(&mut self, types: &FrozenTypes) -> Result<RekeyReport, EcsError> {
         if types.stamp() == self.world.types().stamp() {
@@ -314,8 +315,9 @@ impl TestWorld {
             kept.node = None;
         }
         let rekeyed = self.world.rekey(types);
-        self.rebuild()?;
-        rekeyed
+        let rebuilt = self.rebuild();
+        let report = rekeyed?;
+        rebuilt.map(|()| report)
     }
 
     /// Sets the mode of authority of the world as a host does (docs/design/ecs.md amendment 25
@@ -334,8 +336,18 @@ impl TestWorld {
         // Taken or refused (a graph bound elsewhere), the systems kept are built again for the
         // mode the world then holds, so that they still run; then the refusal, if any, is said.
         let set = self.world.set_authority_check(mode);
-        self.rebuild()?;
-        set
+        let rebuilt = self.rebuild();
+        set.and(rebuilt)
+    }
+
+    /// Prepares the world for the graph of the test world (`GraphSlot::TESTS`) with no system,
+    /// as a host does that compiles its graph again without them: their writers and their
+    /// readers are retired, their deadlines forgotten. The systems kept stay kept: the next run
+    /// prepares the world with them again.
+    pub fn prepare_without_systems(&mut self) -> Result<(), EcsError> {
+        let none = GraphSystems::new(self.world.id(), self.world.types());
+        self.world
+            .prepare_graph(GraphSlot::TESTS, &none, Preparation::Replace)
     }
 
     /// The rank after those of the systems kept.

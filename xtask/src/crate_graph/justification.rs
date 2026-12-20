@@ -7,7 +7,9 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+
+use conformity_check::layout::lines_outside_code;
 
 /// What separates the design from the section in a reference.
 const SECTION_SEPARATOR: char = '#';
@@ -32,13 +34,17 @@ impl<'r> Sections<'r> {
         }
     }
 
-    /// Whether `reference` names a design that exists and a section it has.
+    /// Whether `reference` names a design that exists and a section it has. A path that leaves
+    /// the workspace, absolute or through `..`, names none: it would hold on one machine only.
     pub fn exists(&mut self, reference: &str) -> bool {
         let Some((design, section)) = reference.split_once(SECTION_SEPARATOR) else {
             return false;
         };
         let section = section.trim();
-        if design.is_empty() || section.is_empty() {
+        let inside = Path::new(design)
+            .components()
+            .all(|part| matches!(part, Component::Normal(_) | Component::CurDir));
+        if design.is_empty() || section.is_empty() || !inside {
             return false;
         }
         let path = self.root.join(design);
@@ -56,9 +62,9 @@ impl<'r> Sections<'r> {
     }
 }
 
-/// The headings of a Markdown text, without their marks.
+/// The headings of a Markdown text, without their marks; a line of a block of code is none.
 fn headings(text: &str) -> Vec<String> {
-    text.lines()
+    lines_outside_code(text)
         .filter(|line| line.starts_with(HEADING_MARK))
         .map(|line| line.trim_start_matches(HEADING_MARK).trim().to_owned())
         .collect()
@@ -75,8 +81,10 @@ mod tests {
         let directory = TemporaryDirectory::create("sections");
         directory.write(
             "docs/design/sky.md",
-            "# Design\n\n## 3. Architecture\n\n### 3.6 Les modules d'un projet\n\ntext #3.7\n",
+            "# Design\n\n## 3. Architecture\n\n### 3.6 Les modules d'un projet\n\ntext #3.7\n\n\
+             ```toml\n# 3.8 a comment\n```\n",
         );
+        let absolute = format!("{}/docs/design/sky.md#3.6", directory.path().display());
         let mut sections = Sections::new(directory.path());
         for found in [
             "docs/design/sky.md#3.6",
@@ -93,6 +101,9 @@ mod tests {
             "docs/design/sky.md",
             "docs/design/sea.md#3.6",
             "#3.6",
+            "docs/design/sky.md#3.8",
+            "docs/../docs/design/sky.md#3.6",
+            absolute.as_str(),
         ] {
             assert!(!sections.exists(missing), "{missing}");
         }

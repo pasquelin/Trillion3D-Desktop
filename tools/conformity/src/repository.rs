@@ -1,5 +1,5 @@
 //! The files of the repository the check reads: those git follows and those it would follow
-//! (`git ls-files`, the ignored files left out). The list keeps their paths only: the pass of the
+//! (`git ls-files`, the files its `.gitignore` names left out, whatever the person ignores besides). The list keeps their paths only: the pass of the
 //! check reads each file once, gives it to every section that reads it, then lets it go
 //! (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, amendment 15, point 9).
 //!
@@ -22,6 +22,12 @@ const LINK_MODE: &str = "120000";
 
 /// The mode git gives a commit of another repository (a submodule): no file of this one.
 const SUBMODULE_MODE: &str = "160000";
+
+/// What leaves a file out of the files git would follow: the `.gitignore` of the repository
+/// alone. `--exclude-standard` would add the exclusions of the person who runs the check
+/// (`core.excludesFile`, `.git/info/exclude`), and a file they hide there, which another clone
+/// would list, would never be checked.
+const REPOSITORY_EXCLUSIONS: &str = "--exclude-per-directory=.gitignore";
 
 /// One file of the repository.
 pub struct File {
@@ -87,7 +93,7 @@ impl Repository {
     /// The files of the repository at `root`: what `git ls-files` lists there.
     pub fn open(root: &Path) -> Result<Self, CheckError> {
         let followed = git(root, &["ls-files", "-z", "--stage"])?;
-        let others = git(root, &["ls-files", "-z", "--others", "--exclude-standard"])?;
+        let others = git(root, &["ls-files", "-z", "--others", REPOSITORY_EXCLUSIONS])?;
         let mut listed: Vec<(String, Listed)> = Vec::new();
         for record in followed.split('\0').filter(|record| !record.is_empty()) {
             // `<mode> <object> <stage>\t<path>`.

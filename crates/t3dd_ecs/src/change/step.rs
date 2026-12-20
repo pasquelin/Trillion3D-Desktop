@@ -12,9 +12,9 @@ use atomic_refcell::AtomicRefCell;
 
 use t3dd_base::{AtomicRate, RateAnchor, SimInstant, TickIndex, tick_start};
 use t3dd_collections::BitSet;
-use t3dd_tasks::NodeRank;
+use t3dd_tasks::{MOST_NODES, NodeRank};
 
-use crate::change::log::{LogPosition, LogRead, LogReaderId, Ring};
+use crate::change::log::{LogMark, LogPosition, LogRead, LogReaderId, Ring};
 use crate::change::{VersionRange, WorldVersion};
 use crate::entity::observer::StructureRecord;
 use crate::entity::world::{StorageShare, World, WorldCells};
@@ -57,6 +57,15 @@ pub struct UnnamedWrites {
     pub exclusive_resource: bool,
 }
 
+/// The rank of `node` in the tables of a graph, which hold a place per rank: `Full` for a rank
+/// no graph compiles (`MOST_NODES`), never a table made for it.
+pub(crate) fn graph_rank(node: NodeRank) -> Result<usize, EcsError> {
+    if node.0 >= MOST_NODES {
+        return Err(EcsError::Full);
+    }
+    usize::try_from(node.0).map_err(|_| EcsError::Full)
+}
+
 /// The nodes of a graph that ran in a step, by rank, and the graph they are of: what the end
 /// of the step gives `written_in`. A world plays several graphs whose ranks overlap (the step,
 /// the service, the resimulation): the types each node writes are kept per graph
@@ -79,7 +88,9 @@ impl NodeSet {
     /// now: what the conductor fills for the graph it plays.
     pub fn for_graph(graph: GraphSlot, nodes: u32) -> Self {
         Self {
-            ranks: BitSet::with_capacity(usize::try_from(nodes).unwrap_or(usize::MAX)),
+            ranks: BitSet::with_capacity(
+                usize::try_from(nodes.min(MOST_NODES)).unwrap_or(usize::MAX),
+            ),
             graph,
         }
     }
@@ -89,10 +100,10 @@ impl NodeSet {
         self.graph
     }
 
-    /// Adds the node of rank `node`; whether it was absent.
+    /// Adds the node of rank `node`; whether it was absent. A rank no graph compiles
+    /// (`MOST_NODES`) is not added.
     pub fn insert(&mut self, node: NodeRank) -> bool {
-        self.ranks
-            .insert(usize::try_from(node.0).unwrap_or(usize::MAX))
+        graph_rank(node).is_ok_and(|rank| self.ranks.insert(rank))
     }
 
     /// Whether the node of rank `node` is in the set.
@@ -208,7 +219,7 @@ impl NodeWrites {
         kept: bool,
     ) -> Result<(), EcsError> {
         for (rank, keys, deadline) in nodes {
-            let rank = usize::try_from(rank.0).map_err(|_| EcsError::Full)?;
+            let rank = graph_rank(rank)?;
             table.declare(rank, keys)?;
             if kept {
                 table.deadlines.retain(|&(held, _)| held != rank);
@@ -724,6 +735,7 @@ impl World {
         if step.start.0 <= self.version || step.end.0 <= step.start.0 {
             return Err(EcsError::VersionOutOfStep);
         }
+        self.take_abandoned();
         self.cells.log.exclusive()?.open_step(
             step.start.0,
             self.log_window,
@@ -850,7 +862,8 @@ impl World {
     /// is not taken back. The losses of a reader are never given back: its cursor
     /// comes back no further than the oldest event kept, and never past where it is. The
     /// queues of the events do not turn (`close_dropped_step`). A deadline given back has its
-    /// due step found again for the step mode and the anchor of the world. Out of a step,
+    /// due step found again for the step mode and the anchor of the world. Called by a command a
+    /// system sent, it stops the drain that runs it (`drain_sent_commands`). Out of a step,
     /// nothing changes.
     pub fn abandon_step(&mut self) {
         if let Some(step) = self.step {
@@ -945,8 +958,9 @@ impl World {
 
     /// Declares the types the node of rank `node` of the graph 0 writes, for `written_in`:
     /// when a graph is bound, out of a step. A second declaration of a rank replaces the
-    /// first. `StepOpen` inside a step. The API of low level of the graph 0;
-    /// `prepare_systems` (lot L6a) is the ordinary way, for any graph.
+    /// first. `StepOpen` inside a step, `Full` for a rank no graph compiles (`MOST_NODES`). The
+    /// API of low level of the graph 0; `prepare_systems` (lot L6a) is the ordinary way, for any
+    /// graph.
     pub fn declare_node_writes(
         &mut self,
         node: NodeRank,
@@ -955,7 +969,7 @@ impl World {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
         }
-        let rank = usize::try_from(node.0).map_err(|_| EcsError::Full)?;
+        let rank = graph_rank(node)?;
         self.node_writes
             .graphs
             .get_mut(GraphSlot::default())
@@ -1172,6 +1186,27 @@ impl WorldCells {
         Ok(self.with_unwritten(at.version, read))
     }
 
+    /// The mark of a reader that read every record of the structure log up to now.
+    pub(crate) fn log_mark(&self) -> Result<LogMark, EcsError> {
+        let log = self.log.shared()?;
+        Ok(log.mark(self.log_refusals.load(Ordering::Acquire)))
+    }
+
+    /// The records of the structure log written since `mark` (`StructureLog::read_past`), and
+    /// whether some given since were lost, those it could not take included; a loss is counted.
+    pub(crate) fn log_past(
+        &self,
+        mark: LogMark,
+        f: &mut dyn FnMut(WorldVersion, &StructureRecord) -> bool,
+    ) -> Result<bool, EcsError> {
+        let refused = mark.refused < self.log_refusals.load(Ordering::Acquire);
+        let lost = self.log.shared()?.read_past(mark, f) || refused;
+        if lost {
+            self.log_gaps.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(lost)
+    }
+
     /// `read`, from the version `from`, with the versions the log could not take while it was
     /// read elsewhere added to its gap; a gap is counted.
     fn with_unwritten(&self, from: WorldVersion, mut read: LogRead) -> LogRead {
@@ -1217,6 +1252,26 @@ pub(crate) fn next_test_time(world: &World) -> StepTime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A rank no graph compiles is refused wherever a table holds a place per rank, and makes
+    /// none: the types and the resources a node writes, a graph, the nodes that ran.
+    #[test]
+    fn a_rank_past_every_graph_makes_no_table() -> Result<(), EcsError> {
+        let mut world = crate::test_support::empty_world()?;
+        let past = NodeRank(u32::MAX - 1);
+        let allocated = t3dd_base::test_support::allocations_of!(|| {
+            assert_eq!(world.declare_node_writes(past, &[]), Err(EcsError::Full));
+            assert_eq!(
+                world.declare_node_resource_writes(past, &[]),
+                Err(EcsError::Full)
+            );
+            assert!(!NodeSet::default().insert(past));
+        });
+        assert_eq!(allocated, 0);
+        let mut graph = crate::GraphSystems::new(world.id(), world.types());
+        assert_eq!(graph.add_node_writes(past, &[], &[]), Err(EcsError::Full));
+        world.declare_node_writes(NodeRank(MOST_NODES - 1), &[])
+    }
 
     fn key(index: u16) -> ComponentKey {
         ComponentKey(index)

@@ -374,10 +374,11 @@ mod keyed_codes_again {
     }
 }
 
-/// A module that declares, under `keys`, a set of keys and a set of resources, and the lists of
-/// error codes `codes`, in order.
+/// A module that declares, under `keys`, a set of keys, under `resources`, the set of resources of
+/// the module `keyed`, and the lists of error codes `codes`, in order.
 struct Keyed {
     keys: bool,
+    resources: bool,
     codes: &'static [&'static CodeList],
 }
 
@@ -387,6 +388,8 @@ impl ModuleDefinition for Keyed {
         let mut declared = ModuleDeclarations::new();
         if self.keys {
             declared.setting_keys("keyed_lanes", vec![key("near")?, key("far")?]);
+        }
+        if self.resources {
             declared.resources(&KEYED_RESOURCES);
         }
         for list in self.codes {
@@ -415,25 +418,30 @@ static KEYED_RESOURCES: t3dd_ecs::ResourceSet = t3dd_ecs::ResourceSet {
 
 static KEYED: Keyed = Keyed {
     keys: true,
+    resources: true,
     codes: &[&keyed_codes::LIST],
 };
 static CODED: Keyed = Keyed {
     keys: false,
+    resources: false,
     codes: &[&keyed_codes::LIST],
 };
 /// One list of codes given twice: its code declared twice by the module.
 static CODED_TWICE: Keyed = Keyed {
     keys: false,
+    resources: false,
     codes: &[&keyed_codes::LIST, &keyed_codes::LIST],
 };
 /// Two lists that hold one code, under two statics: one text declared twice by the module.
 static CODED_IN_TWO_LISTS: Keyed = Keyed {
     keys: false,
+    resources: false,
     codes: &[&keyed_codes::LIST, &keyed_codes_again::LIST],
 };
 /// Keys alone: two of them declare one set of keys twice, and nothing else.
 static KEYS_ONLY: Keyed = Keyed {
     keys: true,
+    resources: false,
     codes: &[],
 };
 static P_KEYED: PresentModule = present("keyed", &[], &KEYED);
@@ -491,6 +499,75 @@ fn module_resource_sets_reach_the_host() -> Outcome {
         .all(|set| core::ptr::eq(*set, &KEYED_RESOURCES));
     assert!(reached, "the set reached is the one declared");
     Ok(())
+}
+
+/// A module that declares what `0` writes, never prepared.
+struct Declaring(fn(&mut ModuleDeclarations));
+
+impl ModuleDefinition for Declaring {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        let mut declared = ModuleDeclarations::new();
+        (self.0)(&mut declared);
+        Ok(declared)
+    }
+
+    fn prepare(
+        &self,
+        _context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        Err(EngineError::new(
+            keyed_codes::KEYED_FAILED,
+            t3dd_base::message!("never prepared"),
+        ))
+    }
+}
+
+/// A set of components of the module `keyed`.
+static KEYED_COMPONENTS: t3dd_ecs::ComponentSet = t3dd_ecs::ComponentSet {
+    module: "keyed",
+    components: &[],
+};
+
+static TAKES_COMPONENTS: Declaring = Declaring(|declared| declared.components(&KEYED_COMPONENTS));
+static TAKES_RESOURCES: Declaring = Declaring(|declared| declared.resources(&KEYED_RESOURCES));
+static MISNAMES_CHANNEL: Declaring = Declaring(|declared| {
+    declared.journal_channel(
+        "Two Words",
+        t3dd_module::channel_level!(t3dd_journal::settings::DEFAULT_SHIPPED_LEVEL),
+    );
+});
+static P_TAKES_COMPONENTS: PresentModule = present("borrower", &[], &TAKES_COMPONENTS);
+static P_TAKES_RESOURCES: PresentModule = present("borrower", &[], &TAKES_RESOURCES);
+static P_MISNAMES_CHANNEL: PresentModule = present("misnamer", &[], &MISNAMES_CHANNEL);
+
+/// A set of components or of resources of another module, and a journal channel whose name is no key
+/// of `journal.level.*`, refuse the declaration; the refusal names the module that declares, and the
+/// other module or the channel.
+#[test]
+fn types_of_another_module_and_a_misnamed_channel_are_refused() {
+    use t3dd_module::codes::{CHANNEL_NAME_REFUSED, TYPES_NOT_ITS_OWN};
+    for (present, wanted, named) in [
+        (
+            &P_TAKES_COMPONENTS,
+            TYPES_NOT_ITS_OWN,
+            ["borrower", "keyed"],
+        ),
+        (&P_TAKES_RESOURCES, TYPES_NOT_ITS_OWN, ["borrower", "keyed"]),
+        (
+            &P_MISNAMES_CHANNEL,
+            CHANNEL_NAME_REFUSED,
+            ["misnamer", "Two Words"],
+        ),
+    ] {
+        let refused =
+            ModuleHost::declare(&[present], NO_MODULES, values(), MonotonicClock::start()).err();
+        let Some(refused) = refused else {
+            panic!("{wanted:?} is refused");
+        };
+        assert_eq!(refused.code, wanted);
+        let text = refused.to_string();
+        assert!(named.iter().all(|name| text.contains(name)), "{text}");
+    }
 }
 
 /// An error code, or a set of keys, declared by two modules refuses the declaration, naming

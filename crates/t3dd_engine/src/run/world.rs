@@ -77,11 +77,12 @@ pub(crate) fn main_types(
 
 /// The module present whose sets of components or of resources hold the type `refused` names,
 /// or come from the module of a declaration given the description of another type, if one
-/// does: a type outside the domain of its module is refused at the freeze by its stable name
-/// alone. Read on a refusal only.
+/// does: a type outside the domain of its module, or one of the interface declared predicted, is
+/// refused at the freeze by its stable name alone. The other refusals of the freeze name their
+/// modules themselves. Read on a refusal only.
 fn refused_module(host: &ModuleHost, refused: &EcsError) -> Option<ModuleName> {
     let ty = match refused {
-        EcsError::DeclarationRefused { ty, .. } => ty,
+        EcsError::DeclarationRefused { ty, .. } | EcsError::UiTypePredicted { ty } => ty,
         // The stable name of a borrowed description is that of another type: the module
         // of the declaration alone finds the module present.
         EcsError::DescriptionOfAnotherType { module, .. } => module,
@@ -349,6 +350,48 @@ mod tests {
         let text = crate::error_text(&refused);
         assert!(text.contains("module pieces"), "the module named: {text}");
         assert!(text.contains("elsewhere.piece"), "the type named: {text}");
+        Ok(())
+    }
+
+    /// A component of the interface, declared predicted, which the freeze refuses.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "ui.hover")]
+    struct Hover {
+        since: u32,
+    }
+
+    static PREDICTED_HOVER: ComponentDecl =
+        ComponentDecl::of_cloneable::<Hover>().predicted::<Hover>();
+
+    /// The set of the module of the interface that holds a predicted component.
+    static PREDICTED_UI: ComponentSet = ComponentSet {
+        module: "ui",
+        components: &[&PREDICTED_HOVER],
+    };
+
+    static P_PREDICTED_UI: PresentModule = PresentModule::new(
+        ModuleName("ui"),
+        &[],
+        HostSet::of(&[HostKind::Game]),
+        &Pieces(&PREDICTED_UI),
+    );
+
+    /// A component of the interface declared predicted is refused when the types freeze, the refusal
+    /// naming the module present that declares it.
+    #[test]
+    fn a_predicted_component_of_the_interface_names_its_module() -> Result<(), EngineError> {
+        let host = ModuleHost::declare(
+            &[&P_PREDICTED_UI],
+            &[],
+            host_values(NO_THREAD),
+            MonotonicClock::start(),
+        )?;
+        let Err(refused) = super::main_types(&super::world_declarations(Some(&host)), &host) else {
+            panic!("a predicted component of the interface is refused");
+        };
+        let text = crate::error_text(&refused);
+        assert!(text.contains("module ui"), "the module named: {text}");
+        assert!(text.contains("ui.hover"), "the type named: {text}");
         Ok(())
     }
 

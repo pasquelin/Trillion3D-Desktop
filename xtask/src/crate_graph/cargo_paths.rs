@@ -6,12 +6,10 @@
 //! Limit: a value given by `--config` on the command line of a build is not seen; it does
 //! not live in the repository.
 
-use std::fs;
 use std::path::Path;
 
-use crate::error::{Error, Result};
-use crate::words::action;
-use crate::workspace::{cargo_configuration_files, cargo_home};
+use crate::cargo_configuration::{cargo_configuration_files, cargo_home, read_document};
+use crate::error::Result;
 
 use super::violation::Violation;
 
@@ -32,30 +30,13 @@ fn check_files(
     violations: &mut Vec<Violation>,
 ) -> Result<()> {
     for file in cargo_configuration_files(root, cargo_home) {
-        let text = fs::read_to_string(&file.path).map_err(Error::io(action::READ, &file.path))?;
-        if has_paths_key(&text) {
+        if read_document(&file.path)?.holds(&[PATHS_KEY]) {
             violations.push(Violation::CargoPathsOverride {
                 file: file.path.display().to_string(),
             });
         }
     }
     Ok(())
-}
-
-/// Whether a configuration file sets the `paths` key, at its top level, before any table.
-fn has_paths_key(text: &str) -> bool {
-    for line in text.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            return false;
-        }
-        if let Some((key, _)) = line.split_once('=')
-            && key.trim().trim_matches('"') == PATHS_KEY
-        {
-            return true;
-        }
-    }
-    false
 }
 
 #[cfg(test)]
@@ -65,13 +46,26 @@ mod tests {
     use super::*;
     use crate::test_support::TemporaryDirectory;
 
+    /// The key is found in every form TOML writes it, at the top level only.
     #[test]
-    fn finds_the_key_at_the_top_level_only() {
-        assert!(has_paths_key("# local crates\npaths = [\"../serde\"]\n"));
-        assert!(has_paths_key("\"paths\" = [\"../serde\"]\n"));
-        assert!(!has_paths_key("[alias]\npaths = \"run\"\n"));
-        assert!(!has_paths_key("# paths = [\"../serde\"]\nbuild.jobs = 2\n"));
-        assert!(!has_paths_key("paths_extra = 1\n"));
+    fn finds_the_key_at_the_top_level_only() -> Result<()> {
+        for (text, replaced) in [
+            ("# local crates\npaths = [\"../serde\"]\n", true),
+            ("\"paths\" = [\"../serde\"]\n", true),
+            ("'paths' = [\"../serde\"]\n", true),
+            ("\"\\u0070aths\" = [\"../serde\"]\n", true),
+            ("[alias]\npaths = \"run\"\n", false),
+            ("# paths = [\"../serde\"]\nbuild.jobs = 2\n", false),
+            ("paths_extra = 1\n", false),
+            ("x = \"\"\"\npaths = []\n\"\"\"\n", false),
+        ] {
+            let directory = TemporaryDirectory::create("cargo-paths-key");
+            directory.write(".cargo/config.toml", text);
+            let mut violations = Vec::new();
+            check_files(directory.path(), None, &mut violations)?;
+            assert_eq!(violations.len(), usize::from(replaced), "{text}");
+        }
+        Ok(())
     }
 
     #[test]

@@ -12,9 +12,9 @@ use t3dd_ecs::deferred::{ApplyPoint, SystemId, apply_nodes, trim_nodes};
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::test_support::reflected;
 use t3dd_ecs::{
-    BatchOrigin, ComponentKey, CreationBatch, EcsError, GraphSlot, GraphSystems, Query,
-    RekeyRefusal, RekeyReport, StorageBinding, StructureKind, SystemSetup, TestWorld, World, codes,
-    system,
+    AuthorityCheck, BatchOrigin, ComponentKey, CreationBatch, EcsError, EventDecl, GraphSlot,
+    GraphSystems, Query, RekeyRefusal, RekeyReport, ResourceDecl, ResourceSet, StorageBinding,
+    StructureKind, SystemSetup, TestWorld, World, codes, system,
 };
 use t3dd_tasks::{NodeKind, NodeRank, NodeSpec};
 
@@ -24,8 +24,8 @@ use crate::support::{
     FIRST_RESOURCES_EVERY_STEP, FIRST_RESOURCES_PRESENTED, FIRST_RESOURCES_WIDE,
     FIRST_RESOURCES_WIDE_PING, FIRST_RETRACKED, FIRST_SINGLE, FIRST_UNHEATED, FIRST_UNLINKED,
     FIRST_UNRECORDED, FIRST_WIDE, IN_ORDER, Keeper, LISTENER, Mark, Modules, Pong, REVERSED,
-    SECOND, SECOND_DARK, SECOND_RESOURCES, SECOND_RESOURCES_SILENT, SECOND_UNGROUPED, Seen, Sight,
-    Speed, Spot, edges_followed, log_after, member, next_boundary, peopled, rows_of, sight,
+    SECOND, SECOND_DARK, SECOND_RESOURCES, SECOND_RESOURCES_SILENT, SECOND_UNGROUPED, Score, Seen,
+    Sight, Speed, Spot, edges_followed, log_after, member, next_boundary, peopled, rows_of, sight,
     step_after, type_key, types, world,
 };
 
@@ -98,8 +98,8 @@ fn rekey_refused_leaves_world_unchanged() -> Outcome {
     let reader = world.event_reader::<Pong>(LISTENER).ok_or("the reader")?;
     let before = whole(&world, since)?;
     // Each check refuses at its own place: a shape, a declaration, a keyed type held and gone,
-    // a link held and gone, a resource held and gone, an event held and gone, a type renamed to
-    // the name of a type taken away (met first by that name).
+    // a link held and gone, a resource held and gone, an event held and gone, a type held and gone
+    // whose name another type takes (the gone one is named, never as another shape of the other).
     let refusals = [
         (
             Modules {
@@ -141,7 +141,7 @@ fn rekey_refused_leaves_world_unchanged() -> Outcome {
                 components: &[&FIRST_HEAT_TAKEN, &SECOND],
                 resources: IN_ORDER.resources,
             },
-            refused("first.heat", RekeyRefusal::LayoutChanged),
+            refused("first.heat", RekeyRefusal::TypeGone),
         ),
         (
             Modules {
@@ -209,6 +209,82 @@ fn rekey_refused_leaves_world_unchanged() -> Outcome {
     world.rekey(&types(&REVERSED)?)?;
     assert_eq!(whole(&world, since)?.sight, held.sight);
     Ok(())
+}
+
+/// A type renamed to the name of one the same reload takes away keeps its values, when the world
+/// holds none of the type gone: each type is matched with itself first, then by its name.
+#[test]
+fn a_type_renamed_to_the_name_of_one_gone_is_taken() -> Outcome {
+    let mut world = world()?;
+    let held = world.create_now(&mut Bundle {
+        speed: Some(Speed { x: 3.0 }),
+        ..Bundle::default()
+    })?;
+    let heat_taken = Modules {
+        components: &[&FIRST_HEAT_TAKEN, &SECOND],
+        resources: IN_ORDER.resources,
+    };
+    let report = world.rekey(&types(&heat_taken)?)?;
+    assert_eq!((report.types_added, report.types_forgotten), (0, 1));
+    assert_eq!(
+        world.types().name_of(type_key::<Speed>(&world)?),
+        "first.heat"
+    );
+    assert_eq!(reflected::<Speed>(&world, held)?, Speed { x: 3.0 });
+    Ok(())
+}
+
+/// A value whose former name is the name of the score.
+#[derive(Clone, Copy, Debug, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "first.rank", alias("first.score"))]
+struct Rank(u32);
+
+/// Two values of one former name.
+#[derive(Clone, Copy, Debug, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "first.grade", alias("first.level"))]
+struct Grade(u32);
+
+/// The second of them.
+#[derive(Clone, Copy, Debug, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "first.stage", alias("first.level"))]
+struct Stage(u32);
+
+/// A former name of a resource or of an event names one type only, as that of a component: the
+/// name of another type, or the former name of another, is refused at the freeze.
+#[test]
+fn a_former_name_of_two_resources_or_events_is_refused() {
+    static SCORE: ResourceDecl = ResourceDecl::of::<Score>();
+    static RANK: ResourceDecl = ResourceDecl::of::<Rank>();
+    static GRADE: ResourceDecl = ResourceDecl::of::<Grade>();
+    static STAGE: ResourceDecl = ResourceDecl::of::<Stage>();
+    static SCORE_SAID: EventDecl = EventDecl::of::<Score>();
+    static RANK_SAID: EventDecl = EventDecl::of::<Rank>();
+    static GRADE_SAID: EventDecl = EventDecl::of::<Grade>();
+    static STAGE_SAID: EventDecl = EventDecl::of::<Stage>();
+    const fn set(
+        resources: &'static [&'static ResourceDecl],
+        events: &'static [&'static EventDecl],
+    ) -> ResourceSet {
+        ResourceSet {
+            module: "first",
+            resources,
+            events,
+        }
+    }
+    static SETS: [(ResourceSet, &str); 4] = [
+        (set(&[&SCORE, &RANK], &[]), "first.score"),
+        (set(&[&GRADE, &STAGE], &[]), "first.level"),
+        (set(&[], &[&SCORE_SAID, &RANK_SAID]), "first.score"),
+        (set(&[], &[&GRADE_SAID, &STAGE_SAID]), "first.level"),
+    ];
+    for (set, twice) in &SETS {
+        let mut registry = t3dd_ecs::TypeRegistry::new();
+        registry.declare_resources(set);
+        match registry.freeze().err() {
+            Some(EcsError::DuplicateType { name, .. }) => assert_eq!(name, *twice),
+            other => panic!("{twice}: {other:?}"),
+        }
+    }
 }
 
 #[test]
@@ -678,6 +754,47 @@ fn a_test_world_runs_its_systems_after_rekey() -> Outcome {
     world.run(&NUDGE)?;
     speed.x += 1.0;
     assert_eq!(speed_of(&world)?, speed);
+    Ok(())
+}
+
+/// New keys, or a mode of authority, refused while a system kept cannot be built for the types the
+/// world already has: the refusal is said, not the failure of the building it would hide behind.
+#[test]
+fn a_test_world_says_the_refusal_before_the_system_it_cannot_build() -> Outcome {
+    let mut world = test_world()?;
+    world.run(&NUDGE)?;
+    // New keys without the type of the system: taken by the world, the system not built.
+    let without_first = Modules {
+        components: &[&SECOND],
+        resources: &[],
+    };
+    assert_eq!(
+        world.rekey(&types(&without_first)?).err(),
+        Some(EcsError::UnknownType)
+    );
+    let share = world.storage_binding()?.share();
+    assert_eq!(
+        world.rekey(&types(&IN_ORDER)?).err(),
+        Some(EcsError::RekeyRefused {
+            ty: None,
+            reason: RekeyRefusal::SharesAlive { shares: 1 },
+        })
+    );
+    drop(share);
+    let binding = world.storage_binding()?;
+    assert_eq!(
+        world.set_authority_check(AuthorityCheck::Remote).err(),
+        Some(EcsError::AuthorityWhileBound)
+    );
+    drop(binding);
+    // Nothing refused: the failure of the building is what is said.
+    assert_eq!(
+        world.set_authority_check(AuthorityCheck::Remote).err(),
+        Some(EcsError::UnknownType)
+    );
+    // The types of the system back, it runs again.
+    world.rekey(&types(&IN_ORDER)?)?;
+    world.run(&NUDGE)?;
     Ok(())
 }
 

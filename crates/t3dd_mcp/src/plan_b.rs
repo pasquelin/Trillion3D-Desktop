@@ -657,34 +657,56 @@ impl Watcher<'_> {
     }
 }
 
+/// What the giver does in the engine for the clients.
+enum Return {
+    /// The subscriptions of the engine they let go.
+    Gives(Vec<Give>),
+    /// A job to cancel (`job.cancel`), whose thread of the group did not start.
+    Cancel(String),
+}
+
+impl Return {
+    /// Does it, on the thread that calls it.
+    fn done_on(&self, host: &dyn McpHost) {
+        match self {
+            Self::Gives(gives) => give_back(host, gives),
+            Self::Cancel(job) => cancel_job(host, job),
+        }
+    }
+}
+
 /// The thread that gives back the subscriptions of the engine the clients let go, one batch at a
 /// time, as the loop gives them: a thread of its own, so that a giving back never waits behind a
 /// call that waits (`job.wait`, `event.read`) nor holds one of the threads of the calls; started
-/// at the first batch. A thread that does not start leaves the batches to the loop, which gives
-/// them back itself.
+/// at the first batch. It cancels the jobs the group has no thread for, for the same reason. A
+/// thread that does not start leaves both to the loop, which does them itself.
 struct Giver<'a> {
-    lane: Lane<'a, Vec<Give>>,
+    lane: Lane<'a, Return>,
     host: Arc<dyn McpHost>,
 }
 
 impl Giver<'_> {
-    /// Gives `gives` to the thread, started at the first batch; on the thread of the caller when
-    /// it cannot start, or is gone.
+    /// Gives `gives` to the thread, when there is something to give back.
     fn give(&mut self, gives: Vec<Give>) {
-        if gives.is_empty() {
-            return;
+        if !gives.is_empty() {
+            self.send(Return::Gives(gives));
         }
+    }
+
+    /// Has the thread do `item`, started at the first one; on the thread of the caller when it
+    /// cannot start, or is gone.
+    fn send(&mut self, item: Return) {
         let host = &self.host;
-        let sent = self.lane.send(gives, || {
+        let sent = self.lane.send(item, || {
             let host = Arc::clone(host);
-            move |queue: mpsc::Receiver<Vec<Give>>, _: &Leaving| {
-                for gives in queue {
-                    give_back(host.as_ref(), &gives);
+            move |queue: mpsc::Receiver<Return>, _: &Leaving| {
+                for item in queue {
+                    item.done_on(host.as_ref());
                 }
             }
         });
-        if let Err((gives, _)) = sent {
-            give_back(self.host.as_ref(), &gives);
+        if let Err((item, _)) = sent {
+            item.done_on(self.host.as_ref());
         }
     }
 }
@@ -789,15 +811,10 @@ impl Group<'_> {
             }
             self.started += 1;
         }
-        self.queue(task);
-        Ok(())
-    }
-
-    /// Puts `task` in the queue of the threads the group has, starting none.
-    fn queue(&mut self, task: Task) {
         self.busy.fetch_add(1, Ordering::AcqRel);
         // The group holds the other end of its queue as long as it lives: a task is never lost.
         let _queued = self.tasks.send(task);
+        Ok(())
     }
 }
 
@@ -895,7 +912,8 @@ pub fn serve_lines(
 /// is served as before (a request is answered, a line that is not JSON gets its error, a
 /// notification gets nothing), and the calls in flight end as before: answered, or, cancelled
 /// by their client, not answered and their job cancelled; a job to cancel whose thread does not
-/// start waits for one of the threads the group has. The error returned is that of the first
+/// start is cancelled by the thread that gives back the subscriptions, or by the loop when that
+/// one does not start either: never behind a call that waits. The error returned is that of the first
 /// thread that did not start. When the output fails, the server stops at the end of the input,
 /// and the lines it had not written are dropped; when the input fails, every answer made is
 /// written already (each is written in the turn it is made). Either way the calls in flight are
@@ -1079,11 +1097,11 @@ fn serve_loop(
         }
         if let Some(Refused { error, task }) = refused {
             // No call more is taken: the call that needed the thread, and those waiting for a
-            // place, hear it now. A job to cancel waits for a thread of the group: there is one,
-            // since a job comes of a call one of them served.
+            // place, hear it now. A job to cancel goes to the giver: every thread of the group may
+            // be held by a call that waits.
             match task {
                 Task::Call(call, _place) => stopped_call(server, &call, &mut lines),
-                cancel @ Task::Cancel(_) => threads.group.queue(cancel),
+                Task::Cancel(job) => threads.giver.send(Return::Cancel(job)),
             }
             for call in waiting.drain(..) {
                 stopped_call(server, &call, &mut lines);

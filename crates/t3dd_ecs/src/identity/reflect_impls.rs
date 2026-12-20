@@ -246,7 +246,14 @@ impl Reflect for AssetHandle {
     }
 
     fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
-        *self = *value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
+        *self = match value_as::<Self>(other) {
+            Some(handle) => *handle,
+            // The word `visit` gives, as a reader writes a value of its kind.
+            None => {
+                let word = *value_as::<u64>(other).ok_or(ReflectError::TypeMismatch)?;
+                Self::from_raw(RawHandle::from_word(word).ok_or(ReflectError::OutOfRange)?)
+            }
+        };
         Ok(())
     }
 
@@ -364,3 +371,21 @@ macro_rules! reflect_cell_key {
 
 reflect_cell_key!(CellKey64, "identity.cell_key_64");
 reflect_cell_key!(CellKey128, "identity.cell_key_128");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The handle of an asset takes back the word it is visited as, whole; a word of no
+    /// generation is out of the range of the handles, a value of another kind is not one.
+    #[test]
+    fn an_asset_handle_takes_back_the_word_it_gives() {
+        let handle = AssetHandle::from_raw(t3dd_base::test_support::handle_at(4));
+        let mut read = AssetHandle::from_raw(t3dd_base::test_support::handle_at(9));
+        assert_eq!(read.set_from(&handle.raw().to_word()), Ok(()));
+        assert_eq!(read, handle);
+        assert_eq!(read.set_from(&4_u64), Err(ReflectError::OutOfRange));
+        assert_eq!(read.set_from(&true), Err(ReflectError::TypeMismatch));
+        assert_eq!(read, handle);
+    }
+}

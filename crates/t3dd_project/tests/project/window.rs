@@ -11,7 +11,7 @@ use t3dd_project::{
     codes, command,
 };
 
-use crate::support::{DiskWriter, Fixture, TypeLines, facade_line};
+use crate::support::{AnotherWritesFirst, DiskWriter, Fixture, TypeLines, facade_line};
 
 /// The settings of a project whose list holds one build mark.
 fn one_build_mark() -> ProjectSettings {
@@ -468,6 +468,19 @@ struct WritesThenFails {
 
 impl t3dd_project::ProjectWriter for WritesThenFails {
     fn replace_file(&mut self, path: &std::path::Path, bytes: &[u8]) -> Result<(), EngineError> {
+        self.takes_one()?;
+        self.inner.replace_file(path, bytes)
+    }
+
+    fn create_file(&mut self, path: &std::path::Path, bytes: &[u8]) -> Result<bool, EngineError> {
+        self.takes_one()?;
+        self.inner.create_file(path, bytes)
+    }
+}
+
+impl WritesThenFails {
+    /// Counts a file among those it may write: refused past them.
+    fn takes_one(&mut self) -> Result<(), EngineError> {
         if self.left == 0 {
             return Err(EngineError::new(
                 codes::IO_FAILED,
@@ -479,7 +492,7 @@ impl t3dd_project::ProjectWriter for WritesThenFails {
             ));
         }
         self.left -= 1;
-        self.inner.replace_file(path, bytes)
+        Ok(())
     }
 }
 
@@ -775,6 +788,278 @@ fn a_creation_of_the_same_game_running_is_refused() -> Outcome {
     Ok(())
 }
 
+/// Writes on the disk, and notes at each file whether a creation holds the lock file `lock`.
+struct LooksAtTheLock {
+    inner: DiskWriter,
+    lock: std::path::PathBuf,
+    held: Vec<bool>,
+}
+
+impl t3dd_project::ProjectWriter for LooksAtTheLock {
+    fn replace_file(&mut self, path: &Path, bytes: &[u8]) -> Result<(), EngineError> {
+        self.look();
+        self.inner.replace_file(path, bytes)
+    }
+
+    fn create_file(&mut self, path: &Path, bytes: &[u8]) -> Result<bool, EngineError> {
+        self.look();
+        self.inner.create_file(path, bytes)
+    }
+}
+
+impl LooksAtTheLock {
+    /// Notes whether a creation holds the lock file.
+    fn look(&mut self) {
+        let held = std::fs::File::options()
+            .write(true)
+            .open(&self.lock)
+            .is_ok_and(|lock| matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+        self.held.push(held);
+    }
+}
+
+/// A creation holds the place of its game until the files of the game are written: another one that
+/// takes the place after it finds them.
+#[test]
+fn a_creation_holds_its_place_until_its_files_are_written() -> Outcome {
+    let fixture = Fixture::new("held")?;
+    let settings = t3dd_project::VcsSettings::default();
+    let git = t3dd_project::GitProgram::new(&settings);
+    let mut writer = LooksAtTheLock {
+        inner: DiskWriter::default(),
+        lock: fixture.directory.path().join(".kept.t3dd-creating.lock"),
+        held: Vec::new(),
+    };
+    fixture
+        .new_project("kept", Some(&["scene"]), Some(false))
+        .create(&settings, &git, &mut writer)?;
+    // The manifest, the main file and the list; then the lock file of the dependencies.
+    assert_eq!(
+        writer.held.get(..3),
+        Some(&[true; 3][..]),
+        "{:?}",
+        writer.held
+    );
+    assert!(!writer.lock.exists());
+    Ok(())
+}
+
+/// A game that appears while the list of a new one is generated — made by a creation that went apart
+/// since the folder of the game was missing, or by hand — is never written over, whether the copy
+/// is beside the game or apart (fault planted: no look at the game once the list is generated).
+#[cfg(unix)]
+#[test]
+fn a_game_that_appears_during_a_creation_is_never_written_over() -> Outcome {
+    use std::os::unix::fs::PermissionsExt;
+
+    const OTHER: &str = "# The game of another.\n";
+    let fixture = Fixture::new("appears")?;
+    let settings = t3dd_project::VcsSettings::default();
+    let git = t3dd_project::GitProgram::new(&settings);
+    for (label, path) in [("beside", "seen"), ("apart", "missing/seen")] {
+        let game = fixture.directory.path().join(path);
+        let manifest = game.join("Cargo.toml");
+        // Cargo, which writes the other game before it runs.
+        let program = fixture.directory.path().join(format!("cargo-{label}"));
+        std::fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\nmkdir -p '{}'\nprintf '{}' > '{}'\nexec '{}' \"$@\"\n",
+                game.display(),
+                OTHER.escape_default(),
+                manifest.display(),
+                fixture.tools.cargo.display()
+            ),
+        )?;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
+        let tools = t3dd_project::RustTools {
+            cargo: program,
+            ..fixture.tools.clone()
+        };
+        let mut request = fixture.new_project("seen", Some(&["scene"]), Some(false));
+        request.path = game.clone();
+        request.tools = &tools;
+        let refused = request
+            .create(&settings, &git, &mut DiskWriter::default())
+            .err()
+            .ok_or_else(|| format!("{label}: the game of another is written over"))?;
+        assert_eq!(refused.code, codes::ALREADY_EXISTS, "{label}: {refused}");
+        assert_eq!(std::fs::read_to_string(&manifest)?, OTHER, "{label}");
+        assert!(!game.join("src").exists(), "{label}");
+    }
+    Ok(())
+}
+
+/// A file of the game that appears after the last look at it, just before the creation writes it, is
+/// kept: the creation is refused and takes back what it wrote, and nothing else (fault planted: the
+/// files replaced, as `replace_file` does). A lock file that appears so is a warning.
+#[test]
+fn a_file_that_appears_before_it_is_written_is_kept() -> Outcome {
+    let fixture = Fixture::new("appears-last")?;
+    let settings = t3dd_project::VcsSettings::default();
+    let git = t3dd_project::GitProgram::new(&settings);
+    for (name, file, code) in [
+        ("first", "Cargo.toml", codes::ALREADY_EXISTS),
+        ("second", "src/main.rs", codes::PROJECT_FILE_EXISTS),
+        ("third", "src/engine_modules.rs", codes::PROJECT_FILE_EXISTS),
+    ] {
+        let game = fixture.game_path(name);
+        let at = game.join(file);
+        let refused = fixture
+            .new_project(name, Some(&["scene"]), Some(false))
+            .create(&settings, &git, &mut AnotherWritesFirst { at: at.clone() })
+            .err()
+            .ok_or_else(|| format!("{file} is written over"))?;
+        assert_eq!(refused.code, code, "{file}: {refused}");
+        assert_eq!(std::fs::read_to_string(&at)?, AnotherWritesFirst::OTHER);
+        for written in ["Cargo.toml", "src/main.rs", "src/engine_modules.rs"] {
+            assert_eq!(
+                game.join(written).exists(),
+                written == file,
+                "{file}: {written}"
+            );
+        }
+    }
+    let at = fixture.game_path("fourth").join("Cargo.lock");
+    let created = fixture
+        .new_project("fourth", Some(&["scene"]), Some(false))
+        .create(&settings, &git, &mut AnotherWritesFirst { at: at.clone() })?;
+    assert_eq!(
+        created.warnings.first().map(|warning| warning.code),
+        Some(codes::PROJECT_FILE_EXISTS)
+    );
+    assert_eq!(std::fs::read_to_string(&at)?, AnotherWritesFirst::OTHER);
+    Ok(())
+}
+
+/// A creation that fails while its files are written leaves none of them, nor the folders it made;
+/// what was in the folder of the game stays, and the creation can be asked again.
+#[test]
+fn a_creation_that_fails_while_writing_takes_back_what_it_wrote() -> Outcome {
+    let fixture = Fixture::new("taken-back")?;
+    let settings = t3dd_project::VcsSettings::default();
+    let git = t3dd_project::GitProgram::new(&settings);
+    let kept = fixture.game_path("kept").join("src/notes.txt");
+    std::fs::create_dir_all(kept.parent().ok_or("a folder")?)?;
+    std::fs::write(&kept, "mine")?;
+    for left in 0..3 {
+        for name in ["none", "kept"] {
+            let mut writer = WritesThenFails {
+                inner: DiskWriter::default(),
+                left,
+            };
+            let refused = fixture
+                .new_project(name, Some(&["scene"]), Some(false))
+                .create(&settings, &git, &mut writer)
+                .err()
+                .ok_or("the disk is full")?;
+            assert_eq!(refused.code, codes::IO_FAILED, "{name}, {left}");
+            assert!(
+                refused.to_string().ends_with("the disk is full"),
+                "{refused}"
+            );
+        }
+        assert!(!fixture.game_path("none").exists(), "{left}");
+        assert_eq!(std::fs::read_to_string(&kept)?, "mine", "{left}");
+        for file in ["Cargo.toml", "src/main.rs", "src/engine_modules.rs"] {
+            assert!(!fixture.game_path("kept").join(file).exists(), "{file}");
+        }
+    }
+    fixture.create_game("kept", Some(&["scene"]))?;
+    Ok(())
+}
+
+/// A writer that changes the manifest, once written, then refuses the next file.
+struct ChangesTheManifest(std::path::PathBuf);
+
+impl t3dd_project::ProjectWriter for ChangesTheManifest {
+    fn replace_file(&mut self, path: &Path, bytes: &[u8]) -> Result<(), EngineError> {
+        DiskWriter::default().replace_file(path, bytes)
+    }
+
+    fn create_file(&mut self, path: &Path, bytes: &[u8]) -> Result<bool, EngineError> {
+        if path != self.0 {
+            assert!(std::fs::write(&self.0, "# Edited.\n").is_ok());
+            return Ok(false);
+        }
+        DiskWriter::default().create_file(path, bytes)
+    }
+}
+
+/// A file the creation wrote that another program changed since is not taken back: the error names
+/// it.
+#[test]
+fn a_file_changed_since_is_not_taken_back() -> Outcome {
+    let fixture = Fixture::new("changed-since")?;
+    let settings = t3dd_project::VcsSettings::default();
+    let git = t3dd_project::GitProgram::new(&settings);
+    let manifest = fixture.game_path("edited").join("Cargo.toml");
+    let refused = fixture
+        .new_project("edited", Some(&["scene"]), Some(false))
+        .create(&settings, &git, &mut ChangesTheManifest(manifest.clone()))
+        .err()
+        .ok_or("the main file is refused")?;
+    assert_eq!(refused.code, codes::IO_FAILED);
+    let said = refused.to_string();
+    assert!(said.contains(&manifest.display().to_string()), "{said}");
+    // Why it stopped is said with it: the main file was there.
+    assert!(said.contains("main.rs is already there"), "{said}");
+    assert_eq!(std::fs::read_to_string(&manifest)?, "# Edited.\n");
+    Ok(())
+}
+
+/// Anything that has the name of a file of the game refuses the creation before it writes: each
+/// file the creation writes, a broken link, a name that cannot be read (fault planted: `exists`,
+/// and the lock file not looked at).
+#[test]
+fn a_name_held_by_anything_refuses_the_creation() -> Outcome {
+    let fixture = Fixture::new("names-held")?;
+    let settings = t3dd_project::VcsSettings::default();
+    let git = t3dd_project::GitProgram::new(&settings);
+    let refused = |name: &str| -> Outcome<EngineError> {
+        let mut writer = DiskWriter::default();
+        let refused = fixture
+            .new_project(name, Some(&["scene"]), Some(false))
+            .create(&settings, &git, &mut writer)
+            .err()
+            .ok_or_else(|| format!("{name} is created"))?;
+        assert!(writer.written.is_empty(), "{name}: {:?}", writer.written);
+        Ok(refused)
+    };
+    for (name, file, code) in [
+        ("manifest", "Cargo.toml", codes::ALREADY_EXISTS),
+        ("main", "src/main.rs", codes::PROJECT_FILE_EXISTS),
+        ("list", "src/engine_modules.rs", codes::PROJECT_FILE_EXISTS),
+        ("lock", "Cargo.lock", codes::PROJECT_FILE_EXISTS),
+    ] {
+        let at = fixture.game_path(name).join(file);
+        std::fs::create_dir_all(at.parent().ok_or("a folder")?)?;
+        std::fs::write(&at, "mine")?;
+        assert_eq!(refused(name)?.code, code, "{file}");
+        assert_eq!(std::fs::read_to_string(&at)?, "mine", "{file}");
+        #[cfg(unix)]
+        {
+            let broken = format!("{name}-broken");
+            let at = fixture.game_path(&broken).join(file);
+            std::fs::create_dir_all(at.parent().ok_or("a folder")?)?;
+            std::os::unix::fs::symlink("nowhere", &at)?;
+            assert_eq!(refused(&broken)?.code, code, "{file}, a broken link");
+            assert_eq!(std::fs::read_link(&at)?, Path::new("nowhere"), "{file}");
+        }
+    }
+    // The folder of the game is a file: its names cannot be read.
+    #[cfg(unix)]
+    {
+        let at = fixture.game_path("unread");
+        std::fs::write(&at, "mine")?;
+        let error = refused("unread")?;
+        assert_eq!(error.code, codes::IO_FAILED);
+        assert!(error.to_string().contains("Cargo.toml"), "{error}");
+        assert_eq!(std::fs::read_to_string(&at)?, "mine");
+    }
+    Ok(())
+}
+
 #[test]
 fn a_copy_made_apart_reads_every_level_of_configuration() -> Outcome {
     let fixture = Fixture::new("levels")?;
@@ -887,33 +1172,6 @@ fn check_says_every_gap_at_once() -> Outcome {
             && said.contains("renderer requires link")
             && said.contains("owned by several modules"),
         "{said}"
-    );
-    Ok(())
-}
-
-#[test]
-fn a_part_written_creation_names_its_files() -> Outcome {
-    let fixture = Fixture::new("part-written")?;
-    let settings = t3dd_project::VcsSettings::default();
-    let git = t3dd_project::GitProgram::new(&settings);
-    // The manifest is written, the main file is refused.
-    let mut writer = WritesThenFails {
-        inner: DiskWriter::default(),
-        left: 1,
-    };
-    let refused = fixture
-        .new_project("halfway", Some(&["scene"]), Some(false))
-        .create(&settings, &git, &mut writer)
-        .err()
-        .ok_or("the main file refused")?;
-    let manifest = fixture.game_path("halfway").join("Cargo.toml");
-    assert_eq!(refused.code, codes::IO_FAILED);
-    let said = refused.to_string();
-    assert!(said.contains(&manifest.display().to_string()), "{said}");
-    assert!(said.contains("the disk is full"), "{said}");
-    assert_eq!(
-        refused.message.template().hint_command,
-        Some("backup.restore")
     );
     Ok(())
 }

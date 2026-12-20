@@ -10,6 +10,8 @@ mod holders;
 mod kinds;
 #[path = "common/rounds.rs"]
 mod rounds;
+#[path = "common/track.rs"]
+mod track;
 
 use holders::holders_of;
 use kinds::{Count, Follows, Mark, Note, Spot, Tally};
@@ -40,6 +42,10 @@ fn world() -> Result<World, EcsError> {
     types.declare(&REUSED);
     let mut rules = test_rules();
     rules.log_max_bytes = *t3dd_ecs::settings::EcsLogSettings::MAX_BYTES_RANGE.start();
+    // A step as long as the bound of a whole test: a batch held up by a loaded machine never passes
+    // its part of the step, whose warning allocates its line.
+    rules.facts.step_nanos = u64::try_from(t3dd_base::test_support::TEST_WAIT_LIMIT.as_nanos())
+        .map_err(|_| EcsError::Full)?;
     World::new(&types.freeze()?, &rules)
 }
 
@@ -304,18 +310,141 @@ fn a_refused_batch_leaves_the_covered_rows_empty() -> Outcome {
     Ok(())
 }
 
-/// A batch holding handles reserved for rows not applied is not emptied (`Reserved`), nothing
-/// changed: given in advance and not applied, or reserved by an application cut before its
-/// end. Given back (`World::cancel_creation_batch`), or applied to its end, it is.
+/// A batch dropped between two steps gives the handles of its rows not applied back to its world,
+/// at the next batch or the next step; the row applied stays.
 #[test]
-fn a_batch_holding_reserved_handles_is_not_cleared() -> Outcome {
+fn a_batch_dropped_before_its_end_leaves_no_handle_reserved() -> Outcome {
+    let (mut world, keys) = one_row_world()?;
+    drop(cut_batches(&mut world, &keys, 1)?);
+    let left = world.status()?.reserved;
+    assert!(left > 0);
+    // The next batch gives them back before it reserves its own: never two lots held.
+    drop(cut_batches(&mut world, &keys, 1)?);
+    assert_eq!(world.status()?.reserved, left);
+    // So does the next step.
+    let time = track::next(&world);
+    track::track_step(&mut world, time)?;
+    assert_eq!(world.status()?.reserved, 0);
+    Ok(())
+}
+
+/// A world that applies one row per step, and the keys of its types.
+fn one_row_world() -> Outcome<(World, Keys)> {
     let mut rules = test_rules();
     // Fixed (test): one row per step, so that a batch of two rows is cut after its first.
     rules.world_batch_rows_per_step = 1;
     let mut types = TypeRegistry::new();
     types.declare(&REUSED);
+    let world = World::new(&types.freeze()?, &rules)?;
+    let keys = Keys::of(&world)?;
+    Ok((world, keys))
+}
+
+/// Batches cut after their first row, `count` of them, each holding handles of its own.
+fn cut_batches(world: &mut World, keys: &Keys, count: usize) -> Outcome<Vec<CreationBatch>> {
+    let mut batches = Vec::new();
+    for _ in 0..count {
+        let mut batch = CreationBatch::new(world.types());
+        fill(&mut batch, keys, 2)?;
+        let progress = world.apply_creation_batch(&mut batch, BatchOrigin::World)?;
+        assert!(progress.groups_left > 0);
+        batches.push(batch);
+    }
+    Ok(batches)
+}
+
+/// A row whose column is read elsewhere waits for the next call: the handle taken for it goes
+/// back, none stays reserved without a holder.
+#[test]
+fn a_row_that_waits_for_its_column_keeps_no_handle() -> Outcome {
+    let (mut world, keys) = one_row_world()?;
+    let mut batch = CreationBatch::new(world.types());
+    let counts = batch.section(&[keys.count])?;
+    push_counts(&mut batch, counts, &keys, 2)?;
+    batch.group(&[(counts, 0, 1)])?;
+    batch.group(&[(counts, 1, 1)])?;
+    // The first row applied, the second left for the next call.
+    world.apply_creation_batch(&mut batch, BatchOrigin::World)?;
+    let share = world.storage_binding()?.share();
+    {
+        let _reading = share.read_store(keys.count)?;
+        let refused = world.apply_creation_batch(&mut batch, BatchOrigin::World);
+        assert_eq!(refused.err(), Some(EcsError::Busy));
+    }
+    assert_eq!(world.status()?.reserved, 0);
+    assert!(
+        world
+            .apply_creation_batch(&mut batch, BatchOrigin::World)?
+            .done()
+    );
+    assert_eq!((world.status()?.entities, world.status()?.reserved), (2, 0));
+    Ok(())
+}
+
+/// Whatever the number of batches dropped between two steps, no handle stays reserved.
+#[test]
+fn many_batches_dropped_at_once_leave_no_handle_reserved() -> Outcome {
+    // Fixed (test): more than the lists that wait in the world.
+    const DROPPED: usize = 200;
+    let (mut world, keys) = one_row_world()?;
+    let batches = cut_batches(&mut world, &keys, DROPPED)?;
+    assert!(world.status()?.reserved > 0);
+    drop(batches);
+    let time = track::next(&world);
+    track::track_step(&mut world, time)?;
+    assert_eq!(world.status()?.reserved, 0);
+    Ok(())
+}
+
+/// The handles given out after two batches were dropped are the same in whatever order the
+/// threads dropped them.
+#[test]
+fn the_order_of_the_drops_changes_no_handle_given_after() -> Outcome {
+    let mut given = Vec::new();
+    for reversed in [false, true] {
+        let (mut world, keys) = one_row_world()?;
+        let mut batches = cut_batches(&mut world, &keys, 3)?;
+        if reversed {
+            batches.reverse();
+        }
+        drop(batches);
+        let time = track::next(&world);
+        track::track_step(&mut world, time)?;
+        let mut handles = [EntityHandle::DANGLING; 6];
+        world.reserve_entities(&mut handles)?;
+        given.push(handles);
+    }
+    assert_eq!(given[0], given[1]);
+    Ok(())
+}
+
+/// A row held by two groups counts once in the bounds of a step, in the first: a batch whose
+/// rows hold within the bound is applied in one call.
+#[test]
+fn a_row_of_two_groups_counts_once_in_the_bounds() -> Outcome {
+    let mut rules = test_rules();
+    rules.world_batch_rows_per_step = 4;
+    let mut types = TypeRegistry::new();
+    types.declare(&REUSED);
     let mut world = World::new(&types.freeze()?, &rules)?;
     let keys = Keys::of(&world)?;
+    let mut batch = CreationBatch::new(world.types());
+    let counts = batch.section(&[keys.count])?;
+    push_counts(&mut batch, counts, &keys, 4)?;
+    batch.group(&[(counts, 0, 3), (counts, 1, 2)])?;
+    batch.group(&[(counts, 0, 4)])?;
+    let progress = world.apply_creation_batch(&mut batch, BatchOrigin::World)?;
+    assert!(progress.done());
+    assert_eq!((progress.rows_applied, progress.oversized_groups), (4, 0));
+    Ok(())
+}
+
+/// A batch holding handles reserved for rows not applied is not emptied (`Reserved`), nothing
+/// changed: given in advance and not applied, or reserved by an application cut before its
+/// end. Given back (`World::cancel_creation_batch`), or applied to its end, it is.
+#[test]
+fn a_batch_holding_reserved_handles_is_not_cleared() -> Outcome {
+    let (mut world, keys) = one_row_world()?;
     // Handles given in advance.
     let mut batch = CreationBatch::new(world.types());
     let counts = batch.section(&[keys.count])?;
