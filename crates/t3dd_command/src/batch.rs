@@ -755,23 +755,40 @@ fn run_to_its_end(
     edit: &mut EditCtx<'_>,
     name: &str,
 ) -> HandlerResult {
-    let mut runs: u32 = 0;
-    let outcome = loop {
-        let run = handler(args, result, edit);
-        if run.is_err() || !core::mem::take(&mut edit.again) {
-            break run;
-        }
-        runs = runs.saturating_add(1);
-        let most = edit.site.registry.history_bounds().max_slices;
-        if runs >= most {
-            break Err(crate::history::never_ends(most));
-        }
-    };
+    let registry = edit.site.registry;
+    let (outcome, runs) = run_while_asked(
+        || {
+            let run = handler(args, result, edit);
+            (run, core::mem::take(&mut edit.again))
+        },
+        || registry.history_bounds().max_slices,
+    );
     debug_assert!(
         runs == 0,
         "{name} says takes_several_boundaries = false, yet asked to run again {runs} times in a step of a batch"
     );
     outcome
+}
+
+/// Runs `run` again as long as it succeeds and asks it (its second answer), counted as the slices
+/// of an undo: once it asked `most()` times, it fails (`history::never_ends`). Gives its last
+/// outcome and how many times it asked. `most` is read only when it asks.
+pub(crate) fn run_while_asked(
+    mut run: impl FnMut() -> (HandlerResult, bool),
+    most: impl Fn() -> u32,
+) -> (HandlerResult, u32) {
+    let mut runs: u32 = 0;
+    loop {
+        let (outcome, again) = run();
+        if outcome.is_err() || !again {
+            return (outcome, runs);
+        }
+        runs = runs.saturating_add(1);
+        let most = most();
+        if runs >= most {
+            return (Err(crate::history::never_ends(most)), runs);
+        }
+    }
 }
 
 /// Adds to `out` the documents the steps of a batch name, and those of the groups they name; a

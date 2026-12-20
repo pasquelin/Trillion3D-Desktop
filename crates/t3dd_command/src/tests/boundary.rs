@@ -1316,36 +1316,37 @@ fn a_batch_refuses_a_long_edit_before_any_effect() -> Outcome {
 }
 
 /// An edit said to end at one boundary that asks to run again all the same, as a step of a batch:
-/// the step runs again at once, to its end, in the boundary of the batch; one that asks for ever
-/// stops after `history.max_slices` runs, its step failed. A debug build then says the declaration
-/// false. Faults caught: the runs after the first lost without a word; a step refused after its
-/// effect, in a text of its own; a run again at a later boundary; a loop with no end; a false
-/// declaration not said.
+/// the step runs again at once, in the boundary of the batch, on the result of the run before; one
+/// that asks for ever stops after `history.max_slices` runs. A debug build then says the
+/// declaration false, with the runs asked. The answer of the step is that of `run_while_asked`
+/// (`a_step_runs_again_while_asked_up_to_its_bound`): a debug build never gives it here. Faults
+/// caught: the runs after the first lost; a result started over at each run; a loop with no end; a
+/// false declaration not said. Only a debug build says it, so the test is one.
+#[cfg(debug_assertions)]
 #[test]
 fn a_short_edit_that_asks_again_ends_in_its_batch() -> Outcome {
     let most = crate::settings::bounds::HISTORY_MAX_SLICES_LEAST;
-    for (name, runs) in [
-        ("demo.again.set", AGAIN_RUNS),
-        ("demo.forever.set", i64::from(most)),
+    for (name, runs, asked) in [
+        ("demo.again.set", AGAIN_RUNS, AGAIN_RUNS - 1),
+        ("demo.forever.set", i64::from(most), i64::from(most)),
     ] {
         let (value, said) = asks_again_in_a_batch(name, most)?;
+        assert_eq!(value, runs, "{name}: every run, in the call of the batch");
         assert_eq!(
-            value, runs,
-            "{name}: every run, in the boundary of the batch"
+            said,
+            format!(
+                "{name} says takes_several_boundaries = false, yet asked to run again {asked} times in a step of a batch"
+            )
         );
-        if cfg!(debug_assertions) {
-            let said = said.ok_or("a debug build says the declaration false")?;
-            let false_said = format!("{name} says takes_several_boundaries = false");
-            assert!(said.starts_with(&false_said), "{said}");
-        }
     }
     Ok(())
 }
 
-/// Plays `name` as the one step of a batch on a track of its own, at `history.max_slices` `most`:
-/// the value of its document after, and what a debug build says of a false declaration. Without
-/// it, checks the answer: done with the result of the run that ends it, or failed past `most`.
-fn asks_again_in_a_batch(name: &str, most: u32) -> Outcome<(i64, Option<String>)> {
+/// Plays `name` as the one step of a batch on a track of its own, at `history.max_slices` `most`,
+/// in a debug build: the value of its document after, and what the build says of its false
+/// declaration.
+#[cfg(debug_assertions)]
+fn asks_again_in_a_batch(name: &str, most: u32) -> Outcome<(i64, String)> {
     let values = crate::settings::CommandSettingsValues {
         history_max_slices: most,
         ..settings()
@@ -1360,31 +1361,52 @@ fn asks_again_in_a_batch(name: &str, most: u32) -> Outcome<(i64, Option<String>)
     let played = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
         call_on_track(&registry, &mut track, &mut interface(), request)
     }));
-    let said = match played {
-        Ok(answer) => {
-            let answer = answer?;
-            let result = answer
-                .result_as::<crate::batch::BatchResult>()
-                .ok_or("a result")?;
-            let step = &result.steps[0];
-            if step.status == "failed" {
-                assert_eq!(step.error, codes::STEP_FAILED.as_str(), "{result:?}");
-            } else {
-                assert_eq!(step.status, "done", "{result:?}");
-                let runs = serde_json::from_str::<serde_json::Value>(&step.result)?["value"]
-                    .as_i64()
-                    .ok_or("a value")?;
-                assert_eq!(runs, AGAIN_RUNS, "the result of the run that ends it");
-            }
-            // Nothing more at the next boundaries: every run was in the boundary of the batch.
-            for _ in 0..2 {
-                track.step(&registry);
-            }
-            None
-        }
-        Err(panic) => Some(panic.downcast_ref::<String>().cloned().ok_or("a message")?),
-    };
+    let panic = played
+        .err()
+        .ok_or("a debug build says the declaration false")?;
+    let said = panic.downcast_ref::<String>().cloned().ok_or("a message")?;
     let documents = track.world.resource::<OpenDocuments>().ok_or("documents")?;
     let access = documents.get_mut(document).ok_or("the document")?;
     Ok((test_document(access)?.value, said))
+}
+
+/// The loop of a step of a batch over an edit that asks to run again: run again as long as it
+/// asks, its last outcome given; past the bound, failed (`history.step_failed`) after `most` runs;
+/// an error never run again; the bound read only when asked. Faults caught: a run asked lost; a
+/// run past the bound, or one short of it; an error run again; the step failed in another code.
+#[test]
+fn a_step_runs_again_while_asked_up_to_its_bound() -> Outcome {
+    let most: u32 = 5;
+    for (asks, ran, failed) in [(0, 1, false), (2, 3, false), (u32::MAX, most, true)] {
+        let (mut calls, read) = (0_u32, core::cell::Cell::new(false));
+        let (outcome, runs) = crate::batch::run_while_asked(
+            || {
+                calls += 1;
+                (Ok(crate::decl::Applied::Done), calls <= asks)
+            },
+            || {
+                read.set(true);
+                most
+            },
+        );
+        assert_eq!(calls, ran, "{asks} asked");
+        assert_eq!(runs, ran - u32::from(!failed), "{asks} asked");
+        assert_eq!(read.get(), asks > 0, "{asks} asked");
+        match outcome {
+            Err(error) if failed => assert_eq!(error.code(), codes::STEP_FAILED),
+            Ok(applied) if !failed => assert_eq!(applied, crate::decl::Applied::Done),
+            other => return Err(format!("{asks} asked: {other:?}").into()),
+        }
+    }
+    let mut calls = 0_u32;
+    let (outcome, runs) = crate::batch::run_while_asked(
+        || {
+            calls += 1;
+            (Err(crate::gate::internal()), true)
+        },
+        || most,
+    );
+    assert_eq!((calls, runs), (1, 0), "an error ends the step");
+    assert!(outcome.is_err());
+    Ok(())
 }
