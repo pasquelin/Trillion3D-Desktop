@@ -57,6 +57,7 @@ use t3dd_tasks::{
 
 use super::channel_out::ChannelRounds;
 use super::channel_reserve::ChannelsReserve;
+use super::join_room::{PublicationRoom, hold_in};
 use super::lanes::{
     GoneLanes, KeptLanes, LaneReserve, Reserved, SlotPublication, TrimBytes, WindowBytes,
 };
@@ -356,6 +357,28 @@ impl PublishReserves {
         let sets = publication.sets_mut().family_mut();
         sets.make_ready(&mut self.sets, steps);
         self.channels.make_ready(publication.channels_mut(), steps);
+    }
+
+    /// Makes, in `room`, the room of the joins `slot`, one a late view joins `steps` more steps
+    /// to, will need: a vector for each family of the placements that will be short
+    /// (`LaneFamily::room_wanted`), and those of the channels (`ChannelsReserve::hold_join_room`).
+    /// At the launch of a lot, off the steps (`FrameRing::ready_joins`).
+    pub(crate) fn hold_join_room(
+        &mut self,
+        slot: &mut FrameSlot,
+        steps: usize,
+        room: &mut PublicationRoom,
+    ) {
+        let publication = slot.publication_mut();
+        let transforms = publication.transforms().family();
+        if let Some(total) = transforms.room_wanted(&self.transforms, steps) {
+            hold_in(&mut room.transforms, total, 1);
+        }
+        if let Some(total) = publication.sets().family().room_wanted(&self.sets, steps) {
+            hold_in(&mut room.sets, total, 1);
+        }
+        self.channels
+            .hold_join_room(publication.channels_mut(), steps, room);
     }
 
     /// Whether the memory it keeps is to be watched: a mark rose, or a slot held lanes of a peak

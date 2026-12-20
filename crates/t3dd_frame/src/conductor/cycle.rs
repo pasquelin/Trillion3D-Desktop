@@ -7778,6 +7778,12 @@ impl FrameConductor {
             slot.reserve_steps(steps);
             lot.reserves.make_ready(slot, steps);
         }
+        // The slot each view that may skip joins the steps of this lot to gets the room of that
+        // join, and of the joins of the slots that wait behind it: a stage that shows every step
+        // may hand it many at once.
+        if lot.slot.is_some() && entry.ring.joins_ahead() {
+            entry.ring.ready_joins(plan.end(), &mut lot.reserves);
+        }
         if let Some(history) = lot.history.as_mut() {
             let due = (sim.clock.mode() == ClockMode::Realtime)
                 .then(|| (sim.clock.real_anchor(), sim.clock.anchor()));

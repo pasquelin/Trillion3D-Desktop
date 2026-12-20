@@ -25,6 +25,7 @@ mod channel;
 mod channel_out;
 mod channel_reserve;
 mod consumer;
+mod join_room;
 mod lanes;
 mod node;
 mod record;
@@ -42,6 +43,7 @@ pub use consumer::{
     SlotConsumer, SlotFeed, TakenSlot, TakenSlots, TakenStep,
 };
 pub(crate) use consumer::{FeedEntry, NotTaken, Package, Taking};
+pub(crate) use join_room::{PublicationRoom, fit_from, give_room_back, hold_in};
 #[cfg(test)]
 pub(crate) use lanes::LaneReserve;
 pub(crate) use lanes::TrimShare;

@@ -24,6 +24,7 @@ use core::ops::Range;
 use t3dd_alloc::{FrameBuffer, MemoryAccount};
 
 use super::channel::SlotChannels;
+use super::join_room::{PublicationRoom, fit_from, give_room_back};
 use super::node::PublishCursor;
 use super::record::TransformRecord;
 use super::settings_copy::SlotSettings;
@@ -408,10 +409,10 @@ impl<T> LaneFamily<T> {
     }
 
     /// Adds the lanes in use of `newer` after its own, in their order: each exchanged against a lane
-    /// it keeps past those in use, while it has one, moved past them otherwise. Its vector may
-    /// grow: off the steps. No value copied. `newer` is left to start again, short of the lanes
-    /// moved.
-    pub(crate) fn append(&mut self, newer: &mut Self) {
+    /// it keeps past those in use, while it has one, moved past them otherwise, into a vector of
+    /// `room` when its own is short (`fit_from`); it grows only when `room` has none. No value
+    /// copied. `newer` is left to start again, short of the lanes moved.
+    pub(crate) fn append(&mut self, newer: &mut Self, room: &mut Vec<Vec<FrameBuffer<T>>>) {
         for family in [&mut *self, &mut *newer] {
             // A consumer may have taken the lanes for a shorter vector: the place of each stays.
             let account = family
@@ -430,6 +431,8 @@ impl<T> LaneFamily<T> {
             .for_each(|(idle, lane)| core::mem::swap(idle, lane));
         self.used += at;
         if at < added {
+            let total = self.lanes.len().saturating_add(added - at);
+            let _fits = fit_from(&mut self.lanes, total, room);
             self.lanes.extend(newer.lanes.drain(at..added));
             self.used = self.lanes.len();
         }
@@ -474,6 +477,33 @@ impl<T> LaneFamily<T> {
             self.lanes
                 .push(lane.unwrap_or_else(|| FrameBuffer::new(account, reserve.room)));
         }
+    }
+
+    /// Whether its vector holds room past the lanes of the shape it keeps: one a join or a
+    /// consumer left it, to give back (`give_room_back`). One comparison.
+    #[inline]
+    pub(crate) fn room_past_shape(&self) -> bool {
+        self.shape
+            .is_some_and(|shape| self.lanes.capacity() > shape.lanes)
+    }
+
+    /// Gives back to `room` the room of its vector past the lanes of the shape it keeps
+    /// (`give_room_back`): a free slot, at the launch of a lot. Whether it still holds room past
+    /// them.
+    pub(crate) fn give_room_back(&mut self, room: &mut Vec<Vec<FrameBuffer<T>>>) -> bool {
+        self.shape
+            .is_some_and(|shape| give_room_back(&mut self.lanes, shape.lanes, room))
+    }
+
+    /// The vector of lanes it needs to hold `steps` more steps of the width of `reserve`, past
+    /// those it holds, when its own is short of it: rounded up to a power of two, as a growing
+    /// vector doubles. None when it has the room.
+    pub(crate) fn room_wanted(&self, reserve: &LaneReserve<T>, steps: usize) -> Option<usize> {
+        let total = self
+            .lanes
+            .len()
+            .saturating_add(steps.saturating_mul(reserve.width));
+        (self.lanes.capacity() < total).then(|| total.next_power_of_two())
     }
 
     /// The lanes it holds, in use or not.
@@ -1643,6 +1673,9 @@ pub struct SlotPublication {
     /// the taking, which the trim never reads, the lanes staying the slot's (`frame.md`
     /// amendment 56).
     transforms_lent_to: u32,
+    /// Whether a join or a consumer left one of its vectors with room past its own: given back
+    /// once the slot is free (`give_room_back`).
+    roomy: bool,
 }
 
 /// A resume node 1 noted in a slot (`SlotPublication::note_resumed`): the resume, the `after`
@@ -1794,6 +1827,7 @@ impl SlotPublication {
             settings: SlotSettings::default(),
             transforms_taken_by: 0,
             transforms_lent_to: 0,
+            roomy: false,
         }
     }
 
@@ -1815,6 +1849,8 @@ impl SlotPublication {
         self.transforms_taken_by = key;
         if self.transforms.family.used != 0 {
             self.transforms.family.take_family(lanes);
+            // A package may bring the vector of a join: the slot gives it back once free.
+            self.roomy |= self.transforms.family.room_past_shape();
         }
     }
 
@@ -2007,10 +2043,16 @@ impl SlotPublication {
     /// Adds what `newer`, whose steps come next, published after its own: lanes exchanged, no
     /// value copied (`LaneFamily::append`). The settings of the render `newer` lacks stay. Off the
     /// steps.
-    pub(crate) fn join(&mut self, newer: &mut Self) {
-        self.transforms.family.append(&mut newer.transforms.family);
-        self.sets.family.append(&mut newer.sets.family);
-        self.channels.join(&mut newer.channels);
+    pub(crate) fn join(&mut self, newer: &mut Self, room: &mut PublicationRoom) {
+        self.transforms
+            .family
+            .append(&mut newer.transforms.family, &mut room.transforms);
+        self.sets
+            .family
+            .append(&mut newer.sets.family, &mut room.sets);
+        self.channels
+            .join(&mut newer.channels, &mut room.ends, &mut room.channels);
+        self.roomy = true;
         self.sheared = self.sheared.saturating_add(newer.sheared);
         if let Some(after) = newer.after {
             self.after = Some(PublishCursor::merge(self.after, after));
@@ -2022,6 +2064,25 @@ impl SlotPublication {
         // extraction.
         let _lost = newer.settings.carry_from(&self.settings);
         core::mem::swap(&mut self.settings, &mut newer.settings);
+    }
+
+    /// Gives back to `room` what its vectors hold past their own room (`LaneFamily::give_room_back`,
+    /// `SlotChannels::give_room_back`): a free slot, at the launch of a lot. Whether one still
+    /// holds more.
+    pub(crate) fn give_room_back(&mut self, room: &mut PublicationRoom) -> bool {
+        self.roomy = false;
+        self.transforms.family.give_room_back(&mut room.transforms)
+            | self.sets.family.give_room_back(&mut room.sets)
+            | self
+                .channels
+                .give_room_back(&mut room.ends, &mut room.channels)
+    }
+
+    /// Whether a join or a consumer left one of its vectors with room past its own, to give back
+    /// once the slot is free. Two tests.
+    #[inline]
+    pub(crate) fn roomy(&self) -> bool {
+        self.roomy || self.channels.roomy()
     }
 
     /// Takes the lanes from `start` to `stop` out of both families (`LaneFamily::forget`).

@@ -102,6 +102,46 @@ fn write_heights(
     })
 }
 
+/// While set, the steps write the channel `Rare`: a channel a long delay writes for the first time.
+static RARE_WRITTEN: AtomicBool = AtomicBool::new(false);
+
+/// A channel of a module written in some steps only: a head per step.
+struct Rare;
+
+impl ChannelValue for Rare {
+    type Value = f64;
+    const NAME: NameKey = match NameKey::new("late_slot_test_rare") {
+        Ok(name) => name,
+        Err(_) => panic!("the name of the rare channel of the tests"),
+    };
+    const ACCOUNT: &'static str = "late_slot_test.rare";
+    const MOST_PER_ROW: u32 = 1;
+    const PER_REMOVAL: u32 = 0;
+    const HEAD: u32 = 1;
+}
+
+/// Writes the channel `Rare` while `RARE_WRITTEN` is set: its head, and each entity that moved.
+#[system(module = "late_slot_test", phase = "publish")]
+fn write_rare(
+    mut rows: Query<'_, &GlobalPlacement, RowsChanged<GlobalPlacement>>,
+    mut out: ChannelOut<'_, Rare>,
+) -> Result<(), EcsError> {
+    if !RARE_WRITTEN.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    out.head(|fill| fill.push(1.0));
+    rows.for_each_run(|view| {
+        let block = view.block();
+        let placed = view.split();
+        out.fill(block, |fill| {
+            for global in placed {
+                let [_, y, _] = global.position.to_array();
+                fill.push(y);
+            }
+        });
+    })
+}
+
 /// Makes `count` movers in `world`.
 fn add_movers(world: &mut World, count: u32) {
     for rank in 0..count {
@@ -321,9 +361,8 @@ fn deep_backlogs_in_a_row_allocate_nothing() {
                 trial.play(3);
             };
             if skipping {
-                for _ in 0..SLOTS {
-                    delays(&mut trial);
-                }
+                // The room grows once, at the first delay as long.
+                delays(&mut trial);
             }
             let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
             delays(&mut trial);
@@ -337,6 +376,55 @@ fn deep_backlogs_in_a_row_allocate_nothing() {
             );
         });
     }
+}
+
+/// A long delay of a stage that may skip, beside the phase master that shows every step, a
+/// channel written for the first time in its second half, past the steps a slot holds; the stage
+/// catches up. The lanes of that delay went back to the reserve: a second delay as long, in the
+/// free slots, allocates nothing, on any thread, nor at the images after.
+#[test]
+fn the_lanes_of_a_long_delay_come_back_to_the_reserve() {
+    within_alone(|| {
+        let systems = [
+            StepSystem::core(&DRIFT),
+            StepSystem::core(&WRITE_HEIGHTS),
+            StepSystem::core(&WRITE_RARE),
+        ];
+        let mut trial = Trial::under(&Trial::of_slots(SLOTS), &systems, true);
+        let start = trial.start;
+        let (stalled, images) = add_view(&mut trial.rig, "late_slot_long", start, false, false);
+        let calm = trial.play(32);
+        let delay = |trial: &mut Trial| {
+            RARE_WRITTEN.store(false, Ordering::Release);
+            stalled.store(true, Ordering::Release);
+            let half = trial.play(DEEPEST / 2);
+            RARE_WRITTEN.store(true, Ordering::Release);
+            let late = trial.play(DEEPEST - DEEPEST / 2).min(half);
+            stalled.store(false, Ordering::Release);
+            trial.play(8);
+            late
+        };
+        delay(&mut trial);
+        let back = trial.free();
+        assert!(
+            back >= calm,
+            "the slots of the first delay came back: {back} free, {calm} in the calm play"
+        );
+        let drawn = images.load(Ordering::Acquire);
+        let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
+        let late = delay(&mut trial);
+        let allocated = window.allocated_bytes();
+        RARE_WRITTEN.store(false, Ordering::Release);
+        assert!(
+            late < back,
+            "the second delay took a free slot: {late} free at least, {back} before"
+        );
+        assert!(
+            images.load(Ordering::Acquire) > drawn,
+            "the stage that may skip drew again"
+        );
+        assert_eq!(allocated, 0, "bytes a second long delay allocated");
+    });
 }
 
 /// Slots that waited for a late stage while the marks rose come back with their older lanes: the

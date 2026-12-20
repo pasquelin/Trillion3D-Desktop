@@ -43,8 +43,9 @@ use t3dd_base::{TickIndex, TrackId};
 use crate::clock::{RealAnchor, SimClock};
 use crate::conductor::{count_out_of_range, wide};
 use crate::publish::{
-    FamilyShape, GoneLanes, KeptLanes, PublishCursor, PublishReserves, PublishedSteps, Reserved,
-    SegmentEnds, SlotPublication, SlotSettings, TransformRecord, TrimShare,
+    FamilyShape, GoneLanes, KeptLanes, PublicationRoom, PublishCursor, PublishReserves,
+    PublishedSteps, Reserved, SegmentEnds, SlotPublication, SlotSettings, TransformRecord,
+    TrimShare, fit_from, give_room_back, hold_in,
 };
 use crate::settings::FramePipelineSettings;
 use crate::track::FrameError;
@@ -80,6 +81,16 @@ pub struct SlotStep {
     pub(crate) after: Option<PublishCursor>,
     /// Whether its placements left the slot unread: counted skipped once.
     folded: bool,
+}
+
+/// The room the slots of a ring join in, for the whole track: the vectors of the index of the
+/// steps, and those of the publications (`PublicationRoom`). A join takes from it the vectors it
+/// lacks; a slot free again gives back there what it holds past its own (`FrameRing::push_free`);
+/// the launch of a lot makes the room the next joins lack (`FrameRing::ready_joins`).
+#[derive(Debug, Default)]
+pub(crate) struct JoinRoom {
+    steps: Vec<Vec<SlotStep>>,
+    publication: PublicationRoom,
 }
 
 /// A slot of frame: the steps it holds, the index of their segments, and what they published.
@@ -413,12 +424,19 @@ impl FrameSlot {
     }
 
     /// Adds the steps of `newer`, which comes after this one, after its own (`joins`), in
-    /// their order, and leaves `newer` empty: buffers exchanged, no value copied. Off the steps;
-    /// its index and the lists of its lanes may grow.
-    fn join(&mut self, newer: &mut Self) {
+    /// their order, and leaves `newer` empty: buffers exchanged, no value copied. Off the steps.
+    /// An index or a vector of lanes too short takes one of `room`, which the launch of the lots
+    /// made (`FrameRing::ready_joins`): it grows only when `room` has none.
+    fn join(&mut self, newer: &mut Self, room: &mut JoinRoom) {
         let held = self.steps.len();
         let base = self.steps.last().map(|step| step.ends).unwrap_or_default();
-        self.publication.join(&mut newer.publication);
+        let _fits = fit_from(
+            &mut self.steps,
+            held.saturating_add(newer.steps.len()),
+            &mut room.steps,
+        );
+        self.publication
+            .join(&mut newer.publication, &mut room.publication);
         for step in &newer.steps {
             self.steps.push(SlotStep {
                 ends: step.ends.past(base),
@@ -675,6 +693,8 @@ pub struct FrameRing {
     /// (`take_back_lent`): free for the image that asks whether the track keeps a slot.
     lent_count: usize,
     waiting: VecDeque<Waiting>,
+    /// The room its slots join in, for the whole track (`JoinRoom`).
+    room: JoinRoom,
     slots: usize,
     capacity: usize,
     order: RingOrder,
@@ -774,6 +794,7 @@ impl FrameRing {
             lent: Vec::with_capacity(slots),
             lent_count: 0,
             waiting: VecDeque::with_capacity(slots),
+            room: JoinRoom::default(),
             slots,
             capacity,
             order,
@@ -860,7 +881,7 @@ impl FrameRing {
             let publication = slot.publication_mut();
             publication.transforms_mut().make_as(self.like.0);
             publication.sets_mut().make_as(self.like.1);
-            self.free.push(slot);
+            Self::push_free(&mut self.free, &mut self.room, slot);
             self.slots += 1;
         }
         self.waiting
@@ -937,7 +958,7 @@ impl FrameRing {
                 at += 1;
             } else if let Some(mut waiting) = self.waiting.remove(at) {
                 Self::count(&mut self.pending_ticks, &mut waiting.slot, false);
-                self.free.push(waiting.slot);
+                Self::push_free(&mut self.free, &mut self.room, waiting.slot);
             }
         }
     }
@@ -1002,7 +1023,7 @@ impl FrameRing {
                 if rank >= self.order.stages {
                     if let Some(Waiting { mut slot, .. }) = self.waiting.remove(at) {
                         Self::count(&mut self.pending_ticks, &mut slot, false);
-                        self.free.push(slot);
+                        Self::push_free(&mut self.free, &mut self.room, slot);
                     }
                     continue;
                 }
@@ -1128,7 +1149,7 @@ impl FrameRing {
     fn join_at(&mut self, at: usize) -> Option<FrameSlot> {
         let mut newer = self.waiting.remove(at + 1)?.slot;
         let older = self.waiting.get_mut(at)?;
-        older.slot.join(&mut newer);
+        older.slot.join(&mut newer, &mut self.room);
         older.read |= read_before(older.stage);
         self.fold_at(at);
         Some(newer)
@@ -1192,7 +1213,7 @@ impl FrameRing {
             };
             if waits(at + 1).is_some_and(|newer| older.slot.joins(&newer.slot)) {
                 if let Some(freed) = self.join_at(at) {
-                    self.free.push(freed);
+                    Self::push_free(&mut self.free, &mut self.room, freed);
                 }
             } else {
                 self.fold_at(at);
@@ -1235,6 +1256,65 @@ impl FrameRing {
             rank += 1;
         }
         since
+    }
+
+    /// Whether a slot waits and a stage may skip: the slots newer than the first one that will
+    /// reach that stage may be joined to it (`ready_joins`). Two tests when no slot waits.
+    #[inline]
+    pub(crate) fn joins_ahead(&self) -> bool {
+        self.order.kept < self.order.stages && !self.waiting.is_empty()
+    }
+
+    /// Puts `slot` among the free ones; a slot a join or a consumer left a vector with room past
+    /// its own first gives it back to `room`, moved, so that the next delay finds it, whatever
+    /// slot it falls in. Three tests otherwise; no allocation.
+    #[inline]
+    fn push_free(free: &mut Vec<FrameSlot>, room: &mut JoinRoom, mut slot: FrameSlot) {
+        if slot.publication.roomy() || slot.steps.capacity() > slot.capacity {
+            let _left = give_room_back(&mut slot.steps, slot.capacity, &mut room.steps);
+            let _left = slot.publication.give_room_back(&mut room.publication);
+        }
+        free.push(slot);
+    }
+
+    /// Makes the room, for a lot that ends at step `end`, of the slot each view that may skip joins the
+    /// steps newer than it to (`gather`): the newest that waits for that view, or else the oldest
+    /// that will reach it, a stage before it showing every step and handing it many slots at
+    /// once. In the room of the track, a vector for its index and for each of its vectors of
+    /// lanes that the steps after it to `end` will make short, rounded up to
+    /// a power of two as a growing vector doubles (`PublishReserves::hold_join_room`), and the
+    /// part of each channel it holds none of. Off the steps: the join, at the return of an image,
+    /// takes it and grows nothing; a delay as long as one before finds it all, the slots given
+    /// back to the room what their vectors held past their own once free (`push_free`). Without
+    /// a delay, the steps after that slot fit in it: a walk of the slots that wait, by stage that
+    /// may skip, and nothing else.
+    pub(crate) fn ready_joins(&mut self, end: TickIndex, reserves: &mut PublishReserves) {
+        for rank in self.order.kept..self.order.stages {
+            let target = self
+                .waiting
+                .iter()
+                .rposition(|waiting| waiting.stage == rank)
+                .or_else(|| self.waiting.iter().position(|waiting| waiting.stage < rank));
+            let Some(at) = target else {
+                continue;
+            };
+            let Some(waiting) = self.waiting.get_mut(at) else {
+                continue;
+            };
+            let slot = &mut waiting.slot;
+            // Every step after it, to the end of this lot, wherever it is (a slot that waits, out
+            // in an image, or this lot's), may be joined to it.
+            let more = usize::try_from(end.0.saturating_sub(slot.end.0)).unwrap_or(usize::MAX);
+            let total = slot.steps.len().saturating_add(more);
+            // Within the steps of a slot, its own vectors hold the join: no view is late.
+            if total <= slot.capacity {
+                continue;
+            }
+            if slot.steps.capacity() < total {
+                hold_in(&mut self.room.steps, total.next_power_of_two(), 1);
+            }
+            reserves.hold_join_room(slot, more, &mut self.room.publication);
+        }
     }
 
     /// Whether as many steps wait for the views as an image slides between: one may be late. One
@@ -1307,7 +1387,7 @@ impl FrameRing {
         }
         if self.order.stages == 0 || slot.ticks() == 0 {
             Self::count(&mut self.pending_ticks, &mut slot, false);
-            self.free.push(slot);
+            Self::push_free(&mut self.free, &mut self.room, slot);
             return;
         }
         self.wait_from(slot, (0, 0), news_only);
@@ -1359,7 +1439,7 @@ impl FrameRing {
             self.gather(rank, false);
         } else {
             Self::count(&mut self.pending_ticks, &mut slot, false);
-            self.free.push(slot);
+            Self::push_free(&mut self.free, &mut self.room, slot);
         }
     }
 

@@ -10,6 +10,7 @@ use core::any::Any;
 use t3dd_alloc::MemoryAccount;
 
 use super::channel::{ChannelFamilies, KeptLane, PublishChannel, SlotChannels};
+use super::join_room::{ChannelRoom, PublicationRoom, hold_in};
 use super::lanes::{GoneLanes, KeptLanes, LaneReserve, TrimBytes, WindowBytes};
 use crate::ring::FrameSlot;
 
@@ -93,6 +94,22 @@ pub(crate) trait ChannelReserve: Any + Send {
     /// first time (`SlotChannels::lanes_mut`). Off the steps.
     fn ready_parts(&mut self, room: usize);
 
+    /// The part kept for a slot of `steps` steps that holds no lane of the channel
+    /// (`ChannelReserves::take_part`).
+    fn part(&mut self, steps: usize) -> KeptLane;
+
+    /// Makes sure the room of the joins of the channel, at `rank` among `rooms`, a `ChannelRoom`
+    /// of its type made the first time one is needed, holds a vector for each family of `kept`
+    /// that `steps` more steps would make short (`LaneFamily::room_wanted`). At the launch of a
+    /// lot, off the steps; nothing when none is short.
+    fn hold_join_room(
+        &self,
+        kept: &KeptLane,
+        steps: usize,
+        rooms: &mut Vec<Option<Box<dyn Any + Send>>>,
+        rank: usize,
+    );
+
     /// The end of a step that wrote the channel in `kept`: the marks raised, the lanes made for
     /// `spare_steps` steps and the families of the slots that miss them. Whether the room or the
     /// width of a family moved.
@@ -152,6 +169,43 @@ impl<T: Copy + Send + 'static> ChannelReserve for ChannelReserves<T> {
     fn ready_parts(&mut self, room: usize) {
         for part in &mut self.parts {
             part.reserve_steps(room);
+        }
+    }
+
+    fn part(&mut self, steps: usize) -> KeptLane {
+        self.take_part(steps)
+    }
+
+    fn hold_join_room(
+        &self,
+        kept: &KeptLane,
+        steps: usize,
+        rooms: &mut Vec<Option<Box<dyn Any + Send>>>,
+        rank: usize,
+    ) {
+        let Some(families) = kept.families::<T>() else {
+            return;
+        };
+        let head = families.head.room_wanted(&self.head, steps);
+        let blocks = families.blocks.room_wanted(&self.blocks, steps);
+        if head.is_none() && blocks.is_none() {
+            return;
+        }
+        if rooms.len() <= rank {
+            rooms.resize_with(rank + 1, || None);
+        }
+        let Some(place) = rooms.get_mut(rank) else {
+            return;
+        };
+        let room: &mut dyn Any =
+            &mut **place.get_or_insert_with(|| Box::new(ChannelRoom::<T>::default()));
+        if let Some(room) = room.downcast_mut::<ChannelRoom<T>>() {
+            if let Some(total) = head {
+                hold_in(&mut room.head, total, 1);
+            }
+            if let Some(total) = blocks {
+                hold_in(&mut room.blocks, total, 1);
+            }
         }
     }
 
@@ -322,6 +376,33 @@ impl ChannelsReserve {
                 None => reserve.ready_parts(room),
             }
         }
+    }
+
+    /// Makes the room, in `room`, of the joins `channels`, those of a slot a late view joins
+    /// `steps` more steps to, will need: the part kept for the slot put in place for each channel
+    /// a step of the track wrote that it holds none of (`SlotChannels::place_part`), then for each
+    /// channel a vector for its index and for each of its families that will be short. At the
+    /// launch of a lot, off the steps.
+    pub(crate) fn hold_join_room(
+        &mut self,
+        channels: &mut SlotChannels,
+        steps: usize,
+        room: &mut PublicationRoom,
+    ) {
+        let total = channels.closed().saturating_add(steps);
+        let mut short = 0;
+        for (rank, reserve) in self.channels.iter_mut().enumerate() {
+            let (Some(reserve), Ok(raw)) = (reserve, u16::try_from(rank)) else {
+                continue;
+            };
+            channels.place_part(raw, |slot_steps| reserve.part(slot_steps));
+            let Some(kept) = channels.kept(raw) else {
+                continue;
+            };
+            short += usize::from(!kept.holds_steps(total));
+            reserve.hold_join_room(kept, steps, &mut room.channels, rank);
+        }
+        hold_in(&mut room.ends, total.next_power_of_two(), short);
     }
 
     /// The reserves of `channel`, made the first time a step writes it; `None` for a channel of
