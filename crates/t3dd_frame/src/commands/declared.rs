@@ -212,7 +212,8 @@ mod set {
         #[reflect(flatten)]
         pub counts: TrackCounts,
         /// What its next step waits for: `at` a real instant, `now`, `next_image`,
-        /// `next_beat`.
+        /// `next_beat`, or `graph`, its graph of steps taken out while its mode of authority
+        /// changes.
         #[reflect(trusted)]
         pub due: String,
         /// The real instant its next step is due, when it is due at one, in nanoseconds.
@@ -443,8 +444,9 @@ mod set {
     pub struct OutputEntry {
         /// Its number: its place, which a stage added after it was removed may take again.
         pub output: u32,
-        /// Its name, kept when it was added: the scope of its settings. Empty when the table of
-        /// names had no room for it.
+        /// Its name, kept when it was added: the scope of its settings. Empty when the conductor
+        /// did not keep it: past `frame.output.names_limit` new names, or refused by the table of
+        /// names.
         #[reflect(untrusted)]
         pub name: String,
         /// Its place, its group and whether it sets the phase.
@@ -919,7 +921,8 @@ mod set {
     /// Its place, the generation of its place, and its name: a place left by a stage that was
     /// removed is taken again with a generation one higher.
     ///
-    /// Its words: `{output, generation, name}`, the name by its number of name.
+    /// Its words: `{output, generation, name}`, the name by its number of name; the largest word
+    /// for a name the table of names did not keep.
     #[event_topic(name = "frame.output_added")]
     pub type OutputAdded;
 
@@ -1140,13 +1143,27 @@ mod set {
         Ok(cell.view())
     }
 
-    /// A call of control on a track of a group (`frame.md` amendment 17 point 151): only the
-    /// conductor sees the group, so the handler never answers itself. It holds the answer and
-    /// leaves `ask` with its receipt; the conductor judges it when the lot comes back and
-    /// answers through the cell. A full table of answers held is a control already under way;
-    /// a call that cannot hold its answer (sent by a system) leaves its order without a
+    /// The view of `judged_view` for a call that asks the track to play, refused with the code of
+    /// the scheduler while it refuses the graph of steps of the track.
+    fn playable_view(ctx: &mut ControlCtx<'_>) -> Result<ControlView, CommandError> {
+        let view = judged_view(ctx)?;
+        match view.refused {
+            Some(refusal) => {
+                let (track, tick) = (ctx.site().track(), ctx.site().tick());
+                Err(control_errors::steps_refused(track, tick, refusal))
+            }
+            None => Ok(view),
+        }
+    }
+
+    /// A call of control on a track of a group (`frame.md` amendment 17 point 151), or a resume
+    /// judged on the return of its lot (`ControlView::served`): only the conductor sees the group,
+    /// the graph that lot brings and its failure, so the handler never answers itself. It holds
+    /// the answer and leaves `ask` with its receipt; the conductor judges it when the lot comes
+    /// back and answers through the cell. A full table of answers held is a control already under
+    /// way; a call that cannot hold its answer (sent by a system) leaves its order without a
     /// receipt, and its end goes nowhere.
-    fn hold_for_group(ctx: &mut ControlCtx<'_>, ask: ControlAsk) -> HandlerResult {
+    fn hold_for_conductor(ctx: &mut ControlCtx<'_>, ask: ControlAsk) -> HandlerResult {
         let track = ctx.site().track();
         let retry_after_ms = ctx.registry().retry_after_ms(track);
         let (_, stall_after_ms) = command_settings_of(ctx)?;
@@ -1272,7 +1289,7 @@ mod set {
         result.track = u32::from(track.to_raw());
         result.aligned = true;
         if view.grouped {
-            return hold_for_group(ctx, ControlAsk::Pause);
+            return hold_for_conductor(ctx, ControlAsk::Pause);
         }
         if let ControlState::Paused { at } = view.state {
             result.paused_at = at.0;
@@ -1354,10 +1371,10 @@ mod set {
         }
         let track = ctx.site().track();
         let retry_after_ms = ctx.registry().retry_after_ms(track);
-        let view = judged_view(ctx)?;
+        let view = playable_view(ctx)?;
         *result = StepResult::default();
         if view.grouped {
-            return hold_for_group(ctx, ControlAsk::Step { steps: args.steps });
+            return hold_for_conductor(ctx, ControlAsk::Step { steps: args.steps });
         }
         match view.state {
             ControlState::Playing => return Err(control_errors::not_paused(track)),
@@ -1469,13 +1486,13 @@ mod set {
         }
         let track = ctx.site().track();
         let retry_after_ms = ctx.registry().retry_after_ms(track);
-        let view = judged_view(ctx)?;
+        let view = playable_view(ctx)?;
         *result = IdleCheckResult {
             track: u32::from(track.to_raw()),
             ..IdleCheckResult::default()
         };
         if view.grouped {
-            return hold_for_group(ctx, ControlAsk::IdleCheck { ticks: args.ticks });
+            return hold_for_conductor(ctx, ControlAsk::IdleCheck { ticks: args.ticks });
         }
         match view.state {
             ControlState::Playing => return Err(control_errors::not_paused(track)),
@@ -1550,10 +1567,10 @@ mod set {
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         let (track, tick) = (ctx.site().track(), ctx.site().tick());
-        let view = judged_view(ctx)?;
+        let view = playable_view(ctx)?;
         result.track = u32::from(track.to_raw());
         if view.grouped {
-            return hold_for_group(ctx, ControlAsk::Resume);
+            return hold_for_conductor(ctx, ControlAsk::Resume);
         }
         let at = match view.state {
             ControlState::Playing => {
@@ -1563,6 +1580,9 @@ mod set {
             ControlState::Paused { at } => at,
             ControlState::Stepping { .. } => tick,
         };
+        if view.served {
+            return hold_for_conductor(ctx, ControlAsk::Resume);
+        }
         let by = ctx.site().invocation();
         cell_of(ctx)?.place(ControlOrder {
             ask: ControlAsk::Resume,

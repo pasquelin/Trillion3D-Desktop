@@ -480,7 +480,7 @@ fn long_images_try(stages: Stages) -> Result<(), String> {
 #[test]
 #[ignore = "real-time timing, run at rest by the step frame-realtime of tools/check.sh"]
 fn a_stage_of_every_step_skips_nothing() {
-    within_alone(|| super::assert_every_step_kept(every_step_try));
+    within_alone(|| in_real_time(|| super::every_step_kept(every_step_try)));
 }
 
 /// A try of `recorded` with `settings`, its recording's images 30 ms long: the track goes on,

@@ -51,6 +51,13 @@ pub struct ControlView {
     /// Whether the steps it plays are those of a `frame.idle.check`: node 10 watches them as
     /// `frame.idle.verify` does, and notes what it finds in the cell.
     pub idle_check: bool,
+    /// The code of the refusal of its graph of steps, its slot empty: the track, paused, cannot
+    /// play until the scheduler takes a graph, and a call that asks it to play says so.
+    pub refused: Option<ErrorCode>,
+    /// Whether the lot of service that plays its calls, its slot of steps empty, brings a graph of
+    /// steps, or follows one that failed: a resume holds its answer, which the conductor gives
+    /// once that lot is back, the graph installed or refused, the lot failed or not.
+    pub served: bool,
 }
 
 /// What a command asks of the track.
@@ -123,7 +130,8 @@ pub enum ControlEnd {
         /// The step each track of the group is paused at.
         members: MemberSteps,
     },
-    /// A `frame.resume` of a track of a group ended: the group plays.
+    /// A `frame.resume` of a track of a group, or judged on the return of its lot
+    /// (`ControlView::served`), ended: the group or the track plays.
     Resumed {
         /// The step the track that received the call plays again from.
         resumed_at: TickIndex,
@@ -160,6 +168,8 @@ pub(crate) enum Waited {
     Beat,
     /// An image of the phase master.
     Image,
+    /// Its graph of steps, its slot empty while its mode of authority changes.
+    Graph,
 }
 
 impl Waited {
@@ -170,6 +180,7 @@ impl Waited {
             Self::Place => "place",
             Self::Beat => "beat",
             Self::Image => "image",
+            Self::Graph => "graph",
         }
     }
 }
@@ -197,18 +208,28 @@ fn alone(member: MemberFact) -> MemberFacts {
     members
 }
 
+/// What stopped a track under a control, with the code its answer gives in `fault`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Fault {
+    /// One of its lots failed.
+    Lot(ErrorCode),
+    /// The scheduler refused the graph of steps of its new mode of authority.
+    Graph(ErrorCode),
+}
+
 /// Why a control failed, with every value its error gives in its details: posted by the
 /// conductor without a text nor an allocation, made an error by node 1 (`error`).
 #[derive(Clone, Debug)]
 pub(crate) enum ControlFailure {
-    /// A lot of `track` failed at `tick` (`frame.control_lot_failed`).
+    /// A lot of `track` failed at `tick`, or the scheduler refused its graph of steps
+    /// (`frame.control_lot_failed`).
     LotFailed {
-        /// The track whose lot failed.
+        /// The track stopped.
         track: TrackId,
         /// The step of the fault.
         tick: TickIndex,
         /// The code of the fault; none for a lot ended inside a step without one.
-        fault: Option<ErrorCode>,
+        fault: Option<Fault>,
         /// The step each track is paused at.
         members: MemberFacts,
         /// For a `frame.step` or a `frame.idle.check`, the steps it played.
@@ -263,18 +284,26 @@ impl ControlFailure {
             } => {
                 details.push(("track", Unsigned(u64::from(track.to_raw()))));
                 details.push(("tick", Unsigned(tick.0)));
-                if let Some(fault) = fault {
-                    details.push(("fault", Text(fault.as_str().to_owned())));
+                if let Some(Fault::Lot(code) | Fault::Graph(code)) = fault {
+                    details.push(("fault", Text(code.as_str().to_owned())));
                 }
                 push_members(&mut details, members, *steps_played);
                 (
                     codes::CONTROL_LOT_FAILED,
                     &errors::BUILT_TEXT,
-                    format!(
-                        "a lot of the track {} failed at step {}: the track is paused there",
-                        track.to_raw(),
-                        tick.0
-                    ),
+                    match fault {
+                        Some(Fault::Graph(_)) => format!(
+                            "the scheduler refused the graph of steps of the new mode of authority of the \
+                             track {}: the track is paused at step {} until a graph is in place",
+                            track.to_raw(),
+                            tick.0
+                        ),
+                        Some(Fault::Lot(_)) | None => format!(
+                            "a lot of the track {} failed at step {}: the track is paused there",
+                            track.to_raw(),
+                            tick.0
+                        ),
+                    },
                 )
             }
             Self::Stalled {
@@ -290,7 +319,7 @@ impl ControlFailure {
                     codes::CONTROL_STALLED,
                     &errors::STALLED,
                     format!(
-                        "the control of the track {} waited {stall_after_ms} ms for an image, a beat or a place that does not come: its tracks are paused where they are",
+                        "the control of the track {} waited {stall_after_ms} ms for an image, a beat, a place or a graph of steps that does not come: its tracks are paused where they are",
                         track.to_raw()
                     ),
                 )
@@ -585,7 +614,7 @@ impl StepHold {
     }
 
     /// The end of the steps, the track's next step being `next`.
-    fn end(&self, next: TickIndex, cut_short: bool) -> Option<ControlFinish> {
+    pub(crate) fn end(&self, next: TickIndex, cut_short: bool) -> Option<ControlFinish> {
         let held = self.held?;
         let end = if self.check {
             ControlEnd::IdleChecked {
@@ -640,7 +669,7 @@ pub(crate) fn apply_order(
     sim: &mut crate::track::SimTrack,
     hold: &mut Option<StepHold>,
     control: &mut TrackControl,
-    (order, failed, fault): (Option<ControlOrder>, bool, Option<ErrorCode>),
+    (order, failed, fault): (Option<ControlOrder>, bool, Option<Fault>),
     (track, now): (t3dd_base::TrackId, t3dd_base::Nanos),
 ) -> bool {
     let mut posted = false;
@@ -688,6 +717,18 @@ pub(crate) fn apply_order(
         return posted;
     }
     if let Some(order) = order {
+        // The answer of a resume judged on the return of the lot (`ControlView::served`).
+        let resumed = order
+            .held
+            .filter(|_| order.ask == ControlAsk::Resume)
+            .map(|held| ControlFinish {
+                held,
+                end: ControlEnd::Resumed {
+                    resumed_at: sim.clock.next_tick(),
+                    unchanged: false,
+                    realigned_from: MemberSteps::default(),
+                },
+            });
         match order.ask {
             ControlAsk::Pause => {
                 if let Some(ended) = hold.take() {
@@ -718,6 +759,7 @@ pub(crate) fn apply_order(
                 sim.resume(now);
             }
         }
+        post(control, resumed);
     }
     // The last step of a `frame.step` played: paused there, its end posted.
     if let Some(stepping) = *hold
@@ -743,6 +785,8 @@ pub(crate) fn view_of(sim: &crate::track::SimTrack, hold: Option<StepHold>) -> C
     ControlView {
         state,
         grouped: sim.group().is_some(),
+        refused: None,
+        served: false,
         idle_check: hold.is_some_and(|stepping| stepping.check),
     }
 }
@@ -754,7 +798,8 @@ pub mod codes {
         pub NOT_PAUSED = "frame.not_paused";
         /// A control already holds the track, or this boundary already applied an order.
         pub CONTROL_IN_PROGRESS = "frame.control_in_progress";
-        /// A lot of a track under a control failed: the control ends, the track paused.
+        /// A lot of a track under a control failed, or the scheduler refused its new graph of
+        /// steps: the control ends, the track paused.
         pub CONTROL_LOT_FAILED = "frame.control_lot_failed";
         /// A pause that came during the check of a group kept the group paused: the resume or
         /// the steps it checked for do not happen.
@@ -828,6 +873,27 @@ pub(crate) mod errors {
                                 hint_command = t3dd_settings::commands::commands::SetCommand::NAME),
         )
         .at_field(field)
+    }
+
+    /// A call that asks `track`, paused at `tick`, to play while the scheduler refuses its graph
+    /// of steps with the code `refusal`.
+    pub(crate) fn steps_refused(
+        track: TrackId,
+        tick: t3dd_base::TickIndex,
+        refusal: t3dd_base::ErrorCode,
+    ) -> CommandError {
+        super::ControlFailure::LotFailed {
+            track,
+            tick,
+            fault: Some(super::Fault::Graph(refusal)),
+            members: super::alone(super::MemberFact {
+                track,
+                paused_at: tick,
+                waited: None,
+            }),
+            steps_played: None,
+        }
+        .error()
     }
 
     /// `steps` of `frame.step` out of 1 to `step_max`.

@@ -112,6 +112,8 @@ pub struct CpuInterpolation {
     account: MemoryAccount,
     counted: usize,
     last_queued: Option<TickIndex>,
+    /// The steps queued since the last image was sampled.
+    unsampled: u32,
     shown: Option<SimClock>,
     extrapolate_max_ticks: u32,
     snap_distance_m: f64,
@@ -131,8 +133,9 @@ impl core::fmt::Debug for CpuInterpolation {
 
 impl CpuInterpolation {
     /// The interpolation of the entities of `track`, its memory counted under `account`,
-    /// reserved for `members` entities and `steps` steps queued; the steps extrapolated and the
-    /// distance that cuts are the defaults of their settings until the settings say otherwise.
+    /// reserved for `members` entities and `steps` steps queued, the `max_pending_ticks` in force
+    /// for the track (the slots say it again as it changes, `apply`); the steps extrapolated and
+    /// the distance that cuts are the defaults of their settings until the settings say otherwise.
     pub fn new(track: TrackId, account: MemoryAccount, members: usize, steps: usize) -> Self {
         Self::with_records(
             track,
@@ -167,6 +170,7 @@ impl CpuInterpolation {
             account,
             counted: 0,
             last_queued: None,
+            unsampled: 0,
             shown: None,
             extrapolate_max_ticks: FrameInterpolationSettings::EXTRAPOLATE_MAX_TICKS_DEFAULT,
             snap_distance_m: FrameInterpolationSettings::SNAP_DISTANCE_M_DEFAULT,
@@ -254,6 +258,7 @@ impl CpuInterpolation {
         }
         self.complete_queued = before.complete_queued;
         self.last_queued = before.last_queued;
+        self.unsampled = before.unsampled;
         self.shown = before.shown;
         self.extrapolate_max_ticks = before.extrapolate_max_ticks;
         self.snap_distance_m = before.snap_distance_m;
@@ -303,10 +308,17 @@ impl CpuInterpolation {
     /// unloaded cost one search each in the entities held, so that the cost follows the set,
     /// never the world. A record of a held entity that stays in the set costs that one search
     /// and no more; the table of the records queued is searched only when it holds one.
+    ///
+    /// The queue stays bounded without a sample (a stage hidden, an owner that draws nothing): the
+    /// steps queued since the last sample are at most `frame.pipeline.max_pending_ticks` as in
+    /// force for the track, the most steps published an image finds not yet taken; past it, the
+    /// oldest are applied. The slot says that value, its index reserved for it: a change in play,
+    /// or the raise of a lockstep, comes with the first slot of the ring reserved again.
     pub fn apply(&mut self, slot: &FrameSlot) {
         if slot.track() != self.track {
             return;
         }
+        let most = t3dd_base::saturated_u32(slot.capacity());
         for step in slot.steps() {
             if self.last_queued.is_some_and(|seen| step.clock.tick <= seen) {
                 continue;
@@ -349,6 +361,11 @@ impl CpuInterpolation {
                 complete: step.complete,
             });
             self.last_queued = Some(step.clock.tick);
+            self.unsampled += 1;
+            while self.unsampled > most {
+                self.apply_oldest();
+                self.unsampled -= 1;
+            }
         }
         self.recount();
     }
@@ -459,25 +476,13 @@ impl CpuInterpolation {
     /// Applies the steps queued whose start the instant `until` has reached; every step when
     /// `until` is `None`.
     fn advance(&mut self, until: Option<SimInstant>) {
+        self.unsampled = 0;
         let mut applied = false;
-        while let Some(&step) = self.queued.front() {
+        while let Some(step) = self.queued.front() {
             if until.is_some_and(|until| step.clock.start > until) {
                 break;
             }
-            self.queued.pop_front();
-            if step.complete {
-                self.complete_queued -= 1;
-                self.forget_all();
-            }
-            for _ in 0..step.records {
-                if let Some(record) = self.records.pop_front() {
-                    if record.is_marked() {
-                        self.unqueue(record.instance);
-                    }
-                    self.take(&record, step.clock.tick);
-                }
-            }
-            self.shown = Some(step.clock);
+            self.apply_oldest();
             applied = true;
         }
         // Only a record taken grows the table or the free places: an image that applies no
@@ -485,6 +490,26 @@ impl CpuInterpolation {
         if applied {
             self.recount();
         }
+    }
+
+    /// Applies the oldest step queued, if any: its records taken, the step shown.
+    fn apply_oldest(&mut self) {
+        let Some(step) = self.queued.pop_front() else {
+            return;
+        };
+        if step.complete {
+            self.complete_queued -= 1;
+            self.forget_all();
+        }
+        for _ in 0..step.records {
+            if let Some(record) = self.records.pop_front() {
+                if record.is_marked() {
+                    self.unqueue(record.instance);
+                }
+                self.take(&record, step.clock.tick);
+            }
+        }
+        self.shown = Some(step.clock);
     }
 
     /// Forgets every entity followed, the columns and the table kept with their capacity: a
@@ -675,6 +700,9 @@ mod tests {
     /// The steps the set followed moves for in the test of the cost.
     const MOVES: u32 = 64;
 
+    /// The `max_pending_ticks` of the track of the tests: more than a consumer reserves here.
+    const PENDING: usize = 8;
+
     /// The instant of the first step, shown at its last state.
     const LATEST: DisplayInstant = DisplayInstant {
         tau: SimInstant(0),
@@ -688,7 +716,7 @@ mod tests {
         for record in records {
             lane.push(record);
         }
-        let mut slot = FrameSlot::new(TrackId::MAIN, 4);
+        let mut slot = FrameSlot::new(TrackId::MAIN, PENDING);
         slot.restart(TickIndex(tick));
         slot.publication_mut().sets_mut().exchange(&mut lane);
         let clock = SimClock {

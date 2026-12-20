@@ -28,7 +28,7 @@ use super::reads::ReadsKeys;
 use super::state::{BoundaryCommands, TrackBoundary};
 use super::variant::ActionSource;
 use t3dd_base::TickIndex;
-use t3dd_command::{HeldEnd, HeldOutcome, Registry};
+use t3dd_command::{HeldEnd, HeldOutcome};
 use t3dd_reflect::{Reflect, value_as_mut};
 
 use crate::clock::{LotPlan, SimClock, SimStep};
@@ -36,6 +36,7 @@ use crate::commands::{
     ControlEnd, ControlFinish, IdleCheckResult, IdleRecord, IdleWriter, IdleWriterEntry,
     MemberStep, MemberSteps, PauseResult, ResumeResult, StepResult,
 };
+use crate::conductor::TrackLot;
 use crate::family::FamilyReads;
 use crate::history::StepHistory;
 use crate::publish::PublishFeed;
@@ -136,18 +137,8 @@ impl ExclusiveTask for BoundaryNode {
         // step only, at the rank of an end of work applied at the boundary, in the order they
         // were posted (`frame.md` amendment 17 point 156 (c)): a lot that opens a step tests
         // nothing more.
-        if !opens_step
-            && let Some(on) = &self.commands
-            && lot.control.has_finish()
-        {
-            for finish in lot.control.take_finish().as_mut_slice() {
-                give_end(
-                    &mut lot.boundary,
-                    (&on.registry, &lot.control.idle),
-                    tick,
-                    finish,
-                );
-            }
+        if !opens_step && self.commands.is_some() {
+            give_ends(lot);
         }
         // Step (b): the calls of the surfaces, after the commands of the systems in the same
         // order of ranks; a lot without a step gives the step still to open, so that the ranks
@@ -379,12 +370,59 @@ fn idle_writers(found: &[(IdleWriter, TickIndex)]) -> Vec<IdleWriterEntry> {
         .collect()
 }
 
+/// Gives back the ends of the calls of control the conductor posted in the cell of `lot`, in
+/// their order, at the step still to open: by node 1 of a lot without a step, or by a lot of
+/// service, the one lot a track whose slot of steps is empty plays. One test without any.
+pub(crate) fn give_ends(lot: &mut TrackLot) {
+    if !lot.control.has_finish() {
+        return;
+    }
+    let tick = lot.plan.first;
+    for finish in lot.control.take_finish().as_mut_slice() {
+        give_end(&mut lot.boundary, &lot.control.idle, tick, finish);
+    }
+}
+
+/// A lot of service of a track whose slot of steps is empty: the calls that wait for the track,
+/// played as node 1 of a lot without a step plays them, since none can leave. The commands
+/// of the systems first, then the ends the conductor posted, the calls of the surfaces, and the
+/// reads, which no node 2 plays here. The budget is the one node 1 last read: the versions of
+/// settings wait in the mailbox for a lot of steps, so no copy moved since.
+pub(crate) fn play_calls(lot: &mut TrackLot) -> Result<(), TaskFault> {
+    let Some(registry) = lot.boundary.registry() else {
+        return Ok(());
+    };
+    let (tick, track) = (lot.plan.first, lot.track());
+    lot.boundary
+        .play_sent(&registry, &mut lot.world, (tick, track), &mut lot.control)
+        .map_err(fault)?;
+    give_ends(lot);
+    let Some(report) = lot.boundary.play_surfaces(
+        &registry,
+        &mut lot.world,
+        (tick, false, track),
+        &mut lot.control,
+    ) else {
+        return Ok(());
+    };
+    if report.global > 0 {
+        lot.wants_service = true;
+    }
+    if let Some(keys) = ReadsKeys::of(lot.world.types())
+        && lot.boundary.hand_deadline(&mut lot.world, keys, &report)
+    {
+        lot.boundary
+            .play_reads(&registry, &lot.world, keys, report.reads_deadline);
+    }
+    Ok(())
+}
+
 /// Gives back the end of a call of control `finish`, at the boundary of `tick`: its values
 /// written into the result its handler left, or its error; what a `frame.idle.check` found is
 /// read from `idle`.
 fn give_end(
     boundary: &mut TrackBoundary,
-    (registry, idle): (&Registry, &IdleRecord),
+    idle: &IdleRecord,
     tick: TickIndex,
     finish: &mut ControlFinish,
 ) {
@@ -457,7 +495,6 @@ fn give_end(
         ControlEnd::Failed(_) | ControlEnd::FailedWith(_) => {}
     };
     boundary.answer_held(
-        registry,
         tick,
         held,
         HeldEnd {

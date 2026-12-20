@@ -110,11 +110,13 @@ fn table_refuses_past_its_limit_and_reuses_places() {
     assert!(first.is_ok() && second.is_ok());
     let refused = table.add(track("l1.limit_c", Nanos(0)));
     assert_eq!(refused.map_err(|error| error.code), Err(codes::TRACK_LIMIT));
-    // The limit changes while the table runs, taken as it is given: it arrives checked.
-    table.set_limit(3);
-    assert_eq!(table.limit(), 3);
-    let third = table.add(track("l1.limit_c", Nanos(0)));
-    assert_eq!(third.map(TrackId::to_raw), Ok(2));
+    assert_eq!(table.limit(), 2);
+    // A higher limit takes the third, at the next place.
+    let mut wider = TrackTable::new(1, 3);
+    for (name, raw) in [("l1.wide_a", 0), ("l1.wide_b", 1), ("l1.wide_c", 2)] {
+        let added = wider.add(track(name, Nanos(0)));
+        assert_eq!(added.map(TrackId::to_raw), Ok(raw));
+    }
     // A removed track's place is given to the next one.
     assert!(table.remove(TrackId::from_raw(1)).is_some());
     assert_eq!(

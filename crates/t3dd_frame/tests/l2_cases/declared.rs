@@ -158,7 +158,7 @@ type Outside = fn(&mut FrameSettings, bool);
 /// outside its bounds (the lower one with `false`, the upper one with `true`), and whether
 /// both sides can be written: a divisor of a variable step under its lower bound cannot, its
 /// type refuses zero; a timer slack under its lower bound, 0, cannot either.
-fn every_line() -> [(SettingRef, Outside, bool); 20] {
+fn every_line() -> [(SettingRef, Outside, bool); 21] {
     [
         (
             FrameTracksSettings::INITIAL,
@@ -290,6 +290,13 @@ fn every_line() -> [(SettingRef, Outside, bool); 20] {
             |s, above| {
                 s.hidden_after_periods =
                     outside_u32(&FrameOutputSettings::HIDDEN_AFTER_PERIODS_RANGE, above)
+            },
+            true,
+        ),
+        (
+            FrameOutputSettings::NAMES_LIMIT,
+            |s, above| {
+                s.output_names_limit = outside_u32(&FrameOutputSettings::NAMES_LIMIT_RANGE, above)
             },
             true,
         ),

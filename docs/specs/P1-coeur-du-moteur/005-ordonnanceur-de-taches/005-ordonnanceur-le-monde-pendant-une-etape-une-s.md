@@ -293,7 +293,9 @@ créé s'arrête. C'est la seule façon de créer un thread dans le moteur
 - **Combien de workers de service** (`scene.md` §13, attente 3) : `Scheduler::worker_counts()`
   rend les nombres appliqués (frame, service, tâches bloquantes permises), et la commande
   `task.worker.list` les mêmes ; chaque changement (règle rejouée, réglage écrit) émet
-  `task.workers.changed` avec les anciens nombres, les nouveaux et la cause. Une valeur
+  `task.workers.changed` avec les anciens nombres, les nouveaux et la cause, l'hôte au repos
+  aussi : la fin de chaque application de `task.*` redemande la pompe, car celle lancée avec
+  elle a pu passer avant le changement (essai `an_application_of_task_values_asks_the_pump_again`). Une valeur
   `auto` d'un autre design peut se calculer sur ces nombres ; mieux, quand c'est possible, le
   travail se découpe en morceaux indépendants du nombre de workers, que la famille prend à
   mesure. C'est ce que fait `scene.md` : ses chargements sont des tranches d'octets, et

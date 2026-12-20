@@ -166,6 +166,8 @@ pub enum DueWord {
     NextImage,
     /// At the next beat of the external source.
     NextBeat,
+    /// Once its graph of steps is installed: its slot is empty while its mode of authority changes.
+    Graph,
 }
 
 // Every variant at its rank, the word the board keeps it as.
@@ -173,7 +175,8 @@ t3dd_base::define_choice_table!(pub(crate) DueWord {
     At,
     Now,
     NextImage,
-    NextBeat
+    NextBeat,
+    Graph
 } read wide);
 
 impl DueWord {
@@ -184,6 +187,7 @@ impl DueWord {
             Self::Now => "now",
             Self::NextImage => "next_image",
             Self::NextBeat => "next_beat",
+            Self::Graph => "graph",
         }
     }
 }
@@ -512,8 +516,8 @@ in_words! {
         pub live: bool,
         /// Its number.
         pub output: u16,
-        /// The number of its interned name, kept when it was added; none when the table of
-        /// names had no room for it.
+        /// The number of its interned name, kept when it was added; none when the conductor did
+        /// not keep it (`frame.output.names_limit`, or a refusal of the table of names).
         pub name: Option<u32>,
         /// Its place, its group and whether it sets the phase.
         pub place: OutputPlace,
@@ -730,6 +734,9 @@ in_words! {
         /// The output stages removed: the lease of their module dropped, or the conductor
         /// closed.
         pub stages_removed: u64,
+        /// The output stages added whose name was not kept, so said by no name: past
+        /// `frame.output.names_limit` new names, or refused by the table of names.
+        pub stage_names_not_kept: u64,
     }
 }
 
@@ -1817,6 +1824,7 @@ fn track_record(conductor: &FrameConductor, id: TrackId, track: &SimTrack) -> Tr
         TrackState::Paused { at } => (StateWord::Paused, Some(at.0), None),
     };
     let (due, due_at) = match clock.next_due() {
+        _ if conductor.waits_for_graph(id) => (DueWord::Graph, None),
         Due::At(at) => (DueWord::At, Some(at.0)),
         Due::Now => (DueWord::Now, None),
         Due::NextImage => (DueWord::NextImage, None),

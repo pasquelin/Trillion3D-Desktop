@@ -382,6 +382,12 @@ impl TrackBoundary {
         }
     }
 
+    /// The registry the table of the commands of the track was opened in, shared; none for a table
+    /// not opened.
+    pub(super) fn registry(&self) -> Option<Arc<Registry>> {
+        self.open.as_ref().map(|open| Arc::clone(&open.registry))
+    }
+
     /// Whether the table of the commands of the track is open.
     pub fn is_open(&self) -> bool {
         self.open.is_some()
@@ -501,19 +507,13 @@ impl TrackBoundary {
         ))
     }
 
-    /// Node 1 of a lot without a step: the end of a call of control the conductor posted, given
-    /// back at the rank of an end of work applied at the boundary (`TrackCommands::answer_held`).
+    /// Node 1 of a lot without a step, or node S6: the end of a call of control the conductor
+    /// posted, given back at the rank of an end of work applied at the boundary (`TrackCommands::answer_held`).
     /// A receipt its table no longer holds (the table opened again, which answered it) is
     /// refused there; nothing else to do with it.
-    pub(super) fn answer_held(
-        &mut self,
-        registry: &Registry,
-        tick: TickIndex,
-        held: HeldCall,
-        end: HeldEnd<'_>,
-    ) {
+    pub(super) fn answer_held(&mut self, tick: TickIndex, held: HeldCall, end: HeldEnd<'_>) {
         if let Some(open) = self.open.as_mut() {
-            let _answered = open.commands.answer_held(registry, tick, held, end);
+            let _answered = open.commands.answer_held(&open.registry, tick, held, end);
         }
     }
 

@@ -556,7 +556,7 @@
       "due": {
         "type": "string",
         "x-t3dd-kind": "text",
-        "description": "What its next step waits for: `at` a real instant, `now`, `next_image`,\n`next_beat`."
+        "description": "What its next step waits for: `at` a real instant, `now`, `next_image`,\n`next_beat`, or `graph`, its graph of steps taken out while its mode of authority\nchanges."
       },
       "due_at_ns": {
         "anyOf": [

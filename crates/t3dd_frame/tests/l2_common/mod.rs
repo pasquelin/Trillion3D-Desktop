@@ -1043,7 +1043,7 @@ impl Rig {
 
     /// The track `track`, which the test made: the test fails here when it is missing.
     pub fn sim_mut(&mut self, track: TrackId) -> &mut SimTrack {
-        match self.conductor.tracks_mut().get_mut(track) {
+        match self.conductor.track_mut(track) {
             Some(sim) => sim,
             None => panic!("no track {track}"),
         }

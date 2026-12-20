@@ -155,11 +155,12 @@ impl SimTrack {
 /// when a track is added beyond (A3): a track is only added by a command, between two
 /// cycles of the conductor, never in a step, so each growth is one allocation off the
 /// steady state, counted (`growths`). `frame.tracks.limit` guards against a loop that would
-/// create worlds without end; it changes while the table runs, within the identifiers a
-/// track may have (`u16::MAX` tracks). A track's identifier is its place in the table; the
-/// place of a removed track is free at once, given to the next one added: what the removed track
-/// leaves acts later only in the generation of its own table of commands, never on the track born
-/// at its place (`docs/design/frame.md` amendment 46).
+/// create worlds without end, within the identifiers a track may have (`u16::MAX` tracks); read
+/// as the table is made, as everything sized by it is. A track's identifier is its place in the
+/// table. A removed track leaves room for another at once: its place is given to the next one born,
+/// or, while its values are still in the registry of the settings, another place is made for a
+/// track added (`add_apart`). What it leaves acts later only in the generation of its own table of
+/// commands, never on the track born at its place (`docs/design/frame.md` amendment 46).
 #[derive(Debug)]
 pub struct TrackTable {
     tracks: Vec<Option<SimTrack>>,
@@ -201,7 +202,18 @@ impl TrackTable {
     /// Adds `track`, in the first free place; when there is none and the table is full, the
     /// table doubles first. Refused at the limit (`frame.track_limit`).
     pub fn add(&mut self, track: SimTrack) -> Result<TrackId, FrameError> {
-        let id = self.free_place()?;
+        self.add_apart(track, &[])
+    }
+
+    /// Adds `track` as `add` does, never at a place of `held`: places free in the table whose
+    /// removed track still left something to take out. When those are the only places left,
+    /// another is made, past the limit if it must: the limit counts the tracks, not the places.
+    pub(crate) fn add_apart(
+        &mut self,
+        track: SimTrack,
+        held: &[TrackId],
+    ) -> Result<TrackId, FrameError> {
+        let id = self.free_place(held)?;
         if let Some(slot) = self.tracks.get_mut(usize::from(id.to_raw())) {
             *slot = Some(track);
         }
@@ -214,24 +226,32 @@ impl TrackTable {
     /// (`release`). When there is none and the table is full, the table doubles first. Refused
     /// at the limit (`frame.track_limit`).
     pub fn reserve(&mut self) -> Result<TrackId, FrameError> {
-        let id = self.free_place()?;
+        let id = self.free_place(&[])?;
         self.reserved.push(id);
         self.live += 1;
         Ok(id)
     }
 
-    /// The first place neither held nor reserved; when there is none and the table is full,
-    /// the table doubles first. Refused at the limit (`frame.track_limit`).
-    fn free_place(&mut self) -> Result<TrackId, FrameError> {
+    /// The first place neither taken, nor reserved, nor in `held`; when there is none and the
+    /// table is full, the table doubles first. Refused at the limit (`frame.track_limit`), which
+    /// counts the tracks: the places pass it by those of `held` at most, let go at the next lot of
+    /// service of the main track and given first again. Refused too when every identifier has its
+    /// place and the free ones are held.
+    fn free_place(&mut self, held: &[TrackId]) -> Result<TrackId, FrameError> {
         if self.live >= self.limit {
             return Err(errors::track_limit(self.limit));
         }
         let reserved = &self.reserved;
         let free = self.tracks.iter().enumerate().position(|(place, track)| {
-            track.is_none() && !reserved.iter().any(|id| usize::from(id.to_raw()) == place)
+            let kept = |id: &TrackId| usize::from(id.to_raw()) == place;
+            track.is_none() && !reserved.iter().any(kept) && !held.iter().any(kept)
         });
         let place = match free {
             Some(place) => place,
+            // No identifier is left for another place, until one held is let go.
+            None if self.tracks.len() >= TRACK_IDS => {
+                return Err(errors::places_not_emptied(TRACK_IDS));
+            }
             None => {
                 if self.tracks.len() == self.tracks.capacity() {
                     self.tracks.reserve_exact(self.tracks.capacity().max(1));
@@ -359,13 +379,6 @@ impl TrackTable {
         self.limit
     }
 
-    /// `frame.tracks.limit` changes, while the table runs: a lower limit removes no track,
-    /// it refuses the next ones. At most `u16::MAX`.
-    pub fn set_limit(&mut self, limit: usize) {
-        debug_check_limit(limit);
-        self.limit = limit;
-    }
-
     /// Groups `group.tracks`: each must be in the table (`frame.unknown_track`), named once
     /// and in no other group (`frame.group_invalid`), and there must be one at least.
     pub fn form_group(&mut self, group: TrackGroup) -> Result<GroupId, FrameError> {
@@ -428,5 +441,78 @@ impl TrackTable {
     pub fn group_of(&self, id: TrackId) -> Option<(GroupId, &TrackGroup)> {
         let group = self.get(id)?.group?;
         Some((group, self.group(group)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::{ClockMode, StepMode};
+    use crate::conductor::FrameSettings;
+    use crate::track::codes;
+
+    /// A track of the tests.
+    fn track() -> SimTrack {
+        let name = t3dd_collections::intern("track.table")
+            .unwrap_or_else(|error| panic!("the name is kept: {error}"));
+        let rate = t3dd_base::Rate::whole(120);
+        let spec = TrackSpec {
+            name,
+            rate,
+            step_mode: StepMode::Fixed,
+            paused: false,
+            role: TrackRole::Authority,
+        };
+        let settings = FrameSettings::default().track_clock;
+        let settings = settings.clock_settings(ClockMode::Realtime, rate, None);
+        SimTrack::new(spec, settings, Nanos(0))
+    }
+
+    /// A place held is given to no track added: another is made, past the limit of tracks if it
+    /// must, since a track removed leaves room for one at once. At the limit of tracks the track is
+    /// refused, the table as it was. The place let go is given first. Faults caught: the place held
+    /// counted against the limit; the limit passed by the tracks.
+    #[test]
+    fn a_place_held_is_never_given() {
+        let mut table = TrackTable::new(1, 2);
+        let added = |table: &mut TrackTable, held: &[TrackId]| {
+            let added = table.add_apart(track(), held);
+            added.map(TrackId::to_raw).map_err(|error| error.code)
+        };
+        assert_eq!(added(&mut table, &[]), Ok(0));
+        assert_eq!(added(&mut table, &[]), Ok(1));
+        let held = [TrackId::from_raw(0)];
+        assert!(table.remove(held[0]).is_some());
+        assert_eq!(added(&mut table, &held), Ok(2));
+        assert_eq!(added(&mut table, &held), Err(codes::TRACK_LIMIT));
+        assert_eq!(table.len(), 2);
+        assert!(hint(&mut table, &held).contains(FrameTracksSettings::LIMIT_NAME));
+        assert!(table.remove(TrackId::from_raw(1)).is_some());
+        assert_eq!(added(&mut table, &[]), Ok(0));
+    }
+
+    /// What the refusal of a track added to `table`, the places `held` kept, says to do.
+    fn hint(table: &mut TrackTable, held: &[TrackId]) -> &'static str {
+        let refused = table.add_apart(track(), held);
+        let template = match refused.map_err(|error| error.message) {
+            Err(t3dd_base::ErrorMessage::Encoded { template, .. }) => template,
+            Err(t3dd_base::ErrorMessage::Built(built)) => built.template,
+            Ok(added) => panic!("{added} added"),
+        };
+        template.hint.unwrap_or_default()
+    }
+
+    /// Every identifier has its place and the one free is held: the track is refused, told to be
+    /// added again, never given the identifier past the last. Fault caught: a place made there.
+    #[test]
+    fn no_place_is_made_past_the_identifiers() {
+        let mut table = TrackTable::new(1, TRACK_IDS);
+        table.tracks.resize_with(TRACK_IDS, || Some(track()));
+        table.live = TRACK_IDS;
+        let held = [TrackId::from_raw(0)];
+        assert!(table.remove(held[0]).is_some());
+        assert!(hint(&mut table, &held).contains("again after the next lot of service"));
+        assert_eq!(table.tracks.len(), TRACK_IDS);
+        assert_eq!(table.add(track()).map_err(|error| error.code), Ok(held[0]));
     }
 }

@@ -18,6 +18,7 @@ use t3dd_base::{Nanos, Rate, Timecode, TimecodeFormat, WallTime};
 use t3dd_collections::{SpscConsumer, SpscRing};
 use t3dd_tasks::{
     CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread, Scheduler,
+    TaskOwner,
 };
 
 use crate::commands::{SourceStanding, SourceTally};
@@ -136,9 +137,11 @@ impl ExternalClockFeed {
     /// `frame.clock.external_timeout_periods`, checked against the bounds of the setting when
     /// the conductor was made): beats wait there for the conductor, which reads them at each
     /// cycle. The delay of loss starts at `now`, the instant of the pose in the conductor's
-    /// own time (amendment 9, point 9): its clock now, never before its last cycle.
+    /// own time (amendment 9, point 9): its clock now, never before its last cycle. The thread is
+    /// opened for `owner`, the life of the module the source comes from, when it has one.
     pub(crate) fn start(
         scheduler: &Scheduler,
+        owner: Option<TaskOwner>,
         mut source: Box<dyn ExternalClockSource>,
         wake: WakeHandle,
         periods: u32,
@@ -171,14 +174,16 @@ impl ExternalClockFeed {
             stack_bytes: None,
             occupancy: CoreOccupancy::Sleeping,
         };
-        let thread = scheduler
-            .spawn_dedicated(
-                spec,
-                Box::new(move |context: &DedicatedContext| {
-                    source.run(&mut producer, &wake, context);
-                }),
-            )
-            .map_err(|error| super::conductor::errors::scheduler(&error))?;
+        let body = Box::new(move |context: &DedicatedContext| {
+            source.run(&mut producer, &wake, context);
+        });
+        let thread = match owner {
+            Some(owner) => scheduler
+                .task_opener()
+                .spawn_dedicated_for(owner, spec, body),
+            None => scheduler.spawn_dedicated(spec, body),
+        }
+        .map_err(|error| super::conductor::errors::scheduler(&error))?;
         Ok(Self {
             ticks,
             thread,

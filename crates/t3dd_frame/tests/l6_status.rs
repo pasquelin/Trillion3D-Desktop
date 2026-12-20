@@ -33,8 +33,8 @@ use t3dd_frame::commands::{
 };
 use t3dd_frame::conductor::{
     ConductorDrive, ConductorWaiter, FrameSettings, LatenessReader, LatenessWindow, LotKind,
-    MAIN_OUTPUT, OutputId, ParkWaiter, ServiceBundle, ServiceDemand, ServiceSource, WaitMethod,
-    WaitPrecision, WakeCause, WakeHandle,
+    MAIN_OUTPUT, OutputId, ParkWaiter, ServiceBundle, ServiceDemand, ServiceSource, TrackRemoval,
+    WaitMethod, WaitPrecision, WakeCause, WakeHandle,
 };
 use t3dd_frame::service::{CompiledTrackGraphs, TrackBirth};
 use t3dd_frame::track::{SimTrack, TrackGroup, TrackState, codes as track_codes};
@@ -122,6 +122,38 @@ struct Scene {
     born_paused: TrackId,
 }
 
+/// A facade that asks the next lot of service of the main track to remove one track.
+struct Remover {
+    main: TrackId,
+    removal: Option<TrackRemoval>,
+    /// The tracks the conductor said removed.
+    removed: Vec<TrackId>,
+}
+
+impl ServiceSource for Remover {
+    fn pending(&self, track: TrackId) -> ServiceDemand {
+        if track == self.main && self.removal.is_some() {
+            ServiceDemand::TRACKS
+        } else {
+            ServiceDemand::NONE
+        }
+    }
+
+    fn take(&mut self, track: TrackId, demand: ServiceDemand) -> ServiceBundle {
+        let mut bundle = ServiceBundle::new(track, demand);
+        if track == self.main {
+            bundle.removals.extend(self.removal.take());
+        }
+        bundle
+    }
+
+    fn give_back(&mut self, _bundle: ServiceBundle) {}
+
+    fn track_removed(&mut self, track: TrackId) {
+        self.removed.push(track);
+    }
+}
+
 impl Scene {
     fn new() -> Self {
         let mut rig = Rig::new(2, &FrameSettings::default());
@@ -138,7 +170,7 @@ impl Scene {
             Some(tracks) => tracks,
             None => panic!("two tracks hold in a group"),
         };
-        if let Err(error) = rig.conductor.tracks_mut().form_group(TrackGroup {
+        if let Err(error) = rig.conductor.form_group(TrackGroup {
             tracks,
             check: None,
         }) {
@@ -838,11 +870,13 @@ fn status_board_sees_every_change() {
         now = now.saturating_add(NanoDuration(STEP_120));
         says_what_the_conductor_holds(&scene, &registry, &stages, "added");
         let removed = scene.born_paused;
-        assert!(
-            scene.rig.conductor.tracks_mut().remove(removed).is_some(),
-            "the track is removed"
-        );
-        scene.rig.settle(now);
+        let mut remover = Remover {
+            main: scene.grouped[0],
+            removal: Some(TrackRemoval::new(removed)),
+            removed: Vec::new(),
+        };
+        scene.rig.settle_with(&mut remover, now);
+        assert_eq!(remover.removed, [removed], "the track is removed");
         says_what_the_conductor_holds(&scene, &registry, &stages, "removed");
         let gone = call(
             &registry,

@@ -11,7 +11,7 @@ use std::num::NonZeroUsize;
 use t3dd_base::{MonotonicClock, NS_PER_US, NanoDuration};
 use t3dd_tasks::Scheduler;
 
-use super::config::{count_out_of_range, within};
+use super::config::{check_play, count_out_of_range, within};
 use super::{ConductorWaiter, ParkWaiter, WaitMethod, WakeHandle};
 use crate::settings::{FrameWaitHelperSettings, FrameWaitSettings};
 use crate::track::FrameError;
@@ -87,6 +87,18 @@ pub struct WaitChange {
     pub wait: FrameWaitSettings,
     /// The settings of its helpers.
     pub helpers: FrameWaitHelperSettings,
+}
+
+impl WaitChange {
+    /// The two values the conductor takes at once, whether or not it makes its wait again, against
+    /// their bounds: a slice of 0 would have the conductor play for ever without playing a task.
+    ///
+    /// # Errors
+    ///
+    /// `setting.out_of_range`.
+    pub(super) fn check_play(&self) -> Result<(), FrameError> {
+        check_play(self.wait.play_slice_us, self.wait.timer_slack_ns)
+    }
 }
 
 /// The window of `frame.wait.precision_window`, within its bounds, never none.
