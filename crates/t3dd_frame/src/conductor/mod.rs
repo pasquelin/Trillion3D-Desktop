@@ -26,6 +26,7 @@ mod hook;
 mod lot;
 mod mail;
 mod output;
+mod peak;
 mod port;
 mod request;
 mod service;

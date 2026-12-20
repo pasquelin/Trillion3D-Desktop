@@ -20,7 +20,7 @@ use crate::conductor::{
     ClockReload, LotBudget, MainServiceLoad, ServiceDemand, ServiceDue, ServiceLoad, TrackLot,
 };
 use crate::history::{FRAME_HISTORY, HistoryWaits};
-use crate::publish::{KeptLanes, PublishFeed, PublishReserves, TrimBytes};
+use crate::publish::{GoneLanes, KeptLanes, PublishFeed, PublishReserves, TrimBytes};
 use crate::ring::{FrameRing, FrameSlot};
 use crate::settings::{FrameServiceSettings, read_copy, trim_keep_permille};
 use crate::step::{CLOCK_RELOADS, ClockWaits, StepBindRefused, give_ends, lot_of, play_calls};
@@ -451,9 +451,13 @@ impl ExclusiveTask for GroupCheckNode {
 /// free slots the conductor lent the lot give back the room of their lanes above their need
 /// (`FrameSlot::release_capacity_keeping`, by `frame.pipeline.trim_keep_permille`), and the
 /// journal says how much, the stores' nodes included. The demand of the world stays up: the
-/// conductor lets it down when the lot comes back (`TrackEntry::end_trim`). A lot without the
-/// trim pays one read of its demand. A trim that gave something back adds one to the progress
-/// of the lot.
+/// conductor lets it down when the lot comes back (`TrackEntry::end_trim`). A lot that gives back
+/// the memory of a peak of publication (`ServiceLoad::after_peak`) trims the free slots and the
+/// reserve of the publication only, never the world. Either way the buffers the slots and the
+/// reserve give up are not freed here, where the steps of the track wait: they leave with the lot
+/// (`ServiceLoad::gone`), for a worker of the background. A lot without a trim
+/// pays one read of its demand and one of that flag. A trim that gave something back adds one to the
+/// progress of the lot.
 pub(crate) struct ServiceTrim;
 
 impl ExclusiveTask for ServiceTrim {
@@ -471,17 +475,24 @@ impl ExclusiveTask for ServiceTrim {
         {
             service.free_released();
         }
-        if !trim_asked(lot) {
+        let after_peak = core::mem::take(&mut lot.service.after_peak);
+        let (stores, world) = if trim_asked(lot) {
+            let stores = lot.world.take_trimmed_by_nodes();
+            (stores, trim_world(&mut lot.world))
+        } else if after_peak {
+            (0, 0)
+        } else {
             return Ok(ExclusiveOutcome::Continue);
-        }
-        let stores = lot.world.take_trimmed_by_nodes();
-        let world = trim_world(&mut lot.world);
+        };
+        let mut gone = GoneLanes::default();
         let slots = trim_slots(
             &lot.world,
             &mut lot.service.trim_slots,
-            &mut lot.reserves,
+            (&mut lot.reserves, after_peak, &mut gone),
             lot.publication.as_deref(),
         );
+        lot.reserves.take_gone(&mut gone);
+        lot.service.gone = gone.into_task();
         // What the trim gave back in all, net of what the reserve of the publication made again
         // at its room; the journal says both apart.
         let given = stores
@@ -533,28 +544,30 @@ fn trim_world(world: &mut World) -> u64 {
 /// that part of what the last lots of those slots needed, brings their lanes, its spares and the
 /// cases of the publication `feed` to its room, and each slot takes the shape the families of its
 /// consumers must have now (`PublishReserves::trim`, `frame.md` amendment 71): every buffer a trim
-/// frees, shrinks or makes is freed, shrunk or made here, off the steps. None lent — memory never
+/// makes is made here, off the steps; those the slots give up are left in `gone`, those of the
+/// reserve wait in it (`PublishReserves::take_gone`). `after_peak`: the reserve comes down to what
+/// the window of the conductor saw, even with no slot free. None lent otherwise — memory never
 /// returns to the system here — and nothing is read. The bytes given back, by the slots and the
 /// reserve, and made.
 fn trim_slots(
     world: &World,
     slots: &mut [FrameSlot],
-    reserves: &mut PublishReserves,
+    (reserves, after_peak, gone): (&mut PublishReserves, bool, &mut GoneLanes),
     feed: Option<&PublishFeed>,
 ) -> TrimBytes {
-    if slots.is_empty() {
+    if slots.is_empty() && !after_peak {
         return TrimBytes::default();
     }
     let keep = trim_keep_permille(world);
     let mut kept: (Option<KeptLanes>, Option<KeptLanes>) = (None, None);
     let reserved = reserves.reserved();
     let given = slots.iter_mut().fold(0_u64, |given, slot| {
-        let (bytes, transforms, sets) = slot.trim_measured(keep, reserved);
+        let (bytes, transforms, sets) = slot.trim_measured(keep, reserved, gone);
         kept.0 = KeptLanes::join(kept.0, transforms);
         kept.1 = KeptLanes::join(kept.1, sets);
         given.saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX))
     });
-    let mut bytes = reserves.trim(kept, keep, slots, feed);
+    let mut bytes = reserves.trim(kept, (keep, after_peak), slots, feed);
     bytes.freed = bytes.freed.saturating_add(given);
     bytes
 }

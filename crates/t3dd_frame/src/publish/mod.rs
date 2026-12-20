@@ -23,6 +23,7 @@
 
 mod channel;
 mod channel_out;
+mod channel_reserve;
 mod consumer;
 mod lanes;
 mod node;
@@ -40,11 +41,12 @@ pub use consumer::{
     ChannelRanks, ConsumerKey, ConsumerReserve, ConsumerTracks, ConsumerWants, FeedReport,
     SlotConsumer, SlotFeed, TakenSlot, TakenSlots, TakenStep,
 };
-pub(crate) use consumer::{FeedEntry, Package, Taking};
+pub(crate) use consumer::{FeedEntry, NotTaken, Package, Taking};
 #[cfg(test)]
 pub(crate) use lanes::LaneReserve;
 pub(crate) use lanes::TrimShare;
 pub(crate) use lanes::{FamilyShape, KeptLanes, Reserved, TrimBytes};
+pub(crate) use lanes::{FreeTask, GoneLanes, WindowBytes};
 pub use lanes::{Lanes, PublishedStep, PublishedSteps, SegmentEnds, SlotPublication};
 pub(crate) use node::{Publication, PublishCursor, PublishFeed, PublishReserves, say_cases_short};
 pub use record::{

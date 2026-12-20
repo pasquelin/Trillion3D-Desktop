@@ -23,7 +23,7 @@ use std::sync::{Arc, OnceLock};
 
 use arc_swap::ArcSwapOption;
 use t3dd_alloc::{FrameBuffer, MemoryAccount};
-use t3dd_base::{EngineError, ErrorCode, FrameIndex, NameKey, message};
+use t3dd_base::{EngineError, ErrorCode, FrameIndex, NameKey, TrackId, message};
 
 use super::activity::{
     CaseView, LeaseHold, OutputBoard, PLACE_HELD, RequestDesk, left, place_generation,
@@ -35,8 +35,8 @@ use crate::commands::{FrameChannelListCommand, FrameConsumerListCommand};
 use crate::interp::DisplayInstant;
 use crate::publish::{
     ChannelRanks, ChannelRegistry, ConsumerKey, ConsumerTracks, ConsumerWants, FeedEntry,
-    FeedReport, Package, SlotConsumer, SlotFeed, TakenStep, Taking, TransformRecord,
-    type_mismatch_of_rank,
+    FeedReport, GoneLanes, NotTaken, Package, SlotConsumer, SlotFeed, TakenStep, Taking,
+    TransformRecord, type_mismatch_of_rank,
 };
 use crate::ring::FrameSlot;
 use crate::settings::FrameConsumerSettings;
@@ -449,7 +449,7 @@ impl ConsumerEntry {
         scratch.entries.clear();
         scratch.lent_steps.clear();
         let reserve = self.consumer.reserve();
-        let mut short = false;
+        let (mut short, mut lanes_short) = (false, false);
         let mut steps = 0_u32;
         for (at, slot) in taken.iter_mut().enumerate() {
             if !self.tracks.follows(slot.track()) {
@@ -467,21 +467,15 @@ impl ConsumerEntry {
                 });
                 continue;
             }
-            // A consumer that does not take the placements is given no shape of their family.
-            let shape = if self.taking.placements {
-                slot.publication().transforms().shape()
-            } else {
-                None
-            };
-            match reserve.take_empty(slot.track(), slot.capacity(), shape) {
-                Some(mut package) => {
+            match reserve.take_for(slot, &self.taking) {
+                Ok(mut package) => {
                     package.take(slot, image, &self.taking);
                     let place = t3dd_base::saturated_u16(scratch.packages.len());
                     scratch.packages.push(package);
                     scratch.entries.push(FeedEntry::Held { package: place });
                     report.slots_taken = report.slots_taken.saturating_add(1);
                 }
-                None => {
+                Err(why) => {
                     // Lent, it is had all the same: a consumer of the same key on a stage after
                     // never takes it again. A mark of its own, which the trim never reads.
                     slot.publication_mut().mark_lent(&self.taking);
@@ -490,12 +484,18 @@ impl ConsumerEntry {
                         slot: at,
                         steps: (from, scratch.lent_end()),
                     });
-                    short = true;
+                    match why {
+                        NotTaken::Packages => short = true,
+                        NotTaken::Lanes => lanes_short = true,
+                    }
                     report.lent = report.lent.saturating_add(1);
                 }
             }
         }
         self.short_image = short && reserve.note_short();
+        if lanes_short && !short {
+            reserve.note_lent();
+        }
         let feed = SlotFeed {
             image,
             instant,
@@ -538,6 +538,17 @@ impl ConsumerEntry {
     /// stage after an image found it short. Off the image.
     pub(crate) fn grow(&mut self, images: usize, steps: usize, most: usize) {
         self.consumer.reserve().grow(images, steps, most);
+    }
+
+    /// Forgets what the tracks `lives` says gone asked of its packages
+    /// (`ConsumerReserve::keep_tracks`). Off the image.
+    pub(crate) fn keep_tracks(&mut self, lives: &dyn Fn(TrackId) -> bool) {
+        self.consumer.reserve().keep_tracks(lives);
+    }
+
+    /// Moves the buffers its growths gave up into `gone` (`ConsumerReserve::take_gone`).
+    pub(crate) fn take_gone(&mut self, gone: &mut GoneLanes) {
+        self.consumer.reserve().take_gone(gone);
     }
 }
 
@@ -973,18 +984,21 @@ impl ConsumerHall {
     }
 
     /// Takes the consumer at `at` out of `input`: its place given back on `desk`, its claim
-    /// forgotten, and its key when no other consumer holds it. The entry, which the conductor
-    /// drops on its thread once it said the removal. Off the image; the order of the others kept.
+    /// forgotten, and its key when no other consumer holds it. The memory of its reserve moves into
+    /// `gone`, freed apart. The entry, which the conductor drops on its thread once it said the
+    /// removal. Off the image; the order of the others kept.
     pub(crate) fn take_out(
         &mut self,
         desk: &ConsumerDesk,
         input: &mut super::lot::ImageInput,
         at: usize,
+        gone: &mut GoneLanes,
     ) -> Option<ConsumerEntry> {
         if at >= input.consumers.len() {
             return None;
         }
-        let entry = input.consumers.remove(at);
+        let mut entry = input.consumers.remove(at);
+        entry.consumer.reserve().let_go(gone);
         desk.give_place_back(entry.place);
         if let Some(claim) = self
             .claims
@@ -1140,7 +1154,7 @@ mod tests {
     use super::*;
     use crate::clock::SimClock;
     use crate::conductor::lot::ImageInput;
-    use crate::publish::ConsumerReserve;
+    use crate::publish::{ConsumerReserve, FamilyShape};
 
     /// A consumer that panics in its call while `panics` is set.
     struct Panicky {
@@ -1186,6 +1200,72 @@ mod tests {
         tau: SimInstant(0),
         fraction: 0.0,
     };
+
+    /// A consumer taken out, its lease dropped or its stage gone, falls on the thread of the
+    /// conductor without the memory of its reserve, which is left to a worker of the background.
+    #[test]
+    fn a_consumer_taken_out_leaves_the_memory_of_its_reserve() {
+        let wants = ConsumerWants {
+            key: ConsumerKey(name_key("scene")),
+            module: ModuleName("consumers_unit"),
+            tracks: ConsumerTracks::All,
+            placements: true,
+            channels: ChannelRanks::new(),
+        };
+        let (Some(images), Some(slots)) = (NonZeroU32::new(4), NonZeroU32::new(1)) else {
+            panic!("a reserve");
+        };
+        let mut reserve =
+            ConsumerReserve::new(&wants, images, slots).unwrap_or_else(|error| panic!("{error}"));
+        reserve.grow(0, 4, 4);
+        let shape = FamilyShape {
+            lanes: 4,
+            kept: 1,
+            room: 4_096,
+            spare: 3,
+        };
+        let _short = reserve.take_empty(TrackId::MAIN, 4, Some(shape));
+        reserve.grow(0, 4, 4);
+        assert!(reserve.bytes() > 0);
+        let mut input = ImageInput::new(
+            OutputId::from_raw(0),
+            PublishedCopies::default(),
+            1,
+            (2, 1, (account(), 0)),
+        );
+        input.consumers.push(ConsumerEntry {
+            consumer: Box::new(Panicky {
+                wants,
+                reserve,
+                panics: Arc::new(AtomicBool::new(false)),
+            }),
+            place: 0,
+            generation: 0,
+            tracks: ConsumerTracks::All,
+            taking: Taking {
+                key: 1,
+                placements: true,
+                channels: ChannelRanks::new(),
+            },
+            images: 0,
+            steps: 0,
+            short_image: false,
+            panic_said: false,
+        });
+        let board = OutputBoard::new(
+            crate::conductor::waiter::WakeHandle::of_current_thread(),
+            t3dd_base::MonotonicClock::start(),
+            1,
+            &crate::settings::OutputBoardSettings::default(),
+        );
+        let mut gone = GoneLanes::default();
+        let taken = ConsumerHall::default().take_out(board.consumers(), &mut input, 0, &mut gone);
+        let Some(mut entry) = taken else {
+            panic!("the consumer taken out");
+        };
+        assert_eq!(entry.consumer.reserve().bytes(), 0, "it falls with nothing");
+        assert!(!gone.is_empty());
+    }
 
     /// A consumer that panicked in its call leaves the packages it was handed in the scratch of
     /// the image: the next image throws them, counted, and never gives them to a reserve.
