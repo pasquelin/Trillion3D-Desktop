@@ -26,6 +26,19 @@ const OBJECT_NAME: &[u8] = b"object";
 /// What the search looks for: what opens the line of an object, however it is written.
 const OBJECT_SEARCH: &[u8] = b"[[";
 
+/// What closes the line of an object.
+const OBJECT_CLOSE: &[u8] = b"]]";
+
+/// Fixed (format): the length of an escape of TOML, a backslash and the character after it,
+/// before the digits that `x`, `u` and `U` take.
+const ESCAPE_LENGTH: usize = 2;
+/// Fixed (format): the digits after `\x`.
+const BYTE_DIGITS: usize = 2;
+/// Fixed (format): the digits after `\u`.
+const SHORT_DIGITS: usize = 4;
+/// Fixed (format): the digits after `\U`.
+const LONG_DIGITS: usize = 8;
+
 /// The line of the schema directive (`#:schema <path>`), first line of a file.
 pub(crate) const SCHEMA_PREFIX: &str = "#:schema ";
 
@@ -201,7 +214,8 @@ fn object_line(bytes: &[u8], start: usize, found: usize) -> Option<usize> {
             let name = rest.get(1..)?;
             let name = name.get(..memchr::memchr(quote, name)?)?;
             let written = name == OBJECT_NAME || (quote == b'"' && is_object_escaped(name));
-            (written.then_some(at + name.len() + 2)?, true)
+            // Past the two quotes, one on each side of the name.
+            (written.then_some(at + 1 + name.len() + 1)?, true)
         }
         _ => (
             rest.starts_with(OBJECT_NAME)
@@ -210,8 +224,8 @@ fn object_line(bytes: &[u8], start: usize, found: usize) -> Option<usize> {
         ),
     };
     let close = after_blanks(bytes, name_end);
-    let after = after_blanks(bytes, close + 2);
-    let ends = bytes.get(close..)?.starts_with(b"]]")
+    let after = after_blanks(bytes, close + OBJECT_CLOSE.len());
+    let ends = bytes.get(close..)?.starts_with(OBJECT_CLOSE)
         && matches!(bytes.get(after), None | Some(b'\n' | b'\r' | b'#'));
     (ends && !(quoted && list_goes_on(bytes, after))).then_some(line)
 }
@@ -221,21 +235,21 @@ fn object_line(bytes: &[u8], start: usize, found: usize) -> Option<usize> {
 fn is_object_escaped(name: &[u8]) -> bool {
     let mut rest = name;
     let same = OBJECT_NAME.iter().all(|&byte| {
-        // Where the digits of an escape start, and the length of all of it.
-        let (digits, length) = match rest {
-            [b'\\', b'x', ..] => (2, 4),
-            [b'\\', b'u', ..] => (2, 6),
-            [b'\\', b'U', ..] => (2, 10),
-            _ => (0, 1),
+        let digits = match rest {
+            [b'\\', b'x', ..] => Some(BYTE_DIGITS),
+            [b'\\', b'u', ..] => Some(SHORT_DIGITS),
+            [b'\\', b'U', ..] => Some(LONG_DIGITS),
+            _ => None,
         };
+        let length = digits.map_or(1, |digits| ESCAPE_LENGTH + digits);
         let Some((written, after)) = rest.split_at_checked(length) else {
             return false;
         };
         rest = after;
-        if digits == 0 {
+        if digits.is_none() {
             return written == [byte];
         }
-        let code = written.get(digits..).map(core::str::from_utf8);
+        let code = written.get(ESCAPE_LENGTH..).map(core::str::from_utf8);
         let Some(Ok(code)) = code else { return false };
         u32::from_str_radix(code, 16) == Ok(u32::from(byte))
     });
@@ -419,11 +433,10 @@ pub(crate) fn stays_apart(above: &str, below: &str) -> bool {
     let both = format!("{above}\n\n{below}");
     let mut blocks = Blocks::new();
     cut_blocks(&both, &mut blocks);
-    let first = blocks
-        .objects
-        .first()
-        .and_then(|block| both.get(block.clone()));
-    blocks.objects.len() == 2 && first.is_some_and(leaves_text_open)
+    let [first, _] = blocks.objects.as_slice() else {
+        return false;
+    };
+    both.get(first.clone()).is_some_and(leaves_text_open)
 }
 
 /// The schema directive of the text `bytes`, its line break excluded, when it has one; and where
@@ -575,7 +588,7 @@ impl<'b> Texts<'b> {
                 Some(&byte) if byte == quote => return next + 1,
                 // The character after a backslash closes nothing; a line break still ends it.
                 Some(b'\\') if quote == b'"' && self.bytes.get(next + 1) != Some(&b'\n') => {
-                    next += 2;
+                    next += ESCAPE_LENGTH;
                 }
                 Some(_) => next += 1,
             }
@@ -606,7 +619,7 @@ impl<'b> Texts<'b> {
                 .rev()
                 .take_while(|&&byte| byte == b'\\')
                 .count();
-            if basic && escapes % 2 == 1 {
+            if basic && escapes & 1 == 1 {
                 // Its first quote is one of the text.
                 from = end + 1;
                 continue;
