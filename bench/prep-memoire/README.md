@@ -48,7 +48,8 @@ T3DD_PREP_MEMOIRE_VARIANTS=mimalloc3 T3DD_PREP_MEMOIRE_PARTS=B,C,F,G \
   --output bench/resultats/P1/prep-memoire-remesure.json
 ```
 
-(`--output` est nécessaire : la commande n'écrit jamais par-dessus `prep-memoire.json`.) Une fois
+(`--output` donne le nom que cette fiche cite ; sans lui, le résultat se nomme d'après ses builds et
+ses parties, jamais `prep-memoire.json`.) Une fois
 versée, `bench/resultats/P1/prep-memoire.json` reste dans `bench/resultats/` : il est la seule
 source de A1 à A6 (sauf A6 de `count-cap`, dans `prep-memoire-a6.json` une fois versé), D, E et des
 comptes de B ; ses cas B, C, F et G du build `mimalloc3` sont remplacés par ceux de

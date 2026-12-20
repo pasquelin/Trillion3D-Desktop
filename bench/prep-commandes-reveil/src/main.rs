@@ -133,9 +133,10 @@ const CONTROL_WHEN_ALWAYS: &str = "always";
 static OUTPUT: VariantOutput = VariantOutput::new(bench_runner::result_file!("P1"));
 
 /// What the result file of a measure adds to the published name: nothing with the default series
-/// (in any order); otherwise the series run, in the order of [`SERIES`]; then the candidates, the
-/// loads and the forms at rest, each when some are left out; so that a measure again never takes
-/// the name of the published one.
+/// (in any order), every candidate, load and form at rest; with other series, the series run, in the
+/// order of [`SERIES`], alone (the sheet names the remeasures so); with the default ones, the
+/// candidates, the loads and the forms at rest, each when some are left out; so that a measure again
+/// never takes the name of the published one.
 fn variant_parts(
     series: &[String],
     candidates: &[String],
@@ -143,6 +144,9 @@ fn variant_parts(
     rest_forms: &[String],
 ) -> Vec<String> {
     let mut out = series_parts(series);
+    if !out.is_empty() {
+        return out;
+    }
     for (all, chosen) in [
         (&CANDIDATES[..], candidates),
         (&LOADS, loads),
@@ -1735,6 +1739,16 @@ mod tests {
         let parts = |list: &[&str]| variant_parts(&owned(list), &whole.0, &whole.1, &whole.2);
         let series = owned(&DEFAULT_SERIES);
         let one = |all: &[&str]| owned(&all[..1]);
+        // Other series already have a name of their own: the one the sheet gives the remeasure.
+        assert_eq!(
+            variant_parts(
+                &owned(&[PACED, CONTROL]),
+                &one(&CANDIDATES),
+                &one(&LOADS),
+                &whole.2
+            ),
+            [PACED, CONTROL]
+        );
         assert_eq!(
             variant_parts(&series, &one(&CANDIDATES), &whole.1, &whole.2),
             one(&CANDIDATES)
