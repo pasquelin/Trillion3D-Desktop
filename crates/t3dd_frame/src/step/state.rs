@@ -28,7 +28,7 @@ use crate::track::FrameError;
 /// of the settings of the world of its track: the two sets that hold them, and the function that
 /// reads them, the declared defaults where the world has no copy. Given by the facade, which
 /// declares the sets (`command.boundary_budget_permille`, `command.busy_retry_permille`,
-/// `command.play.*`), to the template of the step and to that of the service, for the tracks
+/// `command.undo_wait_permille`, `command.play.*`), to the template of the step and to that of the service, for the tracks
 /// being born.
 #[derive(Clone, Copy)]
 pub struct BoundarySettingsReader {

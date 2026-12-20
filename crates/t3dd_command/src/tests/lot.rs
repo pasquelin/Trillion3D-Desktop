@@ -1314,6 +1314,183 @@ fn a_call_that_waits_for_an_undo_that_fails_is_applied() -> Outcome {
     Ok(())
 }
 
+/// Fixed (test): the slices of a long undo, one per boundary.
+const LONG_UNDO: u32 = 12;
+
+/// A step that writes nothing, undone in `LONG_UNDO` slices.
+struct LongUndo;
+
+impl UndoEntry for LongUndo {
+    fn label(&self) -> &'static str {
+        "demo.set_value"
+    }
+    fn bytes(&self) -> usize {
+        16
+    }
+    fn keys(&self) -> &[ChangeKey] {
+        &[]
+    }
+    fn revert(
+        &self,
+        _target: &mut dyn DocumentAccess,
+        ctx: &mut UndoCtx,
+    ) -> Result<UndoProgress, CommandError> {
+        Ok(if ctx.slice + 1 < LONG_UNDO {
+            UndoProgress::Continue
+        } else {
+            UndoProgress::Done
+        })
+    }
+    fn reapply(
+        &self,
+        _target: &mut dyn DocumentAccess,
+        _ctx: &mut UndoCtx,
+    ) -> Result<UndoProgress, CommandError> {
+        Ok(UndoProgress::Done)
+    }
+    fn absorb(&mut self, _next: &dyn UndoEntry) -> bool {
+        false
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// The main track with a long undo of the first document begun, and a second document free: the
+/// track, the undo, the edits of the two documents at a value.
+fn long_undo_begun(
+    registry: &Registry,
+    source: &mut CallSource,
+) -> Outcome<(Track, InvocationId, [DocumentId; 2])> {
+    let mut track = Track::open(registry, TrackId::MAIN)?;
+    open_doc(&mut track, 10)?;
+    let ids = [0, 1].map(|rank| DocumentId::from_raw(handle_at(rank)));
+    let free = TestDocument {
+        value: 10,
+        revision: 0,
+    };
+    let documents = track.world.resource::<OpenDocuments>().ok_or("documents")?;
+    documents.open(ids[1], Box::new(free));
+    let call = super::history::scope(1, StepGroup::Call);
+    track.history.record(&call, ids[0], Box::new(LongUndo))?;
+    let undo = format!(r#"{{"document":"{}"}}"#, ids[0]);
+    let undo = queued(registry, source, "history.undo", &undo)?;
+    track.step(registry);
+    assert!(track.history.is_sliced(ids[0]));
+    Ok((track, undo, ids))
+}
+
+/// The arguments of an edit of `id` to `value`.
+fn edit_of(id: DocumentId, value: usize) -> String {
+    format!(r#"{{"document":"{id}","value":{value}}}"#)
+}
+
+/// More calls on a document being undone than the queue holds: those past their share of it are
+/// refused `busy`, the setting named, and a call on another document passes at its boundary. Those
+/// that wait are applied in their order once the undo ends. Fault posed: no share → the calls that
+/// wait fill the queue, and the gate refuses the call on the other document.
+#[test]
+fn the_calls_that_wait_for_a_long_undo_leave_room_for_the_others() -> Outcome {
+    let places = crate::settings::bounds::INBOUND_CAPACITY_LEAST;
+    let registry = registry_with(
+        &crate::settings::CommandSettingsValues {
+            inbound_capacity: places,
+            ..settings()
+        },
+        host(true),
+        |_| Ok(()),
+    )?;
+    let mut source = interface();
+    let (mut track, undo, [held, free]) = long_undo_begun(&registry, &mut source)?;
+    let places = usize::try_from(places)?;
+    let share = track.budget.undo_wait_places(places);
+    assert!(share < places);
+    let mut asked = Vec::new();
+    let mut refused = Vec::new();
+    // The last round asks nothing: it reads what the others left in the queue.
+    for round in 0..5 {
+        for rank in 0..if round < 4 { places / 2 } else { 0 } {
+            let edit = edit_of(held, round * places + rank);
+            asked.push(queued(&registry, &mut source, "demo.set_value", &edit)?);
+        }
+        track.step(&registry);
+        for answer in drain(&registry) {
+            assert_eq!(answer.error_code(), Some(codes::BUSY), "{answer:?}");
+            let said = answer.error_text().ok_or("a reason")?;
+            assert!(said.contains("command.undo_wait_permille"), "{said}");
+            assert_eq!(answer.applied_at_tick, None);
+            refused.push(answer.invocation);
+        }
+    }
+    assert!(asked.len() > places);
+    assert_eq!(refused, asked[share..], "the first ones keep their places");
+    assert!(track.history.is_sliced(held));
+    let edit = edit_of(free, 8);
+    let other = queued(&registry, &mut source, "demo.set_value", &edit)?;
+    track.step(&registry);
+    assert_eq!(answered(&registry), [(other, Status::Done)]);
+    while track.history.is_sliced(held) {
+        track.step(&registry);
+    }
+    let waited: Vec<_> = core::iter::once(undo)
+        .chain(asked[..share].iter().copied())
+        .map(|call| (call, Status::Done))
+        .collect();
+    assert_eq!(answered(&registry), waited);
+    Ok(())
+}
+
+/// A long undo whose every slice spends the budget of its boundary takes turns with the calls on
+/// the other documents: each goes on, and neither holds the other back. Fault posed: the undo
+/// always first → no other call is applied before its end.
+#[test]
+fn a_long_undo_that_spends_the_budget_takes_turns_with_the_others() -> Outcome {
+    let registry = registry()?;
+    let mut source = interface();
+    let (mut track, undo, [held, free]) = long_undo_begun(&registry, &mut source)?;
+    // Spent as soon as a call is applied: one call or one slice per boundary.
+    track.budget = crate::settings::BoundaryBudget {
+        budget_permille: 1,
+        ..crate::settings::BoundaryBudget::with_defaults(1)
+    };
+    let waits = queued(&registry, &mut source, "demo.set_value", &edit_of(held, 3))?;
+    let mut others = Vec::new();
+    let mut done = Vec::new();
+    // A call on the other document every second boundary: the undo has the other half of them.
+    for rank in 0..4 * usize::try_from(LONG_UNDO)? {
+        if rank % 2 == 0 {
+            let edit = edit_of(free, rank);
+            others.push(queued(&registry, &mut source, "demo.set_value", &edit)?);
+        }
+        track.step(&registry);
+        let applied = answered(&registry);
+        if rank == 3 {
+            assert!(
+                done.contains(&(others[0], Status::Done)) && track.history.is_sliced(held),
+                "{done:?}"
+            );
+        }
+        done.extend(applied);
+    }
+    while done.len() < others.len() + 2 {
+        track.step(&registry);
+        let applied = answered(&registry);
+        assert!(
+            !applied.is_empty() || track.history.is_sliced(held),
+            "{done:?}"
+        );
+        done.extend(applied);
+    }
+    let rank_of = |call| done.iter().position(|(answered, _)| *answered == call);
+    assert!(done.iter().all(|(_, status)| *status == Status::Done));
+    assert!(rank_of(undo) < rank_of(waits), "its order kept");
+    assert!(
+        rank_of(undo) < rank_of(*others.last().ok_or("a call")?),
+        "the undo goes on while others come"
+    );
+    Ok(())
+}
+
 /// A track closed during an undo answers the calls that wait; opened again on the same
 /// histories, its documents wait for no call that is over, and the abandon is announced.
 #[test]

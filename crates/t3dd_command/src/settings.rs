@@ -10,7 +10,7 @@
 //! cell of atomic words written by one writer and read by copy (`PathCell`): the newest
 //! value wins, a read torn by a write is detected and read again, nothing allocates on the
 //! frame. The settings of scope `track` (`command.boundary_budget_permille`,
-//! `command.busy_retry_permille`, `command.play.*`) do not come here: node 1 reads them in
+//! `command.busy_retry_permille`, `command.undo_wait_permille`, `command.play.*`) do not come here: node 1 reads them in
 //! the version applied to the world of its track and hands them in `BoundaryInput`.
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -47,6 +47,10 @@ pub mod defaults {
     /// Setting default (command.busy_retry_permille): a place frees at the next boundary at
     /// the latest, one step.
     pub const BUSY_RETRY_PERMILLE: u32 = super::PERMILLE_WHOLE;
+    /// Setting default (command.undo_wait_permille): half the queue for the calls that wait for a
+    /// long undo, a burst of an agent of a few hundred calls; the other half always left to the
+    /// calls on the other documents.
+    pub const UNDO_WAIT_PERMILLE: u32 = super::PERMILLE_WHOLE / 2;
     /// Setting default (command.play.max_per_second): several devices and continuous inputs
     /// of an honest player.
     pub const PLAY_MAX_PER_SECOND: u32 = 600;
@@ -350,6 +354,11 @@ pub mod bounds {
     /// Setting bound (command.busy_retry_permille): the longest delay advised, a hundred
     /// steps.
     pub const BUSY_RETRY_PERMILLE_MOST: u32 = 100_000;
+    /// Setting bound (command.undo_wait_permille): a call or so in the largest queue.
+    pub const UNDO_WAIT_PERMILLE_LEAST: u32 = 1;
+    /// Setting bound (command.undo_wait_permille): nine tenths, so that a document being undone
+    /// never holds the whole queue, whatever the project asks.
+    pub const UNDO_WAIT_PERMILLE_MOST: u32 = 900;
     /// Setting bound (command.suggestions): none.
     pub const SUGGESTIONS_LEAST: u32 = 0;
     /// Setting bound (command.suggestions): the most near names.
@@ -2041,7 +2050,7 @@ impl LiveSettings {
     }
 }
 
-/// The two settings of scope `track` of the boundary, read by node 1 from the version of
+/// The three settings of scope `track` of the boundary, read by node 1 from the version of
 /// settings applied to the world of its track, with the duration of a step of the track.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct BoundaryBudget {
@@ -2051,6 +2060,9 @@ pub struct BoundaryBudget {
     /// `command.busy_retry_permille`: the delay advised with `busy`, in thousandths of a
     /// step.
     pub busy_retry_permille: u32,
+    /// `command.undo_wait_permille`: the places of the queue of the track the calls that wait
+    /// for an undo or a redo cut between two boundaries may take, in thousandths.
+    pub undo_wait_permille: u32,
     /// The duration of one step of the track, in nanoseconds.
     pub step_ns: u64,
 }
@@ -2061,6 +2073,7 @@ impl BoundaryBudget {
         Self {
             budget_permille: defaults::BOUNDARY_BUDGET_PERMILLE,
             busy_retry_permille: defaults::BUSY_RETRY_PERMILLE,
+            undo_wait_permille: defaults::UNDO_WAIT_PERMILLE,
             step_ns,
         }
     }
@@ -2080,6 +2093,14 @@ impl BoundaryBudget {
     /// The delay advised with `busy`, in milliseconds, rounded up.
     pub fn retry_after_ms(self) -> u64 {
         permille_of(self.step_ns, self.busy_retry_permille).div_ceil(NS_PER_MS)
+    }
+
+    /// How many calls may wait for an undo or a redo cut between two boundaries, in a queue of
+    /// `places`: one at least.
+    pub(crate) fn undo_wait_places(self, places: usize) -> usize {
+        let places = u64::try_from(places).unwrap_or(u64::MAX);
+        let share = permille_of(places, self.undo_wait_permille);
+        usize::try_from(share).unwrap_or(usize::MAX).max(1)
     }
 }
 

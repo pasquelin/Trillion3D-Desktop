@@ -162,7 +162,8 @@ come while its table of calls is full of such answers wait in its queue without 
 or giving a paused track its lot of service; they are read in their order as the answers are
 taken. `command.inbound_capacity` sets how many calls the table of a track holds (and its
 queue); a track takes it when its place first opens and keeps it when opened again, so a new
-value applies to every track at the next start of the host. `command.outbound_capacity` sets
+value applies to every track at the next start of the host. `command.undo_wait_permille` sets
+the share of it the calls that wait for a long undo may take. `command.outbound_capacity` sets
 how many answers the outbound queue holds.
 `frame.idle.sleep` turns the sleep off; `frame.idle.verify`, for development, plays the
 steps the sleep would skip and says in the journal each one that wrote, with the systems

@@ -49,6 +49,8 @@ pub fn read_boundary(
             .unwrap_or(defaults.boundary_budget_permille),
         busy_retry_permille: whole(budget, CommandSettings::BUSY_RETRY_PERMILLE.field)
             .unwrap_or(defaults.busy_retry_permille),
+        undo_wait_permille: whole(budget, CommandSettings::UNDO_WAIT_PERMILLE.field)
+            .unwrap_or(defaults.undo_wait_permille),
         // The duration of one step: the instant the second step starts at.
         step_ns: u64::try_from(rate.instant_ns(1)).unwrap_or(u64::MAX),
     };

@@ -139,6 +139,15 @@ pub struct CommandSettings {
               scope = track, sources = "project, session", writer = author)]
     pub busy_retry_permille: u32,
 
+    /// The share of the queue of a track that the calls waiting for a long undo or redo take;
+    /// past it, a call on a document held is refused `busy`.
+    #[reflect(range(b::UNDO_WAIT_PERMILLE_LEAST..=b::UNDO_WAIT_PERMILLE_MOST),
+              unit = "count(permille)")]
+    #[setting(default = d::UNDO_WAIT_PERMILLE, machine = none,
+              origin = "reasoning: half the queue, a burst of an agent of a few hundred calls; the other half stays to the other documents",
+              scope = track, sources = "project, session", writer = author)]
+    pub undo_wait_permille: u32,
+
     /// The near names given for an unknown command.
     #[reflect(range(b::SUGGESTIONS_LEAST..=b::SUGGESTIONS_MOST), unit = "count(names)")]
     #[setting(default = d::SUGGESTIONS, machine = none,

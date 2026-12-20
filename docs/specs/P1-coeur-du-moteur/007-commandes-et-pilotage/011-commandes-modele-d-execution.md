@@ -144,7 +144,9 @@ le budget n'est pas dépassé ; les suivantes attendent la frontière suivante. 
 des systèmes ne sont jamais différées : les différer selon le temps réel rendrait la
 simulation dépendante de l'heure (`frame.md` §3.7).
 Une commande n'est jamais coupée, l'ordre n'est jamais changé, et le pas d'application
-réel est écrit au relevé (le rejeu le respecte). Un hôte sans fenêtre de CI peut
+réel est écrit au relevé (le rejeu le respecte). Une annulation en plusieurs tranches est le seul
+cas à part : quand sa tranche a dépensé le budget, la suivante passe après les appels laissés
+(§3.8.2 de `005`, « défaire une très grosse édition »). L'ordre reste celui de chaque document. Un hôte sans fenêtre de CI peut
 mettre le budget à « sans limite ». Une commande qui dépasse seule le budget est signalée
 au journal (avertissement « commande lente à la frontière », avec sa durée) et comptée
 (`command.status`) : c'est un défaut de cette commande, qui doit passer en `background`.
