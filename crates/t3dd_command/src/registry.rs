@@ -1813,8 +1813,8 @@ const TRACK_ID_RANGE: u64 = 1 << 40;
 /// the local sources, itself below the lowest number the reserved sources hold, so that a source
 /// taken is never taken for a local source nor for a reserved one (commandes.md §3.5.1). The live
 /// sources take them from 1 up, the replays from the last one down: neither has a share of its
-/// own, and the numbers are spent only when the two meet (two stacks in one table, Knuth, The
-/// Art of Computer Programming, vol. 1, §2.2.2).
+/// own, and the numbers are spent only when the two meet (two stacks in one array, Cormen,
+/// Leiserson, Rivest and Stein, Introduction to Algorithms, 3rd edition, exercise 10.1-2).
 const SOURCE_NUMBERS_END: u32 = crate::ids::LOCAL_SOURCE_FIRST;
 
 const _: () = assert!(SOURCE_NUMBERS_END < crate::ids::SourceId::SYSTEM.number);
