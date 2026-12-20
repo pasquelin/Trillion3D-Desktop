@@ -2101,6 +2101,31 @@ fn a_registry_ended_during_a_write_leaves_its_point_to_the_next() -> Outcome {
     Ok(())
 }
 
+/// On a storage that answers later, the end of a registry leaves its empty folder and its lock
+/// file; the services of the next registry opened there erase them, with no checkpoint written.
+#[test]
+fn the_next_opening_harvests_a_storage_that_answers_later() -> Outcome {
+    let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
+    storage.exclusive_locks(true);
+    storage.answer_later(true);
+    let gone = lock_of(&registry_in_memory(&storage, &settings())?.checkpoint_token)?;
+    assert!(storage.snapshot().contains_key(&gone), "left by its end");
+    let next = registry_in_memory(&storage, &settings())?;
+    let own = lock_of(&next.checkpoint_token)?;
+    for _ in 0..64 {
+        next.service_storage();
+        storage.release();
+    }
+    let left = storage.snapshot();
+    assert!(!left.contains_key(&gone), "harvested");
+    assert!(left.contains_key(&own), "its own stays");
+    // Ended: the services after it ask nothing more.
+    let begun = storage.begun();
+    next.service_storage();
+    assert_eq!(storage.begun(), begun);
+    Ok(())
+}
+
 /// The freeze on a storage that answers later begins nothing.
 #[test]
 fn a_freeze_asks_nothing_of_a_storage_that_answers_later() -> Outcome {

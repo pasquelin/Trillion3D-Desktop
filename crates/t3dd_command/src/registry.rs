@@ -978,6 +978,8 @@ pub struct Registry {
     /// Its folders of checkpoints, their locks, the checkpoints its resumes read: touched
     /// by jobs and callers, never by a frame.
     pub(crate) checkpoint_folders: std::sync::Mutex<crate::jobs::CheckpointFolders>,
+    /// The harvest of its opening, on a storage that answers later.
+    pub(crate) opening_harvest: crate::jobs::OpeningHarvest,
     pub(crate) events: EventHub,
     pub(crate) confirmations: Confirmations,
     pub(crate) counters: Counters,
@@ -1596,6 +1598,7 @@ impl RegistryBuilder {
             jobs: JobTable::new(slot_places),
             checkpoint_token,
             checkpoint_folders,
+            opening_harvest: crate::jobs::OpeningHarvest::default(),
             events: EventHub::new(self.sets.iter().flat_map(|set| set.topics.iter().copied())),
             confirmations: Confirmations::new(self.settings.confirmation_max_pending),
             counters: Counters::default(),

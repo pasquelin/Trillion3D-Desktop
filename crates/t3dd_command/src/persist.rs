@@ -308,6 +308,10 @@ pub struct StorageWake(pub u64);
 impl StorageWake {
     /// Nobody waits: a caller that only takes answers given at once.
     pub const NOBODY: Self = Self(0);
+
+    /// Fixed (structure): the registry itself waits, for the harvest of its opening: no handle of
+    /// a job is this word, the last place and the last generation.
+    pub(crate) const REGISTRY: Self = Self(u64::MAX);
 }
 
 /// How an operation starts.

@@ -522,6 +522,16 @@ struct HarvestChoices {
     visits: Option<Vec<Visit>>,
 }
 
+/// The harvest of the opening of a registry whose storage answers later
+/// (`Registry::harvest_later`).
+#[derive(Default)]
+pub(crate) struct OpeningHarvest {
+    /// Whether it is still to run, or to go on.
+    due: AtomicBool,
+    /// The answers it got and what it chose, from its first run to its end.
+    run: std::sync::Mutex<Option<Box<(persist::StorageLog, HarvestChoices)>>>,
+}
+
 /// A file at the root of the checkpoints a harvest visits: the lock file of the folder of
 /// another registry, or a file made aside at a freeze.
 struct Visit {
@@ -3428,20 +3438,55 @@ impl Registry {
     }
 
     /// Harvests at the freeze, at once: what the storage cannot do now is left to the next. A
-    /// storage that answers later is asked nothing: nobody would be there to take its answer.
+    /// storage that answers later is asked nothing here: the services of the lots take its
+    /// answers (`harvest_later`).
     pub(crate) fn harvest_at_freeze(&self) {
         if !self.storage().answers_at_once() {
+            self.opening_harvest.due.store(true, Ordering::Release);
             return;
         }
         let mut files = StorageCalls::immediate(self.storage());
         let _left = self.harvest(&mut files, &mut HarvestChoices::default());
     }
 
+    /// The harvest of the opening of this registry on a storage that answers later, one run at
+    /// each service until it ends: begun at the first, taken up once the answer it waits on came.
+    /// It erases what the registries gone left there, whose end asks nothing of such a storage
+    /// (`close_checkpoint_folder`). Never blocks; one atomic read once it ended, or on a storage
+    /// that answers at once.
+    fn harvest_later(&self) {
+        let opening = &self.opening_harvest;
+        if !opening.due.load(Ordering::Acquire) {
+            return;
+        }
+        // Another thread runs it: that one goes on.
+        let Ok(mut run) = opening.run.try_lock() else {
+            return;
+        };
+        if !opening.due.load(Ordering::Acquire) {
+            return;
+        }
+        let (log, choices) = &mut **run.get_or_insert_with(|| {
+            Box::new((
+                persist::StorageLog::new(persist::StorageWake::REGISTRY),
+                HarvestChoices::default(),
+            ))
+        });
+        log.rewind();
+        let left = self.harvest(&mut StorageCalls::new(self.storage(), log), choices);
+        if left.is_err_and(|error| error.code() == codes::STORAGE_WAITING) {
+            return;
+        }
+        *run = None;
+        opening.due.store(false, Ordering::Release);
+    }
+
     /// The end of a registry: its folder with no checkpoint goes, its lock file erased
     /// while held; then its lock goes. At once: what the storage cannot do now is left to
     /// a later harvest. A storage that answers later is asked nothing: nobody would be there to
     /// take its answer, and a point whose write is still under way there would be left in a
-    /// folder without its lock file, which no harvest and no resume visits.
+    /// folder without its lock file, which no harvest and no resume visits. The next registry
+    /// opened on it harvests the folder (`harvest_later`).
     pub(crate) fn close_checkpoint_folder(&self) {
         let own = self.checkpoint_folders.locked().own.take();
         let Some(lock) = own else {
@@ -3958,6 +4003,7 @@ impl Registry {
     pub fn service_storage(&self) -> usize {
         self.service_refused();
         self.deposit_owed_marks();
+        self.harvest_later();
         let mut taken = 0;
         self.storage().woken(&mut |wake| {
             if let Some(id) = RawHandle::from_word(wake.0).map(JobId::from_raw)
