@@ -218,12 +218,12 @@ fn a_cut_between_two_draws_keeps_what_they_drew() {
 /// `a_pass_in_three_tapes_is_one_pass` (spec
 /// `331-carte-graphique-metal-dessin-et-calcul` point 20): a render pass recorded in three tapes, the
 /// first suspending it, the second resuming and suspending it, the third resuming it, encoded in one
-/// batch on each path, with and without a cut between two draws of the second. The nearer triangle drawn by one
-/// tape, the farther by the two others, behind the test of depth, the depth not stored by the pass
-/// and its memory holding the farthest beforehand: the nearer stays whichever tape drew it, so that
-/// each tape drew, and the colour and the depth went from each to the next. Fault seen failing: the
-/// tapes suspended and resumed in one command buffer, which the validation of Metal 4 refuses, the
-/// nearer of the first tape lost.
+/// batch on each path, with and without a cut between two draws of the second. The nearer triangle
+/// drawn by one tape, the farther by the two others, behind the test of depth, the depth not stored
+/// by the pass and its memory holding the farthest beforehand: the nearer stays whichever tape drew
+/// it, so that each tape drew, and the colour and the depth went from each to the next. Fault seen
+/// failing: the tapes suspended and resumed in one command buffer, which the validation of Metal 4
+/// refuses, the nearer of the first tape lost.
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn a_pass_in_three_tapes_is_one_pass() {

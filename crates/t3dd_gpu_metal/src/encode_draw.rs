@@ -44,11 +44,14 @@ use crate::memory::NO_RING;
 use crate::pipeline::{PipelinePose, RenderPose};
 use crate::table::{Native, widen};
 
-// For the tests: the cut given to the boundary at each split of a render pass, by the encodings of
-// this thread; and whether the next pass opened again is refused, once.
+// For the tests, by the encodings of this thread: the cut given to the boundary at each split of a
+// render pass; the one given before each render pass a tape opens, none when nothing holds it back;
+// and whether the next pass opened again is refused, once.
 #[cfg(test)]
 std::thread_local! {
     pub(crate) static SPLITS: core::cell::RefCell<Vec<bridge::Cut>> =
+        const { core::cell::RefCell::new(Vec::new()) };
+    pub(crate) static ENTRIES: core::cell::RefCell<Vec<Option<bridge::Cut>>> =
         const { core::cell::RefCell::new(Vec::new()) };
     pub(crate) static REFUSE_REOPENING: core::cell::Cell<bool> =
         const { core::cell::Cell::new(false) };
@@ -516,8 +519,8 @@ impl MetalDevice {
     /// Ends the open render pass, writes the cut that holds its next draw back from those before,
     /// and opens the pass again on what it stored, what the tape posed posed again. Whatever the cut
     /// recorded waits for, the next part waits for the render passes too: it loads the targets the
-    /// part before stores. Refused, the
-    /// rest of the tape is skipped by the refusal: no draw runs unordered, or on targets lost.
+    /// part before stores. Refused, the rest of the tape is skipped by the refusal: no draw runs
+    /// unordered, or on targets lost.
     #[cold]
     fn split_render_pass(
         &self,
@@ -572,7 +575,8 @@ impl MetalDevice {
     /// Opens the render pass the words of a `BeginRender` describe: each target resolved and
     /// checked, in the order of the reference, before the boundary opens the pass. The cuts
     /// recorded before its first draw are written first, so that its clears and its loads wait
-    /// too. Split by its cuts, the pass stores every target until its last part, which alone
+    /// too; a tape that resumes its pass waits for the render passes besides. Split by its cuts or
+    /// recorded in several tapes, the pass stores every target until its last part, which alone
     /// stores as recorded; each part but the first loads what the one before stored.
     fn begin_render(
         &self,
@@ -650,11 +654,13 @@ impl MetalDevice {
             if resumes {
                 before = before.with(PassKinds::RENDER);
             }
-            if !before.is_empty() {
-                let cut = bridge::Cut {
-                    before,
-                    after: PassKinds::RENDER,
-                };
+            let cut = (!before.is_empty()).then_some(bridge::Cut {
+                before,
+                after: PassKinds::RENDER,
+            });
+            #[cfg(test)]
+            ENTRIES.with_borrow_mut(|entries| entries.push(cut));
+            if let Some(cut) = cut {
                 batch.cut(self.bridge(), &cut).map_err(skip)?;
             }
         }

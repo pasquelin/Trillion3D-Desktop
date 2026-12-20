@@ -24,7 +24,7 @@ use t3dd_gpu::{
     TextureId, TextureRegion, TextureUsage, ViewDesc, ViewResource,
 };
 
-use crate::encode_draw::{REFUSE_REOPENING, SPLITS};
+use crate::encode_draw::{ENTRIES, REFUSE_REOPENING, SPLITS};
 
 use super::{
     AFTER_COLOUR, AFTER_COPY, Card, SECOND, WARM_ROUNDS, account, all_texels, encode_alone, name,
@@ -893,8 +893,8 @@ fn a_read_back_after_a_refused_pass_reads_unwritten() {
 /// `a_cut_splits_a_pass_for_a_draw_of_its_own_tape_alone` (spec
 /// `331-carte-graphique-metal-dessin-et-calcul` point 20): a draw of nothing before the cut begins
 /// no draw, so the cut splits nothing; a cut after the last draw of a tape that suspends its pass
-/// holds back draws of the next tape: said by its path, counted. On each path. Fault seen failing: the draw of nothing counted, one
-/// split; the cut left to the next tape unsaid.
+/// holds back draws of the next tape: said by its path, counted. On each path. Fault seen failing:
+/// the draw of nothing counted, one split; the cut left to the next tape unsaid.
 #[test]
 fn a_cut_splits_a_pass_for_a_draw_of_its_own_tape_alone() {
     /// Fixed (test): a draw of no vertex.
@@ -981,6 +981,45 @@ fn the_next_part_of_a_split_pass_waits_for_the_one_before() {
             };
             assert_eq!(SPLITS.take(), [waits], "{api:?}");
         }
+    }
+}
+
+/// `a_tape_that_resumes_its_pass_waits_for_the_one_before` (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 20 (f)): of a pass in three tapes without a
+/// cut, each tape but the first gives the boundary a cut that waits for the render passes, since it
+/// loads what the one before stores; the first, as a pass of one tape, gives none. On each path.
+/// Fault seen failing: no cut before a tape that resumes, its image right by chance of the card.
+#[test]
+fn a_tape_that_resumes_its_pass_waits_for_the_one_before() {
+    for api in paths() {
+        let Some(mut card) = Card::on(api) else {
+            continue;
+        };
+        let target = card.texture(COLOUR, TextureUsage::RENDER_TARGET);
+        card.settle();
+        let tapes = [(false, false), (false, true), (true, true), (true, false)].map(
+            |(resumes, suspends)| {
+                let pass = RenderPassDesc {
+                    colors: &[cleared(target, BLACK.0)],
+                    depth: None,
+                    resumes,
+                    suspends,
+                };
+                let header = PassHeader::on(1, QueueRole::Main, PassRegion::without());
+                card.device
+                    .begin_render(&pass, &header)
+                    .and_then(|recorder| recorder.finish())
+                    .unwrap_or_else(|error| panic!("a tape of the pass: {error:?}"))
+            },
+        );
+        ENTRIES.take();
+        let report = encode_alone(&card.device, &tapes.each_ref());
+        assert_eq!(report.skipped, [0; SkipReason::COUNT], "{api:?}");
+        let waits = Some(t3dd_metal_bridge::Cut {
+            before: PassKinds::RENDER,
+            after: PassKinds::RENDER,
+        });
+        assert_eq!(ENTRIES.take(), [None, None, waits, waits], "{api:?}");
     }
 }
 
