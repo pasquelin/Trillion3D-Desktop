@@ -951,6 +951,52 @@ fn a_track_added_never_takes_a_place_not_yet_emptied() {
     });
 }
 
+/// The table at its limit of tracks, one removed leaves room for another at once, its values not
+/// taken out yet: the host adds a track, at a place of its own, and it plays. Fault caught: the
+/// track refused until the next lot of service of the main track.
+#[test]
+fn a_track_removed_leaves_room_at_once_at_the_limit() {
+    within(|| {
+        let settings = FrameSettings {
+            tracks_initial: 2,
+            tracks_limit: 2,
+            ..FrameSettings::default()
+        };
+        let mut rig = Rig::new(2, &settings);
+        let registry = Arc::new(tally_commands_on(Some(rig.scheduler.clock())));
+        let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
+        let service = main_graph(main_service(&rig.scheduler, &script));
+        let (main, _) = add_served_track(&mut rig, "l3b.limit_main", &[], false, service);
+        let service = Box::new(test_settings_service(registry_of(&SETS)));
+        rig.conductor
+            .set_settings_service(main_settings(&registry, service));
+        let mut facade = Facade::of(main);
+        let add = |rig: &mut Rig, name: &'static str| {
+            let service = service_graph(rig, ServiceTemplate::track());
+            add_served_track(rig, name, &[StepSystem::core(&SECOND)], false, service).0
+        };
+        let gone = add(&mut rig, "l3b.limit_gone");
+        let start = rig.conductor.time();
+        rig.settle_with(&mut facade, start);
+        let held = Lift::holding(&script.hold);
+        facade.removals.push(TrackRemoval::new(gone));
+        wait_for("the track removed", || {
+            cycle_with(&mut rig.conductor, &rig.scheduler, &mut facade, start);
+            !facade.removed.is_empty()
+        });
+        assert!(rig.conductor.in_flight_of(main), "its values still there");
+        let added = add(&mut rig, "l3b.limit_added");
+        assert_ne!(added, gone, "the place is not emptied yet");
+        assert_eq!(rig.conductor.tracks().len(), settings.tracks_limit);
+        drop(held);
+        for step in 1..=4 {
+            let at = start.saturating_add(NanoDuration(step * STEP_120));
+            rig.settle_with(&mut facade, at);
+        }
+        assert!(rig.conductor.track_steps(added) > Some(0), "it plays");
+    });
+}
+
 /// A lot of service of the main track that comes back leaves held the places still to empty: that
 /// of a track removed while the lot was out, then that of a track whose values it carried and did
 /// not take out, as a lot that fails. Fault caught: the places held forgotten at the return of

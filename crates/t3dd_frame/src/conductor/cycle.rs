@@ -323,6 +323,15 @@ impl TrackEntry {
         self.step_kept.as_ref().map(|(_, code)| *code)
     }
 
+    /// The graph of steps refused that `lot`, back or not left, was to let go and did not (node S6
+    /// not reached): kept again with its refusal, so that the track never loses it. One test of an
+    /// `Option` for any other lot.
+    fn keep_superseded(&mut self, lot: &mut TrackLot) {
+        if let Some(superseded) = lot.service.superseded_graph.take() {
+            self.step_kept = Some(superseded);
+        }
+    }
+
     /// A lot of service that trims leaves with `lot`: the free slots lent to it, the nodes of the
     /// trim of the stores present and the request of the world raised. On the thread of the
     /// conductor: exchanges of lists and stores of flags, nothing allocated nor given back.
@@ -2744,9 +2753,7 @@ impl FrameConductor {
     ///
     /// # Errors
     ///
-    /// `frame.track_limit`, also when the only places left are those of tracks just removed, whose
-    /// values the next lot of service of the main track takes out; the scheduler refused a slot or
-    /// an installation.
+    /// `frame.track_limit`; the scheduler refused a slot or an installation.
     pub fn add_track(
         &mut self,
         scheduler: &Scheduler,
@@ -2891,7 +2898,8 @@ impl FrameConductor {
                 place
             }
             // Never at a place whose values of before are still to be taken out: the lot that
-            // takes them would take those of the track added.
+            // takes them would take those of the track added. Another place is made, past the
+            // limit if it must: a track removed leaves room for one at once.
             None => self.tracks.add_apart(sim, &self.vacated)?,
         };
         self.touched
@@ -5220,9 +5228,7 @@ impl FrameConductor {
             }
         }
         let [step, service] = graphs;
-        let kept = entry.step_kept.take().map(|(graph, _)| graph).or_else(|| {
-            track_lot(&mut entry.carrier).and_then(|lot| lot.service.superseded_graph.take())
-        });
+        let kept = entry.step_kept.take().map(|(graph, _)| graph);
         // Its group, if any, is dissolved; the tracks awake are counted again this cycle. Its
         // place is free at once: what it leaves acts later only in its own generation of the
         // table of commands (`TrackCommands`), never on a track born at its place.
@@ -5654,6 +5660,7 @@ impl FrameConductor {
             follow_master((sim, entry, &mut self.rest), clock, moved, now).1
         });
         // The graph of steps the lot bound; else the one kept from a refusal, installed again.
+        entry.keep_superseded(lot);
         let kept = entry.step_kept.take().map(|(graph, _)| graph);
         let retried = step_graph.is_none() && kept.is_some();
         // The code of a refusal that paused the track, its slot of steps empty.
@@ -7159,8 +7166,8 @@ impl FrameConductor {
             .graphs
             .as_ref()
             .is_some_and(|graphs| graphs.step.is_some());
-        if brings_steps && let Some((kept, _)) = entry.step_kept.take() {
-            lot.service.superseded_graph = Some(kept);
+        if brings_steps {
+            lot.service.superseded_graph = entry.step_kept.take();
         }
         // Its slot of steps already empty, no lot of steps plays the calls that wait for the track:
         // this one does, the track out of its sleep first, as before a lot of no step. One test of
@@ -7288,6 +7295,7 @@ impl FrameConductor {
                     // Retried at the next cycle: the lot still waits.
                     lot.wants_service = true;
                     entry.end_trim(lot);
+                    entry.keep_superseded(lot);
                     lent = (lot.service.bundle.take(), lot.service.main.take());
                     group_lent = take_group_lent(lot);
                 }

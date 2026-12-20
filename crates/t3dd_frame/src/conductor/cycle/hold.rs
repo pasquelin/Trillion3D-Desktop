@@ -397,30 +397,26 @@ impl FrameConductor {
     }
 
     /// What `track`, counted by a hold, waits for when it is what will not come, none otherwise:
-    /// paused, it waits for the others, and a lot that plays no step (its service, its calls)
-    /// moves nothing; its slot of steps empty, whatever lot of service tries to fill it; or at
-    /// home, no lot in flight, an image no stage will draw, a beat with no source, or a place of
-    /// its ring no image will free. A wait for the hour of a step never stalls: the clock brings
-    /// it, at any time scale.
+    /// paused, it waits for the others; its slot of steps empty, whatever lot of service tries to
+    /// fill it; or an image no stage will draw, a beat with no source, or a place of its ring no
+    /// image will free. Only a lot of steps in flight moves it: one that plays none (its service,
+    /// its settings, its calls) changes nothing to what it waits for. A wait for the hour of a step
+    /// never stalls: the clock brings it, at any time scale.
     fn waits_on(&self, track: TrackId) -> Option<Waited> {
         let (Some(entry), Some(sim)) = (self.entry(track), self.tracks.get(track)) else {
             return None;
         };
-        if matches!(sim.state, TrackState::Paused { .. }) {
-            let steps = entry
-                .flight
-                .as_ref()
-                .is_some_and(|flight| flight.plan.ticks > 0);
-            return (!steps).then_some(Waited::Paused);
-        }
-        if entry.step_retired {
-            return Some(Waited::Graph);
-        }
-        if entry.flight.is_some() {
+        let steps_out = entry
+            .flight
+            .as_ref()
+            .is_some_and(|flight| flight.plan.ticks > 0);
+        if steps_out {
             return None;
         }
         match sim.state {
-            TrackState::Paused { .. } | TrackState::Asleep { .. } => None,
+            TrackState::Paused { .. } => Some(Waited::Paused),
+            _ if entry.step_retired => Some(Waited::Graph),
+            TrackState::Asleep { .. } => None,
             TrackState::Awake if entry.blocked != super::Blocked::No => {
                 (self.held_stages == 0).then_some(Waited::Place)
             }

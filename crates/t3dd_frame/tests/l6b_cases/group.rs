@@ -10,12 +10,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use t3dd_base::{TickIndex, TrackId};
 use t3dd_command::{Envelope, InvocationId, Status};
 use t3dd_ecs::{AuthorityCheck, World};
-use t3dd_frame::clock::StepMode;
+use t3dd_frame::clock::{ClockMode, StepMode};
 use t3dd_frame::commands::{
     FrameIdleCheckCommand, FramePauseCommand, FrameResumeCommand, FrameStepCommand, HoldWord,
     LOOP_HELD_PLACES, MemberStep, PauseResult, ResumeResult, StepResult, TRACK_STEPPED,
     control_codes,
 };
+use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::service::{GROUP_CHECK_NODE, ServiceTemplate, ServiceVariant};
 use t3dd_frame::step::{BoundarySettingsReader, StepVariant};
 use t3dd_frame::track::{FrameError, GroupCheck, TrackState};
@@ -639,6 +640,43 @@ fn a_group_whose_tracks_both_wait_for_a_mode_stalls() {
     });
 }
 
+/// A track that waits for a beat of a source that is not there is out in a lot of service, which
+/// plays no step: its steps end stalled all the same, the lot still out, on a track alone and on a
+/// group. Fault caught: the delay started again by each lot of service, never reached on a track
+/// served more often than the delay.
+#[test]
+fn a_lot_of_service_out_does_not_put_off_a_stall() {
+    within(|| {
+        for grouped in [false, true] {
+            let settings = FrameSettings {
+                clock_mode: ClockMode::External,
+                ..FrameSettings::default()
+            };
+            let mut bench = Bench::with(2, &settings);
+            let gate = Arc::clone(&bench.gate);
+            let other = bench.track("l6b.served_stall.other", true);
+            let track = bench.track_served("l6b.served_stall.track", true, Service::Held);
+            if grouped {
+                bench.group(&[other, track], None);
+            }
+            let step = bench.call(track, FrameStepCommand::NAME, r#"{"steps":2}"#);
+            assert_eq!(bench.first_answer(step).status, Status::Pending);
+            let lift = service_out(&mut bench, &gate, track);
+            for _ in 0..PAST_A_STALL {
+                bench.cycle();
+                bench.leap(1);
+            }
+            assert!(bench.rig.conductor.in_flight_of(track), "still out");
+            assert!(matches!(bench.state(track), TrackState::Paused { .. }));
+            drop(lift);
+            let answer = bench.final_answer(step);
+            assert_failed(&answer, control_codes::CONTROL_STALLED);
+            let waited = detail(&answer, &format!("member_{}_waited", usize::from(grouped)));
+            assert_eq!(waited.as_deref(), Some("beat"));
+        }
+    });
+}
+
 /// Fixed (test): the steps of time between two calls of a person who asks again.
 const POLL: u32 = 60;
 
@@ -779,6 +817,32 @@ fn another_mode_takes_the_place_of_a_graph_refused_for_good() {
         assert_eq!(bench.final_answer(resume).status, Status::Done);
         bench.steps_of_time(WARM);
         assert!(bench.steps(track) > stopped);
+    });
+}
+
+/// The lot of service that brings the graph of another mode after a refusal fails before it takes
+/// the place of the graph refused, and no other graph comes: the refusal is still known, and a
+/// resume says it. Fault caught: the graph refused lost with the lot, the resume answered done on
+/// a track without a graph of steps.
+#[test]
+fn a_refusal_is_kept_past_a_lot_of_service_that_fails() {
+    within(|| {
+        let mut bench = Bench::new();
+        let _main = bench.track("l6b.kept_refusal.main", true);
+        let track = bench.track_served("l6b.kept_refusal.track", false, Service::Breaking);
+        bench.steps_of_time(WARM);
+        bench.refuse_bound_steps(track);
+        bench.steps_of_time(WARM);
+        bench.gate.breaks.store(true, Ordering::Release);
+        let back = bench.change_mode_to(track, AuthorityCheck::Off, StepVariant::default());
+        assert!(back.is_some(), "the lot failed before it bound the graph");
+        bench.gate.breaks.store(false, Ordering::Release);
+        let resume = bench.call(track, FrameResumeCommand::NAME, "{}");
+        let answer = bench.final_answer_within(resume, PAST_A_STALL);
+        assert_failed(&answer, control_codes::CONTROL_LOT_FAILED);
+        let said = format!("{:?}", answer.error);
+        assert!(said.contains("refused the graph of steps"), "{said}");
+        assert_eq!(bench.describe(track).due, "graph");
     });
 }
 

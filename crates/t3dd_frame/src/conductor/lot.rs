@@ -7,7 +7,7 @@
 use core::any::Any;
 
 use t3dd_alloc::MemoryAccount;
-use t3dd_base::{FrameIndex, NanoDuration, Nanos, TickIndex, TrackId};
+use t3dd_base::{ErrorCode, FrameIndex, NanoDuration, Nanos, TickIndex, TrackId};
 use t3dd_collections::{InlineVec, SequencedRing};
 use t3dd_command::{CallRecordEntry, CallSource, GlobalCommands};
 use t3dd_ecs::change::{NodeSet, UnnamedWrites};
@@ -302,9 +302,11 @@ pub struct ServiceLoad {
     /// Set by the conductor when the lot of service before failed: the head node gives the answers
     /// node S6 gives otherwise, so that a lot that fails at each try answers all the same.
     pub(crate) answers_first: bool,
-    /// The graph of steps of a mode of authority the scheduler refused, replaced by the one the
-    /// lot carries: node S6 lets it go before it sets the mode of the new one.
-    pub(crate) superseded_graph: Option<BoundGraph>,
+    /// The graph of steps of a mode of authority the scheduler refused, with the code of the
+    /// refusal, replaced by the one the lot carries: node S6 lets it go before it sets the mode of
+    /// the new one. A lot that does not reach node S6, or does not leave, gives it back to the
+    /// conductor, which keeps it still.
+    pub(crate) superseded_graph: Option<(BoundGraph, ErrorCode)>,
     /// What node S0 found; none where no node S0 ran.
     pub(crate) group_verdict: Option<Result<(), FrameError>>,
     /// The reserve anew of the rings of the history of the track the conductor asks: node S6
