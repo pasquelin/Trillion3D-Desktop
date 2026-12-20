@@ -297,6 +297,10 @@ impl StorageBackend for ToolFiles {
     fn pending_names(&self) -> Option<&PendingNames> {
         self.native().pending_names()
     }
+
+    fn link_out_of_project(&self, path: &StoragePath) -> Result<Option<String>, StorageError> {
+        self.files_of(path.root).link_out_of_project(path)
+    }
 }
 
 /// The registry of the tool.

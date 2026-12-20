@@ -2048,6 +2048,10 @@ mod tests {
             self.files.holds_root(root)
         }
 
+        fn link_out_of_project(&self, path: &StoragePath) -> Result<Option<String>, StorageError> {
+            self.files.link_out_of_project(path)
+        }
+
         fn try_lock(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError> {
             self.files.try_lock(path)
         }

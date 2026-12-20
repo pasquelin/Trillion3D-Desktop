@@ -341,6 +341,9 @@ refusées, avant tout effet, avec un message clair qui nomme le lien et sa cible
 projet reste intact. La raison : un projet reçu d'ailleurs peut porter un lien vers un fichier de
 l'utilisateur. L'éditeur suit déjà cette règle pour une scène. Le fichier commun à tous les projets
 n'est pas concerné : il vit dans le dossier de l'utilisateur, qui est son propre dossier.
+Le refus porte le code `command.link_outside_project`. Il vaut aussi pour un fichier sous un
+dossier du projet qui est un lien vers l'extérieur. La spec des commandes 004 dit où le stockage le
+vérifie.
 
 ### 3.13 Les réglages de build
 

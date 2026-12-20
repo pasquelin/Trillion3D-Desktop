@@ -386,10 +386,15 @@ pub trait StorageBackend: Send + Sync {
     /// system has none for the others. Without one for `Backup`, no interrupted write waits. No answer by
     /// default: a storage that hands its files to another gives the answer of that one.
     fn holds_root(&self, root: StorageRoot) -> bool;
+    /// Where the file `path` of the project lands out of the folder of the project once the
+    /// system follows its links, those of its folders too: that place, said; none when it lies
+    /// within, for a path of another root, or in a storage without links. Asked before a write
+    /// touches anything, and never waits. No answer by default, as for `holds_root`.
+    fn link_out_of_project(&self, path: &StoragePath) -> Result<Option<String>, StorageError>;
 }
 
 /// A backend shared by its holders (a host and the reader of its start, a registry and its test):
-/// each of the nine methods given to the backend held, those with a body by default too.
+/// each of the ten methods given to the backend held, those with a body by default too.
 impl<T: StorageBackend + ?Sized> StorageBackend for std::sync::Arc<T> {
     fn begin(&self, op: StorageOp<'_>, wake: StorageWake) -> StorageStart {
         (**self).begin(op, wake)
@@ -434,6 +439,10 @@ impl<T: StorageBackend + ?Sized> StorageBackend for std::sync::Arc<T> {
 
     fn holds_root(&self, root: StorageRoot) -> bool {
         (**self).holds_root(root)
+    }
+
+    fn link_out_of_project(&self, path: &StoragePath) -> Result<Option<String>, StorageError> {
+        (**self).link_out_of_project(path)
     }
 }
 
@@ -877,6 +886,13 @@ impl<'a> StorageCalls<'a> {
             log.keep(Ok(StorageAnswer::Flag(free)));
         }
         Ok(free)
+    }
+
+    /// Where the file `path` of the project lands out of the folder of the project, its links
+    /// followed (`StorageBackend::link_out_of_project`): asked of the backend at once, never kept
+    /// in the log, the same answer at a replay.
+    pub fn link_out_of_project(&self, path: &StoragePath) -> Result<Option<String>, StorageError> {
+        self.backend.link_out_of_project(path)
     }
 
     /// Whether the backend answers every operation at once.
@@ -1940,6 +1956,7 @@ pub fn replace_files(
     options: &PersistOptions,
 ) -> Result<WrittenFiles, CommandError> {
     written_once(files)?;
+    within_project(storage, files)?;
     if !options.keeps_copies {
         let [file] = files else {
             return Err(built(
@@ -2170,6 +2187,28 @@ fn erase_failed_temporary(
         Err(error) if error.waiting => error,
         _ => failure,
     }
+}
+
+/// The refusal of a write of `files` when a file of the project is a link, or lies in a folder
+/// that is one, whose target is out of the folder of the project (`command.link_outside_project`):
+/// asked before any effect, so nothing is touched. A project received from elsewhere may hold a
+/// link to a file of the person; the files of the other roots are not asked.
+fn within_project(storage: &StorageCalls<'_>, files: &[FileWrite<'_>]) -> Result<(), CommandError> {
+    for file in files
+        .iter()
+        .filter(|file| file.path.root == StorageRoot::Project)
+    {
+        if let Some(place) = storage.link_out_of_project(file.path).map_err(io)? {
+            return Err(built(
+                codes::LINK_OUTSIDE_PROJECT,
+                format!(
+                    "{} leads by a link to {place}, out of the folder of the project: a write never leaves the project by a link, and nothing is written",
+                    file.path.to_text()
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The error of a write that can neither complete nor roll back.
@@ -2778,6 +2817,11 @@ impl StorageBackend for MemoryStorage {
         true
     }
 
+    /// No file here is a link.
+    fn link_out_of_project(&self, _path: &StoragePath) -> Result<Option<String>, StorageError> {
+        Ok(None)
+    }
+
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     fn begin(&self, op: StorageOp<'_>, wake: StorageWake) -> StorageStart {
         #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
@@ -2905,7 +2949,7 @@ mod native {
 
     use std::fs::{self, File, OpenOptions};
     use std::io::{Read, Write};
-    use std::path::{Path, PathBuf};
+    use std::path::{Component, Path, PathBuf};
 
     use super::{
         PendingNames, StorageAnswer, StorageBackend, StorageError, StorageLock, StorageOp,
@@ -2928,18 +2972,21 @@ mod native {
             }
         }
 
-        fn path(&self, path: &StoragePath) -> Result<PathBuf, StorageError> {
-            let root = self
-                .roots
+        /// The folder of `root`, when the host gave one.
+        fn folder_of(&self, root: StorageRoot) -> Option<&PathBuf> {
+            self.roots
                 .iter()
-                .find(|(root, _)| *root == path.root)
+                .find(|(given, _)| *given == root)
                 .map(|(_, folder)| folder)
-                .ok_or_else(|| {
-                    StorageError::failed(
-                        path,
-                        format!("no folder for the root {}", path.root.as_str()),
-                    )
-                })?;
+        }
+
+        fn path(&self, path: &StoragePath) -> Result<PathBuf, StorageError> {
+            let root = self.folder_of(path.root).ok_or_else(|| {
+                StorageError::failed(
+                    path,
+                    format!("no folder for the root {}", path.root.as_str()),
+                )
+            })?;
             Ok(path
                 .relative
                 .split('/')
@@ -3043,20 +3090,40 @@ mod native {
         }
     }
 
-    /// Renames `from` onto `target`, the file a link names, then syncs the folder of `target`
-    /// when `sync`: the writer knows the folder of the link alone.
-    fn onto_target(from: &Path, target: &Path, sync: bool) -> Result<(), StorageError> {
-        match fs::rename(from, target) {
-            Ok(()) => {}
-            Err(failure) if failure.kind() == std::io::ErrorKind::CrossesDevices => {
-                copied_onto(from, target, sync)?;
-            }
-            Err(failure) => return Err(error(from, &failure)),
+    /// Where `path` lands out of `folder` once the system follows every link, those of the folders
+    /// above it too: none when it lies within `folder`; else that place, or `path` itself when no
+    /// place can be told (a name that goes up, `..`, below what exists). The place is the file
+    /// when it exists, else the nearest folder above it that exists, resolved, then the names
+    /// below it. An error when `folder` itself cannot be resolved (absent, unreadable).
+    pub fn landing_out_of(path: &Path, folder: &Path) -> std::io::Result<Option<PathBuf>> {
+        let root = fs::canonicalize(folder)?;
+        Ok(match resolved_place(path) {
+            Some(place) if place.starts_with(&root) => None,
+            Some(place) => Some(place),
+            None => Some(path.to_path_buf()),
+        })
+    }
+
+    /// The place `path` names once the system follows its links ([`landing_out_of`]); none when
+    /// nothing above it resolves, or when a name below what exists goes up.
+    fn resolved_place(path: &Path) -> Option<PathBuf> {
+        for above in path.ancestors() {
+            // A relative path of one name lies in the current folder.
+            let asked = if above.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                above
+            };
+            let Ok(resolved) = fs::canonicalize(asked) else {
+                continue;
+            };
+            let below = path.strip_prefix(above).ok()?;
+            return below
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)))
+                .then(|| resolved.join(below));
         }
-        match target.parent() {
-            Some(folder) if sync => sync_entries(folder),
-            _ => Ok(()),
-        }
+        None
     }
 
     /// Puts `from` onto `target`, on another disk, which no rename crosses: its bytes written
@@ -3249,9 +3316,49 @@ mod native {
             }
             Ok(Some(StorageLock::new(Box::new(FileLock { _file: file }))))
         }
+
+        fn link_out_of_project(&self, path: &StoragePath) -> Result<Option<String>, StorageError> {
+            Ok(self
+                .out_of_project(path)?
+                .map(|place| place.display().to_string()))
+        }
     }
 
     impl NativeFiles {
+        /// Where the file `path` of the project lands out of the folder of the project
+        /// ([`landing_out_of`]); none for another root, or while the folder of the project is not
+        /// made: nothing in it can be a link then.
+        fn out_of_project(&self, path: &StoragePath) -> Result<Option<PathBuf>, StorageError> {
+            if path.root != StorageRoot::Project {
+                return Ok(None);
+            }
+            let real = self.path(path)?;
+            let Some(folder) = self.folder_of(StorageRoot::Project) else {
+                return Ok(None);
+            };
+            match landing_out_of(&real, folder) {
+                Ok(place) => Ok(place),
+                Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(failure) => Err(error(folder, &failure)),
+            }
+        }
+
+        /// Renames `from` onto `target`, the file a link names, then syncs the folder of `target`
+        /// when `sync`: the writer knows the folder of the link alone.
+        fn onto_target(&self, from: &Path, target: &Path, sync: bool) -> Result<(), StorageError> {
+            match fs::rename(from, target) {
+                Ok(()) => {}
+                Err(failure) if failure.kind() == std::io::ErrorKind::CrossesDevices => {
+                    copied_onto(from, target, sync)?;
+                }
+                Err(failure) => return Err(error(from, &failure)),
+            }
+            match target.parent() {
+                Some(folder) if sync => sync_entries(folder),
+                _ => Ok(()),
+            }
+        }
+
         /// The names of the entries of `folder` whose kind `keep` holds; none when the folder is
         /// absent.
         fn names_in(
@@ -3369,15 +3476,27 @@ mod native {
         fn rename(
             &self,
             from: &StoragePath,
-            to: &StoragePath,
+            to_path: &StoragePath,
             sync: bool,
         ) -> Result<(), StorageError> {
-            let (from, to) = (self.path(from)?, self.path(to)?);
+            let (from, to) = (self.path(from)?, self.path(to_path)?);
+            // A write never leaves the project by a link: asked first by `replace_files`, asked
+            // again here for any other rename onto a file of the project (a copy put back, a
+            // write resumed), and for a link made meanwhile.
+            if let Some(place) = self.out_of_project(to_path)? {
+                return Err(StorageError::failed(
+                    to_path,
+                    format!(
+                        "it leads by a link to {}, out of the folder of the project",
+                        place.display()
+                    ),
+                ));
+            }
             // The folder of a file put in place by its temporary is there already; another rename
             // into a new folder is synced by its caller (`sync_folder`).
             make_parent(&to, false)?;
             match target_of_link(&to)? {
-                Some(target) => onto_target(&from, &target, sync),
+                Some(target) => self.onto_target(&from, &target, sync),
                 None => fs::rename(&from, &to).map_err(|failure| error(&from, &failure)),
             }
         }
@@ -3454,7 +3573,7 @@ mod native {
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub use native::NativeFiles;
+pub use native::{NativeFiles, landing_out_of};
 
 #[cfg(test)]
 mod tests {
@@ -4703,14 +4822,14 @@ mod tests {
     }
 
     /// A file written that is a symbolic link stays one, and the file it names takes the text,
-    /// in the project or out of it; its kept copy put back goes the same way. Fault seen failing:
-    /// the link became a file, and its target kept the old text.
+    /// in its folder or in another folder of the project; its kept copy put back goes the same
+    /// way. Fault seen failing: the link became a file, and its target kept the old text.
     #[cfg(unix)]
     #[test]
     fn a_symbolic_link_written_stays_a_link_and_its_target_is_written() -> Outcome {
         let folder = TestFolder::new("t3dd-persist-link-kept");
-        let (project, shared) = (folder.path().join("project"), folder.path().join("shared"));
-        std::fs::create_dir_all(&project)?;
+        let project = folder.path().join("project");
+        let shared = project.join("shared");
         std::fs::create_dir_all(&shared)?;
         let storage = NativeFiles::new(vec![
             (StorageRoot::Project, project.clone()),
@@ -4719,7 +4838,7 @@ mod tests {
         let mut calls = StorageCalls::immediate(&storage);
         for (name, target) in [
             ("inside.toml", project.join("target.toml")),
-            ("outside.toml", shared.join("target.toml")),
+            ("elsewhere.toml", shared.join("target.toml")),
         ] {
             let link = project.join(name);
             let is_link = || std::fs::symlink_metadata(&link).is_ok_and(|found| found.is_symlink());
@@ -4740,13 +4859,90 @@ mod tests {
         }
         // Its target gone, a link names no file: the one written takes its place.
         std::fs::remove_file(shared.join("target.toml"))?;
-        let file = path("outside.toml")?;
+        let file = path("elsewhere.toml")?;
         let write = [FileWrite {
             path: &file,
             bytes: b"new",
         }];
         replace_files(&mut calls, &write, &options(PersistSync::None, None))?;
-        assert_eq!(std::fs::read(project.join("outside.toml"))?, b"new");
+        assert_eq!(std::fs::read(project.join("elsewhere.toml"))?, b"new");
+        Ok(())
+    }
+
+    /// A file of the project that is a link out of the folder of the project, or lies in a folder
+    /// that is one, is refused before any effect (`command.link_outside_project`): the file out of
+    /// the project, the link and the folders of the project are as they were, no copy is kept, and
+    /// a rename onto it, which a copy put back makes, is refused too. A link of another root (the
+    /// file for all the projects, in the folder of the person) is still written through. Fault seen
+    /// failing: the write went through the link, and the file out of the project took its text.
+    #[cfg(unix)]
+    #[test]
+    fn a_write_never_leaves_the_project_by_a_link() -> Outcome {
+        let folder = TestFolder::new("t3dd-persist-link-out");
+        let (project, away) = (folder.path().join("project"), folder.path().join("away"));
+        let user = folder.path().join("user");
+        for made in [&project, &away, &user] {
+            std::fs::create_dir_all(made)?;
+        }
+        std::fs::write(away.join("target.toml"), b"one")?;
+        std::os::unix::fs::symlink(away.join("target.toml"), project.join("file.toml"))?;
+        std::os::unix::fs::symlink(&away, project.join("folder"))?;
+        std::os::unix::fs::symlink(away.join("target.toml"), user.join("all.toml"))?;
+        let backup = folder.path().join("backup");
+        let storage = NativeFiles::new(vec![
+            (StorageRoot::Project, project.clone()),
+            (StorageRoot::User, user),
+            (StorageRoot::Backup, backup.clone()),
+        ]);
+        let mut calls = StorageCalls::immediate(&storage);
+        let names = |at: &std::path::Path| -> Outcome<Vec<String>> {
+            let mut names = std::fs::read_dir(at)?
+                .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
+                .collect::<Result<Vec<_>, _>>()?;
+            names.sort();
+            Ok(names)
+        };
+        for (relative, place) in [
+            ("file.toml", away.join("target.toml")),
+            ("folder/target.toml", away.join("target.toml")),
+            ("folder/new.toml", away.join("new.toml")),
+        ] {
+            let file = path(relative)?;
+            let write = [FileWrite {
+                path: &file,
+                bytes: b"two",
+            }];
+            let refused = replace_files(&mut calls, &write, &options(PersistSync::Full, None))
+                .err()
+                .ok_or("refused")?;
+            assert_eq!(refused.code(), codes::LINK_OUTSIDE_PROJECT, "{relative}");
+            let message = refused.to_string();
+            let place = std::fs::canonicalize(place.parent().ok_or("a folder")?)?
+                .join(place.file_name().ok_or("a name")?);
+            assert!(message.contains(&file.to_text()), "{message}");
+            assert!(message.contains(&place.display().to_string()), "{message}");
+            assert_eq!(
+                std::fs::read(away.join("target.toml"))?,
+                b"one",
+                "{relative}"
+            );
+            assert_eq!(names(&away)?, ["target.toml"], "{relative}");
+            assert_eq!(names(&project)?, ["file.toml", "folder"], "{relative}");
+            assert!(!backup.exists(), "{relative}: nothing kept, no record");
+        }
+        // A rename onto the link, as a copy put back makes it: refused, the target kept.
+        std::fs::write(project.join("copy"), b"three")?;
+        let refused = calls.rename(&path("copy")?, &path("file.toml")?, false);
+        assert!(refused.is_err(), "{refused:?}");
+        assert_eq!(std::fs::read(away.join("target.toml"))?, b"one");
+        // The file for all the projects keeps its way: written through its link.
+        let all = StoragePath::new(StorageRoot::User, "all.toml").ok_or("a path")?;
+        let write = [FileWrite {
+            path: &all,
+            bytes: b"four",
+        }];
+        replace_files(&mut calls, &write, &options(PersistSync::None, None))?;
+        assert_eq!(std::fs::read(away.join("target.toml"))?, b"four");
         Ok(())
     }
 
@@ -4757,8 +4953,8 @@ mod tests {
     fn the_folder_of_a_link_target_is_synced_as_persist_sync_says() -> Outcome {
         use crate::probe::{Probe, counted};
         let folder = TestFolder::new("t3dd-persist-link-sync");
-        let (project, shared) = (folder.path().join("project"), folder.path().join("shared"));
-        std::fs::create_dir_all(&project)?;
+        let project = folder.path().join("project");
+        let shared = project.join("shared");
         std::fs::create_dir_all(&shared)?;
         std::fs::write(shared.join("target.toml"), b"one")?;
         std::os::unix::fs::symlink(shared.join("target.toml"), project.join("link.toml"))?;
@@ -4847,7 +5043,7 @@ mod tests {
     }
 
     /// Fixed (structure): the methods of `StorageBackend`.
-    const STORAGE_METHODS: usize = 9;
+    const STORAGE_METHODS: usize = 10;
 
     /// A backend that counts each method called and keeps a memory of names.
     #[derive(Default)]
@@ -4908,6 +5104,10 @@ mod tests {
             self.called(8);
             false
         }
+        fn link_out_of_project(&self, _path: &StoragePath) -> Result<Option<String>, StorageError> {
+            self.called(9);
+            Ok(None)
+        }
     }
 
     /// A storage of one folder, with no place for the copies: a file is written without a copy,
@@ -4948,6 +5148,7 @@ mod tests {
         // The memory of the names of the backend held, never the default of the trait.
         assert!(shared.pending_names().is_some());
         assert!(!shared.holds_root(StorageRoot::Backup));
+        assert_eq!(shared.link_out_of_project(&file).map_err(io)?, None);
         for (method, calls) in counted.calls.iter().enumerate() {
             assert_eq!(calls.load(Ordering::Relaxed), 1, "method {method}");
         }
