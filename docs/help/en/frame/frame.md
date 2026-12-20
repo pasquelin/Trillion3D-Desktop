@@ -557,8 +557,9 @@ channel, without a copy.
 - **Since when.** `PublishSince` says since when the system publishes: `since()` is `None` for a
   **complete publication** — every row, which the system says in its head, even when there is no
   row — and `Some(version)` for the changes after that version, which its queries already read.
-  A complete publication comes at the first step, when a consumer is added, when a display that
-  skipped slots needs them again, and after a gap of the structure log.
+  A complete publication comes at the first step, when a consumer is added, when a hidden display
+  shows again, and after a gap of the structure log. A late display has the changes since its
+  last image published again (`PublishFeed::rejoin`), never a complete publication.
 - **Only when it can be handed.** The system runs only at a step that has a slot to hand its
   values to (and, for a track that publishes only the last step of each lot, at that step), and
   only when something it reads changed, a removal happened, or a round must be written again.
@@ -662,7 +663,8 @@ stores and the world are still freed in the lot itself, when the trim asks them.
   - **Its memory** is about `(max_pending_ticks − 1) × backlogs + slots` times the largest step
     published since the last trim, rounded up to a power of two. For a million entities published at
     each step (64 bytes each), a 16-step index and 3 slots, that is about 2.1 GB when every stage
-    shows every step or for one window alone, and 3.1 GB for a window and another stage. These figures are computed, not measured.
+    shows every step or for one window alone, and 3.1 GB for a window and another stage, whose ring
+    holds 4 slots at least. These figures are computed, not measured.
     Any stage may skip by default, the phase master included.
   - Nothing is taken at the start: a step that publishes more than every step before takes the
     memory for its size. Opening a scene publishes its whole world in one step, so a large scene

@@ -644,13 +644,21 @@ struct Out {
 /// read in the order of the ranks whatever happens.
 #[inline]
 const fn read_bit(rank: u16) -> u64 {
-    if rank < 64 { 1 << rank } else { 0 }
+    if (rank as u32) < u64::BITS {
+        1 << rank
+    } else {
+        0
+    }
 }
 
 /// The bits of every stage before that of rank `rank`.
 #[inline]
 const fn read_before(rank: u16) -> u64 {
-    if rank < 64 { (1 << rank) - 1 } else { u64::MAX }
+    if (rank as u32) < u64::BITS {
+        (1 << rank) - 1
+    } else {
+        u64::MAX
+    }
 }
 
 /// The ring of the slots of one track: `frame.pipeline.slots` slots, those free and those
