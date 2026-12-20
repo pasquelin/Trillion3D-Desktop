@@ -11,8 +11,8 @@
 
 Sources de ce design, lues le 2026-12-18 : la spec et les quatre études du dossier, en entier ; le brief
 de P7 ; les décisions DEC-010, DEC-016, DEC-101, DEC-132, DEC-136, DEC-137, DEC-148, DEC-172, DEC-190,
-DEC-203 à DEC-206, DEC-209, DEC-300, DEC-313, DEC-322 à DEC-353 (`docs/regles/13-decisions.md` ; texte
-complet de DEC-323 et suivantes à la fin de `docs/regles/14-decisions-texte-complet.md`) ; les règles
+DEC-203 à DEC-206, DEC-209, DEC-300, DEC-313, DEC-322 à DEC-353 (« Choix du mainteneur » des specs ; texte
+complet de DEC-323 et suivantes à la fin de les specs) ; les règles
 `docs/regles/02` à `05` et `07` à `11` ; les designs listés ci-dessus aux sections citées ; dans
 `crates/` : `t3dd_ecs/src/stage/need.rs` (`WakeAt`), `t3dd_ecs/src/event/`, `t3dd_ecs/src/rollback/`,
 `t3dd_frame/src/service/swap.rs` (`CodeSwap`), `t3dd_tasks/src/timer.rs`, `t3dd_module/src/contract.rs`,

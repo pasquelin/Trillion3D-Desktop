@@ -7,7 +7,7 @@ Index : [etude-multijoueur.md](002-etudes-etude-multijoueur.md)
 
 Cette partie complète les parties 1 à 3 (2026-11-18) et l'étude des serveurs (006 à 008, 2026-12-05). Elle ne refait rien. Elle rouvre les sources, ajoute ce qui est paru en 2025 et 2026, et lit des brevets.
 
-**Décisions qui bornent le sujet** (lues le 2026-12-18 dans `docs/regles/13-decisions.md`) [source] :
+**Décisions qui bornent le sujet** (lues le 2026-12-18 dans « Choix du mainteneur » des specs) [source] :
 
 | Décision | Ce qu'elle fixe pour le réseau |
 |---|---|

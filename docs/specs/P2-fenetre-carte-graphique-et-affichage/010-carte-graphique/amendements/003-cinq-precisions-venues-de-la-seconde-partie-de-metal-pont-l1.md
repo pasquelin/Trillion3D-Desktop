@@ -4,7 +4,7 @@ Spec : [`001-gpu-sommaire-et-validation.md`](../001-gpu-sommaire-et-validation.m
 
 **Précision (2026-11-28)** : cinq précisions venues de l'écriture de la seconde partie de
 `metal-pont-L1` et du design `presentation.md`, toutes sans question (**DEC-233**), à consigner dans
-`docs/regles/13-decisions.md` par l'agent qui conduit. Les lignes 6 à 8 viennent
+« Choix du mainteneur » des specs par l'agent qui conduit. Les lignes 6 à 8 viennent
 d'une seconde passe, demandée par l'agent qui conduit. Ce qu'il change pour le mainteneur : sous macOS
 et iOS, régler le rythme de l'affichage en cours de jeu (pause, latence, cadences) ne fait plus
 sauter d'image. Pages d'Apple, de docs.rs, de Cargo et de la bibliothèque standard lues le

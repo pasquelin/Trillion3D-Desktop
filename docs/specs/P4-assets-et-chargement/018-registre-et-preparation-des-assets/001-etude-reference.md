@@ -619,3 +619,7 @@ Règle : `docs/regles/09-tout-pilotable.md`. Ce qui est constaté dans l'app de 
 | Réglages du pool de constructions (plafond de mémoire, concurrence) | réglage | variables de console | oui | plafond à 0 = pas de plafond |
 
 Trous à ne pas reproduire : la plupart des lectures d'état (progression, résultats, caches) n'existent que dans les journaux ou dans des panneaux ; il n'y a pas d'abonnement aux évènements du registre ni du cook hors du code natif ; l'annulation et le nettoyage d'un cook ne sont pas accessibles par commande ; les réglages de surveillance de dossiers et d'import ne sont que par interface.
+
+## Choix du mainteneur
+
+- Le mot « cook » reste le terme pour la préparation des assets : c'est le mot du métier (DEC-035).

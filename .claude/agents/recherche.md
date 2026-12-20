@@ -14,7 +14,7 @@ Plan de l'étude, sources à chercher et budget : `docs/regles/18-details-des-ro
 ## Tu lis
 
 - `docs/regles/00-brief.md`, `02-defauts-a-eviter.md`, `03-techniques-de-pointe/00-sommaire.md` (déjà retenu), `05-criteres-chiffres.md`, `08-machine-de-reference.md`.
-- `docs/regles/13-decisions.md` (DEC-101, DEC-105, DEC-130 et les décisions du sujet).
+- les « Choix du mainteneur » de la spec du sujet, et DEC-101, DEC-105, DEC-130 (cherche leur numéro dans `docs/specs`).
 - Le brief du chantier, les specs, études et designs du sujet.
 
 ## Tu écris

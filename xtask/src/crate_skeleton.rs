@@ -91,7 +91,7 @@ pub fn manifest_text(line: &TableLine) -> String {
 /// The library of a crate made for `line`.
 pub fn library_text(line: &TableLine) -> String {
     let package = if line.design == NO_DESIGN {
-        "//! No work package assigned yet: see open question O-3 in `docs/regles/13-decisions.md`.\n"
+        "//! No work package assigned yet: see the spec of its subject in `docs/specs`.\n"
             .to_owned()
     } else {
         format!(
@@ -183,7 +183,7 @@ mod tests {
              //! Intentionally empty until that design is validated\n\
              //! (`docs/regles/01-lire-specifier-concevoir.md`).\n"
         );
-        assert!(library_text(&lines[3]).contains("open question O-3"));
+        assert!(library_text(&lines[3]).contains("the spec of its subject"));
     }
 
     #[test]

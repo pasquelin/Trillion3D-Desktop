@@ -21,4 +21,4 @@ avance en parallèle.
 
 Quand l'étude est écrite : lance `tools/check.sh conformity`, relis les dix recommandations,
 pose au mainteneur, par un questionnaire, les choix qui lui reviennent, inscris les décisions
-dans `docs/regles/13-decisions.md`, et confie aux architectes ce que les designs doivent prévoir.
+dans la spec du sujet (« Choix du mainteneur »), et confie aux architectes ce que les designs doivent prévoir.

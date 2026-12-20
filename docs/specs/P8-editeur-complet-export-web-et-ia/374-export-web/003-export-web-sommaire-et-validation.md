@@ -12,7 +12,7 @@ Sources de cette spec, lues le 2026-12-19 : les études ci-dessus ; les décisio
 DEC-032, DEC-041, DEC-055, DEC-057, DEC-060, DEC-063, DEC-067, DEC-071, DEC-077, DEC-116, DEC-122,
 DEC-142, DEC-148, DEC-203, DEC-211 à DEC-215, DEC-233, DEC-256, DEC-264, DEC-296, DEC-313, DEC-323,
 DEC-343, DEC-353, DEC-355, DEC-360, DEC-361, DEC-362, DEC-363, DEC-366 (texte complet de
-`docs/regles/14-decisions-texte-complet.md`) ; les tables « Export web » de toutes les specs validées
+les specs) ; les tables « Export web » de toutes les specs validées
 qui en ont une ; les engagements écrits pour « P8b » ou « `export-web.md` » dans les specs de P1 à P9
 (partie `004`, §2.8). Trillion3D a été relu en lecture seule le 2026-12-19 pour trois faits : version du
 document de niveau (6), version des formats du moteur (13), absence de chargeur de logique en
@@ -306,3 +306,7 @@ par le mainteneur : statut `SOUMIS`, puis `VALIDÉ` (DEC-264). Aucune à ce jour
 - Statut : VALIDÉ
 - Date : 2026-12-19
 - Décision et remarques : validé par délégation du mainteneur (« je te laisse les relire et confirmer qu'elles feront une app plus rapide et optimisée qu'Unreal avec les mêmes fonctionnalités », 2026-12-19). Relecture : fonctions face à Unreal, défauts D1 à D16, état de l'art vérifié sur internet. Relue contre l'état de l'art du web 2025-2026 (Unreal n'exporte plus vers le web : comparaison à Unity 6 web, PlayCanvas et Bevy) et D1–D16 ; manques comblés : isolation qui marche sous Safari, chaîne de liaison de la physique C++ avec repli, faits de navigateurs mis à jour (MDN, décembre 2026), banc face aux moteurs web, classe de mémoire sans deviceMemory, premier geste du joueur. Deux faits restent à vérifier par leurs essais : WebAssembly dans le service hors ligne, coût de la mémoire 64 bits.
+
+## Choix du mainteneur
+
+- La licence de Trillion3D ne bloque rien : le mainteneur en est propriétaire. Elle est écrite une fois et mise dans chaque jeu exporté ; ses termes s'écrivent plus tard. À revoir si le jeu est diffusé à des tiers (DEC-038, DEC-367).

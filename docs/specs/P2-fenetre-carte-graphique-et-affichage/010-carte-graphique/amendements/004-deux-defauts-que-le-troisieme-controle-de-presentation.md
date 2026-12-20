@@ -4,7 +4,7 @@ Spec : [`001-gpu-sommaire-et-validation.md`](../001-gpu-sommaire-et-validation.m
 
 **Précision (2026-11-28)** : deux défauts que le troisième contrôle de `presentation.md` a
 trouvés dans le amendement [`003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1`](003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1.md) (ses écarts M1 et M2), précisions sans question (**DEC-233**), à
-consigner dans `docs/regles/13-decisions.md` par l'agent qui conduit. Ce qu'il change pour le
+consigner dans « Choix du mainteneur » des specs par l'agent qui conduit. Ce qu'il change pour le
 mainteneur : sous macOS et iOS, chaque image donnée par l'écran réveille à l'heure le fil qui
 présente, au lieu de le laisser dormir jusqu'à sa borne ; et le jeu ne peut plus s'arrêter sur une
 assertion d'Apple en présentant à une heure une image du lien. Pages lues le 2026-11-28. Le statut,

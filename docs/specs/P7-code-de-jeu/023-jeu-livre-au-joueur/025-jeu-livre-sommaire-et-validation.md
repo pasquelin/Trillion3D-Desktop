@@ -11,8 +11,8 @@
 
 Sources de ce design, lues le 2026-12-18 : la spec et les trois études ci-dessus en entier ; les décisions
 DEC-067, DEC-095, DEC-096, DEC-101, DEC-113, DEC-127, DEC-144, DEC-148, DEC-154, DEC-203, DEC-204, DEC-211
-à DEC-214, DEC-224, DEC-300, DEC-313, DEC-322 à DEC-344, DEC-350, DEC-352, DEC-353 (`docs/regles/13-decisions.md`, texte dans
-`docs/regles/14-decisions-texte-complet.md`) ; les règles `docs/regles/02` à `05` et `07` à `11` ; les
+à DEC-214, DEC-224, DEC-300, DEC-313, DEC-322 à DEC-344, DEC-350, DEC-352, DEC-353 (« Choix du mainteneur » des specs, texte dans
+les specs) ; les règles `docs/regles/02` à `05` et `07` à `11` ; les
 designs listés ci-dessus, aux sections citées dans la partie 026 ; le code de `crates/t3dd_bundle`,
 `crates/t3dd_user_folders`, `crates/t3dd_project/src/{build_mark,game_manifest}.rs`,
 `crates/t3dd_editor/{build.rs,src/bundle.rs}`, `crates/t3dd_engine/src/boot/arguments.rs`, le

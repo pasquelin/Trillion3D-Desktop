@@ -14,7 +14,7 @@ Sources lues pour ce design, le 2026-12-18 : la spec `001-…` en entier (sectio
 `002-…` à `009-…` ; les deux briefs ; `AGENTS.md`, `.claude/agents/architecte.md`, la section
 « architecte » de `docs/regles/18-details-des-roles.md`, le gabarit `docs/regles/gabarits/design.md`,
 les règles `02` à `05` et `07` à `11` ; DEC-136, DEC-137, DEC-198, DEC-298, DEC-302, DEC-304, DEC-313,
-DEC-323 à DEC-358 (texte complet en fin de `14-decisions-texte-complet.md`) ; les parties des designs de
+DEC-323 à DEC-358 (texte complet en fin de les specs) ; les parties des designs de
 P1 nommées dans la partie 011 ; `crates/t3dd_ecs/src/identity/mod.rs` (`MachineId`, `Authority`,
 `ReplicationGroup`, `Predicted` existent ; `NetIdentity` n'existe pas) ; `crates/t3dd_net` et
 `crates/t3dd_replication` (manifestes seuls) ; `Cargo.toml` (`quinn` déjà épinglé sans options,

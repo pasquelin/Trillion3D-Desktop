@@ -93,7 +93,7 @@ Ces chiffres sont **anciens** (2016) ou **d'une autre classe de machine** (carte
 
 ## 4. Lune, étoiles, Voie lactée
 
-Le point (3) « Moteur de ciel » du texte complet des décisions (`docs/regles/14-decisions-texte-complet.md`, ligne 253) inclut « heure du jour, soleil, lune et étoiles » dans le moteur de ciel. DEC-146 (2) fixe la Voie lactée. Unreal n'a rien de tout cela (`IMG-F7`).
+Le point (3) « Moteur de ciel » de DEC-138 inclut « heure du jour, soleil, lune et étoiles » dans le moteur de ciel. DEC-146 (2) fixe la Voie lactée. Unreal n'a rien de tout cela (`IMG-F7`).
 
 **Sources utiles.**
 - **Lune et étoiles dans Frostbite** : rayon angulaire de la lune d'environ 0,24 à 0,28°, luminance d'environ 2 500 cd/m², la lune sert de seconde source de diffusion ; luminance des étoiles et rayon : « ? » (non résolu en 2016) **source** [S2], diapositive 58.

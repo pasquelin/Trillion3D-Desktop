@@ -4,7 +4,7 @@ Spec : [`001-gpu-sommaire-et-validation.md`](../001-gpu-sommaire-et-validation.m
 
 **Précision (2026-11-28)** : ce que la seconde partie de `metal-pont-L1` (premier temps et
 surface), ses deux conformités courtes et le design `presentation.md` ont demandé ; précisions
-sans question (**DEC-233**), à consigner dans `docs/regles/13-decisions.md` par l'agent qui conduit.
+sans question (**DEC-233**), à consigner dans « Choix du mainteneur » des specs par l'agent qui conduit.
 Ce qu'il change pour le mainteneur : sous Metal 3, une copie ne peut plus lire une image pas
 encore effacée ; la fermeture du jeu ne détruit jamais la carte sous une fenêtre encore ouverte,
 sans rien attendre ; et quelques dizaines d'`unsafe` de la couche Metal disparaissent derrière des

@@ -740,3 +740,7 @@ Les anciens amendements de cette spec, un fichier par sujet, dans `amendements/`
 - [`081-aucun-travail-de-preparation-ne-depend-d-un-fil-plus-bas`](amendements/081-aucun-travail-de-preparation-ne-depend-d-un-fil-plus-bas.md)
 - [`082-l-etat-d-energie-qu-un-essai-donne-a-l-ordonnanceur-ecrit`](amendements/082-l-etat-d-energie-qu-un-essai-donne-a-l-ordonnanceur-ecrit.md)
 - [`083-le-graphe-d-un-essai-compile-et-les-traits-de-la-famille`](amendements/083-le-graphe-d-un-essai-compile-et-les-traits-de-la-famille.md)
+
+## Choix du mainteneur
+
+- Sous Windows, les fils de service et les fils qu'une personne attend ont la priorité normale par défaut. Ce réglage reste modifiable (DEC-370).

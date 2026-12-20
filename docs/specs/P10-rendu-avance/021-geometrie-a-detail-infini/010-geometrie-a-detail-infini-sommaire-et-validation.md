@@ -269,3 +269,7 @@ par le mainteneur : statut `SOUMIS`, puis `VALIDÉ` (DEC-264). Aucune à ce jour
 - Statut : VALIDÉ
 - Date : 2026-12-19
 - Décision et remarques : validé par délégation du mainteneur (« je te laisse les relire et confirmer qu'elles feront une app plus rapide et optimisée qu'Unreal avec les mêmes fonctionnalités », 2026-12-19). Relecture : fonctions face à Unreal, défauts D1 à D16, état de l'art vérifié sur internet. Relue contre Unreal 5.8 (fonctions, relief cuit, audit de l'éditeur), D1–D16 et l'état de l'art du web 2025-2026 ; 014 + 021 couvrent la géométrie virtualisée sans doublon. Manques comblés : matières programmables dans les rayons (micro-cartes d'opacité, positions décalées), modèles de paquet pour l'animé, chemin DGF, mémoire éparse et décodage par la carte par défaut (promesse de 014 tenue), vue d'ombre pour 025, outil d'audit. La recherche complète de brevets n'est pas faite (quota de recherche épuisé) : le lot des brevets ferme le code des briques, du relief et des pièces.
+
+## Choix du mainteneur
+
+- Les formes de déformation (visage, muscles) s'appliquent sur la géométrie virtualisée. L'app de référence les ignore (DEC-303).

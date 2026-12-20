@@ -6,7 +6,7 @@ Spec : [`001-gpu-sommaire-et-validation.md`](../001-gpu-sommaire-et-validation.m
 questions du §13.4 (**validées par DEC-241 et DEC-242**) ; les lignes 10 à 31 sont des
 précisions écrites sans question (**DEC-233** : les dix demandes du design `presentation.md`,
 son §13.6, un retour de l'auteur de `metal-pont-L1`, et les précisions de la relecture de cet
-amendement), à consigner dans `docs/regles/13-decisions.md` par l'agent qui conduit. Le statut et le
+amendement), à consigner dans « Choix du mainteneur » des specs par l'agent qui conduit. Le statut et le
 bloc « Validation » ne changent pas.
 
 | # | Ce qui change | Où |

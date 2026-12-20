@@ -11,7 +11,7 @@
 
 Sources de ce design, lues le 2026-12-19 : la spec `001` et les études `002` et `003` en entier ; les
 décisions DEC-105, DEC-141, DEC-142, DEC-146, DEC-148, DEC-155, DEC-264, DEC-313, DEC-323, DEC-332,
-DEC-336, DEC-348, DEC-360, DEC-363 (texte complet de `docs/regles/14-decisions-texte-complet.md`) ; les
+DEC-336, DEC-348, DEC-360, DEC-363 (texte complet de les specs) ; les
 règles `02`, `03`, `07`, `09`, `10` ; les designs ci-dessus, aux sections citées ; les tables « valeur par
 niveau » des specs `010`, `014`, `015`, `016`, `017`, `024`, `026`, `027`, `028`, `030`, `032`. Rien ne
 vient du source de l'app de référence : ses constats sont ceux de la spec `001`. « Unreal » nomme l'app
