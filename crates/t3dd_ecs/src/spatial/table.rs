@@ -1199,7 +1199,9 @@ impl HierarchyTable {
             self.trim_buffers(gone);
         }
         self.recount();
-        before.saturating_sub(self.counted.load(Ordering::Relaxed))
+        let given = before.saturating_sub(self.counted.load(Ordering::Relaxed));
+        gone.count_until_freed(self.account, u64::try_from(given).unwrap_or(u64::MAX));
+        given
     }
 
     /// The pages of the reserve past `ecs.spatial.spare_pages` given back, their room with them.

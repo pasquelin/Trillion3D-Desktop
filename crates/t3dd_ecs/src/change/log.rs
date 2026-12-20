@@ -1200,20 +1200,22 @@ impl StructureLog {
     /// a loader with it; returns the bytes given back. Out of a frame (`World::trim`).
     pub(crate) fn trim(&mut self, gone: &mut GivenUp) -> u64 {
         let before = self.room();
-        gone.shrink_queue(&mut self.records);
-        gone.shrink_queue(&mut self.removals);
+        gone.shrink_queue(&mut self.records, 0);
+        gone.shrink_queue(&mut self.removals, 0);
         // The room of the window stays, and never less than the segments held and those the
         // next step adds before the oldest go: a step opened after a trim allocates nothing,
         // even when the window was narrowed and is still full of the wider one.
-        self.segments.shrink_to(
-            self.segment_room
-                .max(self.segments.len().saturating_add(NEXT_STEP_SEGMENTS)),
-        );
+        let segments = self
+            .segment_room
+            .max(self.segments.len().saturating_add(NEXT_STEP_SEGMENTS));
+        gone.shrink_queue(&mut self.segments, segments);
         gone.shrink(&mut self.windows, 0);
         self.promised = 0;
         self.promised_removals = 0;
         self.count();
-        u64::try_from(before.saturating_sub(self.room())).unwrap_or(u64::MAX)
+        let given = u64::try_from(before.saturating_sub(self.room())).unwrap_or(u64::MAX);
+        gone.count_until_freed(self.account, given);
+        given
     }
 }
 
@@ -1707,7 +1709,21 @@ mod tests {
             log.require_window(reader, 0, FEWEST_STEPS, u64::MAX),
             Ok(())
         );
-        log.trim(&mut GivenUp::default());
+        // The trim frees nothing itself: the table of the segments leaves whole, and the account
+        // counts what it gave up until it is freed apart.
+        let counted = log.account.stats().reserved_bytes;
+        let mut gone = GivenUp::default();
+        let mut given = 0;
+        let trimmed = allocation_counter::measure(|| given = log.trim(&mut gone));
+        assert!(given > 0);
+        assert!(
+            trimmed.bytes_current >= 0,
+            "{} bytes freed",
+            trimmed.bytes_current
+        );
+        assert_eq!(log.account.stats().reserved_bytes, counted);
+        drop(gone);
+        assert_eq!(log.account.stats().reserved_bytes, counted - given);
         log.append(u64::from(wide), &[record()], Some(u64::MAX))?;
         let next = u64::from(wide).saturating_add(1);
         let allocations = t3dd_base::test_support::allocations_of!(|| {

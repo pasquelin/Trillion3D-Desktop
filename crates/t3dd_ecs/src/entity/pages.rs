@@ -136,7 +136,9 @@ impl PageTable {
             gone.shrink(&mut self.counts, 0);
             self.recount_table();
         }
-        given_back.saturating_add(before.saturating_sub(self.table_bytes()))
+        let table = before.saturating_sub(self.table_bytes());
+        gone.count_until_freed(self.account, table);
+        given_back.saturating_add(table)
     }
 
     /// The room of the table of the pages and of their counts.
@@ -203,12 +205,16 @@ mod tests {
         table.set(1000, EMPTY);
         // The page, and the table of pages cut after the last page still used.
         let before = table.bytes();
-        let given = table.trim(&mut GivenUp::default());
+        let mut gone = GivenUp::default();
+        let given = table.trim(&mut gone);
         assert!(given > 1024);
         assert_eq!(table.bytes(), before - given);
         assert_eq!(table.get(0), 7);
         assert_eq!(table.get(1), 8);
         assert_eq!(table.get(1000), EMPTY);
+        // Counted until what the trim gave up is freed.
+        assert_eq!(account.stats().reserved_bytes, before);
+        drop(gone);
         assert_eq!(account.stats().blocks, 2);
         assert_eq!(account.stats().reserved_bytes, table.bytes());
         // A trim that cuts nothing leaves the room of the table.

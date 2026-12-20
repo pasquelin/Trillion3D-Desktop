@@ -79,10 +79,13 @@ impl GivenUp {
     }
 
     /// `shrink` for a queue, its values kept in their order.
-    pub(crate) fn shrink_queue<T: Send + 'static>(&mut self, queue: &mut VecDeque<T>) {
-        let room = queue.len();
-        if queue.capacity() == 0 || room > queue.capacity() / MOVE_DIVISOR {
-            queue.shrink_to_fit();
+    pub(crate) fn shrink_queue<T: Send + 'static>(&mut self, queue: &mut VecDeque<T>, room: usize) {
+        let room = room.max(queue.len());
+        if queue.capacity() <= room || size_of::<T>() == 0 {
+            return;
+        }
+        if room > queue.capacity() / MOVE_DIVISOR {
+            queue.shrink_to(room);
             return;
         }
         let mut made = VecDeque::new();
@@ -92,9 +95,34 @@ impl GivenUp {
         }
     }
 
+    /// Keeps `bytes` counted in `account` until what it holds is freed, for an owner that
+    /// counts its room again at once (`MemoryAccount::block_resized`) after it gave blocks up:
+    /// the memory of the process says what it holds. The room cut in place is counted the same
+    /// short while.
+    pub(crate) fn count_until_freed(&mut self, account: MemoryAccount, bytes: u64) {
+        let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
+        if bytes > 0 && !self.blocks.is_empty() {
+            account.block_resized(0, bytes);
+            self.add(StillCounted { account, bytes });
+        }
+    }
+
     /// Whether it holds nothing to free.
     pub fn is_empty(&self) -> bool {
         self.blocks.is_empty()
+    }
+}
+
+/// Bytes an owner no longer counts, counted again until the blocks given up before them are
+/// freed (`GivenUp::count_until_freed`): dropped after them, in the order of the list.
+struct StillCounted {
+    account: MemoryAccount,
+    bytes: usize,
+}
+
+impl Drop for StillCounted {
+    fn drop(&mut self) {
+        self.account.block_resized(self.bytes, 0);
     }
 }
 
@@ -188,6 +216,25 @@ mod tests {
         assert_eq!(nothing.len(), 3);
     }
 
+    /// Bytes an owner stopped counting stay counted until what was given up falls, and only
+    /// when something was.
+    #[test]
+    fn bytes_stay_counted_until_freed() -> Result<(), t3dd_alloc::AccountsFull> {
+        let account = t3dd_alloc::declare_account("test.ecs.given_up")?;
+        let reserved = || account.stats().reserved_bytes;
+        let mut nothing = GivenUp::default();
+        nothing.count_until_freed(account, 64);
+        assert!(nothing.is_empty());
+        assert_eq!(reserved(), 0);
+        let mut gone = GivenUp::default();
+        gone.add(vec![0_u8; 64]);
+        gone.count_until_freed(account, 64);
+        assert_eq!(reserved(), 64);
+        drop(gone);
+        assert_eq!(reserved(), 0);
+        Ok(())
+    }
+
     /// A queue brought down keeps the order of its values, wrapped or not.
     #[test]
     fn a_queue_brought_down_keeps_its_order() {
@@ -196,7 +243,7 @@ mod tests {
         queue.drain(..80);
         queue.extend(100..110);
         let mut gone = GivenUp::default();
-        gone.shrink_queue(&mut queue);
+        gone.shrink_queue(&mut queue, 0);
         assert!(!gone.is_empty());
         assert!(queue.iter().copied().eq(80..110));
         assert!(queue.capacity() < 100);

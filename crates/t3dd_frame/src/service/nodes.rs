@@ -454,10 +454,10 @@ impl ExclusiveTask for GroupCheckNode {
 /// conductor lets it down when the lot comes back (`TrackEntry::end_trim`). A lot that gives back
 /// the memory of a peak of publication (`ServiceLoad::after_peak`) trims the free slots and the
 /// reserve of the publication only, never the world. Either way what the stores, the world, the
-/// slots and the reserve give up is not freed here, where the steps of the track wait: it leaves with the lot
-/// (`ServiceLoad::gone`), for a worker of the background. A lot without a trim
-/// pays one read of its demand and one of that flag. A trim that gave something back adds one to the
-/// progress of the lot.
+/// slots and the reserve give up is not freed here, where the steps of the track wait: it leaves
+/// with the lot (`ServiceLoad::gone`), for a worker of the background. A lot without a trim pays
+/// one read of its demand, one of that flag and one of the chunks released
+/// (`World::take_released`). A trim that gave something back adds one to the progress of the lot.
 pub(crate) struct ServiceTrim;
 
 impl ExclusiveTask for ServiceTrim {
@@ -477,19 +477,15 @@ impl ExclusiveTask for ServiceTrim {
         }
         let after_peak = core::mem::take(&mut lot.service.after_peak);
         let mut gone = GoneLanes::default();
-        let mut given_up = GivenUp::default();
         let asked = trim_asked(lot);
         let (stores, world) = if asked {
             let stores = lot.world.take_trimmed_by_nodes();
-            (stores, trim_world(&mut lot.world, &mut given_up))
+            (stores, trim_world(&mut lot.world, gone.world()))
         } else {
             // What the nodes of a lot that failed before this one left in the stores.
-            lot.world.take_released(&mut given_up);
+            lot.world.take_released(gone.world());
             (0, 0)
         };
-        if !given_up.is_empty() {
-            gone.add_whole(given_up);
-        }
         if !asked && !after_peak {
             lot.service.gone = gone.into_task();
             return Ok(ExclusiveOutcome::Continue);

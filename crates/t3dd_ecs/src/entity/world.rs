@@ -13,7 +13,6 @@
 //! what it needs before it changes anything, so that it never stops half done.
 
 use crate::given_up::GivenUp;
-use crate::held::{BYTE_BITS, bytes_of};
 use core::any::Any;
 use core::mem;
 use core::ops::Deref;
@@ -2765,34 +2764,19 @@ impl World {
     /// bytes given back. The list of a creation, sized once by the count of types, stays: a
     /// creation never allocates it.
     fn trim_buffers(&mut self, gone: &mut GivenUp) -> Result<u64, EcsError> {
-        let handle = size_of::<EntityHandle>();
-        let mut given_back = bytes_of(self.cascade.capacity(), handle);
-        for list in [&mut self.records, &mut self.nested_records] {
-            given_back = given_back.saturating_add(gone.empty(list));
-        }
+        let mut given_back = gone
+            .empty(&mut self.cascade)
+            .saturating_add(gone.empty(&mut self.records))
+            .saturating_add(gone.empty(&mut self.nested_records))
+            .saturating_add(gone.empty_set(&mut self.covered_rows));
         given_back =
-            given_back.saturating_add(bytes_of(self.covered_rows.capacity() / BYTE_BITS, 1));
-        gone.empty(&mut self.cascade);
-        gone.empty_set(&mut self.covered_rows);
-        let mut order = self.cells.identity_order.exclusive()?;
-        given_back = given_back.saturating_add(bytes_of(
-            order.capacity(),
-            size_of::<(StableId, EntityHandle)>(),
-        ));
-        gone.empty(&mut order);
-        let mut links = self.cells.link_order.exclusive()?;
+            given_back.saturating_add(gone.empty(&mut *self.cells.identity_order.exclusive()?));
         given_back =
-            given_back.saturating_add(bytes_of(links.capacity(), size_of::<(u128, ContentHash)>()));
-        gone.empty(&mut links);
-        let mut hashers = self.cells.component_hashers.exclusive()?;
-        given_back = given_back.saturating_add(bytes_of(
-            hashers.capacity(),
-            size_of::<(&str, ContentHasher)>(),
-        ));
-        gone.empty(&mut hashers);
-        let mut slots = self.cells.hasher_slots.exclusive()?;
-        given_back = given_back.saturating_add(bytes_of(slots.capacity(), size_of::<u32>()));
-        gone.empty(&mut slots);
+            given_back.saturating_add(gone.empty(&mut *self.cells.link_order.exclusive()?));
+        given_back =
+            given_back.saturating_add(gone.empty(&mut *self.cells.component_hashers.exclusive()?));
+        given_back =
+            given_back.saturating_add(gone.empty(&mut *self.cells.hasher_slots.exclusive()?));
         Ok(given_back)
     }
 

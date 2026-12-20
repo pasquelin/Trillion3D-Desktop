@@ -1509,7 +1509,7 @@ fn post_apart(scheduler: &Scheduler, body: FreeTask) -> Result<(), TaskError> {
         .map(drop)
 }
 
-/// Posts the task `gone` that frees buffers given up (`GoneLanes::into_task`); one test when there
+/// Posts the task `gone` that frees what was given up (`GoneLanes::into_task`); one test when there
 /// is none.
 fn free_lanes_apart(scheduler: &Scheduler, gone: Option<FreeTask>) {
     let Some(body) = gone else {
@@ -1520,7 +1520,7 @@ fn free_lanes_apart(scheduler: &Scheduler, gone: Option<FreeTask>) {
         t3dd_journal::journal!(
             warn,
             crate::CHANNEL,
-            "the memory a publication gave back was freed on the conductor: the background refused it ({})",
+            "the memory given up off the steps (a trim, a publication, a consumer) was freed on the conductor: the background refused it ({})",
             refused.code().as_str()
         );
     }
