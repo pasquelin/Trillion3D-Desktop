@@ -38,6 +38,7 @@ use crate::editor_windows::{self, Asked, EditorWindow};
 use crate::events_log::EventsLog;
 use crate::hand::{Hand, Pressed};
 use crate::input;
+use crate::kept_files::{KeptEnd, KeptFiles, RecentFile};
 use crate::labels::{self, Label, Language};
 use crate::navigation::{Flight, Gesture as CameraGesture, ViewButton};
 use crate::opening::{self, Opening};
@@ -46,10 +47,10 @@ use crate::panes::{Pane, PaneKind, Place};
 use crate::picker::{PickerOwner, PickerWindow};
 use crate::presenter::{self, Changed, Gpu, Presenter, ScreenOf, screen_period_ms};
 use crate::readout::{self, Readout};
-use crate::scene_thread::{ClosingFiles, NotGiven};
+use crate::scene_thread::{ClosingFiles, NO_ANSWER, NotGiven, RescueEnd, begin_rescue};
 #[cfg(feature = "self-test")]
 use crate::selftest::SelfTest;
-use crate::session::{Host, PanelId, PanelZone, SCROLL_PLACES, Session, WindowKind};
+use crate::session::{FilesAsk, Host, PanelId, PanelZone, SCROLL_PLACES, Session, WindowKind};
 use crate::shell::{self, FrameState};
 use crate::space::{self, Shot, Space};
 use crate::surfaces::{Owner, SurfaceHost};
@@ -1186,6 +1187,8 @@ struct Running {
     leaves: Leaves,
     /// The question of a close shown.
     scene_ask: Option<Pending<asks::Keep>>,
+    /// The question of a rescue copy shown, and the file of that copy.
+    rescue_ask: Option<(Pending<asks::Keep>, std::path::PathBuf)>,
     /// The box of the system that names the file a scene is saved to asked, until it is shown
     /// (with what closes the scene once written, if anything); then the box shown.
     save_box_due: Option<Option<Leaving>>,
@@ -1364,6 +1367,8 @@ struct Running {
     live_versions: (u64, u64),
     /// The versions of the settings of the history and of the presentation taken last.
     kept_versions: (u64, u64),
+    /// What was said of the last part of the close ([`Running::follow_last_files`]).
+    last_files: closing::LastFiles,
     /// The least size of the window it holds, as the chart gave it last
     /// (`editor.chart.window_least_*`); none for the self-test, which holds none.
     least_size: Option<(f64, f64)>,
@@ -1435,6 +1440,8 @@ struct Running {
     /// The file of the projects opened, written as they change; none where no preferences are
     /// kept (the self-test, a snapshot).
     recent_file: Option<RecentFile>,
+    /// The files of the preferences given to be written, off the images.
+    kept_files: KeptFiles,
     /// The entity whose colour a field of the properties changes as it goes, and its colour before,
     /// while it does.
     colour_before: Option<(EntityHandle, crate::command::Rgb)>,
@@ -2530,7 +2537,7 @@ impl Running {
         }
         if due.is_some() {
             if let Some(file) = self.recent_file.as_mut() {
-                file.follow(self.session.recent_projects_shown());
+                file.follow(self.session.recent_projects_shown(), &mut self.kept_files);
             }
             self.follow_project();
             self.follow_documents();
@@ -2831,6 +2838,7 @@ impl Running {
         self.follow_look_values();
         self.follow_readout_and_full_screen();
         self.follow_history_and_rate();
+        self.follow_last_files();
     }
 
     /// The window of settings open shows what the last ask of `editor.settings.open` asked, once:
@@ -2935,13 +2943,44 @@ impl Running {
         self.period_ms = screen_period_ms(&self.window, assumed);
         let asked = main_marker().and_then(|main| {
             let followed = self.presenter.follow_screen(self.period_ms, main);
-            let panes = self.for_each_pane(|pane, _| pane.follow_assumed(assumed, main));
-            followed.and(panes)
+            self.for_each_pane(|pane, _| pane.follow_assumed(assumed, main));
+            followed
         });
         if let Err(message) = asked {
             self.events
                 .fact(format_args!("the rate assumed of the screens: {message}"));
         }
+        self.woken = true;
+    }
+
+    /// The last part of the close (`editor.scene_file.rescue_wait_most_ms`) too short for the stop
+    /// of the engine it holds: said in the log, once for each values. Off the images; nothing when
+    /// no version moved.
+    fn follow_last_files(&mut self) {
+        let settings = &self.session.settings;
+        let followed = settings.followed();
+        let versions = (
+            followed.scene_file.version(),
+            followed.engine_host.version(),
+            settings.version(),
+        );
+        let short =
+            || closing::last_too_short(followed.scene_file.now(), settings.stop_bound_now());
+        let Some((given, needed)) = self.last_files.told(versions, short) else {
+            return;
+        };
+        let said = format!("{given} ms < {needed} ms");
+        self.events.fact(format_args!(
+            "the last part of the close is too short for the stop of the engine: {said}"
+        ));
+        self.log.noted(
+            [
+                Label::LastFilesShortLog.text(self.language),
+                &said,
+                LAST_FILES_SETTINGS,
+            ],
+            (LogLevel::Warning, LogTopic::Shell),
+        );
         self.woken = true;
     }
 
@@ -3097,13 +3136,63 @@ impl Running {
             .map_or_else(|| self.bounds(), Pane::bounds)
     }
 
-    /// Follows the thread of presentation of every window, never waiting: a failure is told;
+    /// Follows the thread of presentation of every window, never waiting: a failure of the main
+    /// window is given back, any other window that fails is closed alone ([`Self::close_failed`]);
     /// a surface lent is set to its size and sent back.
     fn follow_presentation(&mut self) -> Result<(), String> {
         let main = main_marker()?;
         let size = self.window.inner_size();
         self.follow_main(size, main)?;
-        self.for_each_pane(|pane, gpu| pane.follow(gpu, main))
+        self.for_each_pane(|pane, gpu| pane.follow(gpu, main));
+        self.close_failed();
+        Ok(())
+    }
+
+    /// Closes each window but the main one whose display failed, alone, and says which and why: by
+    /// its command when it has one, so that what is kept says it closed. Opened again, it is a new
+    /// window.
+    fn close_failed(&mut self) {
+        let mut failed = Vec::new();
+        self.for_each_pane(|pane, _| {
+            failed.extend(pane.health.take_failure().map(|why| (pane.id(), why)));
+            Ok(())
+        });
+        for (id, why) in failed {
+            let (route, name) = (self.route(id), self.window_name(id));
+            eprintln!("t3dd-editor: the {name} window is closed, its display failed: {why}");
+            self.events
+                .fact(format_args!("{name}: closed, its display failed: {why}"));
+            self.log.noted(
+                [Label::WindowFailedLog.text(self.language), &why, name],
+                (LogLevel::Error, LogTopic::Shell),
+            );
+            self.woken = true;
+            if let Some(action) =
+                closing_action(route, |index| self.windows.get(index).map(|one| one.kind))
+            {
+                self.call(action, Source::Window);
+                continue;
+            }
+            let closed = match route {
+                Route::Picker => {
+                    self.close_picker();
+                    Ok(())
+                }
+                // What opened it lets it go, else it would be opened again at once.
+                Route::Surface(level) => {
+                    self.leave();
+                    host_of(level, &mut self.surface, &mut self.sub_surface).close(&mut self.gpu)
+                }
+                Route::Bubble => {
+                    self.tooltip.put_away();
+                    self.tip_surface.close(&mut self.gpu)
+                }
+                _ => Ok(()),
+            };
+            if let Err(message) = closed {
+                eprintln!("t3dd-editor: {message}");
+            }
+        }
     }
 
     /// Follows the thread of presentation of the main window at its size of `size` pixels: the
@@ -3127,11 +3216,8 @@ impl Running {
     }
 
     /// Runs `act` on every window but the main one, with the device: on each, even past one that
-    /// failed (a window that fails holds no other back); the first failure given back.
-    fn for_each_pane(
-        &mut self,
-        mut act: impl FnMut(&mut Pane, &mut Gpu) -> Result<(), String>,
-    ) -> Result<(), String> {
+    /// failed (a window that fails holds no other back, and keeps why: [`Self::close_failed`]).
+    fn for_each_pane(&mut self, mut act: impl FnMut(&mut Pane, &mut Gpu) -> Result<(), String>) {
         let gpu = &mut self.gpu;
         let panes = self
             .settings_pane
@@ -3142,14 +3228,9 @@ impl Running {
             .chain(self.surface.pane_mut())
             .chain(self.sub_surface.pane_mut())
             .chain(self.tip_surface.pane_mut());
-        let mut first = Ok(());
         for pane in panes {
-            let acted = act(pane, gpu);
-            if first.is_ok() {
-                first = acted;
-            }
+            let _kept = act(pane, gpu);
         }
-        first
     }
 
     /// Draws the window of settings into its own window, if it is open and what it shows
@@ -3549,6 +3630,7 @@ impl Running {
             }
             Ok(project) => {
                 self.session.editor.scene.in_project(project.root.clone());
+                self.session.editor.rescue.search = true;
                 self.project = project;
                 self.texts.scene_tip.clear();
                 self.stale_panel(PanelId::Files);
@@ -3608,6 +3690,7 @@ impl Running {
             || self.question.is_some()
             || self.save_box.is_some()
             || self.scene_ask.is_some()
+            || self.rescue_ask.is_some()
     }
 
     /// Reads the folder the system's box answered, if it did: chosen, it is opened by
@@ -3966,40 +4049,212 @@ impl Running {
     }
 
     /// Gives the thread of the files of the scenes what the commands asked: the savings first,
-    /// in their order, then the opening (none: the scene of example again). While a scene opens,
+    /// in their order, then what is asked of a rescue copy, then the opening (none: the scene of
+    /// example again: [`crate::session::Editor::take_files_asked`]). While a scene opens,
     /// its edits are refused, as while a world is made. What closes the scene once saved is tied
     /// to its saving by the answer of its call ([`Self::follow_window_call`]).
     fn follow_scene(&mut self) {
-        let scene = &self.session.editor.scene;
-        if scene.open_asked.is_none() && scene.save_asked.is_empty() {
+        for asked in self.session.editor.take_files_asked() {
+            match asked {
+                FilesAsk::Save(ask) => {
+                    let id = ask.id;
+                    let job = self.scenes.save_job(&mut self.session, ask);
+                    if self.give_scene_job(job, Label::Save) {
+                        self.session.editor.scene.saving += 1;
+                    } else {
+                        self.session.editor.save_refused();
+                        self.save_ended(id);
+                    }
+                }
+                FilesAsk::Rescue => self.follow_rescue(),
+                FilesAsk::Open { path, forgetting } => {
+                    let reading = path.is_some();
+                    // A forgetting that cannot read the file again comes back to the scene of
+                    // example, as a reading that fails does ([`Self::scene_opened`]): no change
+                    // asked to be forgotten stays.
+                    if !self.open_scene(path, forgetting) && forgetting && reading {
+                        self.open_scene(None, false);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Does what the commands asked of the rescue copy offered, and looks for one when the project
+    /// was opened: on the thread of the files, off the images.
+    fn follow_rescue(&mut self) {
+        let rescue = &mut self.session.editor.rescue;
+        let asked = rescue.asked.take();
+        let search = std::mem::take(&mut rescue.search);
+        if asked == Some(crate::rescue::Asked::Restore)
+            && let Some(offer) = &rescue.offered
+        {
+            let (copy, file) = (offer.copy.clone(), offer.file.clone());
+            self.open_scene_from(file, false, Some(copy));
+        }
+        let removed = if asked == Some(crate::rescue::Asked::Remove) {
+            self.session.editor.rescue.offered.take()
+        } else {
+            None
+        };
+        // Removed, the copy before it is offered, if there is one.
+        let search = search || removed.is_some();
+        if let Some(offer) = removed {
+            self.remove_rescue(offer);
+        }
+        if search {
+            self.search_rescue();
+        }
+    }
+
+    /// Looks for a rescue copy of the project open; the one offered on another project is let go,
+    /// kept for that project.
+    fn search_rescue(&mut self) {
+        let project = self.session.editor.scene.project.clone();
+        let most_bytes = self.session.settings.followed().scene_file.now().most_bytes;
+        let rescue = &mut self.session.editor.rescue;
+        let Some(folder) = rescue.folder.clone() else {
+            return;
+        };
+        if rescue
+            .offered
+            .as_ref()
+            .is_some_and(|offer| offer.project == project)
+        {
             return;
         }
-        let saves = std::mem::take(&mut self.session.editor.scene.save_asked);
-        for ask in saves {
-            let id = ask.id;
-            let job = self.scenes.save_job(&mut self.session, ask);
-            if self.give_scene_job(job, Label::Save) {
-                self.session.editor.scene.saving += 1;
-            } else {
-                self.session.editor.save_refused();
-                self.save_ended(id);
-            }
+        // Its lock is a file: let go off the images.
+        if let Some(offer) = rescue.offered.take() {
+            let job = crate::scene_file::Job::ReleaseRescue(Box::new(offer));
+            self.give_scene_job(job, Label::RescueRestore);
         }
-        if let Some(path) = self.session.editor.scene.open_asked.take() {
-            let forgetting = std::mem::take(&mut self.session.editor.scene.forgetting);
-            let reading = path.is_some();
-            // A forgetting that cannot read the file again comes back to the scene of example,
-            // as a reading that fails does ([`Self::scene_opened`]): no change asked to be
-            // forgotten stays.
-            if !self.open_scene(path, forgetting) && forgetting && reading {
-                self.open_scene(None, false);
-            }
+        let job = crate::scene_file::Job::FindRescue {
+            folder,
+            project,
+            most_bytes,
+        };
+        self.give_scene_job(job, Label::RescueRestore);
+    }
+
+    /// Removes the rescue copy `offer`, off the images.
+    fn remove_rescue(&mut self, offer: crate::rescue::Offer) {
+        self.events.fact(format_args!(
+            "rescue copy removed: {}",
+            offer.copy.display()
+        ));
+        let job = crate::scene_file::Job::RemoveRescue(Box::new(offer));
+        self.give_scene_job(job, Label::RescueRemove);
+    }
+
+    /// What the search of a rescue copy found: the one offered, and those damaged, said in the log.
+    fn rescue_found(&mut self, found: crate::rescue::Found) {
+        for (copy, why) in found.damaged {
+            let lies = copy.display().to_string();
+            self.events
+                .fact(format_args!("rescue copy not read: {lies}: {why}"));
+            self.log.noted(
+                [Label::RescueDamagedLog.text(self.language), &why, &lies],
+                (LogLevel::Warning, LogTopic::Document),
+            );
+        }
+        let rescue = &mut self.session.editor.rescue;
+        if let Some(offer) = found.offer
+            && offer.project == self.session.editor.scene.project
+        {
+            self.events
+                .fact(format_args!("rescue copy found: {}", offer.copy.display()));
+            rescue.offered = Some(offer);
+        }
+        self.woken = true;
+    }
+
+    /// Asks the person about the rescue copy offered, once no box nor question of the system is
+    /// open and the scene shown can be replaced without a loss. Never waited for.
+    fn follow_rescue_ask(&mut self) {
+        let editor = &mut self.session.editor;
+        if editor.rescue.offered.is_none()
+            || editor.edits_refused().is_some()
+            || editor.close.is_some()
+            || self.system_box_open()
+        {
+            return;
+        }
+        let editor = &mut self.session.editor;
+        let unsaved = editor.history.unsaved();
+        let Some(offer) = editor.rescue.next_to_ask(unsaved) else {
+            return;
+        };
+        let name = offer.file.as_deref().map_or_else(
+            || panels::SCENE_NAME.to_owned(),
+            crate::scene_file::scene_name,
+        );
+        let message = if offer.changed {
+            Label::RescueAskChanged
+        } else {
+            Label::RescueAskMessage
+        };
+        let copy = offer.copy.clone();
+        let words = [
+            Label::RescueAskTitle,
+            message,
+            Label::RescueRestore,
+            Label::RescueRemove,
+            Label::RescueLater,
+        ];
+        let [named, message, save, discard, stay] = words.map(|label| label.text(self.language));
+        let mut title = String::new();
+        labels::fill(&mut title, named, &[&name]);
+        // Its first button, the one Enter plays, restores: it loses nothing.
+        let question = asks::SaveQuestion {
+            title,
+            message,
+            save,
+            discard,
+            stay,
+        };
+        self.rescue_ask = Some((asks::save_alert(&question, &self.window), copy));
+    }
+
+    /// Reads the answer about the rescue copy, if it came, and plays its command; later, the copy
+    /// stays. One that a terminal restored or removed meanwhile is no longer asked about.
+    fn read_rescue_ask(&mut self) {
+        let Some((answer, copy)) = answered(&mut self.rescue_ask) else {
+            return;
+        };
+        self.woken = true;
+        let offered = self.session.editor.rescue.offered.as_ref();
+        if offered.is_none_or(|offer| offer.copy != copy) {
+            return;
+        }
+        match answer {
+            asks::Keep::Save => self.send(
+                command::commands::RescueRestoreCommand::REF.name,
+                &command::RescueArgs::default(),
+                Source::Window,
+            ),
+            asks::Keep::Discard => self.send(
+                command::commands::RescueRemoveCommand::REF.name,
+                &t3dd_command::NoArgs::default(),
+                Source::Window,
+            ),
+            asks::Keep::Stay => {}
         }
     }
 
     /// Gives the thread of the files the opening of `path` (none: the scene of example); the
     /// edits of the world refused until it is read.
     fn open_scene(&mut self, path: Option<std::path::PathBuf>, forgetting: bool) -> bool {
+        self.open_scene_from(path, forgetting, None)
+    }
+
+    /// Opens the scene of `path` as [`Self::open_scene`] does, read from the rescue copy `rescue`
+    /// when there is one.
+    fn open_scene_from(
+        &mut self,
+        path: Option<std::path::PathBuf>,
+        forgetting: bool,
+        rescue: Option<std::path::PathBuf>,
+    ) -> bool {
         let boxes = self.session.swarm.swarm();
         let job = crate::scene_file::Job::Open {
             path,
@@ -4009,6 +4264,7 @@ impl Running {
             rate_hz: self.host.rate_hz(),
             forgetting,
             project: self.session.editor.scene.in_a_project(),
+            rescue,
         };
         let given = self.give_scene_job(job, Label::SceneOpenLog);
         if given {
@@ -4103,9 +4359,10 @@ impl Running {
                 crate::scene_file::Answer::Opened {
                     path,
                     forgetting,
+                    rescued,
                     opened,
                 } => {
-                    self.scene_opened(path, forgetting, opened);
+                    self.scene_opened(path, (forgetting, rescued), opened);
                 }
                 crate::scene_file::Answer::Saved {
                     id,
@@ -4115,9 +4372,22 @@ impl Running {
                 } => {
                     self.scene_saved(id, (path, point), written);
                 }
+                crate::scene_file::Answer::RescueFound(found) => self.rescue_found(*found),
+                crate::scene_file::Answer::RescueRemoved(Ok(())) => {}
+                crate::scene_file::Answer::RescueRemoved(Err(why)) => {
+                    eprintln!("t3dd-editor: a rescue copy is not removed: {why}");
+                    self.events
+                        .fact(format_args!("rescue copy not removed: {why}"));
+                }
+                // Asked by the close alone, which reads it itself.
+                crate::scene_file::Answer::Rescued(_) => {}
             }
         }
         let edited = self.session.editor.history.unsaved();
+        // Saved, or another scene in its place: the copy it was restored from has done its work.
+        if let Some(offer) = self.session.editor.rescue.done(edited) {
+            self.remove_rescue(offer);
+        }
         if edited != self.edited_said {
             self.edited_said = edited;
             self.window.set_document_edited(edited);
@@ -4129,11 +4399,12 @@ impl Running {
     /// command numbered past those it holds. Not read, or its world refused: the log says why, and
     /// the world shown stays; but when the opening was to forget the changes of the scene
     /// (`forgetting`), the scene of example takes its place, without a file, so that no change
-    /// asked to be forgotten stays.
+    /// asked to be forgotten stays. Read from its rescue copy (`rescued`), it has changes not
+    /// saved, and the copy stays until they are.
     fn scene_opened(
         &mut self,
         path: Option<std::path::PathBuf>,
-        forgetting: bool,
+        (forgetting, rescued): (bool, bool),
         opened: Result<Box<crate::scene_file::Opened>, String>,
     ) {
         self.session.editor.making = None;
@@ -4157,6 +4428,16 @@ impl Running {
                 return;
             }
         };
+        if rescued {
+            let editor = &mut self.session.editor;
+            editor.history.mark_unsaved();
+            // That of the scene it took the place of, its changes forgotten, has done its work.
+            let before = editor.rescue.restored.take();
+            editor.rescue.restored = editor.rescue.offered.take();
+            if let Some(offer) = before {
+                self.remove_rescue(offer);
+            }
+        }
         self.scene_named();
         self.view_kept.forget();
         end_world(before);
@@ -4168,8 +4449,15 @@ impl Running {
         } else {
             remarks.to_string()
         };
+        let heading = if rescued {
+            self.events
+                .fact(format_args!("rescue copy restored: {file}"));
+            Label::RescueRestoredLog
+        } else {
+            Label::SceneOpenLog
+        };
         self.log.noted(
-            [Label::SceneOpenLog.text(language), &file, &said],
+            [heading.text(language), &file, &said],
             (LogLevel::Info, LogTopic::Document),
         );
     }
@@ -8369,8 +8657,8 @@ impl Running {
     fn follow_screens(&mut self) -> Result<(), String> {
         let main = main_marker()?;
         let followed = self.presenter.follow_screen(self.period_ms, main);
-        let panes = self.for_each_pane(|pane, _| pane.follow_screen(main));
-        followed.and(panes)
+        self.for_each_pane(|pane, _| pane.follow_screen(main));
+        followed
     }
 
     /// Follows the screen of the window `id`, moved or of a density changed: when it changed
@@ -8394,7 +8682,8 @@ impl Running {
             } else {
                 Ok(())
             }
-        })
+        });
+        Ok(())
     }
 
     /// The band kept free at the top of the window in pixels: the band of the menu bar in the
@@ -9320,6 +9609,9 @@ impl App {
         let project = std::path::absolute(&self.options.project)
             .unwrap_or_else(|_| self.options.project.clone());
         session.editor.scene.in_project(project.clone());
+        // The rescue copies of the person; a measure is never stopped by their question.
+        session.editor.rescue.folder = self.preferences_file(crate::rescue::FOLDER);
+        session.editor.rescue.search = self.options.spin.is_none() && self.options.sweep.is_none();
         let start = &session.settings.followed().scene_file.now().open_at_start;
         if !start.is_empty() {
             let args = command::SceneOpenArgs {
@@ -9422,6 +9714,7 @@ impl App {
             navigation_version,
             live_versions: live_versions(followed),
             kept_versions: kept_versions(followed),
+            last_files: closing::LastFiles::default(),
             least_size: (!self.options.self_testing()).then_some(least),
             adapter_name: adapter.name,
             layer: made.layer,
@@ -9440,6 +9733,7 @@ impl App {
             scenes: crate::scene_thread::SceneThread::default(),
             leaves: Leaves::default(),
             scene_ask: None,
+            rescue_ask: None,
             save_box_due: None,
             save_box: None,
             launch_project: Some(project.display().to_string()),
@@ -9565,6 +9859,7 @@ impl App {
             project_asked: false,
             project_box: None,
             recent_file,
+            kept_files: KeptFiles::default(),
             colour_before: None,
             picker: None,
             picker_front: false,
@@ -10538,12 +10833,7 @@ impl App {
     /// and the keys play on the panel as in the main window, the view out of their reach; its
     /// button that closes puts the panel back at its place on its rail, closed; moved or
     /// resized, its frame is kept; it draws when it changed.
-    fn panel_window_event(
-        &mut self,
-        event_loop: &ActiveEventLoop,
-        panel: PanelId,
-        event: WindowEvent,
-    ) {
+    fn panel_window_event(&mut self, panel: PanelId, event: WindowEvent) {
         #[cfg(feature = "self-test")]
         if self.ignores_a_person(&event) {
             return;
@@ -10564,9 +10854,7 @@ impl App {
             | WindowEvent::Resized(_)
             | WindowEvent::ScaleFactorChanged { .. } => running.detached_moved(panel),
             WindowEvent::RedrawRequested => {
-                if let Err(message) = running.draw_detached(panel) {
-                    self.fail(event_loop, message);
-                }
+                window_drawn(running.draw_detached(panel));
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let at = Some(input::cursor_in_image(position));
@@ -10614,7 +10902,7 @@ impl App {
     /// An event of the window of settings, a window of the system of its own: the pointer, the
     /// buttons, the wheel and the keys go to its content; its button that closes is Cancel; it
     /// draws when it changed.
-    fn settings_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+    fn settings_event(&mut self, event: WindowEvent) {
         #[cfg(feature = "self-test")]
         if self.ignores_a_person(&event) {
             return;
@@ -10715,9 +11003,9 @@ impl App {
                 if let Some(pane) = running.settings_pane.as_mut() {
                     pane.stale = true;
                 }
-                self.draw_settings_or_fail(event_loop);
+                self.draw_settings_window();
             }
-            WindowEvent::RedrawRequested => self.draw_settings_or_fail(event_loop),
+            WindowEvent::RedrawRequested => self.draw_settings_window(),
             // No longer the active window: a press whose release was lost holds no drag, and a
             // pointer that left the window during it is said gone; a capture that waits ends,
             // not while the self-test plays, as the other windows, which another application in
@@ -10753,12 +11041,7 @@ impl App {
 
     /// An event of the window of the surface of `level` open: the pointer, the wheel and the keys
     /// go to the control that opened it, in its pixels.
-    fn surface_event(
-        &mut self,
-        event_loop: &ActiveEventLoop,
-        level: widgets::Level,
-        event: WindowEvent,
-    ) {
+    fn surface_event(&mut self, level: widgets::Level, event: WindowEvent) {
         #[cfg(feature = "self-test")]
         if self.ignores_a_person(&event) {
             return;
@@ -10766,11 +11049,8 @@ impl App {
         let Some(running) = self.running.as_mut() else {
             return;
         };
-        if matches!(event, WindowEvent::RedrawRequested)
-            && let Err(message) = running.draw_surface(level)
-        {
-            self.fail(event_loop, message);
-            return;
+        if matches!(event, WindowEvent::RedrawRequested) {
+            window_drawn(running.draw_surface(level));
         }
         let mods = mods_of(running.modifiers);
         let at = running
@@ -10888,12 +11168,7 @@ impl App {
     }
 
     /// An event of the window of the editor at `index`.
-    fn editor_window_event(
-        &mut self,
-        event_loop: &ActiveEventLoop,
-        index: usize,
-        event: WindowEvent,
-    ) {
+    fn editor_window_event(&mut self, index: usize, event: WindowEvent) {
         #[cfg(feature = "self-test")]
         if self.ignores_a_person(&event) {
             return;
@@ -11032,9 +11307,9 @@ impl App {
                 if let Some(window) = running.windows.get_mut(index) {
                     window.pane.stale = true;
                 }
-                self.draw_window_or_fail(event_loop, index);
+                self.draw_editor_window(index);
             }
-            WindowEvent::RedrawRequested => self.draw_window_or_fail(event_loop, index),
+            WindowEvent::RedrawRequested => self.draw_editor_window(index),
             // The focus back to the window: as the window of settings (18.15).
             WindowEvent::Focused(true) => {
                 if let Some(window) = running.windows.get_mut(index) {
@@ -11048,7 +11323,7 @@ impl App {
     /// An event of the window of the picker of a colour: the pointer and the keys go to its
     /// field; its button of the system closes it keeping the colour; it lets a drag go when it
     /// loses the focus, and stays open.
-    fn picker_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+    fn picker_event(&mut self, event: WindowEvent) {
         #[cfg(feature = "self-test")]
         if self.ignores_a_person(&event) {
             return;
@@ -11146,23 +11421,20 @@ impl App {
                 if let Some(picker) = running.picker.as_mut() {
                     picker.pane.stale = true;
                 }
-                self.draw_picker_or_fail(event_loop);
+                self.draw_picker_window();
             }
-            WindowEvent::RedrawRequested => self.draw_picker_or_fail(event_loop),
+            WindowEvent::RedrawRequested => self.draw_picker_window(),
             _ => {}
         }
     }
 
-    /// Draws the window of the picker of a colour; a failure ends the editor.
-    fn draw_picker_or_fail(&mut self, event_loop: &ActiveEventLoop) {
-        let result = self.running.as_mut().map_or(Ok(()), Running::draw_picker);
-        if let Err(message) = result {
-            self.fail(event_loop, message);
-        }
+    /// Draws the window of the picker of a colour; a failure closes it alone.
+    fn draw_picker_window(&mut self) {
+        window_drawn(self.running.as_mut().map_or(Ok(()), Running::draw_picker));
     }
 
-    /// Draws the window of the editor at `index`; a failure ends the editor.
-    fn draw_window_or_fail(&mut self, event_loop: &ActiveEventLoop, index: usize) {
+    /// Draws the window of the editor at `index`; a failure closes it alone.
+    fn draw_editor_window(&mut self, index: usize) {
         let Some(running) = self.running.as_mut() else {
             return;
         };
@@ -11177,17 +11449,12 @@ impl App {
                 main,
             )
         });
-        if let Err(message) = result {
-            self.fail(event_loop, message);
-        }
+        window_drawn(result);
     }
 
-    /// Draws the window of settings; a failure ends the editor.
-    fn draw_settings_or_fail(&mut self, event_loop: &ActiveEventLoop) {
-        let result = self.running.as_mut().map_or(Ok(()), Running::draw_settings);
-        if let Err(message) = result {
-            self.fail(event_loop, message);
-        }
+    /// Draws the window of settings; a failure closes it alone.
+    fn draw_settings_window(&mut self) {
+        window_drawn(self.running.as_mut().map_or(Ok(()), Running::draw_settings));
     }
 
     /// Draws at once, and ends the editor on a failure.
@@ -11458,7 +11725,10 @@ impl App {
         }
         self.finished = true;
         let Some(mut running) = self.running.take() else {
-            self.events.close();
+            // Never opened: no settings of the session to read.
+            let most = crate::settings::SceneFileSettings::default().rescue_wait_most_ms;
+            self.events
+                .close(Instant::now() + Duration::from_millis(most.into()));
             return;
         };
         // The folder of a project being read is let go, never waited for: its answer finds no one
@@ -11475,7 +11745,9 @@ impl App {
             })
         };
         let files = std::mem::take(&mut running.scenes);
-        ClosingFiles::begin(&mut running.session, files, start);
+        // One limit for every wait of the close, what the window waited for the disk comprised.
+        let began = running.leaves.began().unwrap_or_else(Instant::now);
+        let limits = ClosingFiles::begin(&mut running.session, (files, began), start.clone());
         // The last boundaries of the main track first (`001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md`, point 6 (iv)): the calls
         // of a terminal or an agent still waiting are played on the session, a panel opened among
         // them, before the layout and the preferences are written; what still waits past the bound
@@ -11495,36 +11767,43 @@ impl App {
         }
         // Every saving asked is written or refused before the window goes, those given before the
         // close too; an opening is read by nobody. A refusal is said, whatever closed the editor.
-        for refused in ClosingFiles::finish(&mut running.session) {
+        let refused = ClosingFiles::finish(&mut running.session);
+        for refused in &refused {
             let (path, why) = (refused.path.display(), &refused.why);
             eprintln!("t3dd-editor: the scene is not written as the editor closes: {path} {why}");
             running
                 .events
                 .fact(format_args!("the scene is not written: {path} {why}"));
         }
+        // The changes no file holds, the editor failed or a saving not finished, are kept in a
+        // rescue copy, written while the rest ends.
+        let lost = (self.failure.is_some(), refused.as_slice());
+        let rescue = begin_rescue(&mut running.session, lost, start);
+        // The programs of the test images stopped, their folder removed meanwhile too.
+        let images = running.children.take().map(crate::child::Children::end);
         // The layout and the shortcuts kept for the next session, where the person's preferences
         // lie.
         if let Some(path) = self.preferences_file(crate::layout::FILE_NAME) {
             let editor = &running.session.editor;
             let open = editor.panels_kept();
             let words = crate::layout::written(&editor.kept().layout, &open, editor.kept().readout);
-            keep_file(&path, &words, "the layout", &mut running.events);
+            running.kept_files.keep(&path, words, "the layout");
         }
         if let Some(path) = self.preferences_file(command::SHORTCUTS_FILE) {
             let words = running.session.shortcuts.written();
-            keep_file(&path, &words, "the shortcuts", &mut running.events);
+            running.kept_files.keep(&path, words, "the shortcuts");
         }
-        // The projects opened: the last change written off the images, waited for here.
         if let Some(file) = running.recent_file.as_mut() {
-            file.follow(running.session.recent_projects_shown());
-            file.finish();
+            let projects = running.session.recent_projects_shown();
+            file.follow(projects, &mut running.kept_files);
         }
         // The host of the engine stopped in its order: what the files of the person wait for is
         // written before it returns (`engine.stop.user_files_budget_ms`). The main track the
         // session holds is let go first (`001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md`, point 6 (iv)): played on no world
         // while the window waits, what it asked of the host crosses it (docs/design/editeur.md,
         // step 3); then it is closed, before the host is told to stop.
-        let host_wait = self.options.host_wait();
+        let left = || limits.files.saturating_duration_since(Instant::now());
+        let host_wait = self.options.host_wait().min(left());
         let host_link = &mut running.host_link;
         let bound = running
             .host
@@ -11532,7 +11811,8 @@ impl App {
                 session
                     .settings
                     .stop_wait(host_link.as_mut(), host_wait, &mut || host.play_alone())
-            });
+            })
+            .min(left());
         let mut ended = running
             .host_link
             .take()
@@ -11540,13 +11820,30 @@ impl App {
         // A host that was still starting when the editor stopped waiting for it ends too, within
         // the same bound.
         if let Some(end) = running.host_end.take() {
-            ended &= end.bounded(bound).finish();
+            ended &= end.bounded(bound.min(left())).finish();
         }
         if !ended {
             running.events.fact(format_args!(
                 "the host of the engine did not end within {} ms: left to the end of the program",
                 bound.as_millis()
             ));
+        }
+        // What was written meanwhile, waited for no longer than the limit of the whole close.
+        let rescue = rescue.and_then(|begun| match begun {
+            Ok(under_way) => under_way.end(limits.files),
+            Err(end) => Some(end),
+        });
+        if let Some(end) = rescue {
+            tell_rescue(&end, &mut running.events);
+        }
+        for end in running.kept_files.finish(limits.files) {
+            tell_kept(&end, &mut running.events);
+        }
+        if let Some(Err(why)) = images.map(|images| images.wait(limits.files)) {
+            let message = format!(
+                "the folder of the test images stays, left to the next launch of one: {why}"
+            );
+            tell_end(&message, &mut running.events);
         }
         #[cfg(feature = "self-test")]
         if self.self_test.is_some() && !self.self_test_passed && self.failure.is_none() {
@@ -11660,6 +11957,7 @@ impl App {
         );
         // Every window closed by its own end: its thread ends, its surface with it, and what it
         // holds on the device is let go, before the device ends.
+        running.gpu.closes_by(limits.graphics);
         let panes = running
             .settings_pane
             .take()
@@ -11668,22 +11966,22 @@ impl App {
             .chain(running.detached.drain(..).map(|one| one.pane));
         for pane in panes {
             if let Err(message) = pane.close(&mut running.gpu) {
-                eprintln!("t3dd-editor: {message}");
+                tell_end(&message, &mut running.events);
             }
         }
         if let Err(message) = running.tip_surface.close(&mut running.gpu) {
-            eprintln!("t3dd-editor: {message}");
+            tell_end(&message, &mut running.events);
         }
         if let Err(message) = running.sub_surface.close(&mut running.gpu) {
-            eprintln!("t3dd-editor: {message}");
+            tell_end(&message, &mut running.events);
         }
         if let Err(message) = running.surface.close(&mut running.gpu) {
-            eprintln!("t3dd-editor: {message}");
+            tell_end(&message, &mut running.events);
         }
         if let Some(picker) = running.picker.take()
             && let Err(message) = picker.pane.close(&mut running.gpu)
         {
-            eprintln!("t3dd-editor: {message}");
+            tell_end(&message, &mut running.events);
         }
         // The main window's last, then the device; the window itself after its surface.
         let Running {
@@ -11694,12 +11992,67 @@ impl App {
         } = running;
         let sent = presenter.sent();
         match presenter.close_keeping_times(&mut gpu) {
-            Ok(kept) => write_kept_times(&mut events, &kept, sent),
-            Err(message) => eprintln!("t3dd-editor: {message}"),
+            Ok(kept) => write_kept_times((&mut events, limits.journal), &kept, sent),
+            Err(message) => tell_end(&message, &mut events),
         }
-        events.close();
+        events.close(limits.journal);
         drop(gpu);
     }
+}
+
+/// Fixed (text): the settings a last part of the close too short is put right by.
+const LAST_FILES_SETTINGS: &str =
+    "editor.scene_file.rescue_wait_most_ms, editor.scene_file.close_wait_most_ms";
+
+/// Says `message`, of something that did not end as it should as the editor closes, on the stream of
+/// errors and in the journal of the events.
+fn tell_end(message: &str, events: &mut EventsLog) {
+    eprintln!("t3dd-editor: {message}");
+    events.fact(format_args!("{message}"));
+}
+
+/// Says in the journal of the events, and on the stream of errors, what became of the rescue copies
+/// as the editor closed.
+fn tell_rescue(end: &RescueEnd, events: &mut EventsLog) {
+    let said = match end {
+        RescueEnd::Written(rescued) => {
+            let copy = rescued.copy.display();
+            match (&rescued.written, &rescued.partial) {
+                (Err(why), _) => format!("the rescue copy is not written: {copy}: {why}"),
+                (Ok(()), None) => format!("rescue copy written: {copy}"),
+                (Ok(()), Some(why)) => format!(
+                    "rescue copy written without what the editor does not show: {copy}: {why}"
+                ),
+            }
+        }
+        RescueEnd::Unanswered(copy) => format!(
+            "the rescue copy is not written: {}: {NO_ANSWER}",
+            copy.display()
+        ),
+        RescueEnd::Removed(Ok(())) => {
+            events.fact(format_args!("rescue copy removed: nothing left to keep"));
+            return;
+        }
+        RescueEnd::Removed(Err(why)) => format!("a rescue copy is not removed: {why}"),
+    };
+    eprintln!("t3dd-editor: {said}");
+    events.fact(format_args!("{said}"));
+}
+
+/// Says in the journal of the events what came of a file of the preferences as the editor closed;
+/// one not written, on the stream of errors too.
+fn tell_kept(end: &KeptEnd, events: &mut EventsLog) {
+    let (what, path) = (end.what, end.path.display());
+    let why = match &end.written {
+        Some(Ok(())) => {
+            events.fact(format_args!("{what} kept in {path}"));
+            return;
+        }
+        Some(Err(why)) => why.as_str(),
+        None => NO_ANSWER,
+    };
+    eprintln!("t3dd-editor: {what} not kept in {path}: {why}");
+    events.fact(format_args!("{what} not kept in {path}: {why}"));
 }
 
 /// Fixed (structure): the steps of `--sweep` come back every two: a row of the tree and the next,
@@ -11715,26 +12068,39 @@ const KEPT_TIMES: usize = 72_000;
 /// Writes the journal of the images of the main window into `events`, at its end: what it sent to
 /// the GPU, then each time the screen showed one of its images (seconds of the clock of the
 /// display, « shown », or « not shown » when a later image showed first or the time is estimated),
-/// and the times lost past the room kept.
-fn write_kept_times(events: &mut EventsLog, kept: &presenter::KeptTimes, sent: presenter::Sent) {
-    events.fact_at_closing(format_args!(
-        "images: {} handed over, {} bytes sent to the GPU in all",
-        sent.images, sent.bytes
-    ));
+/// and the times lost past the room kept; waits for the disk until `until` at the latest.
+fn write_kept_times(
+    (events, until): (&mut EventsLog, Instant),
+    kept: &presenter::KeptTimes,
+    sent: presenter::Sent,
+) {
+    events.fact_at_closing(
+        until,
+        format_args!(
+            "images: {} handed over, {} bytes sent to the GPU in all",
+            sent.images, sent.bytes
+        ),
+    );
     for (seconds, shown) in &kept.times {
         // An image not shown: a later one showed first, or its time is estimated.
         if *shown {
-            events.fact_at_closing(format_args!("screen: image shown at {seconds:.6} s"));
+            events.fact_at_closing(until, format_args!("screen: image shown at {seconds:.6} s"));
         } else {
-            events.fact_at_closing(format_args!("screen: image not shown at {seconds:.6} s"));
+            events.fact_at_closing(
+                until,
+                format_args!("screen: image not shown at {seconds:.6} s"),
+            );
         }
     }
-    events.fact_at_closing(format_args!(
-        "screen: {} times kept, {} lost past the room kept, {} lost by the surface",
-        kept.times.len(),
-        kept.lost,
-        kept.surface_lost
-    ));
+    events.fact_at_closing(
+        until,
+        format_args!(
+            "screen: {} times kept, {} lost past the room kept, {} lost by the surface",
+            kept.times.len(),
+            kept.lost,
+            kept.surface_lost
+        ),
+    );
 }
 
 /// What the tooltip of the pointer is read from: the window of settings and whether the pointer
@@ -12364,14 +12730,13 @@ impl ApplicationHandler<Wake> for App {
             Route::Bubble => {
                 if let Some(running) = self.running.as_mut()
                     && matches!(event, WindowEvent::RedrawRequested)
-                    && let Err(message) = running.draw_tip()
                 {
-                    self.fail(event_loop, message);
+                    window_drawn(running.draw_tip());
                 }
                 return;
             }
             Route::Surface(level) => {
-                self.surface_event(event_loop, level, event);
+                self.surface_event(level, event);
                 return;
             }
             // A window over the content hidden since: its last events (covered, focus lost) are
@@ -12402,19 +12767,19 @@ impl ApplicationHandler<Wake> for App {
         }
         match route {
             Route::Settings => {
-                self.settings_event(event_loop, event);
+                self.settings_event(event);
                 return;
             }
             Route::Picker => {
-                self.picker_event(event_loop, event);
+                self.picker_event(event);
                 return;
             }
             Route::Window(index) => {
-                self.editor_window_event(event_loop, index, event);
+                self.editor_window_event(index, event);
                 return;
             }
             Route::Panel(panel) => {
-                self.panel_window_event(event_loop, panel, event);
+                self.panel_window_event(panel, event);
                 return;
             }
             Route::Main | Route::Surface(_) | Route::Bubble | Route::Unknown => {}
@@ -12652,13 +13017,13 @@ impl ApplicationHandler<Wake> for App {
         let mut closing = None;
         if let Some(running) = self.running.as_mut() {
             let files = running.session.settings.followed().scene_file.now();
-            let notice = Duration::from_millis(files.close_notice_ms.into());
+            let wait = closing::Wait::of(files);
             let mut turn = running.closing_turn(event_loop);
             #[cfg(feature = "self-test")]
             {
                 turn.testing = testing;
             }
-            closing = closing::questions(&mut turn, now, notice);
+            closing = closing::questions(&mut turn, now, wait);
             #[cfg(feature = "self-test")]
             if testing {
                 running.asks_to_the_test();
@@ -12671,6 +13036,8 @@ impl ApplicationHandler<Wake> for App {
             running.read_project_box();
             running.follow_save_box();
             running.read_save_box();
+            running.follow_rescue_ask();
+            running.read_rescue_ask();
         }
         // What the controls open over the content follows them, in windows of its own; the
         // picker of a colour too, in a window of the editor.
@@ -13042,6 +13409,28 @@ fn surfaces_hold_focus(list: bool, sub: bool) -> bool {
     list || sub
 }
 
+/// What came of the drawing of a window other than the main one: a failure is kept by the window,
+/// which is closed alone at the same turn of the loop ([`Running::close_failed`]).
+fn window_drawn(came: Result<(), String>) {
+    if let Err(message) = came {
+        eprintln!("t3dd-editor: a window is not drawn: {message}");
+    }
+}
+
+/// The command that closes the window `route`, if a command does, `kind_at` the kind of the window
+/// of the editor at a place: never one that closes the editor.
+fn closing_action(
+    route: Route,
+    kind_at: impl FnOnce(usize) -> Option<WindowKind>,
+) -> Option<Action> {
+    match route {
+        Route::Settings => Some(Action::Settings(false)),
+        Route::Window(index) => kind_at(index).map(|kind| Action::Window(kind, false)),
+        Route::Panel(panel) => Some(Action::Panel(panel, false)),
+        Route::Main | Route::Surface(_) | Route::Bubble | Route::Picker | Route::Unknown => None,
+    }
+}
+
 /// Which window of the editor an event came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Route {
@@ -13361,15 +13750,6 @@ impl App {
     }
 }
 
-/// Writes `words` in the file at `path`, where the person's preferences lie, its folder made if
-/// need be: the events log says so, the stream of errors why not (`what` names it).
-fn keep_file(path: &std::path::Path, words: &str, what: &str, events: &mut EventsLog) {
-    match write_whole(path, words) {
-        Ok(()) => events.fact(format_args!("{what} kept in {}", path.display())),
-        Err(error) => eprintln!("t3dd-editor: {what} not kept: {error}"),
-    }
-}
-
 /// Lets `world` go on a thread of its own: a large world takes a while to end, never during an
 /// image.
 fn end_world(world: Swarm) {
@@ -13392,98 +13772,13 @@ fn scene_walk(session: &Session) -> panels::SceneWalk {
     }
 }
 
-/// Fixed (structure): what the file a file of the person's preferences is written into first is
-/// named, beside it: its name, then this.
-const WRITTEN_AFTER: &str = ".writing";
-
-/// Writes `words` in the file at `path`, its folder made if need be, whole or not at all: into a
-/// file beside it first ([`WRITTEN_AFTER`]), then renamed over it, so that a close cut short
-/// never leaves half a file. **The one writing** of a file of the person's preferences.
-fn write_whole(path: &std::path::Path, words: &str) -> std::io::Result<()> {
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder)?;
-    }
-    let mut beside = path.as_os_str().to_owned();
-    beside.push(WRITTEN_AFTER);
-    let beside = std::path::PathBuf::from(beside);
-    std::fs::write(&beside, words)?;
-    std::fs::rename(&beside, path)
-}
-
-/// Fixed (structure): the name of the thread that writes the file of the projects opened.
-const RECENT_WRITER: &str = "recent-projects-writer";
-
-/// The file of the projects opened, written off the images on a thread of its own each time they
-/// change ([`crate::session::RECENT_PROJECTS_FILE`]): the projects it was last given, and the
-/// thread that writes, started at the first change. At the close, the thread writes what it was
-/// given and is joined.
-struct RecentFile {
-    path: std::path::PathBuf,
-    given: Vec<String>,
-    writer: Option<(std::sync::mpsc::Sender<String>, std::thread::JoinHandle<()>)>,
-}
-
-impl RecentFile {
-    /// The file at `path`, holding `projects` as read at the opening.
-    fn new(path: std::path::PathBuf, projects: &[String]) -> Self {
-        Self {
-            path,
-            given: projects.to_vec(),
-            writer: None,
-        }
-    }
-
-    /// Gives the writer `projects` when they changed since: written off the images.
-    fn follow(&mut self, projects: &[String]) {
-        if self.given == projects {
-            return;
-        }
-        self.given.clear();
-        self.given.extend_from_slice(projects);
-        let words = crate::session::recent_projects_written(projects);
-        if self.writer.is_none() {
-            let (give, given) = std::sync::mpsc::channel::<String>();
-            let path = self.path.clone();
-            let thread = std::thread::Builder::new()
-                .name(RECENT_WRITER.to_owned())
-                .spawn(move || {
-                    while let Ok(words) = given.recv() {
-                        if let Err(error) = write_whole(&path, &words) {
-                            eprintln!("t3dd-editor: the recent projects not kept: {error}");
-                        }
-                    }
-                });
-            match thread {
-                Ok(thread) => self.writer = Some((give, thread)),
-                Err(error) => {
-                    eprintln!("t3dd-editor: the recent projects not kept: {error}");
-                    return;
-                }
-            }
-        }
-        if let Some((give, _)) = &self.writer {
-            let _ = give.send(words);
-        }
-    }
-
-    /// At the close: what it was given is written, the thread joined.
-    fn finish(&mut self) {
-        if let Some((give, thread)) = self.writer.take() {
-            drop(give);
-            let _ = thread.join();
-        }
-    }
-}
-
 /// What a file of the person's preferences that cannot be read is renamed to, beside it: its
 /// name, then this. The next close writes the file again, never over it.
 const UNREAD_AFTER: &str = ".unread";
 
 /// Where the file at `path` is put when it cannot be read: beside it ([`UNREAD_AFTER`]).
-fn put_aside(path: &std::path::Path) -> std::path::PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(UNREAD_AFTER);
-    std::path::PathBuf::from(name)
+pub(crate) fn put_aside(path: &std::path::Path) -> std::path::PathBuf {
+    crate::kept_files::with_end(path, UNREAD_AFTER)
 }
 
 /// What the file kept at `path` says, as `read` reads it (`what` names it in the events log). No
@@ -13719,6 +14014,24 @@ mod gesture_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A window that failed closes by its own command, and no other: never the editor nor another
+    /// window. The fault: the failure of a secondary window closed the editor.
+    #[test]
+    fn a_window_that_failed_closes_alone() {
+        let kind = WindowKind::ALL[0];
+        let panel = PanelId::Log;
+        let closing = |route| closing_action(route, |index| (index == 0).then_some(kind));
+        assert_eq!(closing(Route::Settings), Some(Action::Settings(false)));
+        assert_eq!(closing(Route::Window(0)), Some(Action::Window(kind, false)));
+        assert_eq!(
+            closing(Route::Panel(panel)),
+            Some(Action::Panel(panel, false))
+        );
+        for route in [Route::Main, Route::Bubble, Route::Picker, Route::Unknown] {
+            assert_eq!(closing(route), None, "{route:?}: no command closes it");
+        }
+    }
     use t3dd_controls::widgets::test_kit::canvas as test_canvas;
 
     /// A window of the test: the wake of its host, and what its status bar says of the link.
@@ -14199,7 +14512,7 @@ mod tests {
             widgets::Mods::NONE.with_command(true),
         );
         assert!(given.set(Action::Undo, 0, command::Held::Given(Some(undo_u))));
-        keep_file(&path, &given.written(), "the shortcuts", &mut events);
+        assert!(crate::kept_files::write_whole(&path, &given.written()).is_ok());
         let mut log = Log::new(command::LOG_ROOM);
         let mut shortcuts = command::Shortcuts::new();
         let french = Language::French;
@@ -14248,7 +14561,7 @@ mod tests {
         // Put aside, whole: the close writes the file again, never over what the person kept.
         let aside = put_aside(&path);
         assert!(!path.exists(), "moved");
-        keep_file(&path, &shortcuts.written(), "the shortcuts", &mut events);
+        assert!(crate::kept_files::write_whole(&path, &shortcuts.written()).is_ok());
         let read_aside = std::fs::read_to_string(&aside);
         assert_eq!(read_aside.ok().as_deref(), Some(later), "kept aside");
         // No file: the defaults, said nowhere.

@@ -823,3 +823,7 @@ Les anciens amendements de cette spec, un fichier par sujet, dans `amendements/`
 - [`112-ce-que-la-facade-porte-pour-la-boucle-de-frame-reglages`](amendements/112-ce-que-la-facade-porte-pour-la-boucle-de-frame-reglages.md)
 - [`113-des-mots-de-32-bits-a-zero-zeroed-u32-a-cote-de-zeroed-u64`](amendements/113-des-mots-de-32-bits-a-zero-zeroed-u32-a-cote-de-zeroed-u64.md)
 - [`114-ce-que-facade-pour-le-monde-a-precise-plan-de-workers-refus`](amendements/114-ce-que-facade-pour-le-monde-a-precise-plan-de-workers-refus.md)
+
+## Choix du mainteneur
+
+- Au lancement, tous les travaux de service que les modules demandent passent avant la première image. Cette image peut arriver un peu plus tard (DEC-369).

@@ -27,10 +27,10 @@ Constantes gardées en dur, et pourquoi chacune ne peut pas être un réglage :
 | grammaire des noms, longueur maximale 64, liste des verbes | — | contrat de nommage, vérifié par test ; la changer est un amendement |
 | liste des codes d'erreur généraux | §3.5.3 | contrat stable ; un code ne change jamais de sens |
 | préfixe de longueur des messages du fil | 4 octets | invariant de format |
-| cellule de chacun des deux réglages chemins (`persist.backup_dir`, `session.calls_file`) que `Registry::apply_settings` transmet (§4 ; `009-commandes-troisieme-passe-interface-grand.md` §3.18.7 : la cellule remplace l'anneau `PATH_SETTING_SLOTS`) | 32 Kio | une structure, pas un comportement : la plus longue forme d'un chemin sur les systèmes visés ; la dernière valeur l'emporte et le consommateur ne lit que la plus récente |
+| cellule de chacun des deux réglages chemins (`persist.backup_dir`, `session.calls_file`) que `Registry::apply_settings` transmet (§4 ; `009-commandes-troisieme-passe-interface-grand.md` §3.18.7 : la cellule remplace l'anneau `PATH_SETTING_SLOTS`) | 96 Kio | une structure, pas un comportement : la plus longue forme d'un chemin sur les systèmes visés ; la dernière valeur l'emporte et le consommateur ne lit que la plus récente |
 | forme du point d'entrée (§3.1.1) | celle que la mesure retient | un choix de construction, pas de fonctionnement : garder les trois formes pour les choisir par réglage ferait peser les trois dans chaque jeu, contre le but même du choix |
 
 Les constantes que `013-commandes-reglages.md` §9.4 fait entrer à ce tableau (`EVENT_PAYLOAD_WORDS`,
-`COPY_DIGITS`, `TRACK_ID_RANGE`, `SCRIPT_RUN_BASE`, `SCHEMA_DEPTH_MAX`, `PATH_SEARCH_DEPTH_MAX`) se
+`COPY_DIGITS`, `TRACK_ID_RANGE`, `SCHEMA_DEPTH_MAX`, `PATH_SEARCH_DEPTH_MAX`) se
 lisent dans le code, chacune avec sa sorte et sa raison : leur valeur n'est pas recopiée ici.
 

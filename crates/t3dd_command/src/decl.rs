@@ -392,7 +392,9 @@ pub enum Prepared {
     /// What it needs is taken (a job holds it): the command waits, without making a lot run,
     /// and is prepared again only once an end applied at node S2 gave back what a preparation
     /// took: once before the next prepared command of that pass, and once at its end, in the
-    /// order of arrival.
+    /// order of arrival. What it waits for is therefore taken by a preparation and given back by
+    /// the end of its job, whatever that end is (`done`, failed, cancelled): given back by
+    /// another command, it would prepare nothing again.
     Later,
 }
 

@@ -934,6 +934,7 @@ impl SettingsRegistry {
             derived_members: Vec::new(),
             reference,
             changed: FieldBits::for_fields(decl.settings.len()),
+            marked: false,
             scoped,
         });
         Ok(())

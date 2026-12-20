@@ -31,6 +31,8 @@
 # exclusions personnelles de git
 /graphify-out/
 /.claude/bugs-a-corriger/
+/.claude/memory/
+/.claude/settings.local.json
 /.claude/scheduled_tasks.json
 /.claude/scheduled_tasks.lock
 /.claude/routines/.state/

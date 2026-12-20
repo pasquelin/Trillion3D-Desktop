@@ -13,7 +13,7 @@ seulement (DEC-061 ; `deny.toml` admet MIT, Apache-2.0, BSD-2/3, ISC, Zlib, BSL-
 Unicode). Un modèle d'IA local est prévu pour l'éditeur, pas pour le jeu (DEC-135, P8).
 
 **Ce qui manque.** Aucun chantier ne porte les personnages non joueurs (PNJ) : O-3 est restée
-ouverte (`docs/regles/13-decisions.md`, R-17). Trillion3D n'a **rien** : ni maillage de navigation,
+ouverte (« Choix du mainteneur » des specs, R-17). Trillion3D n'a **rien** : ni maillage de navigation,
 ni chemin, ni évitement, ni foule, ni comportement `[source : docs/specs/P6-monde-animation-audio-terrain-foules-film/367-sequenceur-et-navigation/001-trillion3d-sequenceur-et-navigation.md, partie B]`.
 Il n'y a donc rien à reprendre, et aucun nom à éviter venu de lui.
 

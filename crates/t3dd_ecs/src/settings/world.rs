@@ -19,7 +19,7 @@ use t3dd_base::{BuildSetting, build_setting};
 use t3dd_reflect::{Reflect, ReflectError};
 use t3dd_settings::fact_names::{CPU_LEVELS, MEMORY_ALLOWED_BYTES, MEMORY_PAGE_BYTES};
 use t3dd_settings::{
-    CombinationError, CpuLevel, FactView, FieldIndex, KindMismatch, SettingSetDecl,
+    CombinationError, CpuLevel, FactView, FieldBits, FieldIndex, KindMismatch, SettingSetDecl,
     SettingSetValue, SettingValue, Settings,
 };
 
@@ -638,36 +638,35 @@ impl EcsSettings {
         Ok(true)
     }
 
-    /// The rules of the world drawn from the published copies `copies` of its sets, over the
+    /// The rules of the world drawn from the published copies `copies` of its sets, each with
+    /// its fields given by the rule of their setting (`PublishedCopies::sets_with_origin`), over the
     /// rules `given` for a set it holds no copy of, on its `facts` (`World::apply_settings_delta`).
-    /// A size of a chunk left to the rule stays so while the copy gives what the rule gives on
-    /// the values drawn: a copy does not carry where its value comes from, and the rule is
-    /// then what gave it (docs/design/ecs.md amendment 25 point 34 (d)); a size given stays
-    /// given. Nothing allocated.
+    /// The size of a chunk comes from the rule when its copy says so, never because the rule
+    /// gives the same: a size written that equals it is given (docs/design/ecs.md amendment 25
+    /// point 34 (d)). Nothing allocated.
     pub(crate) fn rules_of_copies<'c>(
         given: &EcsRules,
         facts: EcsFacts,
-        copies: impl Iterator<Item = &'c dyn SettingSetValue>,
+        copies: impl Iterator<Item = (&'c dyn SettingSetValue, &'c FieldBits)>,
     ) -> Result<EcsRules, EcsError> {
         let mut values = Self::of_rules(given);
-        let mut chunk_held = false;
-        for copy in copies {
+        let mut chunk_by_rule = None;
+        for (copy, by_rule) in copies {
             let own = values.take_copy(copy)?;
-            chunk_held |= own && core::ptr::eq(copy.decl(), EcsChunkSettings::DECL);
-        }
-        let mut rules = EcsRules::from_settings(&values, facts);
-        if !chunk_held {
-            rules.chunk_target_bytes = given.chunk_target_bytes;
-        } else if given.chunk_target_bytes.is_none() {
-            let by_rule = EcsRules {
-                chunk_target_bytes: None,
-                ..rules
-            };
-            if rules.chunk_target_bytes == Some(by_rule.chunk_target()) {
-                rules.chunk_target_bytes = None;
+            if own && core::ptr::eq(copy.decl(), EcsChunkSettings::DECL) {
+                chunk_by_rule = Some(by_rule.contains(EcsChunkSettings::TARGET_BYTES.field));
             }
         }
-        Ok(rules)
+        let rules = EcsRules::from_settings(&values, facts);
+        Ok(match chunk_by_rule {
+            Some(true) => rules.chunk_size_by_rule(),
+            Some(false) => rules,
+            None => EcsRules {
+                chunk_target_bytes: given.chunk_target_bytes,
+                chunk_ruled_bytes: given.chunk_ruled_bytes,
+                ..rules
+            },
+        })
     }
 
     /// The declarations of the sets, in the order of the fields.
@@ -974,20 +973,22 @@ mod tests {
             .with(MEMORY_PAGE_BYTES, FactValue::Unsigned(16 * KIB)))
     }
 
+    /// The rules of a world made with the target size of a chunk `registry` resolved.
+    fn resolved(registry: &SettingsRegistry) -> Outcome<EcsRules> {
+        let mut settings = EcsSettings::default();
+        let target =
+            value(registry, EcsChunkSettings::TARGET_BYTES_NAME).ok_or("the target size")?;
+        settings
+            .chunk
+            .write(EcsChunkSettings::TARGET_BYTES.field, &target)?;
+        Ok(EcsRules::from_settings(&settings, test_facts()))
+    }
+
     /// A set resolved where an author wrote `ecs.chunk.target_bytes` gives that value to the
     /// world, as it gives the rule's otherwise: `from_settings` takes what the registry
     /// resolved (amendment 25 point 20).
     #[test]
     fn a_target_size_an_author_wrote_reaches_the_world() -> Outcome {
-        let resolved = |registry: &SettingsRegistry| -> Outcome<EcsRules> {
-            let mut settings = EcsSettings::default();
-            let target =
-                value(registry, EcsChunkSettings::TARGET_BYTES_NAME).ok_or("the target size")?;
-            settings
-                .chunk
-                .write(EcsChunkSettings::TARGET_BYTES.field, &target)?;
-            Ok(EcsRules::from_settings(&settings, test_facts()))
-        };
         let by_rule = resolved(&registry(machine_facts()?)?)?;
         assert_eq!(by_rule.chunk_target(), 64 * KIB_32);
         let written = registry_with(
@@ -2331,8 +2332,9 @@ mod tests {
     }
 
     /// A size of a chunk left to the rule stays so when another set of the world changes: the
-    /// copy of the chunks gives what the rule gives, the rules drawn keep it to the rule, and
-    /// `RulesApplied` does not name it; a size given stays given (amendment 25 point 34 (d)).
+    /// copy of the chunks says the rule gave it, the rules drawn keep it to the rule, and
+    /// `RulesApplied` does not name it; a size written is given, though the rule gives the same
+    /// (amendment 25 point 34 (d)).
     #[test]
     fn a_chunk_size_left_to_the_rule_stays_so() -> Outcome {
         let by_rule = crate::test_support::test_rules();
@@ -2342,29 +2344,108 @@ mod tests {
         // changed.
         let chunk = EcsSettings::of_rules(&by_rule).chunk;
         let events = EcsEventsSettings { retention_steps: 4 };
-        let copies: [&dyn SettingSetValue; 2] = [&chunk, &events];
+        let none = FieldBits::for_fields(EcsChunkSettings::DECL.settings.len());
+        let mut ruled = none.clone();
+        ruled.mark(EcsChunkSettings::TARGET_BYTES.field);
+        let copies: [(&dyn SettingSetValue, &FieldBits); 2] = [(&chunk, &ruled), (&events, &none)];
         let drawn = EcsSettings::rules_of_copies(&by_rule, test_facts(), copies.into_iter())?;
         assert_eq!(drawn.chunk_target_bytes, None);
         let applied = world.apply_rules(&drawn)?;
         assert!(!applied.fields().contains(RuleField::ChunkTargetBytes));
         assert!(applied.at_reload.contains(RuleField::EventsRetentionSteps));
         assert_eq!(world.rules().chunk_target_bytes, None);
-        // A size given stays given, though the rule gives the same.
-        let given = EcsRules {
-            chunk_target_bytes: Some(by_rule.chunk_target()),
-            ..by_rule
-        };
-        let drawn = EcsSettings::rules_of_copies(&given, test_facts(), copies.into_iter())?;
-        assert_eq!(drawn.chunk_target_bytes, given.chunk_target_bytes);
-        // A copy that gives another size gives it.
+        // The same size written: given, whatever the world ran with, and no field moves.
+        let written: [(&dyn SettingSetValue, &FieldBits); 2] = [(&chunk, &none), (&events, &none)];
+        let given = EcsSettings::rules_of_copies(&by_rule, test_facts(), written.into_iter())?;
+        assert_eq!(given.chunk_target_bytes, Some(by_rule.chunk_target()));
+        assert!(RulesApplied::between(&drawn, &given).fields().is_empty());
+        // And back to the rule.
+        let back = EcsSettings::rules_of_copies(&given, test_facts(), copies.into_iter())?;
+        assert_eq!(back, drawn);
+        // The rule of the registry gives another size: taken, still the rule's.
         let mut other = chunk.clone();
         other.target_bytes = by_rule.chunk_target().saturating_mul(2);
+        let moved = EcsSettings::rules_of_copies(
+            &by_rule,
+            test_facts(),
+            [(&other as &dyn SettingSetValue, &ruled)].into_iter(),
+        )?;
+        assert_eq!(moved.chunk_target_bytes, None);
+        assert_eq!(moved.chunk_target(), other.target_bytes);
+        assert!(
+            RulesApplied::between(&drawn, &moved)
+                .fields()
+                .contains(RuleField::ChunkTargetBytes)
+        );
+        // A copy that gives another size gives it.
         let drawn = EcsSettings::rules_of_copies(
             &by_rule,
             test_facts(),
-            [&other as &dyn SettingSetValue].into_iter(),
+            [(&other as &dyn SettingSetValue, &none)].into_iter(),
         )?;
         assert_eq!(drawn.chunk_target_bytes, Some(other.target_bytes));
+        Ok(())
+    }
+
+    /// A size of a chunk written to what the rule gives, then left to the rule again, through
+    /// the registry: the world says it given, then the rule's, at the same size; no field, no
+    /// version of the copies and no changed bit moves, and nothing is allocated. Then the rule
+    /// gives another size: a value that moved, still the rule's.
+    #[test]
+    fn the_origin_of_a_chunk_size_reaches_the_world_without_a_change_of_value() -> Outcome {
+        let mut registry = registry(machine_facts()?)?;
+        let track = TrackId::MAIN;
+        let copies = registry.track_born(track, None, None);
+        let chunk_by_rule = |copies: &t3dd_settings::PublishedCopies| {
+            copies
+                .by_rule(EcsChunkSettings::DECL)
+                .map(|bits| bits.contains(EcsChunkSettings::TARGET_BYTES.field))
+        };
+        assert_eq!(chunk_by_rule(&copies), Some(true));
+        let made = resolved(&registry)?.chunk_size_by_rule();
+        let size = made.chunk_target();
+        let mut world = ring_world_of(&made)?;
+        world.install_settings(copies, registry.decl_index())?;
+        let version = world.settings_version(EcsChunkSettings::DECL)?;
+        let mut held = SourceSnapshot::default();
+        let written = [(
+            EcsChunkSettings::TARGET_BYTES_NAME,
+            SettingValue::Unsigned(u64::from(size)),
+        )];
+        for (values, given) in [
+            (&written[..], Some(size)),
+            (&[], None),
+            (&written[..], Some(size)),
+            (&[], None),
+        ] {
+            let mut delta = swapped_delta(&mut registry, &mut held, track, values)?;
+            close_a_step(&mut world)?;
+            let mut applied = Ok(None);
+            let allocations = t3dd_base::test_support::allocations_of!(|| {
+                applied = world.apply_settings_delta(&mut delta);
+            });
+            assert_eq!(allocations, 0);
+            assert_eq!(applied?, Some(RulesApplied::default()));
+            assert_eq!(world.rules().chunk_target_bytes, given);
+            assert_eq!(world.rules().chunk_target(), size);
+            assert_eq!(world.settings_version(EcsChunkSettings::DECL)?, version);
+            let mut clear = None;
+            world.with_settings(EcsChunkSettings::DECL, &mut |_, bits| {
+                clear = Some(bits.is_clear())
+            })?;
+            assert_eq!(clear, Some(true));
+        }
+        let halved = [(
+            EcsChunkSettings::L1_FRACTION_NAME,
+            SettingValue::Float(0.25),
+        )];
+        let mut delta = swapped_delta(&mut registry, &mut held, track, &halved)?;
+        let applied = world
+            .apply_settings_delta(&mut delta)?
+            .ok_or("rules applied")?;
+        assert!(applied.new_archetypes.contains(RuleField::ChunkTargetBytes));
+        assert_eq!(world.rules().chunk_target_bytes, None);
+        assert_eq!(world.status()?.chunk_target_bytes, size / 2);
         Ok(())
     }
 

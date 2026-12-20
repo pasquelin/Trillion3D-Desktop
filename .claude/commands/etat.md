@@ -2,7 +2,7 @@
 description: Résume l'état du projet et la prochaine action possible
 ---
 
-Lis `docs/specs/A-FAIRE-DANS-L-ORDRE.md`, `docs/regles/13-decisions.md` (questions ouvertes) et, si un chantier
+Lis `docs/specs/A-FAIRE-DANS-L-ORDRE.md`, et, si un chantier
 est en cours, son brief dans `docs/specs/P#-…/000-presentation-du-chantier/`.
 
 Réponds en français, brièvement :

@@ -540,6 +540,10 @@ impl t3dd_command::StorageBackend for EveryNameTaken {
         self.0.answers_at_once()
     }
 
+    fn holds_root(&self, root: t3dd_command::StorageRoot) -> bool {
+        self.0.holds_root(root)
+    }
+
     fn try_lock(
         &self,
         path: &StoragePath,

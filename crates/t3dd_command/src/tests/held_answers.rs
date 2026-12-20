@@ -868,8 +868,34 @@ fn held_places_have_their_spares_from_the_opening() -> Outcome {
     let registry = holder_registry()?;
     let _held = Held::open(&registry, LOOP_PLACES)?;
     let inbound = registry.track(TrackId::MAIN).ok_or("the main track")?;
-    let spares = inbound.spare_envelopes.get().ok_or("the spares")?;
+    let spares = inbound.spare_envelopes.load_full().ok_or("the spares")?;
     assert_eq!(spares.len(), LOOP_PLACES);
+    Ok(())
+}
+
+/// Each opening has spares of its own, as many as its places: the boundary of the table before
+/// and that of the table after take at once without either finding the queue of the other, and a
+/// table opened with more places has more spares, one with none none.
+#[test]
+fn each_opening_has_its_own_spares() -> Outcome {
+    let registry = holder_registry()?;
+    let limits = PlayLimits::with_rules(STEPS_NONZERO);
+    let before = registry.open_track_holding(TrackId::MAIN, &limits, 1)?;
+    let after = registry.open_track_holding(TrackId::MAIN, &limits, LOOP_PLACES + 1)?;
+    let (old, new) = (
+        before.spares.as_ref().ok_or("the spares before")?,
+        after.spares.as_ref().ok_or("the spares after")?,
+    );
+    assert_eq!((old.len(), new.len()), (1, LOOP_PLACES + 1));
+    assert!(old.take().is_some());
+    assert_eq!(new.len(), LOOP_PLACES + 1, "a take of the table before");
+    let inbound = registry.track(TrackId::MAIN).ok_or("the main track")?;
+    inbound.top_up_spares(None, None);
+    assert_eq!((old.len(), new.len()), (0, LOOP_PLACES + 1));
+    // As many places as the table, not as the queue of the track.
+    assert!(new.places() < inbound.places.get());
+    let none = registry.open_track(TrackId::MAIN, &limits)?;
+    assert!(none.spares.is_none() && inbound.spare_envelopes.load().is_none());
     Ok(())
 }
 
@@ -1035,9 +1061,9 @@ fn a_track_without_places_makes_no_spare() -> Outcome {
     let registry = holder_registry()?;
     let _held = Held::open(&registry, 0)?;
     let inbound = registry.track(TrackId::MAIN).ok_or("the main track")?;
-    assert!(inbound.spare_envelopes.get().is_none());
+    assert!(inbound.spare_envelopes.load().is_none());
     inbound.top_up_spares(None, None);
-    assert!(inbound.spare_envelopes.get().is_none());
+    assert!(inbound.spare_envelopes.load().is_none());
     Ok(())
 }
 
@@ -1047,8 +1073,8 @@ fn a_held_answer_without_a_spare_still_holds() -> Outcome {
     let mut held = Held::open(&registry, LOOP_PLACES)?;
     let invocation = queued(&registry, &mut held.source, "holder.answer.wait")?;
     // Every spare taken, as calls held past those the gate topped up for would leave them.
-    let inbound = registry.track(TrackId::MAIN).ok_or("the main track")?;
-    while inbound.take_spare().is_some() {}
+    let spares = held.track.commands.spares.clone().ok_or("the spares")?;
+    while spares.take().is_some() {}
     held.step(&registry);
     let pending = held.answers.take(&registry, invocation).ok_or(NO_ANSWER)?;
     assert_eq!(pending.status, Status::Pending, "{pending:?}");

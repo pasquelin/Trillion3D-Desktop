@@ -27,7 +27,9 @@
 use core::time::Duration;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, TrySendError, sync_channel};
+use std::sync::mpsc::{
+    Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError, sync_channel,
+};
 use std::thread::{JoinHandle, Thread};
 use std::time::Instant;
 
@@ -263,6 +265,10 @@ struct ThreadEnds<S: Screen> {
 #[derive(Debug)]
 pub(crate) struct Handoff<S: Screen> {
     thread: Option<JoinHandle<Option<S>>>,
+    /// Disconnected once the body of the thread ended: what its end waits on.
+    ended: Receiver<()>,
+    /// How long its end is waited for when it is let go without [`Self::finish`].
+    end_wait: Duration,
     unpark: Thread,
     /// The way the screen goes to the thread, once, then dropped.
     start: Option<SyncSender<S>>,
@@ -281,10 +287,11 @@ impl<S: Screen> Handoff<S> {
     /// ([`Self::start`]); at most `images` images are alive at once, handed over or not; an
     /// update read past its deadline still gets `late_retries` sendings again, the queue busy,
     /// whose token it waits for through `queue`, shared with the other threads of the queue;
-    /// `wake` wakes the loop of the main thread. Off the images: it makes a thread.
+    /// `wake` wakes the loop of the main thread; let go, its end is waited for `end_wait` at most.
+    /// Off the images: it makes a thread.
     pub(crate) fn spawn(
         name: &str,
-        (images, late_retries): (usize, u32),
+        (images, late_retries, end_wait): (usize, u32, Duration),
         queue: Arc<TokenWait>,
         wake: Box<dyn Fn() + Send>,
     ) -> Result<Self, String> {
@@ -294,6 +301,7 @@ impl<S: Screen> Handoff<S> {
         let (home_end, home) = sync_channel(LENT_PLACES);
         let (back, back_end) = sync_channel(LENT_PLACES);
         let (failure_end, failure) = sync_channel(FAILURE_PLACES);
+        let (ends_end, ended) = sync_channel(0);
         let shared = Arc::new(Shared::default());
         let ends = ThreadEnds {
             start: start_end,
@@ -309,11 +317,16 @@ impl<S: Screen> Handoff<S> {
         };
         let thread = std::thread::Builder::new()
             .name(name.to_owned())
-            .spawn(move || present_on_its_thread(ends))
+            .spawn(move || {
+                let _ends = ends_end;
+                present_on_its_thread(ends)
+            })
             .map_err(|error| format!("the thread of presentation: {error}"))?;
         Ok(Self {
             unpark: thread.thread().clone(),
             thread: Some(thread),
+            ended,
+            end_wait,
             start: Some(start),
             frames,
             free,
@@ -449,30 +462,42 @@ impl<S: Screen> Handoff<S> {
     }
 
     /// Ends the thread and gives its screen back, on this thread; none if it never had one.
-    /// Off the images: it waits for the thread to end its turn.
-    pub(crate) fn finish(mut self) -> Result<Option<S>, String> {
-        self.end()
+    /// Off the images: it waits for the thread to end its turn, until `until` at the latest. Past
+    /// it, its graphics card answers no more: no system bounds a submission. The thread is then
+    /// left to the end of the program, with its screen and all it holds, which is its own or
+    /// counted: nothing it uses is let go under it.
+    pub(crate) fn finish(mut self, until: Instant) -> Result<Option<S>, String> {
+        self.end(until)
     }
 
     /// The body of [`Self::finish`], also run by the end of the hand-off.
-    fn end(&mut self) -> Result<Option<S>, String> {
+    fn end(&mut self, until: Instant) -> Result<Option<S>, String> {
         // The thread waiting for its screen sees its way closed.
         self.start = None;
         self.shared.stop.store(true, Ordering::Release);
         self.unpark.unpark();
-        match self.thread.take() {
-            Some(thread) => thread
-                .join()
-                .map_err(|_| "the thread of presentation stopped on a panic".to_owned()),
-            None => Ok(None),
+        let Some(thread) = self.thread.take() else {
+            return Ok(None);
+        };
+        let left = until.saturating_duration_since(Instant::now());
+        if self.ended.recv_timeout(left) != Err(RecvTimeoutError::Disconnected) {
+            return Err(NOT_ENDED.to_owned());
         }
+        thread
+            .join()
+            .map_err(|_| "the thread of presentation stopped on a panic".to_owned())
     }
 }
 
+/// What is said of a thread of presentation that did not end in time.
+const NOT_ENDED: &str =
+    "the thread of presentation did not end in time: the graphics card is silent";
+
 impl<S: Screen> Drop for Handoff<S> {
-    /// The thread never outlives its window: ended, its screen given back here.
+    /// The thread never outlives its window: ended, its screen given back here; unless the graphics
+    /// card answers no more ([`Self::finish`]).
     fn drop(&mut self) {
-        let _ = self.end();
+        let _ = self.end(Instant::now() + self.end_wait);
     }
 }
 
@@ -846,6 +871,9 @@ mod tests {
         update_when_refused: bool,
         lend_when_refused: Option<Arc<Shared>>,
         lets_go_waiting: bool,
+        /// Its next image says it began, then waits to be released, as a submission to a graphics
+        /// card that answers no more.
+        silent: Option<(SyncSender<()>, Receiver<()>)>,
     }
 
     impl TestScreen {
@@ -879,6 +907,7 @@ mod tests {
                 update_when_refused: false,
                 lend_when_refused: None,
                 lets_go_waiting: false,
+                silent: None,
             }
         }
 
@@ -962,6 +991,10 @@ mod tests {
             };
             if self.slow {
                 std::thread::sleep(SLOW_IMAGE);
+            }
+            if let Some((began, released)) = self.silent.take() {
+                let _ = began.send(());
+                let _ = released.recv();
             }
             assert!(
                 !self.panics,
@@ -1076,9 +1109,12 @@ mod tests {
             let wake = Box::new(move || {
                 wakes.fetch_add(1, Ordering::SeqCst);
             });
-            let Ok(mut handoff) =
-                Handoff::spawn("test-presentation", (IMAGES, LATE_RETRIES), wait, wake)
-            else {
+            let Ok(mut handoff) = Handoff::spawn(
+                "test-presentation",
+                (IMAGES, LATE_RETRIES, TEST_WAIT_LIMIT),
+                wait,
+                wake,
+            ) else {
                 panic!("no thread of presentation");
             };
             let mut screen = TestScreen::new(&updates, (extent, false), shown);
@@ -1143,7 +1179,10 @@ mod tests {
         assert_eq!(times.presented, 1);
         assert!(times.longest_acquire >= SLOW_IMAGE, "{times:?}");
         assert!(
-            matches!(bench.handoff.finish(), Ok(Some(_))),
+            matches!(
+                bench.handoff.finish(Instant::now() + TEST_WAIT_LIMIT),
+                Ok(Some(_))
+            ),
             "its screen back"
         );
     }
@@ -1752,6 +1791,31 @@ mod tests {
         }
     }
 
+    /// A graphics card that answers no more holds the close no longer than its limit, and it is
+    /// said; let go without an end asked, no longer than the wait of the hand-off. The fault: the
+    /// close joined the thread of presentation, for ever.
+    #[test]
+    fn a_silent_graphics_card_does_not_hold_the_close() {
+        let (began, begins) = sync_channel(1);
+        let (release, released) = sync_channel::<()>(1);
+        let wait = Arc::new(TokenWait::new(WAIT_MOST));
+        let mut bench = Bench::made(SMALL, wait, |screen| {
+            screen.silent = Some((began, released));
+        });
+        assert_eq!(bench.handoff.post(1, SMALL), Ok(()));
+        bench.update();
+        assert!(begins.recv_timeout(TEST_WAIT_LIMIT).is_ok(), "it presents");
+        let (closed, close) = sync_channel(1);
+        std::thread::spawn(move || {
+            let ended = bench.handoff.finish(Instant::now() + WAIT_MOST);
+            let _ = closed.send(ended.map(|screen| screen.is_some()));
+        });
+        let ended = close.recv_timeout(TEST_WAIT_LIMIT);
+        // Released, the thread ends, whatever came.
+        drop(release);
+        assert_eq!(ended, Ok(Err(NOT_ENDED.to_owned())));
+    }
+
     /// The fault: a thread of presentation that ended on a panic left its place among the
     /// threads of its queue, woken for nothing ever after. Its place goes with it.
     #[test]
@@ -1764,7 +1828,13 @@ mod tests {
         assert_eq!(bench.handoff.post(1, SMALL), Ok(()));
         bench.update();
         assert!(until(|| wait.threads_count() == 0), "left on the panic");
-        assert!(bench.handoff.finish().is_err(), "ended on a panic");
+        assert!(
+            bench
+                .handoff
+                .finish(Instant::now() + TEST_WAIT_LIMIT)
+                .is_err(),
+            "ended on a panic"
+        );
     }
 
     /// A hand-off whose screen refuses every submission, as a queue held for ever, its wait
@@ -1861,7 +1931,12 @@ mod tests {
         let wait = Arc::new(TokenWait::new(TEST_WAIT_LIMIT));
         let bench = waiting_for_ever(&wait);
         let began = Instant::now();
-        assert!(bench.handoff.finish().is_ok());
+        assert!(
+            bench
+                .handoff
+                .finish(Instant::now() + TEST_WAIT_LIMIT)
+                .is_ok()
+        );
         let took = began.elapsed();
         assert!(took < WOKEN_WITHIN, "the end waited {took:?}");
         assert_eq!(wait.waiting(), 0);

@@ -164,6 +164,7 @@ fn track_with(registry: &Registry, id: TrackId, max_players: u32) -> Outcome<Tra
         commands,
         history: HistoryStore::new(HistoryBounds {
             max_steps: 1000,
+            max_slices: crate::settings::defaults::HISTORY_MAX_SLICES,
             max_bytes: 1 << 20,
         }),
         limits,
@@ -529,6 +530,49 @@ fn two_changes_of_a_step_apply_in_one_order() -> Outcome {
     // The same order in both worlds, `(at, call)`: the same players for the same calls.
     assert_eq!(order(&heard.told), [(3, Some(1)), (5, Some(2))]);
     assert_eq!(order(&also.told), order(&heard.told));
+    Ok(())
+}
+
+/// The numbers of the changes one source dates, `given` in this order, in the order they apply;
+/// with the passes that put numbers started again after the last ones.
+#[cfg(feature = "paired-tracks")]
+fn order_applied(given: &[u32]) -> Outcome<(Vec<u32>, u64)> {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    for &seq in given {
+        let source = crate::ids::SourceId::live(7);
+        let dated = DatedPlayerChange {
+            call: InvocationId { source, seq },
+            change: PlayerChange::Add,
+            at: TickIndex(1),
+            answered_by: TrackId::MAIN,
+        };
+        registry.date_player_change(TrackId::MAIN, &[TrackId::MAIN], dated)?;
+    }
+    let group = [TrackId::MAIN];
+    let mut heard = GroupHook::new(&registry, &group, (TickIndex(1), TrackId::MAIN));
+    let before = crate::probe::counted(crate::probe::Probe::RestartPass);
+    for _ in 0..2 {
+        track.step_with(&registry, Some(&mut heard));
+    }
+    let passes = crate::probe::counted(crate::probe::Probe::RestartPass) - before;
+    let applied = heard
+        .told
+        .iter()
+        .map(|(dated, ..)| dated.call.seq)
+        .collect();
+    Ok((applied, passes))
+}
+
+/// Fault posed: the changes of a source sorted by the value of their numbers → the change after
+/// the last number applies first, and takes the player of the one before it.
+#[cfg(feature = "paired-tracks")]
+#[test]
+fn changes_past_the_last_number_apply_after_it() -> Outcome {
+    let given = [u32::MAX - 1, u32::MAX, 0, 1];
+    assert_eq!(order_applied(&given)?, (given.to_vec(), 1));
+    // Numbers that cannot have started again: sorted alone, no pass after.
+    assert_eq!(order_applied(&[3, 1, 2])?, (vec![1, 2, 3], 0));
     Ok(())
 }
 

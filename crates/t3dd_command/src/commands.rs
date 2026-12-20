@@ -7,8 +7,8 @@
 /// The commands and topics of the foundation this crate owns.
 pub use declared::SET as CORE_SET;
 pub(crate) use declared::{
-    COUNTER_MAX, NAME_ARG_MAX_BYTES, NODE1_READS, PATH_ARG_MAX_BYTES, ScriptArgs, TRACK_ARG_MAX,
-    event_page, track_of,
+    COUNTER_MAX, GestureArgs, HistoryArgs, NAME_ARG_MAX_BYTES, NODE1_READS, PATH_ARG_MAX_BYTES,
+    ScriptArgs, TRACK_ARG_MAX, event_page, track_of,
 };
 /// The results the tests of the crate read.
 #[cfg(test)]
@@ -80,7 +80,9 @@ mod declared {
     use crate::decl::{Applied, CommandDecl, HandlerResult, JobStep, Plan};
     use crate::envelope::Status;
     use crate::error::{CommandError, built};
-    use crate::history::{OpenDocuments, UndoRequest, selective_blocked, unknown_document};
+    use crate::history::{
+        HistoryFailed, OpenDocuments, UndoRequest, selective_blocked, unknown_document,
+    };
     use crate::ids::{DocumentId, JobId, StepNumber};
     use crate::persist::{self, StoragePath};
     use crate::play::{PlayerKnown, PlayerTable};
@@ -917,12 +919,12 @@ mod declared {
         (from, limit): (u64, usize),
         page: &mut CallList,
     ) {
-        let mut next = None;
+        let mut end = crate::record::PageEnd::after(from);
         let read = source.starts.read_after_while(from, |number, start| {
             if page.calls.len() >= limit {
-                return core::ops::ControlFlow::Break(());
+                return end.stop();
             }
-            next = Some(number);
+            end.read(number);
             if track.is_none_or(|track| track.to_raw() == start.track) {
                 page.calls.push(CallEntry {
                     invocation: start.invocation(source.id()).to_string(),
@@ -941,10 +943,7 @@ mod declared {
             }
             core::ops::ControlFlow::Continue(())
         });
-        // No start visited: past what the read passed (never before `from`, the starts lost
-        // included), so that the next page does not count them again.
-        page.next = next.unwrap_or(read.last);
-        page.missed = read.missed;
+        (page.next, page.missed) = end.end(&read);
     }
 
     /// A script, given whole or named by its path, as `script.run` takes it.
@@ -1568,6 +1567,10 @@ mod declared {
         // equality, one connection alone may take every place of a topic. Checked before the
         // topics are resolved, so a refusal costs one atomic read.
         let most = LiveSettings::get(&registry.live.event_max_source_subscriptions);
+        if source.subscriptions.len() >= usize::try_from(most).unwrap_or(usize::MAX) {
+            // One the host ended itself (`Registry::unsubscribe`) no longer counts.
+            registry.keep_subscribed(&mut source.subscriptions);
+        }
         let held = u64::try_from(source.subscriptions.len()).unwrap_or(u64::MAX);
         if held >= u64::from(most) {
             return Err(CommandError::new(
@@ -1576,60 +1579,55 @@ mod declared {
             ));
         }
         let topics = topics_of(registry, &args.topics)?;
-        let subscription = registry.subscribe(source.id(), &topics).ok_or_else(|| {
-            // Its reason, read on the refusal only: a ring of no place, or the topic full.
-            let ring = LiveSettings::get(&registry.live.event_ring_capacity);
-            if crate::registry::capacity(ring).is_none() {
-                return built(
+        let life = std::sync::Arc::clone(source.life.get_or_insert_default());
+        let subscription = registry
+            .subscribe_as(source.id(), Some(&life), &topics)
+            .inspect_err(|_| {
+                #[cfg(test)]
+                crate::boundary::test_pause(&crate::boundary::AFTER_SUBSCRIPTION_REFUSED);
+            })
+            .map_err(|refusal| match refusal {
+                crate::events::SubscribeRefusal::NoRing { capacity } => built(
                     codes::UNAVAILABLE,
                     crate::settings::out_of_range_text(
                         "event.ring_capacity",
-                        ring,
+                        capacity,
                         crate::settings::bounds::EVENT_RING_CAPACITY_LEAST,
                         crate::settings::bounds::EVENT_RING_CAPACITY_MOST,
                     ),
-                );
-            }
-            // The topic full, the setting and its value, in the text and in the details, as the
-            // bound of a connection gives them: a surface names what refused (MCP, `-32602`).
-            let most = LiveSettings::get(&registry.live.event_max_subscriptions);
-            topic_full(registry, &topics, most)
-        })?;
+                ),
+                crate::events::SubscribeRefusal::Full { topic, max } => {
+                    topic_full(registry, topic, max)
+                }
+                crate::events::SubscribeRefusal::Unknown => crate::gate::internal(),
+            })?;
         source.subscriptions.push(subscription);
         out.subscription = subscription.0;
         Ok(Applied::Done)
     }
 
-    /// The refusal of a subscription one of whose `topics` holds `most` subscriptions already
-    /// (`event.max_subscriptions`): the topic found full, named in the text and in the details
-    /// (`topic`) with the setting and its value; built on the refusal only, off the frame. A
-    /// place given back between the refusal and this look leaves none full: no topic is named
-    /// then (the text says one was full), never one that was not.
-    fn topic_full(
-        registry: &Registry,
-        topics: &[crate::events::TopicId],
-        most: u32,
-    ) -> CommandError {
-        let full = topics
-            .iter()
-            .filter_map(|topic| registry.topic_decl(*topic))
-            .find(|(_, held)| *held >= most)
-            .map(|(decl, _)| decl.name);
-        let setting = "event.max_subscriptions";
-        let mut details = vec![
-            ("setting", t3dd_base::BuiltDetail::Text(setting.to_owned())),
-            ("most", t3dd_base::BuiltDetail::Unsigned(u64::from(most))),
-        ];
-        let text = match full {
-            Some(full) => {
-                details.push(("topic", t3dd_base::BuiltDetail::Text(full.to_owned())));
-                format!("the topic {full} holds {most} subscriptions, the most {setting} allows")
-            }
-            None => format!(
-                "a topic asked was full, at {most} subscriptions, the most {setting} allows"
-            ),
+    /// The refusal of a subscription to `topic`, found with `most` subscriptions already, the most
+    /// the setting `event.max_subscriptions` allowed then: the topic, the setting and its value in
+    /// the text and in the details, as the bound of a connection gives them, so that a surface
+    /// names what refused (MCP, `-32602`). Built on the refusal only, off the frame.
+    fn topic_full(registry: &Registry, topic: crate::events::TopicId, most: u32) -> CommandError {
+        let Some((decl, _)) = registry.topic_decl(topic) else {
+            return crate::gate::internal();
         };
-        CommandError::built(codes::LIMIT_EXCEEDED, &crate::error::BUILT, text, details)
+        let setting = "event.max_subscriptions";
+        CommandError::built(
+            codes::LIMIT_EXCEEDED,
+            &crate::error::BUILT,
+            format!(
+                "the topic {} holds {most} subscriptions, the most {setting} allows",
+                decl.name
+            ),
+            vec![
+                ("setting", t3dd_base::BuiltDetail::Text(setting.to_owned())),
+                ("most", t3dd_base::BuiltDetail::Unsigned(u64::from(most))),
+                ("topic", t3dd_base::BuiltDetail::Text(decl.name.to_owned())),
+            ],
+        )
     }
 
     /// What `event.subscribe` would change. The plan refuses a subscription of no topic, as the
@@ -1992,41 +1990,56 @@ mod declared {
         Ok(Applied::Done)
     }
 
+    /// What a command of the history does to its document.
+    type HistoryAct = fn(
+        &mut crate::history::HistoryStore,
+        DocumentId,
+        &HistoryArgs,
+        &mut OpenDocuments,
+        t3dd_base::TickIndex,
+    ) -> Result<crate::history::HistoryOutcome, Box<HistoryFailed>>;
+
     fn history_edit(
         args: &HistoryArgs,
         page: &mut HistoryPage,
         ctx: &mut EditCtx<'_>,
         nothing: t3dd_base::ErrorCode,
-        act: fn(
-            &mut crate::history::HistoryStore,
-            DocumentId,
-            &HistoryArgs,
-            &mut OpenDocuments,
-            t3dd_base::TickIndex,
-        ) -> Result<crate::history::HistoryOutcome, CommandError>,
+        act: HistoryAct,
     ) -> HandlerResult {
         let document = document_of(&args.document)?;
         let tick = ctx.site.tick;
         let EditCtx { world, steps, .. } = ctx;
         let store = steps.store().ok_or_else(unknown_document)?;
-        let outcome =
+        let invocation = ctx.scope.invocation;
+        let (outcome, changed) =
             crate::context::with_resource_mut::<OpenDocuments, _>(&mut **world, |documents| {
-                act(store, document, args, documents, tick)
-            })??;
+                let outcome = act(store, document, args, documents, tick)
+                    .map_err(|failed| store.give_up(invocation, failed));
+                if outcome.as_ref().is_ok_and(|done| done.unfinished) {
+                    store.claim_cut(invocation);
+                }
+                // The documents it changed, each at its own revision; none while it goes on.
+                let changed = match &outcome {
+                    Ok(done) if done.unfinished => Vec::new(),
+                    Ok(done) => documents.revisions_of(&done.steps),
+                    Err(failed) => documents.revisions_of(&failed.changed()),
+                };
+                (outcome, changed)
+            })?;
+        ctx.site
+            .registry
+            .history_changed(ctx.site.track, tick, invocation, &changed);
+        let outcome = outcome.map_err(|failed| failed.said())?;
         if outcome.unfinished {
             // An entry goes on over several boundaries: the call runs again at the next one,
             // still one step; its result is written by the run that ends it.
             ctx.again();
             return Ok(Applied::Done);
         }
-        if !outcome.steps.is_empty() {
-            ctx.site.registry.history_changed(
-                ctx.site.track,
-                tick,
-                ctx.scope.invocation,
-                &outcome.steps,
-                outcome.revision,
-            );
+        if let Some(trimmed) = &outcome.trimmed {
+            ctx.site
+                .registry
+                .history_trimmed(ctx.site.track, tick, ctx.scope.invocation, trimmed);
         }
         page.revision = outcome.revision.0;
         page.bytes = outcome.bytes;
@@ -2142,7 +2155,7 @@ mod declared {
             out,
             ctx,
             codes::NOTHING_TO_CLEAR,
-            |store, document, _, _, _| store.clear(document),
+            |store, document, _, _, _| Ok(store.clear(document)?),
         )
     }
     /// What `history.clear` would change.
@@ -2168,7 +2181,7 @@ mod declared {
             out,
             ctx,
             codes::NOTHING_TO_RESTORE,
-            |store, document, _, _, _| store.restore(document),
+            |store, document, _, _, _| Ok(store.restore(document)?),
         )
     }
     /// What `history.restore` would change.

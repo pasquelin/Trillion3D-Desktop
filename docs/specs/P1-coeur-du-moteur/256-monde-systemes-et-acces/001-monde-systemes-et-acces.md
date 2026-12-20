@@ -1,7 +1,7 @@
 # 256 — `ecs-L6`
 
 - **Famille** : P1
-- **État** : PAS FAIT
+- **État** : FUSIONNÉ, par `ecs-L6a`, `ecs-L6b` et `ecs-L6c`
 - **Ce que c'est** : §1.4, §1.5, §2.2, §2.3, §3.1, §5.4
 
 ## La ligne du plan, telle qu'écrite

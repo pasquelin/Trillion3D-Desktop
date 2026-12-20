@@ -75,10 +75,6 @@ const STEPS: u64 = 10_000;
 /// Fixed (test): the steps between two fingerprints of a run, the interval of the design (§12).
 const FINGERPRINT_EVERY: u64 = 100;
 
-/// Fixed (test): the number of the replay, a number of a host: never 0, below the numbers
-/// `script.run` draws, so that the answers of its calls come back to the host that drives it.
-const REPLAY_RUN: u32 = 1;
-
 /// Fixed (test): the births of a step: a swarm small enough to be fingerprinted often, whose
 /// movers each carry thousands of steps of their past.
 const SPAWN_PER_STEP: &str = "--set=demo.spawn_per_step=4";
@@ -601,6 +597,14 @@ fn script() -> Script {
     Script::parse(SCRIPT).unwrap_or_else(|error| panic!("the script of the example reads: {error}"))
 }
 
+/// The number of a replay the test drives, the registry's to give: never 0, nor that of a source
+/// or of a replay of `script.run`, so that the answers of its calls come back to the test.
+fn replay_number(registry: &Registry) -> u32 {
+    registry
+        .take_source_number()
+        .unwrap_or_else(|| panic!("the registry has a number left for the replay"))
+}
+
 /// The script of the example played in the clock mode `mode`, `prints` its fingerprints, paused
 /// by hand once its system saw the step `by_hand`, when given.
 fn replayed(mode: &str, prints: Prints, by_hand: Option<u64>) -> Replayed {
@@ -650,7 +654,7 @@ fn replayed_among(
         registry: Arc::clone(&registry),
         run: ScriptRun::new(
             script,
-            REPLAY_RUN,
+            replay_number(&registry),
             Grants::interface().grant_all(),
             STOP_ON_ERROR,
         ),
@@ -1082,7 +1086,7 @@ fn lockstep_run(images: u64, workers: &str, seed: u64, more: &[&str]) -> Lockste
         registry: Arc::clone(&registry),
         run: ScriptRun::new(
             script,
-            REPLAY_RUN,
+            replay_number(&registry),
             Grants::interface().grant_all(),
             STOP_ON_ERROR,
         ),

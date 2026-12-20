@@ -1176,7 +1176,11 @@ fn the_record_and_the_answer_of_a_call_count_in_the_budget() -> Outcome {
     assert_eq!(report.deferred_by_budget, 1, "the second waits");
     assert_eq!(track.world.value, 1);
     assert_eq!(registry.counters.slow_commands.load(Ordering::Relaxed), 0);
-    track.step(&registry);
+    // Its read goes to the end of the queue, the second held before it: no look more at its end.
+    let looked = counted_during(Probe::LeftLook, || {
+        track.step(&registry);
+    });
+    assert_eq!(looked, 0, "the queue was read to its end");
     assert_eq!(track.world.value, 2);
     Ok(())
 }
@@ -1219,29 +1223,40 @@ impl crate::play::BoundaryHook for SlowChangeHook<'_> {
     }
 }
 
-/// Queues `demo.set` then `play.player.add`, and runs one boundary of `track` with `hook`:
-/// the reads of the clock, and the envelope of the change of players.
-fn set_then_add_player(
+/// Queues `play.player.add`: its invocation.
+fn queue_add_player(
+    registry: &Registry,
+    source: &mut CallSource,
+) -> Outcome<crate::ids::InvocationId> {
+    match registry.call(source, CallRequest::json("play.player.add", "{}")) {
+        CallTicket::Queued(invocation) => Ok(invocation),
+        CallTicket::Ready(_) => Err("a change of players waits for a boundary".into()),
+    }
+}
+
+/// Runs one boundary of `track` with `hook`, which applies `calls` calls: the reads of the clock.
+fn clock_reads_of(
     registry: &Registry,
     track: &mut Track,
+    calls: u32,
     hook: Option<&mut dyn crate::play::BoundaryHook>,
-) -> Outcome<(u64, Box<Envelope>)> {
-    let mut source = interface();
-    queue_set(registry, &mut source, 1)?;
-    let CallTicket::Queued(invocation) =
-        registry.call(&mut source, CallRequest::json("play.player.add", "{}"))
-    else {
-        return Err("a change of players waits for a boundary".into());
-    };
+) -> Outcome<u64> {
     let mut report = None;
     let read = counted_during(Probe::BoundaryClock, || {
         report = Some(track.step_with(registry, hook));
     });
-    assert_eq!(report.ok_or("a boundary ran")?.applied, 2);
-    let added = KeptAnswers::default()
+    assert_eq!(report.ok_or("a boundary ran")?.applied, calls);
+    Ok(read)
+}
+
+/// The answer of `invocation`, the one taken out now.
+fn answered_to(
+    registry: &Registry,
+    invocation: crate::ids::InvocationId,
+) -> Outcome<Box<Envelope>> {
+    KeptAnswers::default()
         .take(registry, invocation)
-        .ok_or("the change of players is answered")?;
-    Ok((read, added))
+        .ok_or_else(|| "the change of players is answered".into())
 }
 
 #[test]
@@ -1256,17 +1271,38 @@ fn the_time_of_the_hook_of_a_change_of_players_is_not_the_call_s() -> Outcome {
         step_ns: step * 3,
         ..track.budget
     };
+    let mut source = interface();
     // Without a hook, the change of players is judged at the end of the call before it.
-    let (unhooked, added) = set_then_add_player(&registry, &mut track, None)?;
+    queue_set(&registry, &mut source, 1)?;
+    let second = queue_add_player(&registry, &mut source)?;
+    clock_reads_of(&registry, &mut track, 2, None)?;
+    let added = answered_to(&registry, second)?;
     assert_eq!(added.status, Status::Done, "{added:?}");
-    // A hook that takes ten steps: the call is timed again from after it.
+    // Alone, without a hook: the reads of a boundary of one call.
+    let alone = queue_add_player(&registry, &mut source)?;
+    let unhooked = clock_reads_of(&registry, &mut track, 1, None)?;
+    let added = answered_to(&registry, alone)?;
+    assert_eq!(added.status, Status::Done, "{added:?}");
+    // A hook that takes ten steps: the call is timed from after it.
     let mut hook = SlowChangeHook {
         registry: &registry,
         advance_ns: step * 10,
         asked: 0,
     };
-    let (hooked, added) = set_then_add_player(&registry, &mut track, Some(&mut hook))?;
-    assert_eq!(hook.asked, 1);
+    queue_set(&registry, &mut source, 2)?;
+    let invocation = queue_add_player(&registry, &mut source)?;
+    // After another call, the budget the hook spent leaves the change to the next boundary,
+    // counted, its call nowhere applied.
+    let report = track.step_with(&registry, Some(&mut hook));
+    assert_eq!((report.applied, report.deferred_by_budget), (1, 1));
+    assert_eq!(
+        registry.counters.deferred_by_budget.load(Ordering::Relaxed),
+        1
+    );
+    // The first of the next boundary, it applies whatever the time of the hook, asked again.
+    let hooked = clock_reads_of(&registry, &mut track, 1, Some(&mut hook))?;
+    let added = answered_to(&registry, invocation)?;
+    assert_eq!(hook.asked, 2);
     assert_eq!(added.status, Status::Done, "{added:?}");
     assert!(
         !added
@@ -1276,7 +1312,7 @@ fn the_time_of_the_hook_of_a_change_of_players_is_not_the_call_s() -> Outcome {
         "the time of the hook counted for the call: {added:?}"
     );
     assert_eq!(registry.counters.slow_commands.load(Ordering::Relaxed), 0);
-    assert_eq!(hooked, unhooked + 1, "one read more, after the hook");
+    assert_eq!(hooked, unhooked, "one read at its start, after the hook");
     Ok(())
 }
 

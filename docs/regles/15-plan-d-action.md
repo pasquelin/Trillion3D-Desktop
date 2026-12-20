@@ -1,7 +1,7 @@
 # Plan d'action
 
 > Comment on va du dépôt préparé au moteur. Ce plan applique `docs/regles/00-brief.md` et les
-> décisions de `docs/regles/13-decisions.md`. L'état courant est dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md`.
+> décisions des specs (« Choix du mainteneur »). L'état courant est dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md`.
 
 ## Ligne de conduite
 
@@ -170,7 +170,7 @@ La préparation a livré, sans une ligne de logique :
 
 | Livré | Où |
 |-------|-----|
-| Le brief, ses amendements, les décisions et questions ouvertes | `docs/regles/00-brief.md`, `docs/regles/13-decisions.md` |
+| Le brief et les décisions du mainteneur | `docs/regles/00-brief.md`, « Choix du mainteneur » des specs |
 | Les règles : cycle, défauts, techniques, stack, critères, lecture, conventions et code propre, machine, pilotage, réglages, Trillion3D | `docs/regles/` |
 | Les gabarits : spec, design, rapport, banc | `docs/regles/gabarits/` |
 | 27 specs de lecture de l'app de référence, au statut BROUILLON, relues et corrigées par agents | `docs/specs/` |

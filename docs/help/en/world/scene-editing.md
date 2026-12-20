@@ -62,6 +62,23 @@ them the oldest steps leave, and the answer of the command that caused it says s
 history drops a step that kept a removed subtree, the buffers of that subtree go back to the
 document for its next removal.
 
+The undo of a very large edit goes on over several steps of the engine, a slice at each. The calls
+that name the document, or any document of the group being undone, wait until it ends, then run in
+their order. A batch that waits holds every document its steps name, and a gesture that waits to
+close holds the next edits of its caller; other calls on other documents do not wait. The undo takes
+at most `history.max_slices` slices (100 000 by default):
+an undo that still goes on after them fails with `history.step_failed` and the document is free
+again. The slices already done stay: the document is halfway through that undo, and no longer counts
+as saved. Raise the setting and call `history.undo` again: it starts over and goes to its end. Then
+`history.redo` brings back the document as it was before the undo. The same holds for a redo.
+
+`history.undo {document, group}` undoes a batch or a gesture in every document it touched. When a
+step fails there, or in an undo with `cascade`, the steps undone before it stay undone. The error
+names each document already undone and how far; `history.changed` says the same documents, and the
+one left halfway, each once. Call it again to undo what is left, or `history.redo` to put a step
+back. A newer step on one of the documents refuses the group (`history.selective_undo_blocked`): undo
+that step first.
+
 Not available yet: the world of the edit track follows an undo or a redo at the next edit of
 that document, not at once.
 

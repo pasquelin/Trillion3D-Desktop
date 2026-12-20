@@ -170,6 +170,7 @@ fn field(rank: u32) -> Outcome<FieldPath> {
 /// The bounds of the histories of the tests: far above what they keep.
 const BOUNDS: HistoryBounds = HistoryBounds {
     max_steps: 1_000,
+    max_slices: t3dd_command::settings::defaults::HISTORY_MAX_SLICES,
     max_bytes: 64 << 20,
 };
 
@@ -653,6 +654,7 @@ impl Bench {
 fn history_trim_is_announced() -> Outcome {
     let mut bench = Bench::new(HistoryBounds {
         max_steps: 2,
+        max_slices: t3dd_command::settings::defaults::HISTORY_MAX_SLICES,
         max_bytes: 64 << 20,
     })?;
     let key = bench.placement_key()?;

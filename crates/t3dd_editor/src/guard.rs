@@ -711,7 +711,7 @@ fn the_third_guard_fails_on_a_file_it_cannot_read() {
 
 /// The files whose texts are not the words of the window, each with its reason: the guard of the
 /// texts shown reads every other source of the editor.
-const TEXTS_ASIDE: [(&str, &str); 11] = [
+const TEXTS_ASIDE: [(&str, &str); 12] = [
     (
         "command/scene_tests.rs",
         "the tests of the commands of the scene: what they look for in the world",
@@ -750,6 +750,10 @@ const TEXTS_ASIDE: [(&str, &str); 11] = [
         "the tests of the programs of the test images: the scripts of shell they write",
     ),
     (
+        "rescue/tests.rs",
+        "the tests of the rescue copies: the texts of the files they write and read",
+    ),
+    (
         "scene_file/tests.rs",
         "the tests of the files of the scenes: the texts of the files they write and read",
     ),
@@ -760,7 +764,7 @@ const TEST_MODULES: [&str; 2] = ["#[cfg(test)]\nmod ", "#[cfg(all(test"];
 
 /// The texts that go to the terminal or to the journal of the events by a name a function gives
 /// them, never to the window, each with where it goes.
-const TEXTS_NOT_SHOWN: [(&str, &str); 21] = [
+const TEXTS_NOT_SHOWN: [(&str, &str); 30] = [
     (
         "trillion3d-editor-recent-projects 1",
         "a file: the first line of the file of the projects opened, what it is and its version",
@@ -838,6 +842,42 @@ const TEXTS_NOT_SHOWN: [(&str, &str); 21] = [
     (
         "closed without waiting for it",
         "the terminal and the journal: a saving not written as the editor closes",
+    ),
+    (
+        "the thread of presentation did not end in time: the graphics card is silent",
+        "the terminal and the journal: a window whose display did not end",
+    ),
+    (
+        "the disk did not answer in time (editor.scene_file.close_wait_most_ms)",
+        "the terminal and the journal: a saving not finished as the editor closes",
+    ),
+    (
+        "the disk did not answer in time",
+        "the terminal and the journal: a file not finished as the editor closes",
+    ),
+    (
+        "the scene of the rescue copy is shown, not saved",
+        "the plan of a command, read by who calls it",
+    ),
+    (
+        "the rescue copy is removed",
+        "the plan of a command, read by who calls it",
+    ),
+    (
+        "trillion3d-editor-rescue 1",
+        "a file: the first line of a rescue copy, what it is and its version",
+    ),
+    (
+        "it is cut",
+        "the terminal and the log: why a rescue copy does not read",
+    ),
+    (
+        "id = ",
+        "a file: how the line of the identity of a document begins",
+    ),
+    (
+        "editor.scene_file.rescue_wait_most_ms, editor.scene_file.close_wait_most_ms",
+        "the names of two settings, in no language",
     ),
 ];
 

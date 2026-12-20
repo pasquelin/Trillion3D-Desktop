@@ -20,6 +20,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 use t3dd_base::StableId;
 use t3dd_command::persist::{PersistOptions, replace_files};
@@ -276,8 +277,20 @@ impl SceneKeeper {
         }
         let text =
             String::from_utf8(bytes).map_err(|error| format!("{}: {error}", path.display()))?;
-        let (document, remarks) = parse(&self.types, &self.migrations, &mut self.reader, &text)
-            .map_err(|why| format!("{}: {why}", path.display()))?;
+        self.read_text(&text)
+            .map_err(|why| format!("{}: {why}", path.display()))
+    }
+
+    /// Reads the rescue copy at `copy` as [`Self::read_file`] reads the file of a scene.
+    fn read_rescue(&mut self, copy: &Path, most_bytes: u64) -> Result<ReadScene, String> {
+        let text = crate::rescue::text_of(copy, most_bytes)?;
+        self.read_text(&text)
+            .map_err(|why| format!("{}: {why}", copy.display()))
+    }
+
+    /// Reads the text `text` of a scene, as [`Self::read_file`] says.
+    fn read_text(&mut self, text: &str) -> Result<ReadScene, String> {
+        let (document, remarks) = parse(&self.types, &self.migrations, &mut self.reader, text)?;
         let mut read = ReadScene {
             shown: Vec::new(),
             unnamed: Vec::new(),
@@ -307,11 +320,16 @@ impl SceneKeeper {
         Ok(read)
     }
 
-    /// Makes `read`, read from `file`, the keeper's document (its entities taken already, to make
-    /// its world): the names given in them, the remarks of the reading and the boxes it counts.
-    pub(crate) fn adopt(&mut self, read: ReadScene, file: &Path) -> (GivenNames, usize, u32) {
+    /// Makes `read`, the scene of `file` (none: a rescue copy of a scene never saved), the keeper's
+    /// document (its entities taken already, to make its world): the names given in them, the
+    /// remarks of the reading and the boxes it counts.
+    pub(crate) fn adopt(
+        &mut self,
+        read: ReadScene,
+        file: Option<&Path>,
+    ) -> (GivenNames, usize, u32) {
         self.document = Some(read.document);
-        self.file = Some(file.to_path_buf());
+        self.file = file.map(Path::to_path_buf);
         self.shown = read.shown;
         self.unnamed = read.unnamed;
         (read.names, read.remarks, read.made)
@@ -326,7 +344,7 @@ impl SceneKeeper {
     ) -> Result<(Vec<EntityValues>, GivenNames, usize), String> {
         let mut read = self.read_file(path, most_bytes)?;
         let entities = std::mem::take(&mut read.entities);
-        let (names, remarks, _) = self.adopt(read, path);
+        let (names, remarks, _) = self.adopt(read, Some(path));
         Ok((entities, names, remarks))
     }
 
@@ -542,9 +560,38 @@ impl SceneKeeper {
         }
         if let Some((file, most_bytes)) = opened_from {
             let read = self.read_file(file, *most_bytes)?;
-            self.adopt(read, file);
+            self.adopt(read, Some(file));
         }
         Ok(())
+    }
+
+    /// Writes the rescue copy `ask`: the document held, or read first from the copy restored or
+    /// from the file of the scene, with the entities put into it. A file that can no longer be
+    /// read holds back no copy: it is then made of what the editor shows alone, and why is
+    /// answered.
+    fn rescue(&mut self, ask: RescueJob) -> Rescued {
+        let recovered = match (&ask.restored, &ask.opened_from) {
+            (Some((copy, most_bytes)), _) if self.document.is_none() => {
+                self.read_rescue(copy, *most_bytes).map(|read| {
+                    self.adopt(read, ask.file.as_deref());
+                })
+            }
+            (_, opened_from) => self.recover(opened_from.as_ref()),
+        };
+        let objects: Vec<SceneObject> = ask
+            .values
+            .into_iter()
+            .map(|values| SceneObject::named(values, &ask.given))
+            .collect();
+        let written = self.apply(&objects, ask.key).and_then(|()| {
+            let of = (ask.project.as_path(), ask.file.as_deref());
+            crate::rescue::write(&ask.copy, of, self.text()?)
+        });
+        Rescued {
+            copy: ask.copy,
+            partial: recovered.err(),
+            written,
+        }
     }
 }
 
@@ -574,7 +621,7 @@ fn parse(
 /// renamed over it, its folder synced (when `durable`); a temporary a writing cut short left
 /// beside it is taken away first. Never a file half written: cut anywhere, the file holds what it
 /// held, or what is written.
-fn write_whole(path: &Path, bytes: &[u8], durable: bool) -> Result<(), String> {
+pub(crate) fn write_whole(path: &Path, bytes: &[u8], durable: bool) -> Result<(), String> {
     write_with(path, bytes, &persist_options(durable))
 }
 
@@ -635,6 +682,8 @@ pub(crate) enum Job {
         forgetting: bool,
         /// The folder of the project the file must lie in, its links followed; none: any path.
         project: Option<PathBuf>,
+        /// The rescue copy read in place of the file, which stays the scene's; none: the file.
+        rescue: Option<PathBuf>,
     },
     /// Write the saving `id`: the entities `values` named with the names `given`, as they stood at
     /// the point `point` of the history, into the file at `path`, synced when `durable`; `key`, the
@@ -657,6 +706,43 @@ pub(crate) enum Job {
     /// Forget the document held, that of a scene read and never shown: the next saving reads its
     /// file first (`opened_from`). Nothing is answered.
     Forget,
+    /// Write the rescue copy of the scene, as the editor closes on a failure.
+    Rescue(Box<RescueJob>),
+    /// Look for a rescue copy of the project `project` in `folder`, of `most_bytes` of scene.
+    FindRescue {
+        folder: PathBuf,
+        project: PathBuf,
+        most_bytes: u64,
+    },
+    /// Remove a rescue copy restored and saved, or refused.
+    RemoveRescue(Box<crate::rescue::Offer>),
+    /// Let a rescue copy go, kept for another editor: its lock is a file too. Nothing is answered.
+    ReleaseRescue(Box<crate::rescue::Offer>),
+}
+
+/// A rescue copy to write: where, the entities of the scene and the names given, the identity of a
+/// document made for it, its project, the file of the scene and what the document is read from.
+pub(crate) struct RescueJob {
+    pub(crate) copy: PathBuf,
+    pub(crate) values: Vec<EntityValues>,
+    pub(crate) given: Vec<String>,
+    pub(crate) key: StableId,
+    pub(crate) project: PathBuf,
+    pub(crate) file: Option<PathBuf>,
+    /// The file the document is read from, and the most bytes it is read with: not `file`, when the
+    /// saving that names it did not finish.
+    pub(crate) opened_from: Option<(PathBuf, u64)>,
+    /// The copy the scene was restored from, read in place of that file.
+    pub(crate) restored: Option<(PathBuf, u64)>,
+}
+
+/// What came of a rescue copy: its file, why it lacks what the editor does not show, if it does,
+/// and whether it is written.
+#[derive(Debug)]
+pub(crate) struct Rescued {
+    pub(crate) copy: PathBuf,
+    pub(crate) partial: Option<String>,
+    pub(crate) written: Result<(), String>,
 }
 
 impl Job {
@@ -664,7 +750,7 @@ impl Job {
     pub(crate) fn saving(&self) -> Option<(u64, &Path)> {
         match self {
             Self::Save { id, path, .. } => Some((*id, path)),
-            Self::Open { .. } | Self::Forget => None,
+            _ => None,
         }
     }
 
@@ -675,7 +761,7 @@ impl Job {
             Self::Open {
                 path, forgetting, ..
             } => Some((path.clone(), *forgetting)),
-            Self::Save { .. } | Self::Forget => None,
+            _ => None,
         }
     }
 
@@ -694,6 +780,8 @@ pub(crate) enum Answer {
     Opened {
         path: Option<PathBuf>,
         forgetting: bool,
+        /// Whether it was read from its rescue copy: no file holds it as it stands.
+        rescued: bool,
         opened: Result<Box<Opened>, String>,
     },
     /// The saving `id` written at `path`, as the scene stood at `point`, or why not.
@@ -703,6 +791,12 @@ pub(crate) enum Answer {
         point: Point,
         written: Result<(), String>,
     },
+    /// What came of the rescue copy asked.
+    Rescued(Rescued),
+    /// What the search for a rescue copy found.
+    RescueFound(Box<crate::rescue::Found>),
+    /// Whether a rescue copy is removed, else why not.
+    RescueRemoved(Result<(), String>),
 }
 
 /// The thread that reads and writes the files of the scenes, off the images, one job after the
@@ -800,24 +894,57 @@ impl SceneFiles {
         crate::answering::answer_of(&self.answers)
     }
 
-    /// Lets go of the thread, once the savings it was given are written or refused, or at once when
-    /// the close `waits` for none: the answers it gave, in their order. A saving given and not
-    /// answered is lost (a panic), or not waited for.
-    pub(crate) fn end(mut self, waits: bool) -> Vec<Answer> {
-        self.let_go(waits);
-        self.answers.try_iter().collect()
+    /// Lets go of the thread, once the savings it was given are written or refused, at `until` at
+    /// the latest, or at once when the close waits for none (no `until`): the answers it gave, in
+    /// their order. A saving given and not answered is lost (a panic), or not waited for. The
+    /// thread is never joined: a disk that answers no more would hold it, and the close, for ever.
+    pub(crate) fn end(mut self, until: Option<Instant>) -> Vec<Answer> {
+        self.shared.closing.store(true, Ordering::SeqCst);
+        self.jobs = None;
+        let mut answers = Vec::new();
+        if let Some(until) = until {
+            while self.shared.savings.load(Ordering::SeqCst) > 0 {
+                // None: the thread ended, or the wait is over.
+                let Some(answer) = self.wait(until) else {
+                    break;
+                };
+                answers.push(answer);
+            }
+        }
+        answers.extend(self.answers.try_iter());
+        self.thread = None;
+        answers
+    }
+
+    /// Lets go of the thread once every job it was given is done, at `until` at the latest: its
+    /// answers, in their order. Never joined, as [`Self::end`].
+    pub(crate) fn done(mut self, until: Instant) -> Vec<Answer> {
+        self.jobs = None;
+        let mut answers = Vec::new();
+        // None: the thread ended, or the wait is over.
+        while let Some(answer) = self.wait(until) {
+            answers.push(answer);
+        }
+        self.thread = None;
+        answers
+    }
+
+    /// The next answer of the thread, waited for until `until`; none past it, or once the thread
+    /// ended.
+    fn wait(&self, until: Instant) -> Option<Answer> {
+        let left = until.saturating_duration_since(Instant::now());
+        self.answers.recv_timeout(left).ok()
     }
 
     /// The thread writes the savings it was given, gives up the openings not begun, then ends.
-    /// It is joined while a saving waits or is under way, so that it reaches the disk, unless the
-    /// close `waits` for none; else it is let go: a reading of a large scene under way never holds
-    /// the close.
-    fn let_go(&mut self, waits: bool) {
+    /// It is joined while a saving waits or is under way, so that it reaches the disk; else it is
+    /// let go: a reading of a large scene under way never holds the close. The close of the editor
+    /// goes by [`Self::end`], which waits no longer than it may.
+    fn let_go(&mut self) {
         self.shared.closing.store(true, Ordering::SeqCst);
         self.jobs = None;
         let thread = self.thread.take();
-        if waits
-            && self.shared.savings.load(Ordering::SeqCst) > 0
+        if self.shared.savings.load(Ordering::SeqCst) > 0
             && let Some(thread) = thread
         {
             let _ = thread.join();
@@ -845,7 +972,7 @@ impl<W: Fn()> Drop for WakeOnPanic<'_, W> {
 
 impl Drop for SceneFiles {
     fn drop(&mut self) {
-        self.let_go(true);
+        self.let_go();
     }
 }
 
@@ -866,21 +993,29 @@ fn run(keeper: &mut SceneKeeper, job: Job) -> Option<Answer> {
             rate_hz,
             forgetting,
             project,
+            rescue,
         } => {
-            let opened = match &path {
-                Some(file) => within_project(file, project.as_deref())
-                    .and_then(|()| keeper.read_file(file, most_bytes))
-                    .and_then(|mut read| {
-                        let entities = std::mem::take(&mut read.entities);
-                        let (swarm, _) = Swarm::carrying(&entities, boxes, Some(rate_hz))?;
-                        let (names, remarks, made) = keeper.adopt(read, file);
-                        Ok(Box::new(Opened {
-                            swarm,
-                            names,
-                            remarks,
-                            made,
-                        }))
-                    }),
+            let rescued = rescue.is_some();
+            let read = match (&rescue, &path) {
+                (Some(copy), _) => Some(keeper.read_rescue(copy, most_bytes)),
+                (None, Some(file)) => Some(
+                    within_project(file, project.as_deref())
+                        .and_then(|()| keeper.read_file(file, most_bytes)),
+                ),
+                (None, None) => None,
+            };
+            let opened = match read {
+                Some(read) => read.and_then(|mut read| {
+                    let entities = std::mem::take(&mut read.entities);
+                    let (swarm, _) = Swarm::carrying(&entities, boxes, Some(rate_hz))?;
+                    let (names, remarks, made) = keeper.adopt(read, path.as_deref());
+                    Ok(Box::new(Opened {
+                        swarm,
+                        names,
+                        remarks,
+                        made,
+                    }))
+                }),
                 None => Swarm::carrying(&EntityValues::example(), boxes, Some(rate_hz)).map(
                     |(swarm, _)| {
                         keeper.begin(key);
@@ -896,6 +1031,7 @@ fn run(keeper: &mut SceneKeeper, job: Job) -> Option<Answer> {
             Answer::Opened {
                 path,
                 forgetting,
+                rescued,
                 opened,
             }
         }
@@ -925,6 +1061,20 @@ fn run(keeper: &mut SceneKeeper, job: Job) -> Option<Answer> {
                 written,
             }
         }
+        Job::Rescue(ask) => Answer::Rescued(keeper.rescue(*ask)),
+        Job::FindRescue {
+            folder,
+            project,
+            most_bytes,
+        } => {
+            let found = crate::rescue::find(&folder, &project, most_bytes);
+            Answer::RescueFound(Box::new(found))
+        }
+        Job::RemoveRescue(offer) => Answer::RescueRemoved(offer.remove()),
+        Job::ReleaseRescue(offer) => {
+            drop(offer);
+            return None;
+        }
     })
 }
 
@@ -934,10 +1084,14 @@ fn refused(job: Job, why: String) -> Option<Answer> {
     Some(match job {
         Job::Forget => return None,
         Job::Open {
-            path, forgetting, ..
+            path,
+            forgetting,
+            rescue,
+            ..
         } => Answer::Opened {
             path,
             forgetting,
+            rescued: rescue.is_some(),
             opened: Err(why),
         },
         Job::Save {
@@ -948,6 +1102,25 @@ fn refused(job: Job, why: String) -> Option<Answer> {
             point,
             written: Err(why),
         },
+        Job::Rescue(ask) => Answer::Rescued(Rescued {
+            copy: ask.copy,
+            partial: None,
+            written: Err(why),
+        }),
+        // Neither needs a keeper.
+        Job::FindRescue {
+            folder,
+            project,
+            most_bytes,
+        } => {
+            let found = crate::rescue::find(&folder, &project, most_bytes);
+            Answer::RescueFound(Box::new(found))
+        }
+        Job::RemoveRescue(offer) => Answer::RescueRemoved(offer.remove()),
+        Job::ReleaseRescue(offer) => {
+            drop(offer);
+            return None;
+        }
     })
 }
 

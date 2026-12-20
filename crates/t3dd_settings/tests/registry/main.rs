@@ -9,6 +9,7 @@ mod imposed;
 mod judged;
 mod kit;
 mod machines;
+mod origin;
 mod resolution;
 mod scopes;
 mod sets;

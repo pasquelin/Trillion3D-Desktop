@@ -225,6 +225,9 @@ of the host (see « From a terminal » below).
 | `editor.scene.save` | File › Save, Cmd+S: the scene into its file; refused for the scene of example, which has none yet (`editor.no_file`): the window then asks for one. Asked while the editor closes, it answers once the file is written, or why it is not (`editor.not_written`) |
 | `editor.scene.save_as` | File › Save the scene as…, Shift+Cmd+S: the system's box, open on the folder of the project, names the file; refused for a file out of the folder of the project (`editor.outside_project`, `..` and links resolved): nothing is written |
 | `editor.scene.get` | nothing of the window: its file, its name, whether it has changes not saved, its entities, the savings not yet written |
+| `editor.rescue.get` | nothing of the window: the rescue copy offered, the file of its scene, whether that file changed since; refused when there is none (`editor.no_rescue`) |
+| `editor.rescue.restore` | Restore, in the question of a rescue copy: its scene is shown with changes not saved, its file written only when you save. Refused without a copy (`editor.no_rescue`), and while the scene shown has changes not saved (`editor.unsaved`) unless `discard` forgets them |
+| `editor.rescue.remove` | Delete the Copy, in the same question: this cannot be undone; refused without a copy (`editor.no_rescue`) |
 
 The keys of a command are written once, in `src/command.rs`: the menus of the system, the tooltips
 and the page of the shortcuts read them there; each row, key and button names its command by the
@@ -303,8 +306,31 @@ measure and are never saved.
   `editor.scene_file.close_notice_ms` (2 seconds by default), or when you quit again, it says that
   it waits for the disk, and asks Wait, Close Without Waiting or Cancel. A change made while it
   waits is never forgotten: the editor asks again before it closes.
+  It waits `editor.scene_file.close_wait_most_ms` at most (30 seconds by default; Wait begins it
+  again), then closes without the disk and writes each saving not finished in its journal of the
+  events. That limit is for the whole close. Its last part, `editor.scene_file.rescue_wait_most_ms`
+  (8 seconds by default, half of the limit at most), is kept for what the editor writes as it ends: the rescue copy, your
+  layout, your shortcuts, the projects opened, the stop of the engine. It follows
+  `engine.stop.user_files_budget_ms` and `editor.engine_host.stop_margin_ms` by itself; if you write
+  it lower than they need, the log says so. Close without waiting waits for that part alone. A
+  graphics card that answers no more never holds the close past the same limit: the journal says
+  it. `editor.present.close_wait_ms` can only make that wait shorter.
+  The file of the scene holds all of what it held, or all of the new scene. A change made
+  after the last saving asked is never dropped: the editor asks about it instead.
+- **Rescue copy**: when the display of the main window fails, the editor must close. If the scene
+  has changes not saved, it first writes a copy of the scene in the folder `rescue`, beside your
+  preferences, never in the project; the file of the scene is not touched. It does the same when it
+  closes before a saving is finished. If the disk finishes that saving after all, the copy is
+  removed and you are not asked.
+  The next time you open
+  the project, it asks: Restore, Delete the Copy or Later. It says so when the file of the scene
+  changed since the copy. A scene restored is marked as changed, and the copy stays until you save
+  it. A damaged copy is never offered: it is put aside, its name ending in `.unread`, and the log
+  says why. An editor killed, or a cut of the power, writes no copy.
+- **A secondary window that fails** (the settings, a panel taken out, a menu): it closes alone, and
+  the log says which and why. Open it again to get a new one.
 
-The settings: `editor.scene_file.durable`, `.ask_on_close`, `.close_notice_ms`, `.most_listed`, `.most_walked` (the
+The settings: `editor.scene_file.durable`, `.ask_on_close`, `.close_notice_ms`, `.close_wait_most_ms`, `.rescue_wait_most_ms`, `.most_listed`, `.most_walked` (the
 entries the walk of a project visits at most; each folder it reaches is read whole and sorted
 first, so that the cut is the same on every machine, and no folder is read past it), `.most_bytes` (a larger
 file is refused, never read) and `.open_at_start`, on the page « General » of the window of

@@ -886,6 +886,7 @@ fn a_prepared_job_of_a_local_source_never_waits_for_the_link_s_queue() -> Outcom
     let mut lent = TestWorld::lent(&limits);
     let mut steps = HistoryStore::new(HistoryBounds {
         max_steps: 1000,
+        max_slices: crate::settings::defaults::HISTORY_MAX_SLICES,
         max_bytes: 1 << 20,
     });
     let (mut local, _) = open_local(&registry)?;

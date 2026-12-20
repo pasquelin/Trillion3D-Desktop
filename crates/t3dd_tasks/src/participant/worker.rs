@@ -667,6 +667,8 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     let mut life: Life<'_> = Some(shared.slots[start.place].life.locked());
     // Its thread never waits nor is attached (§3.10): marked once, for its life.
     let _worker = super::caller::WorkerThread::mark(start.family, shared, start.place);
+    // A step it plays may answer a command in an image: nothing is left to make there.
+    t3dd_command::prime_this_thread();
     let place = start.place;
     let slot = &shared.slots[place];
     put_cell(&slot.thread, Some(std::thread::current()));

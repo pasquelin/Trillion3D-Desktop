@@ -26,7 +26,7 @@ use t3dd_topology::CpuTopology;
 use crate::boot::error;
 use crate::settings::boundary::BOUNDARY_READER;
 use crate::settings::command::{CommandPlaySettings, CommandSettings};
-use crate::settings::resolved;
+use crate::settings::{by_rule, resolved};
 
 /// The rate of the main track: `frame.sim.rate_hz`, as the frozen registry resolved it.
 pub(crate) fn main_rate(registry: &SettingsRegistry) -> Rate {
@@ -134,7 +134,8 @@ pub(crate) struct WorldFacts<'a> {
     pub(crate) rate: Rate,
 }
 
-/// The rules the main world is made with: `ecs.*` resolved, on the facts of the machine.
+/// The rules the main world is made with: `ecs.*` resolved, on the facts of the machine; the
+/// size of a chunk said to come from its rule when the registry says so.
 pub(crate) fn main_rules(registry: &SettingsRegistry, facts: &WorldFacts<'_>) -> EcsRules {
     let sim = resolved::<FrameSimSettings>(registry, FrameSimSettings::DECL);
     let machine = registry.facts();
@@ -162,7 +163,12 @@ pub(crate) fn main_rules(registry: &SettingsRegistry, facts: &WorldFacts<'_>) ->
         max_backlog_ticks: sim.max_backlog_ticks.unwrap_or(sim.backlog_lots),
         step_nanos: SimStep::of_rate(facts.rate).duration_ns,
     };
-    EcsRules::from_settings(&ecs_settings(registry), ecs)
+    let rules = EcsRules::from_settings(&ecs_settings(registry), ecs);
+    if by_rule(registry, EcsChunkSettings::TARGET_BYTES_NAME) {
+        rules.chunk_size_by_rule()
+    } else {
+        rules
+    }
 }
 
 /// The main world, made with `types` and `rules`.
@@ -207,13 +213,26 @@ fn in_play_copy(
 
 #[cfg(test)]
 mod tests {
-    use t3dd_base::{EngineError, HostKind, HostSet, ModuleName, MonotonicClock};
-    use t3dd_ecs::{Component, ComponentDecl, ComponentSet};
+    use t3dd_base::test_support::Outcome;
+    use t3dd_base::{
+        EngineError, HostKind, HostProfile, HostSet, ModuleName, MonotonicClock, NameKey,
+    };
+    use t3dd_ecs::settings::EcsChunkSettings;
+    use t3dd_ecs::{Component, ComponentDecl, ComponentSet, EcsRules};
     use t3dd_module::test_support::host_values;
     use t3dd_module::{
         ModuleDeclarations, ModuleDefinition, ModuleHost, PrepareContext, PreparedModule,
         PresentModule,
     };
+    use t3dd_settings::test_support::{
+        common_value, file_origin, named_write, project_file, registry_of_sets,
+    };
+    use t3dd_settings::{
+        EntryValue, FactSet, FileLayer, FileLimit, FilePosition, Lookup, ParsedSettingsFile,
+        SettingValue, SettingsBatch, SettingsBuilder, Source, VersionOut,
+    };
+    use t3dd_tasks::TaskSettings;
+    use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
     /// A component of the module of the test.
     #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
@@ -414,6 +433,123 @@ mod tests {
             text.contains("pieces.other"),
             "the description named: {text}"
         );
+        Ok(())
+    }
+
+    /// The rules of the main world say a size of a chunk given when the project writes it, even
+    /// the one the rule gives, and left to the rule otherwise: the size is the same.
+    #[test]
+    fn the_main_world_tells_a_chunk_size_written_from_the_one_of_the_rule() -> Outcome {
+        let topology = CpuTopology::from_description(&TopologyDescription::of_levels(
+            vec![LevelDescription::cores("p", 4)],
+            64,
+            16_384,
+        ))?;
+        let rules = |values: &[(&str, SettingValue)]| -> Outcome<EcsRules> {
+            let registry = registry_of_sets(
+                HostKind::Tool,
+                &[("ecs", EcsChunkSettings::DECL)],
+                FactSet::new(),
+                Some(values),
+            )?;
+            let facts = super::WorldFacts {
+                topology: &topology,
+                memory_budget_bytes: 1 << 30,
+                rate: super::main_rate(&registry),
+            };
+            Ok(super::main_rules(&registry, &facts))
+        };
+        let by_rule = rules(&[])?;
+        assert_eq!(by_rule.chunk_target_bytes, None);
+        let size = by_rule.chunk_target();
+        let written = rules(&[(
+            EcsChunkSettings::TARGET_BYTES_NAME,
+            SettingValue::Unsigned(u64::from(size)),
+        )])?;
+        assert_eq!(written.chunk_target_bytes, Some(size));
+        Ok(())
+    }
+
+    /// A setting of the scheduler left to its rule by `auto` is not an author's value; a number
+    /// written is, even the one the rule gives.
+    #[test]
+    fn a_setting_left_to_the_rule_by_auto_is_not_authored() -> Outcome {
+        let mut builder = SettingsBuilder::new(&[], HostKind::Tool, HostProfile::Development);
+        t3dd_tasks::declare_sets(&mut builder)?;
+        let (mut registry, _) = builder.freeze()?;
+        let name = TaskSettings::SERVICE_WORKERS_NAME;
+        let ruled = common_value(&registry, name).ok_or("the count of the rule")?;
+        let mut write = |value: EntryValue| {
+            let mut batch = SettingsBatch::new();
+            batch.push(1, named_write(Source::Session, name, value));
+            registry.apply_batch(&mut batch, &mut VersionOut::new());
+            crate::settings::authored(&registry, name)
+        };
+        assert!(write(EntryValue::Value(ruled)));
+        assert!(!write(EntryValue::Auto));
+        Ok(())
+    }
+
+    /// A value written that runs, given back to the rule, still runs until the host starts again:
+    /// the scheduler keeps it until then, never its own rule.
+    #[test]
+    fn a_setting_given_back_to_the_rule_stays_authored_until_the_reload() -> Outcome {
+        let name = TaskSettings::MAX_PARTICIPANTS_NAME;
+        let most = *TaskSettings::MAX_PARTICIPANTS_RANGE.end();
+        let written = SettingValue::Unsigned(u64::from(most));
+        let mut builder = SettingsBuilder::new(&[], HostKind::Tool, HostProfile::Development);
+        t3dd_tasks::declare_sets(&mut builder)?;
+        let file = project_file(builder.decl_index(), &[(name, written.clone())]);
+        builder.add_source_file(file);
+        let (mut registry, _) = builder.freeze()?;
+        assert!(crate::settings::authored(&registry, name));
+        let mut batch = SettingsBatch::new();
+        batch.push(1, named_write(Source::Session, name, EntryValue::Auto));
+        registry.apply_batch(&mut batch, &mut VersionOut::new());
+        assert_ne!(common_value(&registry, name), Some(written));
+        assert!(crate::settings::authored(&registry, name));
+        Ok(())
+    }
+
+    /// A limit of the device under the value of the rule holds in the scheduler too: it takes
+    /// the value brought within it, never its own rule, which does not know the limit.
+    #[test]
+    fn a_rule_a_limit_of_the_device_bounds_is_taken_bounded() -> Outcome {
+        let named = || -> Result<SettingsBuilder, t3dd_settings::SettingsError> {
+            let mut builder = SettingsBuilder::new(&[], HostKind::Tool, HostProfile::Development);
+            t3dd_tasks::declare_sets(&mut builder)?;
+            Ok(builder)
+        };
+        let (free, _) = named()?.freeze()?;
+        let name = TaskSettings::GLOBAL_QUEUE_SLOTS_NAME;
+        assert!(!crate::settings::authored(&free, name));
+        let ruled = common_value(&free, name)
+            .and_then(|value| value.as_unsigned())
+            .ok_or("the count of the rule")?;
+        let Lookup::Found { key, .. } = free.decl_index().lookup(name) else {
+            return Err("the setting is declared".into());
+        };
+        let device = NameKey::new("handheld")?;
+        let mut project =
+            ParsedSettingsFile::new(file_origin(FileLayer::Project, t3dd_settings::PROJECT_FILE));
+        project.platform_order = Some(vec![device]);
+        let mut platform = ParsedSettingsFile::new(file_origin(
+            FileLayer::Platform(device),
+            "settings/platforms/handheld.toml",
+        ));
+        let least = SettingValue::Unsigned(ruled / 2);
+        platform.limits = vec![FileLimit {
+            key,
+            min: None,
+            max: Some(least.clone()),
+            at: FilePosition::default(),
+        }];
+        let mut bounded = named()?;
+        bounded.add_source_file(project);
+        bounded.add_source_file(platform);
+        let (bounded, _) = bounded.freeze()?;
+        assert_eq!(common_value(&bounded, name), Some(least));
+        assert!(crate::settings::authored(&bounded, name));
         Ok(())
     }
 }

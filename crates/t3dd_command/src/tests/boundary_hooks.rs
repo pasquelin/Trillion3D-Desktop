@@ -1629,6 +1629,28 @@ fn a_stop_held_behind_a_full_table_wakes_the_main_track_at_its_due() -> Outcome 
     Ok(())
 }
 
+/// In a host without a waker of the service, which reads the marks itself: the due past, the
+/// mark of the main track says the lot that judges the stop.
+#[test]
+fn a_stop_held_past_its_due_marks_the_main_track_without_a_waker() -> Outcome {
+    let mut service = BoundedService::open()?;
+    service.fill_every_queue()?;
+    let CallTicket::Queued(_) = service.call("gi.stop", HALTED) else {
+        return Err("the stop is refused while the queues are full".into());
+    };
+    service.main.step(&service.registry);
+    assert!(!service.registry.calls_waiting(TrackId::MAIN));
+    service.until_the_stop_is_due();
+    assert_eq!(service.registry.stop_due_or_wake(), None);
+    assert!(service.registry.calls_waiting(TrackId::MAIN));
+    service.main.step(&service.registry);
+    assert!(
+        !service.registry.stop_waits_for_the_read(),
+        "the stop is released"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_stop_passes_a_reader_that_takes_only_what_another_track_gives() -> Outcome {
     let mut service = BoundedService::open()?;

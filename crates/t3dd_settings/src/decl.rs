@@ -575,6 +575,15 @@ impl FieldBits {
         }
     }
 
+    /// Sets or clears the bit of `field`; a field past the size of the set is left out.
+    pub(crate) fn put(&mut self, field: FieldIndex, on: bool) {
+        if on {
+            self.mark(field);
+        } else {
+            self.bits.remove(field.index());
+        }
+    }
+
     /// Whether `field` changed.
     pub fn contains(&self, field: FieldIndex) -> bool {
         self.bits.contains(field.index())

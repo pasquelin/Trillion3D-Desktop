@@ -103,7 +103,12 @@ retenue par l'attente de l'un d'eux. Test `long_wait_blocks_no_thread`.
    fois par frontière au plus et seulement si elle a posé quelque chose**, appelle
    `OutboundWaker::wake` : `Thread::unpark` de l'écrivain (forme A), `mio::Waker::wake`
    (forme B), ou un octet non bloquant dans une socket de réveil (forme C, `WouldBlock`
-   ignoré). Jamais `Notify` ni un canal de `tokio` côté frame : ils prennent un verrou
+   ignoré). L'hôte pose son réveil par `Registry::hold_waker`, qui donne une garde (`WakerHold`) :
+   lâchée, elle retire ce réveil, jamais celui d'un autre hôte, et un nouvel hôte peut poser le
+   sien. Sans réveil posé, la marque de la piste est levée quand même. L'ordonnanceur prépare chacun de
+   ses fils à sa naissance, ou à son attache, avant sa première tâche (`prime_this_thread`) :
+   ouvrier, aide de préparation, fil dédié, conducteur, fil principal. Sans cela, la première
+   lecture d'un fil alloue son nœud `arc-swap` (192 octets) dans une image. Jamais `Notify` ni un canal de `tokio` côté frame : ils prennent un verrou
    interne ou peuvent allouer — **mesuré** par `prep-commandes-reveil` (lu dans leur source :
    `Notify` et `mpsc` prennent le verrou de la file d'injection ; `mpsc` alloue en contention) ;
    règle : un moyen de réveil tient s'il coûte au plus 5 µs au p99 côté frame, sans allocation ni

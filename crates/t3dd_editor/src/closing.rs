@@ -10,6 +10,7 @@ use t3dd_command::InvocationId;
 
 use crate::asks::Keep;
 use crate::history::Point;
+use crate::settings::SceneFileSettings;
 
 /// What closes a scene with changes not saved, held while the person is asked (and, once she
 /// asked to save, until the saving is written): the editor quits, a tab closes, another scene
@@ -78,6 +79,18 @@ pub(crate) fn close_step(
     CloseStep::Exit
 }
 
+/// The close `call` (none: the window waits for a saving to ask it) once the disk did not answer in
+/// time, the scene at `point`, the last saving asked holding `asked_at`: waited for no more, and
+/// the changes of that saving left to the disk; any made since is asked about ([`close_step`]).
+pub(crate) fn late(call: Option<CloseCall>, point: Point, asked_at: Option<Point>) -> CloseCall {
+    let forgotten = call.and_then(|call| call.forgets);
+    CloseCall {
+        by: call.map_or(InvocationId::NONE, |call| call.by),
+        forgets: forgotten.filter(|held| *held == point).or(asked_at),
+        unwaited: true,
+    }
+}
+
 /// What closing the scene does first: close it at once (nothing to lose), ask the person, or save
 /// it then close it (`editor.scene_file.ask_on_close` off, as macOS does with « Ask to keep changes
 /// when closing documents » off).
@@ -142,6 +155,126 @@ pub(crate) struct Now {
     pub(crate) closing: bool,
     /// The last saving asked and not answered, by its number.
     pub(crate) last_save: Option<u64>,
+}
+
+/// How long a close waits for the disk: `notice` before the person is told of it, `most` before
+/// the editor closes without waiting.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Wait {
+    pub(crate) notice: Duration,
+    pub(crate) most: Duration,
+}
+
+impl Wait {
+    /// That of `settings`: what the last files of the close are given is kept apart
+    /// ([`CloseLimits`]).
+    pub(crate) fn of(settings: &SceneFileSettings) -> Self {
+        let (most, last) = spans(settings);
+        Self {
+            notice: Duration::from_millis(settings.close_notice_ms.into()),
+            most: most.saturating_sub(last),
+        }
+    }
+}
+
+/// The longest a close waits for the disk in all, and the last part of it, kept for what is written
+/// as the editor ends: never more than its share ([`LAST_SHARE`]), so that a saving keeps its own.
+fn spans(settings: &SceneFileSettings) -> (Duration, Duration) {
+    let most = Duration::from_millis(settings.close_wait_most_ms.into());
+    let last = Duration::from_millis(settings.rescue_wait_most_ms.into());
+    (most, last.min(most / LAST_SHARE))
+}
+
+/// Fixed (structure): the share of the whole close its last part takes at most: half.
+const LAST_SHARE: u32 = 2;
+
+/// Fixed (structure): the share of the part of the journal the end of the graphics card leaves to
+/// it: half.
+const GRAPHICS_SHARE: u32 = 2;
+
+/// The last part of a close, in milliseconds, that leaves `stop_ms` to the stop of the engine host
+/// beside the share of the journal of the events ([`JOURNAL_SHARE`]), rounded up.
+pub(crate) fn last_needed_ms(stop_ms: u64) -> u64 {
+    let shares = u64::from(JOURNAL_SHARE);
+    stop_ms.saturating_mul(shares).div_ceil(shares - 1)
+}
+
+/// The last part of the close `settings` give and the one a stop of the engine host of `stop`
+/// needs, in milliseconds, when it is too short for it.
+pub(crate) fn last_too_short(settings: &SceneFileSettings, stop: Duration) -> Option<(u64, u64)> {
+    let ms = |span: Duration| u64::try_from(span.as_millis()).unwrap_or(u64::MAX);
+    let (given, needed) = (ms(spans(settings).1), last_needed_ms(ms(stop)));
+    (given < needed).then_some((given, needed))
+}
+
+/// The last part of the close too short for the stop of the engine, said once for each values.
+#[derive(Debug, Default)]
+pub(crate) struct LastFiles {
+    /// The versions of the settings it was last judged with; none before the first time.
+    versions: Option<(u64, u64, u64)>,
+    said: Option<(u64, u64)>,
+}
+
+impl LastFiles {
+    /// What is to be said now of `short` ([`last_too_short`]), read only when the settings, at
+    /// `versions`, changed: nothing when it is long enough, or when the same was said.
+    pub(crate) fn told(
+        &mut self,
+        versions: (u64, u64, u64),
+        short: impl FnOnce() -> Option<(u64, u64)>,
+    ) -> Option<(u64, u64)> {
+        if self.versions.replace(versions) == Some(versions) {
+            return None;
+        }
+        let short = short();
+        if std::mem::replace(&mut self.said, short) == short {
+            return None;
+        }
+        short
+    }
+}
+
+/// Fixed (structure): the share of the last part of the close kept for the journal of the events
+/// alone, which says what the others came to: an eighth.
+const JOURNAL_SHARE: u32 = 8;
+
+/// Until when the close of the editor waits for each of its files: one limit for the whole close,
+/// never one wait after another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CloseLimits {
+    /// The savings; none when they are not waited for.
+    pub(crate) savings: Option<Instant>,
+    /// What is written as the editor ends: the rescue copy, the preferences, the files of the
+    /// engine, all at the same time.
+    pub(crate) files: Instant,
+    /// The threads of presentation and the device: half of the share of the journal kept for it, so
+    /// that a graphics card that answers no more is still told there.
+    pub(crate) graphics: Instant,
+    /// The journal of the events, the last.
+    pub(crate) journal: Instant,
+}
+
+impl CloseLimits {
+    /// Those of the end of the editor at `now`, whose close began to wait for the disk at `began`,
+    /// asked `unwaited` or not. What is written at the end always has its part.
+    pub(crate) fn of(
+        settings: &SceneFileSettings,
+        (began, now): (Instant, Instant),
+        unwaited: bool,
+    ) -> Self {
+        let (most, last) = spans(settings);
+        let journal = if unwaited {
+            now + last
+        } else {
+            (began + most).max(now + last)
+        };
+        Self {
+            savings: (!unwaited).then(|| journal - last),
+            files: journal - last / JOURNAL_SHARE,
+            graphics: journal - last / JOURNAL_SHARE / GRAPHICS_SHARE,
+            journal,
+        }
+    }
 }
 
 /// What the window does next.
@@ -311,7 +444,11 @@ impl Leaves {
             }
             // Answered by the disk meanwhile, and still open: what is not saved is asked about.
             (true, Some(_), _) if !self.waits(now) => self.leave(Leaving::Quit, now),
-            (true, Some(_), Keep::Save) => CloseNext::Nothing,
+            // Asked to wait on: the longest wait begins again.
+            (true, Some(_), Keep::Save) => {
+                self.since = None;
+                CloseNext::Nothing
+            }
             (_, Some(leaving), Keep::Discard) => CloseNext::Leave(leaving, true),
             (false, Some(leaving), Keep::Save) => CloseNext::Save(Some(leaving)),
         }
@@ -348,29 +485,45 @@ impl Leaves {
         self.leave(leaving, now)
     }
 
-    /// Follows the wait of the close at `at`: the person is told of it once, `notice` after it
-    /// began. When the loop wakes to tell her; none once it is told, or when nothing is waited for.
-    pub(crate) fn follow_wait(
-        &mut self,
-        now: &Now,
-        at: Instant,
-        notice: Duration,
-    ) -> Option<Instant> {
+    /// Follows the wait of the close at `at`: the person is told of it once, `wait.notice` after it
+    /// began. When the loop wakes to tell her, or to close without waiting ([`Self::too_long`]);
+    /// none when nothing is waited for.
+    pub(crate) fn follow_wait(&mut self, now: &Now, at: Instant, wait: Wait) -> Option<Instant> {
         if !self.waits(now) {
             (self.since, self.told) = (None, false);
             return None;
         }
-        let due = *self.since.get_or_insert(at) + notice;
+        let since = *self.since.get_or_insert(at);
+        let last = since + wait.most;
         if self.told {
-            return None;
+            return Some(last);
         }
+        let due = since + wait.notice;
         if due > at {
-            return Some(due);
+            return Some(due.min(last));
         }
         // Told once the question has its place among those to show, whatever is shown now.
         self.ask(Leaving::QuitUnwaited);
         self.told = true;
-        None
+        Some(last)
+    }
+
+    /// When the close began to wait for the disk, if it waited up to now.
+    pub(crate) fn began(&self) -> Option<Instant> {
+        self.since
+    }
+
+    /// Whether the close waited for the disk as long as it may at `at`, followed there
+    /// ([`Self::follow_wait`]): what waited for the saving to close the editor waits no more, the
+    /// window closes ([`CloseWindow::close_late`]).
+    fn too_long(&mut self, now: &Now, at: Instant, wait: Wait) -> bool {
+        let over = self.waits(now) && self.since.is_some_and(|since| at >= since + wait.most);
+        if over {
+            self.after_save.take_if(|(_, leaving)| leaving.quits());
+            self.asked
+                .retain(|leaving| *leaving != Leaving::QuitUnwaited);
+        }
+        over
     }
 
     /// Whether the loop must not sleep yet: a question waits to be shown, none being open
@@ -399,6 +552,9 @@ pub(crate) trait CloseWindow {
     /// Whether the close was given up since it was last read; what is held out of [`Leaves`] for it
     /// is forgotten.
     fn take_given_up(&mut self) -> bool;
+    /// The disk did not answer in time: the close asked waits for it no more, the changes made since
+    /// the last saving asked never forgotten.
+    fn close_late(&mut self);
     /// What it does of the close asked ([`close_step`]).
     fn close_step(&mut self) -> CloseStep;
     fn exit(&mut self);
@@ -406,14 +562,19 @@ pub(crate) trait CloseWindow {
 
 /// The questions of a turn of the loop, before it draws or sleeps: the wait of the close followed
 /// at `at` first, so that the question it asks is shown at this turn; then the next question shown,
-/// and the answer read. When the loop wakes for the wait ([`Leaves::follow_wait`]).
-pub(crate) fn questions(
-    window: &mut impl CloseWindow,
-    at: Instant,
-    notice: Duration,
-) -> Option<Instant> {
+/// and the answer read. A wait too long closes the window at once, or asks about the changes made
+/// since. When the loop wakes for the wait ([`Leaves::follow_wait`]).
+pub(crate) fn questions(window: &mut impl CloseWindow, at: Instant, wait: Wait) -> Option<Instant> {
     let now = window.now();
-    let due = window.leaves().follow_wait(&now, at, notice);
+    let mut due = window.leaves().follow_wait(&now, at, wait);
+    if window.leaves().too_long(&now, at, wait) {
+        window.close_late();
+        if settle(window) {
+            return None;
+        }
+        due = None;
+    }
+    let now = window.now();
     if window.free() {
         let next = window.leaves().show(&now);
         // At rest, nothing wakes the loop.
@@ -437,8 +598,8 @@ pub(crate) fn boundary(window: &mut impl CloseWindow) {
 }
 
 /// The close settled once calls were applied or the disk read: one given up closes nothing; else
-/// the window closes, waits, or asks the person first.
-pub(crate) fn settle(window: &mut impl CloseWindow) {
+/// the window closes, waits, or asks the person first. Whether it closes.
+pub(crate) fn settle(window: &mut impl CloseWindow) -> bool {
     if window.take_given_up() {
         window.leaves().given_up();
     }
@@ -449,8 +610,12 @@ pub(crate) fn settle(window: &mut impl CloseWindow) {
             let next = window.leaves().leave(Leaving::Quit, &now);
             window.does(next);
         }
-        CloseStep::Exit => window.exit(),
+        CloseStep::Exit => {
+            window.exit();
+            return true;
+        }
     }
+    false
 }
 
 #[cfg(test)]

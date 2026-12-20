@@ -115,6 +115,15 @@ fn tool() -> Result<Tool> {
     })
 }
 
+/// Fault posed: the storage of the tool says every root has its place → without a folder of data,
+/// a write reads the records of a reserve that does not exist, and fails.
+#[test]
+fn a_tool_without_a_folder_of_data_holds_no_reserve() -> Result<()> {
+    let tool = tool()?;
+    assert!(!tool.registry.storage().holds_root(StorageRoot::Backup));
+    Ok(())
+}
+
 /// The schema of the catalogue (`t3dd.catalog.v1`), kept by the command registry.
 const CATALOG_SCHEMA: &str =
     include_str!("../../../crates/t3dd_command/schema/catalog-v1.schema.json");

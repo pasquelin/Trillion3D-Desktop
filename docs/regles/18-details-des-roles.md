@@ -252,7 +252,7 @@ N'écris aucun autre fichier, aucune commande git, aucun fichier de travail ni d
 
 ## recherche
 
-**Lire.** `00-brief.md` (le but, DEC-069) ; `02-defauts-a-eviter.md` ; `03-techniques-de-pointe/00-sommaire.md` (déjà retenu) ; `05-criteres-chiffres.md` ; `13-decisions.md` (surtout DEC-101, DEC-105, DEC-130 et les décisions du sujet) ; le brief du chantier, les specs, études et designs du sujet ; `08-machine-de-reference.md`.
+**Lire.** `00-brief.md` (le but, DEC-069) ; `02-defauts-a-eviter.md` ; `03-techniques-de-pointe/00-sommaire.md` (déjà retenu) ; `05-criteres-chiffres.md` ; les « Choix du mainteneur » de la spec du sujet (surtout DEC-101, DEC-105, DEC-130) ; le brief du chantier, les specs, études et designs du sujet ; `08-machine-de-reference.md`.
 
 **Budget web (DEC-164).** L'outil limite à 200 recherches par session, partagées avec les sous-agents, rechargées d'environ 100 par heure. Une seule étude tourne à la fois, avec environ 90 recherches : compte-les. Note dans l'étude ce que le budget ne t'a pas laissé vérifier.
 

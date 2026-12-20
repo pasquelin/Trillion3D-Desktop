@@ -570,6 +570,12 @@ mod tests {
                     .all(|save| save.writing && save.profile.is_none()),
             "the file of the player is still being written"
         );
+        // A thread of the loop writes it: the stop asked before it begins would find none held.
+        wait_until(
+            || test.files.held() >= 1,
+            "the write of the file of the player began",
+            TEST_WAIT_LIMIT,
+        );
         // The whole stop ends all the same.
         let (_code, report) = test.host.serve_and_report(Box::new(|_served| Ok(())));
         assert_eq!(report.user_files_failed, 1, "{report:?}");

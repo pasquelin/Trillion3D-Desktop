@@ -69,6 +69,8 @@ pub(crate) struct Resolved {
     queued: bool,
     /// Its position among the values the pass changed, to publish; `None` when not listed.
     listed: Option<u32>,
+    /// Whether what is listed is a value that moved; otherwise its origin alone did.
+    value_listed: bool,
     /// How many times its value changed, wrapping: a write tells whether it changed the
     /// value without keeping a copy of it.
     pub(crate) changes: u32,
@@ -83,6 +85,7 @@ impl Resolved {
             derived_clamped: false,
             queued: false,
             listed: None,
+            value_listed: false,
             changes: 0,
         }
     }
@@ -129,6 +132,9 @@ pub(crate) struct SetState {
     pub(crate) reference: Box<dyn SettingSetValue>,
     /// The fields of the reference changed by the last batch.
     pub(crate) changed: FieldBits,
+    /// Whether the last batch listed it among the sets it marked: a common value changed, or the
+    /// origin of one.
+    pub(crate) marked: bool,
     /// Whether it has fields of each scope: track, output, user.
     pub(crate) scoped: [bool; COPIED_SCOPES],
 }
@@ -143,6 +149,7 @@ impl Clone for SetState {
             derived_members: self.derived_members.clone(),
             reference: self.reference.clone_set(),
             changed: self.changed.clone(),
+            marked: self.marked,
             scoped: self.scoped,
         }
     }
@@ -224,6 +231,9 @@ pub(crate) struct Pending {
     pub(crate) key: SettingKey,
     pub(crate) ctx: Ctx,
     pub(crate) running: SettingValue,
+    /// Where the value that runs comes from, and whether a limit of the device brought it
+    /// within its bounds.
+    pub(crate) running_from: (Position, bool),
     pub(crate) target: ReloadTarget,
 }
 
@@ -470,6 +480,22 @@ impl SettingsRegistry {
         self.resolved_at(key, ctx).map(|resolved| resolved.position)
     }
 
+    /// Whether the running value of `key` for `address` comes from its rule
+    /// (`Position::by_rule`): for a value that waits for a reload, the origin of the one it
+    /// will replace.
+    pub fn running_by_rule(&self, key: SettingKey, address: Address) -> Option<bool> {
+        let ctx = self.context_of(address)?;
+        self.running_by_rule_at(key, self.ctx_for(key, ctx))
+    }
+
+    /// Where the running value of `key` for `address` comes from, and whether a limit of the
+    /// device brought it within its bounds: for a value that waits for a reload, those of the
+    /// one it will replace.
+    pub fn running_from(&self, key: SettingKey, address: Address) -> Option<(Position, bool)> {
+        let ctx = self.context_of(address)?;
+        self.running_from_at(key, self.ctx_for(key, ctx))
+    }
+
     /// The facts the registry holds.
     pub fn facts(&self) -> &FactSet {
         &self.facts
@@ -496,7 +522,23 @@ impl SettingsRegistry {
         self.marked_sets()
             .iter()
             .filter_map(|&rank| self.sets.get(rank))
+            .filter(|state| !state.changed.is_clear())
             .map(|state| (state.decl, &state.changed, &*state.reference))
+    }
+
+    /// The sets the last batch marked, in the order of their ranks: a common value changed, or
+    /// stayed and comes from elsewhere now. For what reads where a value comes from
+    /// (`running_from`, `position`); `changed_sets` gives the first ones alone.
+    pub fn marked_decls(&self) -> impl Iterator<Item = &'static SettingSetDecl> {
+        self.marked_sets()
+            .iter()
+            .filter_map(|&rank| self.set_decl(rank))
+    }
+
+    /// The declaration of the set of rank `rank`, changed or not: what the core reads for each
+    /// rank `SettingsService::take_changed_sets` gives. One read, no walk.
+    pub fn set_decl(&self, rank: usize) -> Option<&'static SettingSetDecl> {
+        self.sets.get(rank).map(|state| state.decl)
     }
 
     /// The set of rank `rank`, when the last batch changed its common values: its declaration,
@@ -773,6 +815,23 @@ impl SettingsRegistry {
 
     pub(crate) fn running_at(&self, key: SettingKey, ctx: Ctx) -> Option<&SettingValue> {
         running_of(&self.pending, key, ctx, self.resolved_at(key, ctx))
+    }
+
+    /// Whether the running value of `key` in `ctx` comes from its rule.
+    pub(crate) fn running_by_rule_at(&self, key: SettingKey, ctx: Ctx) -> Option<bool> {
+        self.running_from_at(key, ctx)
+            .map(|(position, _)| position.by_rule())
+    }
+
+    /// Where the running value of `key` in `ctx` comes from, and whether a limit bounds it.
+    fn running_from_at(&self, key: SettingKey, ctx: Ctx) -> Option<(Position, bool)> {
+        let resolved = self.resolved_at(key, ctx)?;
+        Some(
+            waiting(&self.pending, key, ctx)
+                .map_or((resolved.position, resolved.clamped), |held| {
+                    held.running_from
+                }),
+        )
     }
 
     pub(crate) fn limit_of(&self, key: SettingKey) -> Option<&Limit> {
@@ -1336,11 +1395,15 @@ pub(crate) fn copies_for(registry: &SettingsRegistry, ctx: Ctx) -> PublishedCopi
             continue;
         }
         let mut copy = state.reference.clone_set();
+        let mut by_rule = FieldBits::for_fields(state.decl.settings.len());
         for key in &state.members {
             let Some(info) = registry.info(*key) else {
                 continue;
             };
             let inner = registry.ctx_for(*key, ctx);
+            if info.key_slot.is_none() && registry.running_by_rule_at(*key, inner) == Some(true) {
+                by_rule.mark(info.field);
+            }
             if inner != Ctx::Common
                 && let Some(value) = registry.running_at(*key, inner)
             {
@@ -1349,7 +1412,7 @@ pub(crate) fn copies_for(registry: &SettingsRegistry, ctx: Ctx) -> PublishedCopi
                 debug_assert!(written.is_ok(), "{RUNNING_VALUE_FITS}");
             }
         }
-        copies.push(rank, copy);
+        copies.push(rank, copy, by_rule);
     }
     copies
 }
@@ -1374,11 +1437,16 @@ pub(crate) fn running_of<'a>(
     ctx: Ctx,
     resolved: Option<&'a Resolved>,
 ) -> Option<&'a SettingValue> {
+    waiting(pending, key, ctx)
+        .map(|pending| &pending.running)
+        .or_else(|| resolved.map(|held| &held.value))
+}
+
+/// The wait of `key` in `ctx`, when its value waits for a reload.
+fn waiting(pending: &[Pending], key: SettingKey, ctx: Ctx) -> Option<&Pending> {
     pending
         .iter()
         .find(|pending| pending.key == key && pending.ctx == ctx)
-        .map(|pending| &pending.running)
-        .or_else(|| resolved.map(|held| &held.value))
 }
 
 /// Puts `value` in the setting at `field` of `set`, or in the key `slot` of a setting per

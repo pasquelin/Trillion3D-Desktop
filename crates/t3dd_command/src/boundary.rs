@@ -31,7 +31,7 @@ use crate::events::CoreTopic;
 use crate::gate::finish;
 use crate::grammar;
 use crate::history::StepSink;
-use crate::ids::{CallOrigin, DocumentId, GestureId, SourceId, StepGroup, StepScope};
+use crate::ids::{CallOrigin, DocumentId, GestureId, InvocationId, SourceId, StepGroup, StepScope};
 use crate::jobs::{HeldStart, ReadyPrepared};
 use crate::play::{
     Admission, BoundaryHook, ChangeRoute, DateKind, PlayLimits, PlayStamp, PlayerChange,
@@ -281,9 +281,11 @@ pub struct TrackCommands {
     generation: u64,
     waiting: VecDeque<Box<Envelope>>,
     deferred: VecDeque<Box<Envelope>>,
-    /// Calls not over, run again first at the next boundary: a sliced undo, the end of a
-    /// job applied in several slices.
+    /// Calls not over, run again first at the next boundary: a sliced undo and the calls that
+    /// wait for its end, the end of a job applied in several slices.
     again: VecDeque<Box<Envelope>>,
+    /// What the calls that wait for a sliced undo hold behind them.
+    line: WaitingLine,
     #[expect(
         clippy::vec_box,
         reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
@@ -343,6 +345,142 @@ pub struct TrackCommands {
     /// the holder of the boundary gives it (`TrackCommands::answer_held`): as many places as the
     /// opener asked, reserved at the opening, whatever the options of the crate.
     held_answers: HeldAnswers,
+    /// The spare envelopes its boundary hands the calls it holds over to (`SpareEnvelopes`): its
+    /// own, which no other table takes from; none for a table without a place for an answer held.
+    pub(crate) spares: Option<std::sync::Arc<SpareEnvelopes>>,
+}
+
+/// The calls that wait, in the boundary under way, for an undo or a redo cut between two
+/// boundaries: what a call come after one of them waits behind, so that the calls on a document,
+/// and the edits of a gesture, keep their order. Empty, and nothing looked at, while no undo is cut.
+#[derive(Default)]
+struct WaitingLine {
+    /// The documents they touch, each once.
+    documents: Vec<DocumentId>,
+    /// Their edits and commands of gestures, each kind once.
+    calls: Vec<WaitingCall>,
+    /// The documents each batch that waits touches, read from the text of its steps once, kept
+    /// from a boundary to the next.
+    batches: Vec<(InvocationId, Vec<DocumentId>)>,
+    /// The documents of the call looked at.
+    touched: Vec<DocumentId>,
+}
+
+/// A kind of call that waits: what its source may not pass.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct WaitingCall {
+    source: SourceId,
+    command: &'static str,
+    turns: GestureTurn,
+}
+
+/// What a call does to the gestures of its source.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GestureTurn {
+    /// Closes none: it joins those open, or opens its own.
+    Joins,
+    /// Closes the gesture of its own command.
+    ClosesOwn,
+    /// `gesture.open`, `gesture.close`: changes what every edit joins.
+    ChangesAll,
+}
+
+impl WaitingLine {
+    /// Forgets the boundary before; the batches too when no undo is `cut` any more.
+    fn begin(&mut self, cut: bool) {
+        self.documents.clear();
+        self.calls.clear();
+        if !cut {
+            self.batches.clear();
+        }
+    }
+
+    /// Whether a call waits.
+    fn holds_any(&self) -> bool {
+        !self.documents.is_empty() || !self.calls.is_empty()
+    }
+
+    /// Whether the call of `envelope` waits, then in the line: it touches a document that another
+    /// call undoes over several boundaries, or that a call of the line touches; or it would pass,
+    /// in the line, a call of its source that its gestures must follow.
+    fn joins(
+        &mut self,
+        store: &crate::history::HistoryStore,
+        envelope: &Envelope,
+        decl: &'static CommandDecl,
+    ) -> bool {
+        let by = envelope.invocation;
+        let Some(args) = envelope.args.as_deref().filter(|_| !store.is_cut_by(by)) else {
+            return false;
+        };
+        let Self {
+            documents,
+            calls,
+            batches,
+            touched,
+        } = self;
+        touched.clear();
+        if let Some(batch) = t3dd_reflect::value_as::<crate::batch::BatchArgs>(args) {
+            let known = batches.iter().position(|(of, _)| *of == by);
+            let rank = known.unwrap_or_else(|| {
+                #[cfg(test)]
+                crate::probe::count(crate::probe::Probe::WaitingBatchRead);
+                let mut read = Vec::new();
+                crate::batch::documents_of_steps(batch, store, &mut read);
+                batches.push((by, read));
+                batches.len() - 1
+            });
+            touched.extend_from_slice(&batches[rank].1);
+        } else {
+            let history = t3dd_reflect::value_as::<crate::commands::HistoryArgs>(args);
+            if let Some(group) = history.and_then(|history| history.group) {
+                store.documents_of_group(group, touched);
+            }
+            touched.extend(named_document(decl, args));
+        }
+        let turns = if t3dd_reflect::value_as::<crate::commands::GestureArgs>(args).is_some() {
+            Some(GestureTurn::ChangesAll)
+        } else if !matches!(decl.entry, Entry::Edit(_)) {
+            None
+        } else if gesture_phase(decl, args) == Some(grammar::GESTURE_END) {
+            Some(GestureTurn::ClosesOwn)
+        } else {
+            Some(GestureTurn::Joins)
+        };
+        let call = turns.map(|turns| WaitingCall {
+            source: by.source,
+            command: decl.name,
+            turns,
+        });
+        let waits = touched
+            .iter()
+            .any(|document| documents.contains(document) || store.is_held(*document))
+            || call.is_some_and(|call| calls.iter().any(|before| call.follows(before)));
+        if !waits {
+            batches.retain(|(of, _)| *of != by);
+            return false;
+        }
+        for document in touched.iter() {
+            if !documents.contains(document) {
+                documents.push(*document);
+            }
+        }
+        if let Some(call) = call.filter(|call| !calls.contains(call)) {
+            calls.push(call);
+        }
+        true
+    }
+}
+
+impl WaitingCall {
+    /// Whether this call must come after `before`: one of the two closes, or opens, a gesture the
+    /// other joins.
+    fn follows(self, before: &Self) -> bool {
+        let one = |turns| self.turns == turns || before.turns == turns;
+        self.source == before.source
+            && (one(GestureTurn::ChangesAll)
+                || self.command == before.command && one(GestureTurn::ClosesOwn))
+    }
 }
 
 /// The receipt of a call whose handler held its answer (`CallSite::hold_answer`;
@@ -513,18 +651,19 @@ impl HeldAnswers {
 
 impl TrackInbound {
     /// Makes ready the spare envelopes of a table opened with `held_places` places for answers
-    /// held (`spare_envelopes`): as many as its places, those past them let go. Off every frame:
-    /// at an opening. A track that never asked a place makes nothing.
-    fn ready_spares(&self, held_places: usize) {
+    /// held (`spare_envelopes`): as many as its places, in a queue of that many, published to the
+    /// gates and given to the table, whose boundary alone takes from it. The queue of a table
+    /// opened before stays that table's: its boundary, if one still runs, takes none of these.
+    /// Off every frame: at an opening. A track that asks no place makes nothing.
+    fn ready_spares(&self, held_places: usize) -> Option<std::sync::Arc<SpareEnvelopes>> {
+        let spares = NonZeroUsize::new(held_places).map(|places| {
+            let spares = SpareEnvelopes::new(places);
+            spares.fill(held_places, || Box::new(Envelope::spare()));
+            std::sync::Arc::new(spares)
+        });
+        self.spare_envelopes.store(spares.clone());
         self.spares_wanted.store(held_places, Ordering::Relaxed);
-        if held_places == 0 && self.spare_envelopes.get().is_none() {
-            return;
-        }
-        let spares = self
-            .spare_envelopes
-            .get_or_init(|| SpareEnvelopes::new(self.places));
-        spares.let_go_past(held_places);
-        spares.fill(held_places, || Box::new(Envelope::spare()));
+        spares
     }
 
     /// Tops up the spare envelopes of the track to the places of its table, for a call the gate
@@ -542,7 +681,7 @@ impl TrackInbound {
     ) {
         let wanted = self.spares_wanted.load(Ordering::Relaxed);
         if wanted > 0
-            && let Some(spares) = self.spare_envelopes.get()
+            && let Some(spares) = self.spare_envelopes.load().as_deref()
         {
             spares.fill(wanted, || {
                 let held = self.held_command.load(Ordering::Relaxed);
@@ -566,12 +705,6 @@ impl TrackInbound {
             self.held_command.store(command.0, Ordering::Relaxed);
         }
     }
-
-    /// A spare envelope, taken by the boundary that holds the answer of a call: none when the
-    /// track never asked a place, or when every spare is taken. Lock-free, without allocation.
-    pub(crate) fn take_spare(&self) -> Option<Box<Envelope>> {
-        self.spare_envelopes.get()?.take()
-    }
 }
 
 /// The spare envelopes of a track (`TrackInbound::spare_envelopes`): a
@@ -594,9 +727,10 @@ pub(crate) struct SpareEnvelopes {
     pub(crate) in_take: std::sync::OnceLock<fn(&SpareEnvelopes)>,
 }
 
-/// Fixed (structure): the takes of spares that run at once (`SpareEnvelopes::take`), the
-/// boundary of the track or its opening, never both. Each may stand between its uncount and its pop while a gate pushes
-/// the spare of the place it freed: the queue keeps a place for each.
+/// Fixed (structure): the takes of spares that run at once (`SpareEnvelopes::take`): those of
+/// the boundary of the one table the spares were made for. A take may stand between its uncount
+/// and its pop while a gate pushes the spare of the place it freed: the queue keeps a place for
+/// it.
 const SPARE_TAKES_AT_ONCE: usize = 1;
 
 impl SpareEnvelopes {
@@ -617,8 +751,14 @@ impl SpareEnvelopes {
         self.queue.len()
     }
 
+    /// The places of the queue.
+    #[cfg(test)]
+    pub(crate) fn places(&self) -> usize {
+        self.queue.capacity()
+    }
+
     /// A spare, if any, uncounted before it leaves the queue. One take at a time: the boundary
-    /// of the track, or its opening. Lock-free, without allocation.
+    /// of the table the spares were made for. Lock-free, without allocation.
     pub(crate) fn take(&self) -> Option<Box<Envelope>> {
         // Uncounted first: a gate that tops up from now finds the place free, and its spare
         // finds the place of the queue this take leaves.
@@ -637,16 +777,6 @@ impl SpareEnvelopes {
             self.counted.fetch_add(1, Ordering::AcqRel);
         }
         spare
-    }
-
-    /// Lets go the spares past `most`, the most recent kept. Off every frame: at an opening.
-    fn let_go_past(&self, most: usize) {
-        while self.counted.load(Ordering::Acquire) > most {
-            // The spares a gate counted are not in the queue yet: none to let go.
-            if self.take().is_none() {
-                return;
-            }
-        }
     }
 
     /// Fills the queue to `wanted` spares, within its places but those kept for the takes
@@ -1270,6 +1400,33 @@ impl TrackCommands {
         }
     }
 
+    /// The budget of the boundary is spent before the call of `envelope`, a call `before_stop` or
+    /// not: it goes back to the head of those left, none of them applied now, each counted once
+    /// however many boundaries leave it. How many are left.
+    fn cut_by_budget(
+        &mut self,
+        registry: &Registry,
+        mut envelope: Box<Envelope>,
+        before_stop: bool,
+    ) -> u32 {
+        // Read at this step, applied at none yet.
+        envelope.applied_at_tick = None;
+        self.deferred.push_front(envelope);
+        self.stop.in_tables += usize::from(before_stop);
+        let mut newly = 0_u64;
+        for left in &mut self.deferred {
+            if !left.counted {
+                left.counted = true;
+                newly += 1;
+            }
+        }
+        registry
+            .counters
+            .deferred_by_budget
+            .fetch_add(newly, Ordering::Relaxed);
+        t3dd_base::noise::saturated_u32(self.deferred.len())
+    }
+
     /// Puts `envelope` out at the boundary of its track, the one way an envelope leaves it: the
     /// place of answer held its handler took and did not hand over is given back first
     /// (`release_place`).
@@ -1292,7 +1449,7 @@ impl TrackCommands {
     /// step applied, as a call held for a change of players does; the one handed over keeps its
     /// arguments and its result, and waits for its end. A call of a local source takes one more
     /// place of answer for that end (`Registry::one_more_answer_place`). The envelope handed
-    /// over is a spare of the track, made off the frame (`TrackInbound::take_spare`): the path
+    /// over is a spare of the table, made off the frame (`SpareEnvelopes::take`): the path
     /// allocates nothing, the copy of a key of request the call carries written into the room
     /// of a key of the spare (`Envelope::hand_over_into`). Only when no spare is left (a call
     /// that entered the queue without the gate topping up, or more calls held from the queue
@@ -1301,11 +1458,10 @@ impl TrackCommands {
         let track = self.track;
         let held_here = self.held_answers.hold(held, || {
             registry.one_more_answer_place(envelope);
-            let inbound = registry.track(track);
-            if let (Some(inbound), Some(command)) = (inbound, envelope.command) {
+            if let (Some(inbound), Some(command)) = (registry.track(track), envelope.command) {
                 inbound.note_held(command);
             }
-            match inbound.and_then(TrackInbound::take_spare) {
+            match self.spares.as_ref().and_then(|spares| spares.take()) {
                 Some(spare) => envelope.hand_over_into(spare),
                 None => envelope.hand_over(),
             }
@@ -1540,22 +1696,7 @@ impl Registry {
         );
         #[cfg(not(feature = "paired-tracks"))]
         let dated_places = 0;
-        // An answer held is a call of the track: never more places than its queue holds calls.
-        // The table of the answers that wait for room takes every place more, summed without
-        // wrapping.
-        let waiting_places = (held_places <= queue_places)
-            .then_some(queue_places)
-            .and_then(|places| places.checked_add(pending))
-            .and_then(|places| places.checked_add(dated_places))
-            .and_then(|places| places.checked_add(held_places))
-            .ok_or_else(|| {
-                built(
-                    codes::INVALID_ARGUMENTS,
-                    format!(
-                        "the places for answers held of a track are at most the places of its queue ({queue_places}, `command.inbound_capacity`), not {held_places}"
-                    ),
-                )
-            })?;
+        let waiting_places = waiting_places(queue_places, pending, dated_places, held_places)?;
         let ids = self.track_ids().ok_or_else(|| {
             built(
                 codes::UNAVAILABLE,
@@ -1570,14 +1711,13 @@ impl Registry {
         let places = inbound.places;
         let generation = inbound.generation();
         // The spare envelopes of its answers held, made now, off the frame.
-        inbound.ready_spares(held_places);
+        let spares = inbound.ready_spares(held_places);
         debug_assert_eq!(
             places.get(),
             queue_places,
             "the queue of the track made meanwhile"
         );
-        inbound.players.forget();
-        inbound.history_bytes.store(0, Ordering::Release);
+        inbound.players.forget(limits.max_players);
         inbound
             .retry_after_ms
             .store(self.new_track_retry_after_ms(), Ordering::Relaxed);
@@ -1602,6 +1742,7 @@ impl Registry {
             waiting: VecDeque::with_capacity(waiting_places),
             deferred: VecDeque::with_capacity(places.get()),
             again: VecDeque::with_capacity(places.get()),
+            line: WaitingLine::default(),
             dated: Vec::with_capacity(pending),
             dated_steps: NO_DATED_STEP,
             dated_by_instant: 0,
@@ -1628,6 +1769,7 @@ impl Registry {
                 held: Vec::with_capacity(dated_places),
             },
             held_answers: HeldAnswers::new(held_places),
+            spares,
         })
     }
 
@@ -1872,6 +2014,37 @@ impl Registry {
     }
 }
 
+/// The places of the table of the answers of a track that wait for room: those of its queue, of
+/// its `pending` dated actions, of its changes of players `dated` and of its answers `held`,
+/// summed without wrapping. An answer held is a call of the track: more of them than its queue
+/// holds calls is refused, and so is a sum past what this machine counts (32 bits).
+fn waiting_places(
+    queue: usize,
+    pending: usize,
+    dated: usize,
+    held: usize,
+) -> Result<usize, CommandError> {
+    if held > queue {
+        return Err(built(
+            codes::INVALID_ARGUMENTS,
+            format!(
+                "the places for answers held of a track are at most the places of its queue ({queue}, `command.inbound_capacity`), not {held}"
+            ),
+        ));
+    }
+    [pending, dated, held]
+        .into_iter()
+        .try_fold(queue, usize::checked_add)
+        .ok_or_else(|| {
+            built(
+                codes::INVALID_ARGUMENTS,
+                format!(
+                    "the tables of a track hold more places than this machine counts: {queue} of its queue (`command.inbound_capacity`), {pending} of its dated actions (`command.play.pending_capacity`), {dated} of its changes of players (`command.play.max_players`), {held} of its answers held"
+                ),
+            )
+        })
+}
+
 /// Why a deposit did not enter the queue of a track, the envelope given back.
 pub(crate) enum Deposit {
     /// The queue was full.
@@ -1958,7 +2131,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     // Its calls rank after those of the step already ranked (the commands of the systems, a
     // boundary of a lot without a step); otherwise the ranks of the step start here.
     commands.ranks_of_step(registry, tick);
-    // `history.max_steps` and `history.max_bytes` changed: in force from this boundary.
+    // A bound of the histories (`history.*`) changed: in force from this boundary.
     if let Some(store) = steps.store() {
         let bounds = registry.history_bounds();
         if store.bounds() != bounds {
@@ -2043,8 +2216,28 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     while let Some(envelope) = commands.again.pop_back() {
         commands.deferred.push_front(envelope);
     }
-    // The calls held before the read, whatever becomes of them: places the read cannot take.
-    let held = commands.deferred.len();
+    // An undo or a redo whose call is over, its track closed on the way: let go, or the calls
+    // that wait for it would wait for ever.
+    if let Some(store) = steps.store().filter(|store| store.has_cuts()) {
+        let gone = store.let_go_of_ended(|by| {
+            commands
+                .deferred
+                .iter()
+                .any(|envelope| envelope.invocation == by)
+        });
+        for (by, steps) in gone {
+            crate::context::with_resource_mut::<crate::history::OpenDocuments, _>(
+                &mut *world,
+                |documents| {
+                    registry.history_changed(track, tick, by, &documents.revisions_of(&steps));
+                },
+            )
+            .ok();
+        }
+    }
+    commands
+        .line
+        .begin(steps.store().is_some_and(|store| store.has_cuts()));
     registry.calls_about_to_be_read(inbound);
     // The stop of the host held in its place waits for this read of the main track, which
     // finds the calls deposited before it: one atomic read, for the main track only.
@@ -2073,6 +2266,8 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     #[cfg(test)]
     crate::probe::count(crate::probe::Probe::InboundLook);
     let mut ready = inbound.inbound.len();
+    // Whether the read stops for want of room, calls perhaps left in the queue.
+    let mut read_stopped = false;
     // The calls in the queue at the first look after the stop was found held count as before
     // it: those of its source were deposited before it (the proof of `wake_service_for`, the
     // gate taking the place after them); a call of another source deposited at this instant
@@ -2084,6 +2279,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     'read: while ready > 0 {
         for _ in 0..ready {
             if !commands.has_room(in_flight) {
+                read_stopped = true;
                 break 'read;
             }
             #[cfg(test)]
@@ -2120,7 +2316,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
                     commands.date(envelope);
                 } else {
                     let mut envelope = envelope;
-                    envelope.fail(play_error(Admission::TooManySources, true));
+                    envelope.fail(dated_table_full(opens_step));
                     commands.out(registry, envelope, &mut woke);
                 }
             } else {
@@ -2129,6 +2325,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             }
         }
         if !commands.has_room(in_flight) {
+            read_stopped = true;
             break;
         }
         #[cfg(test)]
@@ -2190,21 +2387,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
                 at.saturating_sub(start) >= budget_ns
             }
         {
-            commands.deferred.push_front(envelope);
-            commands.stop.in_tables += usize::from(before_stop);
-            report.deferred_by_budget = t3dd_base::noise::saturated_u32(commands.deferred.len());
-            // A call left over several boundaries is counted once.
-            let mut newly = 0_u64;
-            for left in &mut commands.deferred {
-                if !left.counted {
-                    left.counted = true;
-                    newly += 1;
-                }
-            }
-            registry
-                .counters
-                .deferred_by_budget
-                .fetch_add(newly, Ordering::Relaxed);
+            report.deferred_by_budget = commands.cut_by_budget(registry, envelope, before_stop);
             break;
         }
         envelope.applied_at_tick = Some(tick);
@@ -2213,6 +2396,18 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             commands.out(registry, envelope, &mut woke);
             continue;
         };
+        // A call on a document another call undoes or redoes over several boundaries waits for
+        // its end, behind it and in its order; the calls on other documents pass.
+        if decl.scope != Scope::Global
+            && let Some(store) = steps.store()
+            && (store.has_cuts() || commands.line.holds_any())
+            && commands.line.joins(store, &envelope, decl)
+        {
+            envelope.applied_at_tick = None;
+            again_before_stop += usize::from(before_stop);
+            commands.again.push_back(envelope);
+            continue;
+        }
         if envelope.kind == CallKind::JobEnd {
             let ran = apply_job_end(
                 registry,
@@ -2295,8 +2490,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         // A change of players goes where the hook says: dated for the group, this world is
         // left as it is and the call answered `pending`, its end to come under its
         // invocation. Without a hook, one read of an `Option`.
-        // Whether the hook was asked about this call: its time is not the call's, so the clock
-        // is read again before the application.
+        // Whether the hook was asked about this call.
         let mut asked_hook = false;
         if let Some(hook) = lend(&mut hook) {
             let route = match player_change(registry, &envelope) {
@@ -2308,6 +2502,20 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
                 Err(error) => Err(error),
             };
             match route {
+                // The time of the hook is not the call's, but it is the boundary's: the clock is
+                // read again, and a budget the hook spent leaves the call to the next boundary,
+                // unless it is the first, as any other.
+                Ok(ChangeRoute::Here) if asked_hook && let Some(budget_ns) = budget_ns => {
+                    let at = boundary_clock(registry);
+                    if report.applied > 0
+                        && at.saturating_sub(began(registry, &mut start)) >= budget_ns
+                    {
+                        report.deferred_by_budget =
+                            commands.cut_by_budget(registry, envelope, before_stop);
+                        break;
+                    }
+                    now = Some(at);
+                }
                 Ok(ChangeRoute::Here) => {}
                 Ok(ChangeRoute::DatedForGroup(receipt)) => {
                     // Not counted in `applied`: nothing is applied to this world at this step.
@@ -2325,10 +2533,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
                 }
             }
         }
-        let call_began = budget_ns.map(|_| match now {
-            Some(now) if !asked_hook => now,
-            _ => boundary_clock(registry),
-        });
+        let call_began = budget_ns.map(|_| now.unwrap_or_else(|| boundary_clock(registry)));
         let ran = apply_one(
             registry,
             &mut envelope,
@@ -2396,7 +2601,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             calls_carried: !commands.deferred.is_empty()
                 || !commands.again.is_empty()
                 || commands.stop.waits_for_reads(),
-            read_bounded: in_flight > 0 || held > 0,
+            read_stopped,
             table_full: (core::mem::replace(&mut commands.table_full, table_full) != table_full)
                 .then_some(table_full),
         },
@@ -2457,7 +2662,8 @@ fn began(registry: &Registry, start: &mut Option<u64>) -> u64 {
 }
 
 /// Applies the game actions due at `tick`: joined from the table of dated actions, sorted
-/// in place by `(date, player, source, seq)`, admitted by the table of players (known,
+/// in place by `(date, player, source, seq)`, the numbers of a source that started again at 0
+/// after its last ones, admitted by the table of players (known,
 /// duplicate, quota), then run, the hook called around each.
 #[expect(
     clippy::too_many_arguments,
@@ -2487,6 +2693,8 @@ fn play_actions(
     // What the table holds after the walk, noted as it goes.
     let mut steps = NO_DATED_STEP;
     let mut by_instant = 0;
+    // The lowest and the highest number of the actions due.
+    let (mut least, mut most) = (u32::MAX, 0);
     let mut rank = 0;
     while rank < commands.dated.len() {
         #[cfg(test)]
@@ -2508,7 +2716,11 @@ fn play_actions(
         }
         if due && commands.order.len() < commands.order.capacity() {
             let envelope = commands.dated.swap_remove(rank);
-            commands.order.push((play_order_key(&envelope), envelope));
+            let key = play_order_key(&envelope);
+            if let Some((.., seq)) = key {
+                (least, most) = (least.min(seq), most.max(seq));
+            }
+            commands.order.push((key, envelope));
         } else {
             note_date(&mut steps, &mut by_instant, target);
             rank += 1;
@@ -2520,6 +2732,16 @@ fn play_actions(
         return;
     }
     commands.order.sort_unstable_by_key(|entry| entry.0);
+    if crate::play::may_restart(least, most) {
+        crate::play::put_restarted_after(
+            &mut commands.order,
+            |(first, _), (second, _)| {
+                first.map(|(date, player, source, _)| (date, player, source))
+                    == second.map(|(date, player, source, _)| (date, player, source))
+            },
+            |(key, _)| key.map_or(0, |(.., seq)| seq),
+        );
+    }
     // A step of the track: the quota of an action of a declared rate counts at its rate.
     let step_ns = budget.step_ns;
     let per_tick = limits.max_per_tick;
@@ -2541,7 +2763,7 @@ fn play_actions(
                     envelope.status = Status::Unchanged;
                     envelope.warnings.push(codes::DUPLICATE);
                 }
-                refusal => envelope.fail(play_error(refusal, false)),
+                refusal => envelope.fail(play_error(refusal)),
             }
         }
     });
@@ -2551,7 +2773,7 @@ fn play_actions(
                 .stamp
                 .is_some_and(|stamp| stamp.player != PlayerId::WORLD)
             {
-                envelope.fail(play_error(Admission::UnknownPlayer, false));
+                envelope.fail(play_error(Admission::UnknownPlayer));
             }
         }
     }
@@ -2604,9 +2826,20 @@ fn apply_dated_changes(
         return 0;
     }
     if !tables.sorted {
+        let (mut least, mut most) = (u32::MAX, 0);
+        for change in &tables.changes {
+            (least, most) = (least.min(change.call.seq), most.max(change.call.seq));
+        }
         tables
             .changes
             .sort_unstable_by_key(|change| (change.at, change.call));
+        if crate::play::may_restart(least, most) {
+            crate::play::put_restarted_after(
+                &mut tables.changes,
+                |first, second| (first.at, first.call.source) == (second.at, second.call.source),
+                |change| change.call.seq,
+            );
+        }
         tables.sorted = true;
     }
     let due = tables.changes.partition_point(|change| change.at <= tick);
@@ -2696,15 +2929,22 @@ fn is_due(registry: &Registry, target: &StampTarget, tick: TickIndex) -> bool {
     }
 }
 
-/// The error of a refusal of node 1.
-pub(crate) fn play_error(admission: Admission, table_full: bool) -> CommandError {
-    if table_full {
-        return CommandError::new(
-            codes::TOO_MANY_PENDING,
-            t3dd_base::message!("the table of dated actions of the track is full"),
+/// The refusal of a game action that finds the table of dated actions full, at a lot that
+/// `opens_step` or not: without a step, as in a pause, the actions held wait for the next one, and
+/// a call made again before it finds no place either.
+fn dated_table_full(opens_step: bool) -> CommandError {
+    let why = if opens_step {
+        t3dd_base::message!("the table of dated actions of the track is full")
+    } else {
+        t3dd_base::message!(
+            "the table of dated actions of the track is full, and the track opens no step now, as in a pause: its actions apply, and free their places, from its next step"
         )
-        .worth_retrying();
-    }
+    };
+    CommandError::new(codes::TOO_MANY_PENDING, why).worth_retrying()
+}
+
+/// The error of a refusal of node 1.
+pub(crate) fn play_error(admission: Admission) -> CommandError {
     match admission {
         Admission::UnknownPlayer => CommandError::new(
             codes::UNKNOWN_PLAYER,
@@ -3056,11 +3296,23 @@ pub(crate) fn is_files_in_job(outcome: &crate::decl::HandlerResult) -> bool {
         .is_err_and(|error| error.code() == codes::FILES_IN_JOB)
 }
 
-/// The document an `edit` call names in its argument `document`, when it names one.
-fn edit_document(decl: &'static CommandDecl, args: &dyn Reflect) -> Option<DocumentId> {
+/// The document a call names in its argument `document`, when it names one.
+fn named_document(decl: &'static CommandDecl, args: &dyn Reflect) -> Option<DocumentId> {
     let field = args.field(decl.args.field_rank("document")?)?;
     let text = t3dd_reflect::value_as::<String>(field)?;
     DocumentId::parse(text).ok()
+}
+
+/// The phase of a call of a command of gesture, its rank among `grammar::GESTURE_PHASES`; `None`
+/// for any other command.
+fn gesture_phase(decl: &'static CommandDecl, args: &dyn Reflect) -> Option<usize> {
+    decl.gesture.map(|_| {
+        decl.args
+            .field_rank(grammar::GESTURE_PHASE_FIELD)
+            .and_then(|rank| args.field(rank))
+            .and_then(Reflect::variant_rank)
+            .unwrap_or(grammar::GESTURE_UPDATE)
+    })
 }
 
 /// The group of the step of an `edit` call: a command of gesture opens, feeds and closes
@@ -3077,13 +3329,7 @@ fn gesture_group(
     began: Option<u64>,
 ) -> Result<(StepGroup, Option<(DocumentId, GestureId)>), CommandError> {
     let source = envelope.invocation.source;
-    let phase = decl.gesture.map(|_| {
-        decl.args
-            .field_rank(grammar::GESTURE_PHASE_FIELD)
-            .and_then(|rank| args.field(rank))
-            .and_then(Reflect::variant_rank)
-            .unwrap_or(grammar::GESTURE_UPDATE)
-    });
+    let phase = gesture_phase(decl, args);
     // The gesture the call names, or the one its source opened by `gesture.open` on the
     // document the call edits (or on every document): the edit joins it, one step. The
     // document is read only when an explicit gesture is held on one.
@@ -3093,7 +3339,7 @@ fn gesture_group(
         .iter()
         .any(|gesture| gesture.explicit && gesture.document.is_some())
     {
-        edit_document(decl, args)
+        named_document(decl, args)
     } else {
         None
     };
@@ -3358,6 +3604,7 @@ impl Registry {
     pub(crate) fn history_bounds(&self) -> crate::history::HistoryBounds {
         crate::history::HistoryBounds {
             max_steps: LiveSettings::get(&self.live.history_max_steps),
+            max_slices: LiveSettings::get(&self.live.history_max_slices),
             max_bytes: self.live.history_max_bytes.load(Ordering::Relaxed),
         }
     }
@@ -3372,11 +3619,11 @@ impl Registry {
         tick: TickIndex,
         steps: &mut dyn StepSink,
     ) -> u32 {
-        let (Some(inbound), Some(store)) = (self.track(track), steps.store()) else {
+        let (Some((inbound, state)), Some(store)) = (self.track_open(track), steps.store()) else {
             return 0;
         };
         let own = store.total_bytes();
-        inbound.history_bytes.store(own, Ordering::Release);
+        publish_history_bytes(inbound, state, own);
         let total: u64 = self
             .tracks
             .iter()
@@ -3390,13 +3637,34 @@ impl Registry {
             .unwrap_or(u64::MAX);
         let mut trimmed = Vec::new();
         store.trim_to(share, &mut trimmed);
-        inbound
-            .history_bytes
-            .store(store.total_bytes(), Ordering::Release);
+        publish_history_bytes(inbound, state, store.total_bytes());
         for recorded in &trimmed {
             self.history_trimmed(track, tick, crate::ids::InvocationId::NONE, recorded);
         }
         t3dd_base::noise::saturated_u32(trimmed.len())
+    }
+}
+
+/// Publishes `bytes`, those of the histories of the track of `inbound`, its table found open in
+/// `state`: what the total of the process counts. A table closed meanwhile has none, and the
+/// closing that set them to zero is never overwritten (`close_state`). The bytes unchanged, one
+/// read. Why it holds: this write then a read of the state, the exchange of a closing then its
+/// zero, each pair split by a sequentially consistent fence: this read sees the closing, and
+/// takes its bytes back, or the zero of the closing comes after this write.
+fn publish_history_bytes(inbound: &TrackInbound, state: u64, bytes: u64) {
+    if inbound.history_bytes.load(Ordering::Relaxed) == bytes {
+        return;
+    }
+    #[cfg(test)]
+    test_pause(&BEFORE_HISTORY_BYTES);
+    inbound.history_bytes.store(bytes, Ordering::Release);
+    fence(Ordering::SeqCst);
+    if inbound.state.load(Ordering::Relaxed) != state {
+        // Opened again since, its own bytes may be there already: only these go.
+        let _other =
+            inbound
+                .history_bytes
+                .compare_exchange(bytes, 0, Ordering::AcqRel, Ordering::Relaxed);
     }
 }
 
@@ -4774,6 +5042,9 @@ thread_local! {
     /// a boundary, between its entry in a queue out and the spawn of its job
     /// (`Registry::launch_continued`).
     pub(crate) static AFTER_PENDING_SENT: TestPause = const { core::cell::RefCell::new(None) };
+    /// A pause of the tests, on the thread of node S5, before it publishes the bytes of the
+    /// histories of a track (`publish_history_bytes`).
+    pub(crate) static BEFORE_HISTORY_BYTES: TestPause = const { core::cell::RefCell::new(None) };
     /// A pause of the tests, on the thread that deposits a call, between its admission and its
     /// push (`deposit`).
     pub(crate) static BEFORE_PUSH: TestPause = const { core::cell::RefCell::new(None) };
@@ -4786,6 +5057,10 @@ thread_local! {
     /// A pause of the tests, on the thread that closes a local source, between the close of its
     /// place and the keeping of its queues for the next opening (`LocalSource::close`).
     pub(crate) static AFTER_LOCAL_CLOSE: TestPause = const { core::cell::RefCell::new(None) };
+    /// A pause of the tests, on the thread of the gate, between the refusal of a subscription
+    /// and what its answer says of it (`event.subscribe`).
+    pub(crate) static AFTER_SUBSCRIPTION_REFUSED: TestPause =
+        const { core::cell::RefCell::new(None) };
     /// A pause of the tests, on the thread of node S2, at the head of `apply_global_writes`,
     /// before the mark of the global work comes down.
     pub(crate) static BEFORE_GLOBAL_PASS: TestPause = const { core::cell::RefCell::new(None) };
@@ -4934,6 +5209,20 @@ pub fn source_ended(registry: &Registry, source: SourceId, track: TrackId) -> bo
 mod tests {
     use super::*;
     use t3dd_base::test_support::{Lift, Outcome};
+
+    #[test]
+    fn the_places_that_wait_are_bounded_and_each_bound_says_its_reason() -> Outcome {
+        assert_eq!(waiting_places(8, 4, 2, 1)?, 15);
+        let refused = |places: Result<usize, CommandError>| {
+            places.err().map(|error| error.0.message.to_string())
+        };
+        let held = refused(waiting_places(8, 4, 2, 9)).ok_or("too many held")?;
+        assert!(held.contains("places for answers held"), "{held}");
+        // What a machine of 32 bits meets with the greatest settings.
+        let past = refused(waiting_places(8, usize::MAX, 2, 1)).ok_or("past the count")?;
+        assert!(past.contains("more places than this machine"), "{past}");
+        Ok(())
+    }
 
     #[test]
     fn published_gestures_never_read_torn() -> Outcome {
