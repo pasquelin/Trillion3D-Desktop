@@ -846,10 +846,8 @@ impl FacadeServices {
 
     /// Posts the task of the pump of the scheduler, unless one is in flight or the stop began:
     /// a refusal is tried again at the next return of a lot. A rereading that ended is taken by
-    /// the pump posted, or by the pump in flight, which passes once more; it asks a lot again
-    /// only when the post was refused. A pump in flight that waits for a worker of the service —
-    /// the lowest class, which a loaded machine may starve — never makes each return ask the
-    /// next lot.
+    /// the pump posted, or by the pump in flight; it asks a lot again only when the post was
+    /// refused (`post_pump_by`).
     fn post_pump(&mut self) {
         let Some(out) = self.upkeep.as_ref().filter(|_| !self.stopping) else {
             return;
@@ -3377,11 +3375,9 @@ mod tests {
     }
 
     /// A rereading that waits for the pump asks a lot again only when the post of the pump is
-    /// refused: a pump in flight passes once more and takes it, so that a pump that waits for a
-    /// worker of the service — the lowest class, starved on a loaded machine — never makes each
-    /// return of a lot ask the next one. Fault posed: a pump found in flight taken for a post
-    /// refused → the rereading still asks a lot, and the conductor at rest launches a lot at
-    /// each cycle until the pump runs.
+    /// refused: a pump in flight passes once more and takes it (`post_pump_by`). Fault posed: a
+    /// pump found in flight taken for a post refused → the rereading still asks a lot, and the
+    /// conductor at rest launches a lot at each cycle until the pump runs.
     #[test]
     fn a_pump_in_flight_asks_no_lot_for_a_rereading() {
         let mut harness = harness();
@@ -3944,12 +3940,15 @@ mod tests {
             t3dd_frame::commands::FrameStatusCommand::NAME,
             "{}",
         )
-        .is_some_and(|status| {
-            status["result"]["tracks"]
-                .as_array()
-                .and_then(|tracks| tracks.first())
-                .is_some_and(|main| main["state"] == "asleep")
-        })
+        .is_some_and(|status| main_asleep_in(&status))
+    }
+
+    /// Whether the main track sleeps, as the answer `status` of `frame.status` says it.
+    fn main_asleep_in(status: &serde_json::Value) -> bool {
+        status["result"]["tracks"]
+            .as_array()
+            .and_then(|tracks| tracks.first())
+            .is_some_and(|main| main["state"] == "asleep")
     }
 
     /// Without a worker of service, the conductor plays the tasks of the service itself, between
@@ -4113,13 +4112,16 @@ mod tests {
             t3dd_frame::commands::FrameStatusCommand::NAME,
             "{}",
         )
-        .and_then(|status| {
-            let count = &status["result"]["conductor"][field];
-            count
-                .as_str()
-                .and_then(|text| text.parse().ok())
-                .or_else(|| count.as_u64())
-        })
+        .and_then(|status| count_in(&status, field))
+    }
+
+    /// The count `field` of the conductor, as the answer `status` of `frame.status` says it.
+    fn count_in(status: &serde_json::Value, field: &str) -> Option<u64> {
+        let count = &status["result"]["conductor"][field];
+        count
+            .as_str()
+            .and_then(|text| text.parse().ok())
+            .or_else(|| count.as_u64())
     }
 
     /// The drain of the stop, while a lot is out and an emitter on another thread keeps the mark
@@ -4199,9 +4201,9 @@ mod tests {
     /// the last, a wake of the journal or of the pressure meanwhile.
     const REST_CYCLES_MARGIN: u64 = 4;
 
-    /// Fixed (test): how long a host stays fully at rest (`fully_at_rest`), its cycles the same,
-    /// before a test at rest counts: three intervals, long beside a look of the driver, so that
-    /// the work the start left in flight is seen.
+    /// Fixed (test): how long a host stays fully at rest (`cycles_at_full_rest`), its cycles
+    /// the same, before a test at rest counts: three intervals, long beside a look of the
+    /// driver, so that the work the start left in flight is seen.
     const FULL_REST_QUIET: Duration = REST_INTERVAL.saturating_mul(3);
 
     /// The cycles of the conductor of `commands`, as `frame.status` says them.
@@ -4227,16 +4229,23 @@ mod tests {
         )
     }
 
-    /// Whether the engine of `commands` rests fully: its main track asleep, no lot of its
-    /// conductor in flight, and no worker of the frame or of the service awake. Work the start
-    /// left — the measure of the costs of the propagation on the workers of the frame, the pump
-    /// of the scheduler on those of the service — may end long after the main track fell
-    /// asleep on a loaded machine, and wake the conductor then.
-    fn fully_at_rest(commands: &t3dd_command::Registry) -> bool {
-        main_asleep(commands)
-            && conductor_count(commands, "in_flight") == Some(0)
+    /// The cycles of the conductor of `commands` when its engine rests fully, read from one
+    /// answer of `frame.status`: its main track asleep, no lot of its conductor in flight, and
+    /// no worker of the frame or of the service awake; `None` otherwise. Work the start left —
+    /// the measure of the costs of the propagation on the workers of the frame, the pump of the
+    /// scheduler on those of the service — may end long after the main track fell asleep on a
+    /// loaded machine, and wake the conductor then.
+    fn cycles_at_full_rest(commands: &t3dd_command::Registry) -> Option<u64> {
+        let status = answer(
+            commands,
+            t3dd_frame::commands::FrameStatusCommand::NAME,
+            "{}",
+        )?;
+        let rests = main_asleep_in(&status)
+            && count_in(&status, "in_flight") == Some(0)
             && workers_awake(commands, "frame") == Some(0)
-            && workers_awake(commands, "service") == Some(0)
+            && workers_awake(commands, "service") == Some(0);
+        rests.then(|| count_in(&status, "cycles")).flatten()
     }
 
     /// Waits until the engine of `commands` rests fully, its cycles the same, for
@@ -4245,8 +4254,8 @@ mod tests {
         let mut seen = None;
         let mut since = Instant::now();
         until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
-            let cycles = conductor_count(commands, "cycles");
-            if cycles.is_none() || cycles != seen || !fully_at_rest(commands) {
+            let cycles = cycles_at_full_rest(commands);
+            if cycles.is_none() || cycles != seen {
                 seen = cycles;
                 since = Instant::now();
                 return false;
