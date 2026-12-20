@@ -69,8 +69,9 @@ pub struct PresenceSettings {
 #[settings(domain = "project.create", group = none)]
 pub struct CreateSettings {
     /// How many times a creation opens its lock file again when the path no longer names
-    /// the file it opened, or when the opening is refused while a creation that ends removes
-    /// it: each time means that another creation of the same game ended meanwhile.
+    /// the file it opened (another creation of the same game ended meanwhile), or when the
+    /// opening is refused (a creation that ends removes it, or another program holds it). On
+    /// Windows, how many times its removal is tried again too.
     #[reflect(range(1..=64), unit = "count(tries)")]
     #[setting(default = 8, machine = none,
               origin = "reasoning: each try means another creation of the same game ended \

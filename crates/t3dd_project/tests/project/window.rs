@@ -819,6 +819,52 @@ fn a_creation_holds_its_place_until_its_files_are_written() -> Outcome {
     Ok(())
 }
 
+/// A game that appears while the list of a new one is generated — made by a creation that went apart
+/// since the folder of the game was missing, or by hand — is never written over, whether the copy
+/// is beside the game or apart (fault planted: no look at the game once the list is generated).
+#[cfg(unix)]
+#[test]
+fn a_game_that_appears_during_a_creation_is_never_written_over() -> Outcome {
+    use std::os::unix::fs::PermissionsExt;
+
+    const OTHER: &str = "# The game of another.\n";
+    let fixture = Fixture::new("appears")?;
+    let settings = t3dd_project::VcsSettings::default();
+    let git = t3dd_project::GitProgram::new(&settings);
+    for (label, path) in [("beside", "seen"), ("apart", "missing/seen")] {
+        let game = fixture.directory.path().join(path);
+        let manifest = game.join("Cargo.toml");
+        // Cargo, which writes the other game before it runs.
+        let program = fixture.directory.path().join(format!("cargo-{label}"));
+        std::fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\nmkdir -p '{}'\nprintf '{}' > '{}'\nexec '{}' \"$@\"\n",
+                game.display(),
+                OTHER.escape_default(),
+                manifest.display(),
+                fixture.tools.cargo.display()
+            ),
+        )?;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
+        let tools = t3dd_project::RustTools {
+            cargo: program,
+            ..fixture.tools.clone()
+        };
+        let mut request = fixture.new_project("seen", Some(&["scene"]), Some(false));
+        request.path = game.clone();
+        request.tools = &tools;
+        let refused = request
+            .create(&settings, &git, &mut DiskWriter::default())
+            .err()
+            .ok_or_else(|| format!("{label}: the game of another is written over"))?;
+        assert_eq!(refused.code, codes::ALREADY_EXISTS, "{label}: {refused}");
+        assert_eq!(std::fs::read_to_string(&manifest)?, OTHER, "{label}");
+        assert!(!game.join("src").exists(), "{label}");
+    }
+    Ok(())
+}
+
 #[test]
 fn a_copy_made_apart_reads_every_level_of_configuration() -> Outcome {
     let fixture = Fixture::new("levels")?;

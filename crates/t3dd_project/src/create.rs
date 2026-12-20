@@ -285,8 +285,8 @@ enum Opening {
     /// The lock file, open.
     Open(File),
     /// Refused while a creation that ends removes it, or while another program holds it: it is
-    /// opened again. The system's refusal, when it may also mean that the place cannot be written (an access denied on
-    /// Windows).
+    /// opened again. The system's refusal, when it may also mean that the place cannot be written
+    /// (an access denied on Windows).
     Removing(Option<std::io::Error>),
 }
 
@@ -720,6 +720,14 @@ impl Drop for Place {
     }
 }
 
+/// The places a creation holds until the files of its game are written, let go when dropped.
+struct HeldPlaces {
+    /// The one beside the game; none where nothing can be written beside it.
+    _beside: Option<Place>,
+    /// The one of a copy made apart.
+    _apart: Option<Place>,
+}
+
 /// A copy of the new game, in a place held, removed with what it holds when dropped.
 struct Staging {
     path: PathBuf,
@@ -841,7 +849,7 @@ impl NewProject<'_> {
         beside_manifest: &str,
         apart_manifest: &dyn Fn() -> Result<String, EngineError>,
         open: &mut dyn FnMut(&Path) -> Result<Opening, ClaimError>,
-    ) -> Result<(StagedList, [Option<Place>; 2]), EngineError> {
+    ) -> Result<(StagedList, HeldPlaces), EngineError> {
         let root = &project.root;
         let run_from = nearest_existing(root);
         let list_of = |staging: &Staging| {
@@ -887,7 +895,13 @@ impl NewProject<'_> {
                         lock,
                         apart: false,
                     };
-                    return Ok((staged, [beside_place, None]));
+                    return Ok((
+                        staged,
+                        HeldPlaces {
+                            _beside: beside_place,
+                            _apart: None,
+                        },
+                    ));
                 }
             }
             // Beside the game cannot be written: the copy goes apart, the place beside still held.
@@ -910,7 +924,13 @@ impl NewProject<'_> {
             lock: None,
             apart: true,
         };
-        Ok((staged, [beside_place, Some(apart_place)]))
+        Ok((
+            staged,
+            HeldPlaces {
+                _beside: beside_place,
+                _apart: Some(apart_place),
+            },
+        ))
     }
 
     /// `project.create`: computes the manifest, the main file and the list of the game,
@@ -995,6 +1015,10 @@ impl NewProject<'_> {
         };
         let (staged, held) =
             self.staged_list(&project, &name, &manifest_text, &apart_text, open)?;
+        // Looked at again just before writing: the list took the time of Cargo, and a place held
+        // keeps out neither a program that writes without it, nor a creation that went apart
+        // because the folder of the game did not exist yet.
+        check_free(&root)?;
 
         let list_path = project.engine_modules_path();
         let mut files: Vec<PathBuf> = Vec::new();
