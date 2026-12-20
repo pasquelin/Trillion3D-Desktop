@@ -689,7 +689,7 @@ pub(crate) enum Side {
     /// Values read now.
     Values(Vec<(String, String)>),
     /// A file, read by the job as the source it feeds.
-    File(NamedFile),
+    File(Box<NamedFile>),
 }
 
 /// The values of a source of the registry, by name.
@@ -776,7 +776,7 @@ fn side_of(
 ) -> Result<Side, CommandError> {
     if let Some(file) = &side.file {
         let path = storage_path(file)?;
-        return Ok(Side::File(NamedFile::of(registry, path, place)?));
+        return Ok(Side::File(Box::new(NamedFile::of(registry, path, place)?)));
     }
     if let Some(source) = &side.source {
         return Ok(Side::Values(source_values(registry, source)?));
@@ -936,7 +936,7 @@ pub(crate) fn diff_run(
         .and_then(|handed| handed.downcast_ref::<DiffWork>())
         .map(|work| {
             let file = |side: &Side| match side {
-                Side::File(file) => Some(file.clone()),
+                Side::File(file) => Some(NamedFile::clone(file)),
                 Side::Values(_) => None,
             };
             ([file(&work.a), file(&work.b)], work.read.limits)
