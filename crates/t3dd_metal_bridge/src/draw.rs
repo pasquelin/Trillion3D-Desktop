@@ -857,10 +857,10 @@ impl NativeBatch {
     /// Poses the pipeline `pipeline` and the state of depth `depth` in the open pass of drawing
     /// (F16b; P44): a live render pipeline of this device whose formats are those of the targets of
     /// the pass (`gpu.usage_mismatch`); a state that reads or writes depth only in a pass with a
-    /// target of depth (a state with a test of stencil is never made); without a
-    /// state, the one of the device that tests and writes nothing is posed: the validation of
-    /// Metal refuses an empty state under Metal 3, and a state posed before would stay. Two reads of the table at most, held
-    /// for the native calls.
+    /// target of depth (a state with a test of stencil is never made); without a state, the one of
+    /// the device that tests and writes nothing is posed: the validation of Metal refuses an empty
+    /// state under Metal 3, and a state posed before would stay. Two reads of the table at most,
+    /// held for the native calls.
     pub fn set_render_pipeline(
         &mut self,
         device: &BridgeDevice,

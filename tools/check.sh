@@ -479,8 +479,9 @@ sealed_for_steps() {
 
 # The sealed tests of drawing, ignored by default, under the profile `test` with its debug
 # assertions: for each crate of `sealed_crates`, the count N of its tests under `sealed_tests::`,
-# listed with `--ignored`, then their run, one at a time, which must say "N passed" and no line
-# `skipped:`. N is never written here: a lot that adds a sealed test does not touch this script.
+# listed with `--ignored`, then their run, one at a time, under the validation of Metal
+# (`MTL_DEBUG_LAYER=1`), which must say "N passed" and no line `skipped:`. N is never written
+# here: a lot that adds a sealed test does not touch this script.
 # Off Apple's systems the modules are empty: N is 0, said, and the step passes. On a host of Apple
 # where the seal found no `slangc`, nothing runs, and the step says so and passes: it never claims
 # that the tests ran (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 49, point 6).
@@ -502,8 +503,8 @@ sealed_draw() {
             printf 'sealed-draw: %s has no sealed test yet\n' "$crate"
             continue
         fi
-        output="$(cargo test -p "$crate" --lib -- --ignored --test-threads=1 --show-output \
-            sealed_tests:: 2>&1)"
+        output="$(env MTL_DEBUG_LAYER=1 cargo test -p "$crate" --lib -- --ignored \
+            --test-threads=1 --show-output sealed_tests:: 2>&1)"
         status=$?
         printf '%s\n' "$output"
         if [ "$status" -ne 0 ] \
@@ -600,7 +601,7 @@ step() {
             set -- bridge_alloc ;;
         sealed-draw)
             description="the sealed tests of drawing of the boundary of Metal and of its realization, which read the package of the test shaders: their count N listed for each crate, then their run one at a time, which must say N passed and no line skipped:; none off Apple's systems; not run, and said, on a host of Apple without slangc"
-            shown="for t3dd_metal_bridge and t3dd_gpu_metal: cargo test -p <crate> --lib -- --ignored --list sealed_tests:: (N), then cargo test -p <crate> --lib -- --ignored --test-threads=1 --show-output sealed_tests::, which must say \"N passed\" and no line skipped:"
+            shown="for t3dd_metal_bridge and t3dd_gpu_metal: cargo test -p <crate> --lib -- --ignored --list sealed_tests:: (N), then MTL_DEBUG_LAYER=1 cargo test -p <crate> --lib -- --ignored --test-threads=1 --show-output sealed_tests::, which must say \"N passed\" and no line skipped:"
             set -- sealed_draw ;;
         gpu-metal)
             description="the conformance suite and the tests on the card of the realization of Metal, under the validation of Metal (MTL_DEBUG_LAYER=1); skipped by each test on a machine without an adapter at the floor"
