@@ -293,7 +293,7 @@ fn exported(
                 value: texts.value(key, &resolved.value),
                 position: args
                     .with_provenance
-                    .then(|| position_text(registry, resolved.position)),
+                    .then(|| position_text(registry, key, resolved.position)),
             });
             continue;
         }
@@ -1601,7 +1601,7 @@ pub(crate) fn machine_run(
                     row.values.push(Exported {
                         name: String::from(registry.name(key)),
                         value: texts.value(key, &resolved.value),
-                        position: Some(position_text(&registry, resolved.position)),
+                        position: Some(position_text(&registry, key, resolved.position)),
                     });
                     if resolved.clamped {
                         row.clamped.push(String::from(registry.name(key)));

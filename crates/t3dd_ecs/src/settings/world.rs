@@ -479,7 +479,8 @@ pub struct EcsChangeSettings {
     #[setting(default = Tracking::Chunks, machine = none,
               origin = "measure: bench/resultats/P1/prep-ecs.json (Q-ECS3, part 2: writing row by row costs 3.11 times writing without marks at 10 % of rows changed)",
               writer = author,
-              takes_effect = build(reason = "the declaration of a type reads the marks compiled in"))]
+              takes_effect = build(value = DEFAULT_TRACKING,
+                                   reason = "the declaration of a type reads the marks compiled in"))]
     pub default_tracking: Tracking,
 }
 
@@ -499,7 +500,8 @@ pub struct EcsDeferredSettings {
     #[setting(default = REFERENCE_DEPTH_DEFAULT, machine = none,
               origin = "reasoning: the descriptions of the components nest a few levels; past 16, the cost is one walk of the values more; a walk of the references refuses a value past 31 × (1 + this depth) values nested, 527 at 16",
               writer = author,
-              takes_effect = build(reason = "the walks of the references read the depth compiled in, never a setting of a world"))]
+              takes_effect = build(value = REFERENCE_DEPTH_SETTING.value(),
+                                   reason = "the walks of the references read the depth compiled in, never a setting of a world"))]
     pub reference_depth: u64,
     /// How many verdicts a judgment of a value keeps, in a walk of the references out of a
     /// step, for the descriptions it already judged: too small, a judgment more, never a wrong
@@ -508,7 +510,8 @@ pub struct EcsDeferredSettings {
     #[setting(default = JUDGED_ROOM_DEFAULT, machine = none,
               origin = "to_measure: bench/ecs-structure (the case of wide fields, on the walks out of a step: the references of 10^5 values of a type of 10, 20 and 40 fields of which one handle, read by each_entity_reference, a room of 4, 16 and 64, in ns per value); the room of today at the default of ecs.deferred.reference_depth, so nothing changes at the default; it holds the tests of 10 and 11 fields; the judgment left the step for the table of the freeze and stays for the walks out of a step",
               writer = author,
-              takes_effect = build(reason = "the room is an array of a fixed size on the stack of the replacement; a size read at run time would put it on the heap or at the most bound, a cost at each value"))]
+              takes_effect = build(value = JUDGED_ROOM_SETTING.value(),
+                                   reason = "the room is an array of a fixed size on the stack of the replacement; a size read at run time would put it on the heap or at the most bound, a cost at each value"))]
     pub judged_room: u64,
     /// How many types of value a deferred writer keeps at hand, their keys for the task and
     /// their queues for the block: past them, a type is searched again, never a wrong answer,
@@ -517,7 +520,8 @@ pub struct EcsDeferredSettings {
     #[setting(default = CACHED_TYPES_DEFAULT, machine = none,
               origin = "to_measure: bench/ecs-structure (the case of a mixed bundle: bundles of 3, 8, 9 and 17 types made again and again, caches of 4, 8 and 16 entries against the hashed search alone); eight types hold a usual bundle of creation (a placement, a shape, a few values of its own); past them, a record compares more type identities than a hashed search costs",
               writer = author,
-              takes_effect = build(reason = "the entries are two arrays of a fixed size on the stack of the task; a size read at run time would put them on the heap or at the most bound, a cost at each record"))]
+              takes_effect = build(value = CACHED_TYPES_SETTING.value(),
+                                   reason = "the entries are two arrays of a fixed size on the stack of the task; a size read at run time would put them on the heap or at the most bound, a cost at each record"))]
     pub cached_types: u64,
 }
 
@@ -824,11 +828,28 @@ mod tests {
             ),
             (
                 EcsDeferredSettings::REFERENCE_DEPTH_NAME,
-                REFERENCE_DEPTH_DEFAULT,
+                u64::from(REFERENCE_DEPTH),
             ),
-            (EcsDeferredSettings::JUDGED_ROOM_NAME, JUDGED_ROOM_DEFAULT),
-            (EcsDeferredSettings::CACHED_TYPES_NAME, CACHED_TYPES_DEFAULT),
+            // Fixed by the build: the registry says the values compiled, whatever the defaults.
+            // Fault seen failing: it said the defaults of another build.
+            (
+                EcsDeferredSettings::JUDGED_ROOM_NAME,
+                JUDGED_ROOM_SETTING.value(),
+            ),
+            (
+                EcsDeferredSettings::CACHED_TYPES_NAME,
+                CACHED_TYPES_SETTING.value(),
+            ),
         ];
+        // The defaults the build had when it chose nothing.
+        assert_eq!(
+            [
+                REFERENCE_DEPTH_DEFAULT,
+                JUDGED_ROOM_DEFAULT,
+                CACHED_TYPES_DEFAULT,
+            ],
+            [16, 16, 8]
+        );
         for (name, default) in unsigned {
             assert_eq!(
                 value(&registry, name),
@@ -872,7 +893,7 @@ mod tests {
         assert_eq!(defaults.log.max_bytes, MIB);
         assert_eq!(defaults.log.retained_ticks, None);
         assert_eq!(defaults.authority.check, AuthorityCheck::Off);
-        assert_eq!(defaults.change.default_tracking, Tracking::Chunks);
+        assert_eq!(defaults.change.default_tracking, DEFAULT_TRACKING);
         assert!(value(&registry, EcsChangeSettings::DEFAULT_TRACKING_NAME).is_some());
         // The key the build names in its refusal is the name the derivation gives.
         assert_eq!(

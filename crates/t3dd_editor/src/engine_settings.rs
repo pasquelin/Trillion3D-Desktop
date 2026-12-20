@@ -3229,7 +3229,8 @@ fn wide_digits(signed: bool, words: &str) -> Option<SettingValue> {
 }
 
 /// `line` shows the value the JSON `text` gives it, from the source `source`: whether it moved.
-/// A default is `default`, or `default, by its rule` when a rule derives it: never « modified ».
+/// A default is `default`, `default, by its rule` when a rule derives it, or `default, by the
+/// build` when the build compiled another value: never « modified ».
 fn show(line: &mut Line, text: &str, source: &str) -> bool {
     let value = value_of(line, text);
     let changed = source.split(',').next() != Some(DEFAULT_SOURCE);

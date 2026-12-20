@@ -920,7 +920,8 @@ pub struct GpuPushSettings {
     #[setting(default = PUSH_DATA_DEFAULT, machine = none,
               origin = "standard: the least push constants Vulkan guarantees",
               writer = author,
-              takes_effect = build(reason = "the form of the shaders depends on it"))]
+              takes_effect = build(value = PUSH_DATA_SETTING.value(),
+                                   reason = "the form of the shaders depends on it"))]
     pub push_data_bytes: u64,
 }
 
@@ -1243,6 +1244,14 @@ mod tests {
     use crate::backend::DeviceOptions;
     use crate::encode::tests::{blocks_of, buffer, images, lend_ranked, words};
     use crate::retire::tests::device;
+
+    /// The setting says the bytes the shaders were built with, whatever the default. Fault seen
+    /// failing, on a build at `T3DD_GPU_PUSH_DATA_BYTES=most`: it said the default.
+    #[test]
+    fn the_push_setting_says_the_bytes_compiled() {
+        let said = GpuPushSettings::default().push_data_bytes;
+        assert_eq!(said, u64::from(PUSH_DATA_BYTES));
+    }
 
     #[test]
     fn a_block_floor_changed_while_running_reaches_the_plan() {

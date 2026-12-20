@@ -17,7 +17,7 @@ use crate::codes;
 use crate::commands::catalog::{SettingsCatalog, reload_word};
 use crate::commands::search::SettingsSearch;
 use crate::commands::service::SettingsService;
-use crate::decl::{ReloadTarget, Source, TakesEffect};
+use crate::decl::{DefaultRule, ReloadTarget, Source, TakesEffect};
 use crate::file::{ListCapText, ValueReader, json_value, read_command_line};
 use crate::index::{DeclIndex, SettingKey};
 use crate::own::RegistrySettings;
@@ -279,8 +279,13 @@ impl<'i> ValueTexts<'i> {
     }
 }
 
-/// What gives a value: its source, the platform, the profile, the default.
-pub(crate) fn position_text(registry: &SettingsRegistry, position: Position) -> String {
+/// What gives `key` a value: its source, the platform, the profile, the default, or the build
+/// when it compiled another value than the default.
+pub(crate) fn position_text(
+    registry: &SettingsRegistry,
+    key: SettingKey,
+    position: Position,
+) -> String {
     match position {
         Position::Imposed { authority } => format!("imposed by the world {authority}"),
         Position::Direct {
@@ -320,7 +325,17 @@ pub(crate) fn position_text(registry: &SettingsRegistry, position: Position) -> 
             source.as_str()
         ),
         Position::Default { derived: true } => String::from("default, by its rule"),
-        Position::Default { derived: false } => String::from("default"),
+        Position::Default { derived: false } => {
+            let by_build = registry.info(key).is_some_and(|info| {
+                matches!(info.decl.default, DefaultRule::Built { declared }
+                    if declared() != info.declared)
+            });
+            String::from(if by_build {
+                "default, by the build"
+            } else {
+                "default"
+            })
+        }
     }
 }
 

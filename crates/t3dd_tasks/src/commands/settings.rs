@@ -39,7 +39,8 @@ use crate::participant::{
 };
 use crate::preparation::{GuardConfig, InPlayMode, PreparationConfig};
 use crate::sleep::{
-    SPIN_CLOCK_READ_EVERY_DEFAULT, SPIN_CLOCK_READ_EVERY_LEAST, SPIN_CLOCK_READ_EVERY_MOST,
+    SPIN_CLOCK_READ_EVERY, SPIN_CLOCK_READ_EVERY_DEFAULT, SPIN_CLOCK_READ_EVERY_LEAST,
+    SPIN_CLOCK_READ_EVERY_MOST,
 };
 use crate::timer::TimerConfig;
 
@@ -1601,7 +1602,8 @@ pub struct TaskSpinSettings {
     #[setting(default = SPIN_CLOCK_READ_EVERY_DEFAULT, machine = none,
               origin = "reasoning: a read of the clock every few tens of turns costs nothing beside them and keeps the spinning within a few turns of its end",
               writer = author,
-              takes_effect = build(reason = "the period is a constant of the loop of the spinning"))]
+              takes_effect = build(value = u64::from(SPIN_CLOCK_READ_EVERY),
+                                   reason = "the period is a constant of the loop of the spinning"))]
     pub clock_read_every: u64,
 }
 
@@ -2072,7 +2074,8 @@ pub struct TaskThrottleSettings {
     #[setting(default = t3dd_topology::PROBE_PIECES_DEFAULT, machine = none,
               origin = "reasoning: the pieces of the bench of the probe, so that the durations of the engine and of the bench compare",
               writer = author,
-              takes_effect = build(reason = "the pieces are a constant of the loop of the probe"))]
+              takes_effect = build(value = u64::from(t3dd_topology::PROBE_PIECES),
+                                   reason = "the pieces are a constant of the loop of the probe"))]
     pub probe_pieces: u64,
 }
 
@@ -3112,6 +3115,17 @@ mod tests {
         FactSet::new()
             .with(CPU_LEVELS, FactValue::Levels(levels.into_boxed_slice()))
             .with(OS, FactValue::Text(os.into()))
+    }
+
+    /// The two settings of the build say the constants the loops were built with, whatever the
+    /// defaults. Fault seen failing, on a build at `T3DD_TASK_SPIN_CLOCK_READ_EVERY=most` and
+    /// `T3DD_TASK_THROTTLE_PROBE_PIECES=most`: they said the defaults.
+    #[test]
+    fn the_settings_of_the_build_say_the_constants_compiled() {
+        let spin = TaskSpinSettings::default().clock_read_every;
+        assert_eq!(spin, u64::from(SPIN_CLOCK_READ_EVERY));
+        let pieces = TaskThrottleSettings::default().probe_pieces;
+        assert_eq!(pieces, u64::from(t3dd_topology::PROBE_PIECES));
     }
 
     const READS: &[&str] = &[

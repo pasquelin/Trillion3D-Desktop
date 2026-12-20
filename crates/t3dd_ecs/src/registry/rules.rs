@@ -779,7 +779,6 @@ mod tests {
     use t3dd_settings::TakesEffect;
 
     use super::*;
-    use crate::settings::EcsDeferredSettings;
 
     /// The unit of the foundation in the width of the sizes of a chunk.
     use t3dd_base::KIB_U32 as KIB;
@@ -943,9 +942,6 @@ mod tests {
         assert_eq!(rules.authority_check, AuthorityCheck::Off);
         assert_eq!(EcsChunkSettings::UNREAD_L1D_BYTES_DEFAULT, 32 * KIB);
         assert_eq!(EcsLogSettings::RETAINED_TICKS_RANGE, 2..=65_536);
-        assert_eq!(EcsDeferredSettings::default().reference_depth, 16);
-        assert_eq!(EcsDeferredSettings::default().judged_room, 16);
-        assert_eq!(EcsDeferredSettings::default().cached_types, 8);
         // The bounds the world held its values within.
         let bounds = |range: &RangeInclusive<u32>| (*range.start(), *range.end());
         assert_eq!(

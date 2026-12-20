@@ -260,7 +260,9 @@ in their profile. A session value (a test, the CI) changes nothing in the profil
 - **reload**: when the named resource, the scene or the module is loaded again, or when the
   program restarts; until then the setting reports both the running and the waiting value;
 - **build**: fixed when the program is built; it is read, never written while the program runs,
-  and no file can set it.
+  and no file can set it. `setting.get` and the editor show the value this program was built
+  with, read-only. When it is not the default, its position is `default, by the build`;
+  `setting.describe` still gives the default.
 
 ## Settings marked admin
 

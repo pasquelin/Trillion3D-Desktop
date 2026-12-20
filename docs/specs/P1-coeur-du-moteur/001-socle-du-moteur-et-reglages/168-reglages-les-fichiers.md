@@ -338,6 +338,16 @@ qu'il retire du jeu livré** (DEC-101 : ce qui ne sert pas n'y est pas), mesuré
 d'une lecture chaude : la règle ci-dessous ne s'y applique pas. Il se lit par `setting.get`
 comme tout réglage ; l'écrire à l'exécution rend `setting.build_time`.
 
+**Une seule écriture dit les deux valeurs.** La déclaration porte le défaut
+(`default = …`) et la valeur que ce build a compilée :
+`takes_effect = build(value = …, reason = "…")`. La crate qui lit la constante donne cette même
+constante à `value`. La dérivation refuse un réglage de build sans `value`, ou dont le défaut
+vient d'une règle ou du système. Le registre tient la valeur compilée : `setting.get`,
+`setting.list` et l'éditeur la montrent. `setting.describe` et le schéma gardent le défaut
+déclaré. La provenance est `default` quand les deux valeurs sont égales, et
+`default, by the build` sinon. L'éditeur montre le réglage en lecture seule et dit que le build
+le fixe.
+
 **La frontière entre chaud et build se mesure** (lue avec DEC-130 : tout gain lisible compte).
 Un réglage lu dans une boucle chaude passe au build dès que le banc `bench/reglages`, scénario
 « build contre exécution », montre que le lire comme constante est plus rapide que le lire comme
