@@ -1565,6 +1565,10 @@ mod declared {
         // equality, one connection alone may take every place of a topic. Checked before the
         // topics are resolved, so a refusal costs one atomic read.
         let most = LiveSettings::get(&registry.live.event_max_source_subscriptions);
+        if source.subscriptions.len() >= usize::try_from(most).unwrap_or(usize::MAX) {
+            // One the host ended itself (`Registry::unsubscribe`) no longer counts.
+            registry.keep_subscribed(&mut source.subscriptions);
+        }
         let held = u64::try_from(source.subscriptions.len()).unwrap_or(u64::MAX);
         if held >= u64::from(most) {
             return Err(CommandError::new(

@@ -1073,13 +1073,15 @@ impl Registry {
         Ok(id)
     }
 
-    /// Ends the subscription `id` of `source`: refused for another source's. The source's own list
-    /// keeps its number: `event.unsubscribe` takes it out.
-    pub(crate) fn unsubscribe(
-        &self,
-        source: SourceId,
-        id: SubscriptionId,
-    ) -> Result<(), CommandError> {
+    /// Takes out of `held` the subscriptions that ended otherwise than by `event.unsubscribe`.
+    pub(crate) fn keep_subscribed(&self, held: &mut Vec<SubscriptionId>) {
+        if let Ok(table) = self.events.subscriptions.lock() {
+            held.retain(|id| table.iter().any(|living| living.id == *id));
+        }
+    }
+
+    /// Ends the subscription `id` of `source`: refused for another source's.
+    pub fn unsubscribe(&self, source: SourceId, id: SubscriptionId) -> Result<(), CommandError> {
         let mut table = self
             .events
             .subscriptions

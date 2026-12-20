@@ -979,6 +979,22 @@ fn a_refused_subscription_says_what_its_check_read() -> Outcome {
     Ok(())
 }
 
+/// A subscription the host ended itself is no longer counted in the bound of its connection.
+#[test]
+fn a_subscription_ended_by_the_host_leaves_its_place_to_the_connection() -> Outcome {
+    let mut values = settings();
+    values.event_max_source_subscriptions = 1;
+    let registry = registry_with(&values, host(true), |_| Ok(()))?;
+    let mut agent = observer(2);
+    subscribe_by_call(&registry, &mut agent, FINISHED_TOPICS)?;
+    let first = agent.subscriptions[0];
+    registry.unsubscribe(agent.id(), first)?;
+    subscribe_by_call(&registry, &mut agent, FINISHED_TOPICS)?;
+    assert_eq!(agent.subscriptions.len(), 1);
+    assert_ne!(agent.subscriptions[0], first);
+    Ok(())
+}
+
 /// A connection dropped by its host without its end keeps no place of a topic: the next
 /// subscription gives its own back, and those of no other.
 #[test]
