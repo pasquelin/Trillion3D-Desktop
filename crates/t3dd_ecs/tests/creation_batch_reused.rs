@@ -310,25 +310,12 @@ fn a_refused_batch_leaves_the_covered_rows_empty() -> Outcome {
 /// at the next batch or the next step; the row applied stays.
 #[test]
 fn a_batch_dropped_before_its_end_leaves_no_handle_reserved() -> Outcome {
-    let mut rules = test_rules();
-    // Fixed (test): one row per step, so that a batch of two rows is cut after its first.
-    rules.world_batch_rows_per_step = 1;
-    let mut types = TypeRegistry::new();
-    types.declare(&REUSED);
-    let mut world = World::new(&types.freeze()?, &rules)?;
-    let keys = Keys::of(&world)?;
-    let cut = |world: &mut World| -> Outcome {
-        let mut batch = CreationBatch::new(world.types());
-        fill(&mut batch, &keys, 2)?;
-        let progress = world.apply_creation_batch(&mut batch, BatchOrigin::World)?;
-        assert!(progress.groups_left > 0);
-        assert!(world.status()?.reserved > 0);
-        Ok(())
-    };
-    cut(&mut world)?;
+    let (mut world, keys) = one_row_world()?;
+    drop(cut_batches(&mut world, &keys, 1)?);
     let left = world.status()?.reserved;
+    assert!(left > 0);
     // The next batch gives them back before it reserves its own: never two lots held.
-    cut(&mut world)?;
+    drop(cut_batches(&mut world, &keys, 1)?);
     assert_eq!(world.status()?.reserved, left);
     // So does the next step.
     let time = track::next(&world);
@@ -340,6 +327,7 @@ fn a_batch_dropped_before_its_end_leaves_no_handle_reserved() -> Outcome {
 /// A world that applies one row per step, and the keys of its types.
 fn one_row_world() -> Outcome<(World, Keys)> {
     let mut rules = test_rules();
+    // Fixed (test): one row per step, so that a batch of two rows is cut after its first.
     rules.world_batch_rows_per_step = 1;
     let mut types = TypeRegistry::new();
     types.declare(&REUSED);
@@ -354,7 +342,8 @@ fn cut_batches(world: &mut World, keys: &Keys, count: usize) -> Outcome<Vec<Crea
     for _ in 0..count {
         let mut batch = CreationBatch::new(world.types());
         fill(&mut batch, keys, 2)?;
-        world.apply_creation_batch(&mut batch, BatchOrigin::World)?;
+        let progress = world.apply_creation_batch(&mut batch, BatchOrigin::World)?;
+        assert!(progress.groups_left > 0);
         batches.push(batch);
     }
     Ok(batches)
@@ -423,13 +412,7 @@ fn a_row_of_two_groups_counts_once_in_the_bounds() -> Outcome {
 /// end. Given back (`World::cancel_creation_batch`), or applied to its end, it is.
 #[test]
 fn a_batch_holding_reserved_handles_is_not_cleared() -> Outcome {
-    let mut rules = test_rules();
-    // Fixed (test): one row per step, so that a batch of two rows is cut after its first.
-    rules.world_batch_rows_per_step = 1;
-    let mut types = TypeRegistry::new();
-    types.declare(&REUSED);
-    let mut world = World::new(&types.freeze()?, &rules)?;
-    let keys = Keys::of(&world)?;
+    let (mut world, keys) = one_row_world()?;
     // Handles given in advance.
     let mut batch = CreationBatch::new(world.types());
     let counts = batch.section(&[keys.count])?;

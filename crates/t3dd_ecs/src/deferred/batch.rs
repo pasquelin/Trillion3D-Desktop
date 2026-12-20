@@ -388,11 +388,12 @@ impl Drop for CreationBatch {
         let Some(world) = self.abandoned.take() else {
             return;
         };
-        let mut handles = Vec::new();
-        for section in &mut self.sections {
-            if section.holds_reserved(true) {
-                handles.append(&mut section.handles);
-            }
+        // The handles of the rows left alone: those applied are live, those refused given back.
+        let reserved = || self.sections.iter().filter(|section| section.reserved);
+        let left = reserved().map(|section| section.origin.len()).sum();
+        let mut handles = Vec::with_capacity(left);
+        for section in reserved() {
+            handles.extend(section.origin.iter().map(|&row| section.handle(row)));
         }
         if !handles.is_empty() {
             world.give(handles);
@@ -1723,9 +1724,37 @@ pub(crate) fn batch_budget_of(rules: &EcsRules) -> u64 {
 mod tests {
     use t3dd_base::KIB;
 
-    use super::batch_budget_of;
+    use super::{CreationBatch, batch_budget_of};
     use crate::settings::{EcsApplySettings, EcsSettings};
-    use crate::{EcsFacts, EcsRules};
+    use crate::{BatchOrigin, EcsError, EcsFacts, EcsRules, TypeRegistry, World};
+
+    /// A batch dropped at its last row gives back the handle of that row alone: the world never
+    /// sorts nor walks those of the rows applied.
+    #[test]
+    fn a_batch_dropped_gives_back_the_handles_of_the_rows_left_alone() -> Result<(), EcsError> {
+        const ROWS: u32 = 8;
+        let mut rules = crate::test_support::test_rules();
+        rules.world_batch_rows_per_step = ROWS - 1;
+        let mut world = World::new(&TypeRegistry::new().freeze()?, &rules)?;
+        let mut batch = CreationBatch::new(world.types());
+        let section = batch.section(&[])?;
+        batch.rows(section, ROWS)?;
+        // A handle is reserved for every row.
+        batch.local_reference(section, 0)?;
+        for row in 0..ROWS {
+            batch.group(&[(section, row, 1)])?;
+        }
+        assert_eq!(
+            world
+                .apply_creation_batch(&mut batch, BatchOrigin::World)?
+                .groups_left,
+            1
+        );
+        let left = batch.sections[0].handle(ROWS - 1);
+        drop(batch);
+        assert_eq!(world.cells.abandoned.take(), [left]);
+        Ok(())
+    }
 
     /// The budget of the clock of a batch `Service` follows `ecs.apply.batch_budget_fraction`:
     /// two shares of the step, two budgets, each the share of the step the rules were made of.
