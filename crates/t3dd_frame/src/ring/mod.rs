@@ -1186,16 +1186,17 @@ impl FrameRing {
     /// lot is out, and no join grows a vector at the return of an image (A38.2 (h)). Once no such
     /// slot is left, no join is left: the whole room goes. Its worker gives it all back below the
     /// whole share (`JoinRoom::trim`). At the launch of that lot, on the conductor, a walk of the
-    /// slots that wait and of those out: the lists of `into` grow when they hold more than ever before.
+    /// slots that wait and of those out: the lists of `into` grow when they hold more than ever
+    /// before.
     pub(crate) fn lend_room(&mut self, into: &mut JoinRoom) {
         let round = self.room.publication.round;
-        let joined = |joins_round: u64| joins_round == round;
-        let held = (self
+        let held = self
             .waiting
             .iter()
-            .any(|waiting| joined(waiting.slot.joins_round))
-            || self.out.iter().any(|out| joined(out.joins_round)))
-        .then_some(round);
+            .map(|waiting| waiting.slot.joins_round)
+            .chain(self.out.iter().map(|out| out.joins_round))
+            .any(|joins_round| joins_round == round)
+            .then_some(round);
         lend_pool(&mut self.room.steps, &mut into.steps, held);
         self.room.publication.lend_into(&mut into.publication, held);
     }
