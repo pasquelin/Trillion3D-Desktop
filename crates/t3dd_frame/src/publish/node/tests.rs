@@ -1633,7 +1633,7 @@ fn a_slot_out_keeps_its_part_when_a_stage_is_added_before_a_trim() {
             panic!("a ring");
         };
         let mut reserves = PublishReserves::default();
-        reserves.follow_ring(&ring);
+        reserves.follow_ring(&mut ring);
         let Some(mut out) = ring.take_for_steps(TickIndex(0)) else {
             panic!("a slot");
         };
@@ -1665,4 +1665,76 @@ fn a_slot_out_keeps_its_part_when_a_stage_is_added_before_a_trim() {
             "the slot out allocated ({risen_lots} lots at the rise)"
         );
     }
+}
+
+/// Three backlogs as deep as a slot holds in a ring whose stages show every step, the first read
+/// and its slot free: the launch of the next lot takes its lanes back, and the third, in a slot
+/// already taken, allocates nothing.
+#[test]
+fn the_lanes_of_a_backlog_read_serve_another_slot() {
+    /// Fixed (test): the steps a slot of the test holds.
+    const STEPS: usize = 8;
+    let Ok(account) = t3dd_alloc::declare_account("test.frame.backlogs_in_turn") else {
+        panic!("an account");
+    };
+    let order = crate::ring::RingOrder::new(1, 1);
+    let Ok(mut ring) = crate::ring::FrameRing::new(TrackId::MAIN, 3, STEPS, order) else {
+        panic!("a ring");
+    };
+    let mut reserves = PublishReserves::default();
+    reserves.follow_ring(&mut ring);
+    let mut case = t3dd_alloc::FrameBuffer::new(account, 64);
+    case.push(TransformRecord::default());
+    let mut backlog = |slot: &mut FrameSlot, reserves: &mut PublishReserves| {
+        slot.restart(TickIndex(0));
+        for _ in 0..STEPS {
+            let reserve = &mut reserves.transforms;
+            let lanes = slot.publication_mut().transforms_mut();
+            lanes.settle(reserve, STEPS);
+            if case.is_empty() {
+                case.push(TransformRecord::default());
+            }
+            lanes.exchange_reserved(&mut case, reserve);
+            case.recycle();
+            reserve.note_step(1, 1, account);
+            let _made = reserve.fill(STEPS - 1);
+            assert!(slot.close_tick(crate::clock::SimClock::default()).is_ok());
+        }
+    };
+    let mut slots: Vec<FrameSlot> = (0..3)
+        .filter_map(|_| ring.take_for_steps(TickIndex(0)))
+        .collect();
+    let [first, second, third] = &mut slots[..] else {
+        panic!("three slots");
+    };
+    // Warm: every slot took its part.
+    for slot in [&mut *first, &mut *second, &mut *third] {
+        lot_of_one_step(
+            slot,
+            &mut t3dd_alloc::FrameBuffer::new(account, 64),
+            &mut reserves,
+        );
+    }
+    backlog(first, &mut reserves);
+    backlog(second, &mut reserves);
+    let read = slots.remove(0);
+    ring.publish(read, &[]);
+    let mut image = Vec::new();
+    // In lockstep, so that the stage takes the only slot published.
+    ring.take_for_image_kept(0, true, None, |slot| {
+        image.push(slot);
+        Ok(())
+    });
+    assert_eq!(image.len(), 1, "the first backlog read");
+    for slot in image {
+        ring.read_by(slot, 0, &[]);
+    }
+    let third = slots.last_mut();
+    let counted = t3dd_base::test_support::allocations_of!(|| {
+        reserves.follow_ring(&mut ring);
+        if let Some(third) = third {
+            backlog(third, &mut reserves);
+        }
+    });
+    assert_eq!(counted, 0, "a third backlog allocated");
 }

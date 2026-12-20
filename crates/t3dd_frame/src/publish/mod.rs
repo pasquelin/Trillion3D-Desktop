@@ -23,6 +23,7 @@
 
 mod channel;
 mod channel_out;
+mod channel_reserve;
 mod consumer;
 mod lanes;
 mod node;
@@ -40,7 +41,7 @@ pub use consumer::{
     ChannelRanks, ConsumerKey, ConsumerReserve, ConsumerTracks, ConsumerWants, FeedReport,
     SlotConsumer, SlotFeed, TakenSlot, TakenSlots, TakenStep,
 };
-pub(crate) use consumer::{FeedEntry, Package, Taking};
+pub(crate) use consumer::{FeedEntry, NotTaken, Package, Taking};
 #[cfg(test)]
 pub(crate) use lanes::LaneReserve;
 pub(crate) use lanes::TrimShare;

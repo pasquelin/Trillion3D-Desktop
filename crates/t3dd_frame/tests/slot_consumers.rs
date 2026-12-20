@@ -973,6 +973,78 @@ fn after_a_trim(consumed: bool) {
     );
 }
 
+/// Fixed (test): the steps of a late stage, past the most steps a track keeps pending: each
+/// backlog is as deep as a backlog may be.
+const DEEPEST: u64 = 24;
+
+/// Several backlogs as deep as they may be, one after the other, their slots taken by a consumer
+/// that keeps its packages two images: no step nor image makes, frees or resizes a buffer of the
+/// publication, of the consumer, nor of the channel it takes, and every row reaches the consumer.
+#[test]
+fn deep_backlogs_in_a_row_make_no_buffer_with_a_consumer() {
+    for with_channel in [false, true] {
+        within_alone(move || backlogs_in_a_row(with_channel));
+    }
+}
+
+/// `deep_backlogs_in_a_row_make_no_buffer_with_a_consumer`, the consumer taking the channel of the
+/// rows too when `with_channel`.
+fn backlogs_in_a_row(with_channel: bool) {
+    let (world, truth, _) = scene(300);
+    let (mut rig, _, start, rows) = rig_with_channel(&FrameSettings::default(), 2, world);
+    let (output, generation, probe) = add_consumers_view(&mut rig, OutputRedraw::WhileAwake, start);
+    let scene = Shape::of("scene");
+    let shape = if with_channel {
+        scene.with_rows(rows)
+    } else {
+        scene
+    };
+    let consumer = inscribe(&mut rig, output, generation, shape, start);
+    let mut step = 0;
+    let mut play = |rig: &mut Rig, steps: u64| {
+        trial::play(rig, start, step..step + steps);
+        step += steps;
+    };
+    let memory = || {
+        let mut held = publication_memory();
+        match t3dd_alloc::declare_account(Rows::ACCOUNT) {
+            Ok(account) => held.push((account.stats().blocks, account.stats().reserved_bytes)),
+            Err(error) => panic!("the account of the rows: {error}"),
+        }
+        held
+    };
+    play(&mut rig, 48);
+    let before = memory();
+    let taken = probe.taken.load(Ordering::Acquire);
+    for calm in [1, 2, 3, 1, 2, 3] {
+        probe.stalled.store(true, Ordering::Release);
+        play(&mut rig, DEEPEST);
+        assert_eq!(
+            memory(),
+            before,
+            "a backlog, with a channel: {with_channel}"
+        );
+        probe.stalled.store(false, Ordering::Release);
+        play(&mut rig, calm);
+        assert_eq!(
+            memory(),
+            before,
+            "its images, with a channel: {with_channel}"
+        );
+    }
+    assert!(probe.taken.load(Ordering::Acquire) > taken, "slots taken");
+    play(&mut rig, 300);
+    let seen = consumer.seen();
+    assert!(
+        seen.slots.iter().any(|slot| !slot.held),
+        "a backlog lent, its lanes past those the packages share"
+    );
+    assert_eq!(seen.rows, truth, "every row, whether its slot was lent");
+    if with_channel {
+        assert_eq!(seen.channel_rows, truth, "every value of the channel");
+    }
+}
+
 #[test]
 fn consumer_is_called_once_per_image_even_without_a_slot() {
     within(|| {

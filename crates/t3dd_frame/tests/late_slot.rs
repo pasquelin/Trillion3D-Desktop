@@ -29,13 +29,14 @@ use l2_common::settings::TrialSettings;
 use l2_common::{Rig, TestStage, graph_of, within_alone};
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::test_support::name_key;
-use t3dd_base::{Nanos, TrackId};
+use t3dd_base::{NameKey, Nanos, TrackId};
+use t3dd_ecs::query::RowsChanged;
 use t3dd_ecs::spatial::{GlobalPlacement, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::{Component, EcsError, Query, ReflectedValues, TypeRegistry, World, system};
 use t3dd_frame::conductor::{
     FrameSettings, ServiceBundle, ServiceDemand, ServiceSource, TrackRemoval,
 };
-use t3dd_frame::publish::DISPLAY_SET_TYPES;
+use t3dd_frame::publish::{ChannelOut, ChannelValue, DISPLAY_SET_TYPES};
 use t3dd_frame::ring::FrameRing;
 use t3dd_frame::service::ServiceTemplate;
 use t3dd_frame::settings::PUBLISH_SETS;
@@ -62,6 +63,40 @@ fn drift(mut rows: Query<'_, &mut Placement>) -> Result<(), EcsError> {
             Placement {
                 position: WorldPosition::from_array([x + 1.0, y, z]),
                 ..*placement
+            }
+        });
+    })
+}
+
+/// A channel of a module: a head per step, and the first coordinate of each entity that moved.
+struct Heights;
+
+impl ChannelValue for Heights {
+    type Value = f64;
+    const NAME: NameKey = match NameKey::new("late_slot_test_heights") {
+        Ok(name) => name,
+        Err(_) => panic!("the name of the channel of the tests"),
+    };
+    const ACCOUNT: &'static str = "late_slot_test.heights";
+    const MOST_PER_ROW: u32 = 1;
+    const PER_REMOVAL: u32 = 0;
+    const HEAD: u32 = 1;
+}
+
+/// Writes the channel at every step: its head, and each entity that moved.
+#[system(module = "late_slot_test", phase = "publish")]
+fn write_heights(
+    mut rows: Query<'_, &GlobalPlacement, RowsChanged<GlobalPlacement>>,
+    mut out: ChannelOut<'_, Heights>,
+) -> Result<(), EcsError> {
+    out.head(|fill| fill.push(0.0));
+    rows.for_each_run(|view| {
+        let block = view.block();
+        let placed = view.split();
+        out.fill(block, |fill| {
+            for global in placed {
+                let [x, _, _] = global.position.to_array();
+                fill.push(x);
             }
         });
     })
@@ -118,27 +153,41 @@ struct Trial {
 impl Trial {
     /// The trial, its ring of `slots` slots.
     fn new(slots: usize) -> Self {
-        Self::under(&FrameSettings {
-            pipeline_slots: slots,
-            ..FrameSettings::default()
-        })
+        Self::under(&Self::of_slots(slots), &[StepSystem::core(&DRIFT)], false)
     }
 
-    /// The trial, its conductor under `settings`.
-    fn under(settings: &FrameSettings) -> Self {
+    /// The trial, its ring of `slots` slots, whose steps write the channel `Heights` too, its
+    /// stage shown every step when `every_step`.
+    fn with_channel(slots: usize, every_step: bool) -> Self {
+        let systems = [StepSystem::core(&DRIFT), StepSystem::core(&WRITE_HEIGHTS)];
+        Self::under(&Self::of_slots(slots), &systems, every_step)
+    }
+
+    /// The settings of a ring of `slots` slots.
+    fn of_slots(slots: usize) -> FrameSettings {
+        FrameSettings {
+            pipeline_slots: slots,
+            ..FrameSettings::default()
+        }
+    }
+
+    /// The trial, its conductor under `settings`, its track played by `systems`, its stage shown
+    /// every step when `every_step`.
+    fn under(settings: &FrameSettings, systems: &[StepSystem], every_step: bool) -> Self {
         let mut rig = Rig::new(2, settings);
         let service = trial::idle(&rig);
+        let board = rig.conductor.output_board();
         let (track, _) = trial::add_track_in(
             &mut rig,
             "late_slot.track",
-            StepTemplate::ordinary(),
-            &[StepSystem::core(&DRIFT)],
+            StepTemplate::ordinary().with_channels(board),
+            systems,
             false,
             service,
             scene(),
         );
         let start = rig.conductor.time();
-        let (stalled, images) = add_view(&mut rig, "late_slot_view", start, false);
+        let (stalled, images) = add_view(&mut rig, "late_slot_view", start, false, every_step);
         Self {
             rig,
             track,
@@ -174,12 +223,14 @@ impl Trial {
 }
 
 /// Adds a stage whose images are counted only — the probe of the shared stages lists each image
-/// it sees —, late from the start when `late`: what makes it late, and its images.
+/// it sees —, late from the start when `late`, shown every step when `every_step`: what makes it late, and
+/// its images.
 fn add_view(
     rig: &mut Rig,
     name: &str,
     start: Nanos,
     late: bool,
+    every_step: bool,
 ) -> (Arc<AtomicBool>, Arc<AtomicU64>) {
     let images = Arc::new(AtomicU64::new(0));
     let seen = Arc::clone(&images);
@@ -188,7 +239,8 @@ fn add_view(
         seen.fetch_add(1, Ordering::AcqRel);
         Ok(ExclusiveOutcome::Finish)
     });
-    let stage = TestStage::new(graph, 120, start);
+    let mut stage = TestStage::new(graph, 120, start);
+    stage.every_step = every_step;
     let stalled = Arc::clone(&stage.stalled);
     stalled.store(late, Ordering::Release);
     rig.add_stage(name_key(name), stage);
@@ -201,26 +253,66 @@ fn add_view(
 /// when the marks rose.
 #[test]
 fn a_slot_first_taken_late_allocates_nothing() {
-    within_alone(|| {
-        let mut trial = Trial::new(SLOTS);
-        let calm = trial.play(32);
-        let drawn = trial.images.load(Ordering::Acquire);
-        let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
-        trial.stall(true);
-        let late = trial.play(4);
-        trial.stall(false);
-        trial.play(8);
-        let allocated = window.allocated_bytes();
-        assert!(
-            late < calm,
-            "the late stage took one more slot: {late} free at least, {calm} in the calm play"
-        );
-        assert!(
-            trial.images.load(Ordering::Acquire) > drawn,
-            "the stage drew again"
-        );
-        assert_eq!(allocated, 0, "bytes a slot first taken late allocated");
-    });
+    for with_channel in [false, true] {
+        within_alone(move || {
+            first_taken_late(if with_channel {
+                Trial::with_channel(SLOTS, false)
+            } else {
+                Trial::new(SLOTS)
+            });
+        });
+    }
+}
+
+/// `a_slot_first_taken_late_allocates_nothing` in `trial`.
+fn first_taken_late(mut trial: Trial) {
+    let calm = trial.play(32);
+    let drawn = trial.images.load(Ordering::Acquire);
+    let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
+    trial.stall(true);
+    let late = trial.play(4);
+    trial.stall(false);
+    trial.play(8);
+    let allocated = window.allocated_bytes();
+    assert!(
+        late < calm,
+        "the late stage took one more slot: {late} free at least, {calm} in the calm play"
+    );
+    assert!(
+        trial.images.load(Ordering::Acquire) > drawn,
+        "the stage drew again"
+    );
+    assert_eq!(allocated, 0, "bytes a slot first taken late allocated");
+}
+
+/// Fixed (test): the steps of a late stage, past the most steps a track keeps pending: each
+/// backlog is as deep as a backlog may be.
+const DEEPEST: u64 = 24;
+
+/// Several backlogs as deep as they may be, one after the other, each in the slots the ring gives
+/// it, the placements and a channel written at every step: no step allocates, the lanes of the
+/// slots read before going back to the reserve; for a stage that shows every step, and for one that
+/// may skip.
+#[test]
+fn deep_backlogs_in_a_row_allocate_nothing() {
+    for every_step in [true, false] {
+        within_alone(move || {
+            let mut trial = Trial::with_channel(SLOTS, every_step);
+            trial.play(32);
+            let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
+            for calm in [1, 2, 3, 1, 2, 3] {
+                trial.stall(true);
+                trial.play(DEEPEST);
+                trial.stall(false);
+                trial.play(calm);
+            }
+            assert_eq!(
+                window.allocated_bytes(),
+                0,
+                "bytes deep backlogs in a row allocated, every step shown: {every_step}"
+            );
+        });
+    }
 }
 
 /// Slots that waited for a late stage while the marks rose come back with their older lanes: the
@@ -228,7 +320,7 @@ fn a_slot_first_taken_late_allocates_nothing() {
 #[test]
 fn slots_away_while_the_marks_rose_allocate_nothing() {
     within_alone(|| {
-        let mut trial = Trial::new(SLOTS);
+        let mut trial = Trial::with_channel(SLOTS, false);
         trial.play(32);
         trial.stall(true);
         trial.play(3);
@@ -265,7 +357,7 @@ fn a_slot_added_with_a_stage_allocates_nothing() {
         let mut asked = 0;
         while slots(&trial) == before {
             let name = format!("late_slot_wall_{asked}");
-            add_view(&mut trial.rig, &name, trial.start, true);
+            add_view(&mut trial.rig, &name, trial.start, true, false);
             asked += 1;
             assert!(asked < SLOTS, "the ring never grew");
         }
@@ -319,7 +411,7 @@ fn a_track_served_at_a_place_past_the_limit_allocates_nothing() {
             tracks_limit: 2,
             ..FrameSettings::default()
         };
-        let mut trial = Trial::under(&settings);
+        let mut trial = Trial::under(&settings, &[StepSystem::core(&DRIFT)], false);
         let add = |trial: &mut Trial, name: &'static str| {
             let service = trial::service_graph(&trial.rig, ServiceTemplate::track());
             trial::add_track_in(

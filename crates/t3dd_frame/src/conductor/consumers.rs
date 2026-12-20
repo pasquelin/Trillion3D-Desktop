@@ -35,7 +35,7 @@ use crate::commands::{FrameChannelListCommand, FrameConsumerListCommand};
 use crate::interp::DisplayInstant;
 use crate::publish::{
     ChannelRanks, ChannelRegistry, ConsumerKey, ConsumerTracks, ConsumerWants, FeedEntry,
-    FeedReport, Package, SlotConsumer, SlotFeed, TakenStep, Taking, TransformRecord,
+    FeedReport, NotTaken, Package, SlotConsumer, SlotFeed, TakenStep, Taking, TransformRecord,
     type_mismatch_of_rank,
 };
 use crate::ring::FrameSlot;
@@ -449,7 +449,7 @@ impl ConsumerEntry {
         scratch.entries.clear();
         scratch.lent_steps.clear();
         let reserve = self.consumer.reserve();
-        let mut short = false;
+        let (mut short, mut lanes_short) = (false, false);
         let mut steps = 0_u32;
         for (at, slot) in taken.iter_mut().enumerate() {
             if !self.tracks.follows(slot.track()) {
@@ -467,21 +467,15 @@ impl ConsumerEntry {
                 });
                 continue;
             }
-            // A consumer that does not take the placements is given no shape of their family.
-            let shape = if self.taking.placements {
-                slot.publication().transforms().shape()
-            } else {
-                None
-            };
-            match reserve.take_empty(slot.track(), slot.capacity(), shape) {
-                Some(mut package) => {
+            match reserve.take_for(slot, &self.taking) {
+                Ok(mut package) => {
                     package.take(slot, image, &self.taking);
                     let place = t3dd_base::saturated_u16(scratch.packages.len());
                     scratch.packages.push(package);
                     scratch.entries.push(FeedEntry::Held { package: place });
                     report.slots_taken = report.slots_taken.saturating_add(1);
                 }
-                None => {
+                Err(why) => {
                     // Lent, it is had all the same: a consumer of the same key on a stage after
                     // never takes it again. A mark of its own, which the trim never reads.
                     slot.publication_mut().mark_lent(&self.taking);
@@ -490,12 +484,18 @@ impl ConsumerEntry {
                         slot: at,
                         steps: (from, scratch.lent_end()),
                     });
-                    short = true;
+                    match why {
+                        NotTaken::Packages => short = true,
+                        NotTaken::Lanes => lanes_short = true,
+                    }
                     report.lent = report.lent.saturating_add(1);
                 }
             }
         }
         self.short_image = short && reserve.note_short();
+        if lanes_short && !short {
+            reserve.note_lent();
+        }
         let feed = SlotFeed {
             image,
             instant,

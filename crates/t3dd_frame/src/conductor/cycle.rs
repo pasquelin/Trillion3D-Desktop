@@ -7675,7 +7675,7 @@ impl FrameConductor {
             return StepsLaunch::Nothing;
         };
         lot.prepare(LotKind::Step, notify);
-        lot.reserves.follow_ring(&entry.ring);
+        lot.reserves.follow_ring(&mut entry.ring);
         tell_view(sim, entry, &mut lot.control, false);
         // The ends a hold of its group posted, in their order, for node 1 to give back.
         if finishing {

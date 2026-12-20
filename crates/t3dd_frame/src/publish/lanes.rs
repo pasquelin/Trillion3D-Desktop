@@ -51,6 +51,25 @@ pub(crate) struct LaneFamily<T> {
     grown: u64,
     /// The round of the marks of the reserve it last took its part of (`LaneFamily::adopt`).
     round: u64,
+    /// The shape its last settled step asked (`settle`), or the trim of the lot of service set
+    /// (`set_shape`).
+    shape: Option<FamilyShape>,
+    /// The most values a case exchanged against one of its lanes held, or was reserved for,
+    /// since the slot started again: the need of its lot, noted by node 10, kept when a consumer
+    /// takes the family (`needed`).
+    lot_need: usize,
+    /// The most lanes a step of its lot wrote, for a family whose steps note it
+    /// (`LaneReserve::end_step`).
+    lot_width: usize,
+    /// The need the room of its lanes stands for, once a trim measured it or the lanes were made
+    /// with the slot: room made past it, to the marks of the reserve, is never read as a need.
+    /// None while the room is the steps' own.
+    own_need: Option<usize>,
+    /// The account of the reserve its last settled step gave (`born_as`).
+    account: Option<MemoryAccount>,
+    /// The lanes a consumer took that its package gave none for: owed to the reserve at the next
+    /// settling, so that the spares stay whole (`take_family`).
+    missing: usize,
     /// The lane opened last to be written by hand (`lane_of_step`): never one a writer's case was
     /// exchanged against.
     by_hand: Option<usize>,
@@ -63,6 +82,12 @@ impl<T> Default for LaneFamily<T> {
             used: 0,
             grown: 0,
             round: 0,
+            shape: None,
+            lot_need: 0,
+            lot_width: 0,
+            own_need: None,
+            account: None,
+            missing: 0,
             by_hand: None,
         }
     }
@@ -117,13 +142,17 @@ impl<T> LaneFamily<T> {
     /// spare is left (`grow`); a lane kept below the room (one a consumer gave while the slot
     /// went on) takes a spare in its place first, so that the case never gets back a buffer
     /// smaller than the room. Three words moved and one comparison, no value copied, nothing
-    /// allocated while a spare is left.
+    /// allocated while a spare is left. `need`: the values the case held, or was reserved for,
+    /// the need of the lot the trim reads.
     #[inline]
     pub(crate) fn exchange_reserved(
         &mut self,
         case: &mut FrameBuffer<T>,
+        need: usize,
         reserve: &mut LaneReserve<T>,
     ) {
+        self.lot_need = self.lot_need.max(need);
+        self.own_need = None;
         if self.used >= self.lanes.len() {
             match reserve.take_spare() {
                 Some(spare) => {
@@ -153,6 +182,8 @@ impl<T> LaneFamily<T> {
         if reserve.account.is_none() {
             return bytes;
         }
+        // The end of the trim makes every spare that misses (`LaneReserve::settle_spares`).
+        self.missing = 0;
         let past = reserve.width.min(self.lanes.len());
         for lane in self.lanes.drain(past..) {
             bytes.freed = bytes.freed.saturating_add(reserve.take_back_or_free(lane));
@@ -168,6 +199,47 @@ impl<T> LaneFamily<T> {
         bytes
     }
 
+    /// Makes the family ready to the marks of `reserve`, for a slot of `steps` steps, when none
+    /// of its lanes is in use (`settle_lanes`), and notes the shape the family a consumer gives in
+    /// exchange must have: at each step, before its cases are exchanged.
+    #[inline]
+    pub(crate) fn settle(&mut self, reserve: &mut LaneReserve<T>, steps: usize) {
+        reserve.slot_steps = steps;
+        let shape = reserve.shape(steps);
+        self.settle_lanes(reserve, shape.lanes);
+        self.shape = Some(shape);
+        self.account = reserve.account;
+    }
+
+    /// Gives back to the spares of `reserve` the lanes past its width, at the room, while a place
+    /// is left: on a free slot, at the launch of a lot, so that the lanes of a backlog already read
+    /// serve the next one, whatever slot it falls in. Moves only, nothing allocated nor freed: the
+    /// lanes below the room wait for the next step of the slot (`settle_lanes`) or the next trim.
+    /// One comparison of lengths for a slot without a lane past the width.
+    #[inline]
+    pub(crate) fn give_idle_lanes(&mut self, reserve: &mut LaneReserve<T>) {
+        if self.lanes.len() > reserve.width && reserve.has_place() {
+            self.give_idle_lanes_now(reserve);
+        }
+    }
+
+    /// The path of `give_idle_lanes` after a backlog only.
+    #[cold]
+    #[inline(never)]
+    fn give_idle_lanes_now(&mut self, reserve: &mut LaneReserve<T>) {
+        let mut at = self.lanes.len();
+        while at > reserve.width && reserve.has_place() {
+            at -= 1;
+            if self
+                .lanes
+                .get(at)
+                .is_some_and(|lane| reserve.takes_back(lane))
+            {
+                reserve.give_back(self.lanes.swap_remove(at));
+            }
+        }
+    }
+
     /// At a step of a slot whose family holds no lane in use (a slot started again, or whose
     /// steps wrote none of this family): the lanes past the width of `reserve` (the most lanes
     /// one step wrote), each of them, go back to its spares, emptied, while they hold the room
@@ -179,9 +251,12 @@ impl<T> LaneFamily<T> {
     /// most a slot holds, so that no exchange grows it. A step where the family is ready pays one
     /// comparison per lane kept, and two of lengths.
     #[inline]
-    pub(crate) fn settle(&mut self, reserve: &mut LaneReserve<T>, lanes: usize) {
+    fn settle_lanes(&mut self, reserve: &mut LaneReserve<T>, lanes: usize) {
         if self.used != 0 {
             return;
+        }
+        if self.missing != 0 {
+            reserve.owed += core::mem::take(&mut self.missing);
         }
         if self.round != reserve.round {
             self.adopt(reserve, lanes);
@@ -284,10 +359,132 @@ impl<T> LaneFamily<T> {
     /// Exchanges the vector of the lanes against `lanes`, the lanes of a slot before, emptied,
     /// with their capacity (`frame.md` amendment 55 point 3 (a)): three words moved, whatever the
     /// count of the lanes, no value copied. `used` and `grown` stay: `used` still says where the
-    /// segments of the steps closed end, until the slot is free again.
+    /// segments of the steps closed end, until the slot is free again. The lanes taken that
+    /// `lanes` gave none for are noted (`missing`).
     #[inline]
     pub(crate) fn take_family(&mut self, lanes: &mut Vec<FrameBuffer<T>>) {
         core::mem::swap(&mut self.lanes, lanes);
+        self.note_missing(lanes.len());
+    }
+
+    /// Notes the lanes a consumer took, `taken`, past those it gave: one below the room past those
+    /// the family keeps is worth none, the next settling frees it. A walk of the lanes of a step.
+    #[inline]
+    fn note_missing(&mut self, taken: usize) {
+        if let Some(shape) = self.shape {
+            let given = self.lanes.iter().enumerate();
+            let given =
+                given.filter(|(at, lane)| *at < shape.kept || lane.capacity() >= shape.room);
+            self.missing += taken.saturating_sub(given.count());
+        }
+    }
+
+    /// Takes the place in a slot of `before`, the family a consumer took whole: the marks it
+    /// follows, the need of its lot and the lanes it misses stay with the slot.
+    pub(crate) fn stand_for(&mut self, before: &Self) {
+        self.round = before.round;
+        self.shape = before.shape;
+        self.account = before.account;
+        self.lot_need = before.lot_need;
+        self.lot_width = before.lot_width;
+        self.own_need = before.own_need;
+        self.missing = before.missing;
+        self.note_missing(before.lanes.len());
+    }
+
+    /// The lanes it holds, in use or not.
+    #[inline]
+    pub(crate) fn held(&self) -> &[FrameBuffer<T>] {
+        &self.lanes
+    }
+
+    /// The lanes its vector has room for.
+    #[inline]
+    pub(crate) fn room_of_lanes(&self) -> usize {
+        self.lanes.capacity()
+    }
+
+    /// The vector of the lanes it holds: that of a package of a consumer, which its stock of lanes
+    /// brings to the shape the slots ask. Never on the image but to move lanes within its room.
+    #[inline]
+    pub(crate) fn held_mut(&mut self) -> &mut Vec<FrameBuffer<T>> {
+        &mut self.lanes
+    }
+
+    /// Whether a step settled it with a reserve: the trim of the lot of service then brings its
+    /// lanes by that reserve.
+    #[inline]
+    pub(crate) fn reserved(&self) -> bool {
+        self.account.is_some()
+    }
+
+    /// The shape a slot added to the ring is made with, that of this one, and its account; none
+    /// before a step that published settled this one.
+    #[inline]
+    pub(crate) fn born_as(&self) -> Option<(FamilyShape, MemoryAccount)> {
+        self.shape.zip(self.account)
+    }
+
+    /// Makes the lanes of a slot just made, as `born` says (`born_as`): no need of its own.
+    fn make_as(&mut self, born: Option<(FamilyShape, MemoryAccount)>) {
+        if let Some((shape, account)) = born {
+            shape.give_to(&mut self.lanes, account);
+            self.own_need = Some(0);
+        }
+    }
+
+    /// The shape the family a consumer gives the slot in exchange must have, so that no step
+    /// takes a spare for it nor grows it; none before a step settled the slot.
+    #[inline]
+    pub(crate) fn shape(&self) -> Option<FamilyShape> {
+        self.shape
+    }
+
+    /// Sets the shape of a slot the trim of the lot of service brought down (`settle`).
+    pub(crate) fn set_shape(&mut self, shape: FamilyShape) {
+        self.shape = Some(shape);
+    }
+
+    /// The most lanes a step of its lot wrote, as its steps noted it.
+    #[inline]
+    pub(crate) fn lot_width(&self) -> usize {
+        self.lot_width
+    }
+
+    /// What the trim keeps of what the last lot of the slot needed of the family, its steps
+    /// having written at most `width` lanes in one step (`LaneReserve::lower_marks`): the part
+    /// `share` keeps of the most values node 10 noted in a case it exchanged (`lot_need`), which
+    /// a consumer taking the family leaves; a lot whose steps wrote no lane of the family needed
+    /// none. Read before the trim starts the slot again, for a lot that closed a step only.
+    pub(crate) fn needed(&mut self, width: usize, share: TrimShare) -> KeptLanes {
+        let need = share.kept(self.lot_need, 0);
+        self.own_need = Some(need);
+        KeptLanes { width, need }
+    }
+
+    /// What the lanes of the family kept after a trim that applied `share` to their room (a lot
+    /// not measured): the largest room a lane kept, never past that share of the need it stands
+    /// for (`own_need`), the width left as it is; none for a family that held no lane of its own
+    /// before the trim (`had_lanes`).
+    pub(crate) fn kept_room(&mut self, had_lanes: bool, share: TrimShare) -> Option<KeptLanes> {
+        if !had_lanes {
+            return None;
+        }
+        let room = self.lanes.iter().map(FrameBuffer::capacity).max();
+        let room = room.unwrap_or(0);
+        let need = self
+            .own_need
+            .map_or(room, |own| room.min(share.kept(own, own)));
+        self.own_need = Some(need);
+        Some(KeptLanes {
+            width: usize::MAX,
+            need,
+        })
+    }
+
+    /// Whether the family holds a lane for a need of its own.
+    pub(crate) fn has_lanes(&self) -> bool {
+        !self.lanes.is_empty() && self.own_need != Some(0)
     }
 
     /// The lanes made past the highest mark since the family was made.
@@ -326,6 +523,8 @@ impl<T> LaneFamily<T> {
     #[inline]
     pub(crate) fn restart(&mut self) {
         self.used = 0;
+        self.lot_need = 0;
+        self.lot_width = 0;
         self.by_hand = None;
     }
 
@@ -396,6 +595,15 @@ pub(crate) struct LaneReserve<T> {
     owed: usize,
     /// The steps of spares asked at the last `fill`: what the trim makes them again for.
     steps: usize,
+    /// The backlogs the ring may hold at once, each as deep as a slot holds steps: the spares hold
+    /// `steps` steps for each. It only rises in a step, with a stage added; the trim brings it
+    /// down to `sets_asked`, that of the ring it last followed.
+    sets: usize,
+    sets_asked: usize,
+    /// The lanes the step under way exchanged, and the most values one was reserved for
+    /// (`note_case`).
+    step_width: usize,
+    step_need: usize,
     /// The room, the width and the spares wanted the spares were last made for.
     made_for: (usize, usize, usize),
     /// The account its buffers are made under: that of the cases, taken at the first step that
@@ -428,6 +636,10 @@ impl<T> Default for LaneReserve<T> {
             width: 0,
             owed: 0,
             steps: 0,
+            sets: 1,
+            sets_asked: 1,
+            step_width: 0,
+            step_need: 0,
             made_for: (0, 0, 0),
             account: None,
             slots: 0,
@@ -489,6 +701,46 @@ impl<T> LaneReserve<T> {
         }
     }
 
+    /// Follows the backlogs the ring may hold at once (`FrameRing::deep_backlogs`), at the launch
+    /// of each lot. When they rise, `ahead`, the spares of the backlogs added the ring made off
+    /// the image, join its spares, in the vector of `ahead`, which has room for all; the next step
+    /// makes those the marks moved past since. Moves only, nothing allocated nor freed.
+    #[inline]
+    pub(crate) fn follow_backlogs(&mut self, sets: usize, ahead: &mut Vec<FrameBuffer<T>>) {
+        // One at least: the backlog of the slot under way.
+        let sets = sets.max(1);
+        self.sets_asked = sets;
+        if sets > self.sets {
+            self.add_backlogs(sets, ahead);
+        }
+    }
+
+    /// The cold path of `follow_backlogs`: a stage was added.
+    #[cold]
+    #[inline(never)]
+    fn add_backlogs(&mut self, sets: usize, ahead: &mut Vec<FrameBuffer<T>>) {
+        let added = (sets - self.sets).saturating_mul(self.steps.saturating_mul(self.width));
+        let made = self.made_for == (self.room, self.width, self.backlog_spares())
+            && ahead.len() == added
+            && ahead.iter().all(|lane| lane.capacity() >= self.room);
+        if !ahead.is_empty() && ahead.capacity() - ahead.len() >= self.spares.len() {
+            ahead.append(&mut self.spares);
+            core::mem::swap(ahead, &mut self.spares);
+        }
+        self.sets = sets;
+        if made {
+            self.made_for.2 = self.backlog_spares();
+        }
+    }
+
+    /// The spares of the backlogs the ring may hold at once.
+    #[inline]
+    fn backlog_spares(&self) -> usize {
+        self.steps
+            .saturating_mul(self.width)
+            .saturating_mul(self.sets)
+    }
+
     /// The parts of the slots, made when the marks rose, in the step that raised them: for each
     /// slot of the ring, wherever it is then, the lanes of one step at the room and its vector.
     /// A slot takes its part at its first step after (`LaneFamily::adopt`), which then allocates
@@ -521,7 +773,13 @@ impl<T> LaneReserve<T> {
     /// left. A lane refused stays where it is, never freed in a step.
     #[inline]
     fn takes_back(&self, lane: &FrameBuffer<T>) -> bool {
-        lane.capacity() >= self.room && self.spares.len() < self.spares.capacity()
+        lane.capacity() >= self.room && self.has_place()
+    }
+
+    /// Whether a place is left among the spares.
+    #[inline]
+    fn has_place(&self) -> bool {
+        self.spares.len() < self.spares.capacity()
     }
 
     /// Takes `lane`, emptied, back among the spares (`takes_back` said yes).
@@ -566,6 +824,31 @@ impl<T> LaneReserve<T> {
         self.trimmed_at = None;
     }
 
+    /// Notes a case the step under way exchanges, reserved for `need` values: for a family whose
+    /// cases several writers hand over, until `end_step`.
+    #[inline]
+    pub(crate) fn note_case(&mut self, need: usize) {
+        self.step_width += 1;
+        self.step_need = self.step_need.max(need);
+    }
+
+    /// The end of a step whose cases were noted one by one (`note_case`), exchanged against the
+    /// lanes of `family`: the marks raised (`note_step`), and the spares made for `steps` steps
+    /// (`fill`). Whether a mark moved.
+    #[inline]
+    pub(crate) fn end_step(
+        &mut self,
+        family: &mut LaneFamily<T>,
+        steps: usize,
+        account: MemoryAccount,
+    ) -> bool {
+        let width = core::mem::take(&mut self.step_width);
+        let need = core::mem::take(&mut self.step_need);
+        family.lot_width = family.lot_width.max(width);
+        self.note_step(width, need, account);
+        self.fill(steps)
+    }
+
     /// What a trim at `keep_permille` thousandths keeps of the marks when no slot it was lent
     /// measured a need: that share of the need the steps marked, so that the reserve gives back
     /// what the setting says, at 0 everything. None at the whole share, or at a share as high as
@@ -600,6 +883,7 @@ impl<T> LaneReserve<T> {
         } else {
             self.slots.saturating_sub(lent)
         };
+        self.sets = self.sets_asked;
         self.round = self.round.wrapping_add(1);
         let added = self.slots.saturating_sub(self.covered);
         self.covered = self.slots;
@@ -636,12 +920,11 @@ impl<T> LaneReserve<T> {
     }
 
     /// The spares asked: the steps of spares asked at the last `fill`, of the width of the
-    /// family, and the parts the slots have still to take.
+    /// family, for each backlog the ring may hold at once, and the parts the slots have still to
+    /// take.
     #[inline]
     fn spares_wanted(&self) -> usize {
-        self.steps
-            .saturating_mul(self.width)
-            .saturating_add(self.slack)
+        self.backlog_spares().saturating_add(self.slack)
     }
 
     /// Takes `lane`, emptied, back among the spares when it holds the room and a place is left,
@@ -713,6 +996,7 @@ impl<T> LaneReserve<T> {
             lanes: steps.saturating_mul(self.width),
             kept: self.width,
             room: self.room,
+            spare: self.steps.saturating_mul(self.width),
         }
     }
 
@@ -722,10 +1006,10 @@ impl<T> LaneReserve<T> {
         self.room
     }
 
-    /// The spares, `steps` steps of the width of the family made ahead at the room: made when a
-    /// mark rose or `steps` changed since they were last made, and those owed made again; one
-    /// comparison and one test otherwise. Whether the spares were made for a room or a width
-    /// that moved.
+    /// The spares, `steps` steps of the width of the family for each backlog the ring may hold at
+    /// once, made ahead at the room: made when a mark rose, or `steps` or those backlogs changed
+    /// since they were last made, and those owed made again; one comparison and one test
+    /// otherwise. Whether the spares were made for a room or a width that moved.
     #[inline]
     pub(crate) fn fill(&mut self, steps: usize) -> bool {
         self.steps = steps;
@@ -733,8 +1017,7 @@ impl<T> LaneReserve<T> {
         if rose || self.slots > self.covered {
             self.cover(rose);
         }
-        let moved =
-            self.made_for != (self.room, self.width, steps.saturating_mul(self.width)) || rose;
+        let moved = self.made_for != (self.room, self.width, self.backlog_spares()) || rose;
         if moved || self.owed > 0 {
             let _made = self.make_spares(self.spares_wanted(), moved);
         }
@@ -767,7 +1050,9 @@ impl<T> LaneReserve<T> {
         } else {
             0
         };
-        let made = missing.max(core::mem::take(&mut self.owed));
+        // Never past the spares asked: those owed whose lanes came back all the same are not made.
+        let owed = core::mem::take(&mut self.owed).min(wanted.saturating_sub(self.spares.len()));
+        let made = missing.max(owed);
         let held = self.spares.len().saturating_add(made).max(wanted);
         self.spares
             .reserve_exact(held.saturating_sub(self.spares.len()));
@@ -776,7 +1061,7 @@ impl<T> LaneReserve<T> {
             bytes.made = bytes.made.saturating_add(bytes_of::<T>(spare.capacity()));
             self.spares.push(spare);
         }
-        self.made_for = (room, self.width, self.steps.saturating_mul(self.width));
+        self.made_for = (room, self.width, self.backlog_spares());
         bytes
     }
 
@@ -868,6 +1153,9 @@ pub(crate) struct FamilyShape {
     pub(crate) kept: usize,
     /// The room of each lane it keeps.
     pub(crate) room: usize,
+    /// The spares one backlog as deep as the reserve covers takes past the lanes kept: what a
+    /// consumer keeps ready to give in exchange for such a slot (`LaneStock`).
+    pub(crate) spare: usize,
 }
 
 impl FamilyShape {
@@ -879,6 +1167,7 @@ impl FamilyShape {
                 lanes: self.lanes.max(other.lanes),
                 kept: self.kept.max(other.kept),
                 room: self.room.max(other.room),
+                spare: self.spare.max(other.spare),
             },
             None => self,
         }
@@ -921,19 +1210,6 @@ impl FamilyShape {
 #[derive(Default)]
 pub struct Lanes {
     family: LaneFamily<TransformRecord>,
-    /// The shape of the family its last settled step asked (`settle`), or the trim of the lot
-    /// of service set (`set_shape`).
-    shape: Option<FamilyShape>,
-    /// The most values a case exchanged against a lane of the slot held, since the slot started
-    /// again: the need of its lot, noted by node 10, kept when a consumer takes the family
-    /// (`needed`).
-    lot_need: usize,
-    /// The need the room of its lanes stands for, once a trim measured it or the lanes were made
-    /// with the slot: room made past it, to the marks of the reserve, is never read as a need.
-    /// None while the room is the steps' own.
-    own_need: Option<usize>,
-    /// The account of the reserve its last settled step gave (`born_as`).
-    account: Option<MemoryAccount>,
 }
 
 impl core::fmt::Debug for Lanes {
@@ -967,94 +1243,47 @@ impl Lanes {
         case: &mut FrameBuffer<TransformRecord>,
         reserve: &mut LaneReserve<TransformRecord>,
     ) {
-        self.lot_need = self.lot_need.max(case.len());
-        self.own_need = None;
-        self.family.exchange_reserved(case, reserve);
+        self.family.exchange_reserved(case, case.len(), reserve);
     }
 
-    /// Makes the lanes ready to the marks of `reserve`, for a slot of `steps` steps, when none
-    /// is in use (`LaneFamily::settle`), and notes the shape the family a consumer gives in
-    /// exchange must have.
+    /// The family of its lanes: what the publication, the trim and the consumers reach of it.
     #[inline]
-    pub(crate) fn settle(&mut self, reserve: &mut LaneReserve<TransformRecord>, steps: usize) {
-        reserve.slot_steps = steps;
-        let shape = reserve.shape(steps);
-        self.family.settle(reserve, shape.lanes);
-        self.shape = Some(shape);
-        self.account = reserve.account;
+    pub(crate) fn family(&self) -> &LaneFamily<TransformRecord> {
+        &self.family
     }
 
-    /// The shape a slot added to the ring is made with, that of this one, and its account; none
-    /// before a step that published settled this one.
+    /// The same, to write.
     #[inline]
-    pub(crate) fn born_as(&self) -> Option<(FamilyShape, MemoryAccount)> {
-        self.shape.zip(self.account)
+    pub(crate) fn family_mut(&mut self) -> &mut LaneFamily<TransformRecord> {
+        &mut self.family
     }
 
-    /// Makes the lanes of a slot just made, as `born` says (`born_as`): no need of its own.
+    /// Makes the lanes of a slot just made, as `born` says (`LaneFamily::born_as`).
     pub(crate) fn make_as(&mut self, born: Option<(FamilyShape, MemoryAccount)>) {
-        if let Some((shape, account)) = born {
-            shape.give_to(&mut self.family.lanes, account);
-            self.own_need = Some(0);
-        }
+        self.family.make_as(born);
     }
 
-    /// The shape the family a consumer gives the slot in exchange must have, so that no step
-    /// takes a spare for it nor grows it; none before a step settled the slot.
-    #[inline]
-    pub(crate) fn shape(&self) -> Option<FamilyShape> {
-        self.shape
+    /// Makes the lanes ready to the marks of `reserve`, for a slot of `steps` steps
+    /// (`LaneFamily::settle`).
+    #[cfg(test)]
+    pub(crate) fn settle(&mut self, reserve: &mut LaneReserve<TransformRecord>, steps: usize) {
+        self.family.settle(reserve, steps);
     }
 
-    /// Sets the shape of a slot the trim of the lot of service brought down (`settle`).
-    pub(crate) fn set_shape(&mut self, shape: FamilyShape) {
-        self.shape = Some(shape);
+    /// The shape and the account a slot added is made with (`LaneFamily::born_as`).
+    #[cfg(test)]
+    pub(crate) fn born_as(&self) -> Option<(FamilyShape, MemoryAccount)> {
+        self.family.born_as()
     }
 
-    /// What the trim keeps of what the last lot of the slot needed of the family, its steps
-    /// having written at most `width` lanes in one step (`LaneReserve::lower_marks`): the part
-    /// `share` keeps of the most values node 10 noted in a case it exchanged (`lot_need`), which
-    /// a consumer taking the family leaves; a lot whose steps wrote no lane of the family needed
-    /// none. Read before the trim starts the slot again, for a lot that closed a step only.
-    pub(crate) fn needed(&mut self, width: usize, share: TrimShare) -> KeptLanes {
-        let need = share.kept(self.lot_need, 0);
-        self.own_need = Some(need);
-        KeptLanes { width, need }
-    }
-
-    /// What the lanes of the family kept after a trim that applied `share` to their room (a lot
-    /// not measured): the largest room a lane kept, never past that share of the need it stands
-    /// for (`own_need`), the width left as it is; none for a family that held no lane of its own
-    /// before the trim (`had_lanes`).
-    pub(crate) fn kept_room(&mut self, had_lanes: bool, share: TrimShare) -> Option<KeptLanes> {
-        if !had_lanes {
-            return None;
-        }
-        let room = self.family.lanes.iter().map(FrameBuffer::capacity).max();
-        let room = room.unwrap_or(0);
-        let need = self
-            .own_need
-            .map_or(room, |own| room.min(share.kept(own, own)));
-        self.own_need = Some(need);
-        Some(KeptLanes {
-            width: usize::MAX,
-            need,
-        })
-    }
-
-    /// Whether the family holds a lane for a need of its own.
-    pub(crate) fn has_lanes(&self) -> bool {
-        !self.family.lanes.is_empty() && self.own_need != Some(0)
-    }
-
-    /// Brings the lanes to the marks of `reserve`, at the trim of the lot of service
-    /// (`LaneFamily::bring_to`).
+    /// Brings the lanes to the marks of `reserve` (`LaneFamily::bring_to`).
+    #[cfg(test)]
     pub(crate) fn bring_to(&mut self, reserve: &mut LaneReserve<TransformRecord>) -> TrimBytes {
         self.family.bring_to(reserve)
     }
 
     /// Exchanges the vector of the lanes against `lanes` (`LaneFamily::take_family`).
-    #[inline]
+    #[cfg(test)]
     pub(crate) fn take_family(&mut self, lanes: &mut Vec<FrameBuffer<TransformRecord>>) {
         self.family.take_family(lanes);
     }
@@ -1079,7 +1308,6 @@ impl Lanes {
     #[inline]
     fn restart(&mut self) {
         self.family.restart();
-        self.lot_need = 0;
     }
 
     /// Empties every lane and gives back its capacity above what `share` keeps
@@ -1266,7 +1494,7 @@ impl SlotPublication {
     ) {
         self.transforms_taken_by = key;
         if self.transforms.family.used != 0 {
-            self.transforms.take_family(lanes);
+            self.transforms.family.take_family(lanes);
         }
     }
 
@@ -1480,7 +1708,9 @@ impl SlotPublication {
         } else {
             share.of_room()
         };
-        let mut given = self.channels.release_capacity_keeping(share);
+        let mut given = self
+            .channels
+            .release_capacity_keeping(share, reserved.channels);
         if !reserved.transforms {
             given += self.transforms.release_capacity_keeping(transforms);
         }
@@ -1500,6 +1730,8 @@ pub(crate) struct Reserved {
     pub(crate) transforms: bool,
     /// The lanes of the display sets.
     pub(crate) sets: bool,
+    /// The lanes of the channels of the modules whose steps marked their reserve.
+    pub(crate) channels: bool,
 }
 
 /// What a trim keeps of each lane of a free slot (`FrameSlot::release_capacity_keeping`).
@@ -1690,6 +1922,33 @@ mod tests {
         assert_eq!(counted, 0);
     }
 
+    /// The lanes of a backlog already read go back to the spares from the free slot that holds
+    /// them, those of one step kept, the very buffers, nothing allocated; without a place left,
+    /// they stay.
+    #[test]
+    fn a_free_slot_gives_the_lanes_of_its_backlog_back() {
+        let mut reserve: LaneReserve<TransformRecord> = LaneReserve::default();
+        reserve.note_step(1, 64, lanes_account());
+        let _ = reserve.fill(3);
+        assert_eq!(reserve.spares(), 3);
+        let mut family = LaneFamily::default();
+        for _ in 0..4 {
+            family.lanes.push(FrameBuffer::new(lanes_account(), 64));
+        }
+        // Every spare is there already: no place, nothing moves.
+        let places = reserve.spares.capacity() - reserve.spares.len();
+        family.give_idle_lanes(&mut reserve);
+        assert_eq!(family.lanes.len(), 4 - places);
+        reserve.spares.clear();
+        let held = family.lanes.len();
+        let counted = t3dd_base::test_support::allocations_of!(|| {
+            family.give_idle_lanes(&mut reserve);
+        });
+        assert_eq!(counted, 0);
+        assert_eq!(family.lanes.len(), 1, "the lane of a step kept");
+        assert_eq!(reserve.spares(), held - 1);
+    }
+
     /// A lot of `lanes` in a slot of `steps` steps, as the closing node of a step plays it with
     /// the reserve of the publication: at each step the family settled, one case of `records`
     /// records exchanged, past the highest mark against a spare, then the marks noted and the
@@ -1853,6 +2112,7 @@ mod tests {
                 crate::publish::Reserved {
                     transforms: true,
                     sets: false,
+                    channels: false,
                 },
             );
             kept = KeptLanes::join(kept, transforms);
@@ -1890,6 +2150,7 @@ mod tests {
             crate::publish::Reserved {
                 transforms: true,
                 sets: false,
+                channels: false,
             },
         );
         assert_eq!(
@@ -1908,6 +2169,7 @@ mod tests {
             crate::publish::Reserved {
                 transforms: true,
                 sets: false,
+                channels: false,
             },
         );
         assert_eq!(transforms, Some(KeptLanes { width: 0, need: 0 }));
@@ -1930,6 +2192,7 @@ mod tests {
             crate::publish::Reserved {
                 transforms: true,
                 sets: false,
+                channels: false,
             },
         );
         assert!(
@@ -2282,6 +2545,7 @@ mod tests {
             lanes: 8,
             kept: 2,
             room: 64,
+            spare: 0,
         };
         let mut family: Vec<FrameBuffer<TransformRecord>> = [1_024, 8, 512]
             .into_iter()

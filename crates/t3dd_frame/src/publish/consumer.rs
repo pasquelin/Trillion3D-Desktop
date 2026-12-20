@@ -26,12 +26,13 @@
 //!   numbers of the steps with `already_taken` true, and nothing else.
 
 mod reserve;
+mod stock;
 
 use t3dd_alloc::FrameBuffer;
 use t3dd_base::{FrameIndex, ModuleName, NameKey, TrackId};
 
 pub use reserve::ConsumerReserve;
-pub(crate) use reserve::Package;
+pub(crate) use reserve::{NotTaken, Package};
 
 use super::channel::{ChannelRank, PublishChannel, StepLanes};
 use super::record::TransformRecord;

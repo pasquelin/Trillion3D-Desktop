@@ -10,7 +10,8 @@ use core::marker::PhantomData;
 
 use t3dd_alloc::{FrameBuffer, MemoryAccount};
 
-use super::lanes::{LaneFamily, TrimShare};
+use super::channel_reserve::ChannelReserves;
+use super::lanes::{KeptLanes, LaneFamily, TrimShare};
 
 /// A channel of publication carrying values of `T`: its rank among the channels declared.
 pub struct PublishChannel<T: Copy + Send + 'static> {
@@ -136,19 +137,22 @@ impl<T> core::fmt::Debug for StepLanes<'_, T> {
 /// head lanes, where the head case of each writer goes, and the lanes of the blocks, where its
 /// block cases go; a buffer reserved for the removals of a step never goes to a block.
 pub(crate) struct ChannelFamilies<T> {
-    head: LaneFamily<T>,
-    blocks: LaneFamily<T>,
+    /// The head lanes.
+    pub(crate) head: LaneFamily<T>,
+    /// The lanes of the blocks.
+    pub(crate) blocks: LaneFamily<T>,
     /// The account a lane opened by hand is counted under (`SlotChannels::lane_mut`).
     account: MemoryAccount,
+    /// What the trim under way keeps of the need of each family (`ChannelLane::measure`), until
+    /// the reserve of the channel reads it.
+    measured: (Option<KeptLanes>, Option<KeptLanes>),
 }
 
-/// The two families of a channel, lent to node 10 to exchange the cases of its writers
-/// (`SlotChannels::lanes_mut`).
-pub(crate) struct ChannelLanesMut<'s, T> {
-    /// The head lanes.
-    pub(crate) head: &'s mut LaneFamily<T>,
-    /// The lanes of the blocks.
-    pub(crate) blocks: &'s mut LaneFamily<T>,
+impl<T> ChannelFamilies<T> {
+    /// What the trim under way keeps of the need of each family, read once.
+    pub(crate) fn take_measured(&mut self) -> (Option<KeptLanes>, Option<KeptLanes>) {
+        core::mem::take(&mut self.measured)
+    }
 }
 
 /// Where the lanes of a step end in the two families of a channel, in lanes.
@@ -168,9 +172,17 @@ trait ChannelLane: Any + Send {
     fn holds_values_between(&self, before: LaneEnds, ends: LaneEnds) -> bool;
     /// Starts both families again, their lanes kept with their capacity.
     fn recycle(&mut self);
-    /// Empties every lane and gives back its capacity above what `share` keeps of it; returns the
-    /// bytes given back. Off the frame.
-    fn release_capacity_keeping(&mut self, share: TrimShare) -> usize;
+    /// Empties every lane and gives back its capacity above what `share` keeps of it, but for the
+    /// families a reserve brings when `reserved`; returns the bytes given back. Off the frame.
+    fn release_capacity_keeping(&mut self, share: TrimShare, reserved: bool) -> usize;
+    /// Reads what `share` keeps of the need of the last lot of each family a reserve brings, for
+    /// the trim of that reserve. Off the frame.
+    fn measure(&mut self, share: TrimShare);
+    /// `release_capacity_keeping` of every family, for a slot whose lot is not measured: what the
+    /// room of the families a reserve brings kept is read for the trim of that reserve.
+    fn release_measured_by_room(&mut self, share: TrimShare) -> usize;
+    /// Takes the place in a slot of `before`, the lanes a consumer took (`LaneFamily::stand_for`).
+    fn stand_for(&mut self, before: &dyn ChannelLane);
     /// The bytes its room holds.
     fn bytes(&self) -> usize;
 }
@@ -194,8 +206,42 @@ impl<T: Send + 'static> ChannelLane for ChannelFamilies<T> {
         self.blocks.restart();
     }
 
-    fn release_capacity_keeping(&mut self, share: TrimShare) -> usize {
-        self.head.release_capacity_keeping(share) + self.blocks.release_capacity_keeping(share)
+    fn release_capacity_keeping(&mut self, share: TrimShare, reserved: bool) -> usize {
+        let mut given = 0;
+        for family in [&mut self.head, &mut self.blocks] {
+            if !(reserved && family.reserved()) {
+                given += family.release_capacity_keeping(share);
+            }
+        }
+        given
+    }
+
+    fn measure(&mut self, share: TrimShare) {
+        let needed = |family: &mut LaneFamily<T>| {
+            family
+                .reserved()
+                .then(|| family.needed(family.lot_width(), share))
+        };
+        self.measured = (needed(&mut self.head), needed(&mut self.blocks));
+    }
+
+    fn release_measured_by_room(&mut self, share: TrimShare) -> usize {
+        let mut given = 0;
+        let mut kept = |family: &mut LaneFamily<T>| {
+            let had = family.has_lanes();
+            given += family.release_capacity_keeping(share);
+            family.kept_room(had, share).filter(|_| family.reserved())
+        };
+        self.measured = (kept(&mut self.head), kept(&mut self.blocks));
+        given
+    }
+
+    fn stand_for(&mut self, before: &dyn ChannelLane) {
+        let before: &dyn Any = before;
+        if let Some(before) = before.downcast_ref::<Self>() {
+            self.head.stand_for(&before.head);
+            self.blocks.stand_for(&before.blocks);
+        }
     }
 
     fn bytes(&self) -> usize {
@@ -225,6 +271,7 @@ impl KeptLane {
                 head: LaneFamily::default(),
                 blocks: LaneFamily::default(),
                 account,
+                measured: (None, None),
             }),
             ends: Vec::with_capacity(steps),
             taken_by: 0,
@@ -245,14 +292,16 @@ impl KeptLane {
 
     /// Its families, when they hold values of `T`.
     #[inline]
-    fn families<T: Copy + Send + 'static>(&self) -> Option<&ChannelFamilies<T>> {
+    pub(crate) fn families<T: Copy + Send + 'static>(&self) -> Option<&ChannelFamilies<T>> {
         let values: &dyn Any = &*self.values;
         values.downcast_ref::<ChannelFamilies<T>>()
     }
 
     /// The same, to write.
     #[inline]
-    fn families_mut<T: Copy + Send + 'static>(&mut self) -> Option<&mut ChannelFamilies<T>> {
+    pub(crate) fn families_mut<T: Copy + Send + 'static>(
+        &mut self,
+    ) -> Option<&mut ChannelFamilies<T>> {
         let values: &mut dyn Any = &mut *self.values;
         values.downcast_mut::<ChannelFamilies<T>>()
     }
@@ -337,12 +386,8 @@ impl SlotChannels {
         &mut self,
         channel: PublishChannel<T>,
     ) -> Option<&mut KeptLane> {
-        let rank = usize::from(channel.rank);
-        if self.lanes.len() <= rank {
-            self.lanes.resize_with(rank + 1, || None);
-        }
         let (steps, closed) = (self.steps, self.closed);
-        let kept = self.lanes.get_mut(rank)?.get_or_insert_with(|| {
+        let kept = self.place_mut(channel.rank)?.get_or_insert_with(|| {
             // Families made after some steps closed: they wrote nothing in them.
             let mut lane = KeptLane::empty::<T>(channel.account, steps);
             lane.ends.resize(closed, LaneEnds::default());
@@ -367,18 +412,55 @@ impl SlotChannels {
     }
 
     /// The two families of `channel` in this slot, for node 10 to exchange the cases of its
-    /// writers against their next lanes (`frame.md` amendment 57 point 7): made the first time
-    /// the channel writes into the slot, one allocation per slot and channel, off the steady
-    /// state; `None` for a channel of another type.
+    /// writers against their next lanes (`frame.md` amendment 57 point 7), settled with
+    /// `reserves`: those kept ready for the slot the first time the channel writes into it, its
+    /// list of channels long enough already (`ChannelsReserve::ready_table`); `None` for a channel
+    /// of another type.
+    #[inline]
     pub(crate) fn lanes_mut<T: Copy + Send + 'static>(
         &mut self,
         channel: PublishChannel<T>,
-    ) -> Option<ChannelLanesMut<'_, T>> {
-        let families = self.kept_mut(channel)?.families_mut::<T>()?;
-        Some(ChannelLanesMut {
-            head: &mut families.head,
-            blocks: &mut families.blocks,
-        })
+        reserves: &mut ChannelReserves<T>,
+    ) -> Option<&mut ChannelFamilies<T>> {
+        let (steps, closed) = (self.steps, self.closed);
+        let kept = self.place_mut(channel.rank)?.get_or_insert_with(|| {
+            // Families taken after some steps closed: they wrote nothing in them.
+            let mut lane = reserves.take_part(steps);
+            lane.ends.resize(closed, LaneEnds::default());
+            lane
+        });
+        let families = kept.families_mut::<T>()?;
+        families.head.settle(&mut reserves.head, steps);
+        families.blocks.settle(&mut reserves.blocks, steps);
+        Some(families)
+    }
+
+    /// The place of the channel of `rank` in the list, which grows to it when it is short.
+    #[inline]
+    fn place_mut(&mut self, rank: u16) -> Option<&mut Option<KeptLane>> {
+        let rank = usize::from(rank);
+        if self.lanes.len() <= rank {
+            self.lanes.resize_with(rank + 1, || None);
+        }
+        self.lanes.get_mut(rank)
+    }
+
+    /// The lanes of the channel of `rank`, when they were made, to write.
+    #[inline]
+    pub(crate) fn kept_at_mut(&mut self, rank: usize) -> Option<&mut KeptLane> {
+        self.lanes.get_mut(rank)?.as_mut()
+    }
+
+    /// The channels its list has room for.
+    #[inline]
+    pub(crate) fn ranks_room(&self) -> usize {
+        self.lanes.capacity()
+    }
+
+    /// Moves its list into `table`, empty, which has room for more channels.
+    pub(crate) fn take_table(&mut self, mut table: Vec<Option<KeptLane>>) {
+        table.append(&mut self.lanes);
+        self.lanes = table;
     }
 
     /// Everything `channel` published in this slot, every step together; empty when it wrote
@@ -444,6 +526,7 @@ impl SlotChannels {
             return false;
         };
         core::mem::swap(kept, empty);
+        kept.values.stand_for(&*empty.values);
         // The steps already closed wrote nothing in the lanes the slot keeps.
         kept.ends.clear();
         kept.ends.resize(closed, LaneEnds::default());
@@ -483,14 +566,18 @@ impl SlotChannels {
         }
     }
 
-    /// Empties every lane and gives back its capacity above what `share` keeps of it; returns
-    /// the bytes given back. On a free slot, at the trim of the lot of service (node S5): the
-    /// lanes stay, with the room of their index, for the next lot.
-    pub(crate) fn release_capacity_keeping(&mut self, share: TrimShare) -> usize {
+    /// Empties every lane and gives back its capacity above what `share` keeps of it, but for
+    /// those the reserve of their channel brings when `reserved`, whose need is read for its trim
+    /// (`ChannelReserve::trim`); returns the bytes given back. On a free slot, at the trim of the
+    /// lot of service (node S5): the lanes stay, with the room of their index, for the next lot.
+    pub(crate) fn release_capacity_keeping(&mut self, share: TrimShare, reserved: bool) -> usize {
         self.closed = 0;
         let mut given = 0;
         for kept in self.lanes.iter_mut().flatten() {
             kept.ends.clear();
+            if reserved {
+                kept.values.measure(share);
+            }
             // Lanes a consumer took are empty ones of another slot: their room is their need.
             let share = if kept.taken_by == 0 {
                 share
@@ -499,7 +586,11 @@ impl SlotChannels {
             };
             kept.taken_by = 0;
             kept.lent_to = 0;
-            given += kept.values.release_capacity_keeping(share);
+            given += match (reserved, share) {
+                // A lot not measured: the room of the lanes stands for their need.
+                (false, TrimShare::OfRoom { .. }) => kept.values.release_measured_by_room(share),
+                _ => kept.values.release_capacity_keeping(share, reserved),
+            };
         }
         given
     }
@@ -557,10 +648,11 @@ mod tests {
     fn a_lane_by_hand_is_never_a_lane_of_a_writer() {
         let bones = crate::test_support::test_channel("test.frame.channel_by_hand");
         let mut slot = SlotChannels::new(2);
-        let by_writer = |slot: &mut SlotChannels, value: u32| {
+        let mut reserves = ChannelReserves::new(bones.account, (1, 1));
+        let mut by_writer = |slot: &mut SlotChannels, value: u32| {
             let mut case = FrameBuffer::new(bones.account, 1);
             case.push(value);
-            if let Some(lanes) = slot.lanes_mut(bones) {
+            if let Some(lanes) = slot.lanes_mut(bones, &mut reserves) {
                 lanes.blocks.exchange(&mut case);
             }
         };
@@ -638,7 +730,8 @@ mod tests {
             }
             case
         };
-        let Some(lanes) = slot.lanes_mut(deltas) else {
+        let mut reserves = ChannelReserves::new(account, (1, 1));
+        let Some(lanes) = slot.lanes_mut(deltas, &mut reserves) else {
             panic!("the families of the channel");
         };
         lanes.head.exchange(&mut case(&[100, 101]));

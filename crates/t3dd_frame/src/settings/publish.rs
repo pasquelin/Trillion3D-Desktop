@@ -199,9 +199,11 @@ pub struct FramePublishSettings {
 
     /// The steps of lanes the publication keeps made ahead, past the one step a slot started
     /// again keeps: what a slot that holds more steps than it ever did (a backlog, steps added
-    /// to a slot published and not yet taken) takes instead of making a lane in the step. Each
-    /// step kept ahead holds one record of 64 bytes per entity a step publishes, at the most a
-    /// step published. Empty (`{}` in a file, `null` in JSON): the rule `auto`, the steps a
+    /// to a slot published and not yet taken) takes instead of making a lane in the step. They are
+    /// kept once per backlog the slots of the track may hold at once: one without a stage, two
+    /// when every stage shows every step, one per slot when a stage may skip. Each step kept
+    /// ahead holds one record of 64 bytes per entity a step publishes, at the most a step
+    /// published. Empty (`{}` in a file, `null` in JSON): the rule `auto`, the steps a
     /// slot holds at most less one (`frame.pipeline.max_pending_ticks`), so that no backlog
     /// allocates; a project whose worlds publish many entities lowers it, a backlog deeper than
     /// it then making its lanes in the step.

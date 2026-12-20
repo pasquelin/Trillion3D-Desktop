@@ -56,6 +56,7 @@ use t3dd_tasks::{
 };
 
 use super::channel_out::ChannelRounds;
+use super::channel_reserve::ChannelsReserve;
 use super::lanes::{KeptLanes, LaneReserve, Reserved, SlotPublication, TrimBytes};
 use super::record::{TransformRecord, flags};
 use super::sets::{CpuInterpolated, LatePresented};
@@ -268,6 +269,8 @@ fn raise_buffer(buffer: &mut FrameBuffer<TransformRecord>, room: usize) {
 pub(crate) struct PublishReserves {
     transforms: LaneReserve<TransformRecord>,
     sets: LaneReserve<TransformRecord>,
+    /// Those of the channels the systems of the modules write.
+    channels: ChannelsReserve,
 }
 
 impl PublishReserves {
@@ -277,16 +280,39 @@ impl PublishReserves {
         Reserved {
             transforms: self.transforms.marked(),
             sets: self.sets.marked(),
+            channels: !self.channels.is_empty(),
         }
     }
 
     /// Follows the ring of the track (`LaneReserve::follow_ring`), each family by the shape the
-    /// slots added since were made with.
+    /// slots added since were made with, the backlogs it may hold at once
+    /// (`LaneReserve::follow_backlogs`); then takes back from each free slot the lanes of a backlog
+    /// already read (`LaneFamily::give_idle_lanes`), so that the next backlog finds them whatever
+    /// slot it falls in. At the launch of each lot of steps, and of each lot of service that trims.
+    /// Moves and counts only: nothing allocated nor freed; one comparison per family of a free
+    /// slot without such a lane.
     #[inline]
-    pub(crate) fn follow_ring(&mut self, ring: &FrameRing) {
+    pub(crate) fn follow_ring(&mut self, ring: &mut FrameRing) {
         let (transforms, sets) = ring.born_past(self.transforms.slots());
-        self.transforms.follow_ring(ring.slots(), transforms);
-        self.sets.follow_ring(ring.slots(), sets);
+        let (slots, backlogs) = (ring.slots(), ring.deep_backlogs());
+        self.transforms.follow_ring(slots, transforms);
+        self.sets.follow_ring(slots, sets);
+        self.channels.follow_ring(slots, backlogs);
+        let ahead = ring.ahead_mut();
+        self.transforms.follow_backlogs(backlogs, &mut ahead.0);
+        self.sets.follow_backlogs(backlogs, &mut ahead.1);
+        for slot in ring.free_mut() {
+            let publication = slot.publication_mut();
+            publication
+                .transforms_mut()
+                .family_mut()
+                .give_idle_lanes(&mut self.transforms);
+            publication
+                .sets_mut()
+                .family_mut()
+                .give_idle_lanes(&mut self.sets);
+            self.channels.take_idle(publication.channels_mut());
+        }
     }
 
     /// The trim of the lot of service, node S5, off the steps (`frame.md` amendment 71): the
@@ -318,17 +344,22 @@ impl PublishReserves {
             }
             reserve.begin_trim(kept, slots.len(), keep_permille);
             for slot in slots.iter_mut() {
-                bytes.add(family.of(slot).bring_to(reserve));
+                bytes.add(family.of(slot).family_mut().bring_to(reserve));
             }
             bytes.add(reserve.settle_spares());
         }
+        bytes.add(self.channels.trim(slots, keep_permille));
         if let Some(feed) = feed {
             bytes.add(feed.bring_cases(self));
+            feed.rounds().post_rooms(&self.channels);
         }
         if self.transforms.marked() {
             for slot in slots {
                 let shape = self.transforms.shape(slot.capacity());
-                slot.publication_mut().transforms_mut().set_shape(shape);
+                slot.publication_mut()
+                    .transforms_mut()
+                    .family_mut()
+                    .set_shape(shape);
             }
         }
         bytes
@@ -601,7 +632,14 @@ impl PublishFeed {
     ) -> Result<u64, OutputError> {
         let before = self.cursor();
         let (sheared, placed) = self.hand_placements(slot.as_deref_mut(), step, reserves)?;
-        let channels = self.rounds.hand_over(slot.as_deref_mut(), step);
+        let spare_steps = slot
+            .as_deref()
+            .map_or(0, |slot| self.spare_steps(slot.capacity()));
+        let channels = self.rounds.hand_over(
+            slot.as_deref_mut(),
+            step,
+            (&mut reserves.channels, spare_steps),
+        );
         // The slot holds every change after the oldest cursor of its rounds, up to this one:
         // what a stage that may skip reads to know whether it goes on from where it was. Noted
         // once, through the older of the cursors of the placements and of the channels, so that a
@@ -665,8 +703,12 @@ impl PublishFeed {
             let publication = slot.publication_mut();
             publication
                 .transforms_mut()
+                .family_mut()
                 .settle(&mut reserves.transforms, steps);
-            publication.sets_mut().settle(&mut reserves.sets, steps);
+            publication
+                .sets_mut()
+                .family_mut()
+                .settle(&mut reserves.sets, steps);
         }
         let mut sheared = 0_u64;
         let mut wrote = StepWrote::default();
@@ -725,7 +767,9 @@ impl PublishFeed {
     /// is left open (a step that failed after node 9, whose cases the next plan throws). What
     /// was freed and made.
     pub(crate) fn bring_cases(&self, reserves: &PublishReserves) -> TrimBytes {
-        let Reserved { transforms, sets } = reserves.reserved();
+        let Reserved {
+            transforms, sets, ..
+        } = reserves.reserved();
         let mut bytes = TrimBytes::default();
         if self.output.cases() != 0 {
             return bytes;
