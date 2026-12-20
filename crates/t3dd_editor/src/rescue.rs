@@ -350,7 +350,7 @@ impl Rescue {
 
     /// The copy to ask the person about now: never twice, and not while the scene shown has
     /// changes not saved (`unsaved`), which it would take the place of.
-    pub(crate) fn to_ask(&mut self, unsaved: bool) -> Option<&Offer> {
+    pub(crate) fn next_to_ask(&mut self, unsaved: bool) -> Option<&Offer> {
         let offer = self.offered.as_mut().filter(|offer| !offer.asked)?;
         if unsaved {
             return None;

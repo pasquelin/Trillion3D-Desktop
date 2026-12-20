@@ -8592,6 +8592,17 @@ mod tests {
                     code_of((&mut host, &mut session), "editor.calibrator.open", view),
                     None
                 );
+                // A rescue copy offered, the one its commands act on.
+                let test_folder = crate::test_kit::HostTestFolder::new(None);
+                let (project, copies) =
+                    (test_folder.project(), test_folder.project().join("rescue"));
+                let copy = copies.join("a.rescue");
+                assert_eq!(
+                    crate::rescue::write(&copy, (&project, None), "a scene"),
+                    Ok(())
+                );
+                session.editor.rescue.offered =
+                    crate::rescue::find(&copies, &project, u64::MAX).offer;
                 let planned = dry_code_of((&mut host, &mut session), decl.name, example.args);
                 // Answered at once (a read), or at the boundary.
                 let answered = match host.call_json(decl.name, example.args) {

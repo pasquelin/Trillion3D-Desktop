@@ -139,9 +139,12 @@ fn a_copy_is_asked_about_once_and_kept_until_the_scene_is_saved() {
         offered: find(&rescue, &project, u64::MAX).offer,
         ..Rescue::default()
     };
-    assert!(followed.to_ask(true).is_none(), "changes would be lost");
-    assert!(followed.to_ask(false).is_some());
-    assert!(followed.to_ask(false).is_none(), "once");
+    assert!(
+        followed.next_to_ask(true).is_none(),
+        "changes would be lost"
+    );
+    assert!(followed.next_to_ask(false).is_some());
+    assert!(followed.next_to_ask(false).is_none(), "once");
     assert_ne!(
         followed.target(id).as_ref(),
         Some(&copy),

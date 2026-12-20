@@ -482,8 +482,9 @@ fn a_wait_too_long_closes_the_editor() {
         assert!(world.happens(Event::Time));
         world.turns();
         assert!(!world.exited, "told first: {asked:?}");
-        let due = questions(&mut world, world.at, WAIT);
-        assert_eq!(due, Some(world.at + NOTICE), "the loop wakes for the limit");
+        let now = world.at;
+        let due = questions(&mut world, now, WAIT);
+        assert_eq!(due, Some(now + NOTICE), "the loop wakes for the limit");
         assert!(world.happens(Event::Time));
         world.turns();
         world.check(&asked);

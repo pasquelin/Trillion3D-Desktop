@@ -551,9 +551,17 @@ fn a_close_ends_past_the_longest_wait_for_the_disk() {
     assert!(std::fs::write(&path, "as it was").is_ok());
     // Held in the opening, the saving behind it, as by a disk.
     let (held, release) = given(vec![opening(None, false), saving(1, &path)]);
-    let (_host, mut session) = crate::test_kit::opened(0);
+    let (_turn, _host, mut session, mut link) = crate::test_kit::opened_on_host(0);
     let most = crate::settings::SceneFileSettings::CLOSE_WAIT_MOST_MS_NAME;
-    assert_eq!(session.set_setting(most, "50"), Ok(()));
+    let mut set = |name, words| {
+        let set = crate::test_kit::write_setting(&mut session, &mut link, name, Some(words));
+        assert_eq!(set, Ok(()), "{name}");
+    };
+    set(most, "50");
+    set(
+        crate::settings::SceneFileSettings::RESCUE_WAIT_MOST_MS_NAME,
+        "10",
+    );
     session.editor.scene.saving = 1;
     // Released in the end, so that a close that waits for ever fails the test and never hangs it.
     let (closed, wait) = channel::<()>();
@@ -562,8 +570,6 @@ fn a_close_ends_past_the_longest_wait_for_the_disk() {
         let _ = release.send(());
         waited
     });
-    let last = crate::settings::SceneFileSettings::RESCUE_WAIT_MOST_MS_NAME;
-    assert_eq!(session.set_setting(last, "10"), Ok(()));
     let limits = ClosingFiles::begin(&mut session, (held, Instant::now()), || {
         panic!("no thread is started")
     });
@@ -589,7 +595,14 @@ fn changed_in(folder: &HostTestFolder) -> Session {
 
 /// [`changed_in`], with the registry of its commands.
 fn changed(folder: &HostTestFolder) -> (crate::session::Host, Session) {
-    let (mut host, mut session) = crate::test_kit::opened(0);
+    changed_on(folder, crate::test_kit::opened(0))
+}
+
+/// [`changed`], on the session and the registry `opened`.
+fn changed_on(
+    folder: &HostTestFolder,
+    (mut host, mut session): (crate::session::Host, Session),
+) -> (crate::session::Host, Session) {
     session.editor.scene.in_project(folder.project());
     session.editor.rescue.folder = Some(folder.project().join("rescue"));
     let _answer = host.call_json("editor.entity.create", "{}");
@@ -779,13 +792,15 @@ fn a_saving_left_to_the_disk_is_kept_in_a_rescue_copy_until_it_finishes() {
     for limit in [false, true] {
         let folder = HostTestFolder::new(None);
         let path = folder.project().join("Hall.scene.toml");
-        let (mut host, mut session) = changed(&folder);
+        let (_turn, host, mut session, mut link) = crate::test_kit::opened_on_host(0);
         for name in [
             crate::settings::SceneFileSettings::CLOSE_WAIT_MOST_MS_NAME,
             crate::settings::SceneFileSettings::RESCUE_WAIT_MOST_MS_NAME,
         ] {
-            assert_eq!(session.set_setting(name, "0"), Ok(()));
+            let set = crate::test_kit::write_setting(&mut session, &mut link, name, Some("0"));
+            assert_eq!(set, Ok(()), "{name}");
         }
+        let (mut host, mut session) = changed_on(&folder, (host, session));
         let args = serde_json::json!({ "path": path }).to_string();
         let _answer = host.call_json("editor.scene.save_as", &args);
         assert!(until(|| {
@@ -794,17 +809,21 @@ fn a_saving_left_to_the_disk_is_kept_in_a_rescue_copy_until_it_finishes() {
         }));
         // Held after another job, as by a disk, then released: the saving is written late.
         let (release, released) = channel::<()>();
+        let (hold, held) = channel();
         let silent = move || {
             let released = Mutex::new(Some(released));
             SceneFiles::start(move || {
                 let first = released.lock().ok().and_then(|mut held| held.take());
                 if let Some(released) = first {
+                    let _ = hold.send(());
                     let _ = released.recv();
                 }
             })
         };
         let mut thread = SceneThread::default();
         assert!(thread.give(opening(None, false), silent).is_ok());
+        // Held before the close begins, which gives up an opening not begun.
+        assert!(held.recv_timeout(Duration::from_secs(60)).is_ok(), "held");
         let Some(ask) = session.editor.scene.save_asked.pop() else {
             panic!("a saving is asked");
         };
@@ -828,9 +847,10 @@ fn a_saving_left_to_the_disk_is_kept_in_a_rescue_copy_until_it_finishes() {
             panic!("the copy is answered");
         };
         assert_eq!((rescued.written, rescued.partial), (Ok(()), None));
-        let offer = found(&session);
-        assert!(
-            offer.is_some_and(|offer| offer.file.as_ref() == Some(&path)),
+        let offered = found(&session).map(|offer| offer.file.clone());
+        assert_eq!(
+            offered,
+            Some(Some(path.clone())),
             "offered: the file was never written"
         );
         assert!(release.send(()).is_ok());

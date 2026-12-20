@@ -4189,7 +4189,7 @@ impl Running {
         }
         let editor = &mut self.session.editor;
         let unsaved = editor.history.unsaved();
-        let Some(offer) = editor.rescue.to_ask(unsaved) else {
+        let Some(offer) = editor.rescue.next_to_ask(unsaved) else {
             return;
         };
         let name = offer.file.as_deref().map_or_else(
@@ -10841,12 +10841,7 @@ impl App {
     /// and the keys play on the panel as in the main window, the view out of their reach; its
     /// button that closes puts the panel back at its place on its rail, closed; moved or
     /// resized, its frame is kept; it draws when it changed.
-    fn panel_window_event(
-        &mut self,
-        event_loop: &ActiveEventLoop,
-        panel: PanelId,
-        event: WindowEvent,
-    ) {
+    fn panel_window_event(&mut self, panel: PanelId, event: WindowEvent) {
         #[cfg(feature = "self-test")]
         if self.ignores_a_person(&event) {
             return;
@@ -10915,7 +10910,7 @@ impl App {
     /// An event of the window of settings, a window of the system of its own: the pointer, the
     /// buttons, the wheel and the keys go to its content; its button that closes is Cancel; it
     /// draws when it changed.
-    fn settings_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+    fn settings_event(&mut self, event: WindowEvent) {
         #[cfg(feature = "self-test")]
         if self.ignores_a_person(&event) {
             return;
@@ -11054,12 +11049,7 @@ impl App {
 
     /// An event of the window of the surface of `level` open: the pointer, the wheel and the keys
     /// go to the control that opened it, in its pixels.
-    fn surface_event(
-        &mut self,
-        event_loop: &ActiveEventLoop,
-        level: widgets::Level,
-        event: WindowEvent,
-    ) {
+    fn surface_event(&mut self, level: widgets::Level, event: WindowEvent) {
         #[cfg(feature = "self-test")]
         if self.ignores_a_person(&event) {
             return;
@@ -11186,12 +11176,7 @@ impl App {
     }
 
     /// An event of the window of the editor at `index`.
-    fn editor_window_event(
-        &mut self,
-        event_loop: &ActiveEventLoop,
-        index: usize,
-        event: WindowEvent,
-    ) {
+    fn editor_window_event(&mut self, index: usize, event: WindowEvent) {
         #[cfg(feature = "self-test")]
         if self.ignores_a_person(&event) {
             return;
@@ -11346,7 +11331,7 @@ impl App {
     /// An event of the window of the picker of a colour: the pointer and the keys go to its
     /// field; its button of the system closes it keeping the colour; it lets a drag go when it
     /// loses the focus, and stays open.
-    fn picker_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+    fn picker_event(&mut self, event: WindowEvent) {
         #[cfg(feature = "self-test")]
         if self.ignores_a_person(&event) {
             return;
@@ -12759,7 +12744,7 @@ impl ApplicationHandler<Wake> for App {
                 return;
             }
             Route::Surface(level) => {
-                self.surface_event(event_loop, level, event);
+                self.surface_event(level, event);
                 return;
             }
             // A window over the content hidden since: its last events (covered, focus lost) are
@@ -12790,19 +12775,19 @@ impl ApplicationHandler<Wake> for App {
         }
         match route {
             Route::Settings => {
-                self.settings_event(event_loop, event);
+                self.settings_event(event);
                 return;
             }
             Route::Picker => {
-                self.picker_event(event_loop, event);
+                self.picker_event(event);
                 return;
             }
             Route::Window(index) => {
-                self.editor_window_event(event_loop, index, event);
+                self.editor_window_event(index, event);
                 return;
             }
             Route::Panel(panel) => {
-                self.panel_window_event(event_loop, panel, event);
+                self.panel_window_event(panel, event);
                 return;
             }
             Route::Main | Route::Surface(_) | Route::Bubble | Route::Unknown => {}

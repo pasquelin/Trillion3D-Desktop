@@ -490,8 +490,8 @@ impl<S: Screen> Handoff<S> {
 }
 
 /// What is said of a thread of presentation that did not end in time.
-const NOT_ENDED: &str = "the thread of presentation did not end in time, the graphics card silent: \
-                         left to the end of the program";
+const NOT_ENDED: &str =
+    "the thread of presentation did not end in time: the graphics card is silent";
 
 impl<S: Screen> Drop for Handoff<S> {
     /// The thread never outlives its window: ended, its screen given back here; unless the graphics
