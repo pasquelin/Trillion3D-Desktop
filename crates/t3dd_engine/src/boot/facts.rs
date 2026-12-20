@@ -14,7 +14,7 @@ use t3dd_settings::fact_names::{
     USER_CACHE_DIR, USER_CONFIG_DIR, USER_DATA_DIR, USER_RUNTIME_DIR,
 };
 use t3dd_settings::{CpuLevel, FactSet, FactValue};
-use t3dd_topology::{AbsentFact, CpuTopology, EnergyState, ThermalLevel, TopologyFact};
+use t3dd_topology::{AbsentFact, CpuQuota, CpuTopology, EnergyState, ThermalLevel, TopologyFact};
 use t3dd_user_folders::UserFolders;
 
 // The names `t3dd_topology`, below the settings, gives the facts it reads and says absent,
@@ -106,10 +106,17 @@ fn available_total(topology: &CpuTopology) -> u64 {
 /// process. One function for the start and every rereading: a container whose quota changed has the
 /// workers of the new one.
 pub fn read_topology_facts(facts: &mut FactSet, topology: &CpuTopology) {
+    quota_topology_facts(facts, topology, topology.quota());
+}
+
+/// The facts the levels of `topology` give, and `cpu.quota` for `quota`, the quota read on the
+/// machine: a share of the units of `topology`. Levels given say nothing of the quota: the
+/// processors the process is given stay those read, their share is of the units given.
+pub fn quota_topology_facts(facts: &mut FactSet, topology: &CpuTopology, quota: Option<CpuQuota>) {
     topology_facts(facts, topology);
     facts.set(
         CPU_QUOTA,
-        topology.quota().map_or(FactValue::Absent, |quota| {
+        quota.map_or(FactValue::Absent, |quota| {
             // A share of the units available, as the rules read it, never a count of processors.
             let units = t3dd_base::noise::real(available_total(topology));
             FactValue::Float(quota.processors() / units)
@@ -118,7 +125,7 @@ pub fn read_topology_facts(facts: &mut FactSet, topology: &CpuTopology) {
 }
 
 /// The facts the levels of `topology` give: the levels, and the units the process may use on them.
-/// Alone for levels given, which say nothing of the quota: the quota read stays.
+/// They say nothing of the quota, a share of these units (`quota_topology_facts`).
 pub fn topology_facts(facts: &mut FactSet, topology: &CpuTopology) {
     let units = count(available_total(topology));
     // The topology says no plan of workers: the facade fills them from the plan applied, once
@@ -522,18 +529,7 @@ mod tests {
     /// workers the engine writes go to the level of their name.
     #[test]
     fn levels_given_under_one_name_are_refused() {
-        let level = |name: &str| t3dd_settings::CpuLevel {
-            name: t3dd_base::NameKey::new(name)
-                .unwrap_or_else(|refused| panic!("a name of a level: {refused:?}")),
-            available: u32::from(CORES),
-            max: u32::from(CORES),
-            l1d_bytes: 0,
-            l2_bytes: 0,
-            cores_per_l2: 0,
-            threads_per_core: 0,
-            available_cores: 0,
-            frame_workers: 0,
-        };
+        let level = |name: &str| given_level(name, u32::from(CORES), u32::from(CORES));
         let twice = FactValue::Levels(Box::new([level("fast"), level("fast")]));
         let read = two_levels(false);
         let Err(refused) = super::given_topology(&twice, &read) else {
@@ -544,6 +540,59 @@ mod tests {
         assert!(
             super::given_topology(&two, &read).is_ok(),
             "two names, two levels"
+        );
+    }
+    /// A level given by hand: `available` units of its `max`, the rest not said.
+    fn given_level(name: &str, available: u32, max: u32) -> t3dd_settings::CpuLevel {
+        t3dd_settings::CpuLevel {
+            name: t3dd_base::NameKey::new(name)
+                .unwrap_or_else(|refused| panic!("a name of a level: {refused:?}")),
+            available,
+            max,
+            l1d_bytes: 0,
+            l2_bytes: 0,
+            cores_per_l2: 0,
+            threads_per_core: 0,
+            available_cores: 0,
+            frame_workers: 0,
+        }
+    }
+
+    /// Why the levels `levels` given over the machine of the test are refused.
+    fn refusal_of(levels: &[t3dd_settings::CpuLevel]) -> String {
+        match super::given_topology(&FactValue::Levels(Box::from(levels)), &two_levels(false)) {
+            Err(refused) => refused,
+            Ok(taken) => panic!("the levels given are refused, not taken: {taken:?}"),
+        }
+    }
+
+    /// A level given with more units available than it has is refused, the level and its two
+    /// counts said: never cut to its most in silence.
+    #[test]
+    fn a_level_given_with_more_units_available_than_its_most_is_refused() {
+        let cores = u32::from(CORES);
+        let refused = refusal_of(&[
+            given_level("fast", cores, cores),
+            given_level("slow", cores + 1, cores),
+        ]);
+        assert!(
+            refused.contains("5 units available of the 4 of the level `slow`"),
+            "{refused}"
+        );
+    }
+
+    /// Levels given with more units than a machine numbers (a unit is a `u16`) are refused: they
+    /// are never taken for a fact not given.
+    #[test]
+    fn levels_given_past_the_units_a_machine_numbers_are_refused() {
+        let half = u32::from(u16::MAX).div_ceil(2);
+        let refused = refusal_of(&[
+            given_level("fast", half, half),
+            given_level("slow", half + 1, half + 1),
+        ]);
+        assert!(
+            refused.contains("more units than a machine numbers"),
+            "{refused}"
         );
     }
 }
