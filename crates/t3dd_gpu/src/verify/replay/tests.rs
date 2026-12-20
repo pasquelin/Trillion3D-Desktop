@@ -9,6 +9,9 @@ use crate::model::error::codes;
 use crate::model::handles::BufferId;
 use crate::retire::tests::{buffer_with, device, texture_desc};
 use crate::tape::cut::{PassKinds, SubresourceRange};
+use crate::tape::format::{
+    CHANNELS, ColorAttachment, LoadAction, RenderPassDesc, StoreAction, TextureRegion,
+};
 use crate::tape::recorder::{CommandTape, DeclaredAccess, PassHeader, PassRegion};
 use crate::verify::entry::declare_tape;
 
@@ -225,6 +228,79 @@ fn a_head_cut_counts_as_the_border_cut() {
             after_access: AccessMask::ALL,
         })
     );
+}
+
+/// `the_cuts_of_a_render_pass_that_clears_are_those_of_its_border` (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 20): a target written by a copy, then cleared
+/// and drawn by a render pass whose cut is recorded inside it, as the render graph records it: the
+/// cut orders the whole pass, the list goes; a cut that holds back the copies alone does not order
+/// it. Fault seen failing: the cuts after a `BeginRender` that clears left out of the border, the
+/// first list refused.
+#[test]
+fn the_cuts_of_a_render_pass_that_clears_are_those_of_its_border() {
+    let device = tracked_device();
+    let scratch = buffer(&device);
+    let target = device
+        .create_texture(&texture_desc(4), None)
+        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    let access = |stages, accesses| DeclaredAccess {
+        resource: DeviceObject::Texture(target),
+        stages,
+        accesses,
+        writes: true,
+    };
+    let drawn = |pass, after| {
+        let header = PassHeader {
+            accesses: &[access(StageMask::COLOR_OUTPUT, AccessMask::COLOR_WRITE)],
+            ..PassHeader::main(pass, PassRegion::image(0))
+        };
+        device
+            .begin_render(
+                &RenderPassDesc {
+                    colors: &[ColorAttachment {
+                        target: TextureRegion::corner(target),
+                        load: LoadAction::Clear([0.0; CHANNELS]),
+                        store: StoreAction::Store,
+                    }],
+                    depth: None,
+                    resumes: false,
+                    suspends: false,
+                },
+                &header,
+            )
+            .and_then(|mut recorder| {
+                recorder.cuts(&[SyncCut::Stages {
+                    before: StageMask::COPY,
+                    after,
+                    before_access: AccessMask::COPY_WRITE,
+                    after_access: AccessMask::ALL,
+                }]);
+                recorder.finish()
+            })
+            .unwrap_or_else(|error| panic!("a render pass: {error}"))
+    };
+    let write = pass_tape(
+        &device,
+        1,
+        &[access(StageMask::COPY, AccessMask::COPY_WRITE)],
+        &[],
+        scratch,
+    );
+    let judged = |render: &CommandTape| {
+        judge(
+            &device,
+            &list_of(
+                &device,
+                &[(&write, PassKinds::NONE), (render, PassKinds::NONE)],
+            ),
+            None,
+        )
+    };
+    assert_eq!(judged(&drawn(2, StageMask::COLOR_OUTPUT)), Ok(()));
+    assert!(matches!(
+        judged(&drawn(3, StageMask::COPY)),
+        Err(GpuError::CutMissing { pass: 3, .. })
+    ));
 }
 
 /// A list judged and not sent leaves the state as it was: a later read finds no write to be

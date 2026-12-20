@@ -16,17 +16,18 @@ use t3dd_gpu::conformance::{
 };
 use t3dd_gpu::{
     AccessMask, BufferCopy, BufferId, BufferUsage, COMPUTE_PIPELINE_OUTSIDE_ITS_PASS, CommandTape,
-    CompareOp, DRAW_ARGS_BYTES, DepthState, DeviceOptions, DrawArgs, GpuDevice, GpuError,
-    GpuHandleSettings, MemoryKind, MetalApi, PassRegion, PipelineId, PipelineState, QueueRole,
-    RENDER_PIPELINE_OUTSIDE_ITS_PASS, ReadTicket, RegionOutcome, ResourceState, SkipReason,
-    StageMask, SyncCut, TextureDesc, TextureId, TextureUsage, ViewDesc, ViewResource,
+    CompareOp, DRAW_ARGS_BYTES, DepthAttachment, DepthState, DeviceOptions, DrawArgs, GpuDevice,
+    GpuError, GpuHandleSettings, MemoryKind, MetalApi, PassHeader, PassRegion, PipelineId,
+    PipelineState, QueueRole, RENDER_PIPELINE_OUTSIDE_ITS_PASS, ReadTicket, RegionOutcome,
+    RenderPassDesc, ResourceState, SkipReason, StageMask, StoreAction, SyncCut, TextureDesc,
+    TextureId, TextureUsage, ViewDesc, ViewResource,
 };
 
 use super::draw::{
-    AFTER_COMPUTE, BLACK, COLOUR, DEPTH, DISPATCH_BYTES, DrawCard, ONE_TRIANGLE, TRIANGLE,
-    TWO_TRIANGLES, case_of, cleared, compute_tape, copies_tape, depth_cleared, float_bytes,
-    kernel_bytes, lease_of, range, read_buffer_tape, ready_pipeline, render_tape, sealed_shaders,
-    upload_into, view_case, words_of,
+    AFTER_COMPUTE, BLACK, COLOUR, COLOUR_TO_DRAWS, DEPTH, DISPATCH_BYTES, DrawCard, ONE_TRIANGLE,
+    TRIANGLE, TWO_TRIANGLES, case_of, cleared, compute_tape, copies_tape, depth_cleared,
+    float_bytes, kernel_bytes, lease_of, range, read_buffer_tape, ready_pipeline, render_tape,
+    sealed_shaders, upload_into, view_case, words_of,
 };
 use super::{
     EXTENT, FIRST, FOLDED_ROUNDS, FOLDED_SIDE, Folded, SECOND, account, all_texels, buffer_desc,
@@ -108,6 +109,186 @@ fn depth_state_follows_its_pipeline() {
             assert!(
                 all_texels(&draw.texels(*target), texel, 1),
                 "{api:?}: {said}"
+            );
+        }
+    }
+}
+
+/// Fixed (test): the second triangle of the pair, the farther.
+const SECOND_TRIANGLE: DrawArgs = DrawArgs {
+    first_vertex: ONE_TRIANGLE.vertex_count,
+    ..ONE_TRIANGLE
+};
+
+/// The tape of a pass that stores the farthest in `depth`: what a later pass reads there if it
+/// loads a depth no part of it stored.
+fn farthest_stored(draw: &DrawCard, depth: TextureId) -> CommandTape {
+    let stored = DepthAttachment {
+        store: StoreAction::Store,
+        ..depth_cleared(depth)
+    };
+    draw.render(PassRegion::without(), (&[], Some(stored)), |_| {})
+}
+
+/// `a_cut_between_two_draws_keeps_what_they_drew` (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 20): a cut between two draws of a render pass
+/// ends the pass and opens it again, what it posed posed again. The nearer triangle, the cut, then
+/// the farther one, behind the test of depth, the depth not stored by the pass: the nearer stays,
+/// so that the colour and the depth went from one part to the next. The memory of the depth holds the
+/// farthest beforehand, stored by a pass of its own: a depth not stored at the cut reads so, and the
+/// farther is drawn. Pushed data posed before the
+/// cut reaches the draw after it. Nothing is skipped, and the texels are those of the same pass
+/// without the cut. On each path. Fault seen failing: the targets cleared again, the farther drawn;
+/// the pushed data not posed again; the depth not stored by the first part.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_cut_between_two_draws_keeps_what_they_drew() {
+    for api in paths() {
+        let Some(mut draw) = DrawCard::open(api) else {
+            continue;
+        };
+        let cuts: [&[SyncCut]; 2] = [&[], &[COLOUR_TO_DRAWS]];
+        let (pairs, pushed) = (cuts.map(|_| draw.target()), cuts.map(|_| draw.target()));
+        let depths = cuts.map(|_| draw.depth_target());
+        draw.card.settle();
+        let farthest = depths.map(|depth| farthest_stored(&draw, depth));
+        draw.card.run(&farthest.iter().collect::<Vec<_>>());
+        let pair = draw.pipeline(&draw.shaders.depth_pair(
+            (COLOUR, DEPTH),
+            Some(NEAREST),
+            name(),
+            account(),
+        ));
+        let triangle = draw.triangle();
+        let lease = draw.lease();
+        let region = lease.pass_region();
+        let mut tapes = Vec::new();
+        for ((cut, depth), (pair_target, pushed_target)) in
+            cuts.iter().zip(depths).zip(pairs.iter().zip(&pushed))
+        {
+            tapes.push(draw.render(
+                region,
+                (
+                    &[cleared(*pair_target, BLACK.0)],
+                    Some(depth_cleared(depth)),
+                ),
+                |pass| {
+                    assert_eq!(pass.set_pipeline(pair), Ok(()));
+                    pass.draw(&ONE_TRIANGLE);
+                    pass.cuts(cut);
+                    pass.draw(&SECOND_TRIANGLE);
+                },
+            ));
+            tapes.push(draw.render(
+                region,
+                (&[cleared(*pushed_target, BLACK.0)], None),
+                |pass| {
+                    assert_eq!(pass.set_pipeline(triangle), Ok(()));
+                    assert_eq!(pass.push_data(&float_bytes(TRIANGLE.0)), Ok(()));
+                    pass.draw(&ONE_TRIANGLE);
+                    assert_eq!(pass.push_data(&float_bytes(RED.0)), Ok(()));
+                    pass.cuts(cut);
+                    pass.draw(&ONE_TRIANGLE);
+                },
+            ));
+        }
+        let tapes: Vec<&CommandTape> = tapes.iter().collect();
+        let report = encode_alone(draw.device(), &tapes);
+        assert_eq!(
+            report.skipped,
+            [0; SkipReason::COUNT],
+            "{api:?}: {report:?}"
+        );
+        draw.submit(&tapes, lease);
+        for (cut, (pair_target, pushed_target)) in cuts.iter().zip(pairs.iter().zip(&pushed)) {
+            assert!(
+                all_texels(&draw.texels(*pair_target), NEAR, 1),
+                "{api:?}: the nearer stays, cuts: {}",
+                cut.len()
+            );
+            assert!(
+                all_texels(&draw.texels(*pushed_target), RED.1, 1),
+                "{api:?}: the data pushed last, cuts: {}",
+                cut.len()
+            );
+        }
+    }
+}
+
+/// `a_pass_in_three_tapes_is_one_pass` (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 20): a render pass recorded in three tapes, the
+/// first suspending it, the second resuming and suspending it, the third resuming it, encoded in one
+/// batch on each path, with and without a cut between two draws of the second. The nearer triangle
+/// drawn by one tape, the farther by the two others, behind the test of depth, the depth not stored
+/// by the pass and its memory holding the farthest beforehand: the nearer stays whichever tape drew
+/// it, so that each tape drew, and the colour and the depth went from each to the next. Fault seen
+/// failing: the tapes suspended and resumed in one command buffer, which the validation of Metal 4
+/// refuses, the nearer of the first tape lost.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_pass_in_three_tapes_is_one_pass() {
+    /// Fixed (test): the tapes of the pass.
+    const TAPES: usize = 3;
+    for api in paths() {
+        let Some(mut draw) = DrawCard::open(api) else {
+            continue;
+        };
+        let cases: Vec<(usize, bool)> = (0..TAPES)
+            .flat_map(|near| [(near, false), (near, true)])
+            .collect();
+        let targets: Vec<_> = cases
+            .iter()
+            .map(|_| (draw.target(), draw.depth_target()))
+            .collect();
+        draw.card.settle();
+        let pair = draw.pipeline(&draw.shaders.depth_pair(
+            (COLOUR, DEPTH),
+            Some(NEAREST),
+            name(),
+            account(),
+        ));
+        for ((near, cut), (target, depth)) in cases.into_iter().zip(targets) {
+            let farthest = farthest_stored(&draw, depth);
+            draw.card.run(&[&farthest]);
+            let tapes: Vec<CommandTape> = (0..TAPES)
+                .map(|rank| {
+                    let pass = RenderPassDesc {
+                        colors: &[cleared(target, BLACK.0)],
+                        depth: Some(depth_cleared(depth)),
+                        resumes: rank > 0,
+                        suspends: rank + 1 < TAPES,
+                    };
+                    let header = PassHeader::on(1, QueueRole::Main, PassRegion::without());
+                    let triangle = if rank == near {
+                        ONE_TRIANGLE
+                    } else {
+                        SECOND_TRIANGLE
+                    };
+                    draw.device()
+                        .begin_render(&pass, &header)
+                        .and_then(|mut recorder| {
+                            assert_eq!(recorder.set_pipeline(pair), Ok(()));
+                            recorder.draw(&triangle);
+                            if cut && rank == 1 {
+                                recorder.cuts(&[COLOUR_TO_DRAWS]);
+                                recorder.draw(&SECOND_TRIANGLE);
+                            }
+                            recorder.finish()
+                        })
+                        .unwrap_or_else(|error| panic!("a tape of the pass: {error:?}"))
+                })
+                .collect();
+            let tapes: Vec<&CommandTape> = tapes.iter().collect();
+            let report = encode_alone(draw.device(), &tapes);
+            assert_eq!(
+                report.skipped,
+                [0; SkipReason::COUNT],
+                "{api:?}, near {near}, cut {cut}: {report:?}"
+            );
+            draw.card.run(&tapes);
+            assert!(
+                all_texels(&draw.texels(target), NEAR, 1),
+                "{api:?}: the nearer, of tape {near}, stays, cut: {cut}"
             );
         }
     }

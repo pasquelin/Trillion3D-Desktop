@@ -59,7 +59,7 @@ pub use graphs::{
 };
 pub use image::{ImageCounts, ImagePlan, PassDecision, PlanSwitches, SkipReason};
 pub use module::{MODULE, MODULE_NAME, RenderGraphModule, RenderGraphState};
-pub use nodes::{BlockSlot, OutputCounts, OutputImage, OutputImageParts, image_graph};
+pub use nodes::{BlockSlot, OutputCounts, OutputImage, OutputImageParts, PassFault, image_graph};
 pub use output::{OutputDesc, OutputExtent, OutputHooks, capacity_for, fits, rendered_extent};
 pub use policy::{ArenaScope, MeasuredPolicy, PolicyChoice};
 pub use record::{
@@ -139,5 +139,14 @@ pub mod codes {
         pub RANGE_ON_IMPORT = "render_graph.range_on_import";
         /// The device of the output ends: its gate is closed.
         pub DEVICE_ENDED = "render_graph.device_ended";
+        /// A pass declares more buffers and textures than the whole place of a list of the device
+        /// (`gpu.tape.tapes_per_image` times `gpu.validate.declared_per_pass`, the setting to
+        /// raise): the card would skip it at every image, so its form is refused.
+        pub PASS_OVER_DECLARED = "render_graph.pass_over_declared";
+        /// A pass the form in place does not hold or did not bind: a fault of the graph itself.
+        pub PASS_UNBOUND = "render_graph.pass_unbound";
+        /// The plan took the kept tape of a pass back and the gathering no longer found it: a fault
+        /// of the graph itself. The pass is recorded again at the next image.
+        pub KEPT_TAPE_MISSING = "render_graph.kept_tape_missing";
     }
 }

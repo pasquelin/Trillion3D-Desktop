@@ -68,10 +68,9 @@ use crate::backend::submit::{
     DECLARED_ACCESSES_TABLE, DRAW_WITHOUT_PIPELINE, EncodeReport, HeadCuts, INDIRECT_ALIGN,
     KeptBatch, KeptStale, NativeBatch, PASS_COMMAND_REFUSED, PIPELINE_ON_ANOTHER_OBJECT,
     READ_OF_ANOTHER_FORMAT, RENDER_PIPELINE_OUTSIDE_ITS_PASS, ReadRingId,
-    SKIPPED_CUT_INSIDE_RENDER_PASS, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand,
+    SKIPPED_CUT_BEFORE_NEXT_TAPE, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand,
     SlotRead, SubmitBackend, WaitOutcome, check_apart, check_copy_destination, check_copy_source,
-    check_fill, check_inside, check_rows_hold, check_rows_steps, cut_holds_draws, faulty_command,
-    misused_command,
+    check_fill, check_inside, check_rows_hold, check_rows_steps, faulty_command, misused_command,
 };
 use crate::handle_table::{HandleTable, Resolved};
 use crate::memory::kinds::{BufferUsage, TextureFormat, TextureUsage};
@@ -88,7 +87,6 @@ use crate::retire::widen;
 use crate::settings::validate::GpuValidateSettings;
 #[cfg(test)]
 use crate::tape::cut::PassKinds;
-use crate::tape::cut::read_cuts;
 use crate::tape::format::{
     CHANNELS, CommandWords, CopyKind, DRAW_ARGS_BYTES, DrawArgs, EXTENT_AXES, HandleKind,
     HandleWord, LoadAction, Opcode, PLACE_FIELDS, ReadKind, RenderCounts, TimingLabel, WordSink,
@@ -115,8 +113,6 @@ struct InTape {
     kind: PassKind,
     /// The region of the upload ring its pushed data is taken from, as its header names it.
     region: PassRegion,
-    /// Whether its render pass is open: its `BeginRender` encoded.
-    opened: bool,
     /// Whether a draw may be encoded: a render pipeline posed in its render pass.
     drawable: bool,
 }
@@ -1836,19 +1832,10 @@ impl ReferenceDevice {
             return Err(misused_command(COPY_INSIDE_RENDER_PASS));
         }
         match opcode {
-            // The reference executes in order, alone: a cut orders nothing, but one inside its
-            // open render pass that holds back the draws left in it is skipped, as on every
-            // realization (spec `331-carte-graphique-metal-dessin-et-calcul` point 20).
-            Opcode::Cuts => {
-                if at.opened && read_cuts(words).any(|cut| cut_holds_draws(&cut)) {
-                    Err(SKIPPED_CUT_INSIDE_RENDER_PASS)
-                } else {
-                    Ok(())
-                }
-            }
             Opcode::PushData => self.push_data(handles, words, at.region),
-            // A phase change orders nothing on the reference.
-            Opcode::NextPhase => Ok(()),
+            // The reference executes in order, alone: a cut and a phase change order nothing, inside
+            // a render pass as outside it.
+            Opcode::Cuts | Opcode::NextPhase => Ok(()),
             Opcode::CopyBuffer => {
                 let from = words.range().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 let to = words.handle().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
@@ -2100,7 +2087,6 @@ impl ReferenceDevice {
         let mut at = InTape {
             kind: tape.kind(),
             region: tape.header().region,
-            opened: false,
             drawable: false,
         };
         for (opcode, words) in tape.read() {
@@ -2113,7 +2099,6 @@ impl ReferenceDevice {
             };
             match encoded {
                 Ok(()) => {
-                    at.opened |= opcode == Opcode::BeginRender;
                     // A pipeline let go since the recording leaves the one posed before.
                     at.drawable |= render && opcode == Opcode::SetPipeline;
                     report.commands += 1;
@@ -2131,6 +2116,9 @@ impl ReferenceDevice {
                     report.count_skip((reason, error));
                 }
             }
+        }
+        if refused.is_none() && !skipping && tape.cuts_inside().left_to_next_tape() {
+            report.count_skip(SKIPPED_CUT_BEFORE_NEXT_TAPE);
         }
     }
 
