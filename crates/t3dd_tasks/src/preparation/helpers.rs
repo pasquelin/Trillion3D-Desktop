@@ -323,6 +323,8 @@ fn helper_main(shared: &Arc<Shared>, start: HelperStart) {
     // Its thread never waits nor is attached, as a worker's: a step it runs that asks a wait, an
     // attach or a stop from here is refused.
     let _mark = WorkerThread::mark_helper(shared, place);
+    // As a worker's: nothing is left to make in an image to answer a command.
+    t3dd_command::prime_this_thread();
     #[cfg(test)]
     {
         shared.preparation.sets[start.set.rank()]

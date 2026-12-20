@@ -1652,8 +1652,8 @@ impl Drop for Registry {
 
 /// Makes, on the calling thread, what its first call of a registry would make inside an image:
 /// the node `arc-swap` gives each thread at its first read, by one allocation (`LocalNode::get`,
-/// `src/debt/list.rs` of `arc-swap` 1.9.5). The host plays it once on each thread that runs its
-/// tasks, off the image; a thread that ends leaves its node to the next one.
+/// `src/debt/list.rs` of `arc-swap` 1.9.5). The scheduler calls it on each of its threads, as
+/// it is born or attached; a thread that ends leaves its node to the next one.
 pub fn prime_this_thread() {
     static PRIMER: ArcSwapOption<()> = ArcSwapOption::const_empty();
     drop(PRIMER.load());

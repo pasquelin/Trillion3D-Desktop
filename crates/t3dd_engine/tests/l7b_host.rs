@@ -2576,28 +2576,6 @@ fn a_rest_with_its_sources_costs_at_most_two_waits_at_idle() {
     a_rest_with_its_sources_costs_at_most_two_waits_at("idle");
 }
 
-/// Every worker of a host is made ready for the registry of commands before it serves an image:
-/// the first answer it gives at a boundary allocates nothing there.
-#[test]
-fn every_worker_is_primed_for_the_commands() {
-    let _alone = alone();
-    let project = Project::new(None);
-    let (engine, lent, _) = watched(&project, &[]);
-    driven(engine, lent, |lent| {
-        wait_until(lent, "the priming of the commands", |registry| {
-            answer(registry, "task.priming.list", "{}").is_some_and(|said| {
-                let primings = &said["result"]["primings"];
-                primings.as_array().is_some_and(|primings| {
-                    primings.iter().any(|priming| {
-                        priming["task"] == "command.prime_thread" && priming["state"] == "played"
-                    })
-                })
-            })
-        })
-    })
-    .unwrap_or_else(|said| panic!("{said}"));
-}
-
 /// The timers armed and those fired of the scheduler of `registry`, as `task.status` says them.
 fn timers(registry: &Registry) -> Result<(u64, u64), String> {
     let status = answer(registry, TaskStatusCommand::NAME, "{}")

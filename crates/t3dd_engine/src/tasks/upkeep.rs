@@ -18,10 +18,9 @@ use t3dd_frame::conductor::WakeHandle;
 use t3dd_module::{ModuleBoard, ModuleDemand};
 use t3dd_settings::{FactSet, SettingsRegistry, fact_names};
 use t3dd_tasks::{
-    Band, HostWake, Priming, PrimingKind, PrimingSpec, Scheduler, SchedulerConfig,
-    SchedulerControl, TaskContext, TaskError, TaskEvents, TaskKind, TaskPayload, TaskTraits,
-    ThrottleEvents, WORKER_PANIC_FAMILY, WORKER_PANIC_HEAD, WORKER_PANIC_ORIGIN,
-    WORKER_PANIC_PLACE,
+    Band, HostWake, Scheduler, SchedulerConfig, SchedulerControl, TaskContext, TaskError,
+    TaskEvents, TaskKind, TaskPayload, TaskTraits, ThrottleEvents, WORKER_PANIC_FAMILY,
+    WORKER_PANIC_HEAD, WORKER_PANIC_ORIGIN, WORKER_PANIC_PLACE,
 };
 use t3dd_topology::{CpuTopology, EnergyState, read_energy_state, read_topology};
 
@@ -92,20 +91,7 @@ pub(crate) struct SchedulerUpkeep {
     pub(crate) topology_read: Option<CpuTopology>,
     /// Where the topology read again stands on its way to the scheduler.
     pub(crate) topology_waits: TopologyWait,
-    /// Its threads made ready for the registry of commands, those born later too, as long as it
-    /// is held (`COMMAND_PRIMING`). `None` when the table of primings takes none.
-    _command_priming: Option<Priming>,
 }
-
-/// What each thread that runs tasks makes once, off the image, to read the registry of commands:
-/// a boundary answers a call from any of them, and the first to do so would allocate there.
-static COMMAND_PRIMING: PrimingKind = PrimingKind {
-    name: "command.prime_thread",
-    run: |_| {
-        t3dd_command::prime_this_thread();
-        Ok(())
-    },
-};
 
 /// The panics of the workers a host has read, kept by the one thread that owns the stop on
 /// them: the facade of a host with a conductor, at each cycle of the conductor, or the loop of
@@ -167,15 +153,6 @@ impl SchedulerUpkeep {
             reread: None,
             topology_read: None,
             topology_waits: TopologyWait::None,
-            // Refused (`task.priming.max_entries` at 0, the scheduler stopping), each thread
-            // makes it at its first read instead.
-            _command_priming: scheduler
-                .enlist_priming(PrimingSpec {
-                    kind: &COMMAND_PRIMING,
-                    payload: TaskPayload::default(),
-                    module: crate::settings::FACADE_MODULE,
-                })
-                .ok(),
         }
     }
 
