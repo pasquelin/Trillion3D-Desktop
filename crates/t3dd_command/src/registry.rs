@@ -1413,6 +1413,11 @@ impl RegistryBuilder {
             })?;
             endings.push(ending_topics(decl, &topic_names)?);
         }
+        let kept: FastMap<&'static str, u64> = self
+            .previous
+            .iter()
+            .flat_map(|(_, names)| names.iter().copied())
+            .collect();
         let commands: Box<[Command]> = entries
             .iter()
             .zip(endings)
@@ -1422,16 +1427,7 @@ impl RegistryBuilder {
                 ending,
                 args_bounded: t3dd_reflect::holds_bounds(decl.args),
                 // A name already known keeps the generation it had; a new one takes this.
-                generation: self
-                    .previous
-                    .as_ref()
-                    .and_then(|(_, names)| {
-                        names
-                            .iter()
-                            .find(|(name, _)| *name == decl.name)
-                            .map(|(_, kept)| *kept)
-                    })
-                    .unwrap_or(generation),
+                generation: kept.get(decl.name).copied().unwrap_or(generation),
             })
             .collect();
         let mut by_name: FastMap<&'static str, CommandId> = FastMap::default();
@@ -1809,12 +1805,12 @@ static REGISTRY_NUMBERS: AtomicU64 = AtomicU64::new(1);
 /// session at its birth (a track does not create 2⁴⁰ objects).
 const TRACK_ID_RANGE: u64 = 1 << 40;
 
-/// Fixed (structure): the numbers of the live sources stop below the range of the local
-/// sources, itself below the lowest number the reserved sources hold, so that a source taken is
-/// never taken for a local source nor for a reserved one (commandes.md §3.5.1).
-const SOURCE_NUMBERS_END: u32 = crate::ids::LOCAL_SOURCE_FIRST;
+/// Fixed (structure): the numbers of the live sources stop below those of the calls of a replay,
+/// themselves below the range of the local sources and the reserved sources, so that a source
+/// taken is never taken for one of these (commandes.md §3.5.1).
+const SOURCE_NUMBERS_END: u32 = crate::ids::LIVE_SOURCES_END;
 
-const _: () = assert!(SOURCE_NUMBERS_END < crate::ids::SourceId::SYSTEM.number);
+const _: () = assert!(SOURCE_NUMBERS_END < crate::ids::LOCAL_SOURCE_FIRST);
 
 /// The key of a declaration: its address, the same for its life.
 pub(crate) fn decl_key(decl: &'static CommandDecl) -> usize {

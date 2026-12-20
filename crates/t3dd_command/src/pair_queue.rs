@@ -2,7 +2,8 @@
 //! §3.16): never a gate. The mirror's node 1 reserves a place before applying an action,
 //! then writes its arguments, validated already in this process, and its whole stamp,
 //! unchanged; the authority's node 1 reads them in order. A full queue refuses the action
-//! before it is applied anywhere; a place reserved and not written is given back. Only the
+//! before it is applied anywhere; a place reserved and not written goes back when its
+//! `PairSlot` goes. Only the
 //! `input` commands have a lane: the table of lanes is the guard.
 
 use core::num::NonZeroUsize;
@@ -33,10 +34,14 @@ struct PairLane {
     free: Vec<Box<dyn Reflect>>,
 }
 
-/// A place reserved by the mirror, written by `commit` or given back by `cancel`.
-pub struct PairSlot {
+/// A place reserved by the mirror, one at a time: written by `commit`, or given back when it is
+/// dropped without it (the mirror refused the action after reserving it).
+#[must_use = "a place dropped is given back, nothing written"]
+pub struct PairSlot<'q> {
+    queue: &'q mut PairQueue,
     lane: usize,
-    value: Box<dyn Reflect>,
+    /// The arguments of the place, until it is written.
+    value: Option<Box<dyn Reflect>>,
 }
 
 /// The mirror's side: one producer, the mirror's node 1.
@@ -101,7 +106,7 @@ impl PairQueue {
 
     /// Reserves a place for an action of `command`: `play.not_an_input` without a lane,
     /// `play.pair_queue_full` without a place (the action is then applied nowhere).
-    pub fn reserve(&mut self, command: CommandId) -> Result<PairSlot, CommandError> {
+    pub fn reserve(&mut self, command: CommandId) -> Result<PairSlot<'_>, CommandError> {
         while let Some((lane, value)) = self.returns.pop() {
             if let Some(lane) = self.lanes.get_mut(lane) {
                 lane.free.push(value);
@@ -117,54 +122,18 @@ impl PairQueue {
                     t3dd_base::message!("only a game action has a lane in the paired queue"),
                 )
             })?;
-        let value = if self.ring.is_full() {
-            None
-        } else {
-            self.lanes[lane].free.pop()
-        };
-        let Some(value) = value else {
+        let Some(value) = self.lanes[lane].free.pop() else {
             return Err(CommandError::new(
                 codes::PAIR_QUEUE_FULL,
                 t3dd_base::message!("the paired queue is full; the action is applied nowhere"),
             )
             .worth_retrying());
         };
-        Ok(PairSlot { lane, value })
-    }
-
-    /// Writes an action of type `C` in its place, with its stamp unchanged.
-    #[inline]
-    pub fn commit<C: PlayInput>(&mut self, slot: PairSlot, stamp: &PlayStamp, args: &C::Args) {
-        self.commit_erased(slot, stamp, args);
-    }
-
-    /// The erased core of `commit`.
-    pub fn commit_erased(&mut self, mut slot: PairSlot, stamp: &PlayStamp, args: &dyn Reflect) {
-        let Some(lane) = self.lanes.get(slot.lane) else {
-            return;
-        };
-        if copy_value(slot.value.as_mut(), args).is_err() {
-            self.cancel(slot);
-            return;
-        }
-        let entry = PairEntry {
-            lane: slot.lane,
-            command: lane.command,
-            stamp: *stamp,
-            args: slot.value,
-        };
-        if let Err(entry) = self.ring.push(entry)
-            && let Some(lane) = self.lanes.get_mut(entry.lane)
-        {
-            lane.free.push(entry.args);
-        }
-    }
-
-    /// Gives a place back: the mirror refused the action after reserving it.
-    pub fn cancel(&mut self, slot: PairSlot) {
-        if let Some(lane) = self.lanes.get_mut(slot.lane) {
-            lane.free.push(slot.value);
-        }
+        Ok(PairSlot {
+            queue: self,
+            lane,
+            value: Some(value),
+        })
     }
 
     /// The free places of the lane of `command`.
@@ -176,14 +145,68 @@ impl PairQueue {
     }
 }
 
+impl PairSlot<'_> {
+    /// Writes an action of type `C` in its place, with its stamp unchanged: refused, the place
+    /// given back, when `C` is not the command the place was reserved for.
+    #[inline]
+    pub fn commit<C: PlayInput>(
+        self,
+        stamp: &PlayStamp,
+        args: &C::Args,
+    ) -> Result<(), CommandError> {
+        self.commit_erased(stamp, args)
+    }
+
+    /// The erased core of `commit`.
+    pub fn commit_erased(
+        mut self,
+        stamp: &PlayStamp,
+        args: &dyn Reflect,
+    ) -> Result<(), CommandError> {
+        let written = self
+            .value
+            .as_mut()
+            .is_some_and(|value| copy_value(value.as_mut(), args).is_ok());
+        if !written {
+            return Err(CommandError::new(
+                codes::INVALID_ARGUMENTS,
+                t3dd_base::message!(
+                    "the arguments are not those of the command the place was reserved for"
+                ),
+            ));
+        }
+        let Some(args) = self.value.take() else {
+            return Err(crate::gate::internal());
+        };
+        let entry = PairEntry {
+            lane: self.lane,
+            command: self.queue.lanes[self.lane].command,
+            stamp: *stamp,
+            args,
+        };
+        // A place of the ring per place of the lanes: it never refuses.
+        self.queue.ring.push(entry).map_err(|entry| {
+            self.value = Some(entry.args);
+            crate::gate::internal()
+        })
+    }
+}
+
+impl Drop for PairSlot<'_> {
+    fn drop(&mut self) {
+        if let Some(value) = self.value.take() {
+            self.queue.lanes[self.lane].free.push(value);
+        }
+    }
+}
+
 impl PairConsumer {
     /// The next action, in order: its command, its stamp, its arguments. The place goes back
     /// to the mirror at the next call.
     pub fn take_next(&mut self) -> Option<(CommandId, PlayStamp, &dyn Reflect)> {
-        if let Some(done) = self.current.take()
-            && let Err((lane, value)) = self.returns.push((done.lane, done.args))
-        {
-            drop((lane, value));
+        if let Some(done) = self.current.take() {
+            let back = self.returns.push((done.lane, done.args));
+            debug_assert!(back.is_ok(), "a ring of a place per place of the lanes");
         }
         let entry = self.entries.pop()?;
         let entry = self.current.insert(entry);

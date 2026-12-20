@@ -1522,10 +1522,18 @@ impl SettingField {
     ];
 }
 
-/// Fixed (format): the bytes a path setting may hold, the cell of a path of 32 KiB that the
-/// design gives it (commandes.md, §4 and §3.4.1), room for the long
-/// paths of Windows; a longer path is refused when the setting is written.
-pub const PATH_SETTING_MAX_BYTES: usize = 32 * KIB_BYTES;
+/// Fixed (format): the units of 16 bits of the longest paths of Windows, its end included
+/// (https://learn.microsoft.com/windows/win32/fileio/maximum-file-path-limitation).
+const PATH_UNITS_MOST: usize = 32 * KIB_BYTES;
+
+/// Fixed (format): the most bytes UTF-8 takes for one unit of 16 bits: three for a character of
+/// one unit, four for one of two.
+const UTF8_BYTES_PER_UNIT: usize = 3;
+
+/// Fixed (format): the bytes a path setting may hold, the cell of a path (commandes.md, §4 and
+/// §3.4.1): room for the longest paths of Windows in any script, not in Latin letters alone; a
+/// longer path is refused when the setting is written.
+pub const PATH_SETTING_MAX_BYTES: usize = PATH_UNITS_MOST * UTF8_BYTES_PER_UNIT;
 
 /// Setting bound (job.checkpoint_dir): `PATH_SETTING_MAX_BYTES` in the width of a length; the
 /// bound of the other path settings too (`persist.backup_dir`, `session.calls_file`,
@@ -2385,6 +2393,10 @@ mod tests {
         let mut longest = values.clone();
         longest.session_calls_file = Some(PathBuf::from("x".repeat(PATH_SETTING_MAX_BYTES)));
         assert_eq!(longest.out_of_range(), None);
+        // The longest path of Windows, every unit a character of three bytes: held whole.
+        let widest = PathBuf::from("\u{6F22}".repeat(PATH_UNITS_MOST - 1));
+        assert_eq!(PathRefusal::of(&widest), None);
+        assert_eq!(PathCell::new(Some(&widest)).read(), Some(widest));
         #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStrExt;

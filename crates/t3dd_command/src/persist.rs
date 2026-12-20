@@ -1116,15 +1116,26 @@ pub(crate) fn fresh_token() -> u128 {
 
 /// The token of this process: 128 bits drawn at its first use, two draws of the one source of
 /// seeds of the engine (`t3dd_collections::drawn_bits`, which never waits nor fails): from the
-/// system's entropy where the standard library has a source of it; on the web, until the host
-/// of the web export gives the entropy of the browser, the same from run to run of a build.
+/// system's entropy where the standard library has a source of it. On the web it has none and
+/// the draws are the same from run to run of a build: the date of the first use, which the host
+/// of the page gives, tells two tabs apart.
 pub(crate) fn process_token() -> u128 {
     static TOKEN: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
     *TOKEN.get_or_init(|| {
-        let high = t3dd_collections::drawn_bits();
-        let low = t3dd_collections::drawn_bits();
-        (u128::from(high) << u64::BITS) | u128::from(low)
+        token_of(
+            [
+                t3dd_collections::drawn_bits(),
+                t3dd_collections::drawn_bits(),
+            ],
+            t3dd_base::UtcClock::now(),
+        )
     })
+}
+
+/// The token of two draws and a date: different for two dates of the same draws, as drawn as
+/// they are for any date.
+fn token_of([high, low]: [u64; 2], date: t3dd_base::UtcTime) -> u128 {
+    (u128::from(high ^ date.0.cast_unsigned()) << u64::BITS) | u128::from(low)
 }
 
 /// One file of a resume record.
@@ -3123,6 +3134,14 @@ mod tests {
 
     fn path(relative: &str) -> Outcome<StoragePath> {
         StoragePath::new(StorageRoot::Project, relative).ok_or_else(|| "bad path".into())
+    }
+
+    /// Where the draws are the same from run to run, the date tells two processes apart.
+    #[test]
+    fn the_same_draws_at_two_dates_give_two_tokens() {
+        let at = |date| token_of([7, 8], t3dd_base::UtcTime(date));
+        assert_ne!(at(1), at(2));
+        assert_eq!(at(1), at(1));
     }
 
     /// The room a write adds to a path, as the writes name their files: a temporary beside the

@@ -113,6 +113,17 @@ impl fmt::Display for SourceId {
 pub(crate) const LOCAL_SOURCE_FIRST: u32 =
     SourceId::ENGINE.number - crate::settings::bounds::LOCAL_SOURCES_MAX_MOST;
 
+/// Fixed (structure): the numbers of the live sources a registry gives stop here; those from
+/// here to `LOCAL_SOURCE_FIRST` are left to the calls of a replay in `InvocationId::number`.
+pub(crate) const LIVE_SOURCES_END: u32 = 1 << (u32::BITS - 1);
+
+/// Fixed (structure): how many numbers a call of a replay takes for its source.
+const REPLAYED_NUMBERS: u32 = LOCAL_SOURCE_FIRST - LIVE_SOURCES_END;
+
+/// Fixed (structure): what spreads the turns of replay over these numbers, 2^32 over the golden
+/// ratio, odd (multiplicative hashing, Knuth, The Art of Computer Programming, vol. 3, §6.4).
+const RUN_SPREAD: u32 = 0x9E37_79B1;
+
 /// The number of the local source of the place `place`, the inverse of `SourceId::local_place`.
 pub(crate) fn local_source_number(place: usize) -> u32 {
     LOCAL_SOURCE_FIRST.saturating_add(t3dd_base::saturated_u32(place))
@@ -136,9 +147,18 @@ impl InvocationId {
 
     /// The call as one number, the number of its source above its rank: what a command that
     /// reads the outcome of a call again takes (`module.get_switch_outcome`), and what the help
-    /// of its `pending` names.
+    /// of its `pending` names. The source of a replay, two numbers, takes one no live source
+    /// has: a call replayed is never taken for a live one, nor for that of another source of
+    /// its turn; two turns may meet, once in two billion.
     pub const fn number(self) -> u64 {
-        t3dd_base::word_of_halves(self.seq, self.source.number)
+        let SourceId { run, number } = self.source;
+        let source = if run == 0 {
+            number
+        } else {
+            let spread = run.wrapping_mul(RUN_SPREAD).wrapping_add(number);
+            LIVE_SOURCES_END + spread % REPLAYED_NUMBERS
+        };
+        t3dd_base::word_of_halves(self.seq, source)
     }
 }
 
@@ -308,6 +328,25 @@ mod tests {
         assert!(CallOrigin::Script.may_resend() && !CallOrigin::Local.may_resend());
         for origin in CallOrigin::ALL {
             assert_eq!(CallOrigin::from_rank(origin.rank()), Some(origin));
+        }
+    }
+
+    /// The number of a call of a replay is that of no live call, nor of another source of its
+    /// turn, nor of the same source at the turns around it.
+    #[test]
+    fn a_call_replayed_has_no_number_of_a_live_one() {
+        let number = |source: SourceId| InvocationId { source, seq: 9 }.number();
+        let live = SourceId::live(5);
+        assert_eq!(number(live), t3dd_base::word_of_halves(9, 5));
+        let mut given = std::collections::BTreeSet::new();
+        for run in [1, 2, 3, 1 << 31, (1 << 31) + 1, u32::MAX] {
+            for recorded in [1, 2, 5, SourceId::ENGINE.number, SourceId::SYSTEM.number] {
+                let word = number(SourceId::replay(run, SourceId::live(recorded)));
+                let source = t3dd_base::high_half(word);
+                assert!((LIVE_SOURCES_END..LOCAL_SOURCE_FIRST).contains(&source));
+                assert_eq!(t3dd_base::low_half(word), 9);
+                assert!(given.insert(word), "{run} {recorded}");
+            }
         }
     }
 }

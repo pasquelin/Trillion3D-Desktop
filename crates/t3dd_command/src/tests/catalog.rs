@@ -477,30 +477,46 @@ fn pair_queue_input_full_and_slot() -> Outcome {
         origin: crate::ids::CallOrigin::Local,
         sub_step: 0,
     };
-    let mut held = Vec::new();
-    for _ in 0..places {
-        held.push(queue.reserve(input)?);
+    for place in 1..places {
+        queue.reserve(input)?.commit_erased(
+            &stamp,
+            &MoveArgs {
+                dx: i32::try_from(place)?,
+            },
+        )?;
     }
+    // A place dropped after a failure of the action, or refused other arguments than those of
+    // its command, is free again.
+    drop(queue.reserve(input)?);
+    assert_eq!(queue.free(input), 1);
+    let refused = queue
+        .reserve(input)?
+        .commit_erased(&stamp, &ValueArgs { value: 1 });
+    assert_eq!(
+        refused.err().map(|error| error.code()),
+        Some(crate::codes::INVALID_ARGUMENTS)
+    );
+    assert_eq!(queue.free(input), 1);
+    queue.reserve(input)?.commit_erased(
+        &stamp,
+        &MoveArgs {
+            dx: i32::try_from(places)?,
+        },
+    )?;
     assert_eq!(
         queue.reserve(input).err().map(|error| error.code()),
         Some(crate::codes::PAIR_QUEUE_FULL)
     );
-    // A place given back after a failure is free again.
-    queue.cancel(held.pop().ok_or("a place")?);
-    assert_eq!(queue.free(input), 1);
-    let slot = queue.reserve(input)?;
-    queue.commit_erased(slot, &stamp, &MoveArgs { dx: 3 });
-    let (command, copied, args) = consumer.take_next().ok_or("the copy")?;
-    assert_eq!((command, copied), (input, stamp));
-    assert_eq!(
-        t3dd_reflect::value_as::<MoveArgs>(args).map(|args| args.dx),
-        Some(3)
-    );
-    assert!(consumer.take_next().is_none());
-    assert!(queue.reserve(input).is_ok(), "the place came back");
-    for slot in held {
-        queue.cancel(slot);
+    for place in 1..=places {
+        let (command, copied, args) = consumer.take_next().ok_or("the copy")?;
+        assert_eq!((command, copied), (input, stamp));
+        assert_eq!(
+            t3dd_reflect::value_as::<MoveArgs>(args).map(|args| args.dx),
+            Some(i32::try_from(place)?)
+        );
     }
+    assert!(consumer.take_next().is_none());
+    assert!(queue.reserve(input).is_ok(), "the places came back");
     Ok(())
 }
 
@@ -549,6 +565,24 @@ fn play_log_replays_by_declaration_after_a_reload() -> Outcome {
     let mut world = TestWorld::lent(&limits);
     let report = crate::play_log::replay_logged_inputs(&after, &mut log, TickIndex(2), &mut world);
     assert_eq!((report.replayed, world.value), (1, 3));
+    // An action kept after the reload goes to the lane of its declaration, whatever its number.
+    let moved = after
+        .find("demo.move")
+        .and_then(|id| after.decl(id))
+        .ok_or("the input")?;
+    assert!(log.record(TickIndex(3), moved, &stamp, &MoveArgs { dx: 4 }));
+    let report = crate::play_log::replay_logged_inputs(&after, &mut log, TickIndex(3), &mut world);
+    assert_eq!((report.replayed, world.value), (1, 7));
+    // A registry that no longer holds the command replays none of its actions; one that holds
+    // it replays them again.
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings(), host(true));
+    builder.add_set(&crate::commands::CORE_SET)?;
+    let without = builder.freeze()?;
+    for (registry, replayed) in [(&without, 0), (&after, 1)] {
+        let report =
+            crate::play_log::replay_logged_inputs(registry, &mut log, TickIndex(3), &mut world);
+        assert_eq!(report.replayed, replayed);
+    }
     Ok(())
 }
 

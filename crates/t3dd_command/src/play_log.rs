@@ -25,6 +25,9 @@ struct Lane {
     next: usize,
     result: Box<dyn Reflect>,
     blank: Box<dyn Reflect>,
+    /// Whether the registry of this number holds its declaration: looked up once for a
+    /// registry, never at each action replayed.
+    held_by: Option<(u64, bool)>,
 }
 
 /// One action of the order.
@@ -82,6 +85,7 @@ impl PlayLog {
                     next: 0,
                     result: result(),
                     blank: result(),
+                    held_by: None,
                 })
             })
             .collect();
@@ -183,7 +187,15 @@ pub fn replay_logged_inputs(
         let Entry::Play(handler) = lane.decl.entry else {
             continue;
         };
-        if registry.find_decl(lane.decl).is_none() {
+        let held = match lane.held_by {
+            Some((number, held)) if number == registry.number => held,
+            _ => {
+                let held = registry.find_decl(lane.decl).is_some();
+                lane.held_by = Some((registry.number, held));
+                held
+            }
+        };
+        if !held {
             continue;
         }
         if copy_value(lane.result.as_mut(), lane.blank.as_ref()).is_err() {

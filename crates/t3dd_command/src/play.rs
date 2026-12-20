@@ -414,12 +414,18 @@ impl PlayLimits {
 /// (player, source), read and written once at node 1.
 pub const DUPLICATE_WINDOW: u32 = u64::BITS;
 
-/// The window of duplicates of one source of one player.
+/// Fixed (structure): how far ahead of the highest number seen a number is still a newer one:
+/// half of the numbers of 32 bits, which start again at 0 after the last (serial number
+/// arithmetic, RFC 1982 §3.2). Past it, it is behind.
+const SEQ_HALF: u32 = 1 << (u32::BITS - 1);
+
+/// The window of duplicates of one source of one player. Its numbers start again at 0 after the
+/// last one of 32 bits: each is placed by its distance from the highest, never compared by value.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 struct SeqWindow {
     /// The source, when the place is taken.
     source: Option<SourceId>,
-    /// The highest number seen.
+    /// The newest number seen.
     high: u32,
     /// The numbers seen under `high`, one bit each (bit 0 is `high`).
     seen: u64,
@@ -434,12 +440,18 @@ enum SeqVerdict {
 }
 
 impl SeqWindow {
+    /// How far `seq` is ahead of the newest number seen; `None` when it is that one, or behind.
+    fn ahead(&self, seq: u32) -> Option<u32> {
+        let ahead = seq.wrapping_sub(self.high);
+        (1..SEQ_HALF).contains(&ahead).then_some(ahead)
+    }
+
     /// What the window says of `seq`, without marking it.
     fn verdict(&self, seq: u32) -> SeqVerdict {
-        if self.seen == 0 || seq > self.high {
+        if self.seen == 0 || self.ahead(seq).is_some() {
             return SeqVerdict::New;
         }
-        let back = self.high - seq;
+        let back = self.high.wrapping_sub(seq);
         if back >= DUPLICATE_WINDOW {
             SeqVerdict::Stale
         } else if self.seen & (1_u64 << back) != 0 {
@@ -455,8 +467,7 @@ impl SeqWindow {
         if self.seen == 0 {
             self.high = seq;
             self.seen = 1;
-        } else if seq > self.high {
-            let shift = seq - self.high;
+        } else if let Some(shift) = self.ahead(seq) {
             self.seen = if shift >= DUPLICATE_WINDOW {
                 1
             } else {
@@ -464,7 +475,7 @@ impl SeqWindow {
             };
             self.high = seq;
         } else {
-            let back = self.high - seq;
+            let back = self.high.wrapping_sub(seq);
             if back < DUPLICATE_WINDOW {
                 self.seen |= 1_u64 << back;
             }
@@ -1318,6 +1329,28 @@ mod tests {
             },
             rate,
         )
+    }
+
+    /// The numbers of a source start again at 0 after the last one: the window goes on across
+    /// it, and still tells a number seen and one too old.
+    #[test]
+    fn the_window_of_duplicates_goes_on_past_the_last_number() {
+        let mut window = SeqWindow::default();
+        for seq in [u32::MAX - 1, u32::MAX, 0, 2] {
+            assert_eq!(window.verdict(seq), SeqVerdict::New, "{seq}");
+            window.mark(seq);
+            assert_eq!(window.verdict(seq), SeqVerdict::Duplicate, "{seq}");
+        }
+        assert_eq!(window.verdict(u32::MAX), SeqVerdict::Duplicate);
+        assert_eq!(window.verdict(1), SeqVerdict::New, "late, never seen");
+        window.mark(1);
+        assert_eq!(window.verdict(1), SeqVerdict::Duplicate);
+        assert_eq!(
+            window.verdict(2_u32.wrapping_sub(DUPLICATE_WINDOW)),
+            SeqVerdict::Stale
+        );
+        assert_eq!(window.verdict(2 + SEQ_HALF), SeqVerdict::Stale);
+        assert_eq!(window.verdict(1 + SEQ_HALF), SeqVerdict::New);
     }
 
     #[test]
