@@ -245,7 +245,8 @@ impl CpuLevel {
     /// again): the level a bench builds at when its question names one, built for the host read
     /// ([`rustflags_config`](Self::rustflags_config)). For a level the bench fixes itself: a
     /// failure (1) when the compiler does not know it (`level_refused`),
-    /// when the machine lacks one of its features (`at_named`), or when the
+    /// when the machine lacks one of its features (`at_named`: two names whose features the
+    /// compiler gives the same, `apple-m2` and `apple-m4`, are one level to it), or when the
     /// compiler cannot be read; [`named_by_setting`](Self::named_by_setting) for a level a setting
     /// gives.
     pub fn named(&self, level: &str) -> Result<CpuLevel, Stop> {

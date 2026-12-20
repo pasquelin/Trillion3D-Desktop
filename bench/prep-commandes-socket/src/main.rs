@@ -269,7 +269,7 @@ impl PrepCommandesSocket {
 
 impl Bench for PrepCommandesSocket {
     bench_runner::bench_identity! {
-        default_output: OUTPUT.get(),
+        variant_output: OUTPUT,
         programs: &[TIMED.program],
     }
 

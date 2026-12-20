@@ -60,6 +60,7 @@
 pub mod arguments;
 mod busy_round;
 mod cache_line;
+mod cargo_configuration;
 mod checked_build;
 mod clock;
 mod cpu;
@@ -88,6 +89,10 @@ pub use busy_round::{MMIX_INCREMENT, MMIX_MULTIPLIER, ROUNDS_PER_LOOK, busy_roun
 pub use cache_line::{
     CACHE_LINE_ELSEWHERE, CACHE_LINE_ON_MACOS, PAGE_READ_WITH, bytes_from, cache_line_by_sysctl,
     page_by_getconf,
+};
+pub use cargo_configuration::{
+    CARGO_CONFIGURATION_DIRECTORY, CARGO_HOME_VARIABLE, CargoConfigurationFile,
+    CargoConfigurationPlace, cargo_home, configuration_files, default_cargo_home,
 };
 pub use checked_build::{Built, CheckedBuild, Replays, printed_json};
 pub use clock::{
@@ -193,6 +198,12 @@ pub trait Bench {
     fn name(&self) -> &'static str;
     /// Result file of a measure, relative to the root of the repository.
     fn default_output(&self) -> &'static str;
+    /// Result file of the whole measure, with the defaults: [`Bench::default_output`] unless the
+    /// settings choose the file. A measure of a part is refused under this name
+    /// ([`check_full_name`]).
+    fn full_output(&self) -> &'static str {
+        self.default_output()
+    }
     /// The command that launches the bench from the root of the repository, before its
     /// arguments: written in the result, to be replayed. The line of the tool, [`launch_line`]:
     /// a bench gives its own only to put words before it (variables, a command that bridles it),
@@ -223,9 +234,20 @@ pub trait Bench {
 /// (`env!("CARGO_MANIFEST_DIR")`), both read where the macro is expanded, which a function of this
 /// crate could not read, and [`Bench::default_output`] when its file does not depend on the
 /// settings read (`default_output`, optional: a bench whose file the settings choose writes that
-/// method itself).
+/// method itself, or gives its [`VariantOutput`] as `variant_output`, which names
+/// [`Bench::full_output`] too).
 #[macro_export]
 macro_rules! bench_identity {
+    (variant_output: $output:expr, programs: $programs:expr $(,)?) => {
+        $crate::bench_identity! {
+            default_output: $output.get(),
+            programs: $programs,
+        }
+
+        fn full_output(&self) -> &'static str {
+            $output.published()
+        }
+    };
     ($(default_output: $output:expr,)? programs: $programs:expr $(,)?) => {
         fn name(&self) -> &'static str {
             env!("CARGO_PKG_NAME")
@@ -1123,7 +1145,7 @@ pub fn sorted_wholes_from(name: &str, text: &str, least: u64) -> Result<Vec<u64>
 /// The whole numbers of `text`, the list setting `name`, comma-separated, each at least `least`,
 /// none twice, in the order given: the one reading of a list of whole numbers of the benches,
 /// to which a bench adds its own rule (an empty list allowed, an order) before or after it.
-pub(crate) fn wholes_from(name: &str, text: &str, least: u64) -> Result<Vec<u64>, Stop> {
+pub fn wholes_from(name: &str, text: &str, least: u64) -> Result<Vec<u64>, Stop> {
     let mut out: Vec<u64> = Vec::new();
     for value in listed_wholes_from(name, text, least)? {
         if !out.contains(&value) {
@@ -1536,6 +1558,7 @@ fn drive(bench: &mut dyn Bench) -> Result<String, Stop> {
         None => root.join(bench.default_output()),
     };
     check_output(&root, &output, trial)?;
+    check_full_name(&root, &output, bench.default_output(), bench.full_output())?;
 
     let cooldown = settings.cooldown_seconds();
     let kept = settings.clone();
@@ -1661,6 +1684,8 @@ pub struct Session {
     _lock: MachineLock,
     machine: Machine,
     tree_start: Vec<String>,
+    /// What the configuration files of Cargo outside the repository change in a build.
+    outside: Vec<String>,
     head: Head,
     started: Instant,
 }
@@ -1718,6 +1743,10 @@ impl Session {
             &tree_start,
         )?;
         let head = Head::read(root).map_err(Stop::Failed)?;
+        let outside = cargo_configuration::outside_configurations(root, cargo_home().as_deref());
+        for file in &outside {
+            say!("a configuration of Cargo outside the repository applies to the builds: {file}");
+        }
         Ok(Session {
             root: root.to_path_buf(),
             trial,
@@ -1725,6 +1754,7 @@ impl Session {
             _lock: lock,
             machine,
             tree_start,
+            outside,
             head,
             started: Instant::now(),
         })
@@ -1817,6 +1847,7 @@ impl Session {
             "integrity_problems": integrity,
             "command": about.command,
             "environment": t3dd,
+            "cargo_configuration_outside": self.outside,
             "machine": machine_facts(),
             "settings": self.settings.to_json(),
             "measured_programs": about.measured_programs,
@@ -2266,6 +2297,19 @@ fn check_output(root: &Path, output: &Path, trial: bool) -> Result<(), Stop> {
         ));
     }
     Ok(())
+}
+
+/// A measure whose settings choose the file `own` (a part, a variant) never takes the name of the
+/// whole one, `full`, both relative to the root: a later reader would take it for the whole.
+fn check_full_name(root: &Path, output: &Path, own: &str, full: &str) -> Result<(), Stop> {
+    let file = |path: &Path| resolved(path).map(|r| r.folder).map_err(Stop::Usage);
+    if own == full || file(output)? != file(&root.join(full))? {
+        return Ok(());
+    }
+    Err(Stop::Usage(format!(
+        "{full} is the name of the whole measure, and these settings measure a part or a variant: \
+         without --output, the result goes to {own}"
+    )))
 }
 
 /// The lock of the machine, held while this value lives: a file locked by the system, released
@@ -4157,7 +4201,7 @@ impl RunFolder {
 
 /// Removes, in the bench's folder `own`, each folder whose name starts with `prefix` and that
 /// holds the file `marker`: the names removed. A folder `own` that cannot be listed holds none.
-fn remove_marked_runs(own: &Path, prefix: &str, marker: &str) -> Result<Vec<String>, Stop> {
+pub fn remove_marked_runs(own: &Path, prefix: &str, marker: &str) -> Result<Vec<String>, Stop> {
     let mut removed = Vec::new();
     let Ok(entries) = fs::read_dir(own) else {
         return Ok(removed);
@@ -4243,6 +4287,12 @@ pub fn resolved(path: &Path) -> Result<Resolved, String> {
         folder: out,
         first_missing,
     })
+}
+
+/// Whether `a` and `b`, two folders that exist as [`resolved`] gives them, are the same folder,
+/// whatever the names that lead there: each is in the other ([`in_repository`]).
+pub fn same_folder(a: &Path, b: &Path) -> bool {
+    in_repository(a, b) && in_repository(b, a)
 }
 
 /// Whether `resolved`, given by [`resolved`], is in the repository at `root` or will be once its
@@ -5338,6 +5388,31 @@ mod tests {
         if other_case.is_dir() {
             assert!(refused(&other_case.join("P1/x.json")));
         }
+    }
+
+    /// The name of the whole measure is refused to a part, by whatever path it is given.
+    #[test]
+    fn a_part_never_takes_the_name_of_the_whole() {
+        let folder = test_support::TestFolder::new("full-name");
+        let root: &Path = &folder;
+        let results = root.join(RESULTS).join("P1");
+        assert!(fs::create_dir_all(&results).is_ok());
+        let full = format!("{RESULTS}/P1/b.json");
+        let part = format!("{RESULTS}/P1/b-part.json");
+        let check = |output: &Path, own: &str| check_full_name(root, output, own, &full);
+        assert!(matches!(
+            check(&root.join(&full), &part),
+            Err(Stop::Usage(m)) if m.contains("name of the whole measure")
+        ));
+        let link = root.join("link");
+        assert!(std::os::unix::fs::symlink(&results, &link).is_ok());
+        assert!(check(&link.join("b.json"), &part).is_err());
+        assert!(check(&root.join(&part), &part).is_ok());
+        assert!(check(&root.join(&full), &full).is_ok());
+        // Two names of one folder are one folder; a folder in another is not the other.
+        let [direct, linked] = [&results, &link].map(|path| resolved(path).map(|r| r.folder));
+        assert!(direct.is_ok_and(|a: PathBuf| linked.is_ok_and(|b: PathBuf| same_folder(&a, &b))));
+        assert!(!same_folder(root, &results) && !same_folder(&results, root));
     }
 
     /// A run stopped before it wrote anything leaves no raw folder, nor the ones made above it; a

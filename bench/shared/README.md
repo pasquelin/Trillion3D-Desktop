@@ -234,6 +234,17 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   alors aucune option à son `serde_json` (`preserve_order`, `float_roundtrip` sont celles du
   côté qui conduit un banc) ; ces quatre programmes pourraient donc la prendre ainsi, ce qui
   n'est pas fait.
+- **La configuration de Cargo hors du dépôt** (`cargo_configuration_outside` du résultat,
+  `src/cargo_configuration.rs`). Cargo fusionne, avec celle du dépôt, la configuration de chaque
+  dossier au-dessus et celle de son dossier à lui (<https://doc.rust-lang.org/cargo/reference/config.html>).
+  Le résultat nomme chacun de ces fichiers avec ses clés qui changent un build (tables `build`,
+  `env`, `include`, `patch`, `paths`, `profile`, `target`, `unstable`), et la commande les dit au
+  départ ; la liste est vide quand il n'y en a pas. Elle est dite, pas refusée : un arbre de travail
+  placé sous le dépôt principal lit aussi la configuration de ce dépôt. La recherche de ces fichiers
+  est écrite ici une fois ; `xtask` l'emploie.
+- **Le nom du résultat complet** (`Bench::full_output`). Une mesure dont les réglages choisissent le
+  fichier (une partie, une variante) est refusée (sortie 2) quand `--output` donne le nom du
+  résultat complet, par quelque chemin que ce soit.
 - **Le nom du résultat d'une variante** (`VariantOutput`, `src/variant.rs`). `main` demande le
   fichier de résultat après les réglages, sous une durée de vie `'static`. Un banc dont le nom
   dépend de ses réglages garde un `static OUTPUT: VariantOutput = VariantOutput::new("<nom

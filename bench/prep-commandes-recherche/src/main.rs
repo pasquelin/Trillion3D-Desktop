@@ -796,7 +796,7 @@ fn timing_written(series: &Value) -> Value {
 
 impl Bench for PrepCommandesRecherche {
     bench_runner::bench_identity! {
-        default_output: OUTPUT.get(),
+        variant_output: OUTPUT,
         programs: &[TIMED.program],
     }
 

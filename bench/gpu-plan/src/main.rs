@@ -81,7 +81,7 @@ fn designed_not_measured_here() -> Vec<Value> {
 
 impl Bench for GpuPlan {
     bench_runner::bench_identity! {
-        default_output: OUTPUT.get(),
+        variant_output: OUTPUT,
         programs: &[TIMED_PROGRAM],
     }
 

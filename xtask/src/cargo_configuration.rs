@@ -3,26 +3,19 @@
 //! the Cargo Book): the values of `--config` first, the last given winning, then the variables
 //! `CARGO_<KEY>`, then the files, the nearest first, each before the files it includes.
 
-use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use bench_runner::configuration_files;
+pub use bench_runner::{
+    CARGO_CONFIGURATION_DIRECTORY, CARGO_HOME_VARIABLE, CargoConfigurationFile,
+    CargoConfigurationPlace, cargo_home, default_cargo_home,
+};
 use conformity_check::toml_document::{Document, Value};
 
 use crate::error::{Error, Result};
 use crate::words::action;
-
-/// Directory, in the workspace root and in each directory above it, where Cargo looks
-/// for configuration. In the home directory, it is also the default home of Cargo.
-pub const CARGO_CONFIGURATION_DIRECTORY: &str = ".cargo";
-
-/// The names Cargo accepts for a configuration file, the one it takes first: when a directory
-/// holds both, Cargo reads the file without the extension, and only that one.
-const CARGO_CONFIGURATION_FILES: &[&str] = &["config", "config.toml"];
-
-/// Variable that names the home of Cargo, where its user-wide configuration lives.
-pub const CARGO_HOME_VARIABLE: &str = "CARGO_HOME";
 
 /// What starts the variable of Cargo that gives the value of a key of its configuration.
 const KEY_VARIABLE_PREFIX: &str = "CARGO";
@@ -33,83 +26,15 @@ const INCLUDE_KEY: &str = "include";
 /// The key of an included file written as a table, which names it.
 const INCLUDED_PATH_KEY: &str = "path";
 
-/// Where a configuration file of Cargo lies, for a build started at a root.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CargoConfigurationPlace {
-    /// In the configuration directory of the root (`0`), or of the directory that many
-    /// levels above it.
-    Above(usize),
-    /// In the home of Cargo.
-    CargoHome,
-}
-
-/// A configuration file Cargo merges for a build.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CargoConfigurationFile {
-    /// The file.
-    pub path: PathBuf,
-    /// Its name in its directory: `config` or `config.toml`; for a file one of them includes,
-    /// its path as the including file writes it.
-    pub name: String,
-    /// Where it lies, or where the file that includes it does.
-    pub place: CargoConfigurationPlace,
-}
-
-/// The home of Cargo: the directory its variable names, or the configuration directory
-/// of the home directory.
-pub fn cargo_home() -> Option<PathBuf> {
-    env::var_os(CARGO_HOME_VARIABLE)
-        .map(PathBuf::from)
-        .or_else(|| env::home_dir().as_deref().map(default_cargo_home))
-}
-
-/// Where Cargo makes its home when its variable is not set: the configuration directory
-/// of the home directory `home`.
-pub fn default_cargo_home(home: &Path) -> PathBuf {
-    home.join(CARGO_CONFIGURATION_DIRECTORY)
-}
-
-/// The configuration files Cargo merges for a build started at `root`, as Cargo finds
-/// them, the one that wins first: those of `root` and of every directory above it, nearest
-/// first, then the one of `cargo_home`, the home of Cargo, each followed by the files it
-/// includes. A home that is itself one of those directories, by any name of it, is listed once,
-/// in its place, as the home. A relative home is relative to `root`, where the build runs.
+/// The configuration files Cargo merges for a build started at `root`, the one that wins first:
+/// those [`configuration_files`] finds, each followed by the files it includes.
 pub fn cargo_configuration_files(
     root: &Path,
     cargo_home: Option<&Path>,
 ) -> Vec<CargoConfigurationFile> {
-    let resolved = |path: PathBuf| fs::canonicalize(&path).unwrap_or(path);
-    let cargo_home = cargo_home.map(|home| root.join(home));
-    let resolved_home = cargo_home.clone().map(resolved);
     let mut found = Vec::new();
-    let mut list = |directory: &Path, place| {
-        if let Some(name) = CARGO_CONFIGURATION_FILES
-            .iter()
-            .find(|name| directory.join(name).is_file())
-        {
-            let file = CargoConfigurationFile {
-                path: directory.join(name),
-                name: (*name).to_owned(),
-                place,
-            };
-            push_with_included(file, &mut found);
-        }
-    };
-    let mut home_is_above = false;
-    for (depth, directory) in root.ancestors().enumerate() {
-        let directory = directory.join(CARGO_CONFIGURATION_DIRECTORY);
-        if resolved_home
-            .as_ref()
-            .is_some_and(|home| resolved(directory.clone()) == *home)
-        {
-            home_is_above = true;
-            list(&directory, CargoConfigurationPlace::CargoHome);
-        } else {
-            list(&directory, CargoConfigurationPlace::Above(depth));
-        }
-    }
-    if let Some(home) = cargo_home.filter(|_| !home_is_above) {
-        list(&home, CargoConfigurationPlace::CargoHome);
+    for file in configuration_files(root, cargo_home) {
+        push_with_included(file, &mut found);
     }
     found
 }

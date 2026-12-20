@@ -300,7 +300,7 @@ fn read_top(text: &str, pid: u32, interval_s: u64) -> Value {
 
 impl Bench for PrepFrame {
     bench_runner::bench_identity! {
-        default_output: OUTPUT.get(),
+        variant_output: OUTPUT,
         programs: &[TIMED_PROGRAM],
     }
 

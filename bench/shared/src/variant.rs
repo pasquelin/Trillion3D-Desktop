@@ -32,6 +32,11 @@ impl VariantOutput {
             .get_or_init(|| variant_name(self.published, parts));
     }
 
+    /// The result file with the defaults, whatever the variant named.
+    pub const fn published(&self) -> &'static str {
+        self.published
+    }
+
     /// The result file: the variant's once named, the published one before.
     pub fn get(&'static self) -> &'static str {
         self.named.get().map_or(self.published, String::as_str)
@@ -66,5 +71,6 @@ mod tests {
         OUTPUT.name(&parts(&["d"]));
         OUTPUT.name(&parts(&["other"]));
         assert_eq!(OUTPUT.get(), "r/b-d.json");
+        assert_eq!(OUTPUT.published(), "r/b.json");
     }
 }
