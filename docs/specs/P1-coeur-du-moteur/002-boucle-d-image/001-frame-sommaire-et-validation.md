@@ -437,7 +437,7 @@ TM-F1), et c'est sur elle que se jugent les seuils de l'attente (§3.5). Machine
 |-----------------------------------------------|-----------------------------------|--------------------|-----------------------------------------------|----------------|-----------------------------------------------|
 | attendre une échéance et être réveillé (P1) | **offert** | absent : ne se réveille pas | absent | offert | — |
 | réveil sans verrou ni allocation (P1) | **offert** | — | — | **absent** (verrou de `SyncWaker`) | — |
-| précision sous la milliseconde (P1, P2) | **mesurée** (Q-W1, commit mesuré `51bdf39`) : environ un quart de l'attente sous macOS, jusqu'à 5 ms ; **défaut ouvert**, publié, que ferment `frame-attente-mesure` puis `frame-attente-precise` (§3.5, `002-architecture-conducteur-et-lots.md` A22.6 à A22.8) | 125 µs supposés, puis cession du cœur par défaut sous macOS | la meilleure selon Apple | non mesurée (écarté pour son verrou) | une marge de boucle active ne suffit pas (mesurée, §3.5) : `frame.wait.spin_margin_us` reste à 0 |
+| précision sous la milliseconde (P1, P2) | **mesurée** (Q-W1, commit mesuré `51bdf39`) : environ un quart de l'attente sous macOS, jusqu'à 5 ms ; **défaut ouvert**, publié, que ferment `frame-attente-mesure` puis `frame-attente-precise` (§3.5, A22.6 à 8) | 125 µs supposés, puis cession du cœur par défaut sous macOS | la meilleure selon Apple | non mesurée (écarté pour son verrou) | une marge de boucle active ne suffit pas (mesurée, §3.5) : `frame.wait.spin_margin_us` reste à 0 |
 | Linux, Windows (spécifié) | même interface (futex, attente sur adresse) ; granularité de Windows : lue dans le source de `std` 1.100.0, `park_timeout` en millisecondes (`WaitOnAddress`), `sleep` à minuteur haute résolution (§8, état de l'art ; dossier de l'attente sous Windows, ci-dessous) | minuterie haute résolution sous Windows | macOS seulement | portable | P2 |
 | sans `unsafe` chez nous | **oui** | oui | **non** (bloc externe `unsafe`) | oui | une crate-frontière, non demandée |
 
@@ -467,7 +467,7 @@ points 7 et 8 (b), recherche du 2026-11-30). Recherche du 2026-11-17 (DEC-083), 
 
 | Piste | Source | Verdict |
 |-------|--------|---------|
-| `std::thread::park_timeout` | source de `std` (`58cf8f9c35`) | **convient** pour réveiller ; sa précision mesurée sous macOS manque Q-W1 : **défaut ouvert**, pas une limite (§3.5 ; `002-architecture-conducteur-et-lots.md` A22.6 à A22.8 : les voies sûres A1, A2, A2', A4' d'abord) |
+| `std::thread::park_timeout` | source de `std` (`58cf8f9c35`) | **convient** pour réveiller ; sa précision mesurée sous macOS manque Q-W1 : **défaut ouvert**, pas une limite (§3.5 ; `002-architecture-conducteur-et-lots.md` A22.6 à 8 : les voies sûres A1, A2, A2', A4' d'abord) |
 | `std::thread::sleep_until` | même source ; https://doc.rust-lang.org/unstable-book/library-features/thread-sleep-until.html ; essai : E0658 | instable : non |
 | attente absolue du noyau, politique « à contrainte de temps » | TN2169 ; source de `mach2` 0.7.0 | appels C `unsafe` ; seulement si Q-W1 montre que l'attente sûre ne suffit pas : c'est A22 (points 7 et 8 (b), la crate-frontière conditionnelle `t3dd_apple_wait`) |
 | `spin_sleep` 1.3.3 | source lu | sûre, mais ne se réveille pas sur commande ; témoin |

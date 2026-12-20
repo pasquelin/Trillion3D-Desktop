@@ -258,7 +258,7 @@ document et monde, pas de minuterie ; l'index des documents ne se relit que sur 
 
 **Précision A12.7.** précise A12.2 : une copie partage avec sa source les textes de ses blocs gardés, champs inconnus et commentaires ; ces textes partagés ne comptent pas comme place morte quand l'un des deux objets est retiré ou remplacé (un texte partagé meurt avec son dernier porteur ; le compactage le déplace une seule fois et garde le partage ; il lève la marque quand plus aucun texte n'est partagé) : un coller suivi d'une annulation ne déclenche pas de compactage
 
-**Précision A13.5.** remplace `003-architecture-format-et-migration.md` A10.6 : les tables `[[merge_conflict]]` après le dernier objet passent par l'arbre de l'objet ; le crochet est `Flush::trailer`, dans `src/format/syntax/read.rs` (exception à la propriété de L1, comme `format/records.rs`) ; L2 corrige aussi le commentaire périmé de `tests/format.rs` sur les infinis
+**Précision A13.5.** remplace A10.6 : les tables `[[merge_conflict]]` après le dernier objet passent par l'arbre de l'objet ; le crochet est `Flush::trailer`, dans `src/format/syntax/read.rs` (exception à la propriété de L1, comme `format/records.rs`) ; L2 corrige aussi le commentaire périmé de `tests/format.rs` sur les infinis
 
 **Précision A13.6.** une valeur qu'une colonne refuse à la lecture est gardée telle quelle (texte d'origine), signalée, et réécrite sans changement : jamais perdue à l'enregistrement suivant
 

@@ -178,7 +178,7 @@ pub fn write_save(photo: &SavePhoto, ctx: &mut PersistCtx<'_>, target: &SaveTarg
 
 **Précision A12.6.** précise A12.3 : `Renewed` porte toutes les clés renouvelées, celles des frères à égalité et celles des groupes englobés (`004-identites-compositions-et-documents.md` A12.5) ; une clé que le moteur fabrique est toujours dans l'alphabet : une borne basse gardée hors de l'alphabet (`a_1`) se coupe à son premier caractère interdit, remplacé par le plus petit chiffre supérieur (`aa`), sinon `Tied` ; `order_key_for` ne renouvelle rien sous un parent en lecture seule (il refuse d'abord)
 
-**Précision A13.3.** la condition `003-architecture-format-et-migration.md` A10.5 est remplie : sous `engine`, la révision d'un objet est `t3dd_command::Revision` ; sans `engine`, elle n'est pas publique
+**Précision A13.3.** la condition A10.5 est remplie : sous `engine`, la révision d'un objet est `t3dd_command::Revision` ; sans `engine`, elle n'est pas publique
 
 **Précision A13.4.** entrent au §4 tels que L2 les livre : `DocumentError`, `LookupError` et `DocumentNotFound` (au lieu de variantes de `SceneError`), chaque variante portant son code du §9 ; `DocumentWriter`, `DocumentRead`, `DocumentLimits`, `Replaced`, `Removed`, `Children`, `IndexReport`, les fonctions de chemin et les méthodes de `Document`
 
