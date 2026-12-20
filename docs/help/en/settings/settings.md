@@ -217,10 +217,11 @@ The argument `file` of `setting.profile.create` and `setting.profile.set` follow
 settings file that is a symbolic link stays a link: a write changes the file that it names.
 A write never leaves the folder of the project by a link. When a file of the project, or a folder
 that holds it, is a link whose target lies out of the folder of the project, a write, a migration
-or a removal of that file is refused before it touches anything (`command.link_outside_project`); the message
-names the file and the target. A project received from elsewhere may hold a link to one of your
-own files: that file stays as it was. The file for all the projects lives in your own folder, and
-a write through its link still goes to the file the link names.
+or a removal of that file is refused before it touches anything
+(`command.link_outside_project`); the message names the file and the target. A dry run is refused
+the same way. A project received from elsewhere may hold a link to one of your own files: that
+file stays as it was. The file for all the projects lives in your own folder, and a write through
+its link still goes to the file the link names.
 
 A setting per key has one name per key: the key takes the place of the `*` of its declared
 name, at the end (`journal.level.*` gives `"journal.level.render"`) or in the

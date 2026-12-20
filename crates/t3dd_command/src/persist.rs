@@ -1020,9 +1020,14 @@ pub struct WrittenFiles {
 
 impl WrittenFiles {
     /// What a write of `files` would make, without touching anything: the answer of a dry
-    /// run, refused as the write is when a path is given twice.
-    pub(crate) fn planned(files: &[FileWrite<'_>]) -> Result<Self, CommandError> {
+    /// run, refused as the write is when a path is given twice, or when a file of the project
+    /// leads out of the project by a link (`storage` only read).
+    pub(crate) fn planned(
+        storage: &StorageCalls<'_>,
+        files: &[FileWrite<'_>],
+    ) -> Result<Self, CommandError> {
         written_once(files)?;
+        within_project(storage, files.iter().map(|file| file.path))?;
         Ok(Self {
             files: files
                 .iter()
@@ -1769,6 +1774,32 @@ pub struct RemovedFiles {
     /// A dry run: nothing was removed; `files` are those the removal names (no kept copy is
     /// known).
     pub dry_run: bool,
+}
+
+impl RemovedFiles {
+    /// What a removal of `paths` would remove, without touching anything: the answer of a dry
+    /// run, the files that exist without copies, refused as the removal is when a file of the
+    /// project leads out of the project by a link (`storage` only read).
+    pub(crate) fn planned(
+        storage: &mut StorageCalls<'_>,
+        paths: &[&StoragePath],
+    ) -> Result<Self, CommandError> {
+        within_project(storage, paths.iter().copied())?;
+        let mut planned = Self {
+            dry_run: true,
+            ..Self::default()
+        };
+        for (rank, path) in paths.iter().enumerate() {
+            // A path given twice is removed once, as the removal does.
+            if !paths[..rank].contains(path) && storage.exists(path).map_err(io)? {
+                planned.files.push(RemovedFile {
+                    path: (*path).clone(),
+                    backup: None,
+                });
+            }
+        }
+        Ok(planned)
+    }
 }
 
 /// Removes `paths`, keeping the last version of each in the common store of copies
@@ -5039,6 +5070,43 @@ mod tests {
         Ok(())
     }
 
+    /// A dry run of a write or of a removal of a file of the project that leads out of the folder
+    /// of the project by a link is refused as the call itself is (`command.link_outside_project`),
+    /// nothing touched. Fault seen failing: the dry run answered the write and the removal it
+    /// planned, and the call itself was then refused.
+    #[cfg(unix)]
+    #[test]
+    fn a_dry_run_is_refused_as_the_call_by_a_link_out_of_the_project() -> Outcome {
+        let folder = TestFolder::new("t3dd-persist-link-dry-run");
+        let (project, away) = (folder.path().join("project"), folder.path().join("away"));
+        for made in [&project, &away] {
+            std::fs::create_dir_all(made)?;
+        }
+        std::fs::write(away.join("mine.toml"), b"mine")?;
+        std::os::unix::fs::symlink(&away, project.join("profiles"))?;
+        let storage = NativeFiles::new(vec![(StorageRoot::Project, project)]);
+        let mut calls = StorageCalls::immediate(&storage);
+        let file = path("profiles/mine.toml")?;
+        let write = [FileWrite {
+            path: &file,
+            bytes: b"two",
+        }];
+        let planned = WrittenFiles::planned(&calls, &write);
+        assert_eq!(
+            planned.as_ref().err().map(CommandError::code),
+            Some(codes::LINK_OUTSIDE_PROJECT),
+            "{planned:?}"
+        );
+        let planned = RemovedFiles::planned(&mut calls, &[&file]);
+        assert_eq!(
+            planned.as_ref().err().map(CommandError::code),
+            Some(codes::LINK_OUTSIDE_PROJECT),
+            "{planned:?}"
+        );
+        assert_eq!(std::fs::read(away.join("mine.toml"))?, b"mine");
+        Ok(())
+    }
+
     /// The native storage refuses a write or a removal of a file of the project that leads out of
     /// the folder of the project by a link, as it refuses a rename onto it: the roll back of a
     /// resumed write, which writes and removes, never reaches a file of the person. Fault seen
@@ -5481,7 +5549,7 @@ mod tests {
             .map(|(path, bytes)| FileWrite { path, bytes })
             .collect();
         assert_eq!(
-            WrittenFiles::planned(&files)
+            WrittenFiles::planned(&StorageCalls::immediate(&storage), &files)
                 .err()
                 .map(|error| error.code()),
             Some(codes::INVALID_ARGUMENTS)

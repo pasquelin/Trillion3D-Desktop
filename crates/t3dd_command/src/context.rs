@@ -16,7 +16,7 @@ use crate::history::StepSink;
 use crate::ids::{DocumentId, GestureId, StepScope};
 use crate::jobs::JobControl;
 use crate::persist::{
-    FileWrite, RemovedFile, RemovedFiles, StorageCalls, StorageLog, StoragePath, WrittenFiles, io,
+    FileWrite, RemovedFiles, StorageCalls, StorageLog, StoragePath, WrittenFiles,
 };
 use crate::play::PlayStamp;
 use crate::registry::Registry;
@@ -103,17 +103,16 @@ pub(crate) fn no_world() -> CommandError {
     )
 }
 
-/// What a write of `files` answers in a dry run, nothing touched: the files go to the plan
-/// of the prepared command, staged until the step is over.
+/// What a write answers in a dry run, nothing touched (`WrittenFiles::planned`): the files go
+/// to the plan of the prepared command, staged until the step is over.
 fn planned_write(
     prepared: Option<&mut crate::envelope::PreparedCall>,
-    files: &[FileWrite<'_>],
-) -> Result<WrittenFiles, CommandError> {
-    let planned = WrittenFiles::planned(files)?;
+    planned: WrittenFiles,
+) -> WrittenFiles {
     if let Some(prepared) = prepared {
         prepared.staged.extend(planned.files.iter().cloned());
     }
-    Ok(planned)
+    planned
 }
 
 /// What a write or a removal of files settled on the way, said the one way for every context
@@ -669,7 +668,8 @@ impl<'a> PersistCtx<'a> {
         let registry = self.site.registry;
         if self.site.dry_run {
             // A dry run writes nothing: what it would write goes to its plan.
-            return planned_write(self.site.prepared.as_deref_mut(), files);
+            let planned = WrittenFiles::planned(&self.site.files()?, files)?;
+            return Ok(planned_write(self.site.prepared.as_deref_mut(), planned));
         }
         let mut storage = self.site.files()?;
         let written = registry.replace_files(&mut storage, files)?;
@@ -881,7 +881,8 @@ impl<'a> JobCtx<'a> {
     /// answer says what would be written (`WrittenFiles::dry_run`), and so does the plan.
     pub fn replace_files(&mut self, files: &[FileWrite<'_>]) -> Result<WrittenFiles, CommandError> {
         if self.dry_run() {
-            return planned_write(self.prepared.as_deref_mut(), files);
+            let planned = WrittenFiles::planned(&self.files(), files)?;
+            return Ok(planned_write(self.prepared.as_deref_mut(), planned));
         }
         let registry = self.registry;
         let written = registry.replace_files(&mut self.files(), files)?;
@@ -895,19 +896,7 @@ impl<'a> JobCtx<'a> {
     /// does the plan.
     pub fn remove_files(&mut self, paths: &[&StoragePath]) -> Result<RemovedFiles, CommandError> {
         if self.dry_run() {
-            let mut planned = RemovedFiles {
-                dry_run: true,
-                ..RemovedFiles::default()
-            };
-            for (rank, path) in paths.iter().enumerate() {
-                // A path given twice is removed once, as the removal does.
-                if !paths[..rank].contains(path) && self.files().exists(path).map_err(io)? {
-                    planned.files.push(RemovedFile {
-                        path: (*path).clone(),
-                        backup: None,
-                    });
-                }
-            }
+            let planned = RemovedFiles::planned(&mut self.files(), paths)?;
             if let Some(prepared) = self.prepared.as_deref_mut() {
                 prepared
                     .staged_removals
