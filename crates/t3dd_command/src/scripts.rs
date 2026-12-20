@@ -957,18 +957,27 @@ pub(crate) fn script_run(
         })
     })?;
     // The step of this turn, read first: the answers collected now came by it.
-    let tick = state.run.step_now(registry);
-    state.run.at_step(tick);
+    state.run.at_step(state.run.step_now(registry));
     for envelope in registry.scripts.take(state.number) {
         state.run.collect(registry, &envelope);
     }
     // A line that waits for a person: the call approved is taken again, with this source.
     state.run.take_approved(registry);
-    while state.run.submit_due(registry, tick).is_some() {
-        state.unchecked += 1;
-    }
-    for envelope in registry.scripts.take(state.number) {
-        state.run.collect(registry, &envelope);
+    // Read again after the answers: on a track paused, an answer is what makes the line after the
+    // pause due, and no step comes to wake this job.
+    let mut given_at = state.run.step_now(registry);
+    loop {
+        while state.run.submit_due(registry, given_at).is_some() {
+            state.unchecked += 1;
+        }
+        for envelope in registry.scripts.take(state.number) {
+            state.run.collect(registry, &envelope);
+        }
+        let now = state.run.step_now(registry);
+        if now == given_at {
+            break;
+        }
+        given_at = now;
     }
     // The pause said where `confirmation.list` and `job.status` read it, when it changed.
     let wait = state.run.waits_for_person();

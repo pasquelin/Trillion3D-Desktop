@@ -777,6 +777,86 @@ fn held_steps_allocate_nothing() -> Outcome {
     Ok(())
 }
 
+/// A pause and a resume played by a lot without a step say it to the registry before their
+/// answers go out: the step a replay gives its lines at (`ScriptRun::step_now`), once each is
+/// answered and before any step opens. Fault posed: the resume not said → the line recorded one
+/// step after it is given before the step the resume lets play.
+#[test]
+fn a_pause_and_a_resume_say_the_step_of_the_lines_of_a_replay() -> Outcome {
+    use crate::commands::{ControlState, ControlView};
+    use t3dd_command::{Grants, Script, ScriptRun};
+    for (name, given_at) in [("frame.pause", 1), ("frame.resume", 0)] {
+        let registry = Arc::new(commands::commands_on(
+            None,
+            CONTROL_DIRECTORY,
+            &[&tally::calls::SET, &crate::commands::FRAME_SET],
+        ));
+        let template =
+            StepTemplate::ordinary().with_commands(Arc::clone(&registry), tally::TALLY_READER);
+        let mut world = tally_world()?;
+        let mut test = scheduler()?;
+        let compiled = template
+            .assemble(&StepTarget::of(&world), &[])?
+            .compile(&test.0, None)?;
+        let bound = compiled
+            .bind(&mut world)
+            .map_err(|refused| refused.error.to_string())?;
+        let script = format!(
+            r#"{{"format":"t3dd.script.v1","api_level":0,"catalog":"","modules":[],"seed":"000000000000002a","next":0}}
+{{"call":"{name}","args":{{}},"track":0,"tick":0}}
+{{"call":"frame.pause","args":{{}},"track":0,"tick":1}}"#
+        );
+        let script = Script::parse(&script).map_err(|said| said.to_string())?;
+        let run = core::cell::RefCell::new(ScriptRun::new(
+            script,
+            1,
+            Grants::interface().grant_all(),
+            true,
+        ));
+        // The track stands paused at this step, which no lot opens.
+        let at = TickIndex(0);
+        let mut before = |lot: &mut TrackLot, _round: u32| -> Outcome {
+            arm(lot, at, 0);
+            let (track, rate) = (lot.track(), lot.plan.anchor.rate);
+            assert_eq!(track, TrackId::MAIN);
+            lot.boundary.open(track, &mut lot.world, rate)?;
+            lot.control.set_view(ControlView {
+                state: ControlState::Paused { at },
+                grouped: false,
+                idle_check: false,
+                refused: None,
+                served: false,
+            });
+            registry.track_paused_at(track, at);
+            let mut run = run.borrow_mut();
+            let now = run.step_now(&registry);
+            assert!(run.submit_due(&registry, now).is_none());
+            assert!(run.answers_awaited(), "{name} given");
+            Ok(())
+        };
+        let mut after = |_lot: &mut TrackLot, _round: u32| -> Outcome {
+            let mut run = run.borrow_mut();
+            while let Some(answer) = registry.take_outbound() {
+                run.collect(&registry, &answer);
+            }
+            assert!(!run.answers_awaited(), "{name} answered");
+            assert!(run.stopped().is_none(), "{name}: {:?}", run.stopped());
+            assert_eq!(run.step_now(&registry), TickIndex(given_at), "{name}");
+            Ok(())
+        };
+        counted_rounds_ending(
+            &mut test,
+            bound,
+            Box::new(step_lot(world)),
+            1,
+            &mut before,
+            &mut after,
+            |outcome| matches!(outcome, RunOutcome::Ended { .. }),
+        )?;
+    }
+    Ok(())
+}
+
 #[test]
 fn step_graph_compiles_for_a_reserved_world() -> Outcome {
     let (scheduler, _me, _port, _keep) = scheduler()?;

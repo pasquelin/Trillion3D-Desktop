@@ -2430,7 +2430,6 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             }
         {
             report.deferred_by_budget = commands.cut_by_budget(registry, envelope, before_stop);
-            commands.slices_after = undo_sliced;
             break;
         }
         envelope.applied_at_tick = Some(tick);
@@ -2624,6 +2623,8 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         record_call(registry, commands, &envelope, tick);
         commands.out(registry, envelope, &mut woke);
     }
+    // A budget spent with a slice of an undo, by whichever look at it: the calls left go first.
+    commands.slices_after = undo_sliced && report.deferred_by_budget > 0;
     // The calls before the stop are handled, the global ones in the global queue; or those
     // left in the queue are held for want of room that persists: node S2 runs the stop after
     // the global calls it holds. Calls before it not over are still before it. The calls not

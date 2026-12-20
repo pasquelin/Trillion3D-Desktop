@@ -1595,6 +1595,8 @@ mod set {
             stall_after_ms: 0,
             by,
         });
+        // Said before the answer goes out: a replay waits for the steps again.
+        ctx.registry().track_resumed(track);
         result.resumed_at = at.0;
         Ok(Applied::Done)
     }

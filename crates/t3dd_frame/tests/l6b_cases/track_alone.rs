@@ -343,6 +343,19 @@ fn status_says_what_keeps_a_track_awake_and_the_values_asked() {
 /// Fixed (test): the steps of time a replay of a few lines is given.
 const REPLAY_STEPS: u32 = 64;
 
+/// The script of `lines`, each a call of the main track: its name, its arguments, its step.
+fn script_of(lines: &[(&str, &str, u64)]) -> String {
+    let mut script = String::from(
+        r#"{"format":"t3dd.script.v1","api_level":0,"catalog":"","modules":[],"seed":"000000000000002a","next":0}"#,
+    );
+    for (name, args, tick) in lines {
+        script.push_str(&format!(
+            "\n{{\"call\":\"{name}\",\"args\":{args},\"track\":0,\"tick\":{tick}}}"
+        ));
+    }
+    script
+}
+
 /// A replay goes on after a pause, whatever paused the track without opening the step after it: a
 /// `frame.pause` played by a pass without a step, or the last step of a `frame.step`. Each line
 /// after a pause is recorded one step later, as after a pause that cut the step it opened. Fault
@@ -361,19 +374,36 @@ fn a_replay_goes_on_after_a_pause_that_opened_no_step() {
             // Paused from its birth: the passes that play its calls open no step.
             let track = bench.track("l6b.replay", true);
             assert_eq!(track, TrackId::MAIN);
-            let mut script = String::from(
-                r#"{"format":"t3dd.script.v1","api_level":0,"catalog":"","modules":[],"seed":"000000000000002a","next":0}"#,
-            );
-            for (name, args, tick) in lines {
-                script.push_str(&format!(
-                    "\n{{\"call\":\"{name}\",\"args\":{args},\"track\":0,\"tick\":{tick}}}"
-                ));
-            }
+            let script = script_of(&lines);
             let run = bench.replay(&script, REPLAY_STEPS);
             assert!(run.is_done(), "{lines:?}: {:?}", run.results());
             assert!(run.stopped().is_none(), "{lines:?}: {:?}", run.stopped());
             bench.step();
             assert_eq!(bench.state(track), TrackState::Awake, "{lines:?}");
         }
+    });
+}
+
+/// The line after a resume is played at its recorded step, the track paused by the last step of a
+/// `frame.step`: the step the resume lets play goes before it. Fault posed: the line given with
+/// the resume, the track standing paused → played a step early, the pause at step 3.
+#[test]
+fn a_replay_keeps_the_step_of_the_line_after_a_resume() {
+    within(|| {
+        let mut bench = Bench::new();
+        let track = bench.track("l6b.replay", true);
+        let script = script_of(&[
+            ("frame.step", r#"{"steps":3}"#, 0),
+            ("frame.resume", "{}", 3),
+            ("frame.pause", "{}", 4),
+        ]);
+        let run = bench.replay(&script, REPLAY_STEPS);
+        assert!(
+            run.is_done() && run.stopped().is_none(),
+            "{:?}",
+            run.results()
+        );
+        bench.step();
+        assert_eq!(bench.state(track), TrackState::Paused { at: TickIndex(4) });
     });
 }

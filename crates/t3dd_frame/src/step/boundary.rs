@@ -380,10 +380,14 @@ pub(crate) fn give_ends(lot: &mut TrackLot) {
     let (tick, track) = (lot.plan.first, lot.track());
     for finish in lot.control.take_finish().as_mut_slice() {
         // Before its answer goes out: a replay that reads it gives its next line.
-        if finish.end.leaves_paused()
+        if let Some(paused) = finish.end.leaves_paused()
             && let Some(registry) = lot.boundary.registry()
         {
-            registry.track_paused_at(track, tick);
+            if paused {
+                registry.track_paused_at(track, tick);
+            } else {
+                registry.track_resumed(track);
+            }
         }
         give_end(&mut lot.boundary, &lot.control.idle, tick, finish);
     }

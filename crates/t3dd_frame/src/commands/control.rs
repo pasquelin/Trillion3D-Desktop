@@ -157,17 +157,26 @@ pub enum ControlEnd {
 }
 
 impl ControlEnd {
-    /// Whether it leaves the track of the call paused: a pause, steps played to their last, or a
-    /// control ended by a lot that failed or a track that stalled.
-    pub(crate) fn leaves_paused(&self) -> bool {
+    /// Whether it leaves the track of the call paused (a pause, steps played to their last, a
+    /// control ended by a lot that failed or a track that stalled) or playing (a resume); `None`
+    /// when it says neither.
+    pub(crate) fn leaves_paused(&self) -> Option<bool> {
         match self {
-            Self::Paused { .. } => true,
-            Self::Stepped { cut_short, .. } | Self::IdleChecked { cut_short, .. } => !cut_short,
-            Self::FailedWith(failure) => matches!(
-                failure,
-                ControlFailure::LotFailed { .. } | ControlFailure::Stalled { .. }
-            ),
-            Self::Resumed { .. } | Self::Failed(_) => false,
+            Self::Paused { .. }
+            | Self::Stepped {
+                cut_short: false, ..
+            }
+            | Self::IdleChecked {
+                cut_short: false, ..
+            }
+            | Self::FailedWith(ControlFailure::LotFailed { .. } | ControlFailure::Stalled { .. }) => {
+                Some(true)
+            }
+            Self::Resumed { .. } => Some(false),
+            Self::Stepped { .. }
+            | Self::IdleChecked { .. }
+            | Self::FailedWith(_)
+            | Self::Failed(_) => None,
         }
     }
 }

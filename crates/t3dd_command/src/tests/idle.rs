@@ -1218,7 +1218,7 @@ impl crate::play::BoundaryHook for SlowChangeHook<'_> {
         self.asked += 1;
         self.registry
             .boundary_clock_advance
-            .store(self.advance_ns, Ordering::Relaxed);
+            .fetch_add(self.advance_ns, Ordering::Relaxed);
         Ok(crate::play::ChangeRoute::Here)
     }
 }
@@ -1257,6 +1257,37 @@ fn answered_to(
     KeptAnswers::default()
         .take(registry, invocation)
         .ok_or_else(|| "the change of players is answered".into())
+}
+
+/// The budget spent by the hook of a change of players after a slice of a long undo leaves the
+/// change first at the next boundary, the undo behind it. Fault posed: the turn given only when
+/// the budget is found spent before the hook → the undo first at each boundary, and the change
+/// waits for its end.
+#[test]
+fn a_change_of_players_a_long_hook_leaves_goes_before_the_next_slice() -> Outcome {
+    let registry = registry()?;
+    let mut source = interface();
+    let (mut track, _undo, [held, _]) = super::lot::long_undo_begun(&registry, &mut source)?;
+    let step = crate::boundary::BOUNDARY_CLOCK_TEST_STEP_NS;
+    track.budget = crate::settings::BoundaryBudget {
+        budget_permille: 1000,
+        step_ns: step * 5,
+        ..track.budget
+    };
+    let mut hook = SlowChangeHook {
+        registry: &registry,
+        advance_ns: step * 10,
+        asked: 0,
+    };
+    let change = queue_add_player(&registry, &mut source)?;
+    let report = track.step_with(&registry, Some(&mut hook));
+    assert_eq!((report.applied, report.deferred_by_budget), (1, 1));
+    track.step_with(&registry, Some(&mut hook));
+    assert_eq!(hook.asked, 2);
+    let added = answered_to(&registry, change)?;
+    assert_eq!(added.status, Status::Done, "{added:?}");
+    assert!(track.history.is_sliced(held), "the undo goes on");
+    Ok(())
 }
 
 #[test]

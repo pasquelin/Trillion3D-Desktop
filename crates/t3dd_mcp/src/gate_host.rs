@@ -1142,8 +1142,8 @@ impl Gate {
     /// The end of the connection: every call that waits hears it and the router ends, its waker
     /// leaves the registry, then the source ends with the registry (`Registry::end_source`): its
     /// subscriptions, its calls waiting for a person and its waits go with it. Called again, it
-    /// ends what is ended already. A call that holds the source is never waited for: it ends the source itself
-    /// ([`Gate::source_back`]).
+    /// ends what is ended already. A call that holds the source is never waited for: it ends the
+    /// source itself ([`Gate::source_back`]).
     fn close(&self) {
         self.answers.close();
         let waker = self.waker.locked().take();
@@ -1199,9 +1199,9 @@ impl GateHost {
     /// from it here, whatever it held. The table of the answers has `McpSettings::call_threads`
     /// places, made now; the source keeps its keys of request as the gate reads
     /// `command.request_keys_kept` and `command.request_keys_bytes`; the router starts on a thread
-    /// of `threads` and is the one waker of the registry until the gate closes. An error when its thread
-    /// does not start, or when the registry already wakes another endpoint (one way out for its
-    /// answers, commandes.md §3.12.2); either way nothing is left behind: no waker installed when
+    /// of `threads` and is the one waker of the registry until the gate closes. An error when its
+    /// thread does not start, or when the registry already wakes another endpoint (one way out for
+    /// its answers, commandes.md §3.12.2); either way nothing is left behind: no waker installed when
     /// the thread did not start, and a router refused ends, waited for, without taking anything of
     /// the other endpoint.
     pub fn new(

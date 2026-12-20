@@ -158,3 +158,41 @@ fn a_line_after_a_pause_of_a_pass_without_a_step_is_given() -> Outcome {
     assert_eq!(track.world.value, 5);
     Ok(())
 }
+
+/// The line that follows a resume keeps its recorded step, the track paused without opening the
+/// step before it: never given with the resume, nor between the answer of the resume and the step
+/// it lets play. Faults posed: the calls awaited, or the lines due, left out of
+/// `ScriptRun::step_now`, or the resume not said → the last line is applied a step early.
+#[test]
+fn a_line_after_a_resume_keeps_its_recorded_step() -> Outcome {
+    let registry = registry()?;
+    let runner = held_jobs(&registry);
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    let line = |value: u64, tick: u64| {
+        format!(r#"{{"call":"demo.set","args":{{"value":{value}}},"track":0,"tick":{tick}}}"#)
+    };
+    let script = script_text(&[&line(3, SET_AT), &line(5, SET_AT + 1)]);
+    let args = serde_json::json!({ "script": script }).to_string();
+    let pending = called_at_once(&registry, &mut interface(), "script.run", &args)?;
+    while track.tick < SET_AT {
+        runner.run_once(&registry);
+        track.step(&registry);
+    }
+    // The track stands paused when the replay gives the first line, the resume.
+    registry.track_paused_at(TrackId::MAIN, TickIndex(track.tick));
+    runner.run_once(&registry);
+    runner.run_once(&registry);
+    // The pass that plays it says it before its answer goes out, as `frame.resume` does.
+    registry.track_resumed(TrackId::MAIN);
+    track.lot_without_step(&registry);
+    assert_eq!(track.world.value, 3, "the resume alone");
+    // Its answer handed to the replay, whose turn comes before the step the resume lets play.
+    assert!(drain(&registry).is_empty(), "the replay goes on");
+    runner.run_once(&registry);
+    let report = run_until_answered(&registry, &runner, &mut track, pending.invocation, ROUNDS)
+        .ok_or("a report")?;
+    let report = report.result_as::<ScriptReport>().ok_or("the report")?;
+    assert_eq!(report.status, "done", "{report:?}");
+    assert_eq!(applied_steps(report)?, [SET_AT, SET_AT + 1], "{report:?}");
+    Ok(())
+}

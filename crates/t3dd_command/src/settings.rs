@@ -10,8 +10,9 @@
 //! cell of atomic words written by one writer and read by copy (`PathCell`): the newest
 //! value wins, a read torn by a write is detected and read again, nothing allocates on the
 //! frame. The settings of scope `track` (`command.boundary_budget_permille`,
-//! `command.busy_retry_permille`, `command.undo_wait_permille`, `command.play.*`) do not come here: node 1 reads them in
-//! the version applied to the world of its track and hands them in `BoundaryInput`.
+//! `command.busy_retry_permille`, `command.undo_wait_permille`, `command.play.*`) do not come
+//! here: node 1 reads them in the version applied to the world of its track and hands them in
+//! `BoundaryInput`.
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::path::PathBuf;
@@ -2362,6 +2363,24 @@ mod tests {
             ..budget
         };
         assert_eq!(unlimited.budget_ns(), None);
+    }
+
+    /// The calls that wait for a long undo have a place at least, and leave one for the undo and
+    /// one for another call in the smallest queue, at the highest share.
+    #[test]
+    fn undo_wait_places_leave_room_in_the_smallest_queue() {
+        let least = usize::try_from(bounds::INBOUND_CAPACITY_LEAST).unwrap_or(usize::MAX);
+        let places = |undo_wait_permille, queue| {
+            BoundaryBudget {
+                undo_wait_permille,
+                ..BoundaryBudget::with_defaults(1)
+            }
+            .undo_wait_places(queue)
+        };
+        assert_eq!(places(defaults::UNDO_WAIT_PERMILLE, least), least / 2);
+        assert_eq!(places(bounds::UNDO_WAIT_PERMILLE_LEAST, least), 1);
+        assert!(places(bounds::UNDO_WAIT_PERMILLE_MOST, least) + 2 <= least);
+        assert_eq!(places(defaults::UNDO_WAIT_PERMILLE, 1), 1);
     }
 
     #[test]

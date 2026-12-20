@@ -1574,10 +1574,11 @@ impl ScriptRun {
     }
 
     /// The step to give the lines at now (`submit_due`, `at_step`): the one the main track plays
-    /// next. On a main track that stands paused, a replay begun reaches the step after it too:
-    /// the pass that paused it may have opened that step or not, as may the last step of a
-    /// `frame.step`, and a line recorded one step after a pause would otherwise wait for ever for
-    /// a step the pause holds back.
+    /// next. On a main track that stands paused, a line recorded one step later is given too: the
+    /// pass that paused the track may have opened that step or not, as may the last step of a
+    /// `frame.step`, and the line would otherwise wait for ever for a step the pause holds back.
+    /// Only once no line before it is due nor awaits its answer, a job aside: a line before it may
+    /// resume the track, and the step then comes by itself. Read again once answers are collected.
     pub fn step_now(&self, registry: &Registry) -> TickIndex {
         use core::sync::atomic::Ordering;
         let Some(inbound) = registry.track(TrackId::MAIN) else {
@@ -1585,8 +1586,23 @@ impl ScriptRun {
         };
         let next = inbound.next_tick.load(Ordering::Acquire);
         let after = next.saturating_add(1);
-        let paused = self.start.is_some() && inbound.paused_past.load(Ordering::Acquire) == after;
-        TickIndex(if paused { after } else { next })
+        let held_back = inbound.paused_past.load(Ordering::Acquire) == after
+            && self
+                .start_at(next)
+                .and_then(|start| self.next_line_due(start))
+                == Some(after)
+            && self.waiting.iter().all(|awaited| awaited.job.is_some());
+        TickIndex(if held_back { after } else { next })
+    }
+
+    /// The step the replay started at, as the lines given at `tick` count it: moved by the length
+    /// of a pause of the replay that ended. `None` before its first line.
+    fn start_at(&self, tick: u64) -> Option<u64> {
+        let start = self.start?;
+        let moved = self
+            .pause_ended
+            .map_or(0, |pause| pause.length(tick, self.next_line_due(start)));
+        Some(start.saturating_add(moved))
     }
 
     /// Whether calls given are waiting for their answer.
@@ -1619,11 +1635,9 @@ impl ScriptRun {
             // possible, it reads none.
             self.ended = ended_named(&self.script);
         }
-        let mut start = *self.start.get_or_insert(tick.0);
-        if let Some(pause) = self.pause_ended.take() {
-            start = start.saturating_add(pause.length(tick.0, self.next_line_due(start)));
-            self.start = Some(start);
-        }
+        let start = self.start_at(tick.0).unwrap_or(tick.0);
+        self.start = Some(start);
+        self.pause_ended = None;
         let elapsed = tick.0.saturating_sub(start);
         while let Some(line) = self.script.lines.get(self.next) {
             let rank = self.next;

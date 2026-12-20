@@ -291,10 +291,10 @@ pub(crate) struct TrackInbound {
     pub(crate) dated_changes: crate::play::DatedChanges,
     pub(crate) gestures: crate::boundary::PublishedGestures,
     pub(crate) next_tick: AtomicU64,
-    /// One past the step the track was last paused at, 0 before any pause: what makes the line of
-    /// a replay recorded one step after a pause due on a track that stands paused
-    /// (`ScriptRun::step_now`). Written by the holder of the boundary (`track_paused_at`), read
-    /// off the frame.
+    /// One past the step the track stands paused at, 0 when it was never paused or a call resumed
+    /// it: what makes the line of a replay recorded one step after a pause due on a track that
+    /// stands paused (`ScriptRun::step_now`). Written by the holder of the boundary
+    /// (`track_paused_at`, `track_resumed`), read off the frame.
     pub(crate) paused_past: AtomicU64,
     /// The bytes of the histories the track holds, published by its node S5: the process
     /// total is their sum (`history.max_total_bytes`).

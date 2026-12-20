@@ -69,7 +69,8 @@ A script without a job is written exactly as before: older scripts read and writ
   (`late_by` in its stamp).
 - While the main track is paused, its steps do not pass. Give the line that follows a pause
   (`frame.resume`, `frame.step`) the step of the pause or the step just after it: both play. A line
-  with a later step waits until something else resumes the track.
+  with a later step waits until something else resumes the track. A line after a `frame.resume`
+  waits for the answer of that call, then for its own step.
 - A call that the engine holds until its end (`frame.step`, which plays steps of a paused
   track) answers twice: first `pending`, then its end. The line of that call answers with the
   **end**, as the line of a job does.

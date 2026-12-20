@@ -1358,7 +1358,7 @@ impl UndoEntry for LongUndo {
 
 /// The main track with a long undo of the first document begun, and a second document free: the
 /// track, the undo, the edits of the two documents at a value.
-fn long_undo_begun(
+pub(super) fn long_undo_begun(
     registry: &Registry,
     source: &mut CallSource,
 ) -> Outcome<(Track, InvocationId, [DocumentId; 2])> {
@@ -1437,6 +1437,72 @@ fn the_calls_that_wait_for_a_long_undo_leave_room_for_the_others() -> Outcome {
         .map(|call| (call, Status::Done))
         .collect();
     assert_eq!(answered(&registry), waited);
+    Ok(())
+}
+
+/// A job on a document, its end applied at the boundary.
+static DOCUMENT_JOB: CommandDecl = CommandDecl::new(
+    "gi.run",
+    "Make a value of a document in a job, applied at a boundary.",
+    desc!(EditArgs),
+    desc!(ValueResult),
+    Entry::Background {
+        effect: Effect::Edit,
+        run: probe_run,
+    },
+)
+.examples(&[Example {
+    args: "{\"document\":\"0v1\",\"value\":2}",
+    result: None,
+}])
+.plan(plan)
+.job(JobPriority::Background, Resumable::None)
+.applied_at_boundary(probe_apply);
+static DOCUMENT_JOB_SET: CommandSet = gi_set(&[&DOCUMENT_JOB], &[]);
+
+/// The end of a job on a document being undone waits for the end of the undo however many calls
+/// wait, its work being done: it is never refused. Fault posed: the end of a job counted as any
+/// call → it fails `busy`, its work lost.
+#[test]
+fn the_end_of_a_job_waits_for_a_long_undo_past_the_share() -> Outcome {
+    let places = crate::settings::bounds::INBOUND_CAPACITY_LEAST;
+    let registry = registry_with(
+        &crate::settings::CommandSettingsValues {
+            inbound_capacity: places,
+            ..settings()
+        },
+        host(true),
+        |builder| builder.add_set(&DOCUMENT_JOB_SET).map(|_| ()),
+    )?;
+    let runner = held_jobs(&registry);
+    let mut source = interface();
+    let (mut track, undo, [held, _]) = long_undo_begun(&registry, &mut source)?;
+    let job = called_at_once(&registry, &mut source, "gi.run", &edit_of(held, 2))?;
+    assert_eq!(job.status, Status::Pending, "{job:?}");
+    let share = track.budget.undo_wait_places(usize::try_from(places)?);
+    let mut expected = vec![(undo, Status::Done)];
+    for value in 0..share {
+        let edit = queued(
+            &registry,
+            &mut source,
+            "demo.set_value",
+            &edit_of(held, value),
+        )?;
+        expected.push((edit, Status::Done));
+    }
+    track.step(&registry);
+    // The share is full: a call more is refused, the end of the job is not.
+    runner.run_once(&registry);
+    let refused = queued(&registry, &mut source, "demo.set_value", &edit_of(held, 1))?;
+    track.step(&registry);
+    assert_eq!(answered(&registry), [(refused, Status::Failed)]);
+    expected.push((job.invocation, Status::Done));
+    let mut done = Vec::new();
+    for _ in 0..2 * LONG_UNDO {
+        track.step(&registry);
+        done.extend(answered(&registry));
+    }
+    assert_eq!(done, expected);
     Ok(())
 }
 
