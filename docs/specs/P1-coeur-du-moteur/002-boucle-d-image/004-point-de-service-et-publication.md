@@ -456,6 +456,8 @@ convertis en pas à la cadence de la piste, DEC-224 ; §3.14), pour que l'image 
 (`frame.cadence_changed`). En P1, l'étage d'essai joue le rôle de l'écran avec
 `frame.output.rate_hz`.
 
+**Une fenêtre en retard rejoint l'état récent.** Un étage qui peut sauter des pas ne reçoit pas chaque pas manqué. La piste garde pour lui les deux derniers états de chaque entité, pas une copie par pas. La fenêtre ne montre donc pas les positions intermédiaires. Les créations, les suppressions et les événements des canaux passent tous, une fois, dans leur ordre. Un étage « chaque pas », comme un enregistrement vidéo, reçoit toujours chaque pas. Un étage lent ne ralentit jamais la simulation, et la fusion n'alloue rien dans un pas. Essais attendus : après un long retard, l'état montré est celui d'une fenêtre sans retard ; une entité créée puis supprimée pendant le retard ne laisse rien ; chaque événement arrive une fois ; les octets de la réserve sont comptés.
+
 #### Précisions de conception
 
 - (A9.22) le marqueur `SimStart` porte le numéro de l'image qui montrera ses pas : la suivante, ou celle d'après si l'image du maître de phase part au même cycle

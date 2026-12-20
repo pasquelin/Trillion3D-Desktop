@@ -1180,29 +1180,3 @@ Questionnaire sur `docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-
 **Question.** Sous Windows, un fil sous la priorité normale attend tant que des fils normaux occupent tous les cœurs. Quelle priorité donner aux fils de service ?
 
 **Décision.** La priorité normale par défaut, pour les fils de service et pour les fils qu'une personne attend. Elle suit la demande du 2026-12-09 : une classe que le système ne retarde pas. Le prix : un peu plus d'énergie, non mesuré. La valeur reste réglable. Le lot `taches-service-sous-charge` l'applique.
-
-## DEC-371 — un tableau des specs, les bugs dans les issues GitHub (2026-12-20)
-
-**Question.** Où suivre l'avancement et les bugs ?
-
-**Décision.** Le mainteneur : « une ligne = une spec et un check, no check ». Les bugs vont dans des issues GitHub. Les specs sont la base de l'application : on les finit d'abord, puis on passe aux issues. Les corrections déjà en cours ce jour-là se terminent.
-
-## DEC-372 — une spec faite perd sa ligne (2026-12-20)
-
-**Question.** Que devient la ligne d'une spec codée et fusionnée ?
-
-**Décision.** Le mainteneur : « au lieu de mettre un check je veux qu'on supprime la ligne pour économiser les token ». Le tableau ne garde que les specs à faire. La ligne part dans le commit de fusion. La liste des 228 lignes déjà faites reste dans l'historique de git (`cbb95339a`).
-
-## DEC-373 — un bug : une issue, puis la priorité (2026-12-20)
-
-**Question.** Quand traite-t-on les issues des bugs ?
-
-**Décision.** Le mainteneur : « si un bug on fait une issue pour ne jamais l'oublier puis on la traite en priorité ». L'issue se crée dès que le bug est vu. Les issues `bug` passent avant la spec suivante du tableau. Cette règle remplace l'ordre de DEC-371 (les issues après la base).
-
-## DEC-374 — une fenêtre en retard garde deux états (2026-12-20)
-
-**Question.** Que garde le moteur pour une fenêtre en retard : chaque pas (16 au plus), ou les deux derniers états ?
-
-**Décision.** Le mainteneur : « fais aussi bien que unreal ». L'app de référence remplace la valeur qui attend par la neuve et n'a pas de copie par pas. Le moteur garde donc les deux derniers états de chaque entité. La fenêtre en retard rejoint l'état récent, sans montrer les positions intermédiaires.
-
-**Limites de la fusion.** Les créations, les suppressions et les événements passent tous, dans leur ordre. Un étage qui montre chaque pas (enregistrement vidéo) les reçoit tous. Une fenêtre lente ne ralentit jamais la simulation.
