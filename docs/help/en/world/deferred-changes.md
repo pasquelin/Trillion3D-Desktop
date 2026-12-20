@@ -165,7 +165,9 @@ destruction, a value refused, a link to an entity gone, the bound of the entitie
 a creation that gives a type twice) is skipped and counted in `refused`, and in `world.status().deferred_refused`. An
 application never leaves the world half changed: one that fails on its way (a store read
 elsewhere) is ended by the next call, or when the step is abandoned. A call that ends in an
-error has still applied what it could: `world.last_apply_report()` says what. The changes of
+error has still applied what it could: `world.last_apply_report()` says what. It counts the
+calls of `write_queued_now` alone, never an application the boundary or an abandoned step ended.
+The changes of
 the systems it did not reach are never refused: they wait for the next call, or, in a step
 abandoned, their systems play them again ([When a system runs](systems.md#when-a-system-runs)).
 
@@ -173,7 +175,7 @@ An observer of structure may change the world while it is called. What it change
 observed again. If it gives the world new types (`world.rekey`), every observer learns the new
 keys through `rekeyed`, and those called after it read the records at the new keys. An observer
 that panics stops that one call: the report is already complete, and the world keeps its
-observers.
+observers. An observer that panics while it learns new keys stops no other from learning them.
 
 A `set_ref` whose field the value does not have at the moment it is applied (an enumeration
 in another variant, a list too short) writes nothing and is counted in `refused`; the
