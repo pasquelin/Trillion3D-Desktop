@@ -2,8 +2,8 @@
 //! included: each processor with its core and the kind its efficiency class gives (a rank,
 //! not a capacity), the caches of each kind, the last level caches. The mask a thread reads
 //! holds one group only: every listed processor is taken as permitted (the default since
-//! Windows 11 and Windows Server 2022). The memory nodes are those the library reads
-//! (`005-ordonnanceur-de-taches/amendements/003-ce-que-le-lot-l1-a-trouve.md`, point 7). The processors allocated to another process and the energy state
+//! Windows 11 and Windows Server 2022). The memory nodes are those the library reads.
+//!The processors allocated to another process and the energy state
 //! are not read in this version, and said. Designed, not measured; built and played on a
 //! listing in the tests of every system `gdt-cpus` serves.
 
@@ -88,7 +88,7 @@ pub(crate) fn describe(info: &CpuInfo, line_bytes: u32, page_bytes: u32) -> Topo
             l2_bytes: l2.size_bytes,
         });
     }
-    // The memory node of each unit, as the library reads it (`005-ordonnanceur-de-taches/amendements/003-ce-que-le-lot-l1-a-trouve.md`, point 7), by unit:
+    // The memory node of each unit, as the library reads it, by unit:
     // found by halving.
     let mut nodes: Vec<(u16, u16)> = info
         .lps

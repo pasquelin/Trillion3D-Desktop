@@ -158,7 +158,7 @@ fn writing_a_direct_buffer_allocates_nothing() -> Outcome {
 }
 
 /// On the Apple systems at the normal level, a reading of the pressure takes the level the
-/// system's signal holds (`001-socle-du-moteur-et-reglages/amendements/045-la-pression-des-systemes-d-apple-sans-allocation-le-signal.md`): nothing allocated. Reading the kernel key
+/// system's signal holds: nothing allocated. Reading the kernel key
 /// instead allocates twice by its typed name, five times by its identifier; either makes this
 /// test fail.
 #[cfg(any(

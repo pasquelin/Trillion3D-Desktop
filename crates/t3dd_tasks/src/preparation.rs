@@ -1,4 +1,4 @@
-//! The window of preparation (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md`): while a window is
+//! The window of preparation: while a window is
 //! open, the steps of the jobs declared « preparation » (`JobTraits::preparation`: indivisible,
 //! not blocking — a creation of a pipeline, one call of the driver that cannot be cut) are taken
 //! by the workers of service and by the helpers of preparation, a third sort of threads beside
@@ -64,8 +64,7 @@ impl WindowKind {
     }
 }
 
-/// How many helpers of preparation take steps in play (`task.preparation.in_play_mode`,
-/// `005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 4 (c)).
+/// How many helpers of preparation take steps in play (`task.preparation.in_play_mode`).
 #[derive(
     Clone, Copy, PartialEq, Eq, Hash, Debug, Default, t3dd_settings::SettingChoice, Reflect,
 )]
@@ -90,7 +89,7 @@ impl InPlayMode {
 }
 
 /// Fixed (format): the name of the helpers of preparation, where a role or a family is written —
-/// the profiler, `task.worker.list`, the journal of a panic: one name (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md`, round 4 M9).
+/// the profiler, `task.worker.list`, the journal of a panic: one name (round 4 M9).
 pub(crate) const PREPARATION_NAME: &str = "preparation";
 
 /// Fixed (structure): the sets of helpers, one per rule.
@@ -100,14 +99,14 @@ pub(crate) const HELPER_SETS: usize = HelperSet::ALL.len();
 /// thread beside the worker of service.
 const LEAST_THREADS_FOR_A_HELPER: u32 = 2;
 
-/// The least helpers of the screen of loading on `hardware_threads`: one from two (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md`
-/// point 4 (c)), none on one.
+/// The least helpers of the screen of loading on `hardware_threads`: one from two,
+/// none on one.
 pub(crate) fn least_helpers(hardware_threads: u32) -> u32 {
     u32::from(hardware_threads >= LEAST_THREADS_FOR_A_HELPER)
 }
 
 /// The set of helpers a rule takes from: one for the screen of loading, one for play — a thread
-/// never raises its priority (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 4 (a)), so the two never share a thread.
+/// never raises its priority, so the two never share a thread.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum HelperSet {
     /// The helpers of the screen of loading, at `task.preparation.helper_class`.
@@ -141,7 +140,7 @@ impl HelperSet {
     }
 }
 
-/// A stage the guard of the image reads against its own period (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 4 bis (a)).
+/// A stage the guard of the image reads against its own period.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum GuardStage {
     /// The stage of output: from the start of its work to its delivery to the presentation,
@@ -165,7 +164,7 @@ impl GuardStage {
     }
 }
 
-/// The guard of the image (`task.preparation.guard_*`, `005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 4 bis).
+/// The guard of the image (`task.preparation.guard_*`).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct GuardConfig {
     /// `task.preparation.guard_slack_us`, as a duration.
@@ -187,7 +186,7 @@ pub struct GuardConfig {
     pub load_change_permille: u32,
 }
 
-/// The settings `task.preparation.*` the scheduler runs with (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 7).
+/// The settings `task.preparation.*` the scheduler runs with.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct PreparationConfig {
     /// `task.preparation.helpers`: the rule of the screen of loading, or the author's count.
@@ -216,7 +215,7 @@ pub struct PreparationConfig {
     pub in_play_mode: InPlayMode,
     /// Whether a source wrote `task.preparation.in_play_mode` — the project, the platform, the
     /// session —, rather than the default of the platform: what `task.preparation.status` says
-    /// of its source (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 8).
+    /// of its source.
     pub in_play_mode_written: bool,
     /// `task.preparation.in_play_share_permille`.
     pub in_play_share_permille: u32,
@@ -335,12 +334,12 @@ pub(crate) struct PreparationState {
     /// The scheduler's own shared state, weakly, for a task that makes threads (`BIRTH`).
     this: std::sync::OnceLock<Weak<Shared>>,
     /// What the close of a run of a frame band has to do, in one word, so that a close with
-    /// nothing to do reads one word (`005-ordonnanceur-de-taches/amendements/081-aucun-travail-de-preparation-ne-depend-d-un-fil-plus-bas.md` point 3): `BIRTH_DUE`, a birth of the set of
+    /// nothing to do reads one word: `BIRTH_DUE`, a birth of the set of
     /// the rule asked and not posted yet (`ask_birth`); `SERVICE_DUE`, a step of preparation
     /// posted during a run that woke only a helper below the service (`wake_for_shelf`).
     due: AtomicU8,
     /// A `BIRTH` posted and not begun: the helpers of a renewed set that leave meanwhile post no
-    /// other (`005-ordonnanceur-de-taches/amendements/081-aucun-travail-de-preparation-ne-depend-d-un-fil-plus-bas.md` point 1).
+    /// other.
     birth_posted: AtomicBool,
     /// Tests only: every post of `BIRTH` refused, as by a full reserve.
     #[cfg(test)]
@@ -481,7 +480,7 @@ impl PreparationState {
             .cgroup_idle
             .store(config.linux_cgroup_idle, Ordering::Relaxed);
         // A class changed: the set it rules is born again at its next rule, the old one joined
-        // while it sleeps (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 7, `helper_class` and `in_play_class`).
+        // while it sleeps (`helper_class` and `in_play_class`).
         let mut renewed = [false; HELPER_SETS];
         for (set, class) in HelperSet::ALL
             .into_iter()
@@ -570,7 +569,7 @@ impl PreparationState {
     }
 }
 
-/// `P` (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 4 (a)): the hardware threads permitted to the process — the cores
+/// `P`: the hardware threads permitted to the process — the cores
 /// permitted times their hardware threads, as the topology lists them —, bounded by the quota of
 /// its group of control rounded down (a process slowed past its quota stops every thread, the
 /// frame's included) and by a count of units the system bounds it to; at least one.
@@ -648,7 +647,7 @@ impl RuleInputs {
             HelperSet::InPlay => match self.mode {
                 InPlayMode::Off => 0,
                 // Only the hardware threads no worker nor occupying thread holds: the §3.3 as it
-                // reads (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 5 (a)).
+                // reads.
                 InPlayMode::FreeThreads => self.hardware_threads.saturating_sub(
                     self.frame
                         .saturating_add(self.service)
@@ -701,7 +700,7 @@ impl Shared {
 /// before it reads, and one that finds a later number after its writes computes again, so that
 /// the last writes are always those of values read after the last change. Then: a raise wakes a
 /// helper or a worker of service for a step waiting; a fall, with a step waiting, a worker of
-/// service — the helpers it may have counted on can no longer take it (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md` point 6).
+/// service — the helpers it may have counted on can no longer take it.
 pub(crate) fn refresh(shared: &Shared) {
     let state = &shared.preparation;
     let (mut raised, mut lowered) = (false, false);
@@ -798,7 +797,7 @@ const UNWAITED_SHELVES: &[Shelf] = &[Shelf::Preparation];
 
 /// The shelves a helper takes now: the steps a person waits for only while every waited worker
 /// alive runs a step — none free, none searching —: a step a person waits for never runs at the
-/// lowest priority while a waited worker can take it (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md`, round 5 point 1). A waited
+/// lowest priority while a waited worker can take it (round 5 point 1). A waited
 /// worker searching is not counted free (its take gives its count back first, T1): read alone,
 /// `waited_free` would let an awake helper take the step in that instant. A waited worker that
 /// is not running always looks at the shelf again — after its step, at its wake, before it
@@ -848,7 +847,7 @@ fn take_from(
         })
         .ok()?;
     if before == 0 {
-        // A burst begins: its samples of memory with it (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md` point 9 (c)).
+        // A burst begins: its samples of memory with it.
         memory::burst_begins(shared);
     }
     // Read again once the place is held: a helper whose `H` fell meanwhile gives it back.
@@ -881,7 +880,7 @@ fn take_from(
 }
 
 /// A place under the bound taken for no step given back: a barrier, then, a step waiting, its
-/// taker woken — a taker that read the bound full meanwhile is asleep (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md` point 6).
+/// taker woken — a taker that read the bound full meanwhile is asleep.
 fn give_place_back(shared: &Shared) {
     shared.preparation.in_flight.fetch_sub(1, Ordering::SeqCst);
     fence(Ordering::SeqCst);
@@ -900,7 +899,7 @@ pub(crate) fn creation_ended(shared: &Shared, taker: Taker) {
     fence(Ordering::SeqCst);
     wake_for_shelf(shared);
     // A birth refused and kept is asked again here too: a screen of loading without any run of a
-    // frame band would otherwise leave a place empty (`005-ordonnanceur-de-taches/amendements/081-aucun-travail-de-preparation-ne-depend-d-un-fil-plus-bas.md` point 1). One load when none
+    // frame band would otherwise leave a place empty. One load when none
     // waits; off the image, as every step of preparation.
     birth_if_due(shared, state.due.load(Ordering::Acquire));
 }
@@ -940,9 +939,9 @@ pub(crate) fn wake_for_shelf(shared: &Shared) {
     if waited == 0 && unwaited == 0 {
         return;
     }
-    // A waited worker free first, for a step a person waits for (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md` point 2): the
+    // A waited worker free first, for a step a person waits for: the
     // helpers add width, they take nothing from the waited workers — and none is woken for the
-    // one step a waited worker was (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md`, round 5 point 1).
+    // one step a waited worker was (round 5 point 1).
     let waited_woken = waited > 0
         && shared.waited_free.load(Ordering::SeqCst) > 0
         && admits(shared)
@@ -953,7 +952,7 @@ pub(crate) fn wake_for_shelf(shared: &Shared) {
     }
     let woken = helpers::wake_one(shared);
     // A helper below the service woken while no run of a frame band is open: a sleeper of service
-    // beside it, since no end of a run would look (`005-ordonnanceur-de-taches/amendements/081-aucun-travail-de-preparation-ne-depend-d-un-fil-plus-bas.md` point 2). While one is open, the
+    // beside it, since no end of a run would look. While one is open, the
     // close of a run looks (`at_run_end`): for a single step, one wake per pass at most and none
     // at its post — the step may then run on the service while a later image runs, when the runs
     // overlap.
@@ -988,7 +987,7 @@ fn service_now_or_at_run_end(shared: &Shared) -> bool {
 /// that no step waits for a helper the system keeps off the cores more than one pass (amendment
 /// 81 point 2). Without a worker of service, the close of the last run wakes an attached
 /// participant for the shelf itself. Called after the barrier of the close: one word read when
-/// nothing is due (`005-ordonnanceur-de-taches/amendements/081-aucun-travail-de-preparation-ne-depend-d-un-fil-plus-bas.md` point 3); the mark taken before the shelf is read.
+/// nothing is due; the mark taken before the shelf is read.
 #[inline]
 pub(crate) fn at_run_end(shared: &Shared) {
     let state = &shared.preparation;
@@ -1004,7 +1003,7 @@ pub(crate) fn at_run_end(shared: &Shared) {
     }
     // The mark taken, a barrier before the shelf is read: either the poster's barrier comes first,
     // and its step is seen here, or this one does, and the poster sees the mark down and raises it
-    // again (`005-ordonnanceur-de-taches/amendements/081-aucun-travail-de-preparation-ne-depend-d-un-fil-plus-bas.md` point 2); the read-modify-write alone does not order the later reads on
+    // again; the read-modify-write alone does not order the later reads on
     // every machine.
     std::sync::atomic::fence(Ordering::SeqCst);
     if shared.family_size(Family::Service) == 0 || !holds(shared) || !admits(shared) {
@@ -1022,7 +1021,7 @@ pub(crate) fn at_run_end(shared: &Shared) {
 /// Whether the helpers of `set` — the set of the rule in force, a helper of it just woken — run at
 /// a class below the workers of service: the class of play left to its rule (the lowest of the
 /// system, as `priority::pose` takes it), or a class chosen lower. A step woken for such a helper
-/// wakes a sleeper of service beside it (`005-ordonnanceur-de-taches/amendements/081-aucun-travail-de-preparation-ne-depend-d-un-fil-plus-bas.md` point 2): a thread of the lowest class gets
+/// wakes a sleeper of service beside it: a thread of the lowest class gets
 /// a core only when the system has one to spare, and on a loaded machine may wait for one without
 /// bound, while the worker of service sleeps. Two loads.
 fn helpers_below_service(shared: &Shared, set: HelperSet) -> bool {
@@ -1035,7 +1034,7 @@ fn helpers_below_service(shared: &Shared, set: HelperSet) -> bool {
 }
 
 /// Whether a waited worker takes the shelf of preparation now: while the steps a person waits for
-/// go there — helpers may take them under the rule in force (`H > 0`, `005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md` point 2) —,
+/// go there — helpers may take them under the rule in force (`H > 0`) —,
 /// a step waits and the bound of memory admits one. Read by its take and the last look of its
 /// sleep, after their barriers.
 pub(crate) fn waited_takes(shared: &Shared) -> bool {
@@ -1061,7 +1060,7 @@ fn wake_service_for_shelf(shared: &Shared) {
     }
 }
 
-/// The value of an opening of the window of preparation (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 2): the window closes
+/// The value of an opening of the window of preparation: the window closes
 /// with the fall, or the `close`, of its last value.
 pub struct PreparationWindow {
     shared: Arc<Shared>,
@@ -1110,10 +1109,10 @@ pub(crate) fn open_window(shared: &Arc<Shared>, kind: WindowKind) -> Preparation
             .occupying
             .store(shared.threads.occupying(), Ordering::Relaxed);
         // A new window learns its guard anew, at its own number: a report of an older one
-        // never writes in it (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md` point 8).
+        // never writes in it.
         state.guard.reset_for(number);
         memory::prepare_samples(shared);
-        // Creations already in flight: their burst is measured from now (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md` point 6).
+        // Creations already in flight: their burst is measured from now.
         if state.in_flight.load(Ordering::SeqCst) > 0 {
             memory::burst_begins(shared);
         }
@@ -1152,18 +1151,17 @@ fn birth_task(ctx: &crate::participant::TaskContext<'_>, _payload: crate::fixed:
 /// frame worker or the conductor would run it. Refused — the reserve full —, without a worker
 /// of service, or another `BIRTH` pending, the ask is kept, and asked again at the close of the
 /// next run of a frame band or at the end of a creation (`birth_if_due`); an opening or an
-/// application makes the set born meanwhile (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md`, round 5 point 5).
+/// application makes the set born meanwhile (round 5 point 5).
 ///
 /// It never lowers the mark of a birth kept: its caller took it first (`take_birth`), so that a
-/// helper that leaves and keeps its own refused ask meanwhile is never undone (`005-ordonnanceur-de-taches/amendements/081-aucun-travail-de-preparation-ne-depend-d-un-fil-plus-bas.md`
-/// point 1); it raises it again only when its own post did not go.
+/// helper that leaves and keeps its own refused ask meanwhile is never undone;
+/// it raises it again only when its own post did not go.
 fn ask_birth(shared: &Shared) {
     let state = &shared.preparation;
     let Some(set) = state.rule() else {
         return;
     };
-    // A place missing, not a helper alive: a set renewed half born again keeps its ask
-    // (`005-ordonnanceur-de-taches/amendements/081-aucun-travail-de-preparation-ne-depend-d-un-fil-plus-bas.md` point 1).
+    // A place missing, not a helper alive: a set renewed half born again keeps its ask.
     if state.sets[set.rank()].alive() >= shared.preparation_inputs().born_size(set) {
         return;
     }
@@ -1179,15 +1177,15 @@ fn ask_birth_anew(shared: &Shared) {
 }
 
 /// A helper of a set renewed left, its rule still in force: the new set is asked from a task of
-/// service (`BIRTH`), never made on the thread that leaves (`005-ordonnanceur-de-taches/amendements/081-aucun-travail-de-preparation-ne-depend-d-un-fil-plus-bas.md` point 1). A thread made
+/// service (`BIRTH`), never made on the thread that leaves. A thread made
 /// there would start at its class — under Linux and Android a niceness or `SCHED_IDLE` it could
 /// not leave for a higher class without a privilege ([sched(7)]) —, and the birth would wait for
 /// the lowest class to be given a core: on a loaded machine, as long as the system keeps it off.
-/// The workers of service run at a class never below that of a set (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 4 (b)).
+/// The workers of service run at a class never below that of a set.
 /// Asked even while helpers of the old set live — each one that leaves frees its own place —, one
 /// `BIRTH` at a time; refused, the ask is kept, as `ask_birth`'s. Without a worker of service, the
 /// helper makes the set itself, as before: nobody runs above it then, and the set would never be
-/// born again (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md` point 7 kept).
+/// born again (kept).
 ///
 /// [sched(7)]: https://man7.org/linux/man-pages/man7/sched.7.html
 pub(super) fn ask_birth_after_leave(shared: &Arc<Shared>) {
@@ -1212,7 +1210,7 @@ pub(super) fn ask_birth_after_leave(shared: &Arc<Shared>) {
 /// Posts `BIRTH`, never without a worker of service — a frame worker or the conductor would run
 /// it: whether this call posted it. Refused — no worker of service, the reserve full — or finding
 /// another `BIRTH` posted and not begun, `false`: the ask stays kept, since that other post may
-/// yet be refused (`005-ordonnanceur-de-taches/amendements/081-aucun-travail-de-preparation-ne-depend-d-un-fil-plus-bas.md` point 1).
+/// yet be refused.
 fn post_birth(shared: &Shared) -> bool {
     if shared.family_size(Family::Service) == 0 {
         return false;
@@ -1251,7 +1249,7 @@ fn post_birth(shared: &Shared) -> bool {
 /// The close of a run of a frame band, or the end of a creation, `word` the value of `due` it read:
 /// a birth asked and never posted is asked again, its mark taken first. Nothing read when none
 /// is kept; without a worker of service — whose ask only an opening or an application answers, by
-/// making the set on their own thread (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md`, round 5 point 5) —, one word more, and while
+/// making the set on their own thread (round 5 point 5) —, one word more, and while
 /// a `BIRTH` posted has not begun, two: the ask stays kept for a later look, without the rule read
 /// nor the mark exchanged at each close.
 #[inline]
@@ -1314,7 +1312,7 @@ impl PreparationWindow {
         }
         if last {
             // The window closed: no helper of play allowed by its guard. What a report of it would
-            // write later is refused by its number (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md`, round 3 point 3).
+            // write later is refused by its number (round 3 point 3).
             state.guard.close();
             memory::disarm_sampler(shared);
         }
@@ -1332,9 +1330,9 @@ impl PreparationWindow {
     }
 
     /// Whether a track plays (neither paused nor asleep, `frame.md` §3.10): a window of the kind
-    /// `LoadingScreen` takes the rule of play while one does (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 2). One word and
+    /// `LoadingScreen` takes the rule of play while one does. One word and
     /// a refresh, lock-free; the helpers of the rule that now applies are born by a task of
-    /// service, never on the calling thread — the conductor's (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md`, round 4 M5).
+    /// service, never on the calling thread — the conductor's (round 4 M5).
     pub fn set_tracks_playing(&self, playing: bool) {
         let state = &self.shared.preparation;
         let word = (self.number << TRACK_BITS) | u64::from(playing);
@@ -1345,7 +1343,7 @@ impl PreparationWindow {
     }
 
     /// The time of work of `stage` against its own `period`, from the conductor: one atomic
-    /// write of the stage, then the few comparisons of the guard (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 4 bis).
+    /// write of the stage, then the few comparisons of the guard.
     pub fn report_stage(&self, stage: GuardStage, work: NanoDuration, period: NanoDuration) {
         guard::report(&self.shared, self.number, stage, work, period);
     }
@@ -1377,7 +1375,7 @@ pub(crate) fn apply(shared: &Arc<Shared>, config: &PreparationConfig, topology: 
     let state = &shared.preparation;
     let mut renewed = state.configure(config);
     // The set of the screen of loading that follows the class of the workers of service is born
-    // again when that class changes, as for its own (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md` point 7).
+    // again when that class changes, as for its own.
     let service = shared.tunables.class_of(Family::Service).byte();
     let before = state.service_class.swap(service, Ordering::AcqRel);
     if before != service && state.class_of(HelperSet::LoadingScreen).is_none() {
@@ -1404,7 +1402,7 @@ pub(crate) fn apply(shared: &Arc<Shared>, config: &PreparationConfig, topology: 
 }
 
 /// The class of the workers of service resolved at the start, noted for the set of the screen of
-/// loading that follows it (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md`, round 2 point 5).
+/// loading that follows it (round 2 point 5).
 pub(crate) fn note_service_class(shared: &Shared) {
     shared.preparation.service_class.store(
         shared.tunables.class_of(Family::Service).byte(),
@@ -1424,7 +1422,7 @@ pub(crate) fn stop(shared: &Shared) {
     memory::disarm_sampler(shared);
 }
 
-/// What `task.preparation.status` reads (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 8).
+/// What `task.preparation.status` reads.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PreparationReading {
     pub(crate) open: bool,
@@ -1518,7 +1516,7 @@ mod tests {
         }
     }
 
-    /// The table of `005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 10, calculated: at the screen of loading `P − s`, at
+    /// The table of calculated: at the screen of loading `P − s`, at
     /// least one from two hardware threads; in play, nothing at `off`; the free hardware threads
     /// at `free_threads`; the share less `s`, at most what the guard allows, at `guarded_all`.
     /// Fault planted: the screen of loading counted on the frame workers alone, 15 helpers in
@@ -1663,7 +1661,7 @@ mod tests {
         let scheduler = started(InPlayMode::FreeThreads);
         let shared = &scheduler.shared;
         // The answer of the classes given by the test, every class taken: a thread really posed
-        // at `idle` may not run for a long while on a loaded machine (`005-ordonnanceur-de-taches/amendements/063-un-essai-qui-attendait-un-fil-a-idle-la-classe-basse-tenue.md`), and the test
+        // at `idle` may not run for a long while on a loaded machine, and the test
         // would wait for it. The policies outside the classes (`SCHED_IDLE`) are posed for real.
         shared.class_test.take_every_class();
         let window = scheduler.open_preparation_window(WindowKind::InPlay);
@@ -1691,7 +1689,7 @@ mod tests {
 
     /// A panic of the turns of a helper themselves, out of any step and of the fall of any job:
     /// its frontier gives its place, its count, its record and its claim back, and the stop ends
-    /// with no thread left (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md`, round 2). Fault planted before it: no frontier — the
+    /// with no thread left (round 2). Fault planted before it: no frontier — the
     /// helper died holding its place, and the stop waited for it forever.
     #[test]
     fn a_panic_in_the_turns_of_a_helper_gives_everything_back() {
@@ -1713,7 +1711,7 @@ mod tests {
     }
 
     /// A close that crosses a first opening never takes from the new window what it learned: the
-    /// tracks a new window says play stay its own (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md`, round 2 point 8). Fault planted
+    /// tracks a new window says play stay its own (round 2 point 8). Fault planted
     /// before it: the last close forgot the tracks after the new window said them.
     #[test]
     fn a_close_crossing_an_opening_leaves_its_tracks() {
@@ -1745,7 +1743,7 @@ mod tests {
     }
 
     /// The class of service resolved at the start is noted: the first application that changes it
-    /// renews the set of the screen of loading that follows it (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md`, round 2 point 5).
+    /// renews the set of the screen of loading that follows it (round 2 point 5).
     /// Fault planted before it: the class unknown until the first application, which renewed
     /// nothing.
     #[test]
@@ -1763,7 +1761,7 @@ mod tests {
     }
 
     /// Creations already in flight at the first opening: the sampler is armed at once, their
-    /// burst measured (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md`, round 2 point 6). Fault planted before it: armed only at a
+    /// burst measured (round 2 point 6). Fault planted before it: armed only at a
     /// later passage from none to one.
     #[test]
     fn a_window_opened_on_creations_in_flight_samples_them() {
@@ -1784,7 +1782,7 @@ mod tests {
     }
 
     /// A helper of a set renewed that leaves before it made anything makes the new set born, as
-    /// one that leaves by its ordinary way (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md`, round 2 point 4). Fault planted before
+    /// one that leaves by its ordinary way (round 2 point 4). Fault planted before
     /// it: the early way left the set unborn.
     #[test]
     fn a_helper_leaving_early_makes_the_set_again() {
@@ -1816,7 +1814,7 @@ mod tests {
     /// A set renewed is born again on a thread of service, never on a helper of the old set as it
     /// leaves: a thread made there would start at its class — under Linux and Android its
     /// niceness or `SCHED_IDLE`, which it could not leave for a higher class —, and the birth
-    /// would wait for the lowest class to be given a core (`005-ordonnanceur-de-taches/amendements/081-aucun-travail-de-preparation-ne-depend-d-un-fil-plus-bas.md` point 1). Fault planted
+    /// would wait for the lowest class to be given a core. Fault planted
     /// before it: the helper that left made the new set itself.
     #[test]
     fn a_renewed_set_is_born_off_its_old_helpers() {
@@ -1846,7 +1844,7 @@ mod tests {
 
     /// A step of preparation never waits for a helper of a class below the workers of service
     /// alone: the post wakes a sleeper of service beside it, so that a helper the system keeps off
-    /// the cores — the lowest class on a loaded machine — holds no step (`005-ordonnanceur-de-taches/amendements/081-aucun-travail-de-preparation-ne-depend-d-un-fil-plus-bas.md` point 2).
+    /// the cores — the lowest class on a loaded machine — holds no step.
     /// Fault planted before it: the one step woke the helper only, and waited as long as it was
     /// held.
     #[test]
@@ -1895,7 +1893,7 @@ mod tests {
     }
 
     /// A step posted while a run of a frame band is open does not wake the service beside a helper
-    /// below it: the end of a run does (`005-ordonnanceur-de-taches/amendements/081-aucun-travail-de-preparation-ne-depend-d-un-fil-plus-bas.md` point 2). Fault planted: without
+    /// below it: the end of a run does. Fault planted: without
     /// the look at the end of the run, the step waited as long as the helper was held.
     #[test]
     fn a_step_posted_during_a_run_is_given_the_service_at_its_end() {
@@ -1926,8 +1924,8 @@ mod tests {
     }
 
     /// Runs of images that overlap and never bring the count to zero: the close of a run that is
-    /// not the last still gives a step left to a helper below the service a worker of service
-    /// (`005-ordonnanceur-de-taches/amendements/081-aucun-travail-de-preparation-ne-depend-d-un-fil-plus-bas.md` point 2). Fault planted: only the last close looked, and the step waited as
+    /// not the last still gives a step left to a helper below the service a worker of service.
+    ///Fault planted: only the last close looked, and the step waited as
     /// long as the runs overlapped.
     #[test]
     fn overlapping_runs_give_the_step_the_service() {
@@ -1952,7 +1950,7 @@ mod tests {
     }
 
     /// A birth refused and kept is asked again at the end of a creation, without any run of a
-    /// frame band: a screen of loading keeps no place empty (`005-ordonnanceur-de-taches/amendements/081-aucun-travail-de-preparation-ne-depend-d-un-fil-plus-bas.md` point 1). Fault
+    /// frame band: a screen of loading keeps no place empty. Fault
     /// planted: asked again at the end of a run only, the set left unborn.
     #[test]
     fn a_kept_birth_is_asked_again_at_the_end_of_a_creation() {
@@ -1972,7 +1970,7 @@ mod tests {
     }
 
     /// An ask that finds no place missing never lowers a mark it did not take: a helper that left
-    /// and kept its refused ask meanwhile is not undone (`005-ordonnanceur-de-taches/amendements/081-aucun-travail-de-preparation-ne-depend-d-un-fil-plus-bas.md` point 1). Fault planted
+    /// and kept its refused ask meanwhile is not undone. Fault planted
     /// before it: the ask wrote the mark down on its way out, the kept birth lost.
     #[test]
     fn an_ask_never_lowers_a_mark_it_did_not_take() {
@@ -1990,8 +1988,8 @@ mod tests {
     }
 
     /// An ask that finds a `BIRTH` posted and not begun keeps its mark: that post may yet be
-    /// refused, and the next look asks again or drops it when no place misses (`005-ordonnanceur-de-taches/amendements/081-aucun-travail-de-preparation-ne-depend-d-un-fil-plus-bas.md`
-    /// point 1). Fault planted: the ask taken for answered, dropped, a place left empty.
+    /// refused, and the next look asks again or drops it when no place misses.
+    /// Fault planted: the ask taken for answered, dropped, a place left empty.
     #[test]
     fn an_ask_that_finds_a_birth_pending_stays_kept() {
         let scheduler = started(InPlayMode::Off);
@@ -2021,7 +2019,7 @@ mod tests {
     }
 
     /// The class of play left to its rule is the lowest: never below a service at the lowest
-    /// itself (`005-ordonnanceur-de-taches/amendements/081-aucun-travail-de-preparation-ne-depend-d-un-fil-plus-bas.md` point 2). Fault planted: every service judged above it.
+    /// itself. Fault planted: every service judged above it.
     #[test]
     fn helpers_are_never_below_a_service_at_the_lowest() {
         for (service, below) in [(ThreadClass::Idle, false), (ThreadClass::Economy, true)] {
@@ -2039,7 +2037,7 @@ mod tests {
     }
 
     /// A birth kept while a place misses is asked again at the end of a run, though new helpers
-    /// live already (`005-ordonnanceur-de-taches/amendements/081-aucun-travail-de-preparation-ne-depend-d-un-fil-plus-bas.md` point 1). Fault planted before it: a helper alive dropped the
+    /// live already. Fault planted before it: a helper alive dropped the
     /// ask, the set left short of a helper.
     #[test]
     fn a_kept_birth_is_asked_while_a_place_misses() {
@@ -2060,7 +2058,7 @@ mod tests {
     }
 
     /// Without a worker of service, a set renewed is still born again: the helper that leaves
-    /// makes it, nobody running above it (`005-ordonnanceur-de-taches/amendements/081-aucun-travail-de-preparation-ne-depend-d-un-fil-plus-bas.md` point 1, `005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md` point 7). Fault
+    /// makes it, nobody running above it. Fault
     /// planted: the ask kept for a worker of service that never comes.
     #[test]
     fn a_renewed_set_without_service_is_born_again() {
@@ -2087,7 +2085,7 @@ mod tests {
 
     /// A set of the lowest class renewed to a higher one: its old helpers held off the cores as
     /// a loaded machine would, then let go, the new helpers take the class asked and are born off
-    /// the old ones (`005-ordonnanceur-de-taches/amendements/081-aucun-travail-de-preparation-ne-depend-d-un-fil-plus-bas.md` point 1). The classes are answered by the test, not posed on the
+    /// the old ones. The classes are answered by the test, not posed on the
     /// threads. Fault planted: the helper that left made the new set itself.
     #[test]
     fn a_lowest_set_renewed_takes_its_class_off_its_old_helpers() {
@@ -2153,7 +2151,7 @@ mod tests {
     }
 
     /// The helpers of a set renewed that leave while a `BIRTH` waits post no other: one task makes
-    /// every place free (`005-ordonnanceur-de-taches/amendements/081-aucun-travail-de-preparation-ne-depend-d-un-fil-plus-bas.md` point 1). Fault planted: one task per helper that left,
+    /// every place free. Fault planted: one task per helper that left,
     /// filling the reserve.
     #[test]
     fn a_renewed_set_posts_one_birth_at_a_time() {
@@ -2212,7 +2210,7 @@ mod tests {
     }
 
     /// One step a person waits for, a waited worker free: the waited worker is woken, and no
-    /// helper (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md`, round 5 point 1). Fault planted: a helper woken beside it for the
+    /// helper (round 5 point 1). Fault planted: a helper woken beside it for the
     /// same step.
     #[test]
     fn one_waited_step_wakes_no_helper() {
@@ -2235,7 +2233,7 @@ mod tests {
     }
 
     /// A set alive already is never born again by a task: a track that stops playing brings back
-    /// the screen of loading, whose set lives (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md`, round 5 point 5). Fault planted: a
+    /// the screen of loading, whose set lives (round 5 point 5). Fault planted: a
     /// task posted at every change of the tracks.
     #[test]
     fn a_living_set_asks_no_birth() {
@@ -2255,7 +2253,7 @@ mod tests {
     }
 
     /// Without a worker of service, no task of birth is posted — a frame worker would run it —:
-    /// the ask is kept (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md`, round 5 point 5). Fault planted: the task posted all the
+    /// the ask is kept (round 5 point 5). Fault planted: the task posted all the
     /// same.
     #[test]
     fn no_birth_is_posted_without_a_worker_of_service() {
@@ -2271,7 +2269,7 @@ mod tests {
     }
 
     /// A birth refused — the reserve full — is kept and posted again at the close of the next
-    /// run of a frame band: the set of play is born (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md`, round 5 point 5). Fault
+    /// run of a frame band: the set of play is born (round 5 point 5). Fault
     /// planted: the refusal forgotten, the set never born before the next opening.
     #[test]
     fn a_refused_birth_is_posted_at_the_end_of_the_next_run() {
@@ -2297,7 +2295,7 @@ mod tests {
     }
 
     /// `task.preparation.status` says where the mode of play comes from: the default of the
-    /// platform, or a setting a source wrote (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 8, `005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md` round 4 M4).
+    /// platform, or a setting a source wrote (round 4 M4).
     /// Fault planted: the mode said without its source, `platform_default` given whatever wrote it.
     #[test]
     fn the_status_says_the_source_of_the_mode_of_play() {
@@ -2338,7 +2336,7 @@ mod tests {
     }
 
     /// A track that plays makes the set of play born on a thread of service, never on the
-    /// calling thread — the conductor's (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md`, round 4 M5). Fault planted before it: the
+    /// calling thread — the conductor's (round 4 M5). Fault planted before it: the
     /// set was born on the caller.
     #[test]
     fn a_playing_track_makes_its_helpers_off_the_caller() {

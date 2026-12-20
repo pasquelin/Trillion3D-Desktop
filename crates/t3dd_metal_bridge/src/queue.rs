@@ -387,8 +387,7 @@ pub(crate) struct MarkTable {
     marks: Box<[FeedbackMark]>,
     /// The floor of the returns: the highest value whose submission Metal is done with, raised by
     /// the feedback of the last commit of each submission (`fetch_max`, `SeqCst`), and by it
-    /// alone. Under Metal 4, the queue reaches a value for the layer only once this floor does
-    /// (`010-carte-graphique/amendements/027-la-surface-et-la-premiere-fenetre-de-metal-l1-coupure.md` line 6).
+    /// alone. Under Metal 4, the queue reaches a value for the layer only once this floor does.
     floor: AtomicU64,
     /// The value the watcher of the realization awaits at a return: the lowest its event reached
     /// and its floor not yet; `NOTHING_AWAITED` when nothing waits. Written by that watcher alone,

@@ -29,7 +29,7 @@ public-deps = ["t3dd_gpu_words", "t3dd_base", "t3dd_collections", "t3dd_settings
 # compiles everywhere and serves the tests (those of this crate always have it) and the
 # integration on a machine without a graphics card; a shipped game never takes it, and without
 # this option its code is not compiled. It verifies the seal of the shaders as the boundaries do
-# (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md `010-carte-graphique/amendements/066-ce-que-shaders-et-pipelines-md-demande-a-la-couche-gpu-g-s1.md` line 9), by `ed25519-compact`, which only it takes.
+# (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md), by `ed25519-compact`, which only it takes.
 reference-backend = ["dep:ed25519-compact"]
 # The conformance suite (`t3dd_gpu::conformance`): the same tapes played on a realization and on
 # the reference backend, their results compared by footprint. Only the tests of the
@@ -40,12 +40,12 @@ conformance = ["reference-backend"]
 # (`test_images`, under `cfg(any(test, feature = "test-support"))`, exception (4) of
 # docs/regles/07-conventions-rust.md, for the profile `bridge-alloc`), the levers of the
 # tests of the reference backend, the device and the surface of a test of a window, and the bound
-# of a wait a test hands to the card (`test_support::TEST_DEVICE_WAIT_LIMIT`, `010-carte-graphique/amendements/072-la-borne-d-une-attente-qu-un-essai-passe-a-la-carte-ecrite.md`),
+# of a wait a test hands to the card (`test_support::TEST_DEVICE_WAIT_LIMIT`),
 # under the two barriers of the rule. Asked only by a `[dev-dependencies]`.
 test-support = []
 
 [dependencies]
-# The words the layer shares with its boundaries, written once (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md `010-carte-graphique/amendements/067-les-mots-du-gpu-ecrits-une-fois-la-crate-t3dd-gpu-words.md`).
+# The words the layer shares with its boundaries, written once (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md).
 t3dd_gpu_words = { path = "../t3dd_gpu_words" }
 # The handles, the codes of the refusals, the profile of the host.
 t3dd_base = { path = "../t3dd_base" }
@@ -93,7 +93,7 @@ atomic_refcell = { workspace = true }
 # public signature.
 png = { workspace = true }
 # The signature of the table of a package of shaders the reference backend verifies, as the
-# boundaries do (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md `010-carte-graphique/amendements/066-ce-que-shaders-et-pipelines-md-demande-a-la-couche-gpu-g-s1.md` line 9): without option, so without `getrandom`;
+# boundaries do (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md): without option, so without `getrandom`;
 # in no public signature; under the option `reference-backend` alone.
 ed25519-compact = { workspace = true, optional = true }
 # The handles of a window and of its display, which the window a surface owns gives
@@ -126,7 +126,7 @@ allocation-counter = { workspace = true }
 # The reference backend of the tests of the crate, compiled without its option: the seal it checks.
 ed25519-compact = { workspace = true }
 # The writer of the signed table, for the packages the tests of the reference verify
-# (docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md `010-carte-graphique/amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md`): never in the shipped crate.
+# (docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md): never in the shipped crate.
 t3dd_gpu_words = { path = "../t3dd_gpu_words", features = ["write"] }
 t3dd_alloc = { path = "../t3dd_alloc", features = ["counting"] }
 

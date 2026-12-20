@@ -4,7 +4,7 @@
 //! folder, its gate filled and emptied by the creations of the layer; the shapes of the render
 //! graph played by a module of the tests that posts in the same depot.
 //!
-//! - core decision 090: `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/088-la-fenetre-de-chargement-de-la-facade-toolruns-et-programs.md`
+//! - core decision 090:
 //! - spec 334: `docs/specs/P3-rendu-3d-editeur-et-personnages/334-modules-porte-de-chargement/001-modules-porte-de-chargement.md`
 
 use core::any::Any;

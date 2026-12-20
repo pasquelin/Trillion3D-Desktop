@@ -184,8 +184,7 @@ struct Hosted {
     /// The life whose due given already passed was said in the journal: once per life.
     past_due_said: u32,
     /// Whether the end of a life left a case of its works of the background that a list or a
-    /// cancel held: the ends of every life but the living one are tried again at the next pass
-    /// (`001-socle-du-moteur-et-reglages/amendements/086-les-choix-du-lot-core-travail-de-fond-une-etagere-reservee.md` point 3).
+    /// cancel held: the ends of every life but the living one are tried again at the next pass.
     works_left: bool,
 }
 
@@ -241,7 +240,7 @@ pub struct ModuleHost {
     built_authority: Option<AuthorityCheck>,
     in_force_set: Vec<bool>,
     /// The identity of the last recipe built, beside its generation, set and mode: only its
-    /// graphs make them those in force (`001-socle-du-moteur-et-reglages/amendements/049-le-nud-s3-et-la-facade-pour-les-valeurs-qui-attendent.md`).
+    /// graphs make them those in force.
     built_id: RecipeId,
     in_flight: Option<RecipeId>,
     /// A `Reloaded` was said at the last pass of node S3 (`graph_reload`): the ends of the waits

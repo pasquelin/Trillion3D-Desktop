@@ -1,6 +1,6 @@
 //! The encoding of the passes of drawing and of compute from the tapes
 //! (`005-gpu-files-compteurs-coupures-de-sync.md` §3.9 "Ce que l'encodage vérifie en plus";
-//! `009-gpu-lectures-gpu-vers-processeur-ex.md` §3.15; `010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8
+//! `009-gpu-lectures-gpu-vers-processeur-ex.md` §3.15
 //! (a) and (b); spec `331-carte-graphique-metal-dessin-et-calcul` points 7 to 10): the render pass
 //! with its targets and its depth, the pose of a pipeline and of its state of depth, the pushed
 //! data, the draw, the indirect draw of one draw, the dispatch, direct and indirect; and the test
@@ -327,7 +327,7 @@ impl MetalDevice {
     /// Begins the encoding of `tape`: its declaration read into `room`, each resource gone left out
     /// (a command that names it is skipped by its handle first); given to the boundary just before
     /// its pass of drawing or of compute opens. The room holds the accesses of the declared entry
-    /// of a list (`010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` line 8), the place the passes of a list share: one pass
+    /// of a list, the place the passes of a list share: one pass
     /// may take it whole. It never grows: a live resource found past it refuses the whole tape
     /// (`gpu.table_full`, naming `gpu.validate.declared_per_pass`), each command skipped and
     /// counted, no access left out of the test, as the reference refuses it (spec
@@ -480,9 +480,9 @@ impl MetalDevice {
             }
             // The ranges of timing are carried by the tape since `gpu-L7`; their native encoding
             // is `metal-L2`'s: until then they are passed, counted, and the image has no time of
-            // the card (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (e)).
+            // the card.
             Opcode::BeginTiming | Opcode::EndTiming => Ok(()),
-            // The draws this lot does not encode (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 9):
+            // The draws this lot does not encode:
             // their pipeline first, as the reference checks it, then their path.
             Opcode::DrawIndirect | Opcode::DrawMesh | Opcode::DrawMeshIndirect => {
                 state.posed_for_draw()?;

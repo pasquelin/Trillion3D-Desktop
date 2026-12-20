@@ -790,8 +790,7 @@ impl ShaderSystem {
         self.gate.clone()
     }
 
-    /// Whether `device` is the device the module serves, by its number (row 4 of
-    /// `010-carte-graphique/010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md`):
+    /// Whether `device` is the device the module serves, by its number (row 4 of):
     /// set by the first point of service or the first request that reaches one; one
     /// device at a time until several GPUs are served (lot `gpu-L9`).
     pub(crate) fn serves(&self, device: DeviceId) -> bool {
@@ -1805,8 +1804,8 @@ impl ShaderSystem {
         })
     }
 
-    /// Takes the end of the loading of the layer (row 3 of
-    /// `010-carte-graphique/010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md`), said by the module `gpu`
+    /// Takes the end of the loading of the layer (row 3 of),
+    ///said by the module `gpu`
     /// at the first closing of the window of loading (`GpuDevice::mark_loading_done`): the module
     /// holds none of its own, so that the two never differ. At the point of service.
     pub(crate) fn follow_loading(&mut self, device: &GpuDevice) {
@@ -2609,8 +2608,8 @@ impl ShaderSystem {
     }
 
     /// One point of service: reads the ends of the creations that `ended` names (the layer gives
-    /// them at each end, row 1 of
-    /// `010-carte-graphique/010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md`), or of every creation in flight
+    /// them at each end, row 1 of),
+    ///or of every creation in flight
     /// when
     /// `reread` (ends lost to a full ring, or the first watch of the device); gives back to the
     /// layer the pipelines forgotten that wait to be; hands the gate as many creations from its

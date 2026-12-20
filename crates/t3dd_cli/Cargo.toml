@@ -60,7 +60,7 @@ t3dd_engine = { path = "../t3dd_engine", features = ["federation", "test-support
 t3dd_command = { path = "../t3dd_command", features = ["federation", "test-support"] }
 
 # The stop signals of the system, read beside those the facade reads, so that the tool closes its
-# gates and stops the trees of its federated calls before it ends (`001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md` point 14).
+# gates and stops the trees of its federated calls before it ends.
 [target.'cfg(unix)'.dependencies]
 signal-hook = { workspace = true }
 # The group of a host launched through a launcher (`cargo run`): read to recognise the host

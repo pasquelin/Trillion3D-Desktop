@@ -1,6 +1,6 @@
 // A kernel that reads a texture and writes what it read into a buffer, both named by their cases
 // in the table of resources: the test shader of a compute that reads what a render pass wrote
-// (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (d), `010-carte-graphique/amendements/028-le-second-temps-de-metal-l1-une-part-partagee.md` line 4, case (f);
+// (case (f);
 // granted by the maintainer on 2026-12-18). The case of a view of a texture holds the identifier of
 // the texture, that of a view of a buffer the address of the buffer on the GPU
 // (`002-gpu-architecture.md` §3.7).

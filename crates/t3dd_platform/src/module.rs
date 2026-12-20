@@ -1,12 +1,12 @@
 //! The module `window`: what makes the windows a feature a project chooses (§3.3). It declares
 //! its settings, its commands, its events, its codes and its facts, and takes the ring of the
 //! window the module `input` offers (amendment 7 point 1). Its preparation, off the frame and
-//! never on the main thread (`001-socle-du-moteur-et-reglages/amendements/044-la-remise-du-fil-principal-la-porte-le-fil-du-conducteur.md` point 10 (b)), finds the door of the main
+//! never on the main thread, finds the door of the main
 //! thread the facade published, reserves the table, the queue and the displays, takes the ring,
 //! and gives the door a loop: on the main thread, that loop attaches the thread in the role
 //! `Main`, makes the realisation of the system there, and runs until it is asked to leave.
 //!
-//! **One loop per engine** (`011-affichage-a-l-ecran-et-latence/amendements/022-ce-que-le-code-de-fenetre-l1-a-demande-et-que-le-design.md`): the door passes one loop. A module
+//! **One loop per engine**: the door passes one loop. A module
 //! switched off then on again, or started again by a setting that reloads it, does not give the
 //! door a second loop: its preparation hands the state of its new life (its table, its ring of
 //! the window, its settings) to the loop already running, by the link the host keeps for it
@@ -301,7 +301,7 @@ impl WindowModule {
 /// and without a window, asleep in the loop of the system until a next life or a request to
 /// leave wakes it, and attaches by the first next life that lives. Another refusal is a fault: at
 /// the start the loop does not start; at a next life, that life serves nothing, the clients
-/// refuse at once, and the loop leaves on it (`011-affichage-a-l-ecran-et-latence/amendements/027-la-boucle-des-fenetres-s-attache-a-la-premiere-vie-qui-vit.md`). A
+/// refuse at once, and the loop leaves on it. A
 /// loop that leaves drops the lives left in its link.
 struct PumpLoop {
     life: LifeState,
@@ -324,8 +324,8 @@ impl MainThreadLoop for PumpLoop {
         }
         // A loop that cannot start is a loop that left on a fault: the clients refuse then. A
         // life ended before the loop ran attaches nothing: the loop runs without a window, asleep
-        // in the loop of the system, and attaches by the next life it is handed
-        // (`011-affichage-a-l-ecran-et-latence/amendements/027-la-boucle-des-fenetres-s-attache-a-la-premiere-vie-qui-vit.md`). The settings of the life were applied by
+        // in the loop of the system, and attaches by the next life it is handed.
+        //The settings of the life were applied by
         // its preparation, and since by their changes.
         let started = life.attach_main_thread().and_then(|attached| {
             let backend = make_backend()?;
@@ -470,7 +470,7 @@ impl RunningModule for Running {
 
     fn stop(self: Box<Self>, context: &mut StopContext<'_>) {
         // The loop closes every window at its next turn, surfaces first; the stop never waits for
-        // it (`001-socle-du-moteur-et-reglages/amendements/044-la-remise-du-fil-principal-la-porte-le-fil-du-conducteur.md` point 10 (c)).
+        // it.
         self.client.shared.ask_close_all();
         context.remove_resource(STATE_RESOURCE);
     }

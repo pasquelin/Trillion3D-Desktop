@@ -9,7 +9,7 @@
 //! view received); moved to a thread of presentation, which reconfigures it `opaque = false` and
 //! presents, by a copy, an image whose four corners are transparent, for a few seconds. The test
 //! passes when the surface is made on the view of winit, reconfigured, and every image is
-//! presented. **What it shows is looked at by hand** (`010-carte-graphique/amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md` line 213): the four
+//! presented. **What it shows is looked at by hand**: the four
 //! corners of the window show what lies behind it; opaque corners stop the lot.
 //!
 //! It opens a window: it runs only when asked, by `T3DD_WINDOW_LOOP_TESTS=1`, on a machine with a

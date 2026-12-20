@@ -504,7 +504,7 @@ pub(crate) fn describe(
             reason: NO_CACHES,
         });
         // No shared cache told, several memory nodes: a domain of each node, as under
-        // Windows (`005-ordonnanceur-de-taches/amendements/004-ce-que-la-conformite-de-l1-a-trouve.md`, point 6).
+        // Windows.
         if !nodes.is_empty() {
             super::push_cut_by_node(&mut domains, &online_set, None, node_of);
         }
@@ -661,8 +661,8 @@ pub(crate) fn quota_under(
     }
 }
 
-/// The units the cpuset of the process's control groups `groups` gives it (`005-ordonnanceur-de-taches/amendements/003-ce-que-le-lot-l1-a-trouve.md`,
-/// point 13): `cpuset.cpus.effective` under version 2, `cpuset.effective_cpus` or else
+/// The units the cpuset of the process's control groups `groups` gives it:
+/// `cpuset.cpus.effective` under version 2, `cpuset.effective_cpus` or else
 /// `cpuset.cpus` under version 1, the tightest of the group and of those above it (their
 /// intersection), each folder proven the process's by `own`. `None` when no group gives one,
 /// or none is proven: the mask of the main thread, which the kernel keeps within the cpuset,
@@ -700,7 +700,7 @@ pub(crate) fn cpuset_under(
     units
 }
 
-/// The units the process may use (`005-ordonnanceur-de-taches/amendements/003-ce-que-le-lot-l1-a-trouve.md`, point 13): the mask of its main thread (no
+/// The units the process may use: the mask of its main thread (no
 /// mask holds for a whole process under Linux: a mask posed by `taskset` on one thread only
 /// is seen for that thread only) crossed with the cpuset of its control groups, which bounds
 /// the process for real; either alone when the other is missing, the mask alone when the two
@@ -720,12 +720,12 @@ pub(crate) fn permitted_mask(
     }
 }
 
-/// The profile that says the low power mode (`005-ordonnanceur-de-taches/amendements/003-ce-que-le-lot-l1-a-trouve.md`, points 6 and 14).
+/// The profile that says the low power mode.
 #[cfg(any(target_os = "linux", test))]
 const LOW_POWER_PROFILE: &str = "low-power";
 
 /// The profiles that say the low power mode only on a machine that does not offer
-/// `low-power` (`005-ordonnanceur-de-taches/amendements/003-ce-que-le-lot-l1-a-trouve.md`, point 14): a laptop that offers only `quiet` or `cool` saves its
+/// `low-power`: a laptop that offers only `quiet` or `cool` saves its
 /// energy there; one that offers `low-power` too names by them a noise or a heat the user
 /// chose.
 #[cfg(any(target_os = "linux", test))]
@@ -750,8 +750,7 @@ pub(crate) fn low_power_of_profile(profile: &str, choices: Option<&str>) -> bool
 }
 
 /// The state of the turbo, as the files of the kernel give it, a file absent counting as a
-/// value: a change of the turbo changes the highest frequencies, so the levels (`005-ordonnanceur-de-taches/amendements/003-ce-que-le-lot-l1-a-trouve.md`,
-/// point 15).
+/// value: a change of the turbo changes the highest frequencies, so the levels.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TurboState {
     /// `intel_pstate/no_turbo`.
@@ -1065,7 +1064,7 @@ fn bounded(
     description
 }
 
-/// Reads the topology from `files` (`005-ordonnanceur-de-taches/amendements/003-ce-que-le-lot-l1-a-trouve.md`, point 15): the online list, the turbo, the
+/// Reads the topology from `files`: the online list, the turbo, the
 /// mask and the quota every time; when they, the line and the page are those of the last
 /// topology and the reader `kept` it, `Unchanged`, nothing rebuilt; the structure read again
 /// only when the online list, the turbo or `same_level_ratio` changed.
@@ -2124,7 +2123,7 @@ mod tests {
 
     #[test]
     fn without_a_shared_cache_each_memory_node_is_a_domain() {
-        // No cache told, two memory nodes: a domain of each node (`005-ordonnanceur-de-taches/amendements/004-ce-que-la-conformite-de-l1-a-trouve.md`, point 6).
+        // No cache told, two memory nodes: a domain of each node.
         let tree = crate::fixture::Tree::new("no_caches");
         write_socket(&tree, &["0-3", "4-7"], false);
         let sample = sample_of(&tree, "0-7".to_owned());

@@ -3,7 +3,7 @@
 //! reaches its value wakes it, its bell rings, or the deadline passes.
 //!
 //! A cut and a wake are marks the wait reads before each sleep and after each end of one: each
-//! is posed, then the bell of the watcher rung (`010-carte-graphique/amendements/020-le-second-temps-de-metal-l1-reserves-d-image-copies-reveil.md` line 6), which
+//! is posed, then the bell of the watcher rung, which
 //! ends the sleep of the watch thread at once. In the fallback by slices
 //! (`gpu.watch.metal_mode = slices`), the wait sleeps on the oldest queue by slices of
 //! `gpu.watch.metal_slice_us`, which nothing cuts, and reads the marks between them.
@@ -43,13 +43,13 @@ pub(crate) struct Watch {
     slice_us: AtomicU64,
     /// The wait of the closing, `gpu.device.close_wait_ms`, in microseconds, read at the opening
     /// (it takes effect at the next opening): no slice is longer, so that the slice in progress at
-    /// a stop ends before the deadline of the closing (`010-carte-graphique/amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md` line 221).
+    /// a stop ends before the deadline of the closing.
     close_wait_us: u64,
     /// The turns of the loops of the waits, for the tests.
     #[cfg(test)]
     pub(crate) turns: AtomicU64,
     /// For the tests: the floor of the returns read by the wait is brought under this value,
-    /// holding a return back (`u64::MAX`: nothing held; `010-carte-graphique/amendements/028-le-second-temps-de-metal-l1-une-part-partagee.md` line 2).
+    /// holding a return back (`u64::MAX`: nothing held).
     #[cfg(test)]
     floor_hold: AtomicU64,
     /// For the tests: the last value the wait gave as awaited at a return (`NOTHING_ARMED` at
@@ -139,8 +139,8 @@ impl Watch {
         let Some(watcher) = self.watcher.pop() else {
             return WaitOutcome::Woken;
         };
-        // The first sleep makes its thread the one the notifications wake (`docs/design/gpu.md`
-        // `010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md` line 10 (c)). A wait from another thread later reads the values reached,
+        // The first sleep makes its thread the one the notifications wake (`docs/design/gpu.md`).
+        //A wait from another thread later reads the values reached,
         // may arm a notification and lower `armed` to its value, then is refused at its sleep by
         // the boundary and sent back to its loop as a wake: its notification wakes the bound
         // thread, at worst once more than it needed.
@@ -153,7 +153,7 @@ impl Watch {
     /// The body of `wait_any`, with the watcher held. A value the event of its queue reached
     /// before Metal returned its commit (Metal 4) is neither armed again on the event nor awaited
     /// by slices: the wait notes it as the value awaited at a return, reads the floor again, and
-    /// sleeps on its bell, which that return rings (`010-carte-graphique/amendements/027-la-surface-et-la-premiere-fenetre-de-metal-l1-coupure.md` line 6).
+    /// sleeps on its bell, which that return rings.
     fn wait_with(
         &self,
         device: &MetalDevice,
@@ -292,7 +292,7 @@ impl Watch {
         left: Duration,
     ) -> Result<(), bridge::BridgeError> {
         // Never longer than the wait of the closing: the slice in progress at a stop ends before
-        // its deadline (`010-carte-graphique/amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md` line 221).
+        // its deadline.
         let slice = Duration::from_micros(self.slice_us().min(self.close_wait_us)).min(left);
         match oldest {
             Some((queue, value)) => watcher.wait_slice(queue, value, slice).map(|_| ()),

@@ -1,5 +1,5 @@
 //! The whole tree of a call stopped: cancelled, past its deadline, ended with a grandchild alive;
-//! the last signal before the reaping, never after (`001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md`, points 5 and 7).
+//! the last signal before the reaping, never after.
 
 use std::time::Duration;
 

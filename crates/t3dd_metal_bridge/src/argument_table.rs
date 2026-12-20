@@ -1,5 +1,5 @@
 //! The three addresses a shader reads, posed by the boundary at each pass of render or of compute
-//! (`docs/design/gpu.md` §3.7; P19, P138 of the audit, P179 held by the mark P173; `010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md`
+//! (`docs/design/gpu.md` §3.7; P19, P138 of the audit, P179 held by the mark P173
 //! lines 3 (c) and 10 (a)).
 //!
 //! A shader of the engine sees three buffers, at three bindings fixed by the form of the shaders:
@@ -20,8 +20,7 @@
 //! - **Metal 3**: the same three buffers, bound on the encoder at the same indices (the table of
 //!   resources is an argument buffer of the second tier of the same form, the floor of the
 //!   systems). The push data is bound by its address in the upload ring, as under Metal 4, never
-//!   copied inline: the boundary never reads on the processor bytes a recorder may still write
-//!   (`010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md` line 4).
+//!   copied inline: the boundary never reads on the processor bytes a recorder may still write.
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;

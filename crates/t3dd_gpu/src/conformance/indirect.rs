@@ -187,7 +187,7 @@ const CUT_SHORT: u64 = DRAW_ARGS_BYTES - size_of::<u32>() as u64;
 /// without the use `INDIRECT`.
 const REFUSED_DRAWS: u32 = 3;
 
-/// `one_indirect_draw_reads_its_arguments` (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (b); spec
+/// `one_indirect_draw_reads_its_arguments` (spec
 /// `331-carte-graphique-metal-dessin-et-calcul` point 13): the arguments of two draws uploaded and
 /// copied into a buffer of the use `INDIRECT`, then, after a cut, a render pass that poses the
 /// pipeline of the triangle of the sealed test shaders and draws each by `draw_one_indirect`, in

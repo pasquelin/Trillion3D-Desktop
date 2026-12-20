@@ -1,4 +1,4 @@
-//! The form of a pipeline (`docs/design/gpu.md` §3.14, `010-carte-graphique/amendements/066-ce-que-shaders-et-pipelines-md-demande-a-la-couche-gpu-g-s1.md` lines 2 and 3; the content
+//! The form of a pipeline (`docs/design/gpu.md` §3.14; the content
 //! asked by `docs/design/shaders-et-pipelines.md` §3.4): what the module `shader` fills from a
 //! recipe and the values of its axes, and what the layer gives a realization to make the native
 //! object. Each stage is a sealed artifact: its bytes, the package whose signed table the
@@ -18,8 +18,8 @@ use std::sync::Arc;
 use t3dd_alloc::MemoryAccount;
 use t3dd_collections::{ContentHash, NameId};
 // The comparisons and the actions of a stencil, and the bytes of the signature of a package of
-// shaders, are words the boundaries say too, written once in `t3dd_gpu_words`
-// (`010-carte-graphique/amendements/071-le-sceau-des-shaders-le-mot-des-attaches-d-une-passe.md` lines 1 and 4); the description names them here.
+// shaders, are words the boundaries say too, written once in `t3dd_gpu_words`;
+//the description names them here.
 use t3dd_gpu_words::{BlendState, GROUP_AXES, PathSet, PrimitiveKind, TextureFormat};
 pub use t3dd_gpu_words::{CompareOp, SIGNATURE_BYTES, StencilOp};
 
@@ -29,8 +29,8 @@ use crate::model::path::Technique;
 
 /// Fixed (structure): the most targets of color the shape of a pipeline holds: Direct3D 12 writes
 /// 8 (`D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT`), Metal 8 (*Metal Feature Set Tables*), and
-/// Vulkan reads `maxColorAttachments`, of which the specification asks 4 at least
-/// (`010-carte-graphique/amendements/066-ce-que-shaders-et-pipelines-md-demande-a-la-couche-gpu-g-s1.md` line 2 (b)). A device that carries fewer is compared with
+/// Vulkan reads `maxColorAttachments`, of which the specification asks 4 at least.
+///A device that carries fewer is compared with
 /// its own count (`GpuLimits::color_targets`).
 pub const TARGET_SHAPE_COLORS: usize = 8;
 
@@ -468,7 +468,7 @@ pub struct PipelineFallbacks {
     pub neutral: Option<PipelineId>,
 }
 
-/// The description of a pipeline (`010-carte-graphique/amendements/066-ce-que-shaders-et-pipelines-md-demande-a-la-couche-gpu-g-s1.md` line 2 (a)).
+/// The description of a pipeline.
 #[derive(Clone, Debug)]
 pub struct PipelineDesc<'p> {
     /// Its name, for the tools.

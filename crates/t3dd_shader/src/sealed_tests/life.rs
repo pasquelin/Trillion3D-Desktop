@@ -1,4 +1,4 @@
-//! The sealed tests of what the module takes of the layer by `010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md` (lot
+//! The sealed tests of what the module takes of the layer by (lot
 //! `gpu-pipelines-vie`): the gate opened by the ends of the creations the layer gives, never by a
 //! reading of every creation in flight, a creation refused by a full table waiting for a place; the
 //! pipelines no content asks given back by `shader.trim`, and those of a package unloaded, once a
@@ -16,7 +16,7 @@ use crate::error::ShaderError;
 use crate::recipe::{AxisValues, Need, OwnerKey, PipelineQuality};
 use crate::system::ShaderSystem;
 
-/// `shader_gate_opens_without_polling` (`010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md` line 1, `shaders-et-pipelines.md` amendment
+/// `shader_gate_opens_without_polling` (`shaders-et-pipelines.md` amendment
 /// 3 point 15): the gate opens on the ends the layer gives, one at a time as `in_flight` allows;
 /// a point of service given no end reads no creation, so that a creation ended but not told
 /// leaves the gate as it is. Fault seen failing: a point of service that reads every creation in
@@ -228,7 +228,7 @@ fn a_table_smaller_than_the_inventory_ends_the_loading() {
     });
 }
 
-/// `trim_gives_back_unowned_pipelines` (`010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md` line 2, `shaders-et-pipelines.md` amendment
+/// `trim_gives_back_unowned_pipelines` (`shaders-et-pipelines.md` amendment
 /// 4): `shader.trim` forgets the specialized pipelines no owner asks and no entry of a loaded
 /// inventory names; an owned one, one the inventory prepared, and the fallbacks of a loaded recipe
 /// stay. A pipeline forgotten stays with the layer, drawn, until a table that no longer names it
@@ -300,7 +300,7 @@ fn trim_gives_back_unowned_pipelines() {
 }
 
 /// A pipeline forgotten that a pipeline held still falls back on waits without a due of service
-/// (`010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md`: never a period); the layer wakes the watchers of the ends as it takes a
+/// (: never a period); the layer wakes the watchers of the ends as it takes a
 /// pipeline back, and the next point of service gives the fallback back. Fault seen failing: a
 /// wake every `shader.prepare.retry_ms` for the whole session while the fallback is held.
 #[test]
@@ -383,7 +383,7 @@ fn second_package(shaders: &super::TestShaders) -> t3dd_shader_package::PackageB
 }
 
 /// A pipeline given back by the module whose creation had failed frees its place at once
-/// (`010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md` line 2, no native object): a package unloaded during the loading, on a
+/// (no native object): a package unloaded during the loading, on a
 /// table full, makes the creations waiting for a place asked again in the same point of service,
 /// never failed. Fault seen failing: the wait noted before taken for the answer of the layer, and
 /// every entry of the gate failed while a place was free.

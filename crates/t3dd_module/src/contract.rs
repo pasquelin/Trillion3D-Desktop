@@ -13,9 +13,9 @@
 //!   world what `prepare` built, and writes its own `StartOutput`.
 //! - `trim`, `settings_changed`, `facts_changed`, `serve` and `stop` run in the service lot
 //!   too, on what the module owns; so does `settings_waiting`, which a module whose settings
-//!   take effect at the reload of one of its resources implements (`docs/design/core.md`
-//!   `001-socle-du-moteur-et-reglages/amendements/050-un-module-dit-qu-une-de-ses-ressources-est-rechargee.md`), and `background_done`, which takes back a work of the background the module
-//!   posted (`ModuleOpener::spawn_background`, `001-socle-du-moteur-et-reglages/amendements/084-un-module-pose-un-travail-de-fond-en-boite-sa-fin-redemande.md`).
+//!   take effect at the reload of one of its resources implements (`docs/design/core.md`),
+//! and `background_done`, which takes back a work of the background the module
+//!   posted (`ModuleOpener::spawn_background`).
 //!
 //! What a module opens of the scheduler goes through its `ModuleOpener`, and the facts it
 //! gives through its `FactOutbox`: both given at its preparation, kept by the module, used
@@ -227,8 +227,8 @@ pub trait RunningModule: Send {
         let _ = (changed, facts, ctx);
     }
 
-    /// A work of the background it posted ended (`ModuleOpener::spawn_background`,
-    /// `001-socle-du-moteur-et-reglages/amendements/084-un-module-pose-un-travail-de-fond-en-boite-sa-fin-redemande.md`): called at node S3 of the main track, before its
+    /// A work of the background it posted ended (`ModuleOpener::spawn_background`):
+    ///called at node S3 of the main track, before its
     /// `serve`, once per end, for the life that posted it. `Finished` gives the work back, its
     /// result in it — taken back in its own type by `Box<dyn Any>` and `downcast` —;
     /// `Cancelled` gives back what it holds; `Interrupted` gives nothing. Everything a work may

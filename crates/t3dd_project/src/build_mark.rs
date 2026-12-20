@@ -25,8 +25,7 @@ use crate::codes;
 use crate::error::{fail, io_failed, text};
 use t3dd_base::ShippedOutput;
 
-// The longest a mark may be (the limit of its format), declared with the setting it bounds
-// (`001-socle-du-moteur-et-reglages/amendements/071-les-reglages-project-declares-dans-une-crate-qu-un-hote-lie.md`, point 3).
+// The longest a mark may be (the limit of its format), declared with the setting it bounds.
 use t3dd_project_settings::BUILD_MARK_MOST_BYTES;
 // The least block a binary is read by, which the tests of the reads by blocks start from.
 #[cfg(test)]
@@ -42,7 +41,7 @@ pub const MULTIPLAYER_OPTIONS: [&str; 3] = ["rollback", "paired-tracks", "replic
 
 /// The option of a crate that puts the explanations of the commands in a build: the level
 /// "texts" of the reflection, and the option of a crate that turns it on
-/// (docs/design/core.md §3.2, `001-socle-du-moteur-et-reglages/amendements/023-l-audit-tout-est-reglable-du-socle-et-du-projet.md`, point 16).
+/// (docs/design/core.md §3.2).
 pub(crate) const DESCRIPTIONS_OPTION: &str = "descriptions";
 
 /// The crate whose option [`DESCRIPTIONS_OPTION`] says whether the explanations of the

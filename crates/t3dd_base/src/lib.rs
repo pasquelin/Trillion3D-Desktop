@@ -6,7 +6,7 @@
 //! the standard library through poison (`sync`).
 //!
 //! Work package P1. Design: `docs/design/core.md` (§3.3, §3.12, §3.13, §3.16, §4;
-//! `001-socle-du-moteur-et-reglages/amendements/001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible.md`, `001-socle-du-moteur-et-reglages/amendements/002-ce-que-la-compilation-de-core-l1-a-trouve.md` and `007-commandes-et-pilotage/010-commandes-api-publique.md`, §15).
+//! and `007-commandes-et-pilotage/010-commandes-api-publique.md`, §15).
 //!
 //! No dependency of the engine, and a single third-party one, `quanta`, the source of the
 //! stopwatch of one thread (`ThreadStopwatch`, durations only, never leaving its thread)
@@ -44,7 +44,7 @@ mod rate;
 // The locks of the standard library taken through poison, written once (`007-commandes-et-pilotage/010-commandes-api-publique.md`).
 pub mod sync;
 // The aids the tests share: the bound of a wait with the option alone, the others behind the
-// debug assertions too (`001-socle-du-moteur-et-reglages/amendements/067-les-aides-d-essai-du-socle-de-la-facade-et-de-l-hote.md` point 7).
+// debug assertions too.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 mod text;

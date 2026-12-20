@@ -1,14 +1,14 @@
 //! What the tests of this crate and of the crates that run on a machine given rather than read
 //! share, and nothing the crate ships (docs/regles/07-conventions-rust.md, the section on the test
-//! aids shared between crates; `005-ordonnanceur-de-taches/amendements/040-l-audit-du-code-de-t3dd-tasks-et-de-t3dd-topology.md` point 3).
+//! aids shared between crates).
 //!
-//! Exception (1) of the rule, named by `005-ordonnanceur-de-taches/amendements/040-l-audit-du-code-de-t3dd-tasks-et-de-t3dd-topology.md` point 1: the machines given
+//! Exception (1) of the rule, named by: the machines given
 //! here are under `cfg(any(test, feature = "test-support"))` alone, without the barrier of the
 //! debug assertions, because the tests of `t3dd_gpu_metal` build them under the profile
 //! `bridge-alloc`, which turns the debug assertions off to count the allocations. The cores of
-//! the machine given to a test ([`TEST_CORES`], `005-ordonnanceur-de-taches/amendements/080-les-curs-de-la-machine-donnee-aux-essais-ecrits-une-fois.md`) stay behind the
+//! the machine given to a test ([`TEST_CORES`]) stay behind the
 //! two barriers of the rule: no test built under that profile takes them; so does the energy state
-//! a test gives a scheduler ([`energy_state`], `005-ordonnanceur-de-taches/amendements/082-l-etat-d-energie-qu-un-essai-donne-a-l-ordonnanceur-ecrit.md`).
+//! a test gives a scheduler ([`energy_state`]).
 
 use crate::{CpuTopology, LevelDescription, TopologyDescription, TopologyError};
 
@@ -46,7 +46,7 @@ impl CpuTopology {
     }
 }
 
-// Exception (1) of the rule (`005-ordonnanceur-de-taches/amendements/041-la-machine-d-une-rangee-donnee-aux-essais-qui-ne-portent.md`): under the barrier
+// Exception (1) of the rule: under the barrier
 // of the module alone, for the profile `bridge-alloc`, without debug assertions, under which the
 // tests of `t3dd_gpu_metal` call it.
 /// A machine given rather than read: one level of `cores` cores, for a test that cannot carry an
@@ -55,7 +55,7 @@ pub fn one_level_machine(cores: u16) -> CpuTopology {
     levels_machine(&[(ONE_LEVEL_LABEL, cores)])
 }
 
-// Exception (1) of the rule (`005-ordonnanceur-de-taches/amendements/045-les-aides-d-essai-de-l-ordonnanceur-telles-que-le-lot-11.md` point 6): under the barrier
+// Exception (1) of the rule: under the barrier
 // of the module alone, because `one_level_machine`, which the tests of `t3dd_gpu_metal` call under
 // the profile `bridge-alloc`, takes it.
 /// A machine given rather than read: one level per `(label, cores)`, for a test that cannot
@@ -65,14 +65,14 @@ pub fn levels_machine(levels: &[(&str, u16)]) -> CpuTopology {
 }
 
 /// Fixed (structure): the cores of the machine given, rather than read, to the scheduler of a
-/// test (`one_level_machine`, `CpuTopology::given_one_level`): the same machine on every computer
-/// (`005-ordonnanceur-de-taches/amendements/080-les-curs-de-la-machine-donnee-aux-essais-ecrits-une-fois.md`). Behind the two barriers of the rule, not under exception (1):
+/// test (`one_level_machine`, `CpuTopology::given_one_level`): the same machine on every computer.
+///Behind the two barriers of the rule, not under exception (1):
 /// no test built under the profile `bridge-alloc` takes it.
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub const TEST_CORES: u16 = 4;
 
 /// The energy state a test gives a scheduler: not on low power unless `low_power`, at the thermal
-/// level `thermal`, nothing absent (`005-ordonnanceur-de-taches/amendements/082-l-etat-d-energie-qu-un-essai-donne-a-l-ordonnanceur-ecrit.md`). Behind the two barriers of the
+/// level `thermal`, nothing absent. Behind the two barriers of the
 /// rule.
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub fn energy_state(low_power: bool, thermal: crate::ThermalLevel) -> crate::EnergyState {

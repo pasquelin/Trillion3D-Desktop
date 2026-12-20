@@ -148,7 +148,7 @@ impl PresentThread { pub fn spawn(scheduler: &Scheduler, surface: Option<GpuSurf
 pub struct SurfaceLoan { /* one slot per window: the surface moves to the main thread and back; a state word changed only by atomic exchange: home, lent, returned, to_destroy, orphan, none (§3.7); Send */ }
 pub struct PresentHandle;                                      // Send + Sync: push ImageSubmitted, requests, read status
 impl PresentHandle { pub fn image_submitted(&self, notice: ImageSubmitted) -> Result<(), PresentError>; pub fn status(&self) -> PresentStatusView<'_>; }   // never full by construction (§3.12)
-impl PresentHandle { pub fn link_sink(&self) -> DisplayLinkSink; }   // Metal: the present thread to unpark, given to display_link at creation (`010-carte-graphique/amendements/004-deux-defauts-que-le-troisieme-controle-de-presentation.md` line 1); written by presentation-L2
+impl PresentHandle { pub fn link_sink(&self) -> DisplayLinkSink; }   // Metal: the present thread to unpark, given to display_link at creation; written by presentation-L2
 pub struct ImageMarkers { /* fixed record per image; one writer per field, each field stamped with its image; complete when presented or lost */ }
 impl ImageMarkers { pub fn milestone(&self, name: MilestoneId, image: FrameIndex, at: Nanos) -> Result<(), MarkerRefusal>; }   // one atomic write; present.milestone_dropped beyond the per-image bound
 pub enum ImageOutcome { Displayed { at: Nanos, estimated: bool, late_by: Option<NanoDuration> }, Lost(LostReason) }

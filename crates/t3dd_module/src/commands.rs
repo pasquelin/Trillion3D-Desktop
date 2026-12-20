@@ -5,7 +5,7 @@
 //! queue of the host, which node S3 decides at the service point that follows: the event that
 //! answers it says its end, and `module.get_switch_outcome` reads that answer again. The works
 //! of the background the modules posted are listed and cancelled by `module.background.list` and
-//! `module.background.cancel` (`001-socle-du-moteur-et-reglages/amendements/084-un-module-pose-un-travail-de-fond-en-boite-sa-fin-redemande.md` point 9).
+//! `module.background.cancel`.
 
 use std::sync::Arc;
 

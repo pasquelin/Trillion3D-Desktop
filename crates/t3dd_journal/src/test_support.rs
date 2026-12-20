@@ -200,7 +200,7 @@ pub fn count_after(after: u64, channel: Option<&str>, text: &str) -> (usize, Rea
 /// Whether something written waits for a drain the loop at rest must be woken for: a request
 /// for the file, or a ring marked by a record of a thread that runs. A ring whose thread ended
 /// is not counted, whether it still holds records or not: its end alone wakes nothing, and the
-/// ring comes back at the next drain, whatever wakes it (`001-socle-du-moteur-et-reglages/amendements/034-les-cinq-arrets-de-core-l7b-defaut-et-precision.md` point 13), so
+/// ring comes back at the next drain, whatever wakes it, so
 /// that a loop rests with it. A record marks its ring when written, which either wakes the loop
 /// at rest or is seen by the arming of the rest; but a drain that leaves records past its cut
 /// marks the ring again without a wake (`mark_pending`, in the drain of `service`). So an ended
@@ -222,8 +222,8 @@ pub fn ring_thread_of_the_current_thread() -> Option<u32> {
 }
 
 /// Whether the ring of the thread `thread` is marked by the end of that thread and not taken by
-/// a drain yet: it comes back at the next drain, whatever wakes it (`001-socle-du-moteur-et-reglages/amendements/034-les-cinq-arrets-de-core-l7b-defaut-et-precision.md` point
-/// 13). Only that ring is read, so that the end of a thread of another host does not count.
+/// a drain yet: it comes back at the next drain, whatever wakes it.
+/// Only that ring is read, so that the end of a thread of another host does not count.
 pub fn ring_marked_by_its_end(thread: u32) -> bool {
     crate::writer::RINGS
         .iter()

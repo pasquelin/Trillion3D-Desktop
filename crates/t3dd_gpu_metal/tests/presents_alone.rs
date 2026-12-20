@@ -1,5 +1,4 @@
-//! `presents_alone_give_their_reserves_back` on the card (`010-carte-graphique/amendements/027-la-surface-et-la-premiere-fenetre-de-metal-l1-coupure.md` line 3,
-//! `010-carte-graphique/amendements/030-l-essai-presents-alone-give-their-reserves-back-sur-la-carte.md` lines 1 and 5), without the harness: a surface of Metal on a window wants the main
+//! `presents_alone_give_their_reserves_back` on the card, without the harness: a surface of Metal on a window wants the main
 //! thread, so this binary's `main` runs the loop of winit and the test.
 //!
 //! The module `gpu` installed by a host of the modules on the realization of Metal, its background

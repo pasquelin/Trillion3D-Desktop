@@ -10,8 +10,8 @@ use t3dd_base::saturated_u32_of;
 use crate::topology::CpuTopology;
 use crate::units::UnitSet;
 
-/// The values of the rule (§3.3), each a setting of the scheduler (`task.rule.*`,
-/// `005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 4): a rule derived from the facts reads
+/// The values of the rule (§3.3), each a setting of the scheduler (`task.rule.*`):
+///a rule derived from the facts reads
 /// other settings too (`reglages.md` §3.3). This crate keeps none of them: the scheduler
 /// passes those it resolved, and a test passes others to explore a change of the rule.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -396,8 +396,8 @@ mod tests {
         assert_eq!(share_rounded_up(3, 0.0), 0);
         assert_eq!(share_rounded_up(u32::MAX, 2.0), u32::MAX);
         assert_eq!(whole_of(f64::NAN), 0);
-        // A product a hair above a whole number gives that number, both ways (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md`
-        // point 19 (e)): 50 × 0.14 is 7.000000000000001 in reals.
+        // A product a hair above a whole number gives that number, both ways:
+        // 50 × 0.14 is 7.000000000000001 in reals.
         assert_eq!(share_rounded_up(50, 0.14), 7);
         assert_eq!(share_rounded_down(50, 0.14), 7);
         assert_eq!(share_rounded_up(25, 0.28), 7);

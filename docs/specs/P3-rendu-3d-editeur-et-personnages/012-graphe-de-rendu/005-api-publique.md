@@ -14,8 +14,8 @@ pub struct RenderGraphs { /* per device: TransientArena and its generation, Meas
 pub struct RenderOutputId(u32);                                   // with a generation; stale ids refused (render_graph.unknown_output)
 pub struct OutputDesc {
     pub name: NameKey,
-    pub access: ImageAccess,                                       // `010-carte-graphique/amendements/046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image.md`: the gate of the image; never an Arc<GpuDevice>
-    pub tapes: ImageTapesSlot,                                     // `010-carte-graphique/amendements/046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image.md` line 4
+    pub access: ImageAccess,                                       //: the gate of the image; never an Arc<GpuDevice>
+    pub tapes: ImageTapesSlot,                                     //
     pub images_in_flight: u32,
     pub extent: Extent2d,                                          // read each image through OutputExtent
     pub guard_band_permille: u32,                                  // present.reprojection.guard_band_permille when on, else 0
@@ -150,7 +150,7 @@ pub enum RenderGraphError { /* each with its code, render_graph.* */ }
 `FrameTask`, `ExclusiveTask`, `BlockOutput` d'`ordonnanceur.md` ; `ImageAccess`, `ImageTapesSlot`,
 `PassRecorder`, `UploadBytes`, `SyncCut`, `TextureId`, `BufferId`, `PipelineId`, `BindIndex`,
 `BufferRange`, `Extent2d` de `gpu.md` ; `OutputBoard` de `frame.md`. **`present` ne donne jamais
-l'appareil** : il donne sa porte de l'image (`gpu.md` amendement [`046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image.md) ligne 2) ; le module monte la
+l'appareil** : il donne sa porte de l'image ; le module monte la
 référence de l'appareil seulement le temps de créer ses objets, au point de service, et la lâche avant
 d'en sortir.
 

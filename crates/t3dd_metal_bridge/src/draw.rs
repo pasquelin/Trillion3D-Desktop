@@ -1,4 +1,4 @@
-//! The pass of drawing and its commands (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` lines 3 (d) and 4;
+//! The pass of drawing and its commands (
 //! F16a widened, F16b, F16c, F16d, F16v of the audit: P19, P40 to P46, P68, P138, P139, P214,
 //! P215).
 //!
@@ -106,7 +106,7 @@ pub struct DepthAttachmentDesc {
     /// Its value of clearing of the depth.
     pub clear_depth: f32,
     /// Its value of clearing of the stencil: zero while no format the boundary takes has stencil,
-    /// any other refused (`gpu.stencil_or_samples_unsupported`, `010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md` line 7).
+    /// any other refused (`gpu.stencil_or_samples_unsupported`).
     pub clear_stencil: u32,
 }
 
@@ -199,7 +199,7 @@ pub struct PushData {
     pub bytes: u32,
 }
 
-/// What a pass binds besides the addresses the boundary poses itself (§3.7; `010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md` line 4):
+/// What a pass binds besides the addresses the boundary poses itself (§3.7):
 /// the block of push data, if any.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BindAddresses {
@@ -316,7 +316,7 @@ impl Wanted {
 /// is reserved, never written. What the making then costs is the allocator's, and still follows
 /// the size of the table where the allocator writes the block itself: the allocator of the system
 /// of macOS does for a set at the defaults (520 KiB), about 35 µs a set on fresh pages and 4.5 µs
-/// on a warm block taken back (`010-carte-graphique/amendements/069-les-ensembles-de-ressources-declarees-demandes-a-zero.md`, lines 1 and 5).
+/// on a warm block taken back.
 #[derive(Debug, Default)]
 struct DeclaredSet {
     words: Box<[u64]>,
@@ -371,7 +371,7 @@ impl DeclaredSet {
     }
 }
 
-/// The resources a pass declares (§3.9, "Ce que l'encodage vérifie en plus"; `010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md` line
+/// The resources a pass declares (§3.9, "Ce que l'encodage vérifie en plus"
 /// 13): of a declaration, only what the encoding tests is kept, the targets and the buffers of
 /// indirect arguments, as bits of their ranks. Two sets, each made with the parts of a batch, off
 /// the image, at the size of the table of the native objects, never grown: the declaration
@@ -686,7 +686,7 @@ fn metal3_bind_render(
 
 impl NativeBatch {
     /// Declares the resources of the next pass of drawing or of compute this batch opens (§3.9, "Ce
-    /// que l'encodage vérifie en plus"; `010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md` line 13): that pass then refuses a target not
+    /// que l'encodage vérifie en plus"): that pass then refuses a target not
     /// declared written, and a buffer of indirect arguments not declared read
     /// (`gpu.access_undeclared`), before any native call, once the use of what it names is
     /// checked. The same list as the submission declares for that pass. Called during a pass, it
@@ -1311,7 +1311,7 @@ mod tests {
         kernel: NativeSlot,
     }
 
-    /// `drawing_allocates_nothing_once_warm` (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 6; C-2): once the pipelines, the
+    /// `drawing_allocates_nothing_once_warm` (C-2): once the pipelines, the
     /// state and the resources are made and the thread primed, the pass of compute (its opening,
     /// its pipeline, its block of push data, a direct and an indirect dispatch, a cut, its end), the
     /// pass of drawing (its declaration, its opening on a target of color and of depth, its

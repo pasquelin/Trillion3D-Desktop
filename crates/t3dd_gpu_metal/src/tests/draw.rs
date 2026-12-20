@@ -1,5 +1,5 @@
 //! Tests of the drawing and the compute of the realization through the layer (spec
-//! `331-carte-graphique-metal-dessin-et-calcul` point 16; `010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md`
+//! `331-carte-graphique-metal-dessin-et-calcul` point 16
 //! line 8 (c) and (d)): the device, the package of sealed test shaders read through the layer, and
 //! the passes that draw and dispatch, which the sealed tests (`sealed_tests`) share; the check of
 //! the declared accesses of the copies, which needs no shader; and the test of the allocations of
@@ -452,7 +452,7 @@ pub(crate) const fn range(buffer: BufferId, offset: u64, bytes: u64) -> BufferRa
 }
 
 /// `undeclared_direct_access_is_skipped` on Metal (`gpu.md` §3.9, "Ce que l'encodage vérifie en
-/// plus"; `010-carte-graphique/amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md` line 222 (9) (b); `010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (d)), as on
+/// plus" (9) (b)), as on
 /// the reference: a pass that declares a source read and a target written encodes its copy
 /// between them; a copy into a buffer it did not declare, and a fill of the source it declared
 /// read alone, are skipped and said (`gpu.access_undeclared`, naming the resource), nothing
@@ -694,7 +694,7 @@ fn a_declaration_lives_only_for_its_tape() {
 }
 
 /// `a_declaration_past_the_place_of_its_list_skips_its_pass` on Metal (spec
-/// `331-carte-graphique-metal-dessin-et-calcul` point 10; `010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` line 8): the
+/// `331-carte-graphique-metal-dessin-et-calcul` point 10): the
 /// room of a case holds the place of the accesses of a list, `gpu.tape.tapes_per_image` times
 /// `gpu.validate.declared_per_pass`, which its passes share. With one access a pass, a pass of
 /// copies that declares its source and its target copies and fills, nothing skipped; so does a
@@ -1187,14 +1187,14 @@ fn pushed_data_takes_its_slice_as_an_upload() {
     }
 }
 
-/// `encoding_draws_allocates_nothing_once_warm` (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (d);
+/// `encoding_draws_allocates_nothing_once_warm` (
 /// spec `331-carte-graphique-metal-dessin-et-calcul` point 16): once warm, the submission of a
 /// round that draws allocates nothing: a pass of compute (the pose of a kernel, its pushed data,
 /// a dispatch, then an indirect dispatch), then a render pass (the pose of the triangle, its pushed
 /// data, a draw, an indirect draw of one draw), each encoded with none skipped, submitted, the
 /// value read; the target cleared to another colour before the round counted, so that the triangle
-/// read after is its own. Its pipelines are made before the count opens, from the package verified for real
-/// (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 7). On each path. As the other tests of the
+/// read after is its own. Its pipelines are made before the count opens, from the package verified for real.
+///On each path. As the other tests of the
 /// allocations of this crate, it runs without the debug assertions, in the step `bridge-alloc`,
 /// where `objc2` checks no message; run with them, it falls rather than count nothing.
 #[test]

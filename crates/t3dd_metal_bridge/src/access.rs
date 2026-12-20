@@ -1,5 +1,5 @@
 //! The check of the declared accesses, kept in the shipped game (`docs/design/gpu.md` §3.9,
-//! DEC-241, question 8 (b); `010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` lines 3 (f), 4 and 5 (d); `010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md` lines 3, 5 and
+//! DEC-241, question 8 (b) and
 //! 13).
 //!
 //! A forgotten or wrong cut between two **declared** accesses of the same resource is refused at
@@ -115,8 +115,8 @@ pub struct WaitEntry {
 }
 
 /// A pass of a submission: its queue, and how many declared accesses and cuts at its border it
-/// takes, in order, after those of the passes before it (`010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` line
-/// 7 (c)): a flat form a caller keeps in a place reserved once, without a lifetime.
+/// takes, in order, after those of the passes before it:
+/// a flat form a caller keeps in a place reserved once, without a lifetime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PassEntry {
     /// Its logical queue.
@@ -745,7 +745,7 @@ impl Drop for Judged<'_> {
 
 impl BridgeDevice {
     /// Reserves the table of the check of the declared accesses (`reserve_access_check`; §3.9,
-    /// F2; `010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 5 (d), `010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md` line 13 (a)), once, after the opening and before
+    /// F2), once, after the opening and before
     /// the first buffer or texture made. [`AccessCheck::On`] gives the thousandths of the budget of
     /// the memory of the device the table takes, and the native queue that serves each logical
     /// queue (`QueueMap`, §3.9), each a queue of this device (`gpu.unknown_queue`). Refused by
@@ -1494,7 +1494,7 @@ mod tests {
         }
     }
 
-    /// `access_check_reserved_late_is_refused` (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 5 (d)): a reservation after a
+    /// `access_check_reserved_late_is_refused`: a reservation after a
     /// buffer was made, a second reservation, and a reservation outside the thousandths, are
     /// refused by `gpu.invalid_description`. On each path.
     #[test]
@@ -1543,7 +1543,7 @@ mod tests {
         }
     }
 
-    /// `declared_waits_and_queues_follow_the_native_submission` (§3.9; `010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md` line 13, B1): a
+    /// `declared_waits_and_queues_follow_the_native_submission` (§3.9, B1): a
     /// wait declared without a native wait of the submission on the native queue of its logical
     /// queue, at its value or later, is refused (`gpu.invalid_description`), as is a pass of a
     /// logical queue already served by another native queue than the batches'. Fault seen failing:

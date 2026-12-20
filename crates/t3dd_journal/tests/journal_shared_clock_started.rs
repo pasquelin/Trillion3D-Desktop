@@ -1,6 +1,5 @@
 //! With no clock given, the clock the journal shares is the one its first record started:
-//! `shared_clock` reads the origin of that record, and a clock given afterwards is refused
-//! (`001-socle-du-moteur-et-reglages/amendements/034-les-cinq-arrets-de-core-l7b-defaut-et-precision.md` point 8 (d)).
+//! `shared_clock` reads the origin of that record, and a clock given afterwards is refused.
 //!
 //! One test in its own process: the clock of the journal is the process's.
 

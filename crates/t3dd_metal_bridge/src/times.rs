@@ -3,7 +3,7 @@
 //! batch is done, and the thread of presentation keeps them until `presentedTime()` is no longer
 //! zero, or until a later image has a time; their times wait, bounded, until
 //! `BridgeSurface::take_presented_times` hands each of them once to the realization, which keeps
-//! the only history (`010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md` line 2), without any native call.
+//! the only history, without any native call.
 //!
 //! The bookkeeping lives here, apart from Metal: the images kept are of any type, and their time is
 //! read by the caller's function, one call per image kept and per reading.
@@ -333,7 +333,7 @@ mod tests {
         );
     }
 
-    /// `kept_images_follow_the_layer_number` (`010-carte-graphique/amendements/017-le-nombre-d-images-baisse-ou-remonte-par-configure-sous.md`): three images
+    /// `kept_images_follow_the_layer_number`: three images
     /// kept at a bound of three; the bound lowered to two lets the oldest go, `Estimated` at its
     /// time aimed at and counted, and the next image kept lets one more go; raised to three, three
     /// are kept again; asked past the places of the making, the bound stays at them; lowered to
@@ -397,7 +397,7 @@ mod tests {
         assert_eq!(keeper.counts().lost, 2);
     }
 
-    /// `times_are_handed_once`, the bookkeeping (`010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md` line 2 (d)): a
+    /// `times_are_handed_once`, the bookkeeping: a
     /// taking hands the times entered, oldest first; a second hands none; a time entered after is
     /// handed by the next. Fault posed: the taking that does not empty the times, the second hands
     /// them again, seen failing.

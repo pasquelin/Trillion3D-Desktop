@@ -757,11 +757,11 @@ mod tests {
         assert_eq!(surface.chain.image_bytes(image.case), vec![9; bytes]);
     }
 
-    /// `times_lost_before_the_reading_are_counted_apart` (`010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md`
-    /// line 2, `010-carte-graphique/amendements/043-ce-que-le-lot-p2-audit-metal-a-code-de-15-34.md`): more times written than the queue of the chain holds, none read
+    /// `times_lost_before_the_reading_are_counted_apart`:
+    /// more times written than the queue of the chain holds, none read
     /// between: those the full queue lost go to `lost_times`, and a history that holds the others
     /// replaces none, `overwritten_times` at 0. Fault posed: the lost times counted in
-    /// `overwritten_times` (the line before `010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md`), seen failing.
+    /// `overwritten_times` (the line before), seen failing.
     #[test]
     fn times_lost_before_the_reading_are_counted_apart() {
         /// Fixed (test): the times written past the queue.

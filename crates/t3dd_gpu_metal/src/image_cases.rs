@@ -1,4 +1,4 @@
-//! The cases of the reserves of image (`docs/design/gpu.md` §3.10; `010-carte-graphique/amendements/020-le-second-temps-de-metal-l1-reserves-d-image-copies-reveil.md` lines 1 to 3):
+//! The cases of the reserves of image (`docs/design/gpu.md` §3.10):
 //! for each native queue q, each region of image r and each part j up to the bound of the cases,
 //! a cell of one place that holds the reserve of the part, a command pool of a worker of a frame.
 //!

@@ -1,5 +1,5 @@
-//! `opening_cost_follows_the_objects_made` (`010-carte-graphique/amendements/020-le-second-temps-de-metal-l1-reserves-d-image-copies-reveil.md` line 9 (b), measured
-//! as `010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md` line 4 asks): the opening and the closing of the layer's device under Metal, the
+//! `opening_cost_follows_the_objects_made` (measured
+//! as asks): the opening and the closing of the layer's device under Metal, the
 //! layer, the realization and the boundary together, under the engine's allocator (mimalloc), the
 //! median of twenty in four series. (1) At the defaults, each in a fresh process, the first opening
 //! of the process; (2) `gpu.objects.*` at their low bound, each in a fresh process; (3)
@@ -8,8 +8,8 @@
 //! the purge delay of mimalloc). The first two agree within the noise (twice the larger
 //! interquartile range, DEC-103), once the boundary's flat table of the native objects is taken
 //! out of each: what an opening costs follows the objects made, never the capacity, but for the
-//! places of that table, which it writes at its opening (`010-carte-graphique/amendements/033-les-tables-plates-de-metal-mesurees-et-le-retrait-de-gpu.md` line
-//! 6, DEC-306). Their time is not estimated apart but measured inside each opening it is counted
+//! places of that table, which it writes at its opening (
+//! DEC-306). Their time is not estimated apart but measured inside each opening it is counted
 //! against (`t3dd_metal_bridge::take_table_time`): the series compared are each opening less its
 //! own places, so that any other cost that follows the capacity (the rest of the boundary's
 //! table, the table of the realization, the binding table, the epochs) still fails. Faults seen

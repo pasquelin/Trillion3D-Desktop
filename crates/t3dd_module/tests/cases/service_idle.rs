@@ -1,5 +1,5 @@
-//! The host of the modules never keeps the conductor at work for nothing
-//! (`001-socle-du-moteur-et-reglages/amendements/030-defaut-grave-le-conducteur-tourne-a-vide-ou-ne-repond.md`): a due of service given already passed is served once
+//! The host of the modules never keeps the conductor at work for nothing:
+//!a due of service given already passed is served once
 //! per gap (`module.service_min_gap_us`), counted and said once; a due to come is kept as it
 //! is; a switch-on that waits for a thread of an earlier life or for an offer held is looked at
 //! again at a due of the host (`module.start_wait_look_us`), never by the word of demand at

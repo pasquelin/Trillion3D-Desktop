@@ -21,7 +21,7 @@ pub use window::{LendableWindow, WatchRefusal, watched_device, window_surface};
 /// Fixed (structure): the bound of a wait a test hands to a device (`GpuDevice::wait_until`,
 /// `wait_service_point`, the acquisition of an image of a surface) and of the steps around it:
 /// under the default of `gpu.wait.max_ms`, which refuses a longer wait (`gpu.out_of_bounds`), so
-/// not the bound of a wait of the tests, `TEST_WAIT_LIMIT` (`010-carte-graphique/amendements/072-la-borne-d-une-attente-qu-un-essai-passe-a-la-carte-ecrite.md`). Only a hang
+/// not the bound of a wait of the tests, `TEST_WAIT_LIMIT`. Only a hang
 /// reaches it.
 pub const TEST_DEVICE_WAIT_LIMIT: core::time::Duration = core::time::Duration::from_secs(5);
 
@@ -32,7 +32,7 @@ const _: () = assert!(
     "the bound of a wait of the tests on a device is under the default of gpu.wait.max_ms"
 );
 
-/// The length of `bytes`, as a send of the tests counts it (`010-carte-graphique/amendements/073-la-longueur-d-un-envoi-d-essai-et-le-peripherique-du-module.md`).
+/// The length of `bytes`, as a send of the tests counts it.
 pub fn length_of(bytes: &[u8]) -> u64 {
     u64::try_from(bytes.len()).unwrap_or(u64::MAX)
 }

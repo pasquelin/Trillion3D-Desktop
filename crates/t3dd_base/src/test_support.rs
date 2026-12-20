@@ -1,6 +1,5 @@
 //! What the tests share, and nothing the crate ships (docs/regles/07-conventions-rust.md, the
-//! section on the test aids shared between crates; `001-socle-du-moteur-et-reglages/amendements/038-les-aides-d-essai-de-l-hote-des-modules-et-la-copie-d-un-jeu.md` point 5 and
-//! `001-socle-du-moteur-et-reglages/amendements/067-les-aides-d-essai-du-socle-de-la-facade-et-de-l-hote.md`): for the tests of every crate, the outcome of a test ([`Outcome`]), the key of a
+//! section on the test aids shared between crates): for the tests of every crate, the outcome of a test ([`Outcome`]), the key of a
 //! text ([`name_key`]), the name of the module of a test ([`TEST_MODULE`], core.md amendment
 //! 104), a generator of scattered numbers, the same on every machine ([`Draws`]),
 //! the one wait for a fact, the bound of a wait inside another and the pause between two looks,
@@ -11,7 +10,7 @@
 //! ([`TestFolder`]), the run of a test body on a thread of its own under a bound, the check
 //! that the `ALL` of an enumeration lists every variant, and the filters of the comments of a
 //! line of Rust that the tests reading a crate's source share ([`is_comment_line`],
-//! [`without_line_comment`]; `001-socle-du-moteur-et-reglages/amendements/087-journal-prend-le-code-d-une-ligne-code-code.md` point 3 ter).
+//! [`without_line_comment`]).
 //!
 //! The module is opened by the option `test-support`; one aid alone is opened by the option
 //! without the debug assertions, an exception of the rule of the two barriers (core.md amendment
@@ -20,8 +19,7 @@
 //! count the allocations: the tests of `t3dd_gpu_metal` it builds take the bound of a wait there.
 //! The option is asked only by a `[dev-dependencies]`, so no shipped build holds it. Every other
 //! aid stays behind the debug assertions (`aids`): the tests run in an optimised build by the
-//! profile that keeps them, `cargo test --profile test-optimized` (`001-socle-du-moteur-et-reglages/amendements/067-les-aides-d-essai-du-socle-de-la-facade-et-de-l-hote.md` point 9
-//! (a)).
+//! profile that keeps them, `cargo test --profile test-optimized`.
 
 /// Fixed (structure): the bound of a wait of a test for something that must come, a lot, a
 /// service, a fact. Only a hang reaches it: a slow machine does not change the result.

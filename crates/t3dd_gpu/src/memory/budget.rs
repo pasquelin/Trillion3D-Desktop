@@ -257,7 +257,7 @@ impl GpuDevice {
 mod tests {
     use super::*;
 
-    /// Each pressure is given back by its code (`010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md` line 6 (d)).
+    /// Each pressure is given back by its code.
     /// Fault seen failing: `warning` written on the code of `critical`, which reads back as
     /// `critical`.
     #[test]

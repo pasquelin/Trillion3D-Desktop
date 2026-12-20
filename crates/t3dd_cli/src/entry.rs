@@ -532,7 +532,7 @@ struct DevLaunch {
     provider: Arc<Mutex<ProviderSettings>>,
     /// Dropped with the launch, which its transport drops only once the tree of each of its calls
     /// is stopped and reaped and its threads joined: the receiver hears the end, whatever thread
-    /// lets the registry go last (`001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md` point 19 (a)). Nothing is ever sent.
+    /// lets the registry go last. Nothing is ever sent.
     _told: mpsc::Sender<()>,
 }
 

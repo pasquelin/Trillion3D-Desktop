@@ -1,4 +1,4 @@
-//! The key of a pipeline (`010-carte-graphique/amendements/066-ce-que-shaders-et-pipelines-md-demande-a-la-couche-gpu-g-s1.md` line 2 (c)): a BLAKE3 hash of the
+//! The key of a pipeline: a BLAKE3 hash of the
 //! fields of its description that make its native object, **folded by the states the device sets
 //! at each draw**: two descriptions that differ only by such a state give the same key, so that
 //! `shader` makes one pipeline for both. Fewer pipelines by dynamic state is what Vulkan's
@@ -253,7 +253,7 @@ pub(crate) fn key_of(desc: &PipelineDesc<'_>, dynamic: DynamicStates) -> Pipelin
 }
 
 impl GpuDevice {
-    /// The key of `desc` on this device (`010-carte-graphique/amendements/066-ce-que-shaders-et-pipelines-md-demande-a-la-couche-gpu-g-s1.md` line 2 (c)), folded by
+    /// The key of `desc` on this device, folded by
     /// the states it sets at each draw: what `shader` deduplicates its pipelines by. Pure, without
     /// allocation, off the image.
     pub fn pipeline_key(&self, desc: &PipelineDesc<'_>) -> PipelineKey {
