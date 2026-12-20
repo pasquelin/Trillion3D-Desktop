@@ -423,7 +423,7 @@ pub(crate) struct SceneFileSettings {
     /// asked about instead. Zero waits for nothing.
     #[reflect(range(0..=3_600_000), unit = "ms", editor(title = "Longest wait for the disk when closing", category = "general"))]
     #[setting(default = 30_000, machine = none,
-              origin = "the choice of the maintainer (2026-12-19): far longer than a saving on a disk that answers, and an editor that always closes",
+              origin = "reasoning: the choice of the maintainer, far longer than a saving on a disk that answers, and an editor that always closes",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) close_wait_most_ms: u32,
 
