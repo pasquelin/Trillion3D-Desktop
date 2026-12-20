@@ -105,15 +105,17 @@ impl ModuleDeclarations {
         self.settings.push(set);
     }
 
-    /// The types of components the module declares.
+    /// The types of components the module declares: a set of its own name, another refused at the
+    /// launch (`module.types_not_its_own`).
     pub fn components(&mut self, set: &'static ComponentSet) {
         self.components.push(set);
     }
 
     /// The resources and events the module declares, those its commands read among them: the
     /// facade declares their types at the launch, whether the module is on or not, before the
-    /// types are frozen; its installation inserts the values (`StartOutput::resource`). Pure,
-    /// like `components`: a declaration read at the launch, nothing per step.
+    /// types are frozen; its installation inserts the values (`StartOutput::resource`). A set of
+    /// its own name, as `components`. Pure, like it: a declaration read at the launch, nothing per
+    /// step.
     pub fn resources(&mut self, set: &'static ResourceSet) {
         self.resources.push(set);
     }
@@ -141,7 +143,8 @@ impl ModuleDeclarations {
     }
 
     /// A journal channel of the module, with its level by default and the constant that names
-    /// it (`channel_level!`).
+    /// it (`channel_level!`). Its name is the key of its level (`journal.level.<name>`): one that is
+    /// no name of a key is refused at the launch (`module.channel_name_refused`).
     pub fn journal_channel(&mut self, name: &'static str, default_level: ChannelLevel) {
         self.channels.push(DeclaredChannel {
             name,

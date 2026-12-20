@@ -52,6 +52,12 @@ t3dd_base::error_codes! {
     /// A module declares it gives a capability that no host has (`Capabilities::WORDS`), or
     /// an installation withholds a capability its module did not declare it gives.
     pub CAPABILITY_UNKNOWN = "module.capability_unknown";
+    /// A module declares a set of components or of resources that carries the name of another
+    /// module: the error names both.
+    pub TYPES_NOT_ITS_OWN = "module.types_not_its_own";
+    /// A module declares a journal channel whose name is no key of `journal.level.*`: the error
+    /// names the module, the channel and why.
+    pub CHANNEL_NAME_REFUSED = "module.channel_name_refused";
     /// A module takes an offer of a module it does not require.
     pub OFFER_NOT_REQUIRED = "module.offer_not_required";
     /// A module takes an offer the module it names never makes.

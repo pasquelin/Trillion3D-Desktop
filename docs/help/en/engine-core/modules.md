@@ -42,6 +42,11 @@ The name of a module is never empty: a list of modules where one has an empty na
 at the start (`module.name_empty`); the empty name means « no module » wherever a module is
 named in an answer.
 
+Two more declarations are checked at the start. A channel of the journal takes a name of the
+engine, so that `journal.level.<channel>` can name it; any other name is refused
+(`module.channel_name_refused`). A set of components or of resources names the module that
+declares it; a set that names another module is refused (`module.types_not_its_own`).
+
 ## What a module is given
 
 Its preparation hands it three handles. It clones them and keeps them in its prepared value,
@@ -304,7 +309,8 @@ while let Some(value) = intake.take() {
   `module.loading_depot_slots` values (256 by default), read each time its taker starts.
 - `depot.taker_life()` changes each time the taker starts, is switched on or started again, and
   the poster is then asked for its service: post again every value you keep living, so that a
-  taker that came late, or starts over, receives them all. Before a taker runs, `depot.taken()`
+  taker that came late, or starts over, receives them all. A value posted at the very moment the
+  life of the taker ends never reaches its next life: you are asked for your service again. Before a taker runs, `depot.taken()`
   is false and a post is given back.
 - **The order of the `done`.** A taker that holds the window must say it done after each of its
   posters that holds it: a `done` said too early does not count, and the taker is asked for its
