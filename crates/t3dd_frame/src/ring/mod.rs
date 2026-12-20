@@ -436,8 +436,8 @@ impl FrameSlot {
     /// Folds what waits for a late view: the placements of the steps before the last one but one
     /// that published everything they said leave the slot, their lanes kept for the next steps;
     /// the steps left with nothing leave its index. The values of the channels stay, by step. The
-    /// steps that left, or whose placements did, counted once each. Nothing to fold while the slot holds two
-    /// steps or fewer. Off the steps, nothing allocated.
+    /// steps that left, or whose placements did, counted once each. Nothing to fold while the slot
+    /// holds two steps or fewer. Off the steps, nothing allocated.
     /// `held`: the version every view it goes to holds every change up to, if they all hold one.
     fn fold(&mut self, held: Option<PublishCursor>) -> u32 {
         if self.steps.len() <= STATES_KEPT {
@@ -579,8 +579,8 @@ impl RingOrder {
 /// slot holds steps (`max_pending_ticks`). Without a stage, one: a slot is free again as soon as it
 /// is published. Otherwise the one that waits, and one read by an image of each stage: the steps
 /// that wait for the stages that show every step, every slot together, never pass one backlog
-/// (`FrameRing::pending_ticks`), and what waits for a view is folded (`FrameSlot::fold`). When every
-/// stage shows every step, two: the last of them reads what the others read before.
+/// (`FrameRing::pending_ticks`), and what waits for a view is folded (`FrameSlot::fold`). When
+/// every stage shows every step, two: the last of them reads what the others read before.
 #[inline]
 fn deep_backlogs(slots: usize, order: RingOrder) -> usize {
     /// Fixed (structure): the backlog that waits, and the one the last stage reads.
@@ -1202,12 +1202,12 @@ impl FrameRing {
     }
 
     /// Where the next lot of steps must publish from for a late view: the oldest cursor its steps
-    /// waiting were published after, no older than what the view holds (`held_from`): otherwise each
-    /// lot would say again what the one before it said again, without end. So what it publishes says all they
-    /// said, and their placements may leave (`FrameSlot::fold`). None while no view has two steps that published
-    /// waiting. A complete publication is not said again: what comes after it is. `late`, given the
-    /// rank of each late view. A walk of the steps waiting for the views: two at most per view,
-    /// and one a view in play leaves none.
+    /// waiting were published after, no older than what the view holds (`held_from`): otherwise
+    /// each lot would say again what the one before it said again, without end. So what it
+    /// publishes says all they said, and their placements may leave (`FrameSlot::fold`). None while
+    /// no view has two steps that published waiting. A complete publication is not said again:
+    /// what comes after it is. `late`, given the rank of each late view. A walk of the steps
+    /// waiting for the views: two at most per view, and one a view in play leaves none.
     pub(crate) fn late_since(&self, mut late: impl FnMut(u16)) -> Option<PublishCursor> {
         let mut since = None;
         let mut rank = self.order.kept;
@@ -1256,10 +1256,8 @@ impl FrameRing {
         if !core::mem::take(&mut self.any_folded) {
             return;
         }
-        for (rank, folded) in self.folded.iter_mut().enumerate() {
-            if *folded > 0
-                && let Ok(rank) = u16::try_from(rank)
-            {
+        for (rank, folded) in (0_u16..).zip(&mut self.folded) {
+            if *folded > 0 {
                 count(rank, core::mem::take(folded));
             }
         }

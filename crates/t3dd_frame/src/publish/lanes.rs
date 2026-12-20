@@ -422,16 +422,13 @@ impl<T> LaneFamily<T> {
             }
         }
         let added = newer.used.min(newer.lanes.len());
-        let mut at = 0;
-        while at < added {
-            let (Some(idle), Some(lane)) = (self.lanes.get_mut(self.used), newer.lanes.get_mut(at))
-            else {
-                break;
-            };
-            core::mem::swap(idle, lane);
-            self.used += 1;
-            at += 1;
-        }
+        let idle = self.lanes.get_mut(self.used..).unwrap_or_default();
+        let at = idle.len().min(added);
+        idle.iter_mut()
+            .zip(&mut newer.lanes)
+            .take(at)
+            .for_each(|(idle, lane)| core::mem::swap(idle, lane));
+        self.used += at;
         if at < added {
             self.lanes.extend(newer.lanes.drain(at..added));
             self.used = self.lanes.len();

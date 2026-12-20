@@ -766,11 +766,8 @@ fn a_lot_of_settings_alone_takes_no_slot() {
                 )
             })
         };
-        let mut now = start.0;
-        for _ in 0..10 {
-            now += STEP_120;
-            rig.settle(Nanos(now));
-        }
+        rig.play_steps(start, 1, 10);
+        let mut now = start.0 + 10 * STEP_120;
         let _ = rig.sim_mut(track).pause(Nanos(now));
         // The master reads what is left for it: every slot then waits for the second stage.
         now += STEP_120;

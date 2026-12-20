@@ -149,6 +149,16 @@ pub(crate) struct ChannelFamilies<T> {
 }
 
 impl<T> ChannelFamilies<T> {
+    /// Empty families, a lane opened by hand counted under `account`.
+    fn empty(account: MemoryAccount) -> Self {
+        Self {
+            head: LaneFamily::default(),
+            blocks: LaneFamily::default(),
+            account,
+            measured: (None, None),
+        }
+    }
+
     /// What the trim under way keeps of the need of each family, read once.
     pub(crate) fn take_measured(&mut self) -> (Option<KeptLanes>, Option<KeptLanes>) {
         core::mem::take(&mut self.measured)
@@ -221,12 +231,7 @@ impl<T: Send + 'static> ChannelLane for ChannelFamilies<T> {
     }
 
     fn empty_like(&self) -> Box<dyn ChannelLane> {
-        Box::new(Self {
-            head: LaneFamily::default(),
-            blocks: LaneFamily::default(),
-            account: self.account,
-            measured: (None, None),
-        })
+        Box::new(Self::empty(self.account))
     }
 
     fn recycle(&mut self) {
@@ -300,12 +305,7 @@ impl KeptLane {
     /// `account`, the index reserved for `steps` steps. Off the image.
     pub(crate) fn empty<T: Copy + Send + 'static>(account: MemoryAccount, steps: usize) -> Self {
         Self {
-            values: Box::new(ChannelFamilies::<T> {
-                head: LaneFamily::default(),
-                blocks: LaneFamily::default(),
-                account,
-                measured: (None, None),
-            }),
+            values: Box::new(ChannelFamilies::<T>::empty(account)),
             ends: Vec::with_capacity(steps),
             taken_by: 0,
             lent_to: 0,

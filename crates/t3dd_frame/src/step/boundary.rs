@@ -298,8 +298,8 @@ impl ExclusiveTask for BoundaryNode {
                 }
             }
         }
-        // A view is late: the last step but one says again what waits for it, then the last one only
-        // what it changed. An ordinary lot reads one empty field.
+        // A view is late: the last step but one says again what waits for it, then the last one
+        // only what it changed. An ordinary lot reads one empty field.
         if lot.rejoin.is_some()
             && usize::try_from(lot.plan.ticks).is_ok_and(|left| left <= STATES_KEPT)
             && let Some(since) = lot.rejoin.take()

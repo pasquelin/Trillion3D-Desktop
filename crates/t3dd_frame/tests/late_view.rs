@@ -404,7 +404,7 @@ fn a_late_window_joins_the_recent_state() {
     });
 }
 
-/// The bytes of placements kept for a stage late by 6, then 12 steps, one that must show every
+/// The bytes of placements kept for a stage late by 4, then 8 steps, one that must show every
 /// step: what a late window kept before it joined the recent state, one copy per step.
 #[test]
 fn a_stage_of_every_step_keeps_a_state_a_step() {
