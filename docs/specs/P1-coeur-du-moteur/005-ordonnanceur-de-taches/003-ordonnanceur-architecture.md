@@ -180,13 +180,14 @@ pour les avoir : « Frontières non Rust », §10).
 | `Critical` | latence et débit maximaux : le chemin de la frame | `Highest` | interactive pour l'utilisateur, décalage 0 | gentillesse −10 si le système la permet ; sinon le thread garde la sienne, et `gdt-cpus` le rend (état « dégradé », relu) | `THREAD_PRIORITY_HIGHEST` |
 | `Prompt` | l'utilisateur attend le résultat | `Normal` | initiée par l'utilisateur | 0 | `THREAD_PRIORITY_NORMAL` |
 | `Standard` | sans intention particulière | `BelowNormal` | défaut | 5 | `THREAD_PRIORITY_BELOW_NORMAL` |
-| `Economy` | débit avec économie d'énergie : service, point d'entrée, travaux de fond | `Lowest` | utilitaire | 10 | `THREAD_PRIORITY_LOWEST` |
+| `Economy` | débit avec économie d'énergie : service, point d'entrée, travaux de fond (sous Windows, ces fils prennent `Prompt`, ci-dessous) | `Lowest` | utilitaire | 10 | `THREAD_PRIORITY_LOWEST` |
 | `Idle` | travail que personne n'attend | `Background` | arrière-plan | 19 | `THREAD_PRIORITY_IDLE` |
 | `RealtimeAudio` (seconde passe) | un bloc de son à l'heure, toujours : le fil de l'appareil | — (aucun niveau de `gdt-cpus` ne la porte) | groupe de travail de l'appareil (P6b) | rtkit ou FIFO (P6b) | MMCSS « Pro Audio » (P6b) ; en P1, partout : refusée et dite, repli `task.realtime_audio_fallback_class` (§3.23, point 7) |
 | `FixedRealtime` | priorité fixe, sans décroissance | `TimeCritical` | tourniquet POSIX 47 : **sort le thread des classes pour de bon** (spec 6.9) | gentillesse −20 si permise (le tourniquet temps réel de Linux passe par `promote_thread_to_realtime`, non employé) | `THREAD_PRIORITY_TIME_CRITICAL` |
 
-Sous Linux et Windows, une priorité de thread n'oriente pas vers un type de cœur : c'est
-l'**affinité** (ci-dessous) qui le fait.
+Sous Linux, une gentillesse n'oriente pas vers un type de cœur. Sous Windows, une priorité basse
+peut le faire, sans garantie (« Les workers de service sous Windows », ci-dessous). L'orientation
+voulue passe par l'**affinité** (ci-dessous).
 
 **Rôles et défauts** (chaque défaut est un réglage, §9) :
 
@@ -219,14 +220,25 @@ L'ordonnanceur ne pose jamais la politique `SCHED_IDLE` de Linux, plus basse qu'
 L'arrêt attend la tâche de service en cours. Un travail attendu trop long revient aussi à ces workers.
 Plus bas que la priorité normale, ce fil n'aurait que les relèvements du système. Il garderait aussi
 les verrous du processus qu'il tient : Chromium remonte ses fils à la normale avant leur fin pour cette raison.
-Sous Windows, une priorité basse n'économise pas d'énergie et n'oriente pas vers un type de cœur.
-Le prix : un long travail de fond prend son tour à égalité avec les autres programmes. L'image passe avant.
+
+**Le prix.** Un long travail de fond prend son tour à égalité avec les autres programmes. L'image passe avant.
+Il peut aussi coûter plus d'énergie. Windows donne à chaque fil un niveau de service, qui influe sur le
+choix du cœur et sur la fréquence. Une priorité réduite peut faire baisser ce niveau. À la priorité
+normale, ce signe manque : le travail de fond peut prendre un cœur performance et une fréquence plus haute.
+Le gain perdu n'est pas mesuré. L'interface qui demande ce niveau sans baisser la priorité n'est pas
+offerte par `gdt-cpus` (§10).
 Un auteur garde le choix : `task.service_class = economy`.
 
 **Le worker de l'attente à égalité.** La règle `service_class_not_below` ne crée pas de worker de l'attente
-quand le service n'est pas plus bas que lui. Elle a une exception : les deux à `Prompt`. Aucune classe plus
-haute ne reste sous celle de l'image. Le worker de l'attente garde son rôle : il commence le travail
-qu'une personne attend pendant qu'un long travail occupe le service (`waited_worker_gains`).
+quand le service n'est pas plus bas que lui. Elle a une exception : le service à `Prompt`. Aucune classe plus
+haute ne reste sous celle de l'image. Le worker de l'attente existe alors à toute valeur de
+`task.waited_class` : au défaut de Windows, aucune valeur permise ne fait perdre ce fil. Si le système le
+garde plus bas que la classe demandée, il part, et le service prend son travail. Le worker de l'attente
+garde son rôle : il commence le travail qu'une personne attend pendant qu'un long travail occupe le service (`waited_worker_gains`).
+
+**Les aides de l'écran de chargement.** Par défaut, elles suivent la classe du service, donc `Prompt`
+sous Windows. C'est voulu : une personne regarde cet écran. Elles restent sous les fils de l'image.
+Un auteur les baisse seules par `task.preparation.helper_class`. Les aides en jeu gardent leur classe.
 
 **La durée d'une famine sous Windows.** Microsoft dit que le système relève un fil prêt, sans publier de délai.
 *Windows Internals* donne environ quatre secondes d'attente avant chaque relèvement, pour un court tour de calcul.
@@ -239,6 +251,7 @@ classe), `a_thread_a_person_waits_for_takes_its_turn_on_every_system` (la règle
 Sources, lues le 2026-12-20 :
 [Windows, *Scheduling Priorities*](https://learn.microsoft.com/en-us/windows/win32/procthread/scheduling-priorities),
 [Windows, *Priority Boosts*](https://learn.microsoft.com/en-us/windows/win32/procthread/priority-boosts),
+[Windows, *Quality of Service*](https://learn.microsoft.com/en-us/windows/win32/procthread/quality-of-service),
 [Windows, *Priority Inversion*](https://learn.microsoft.com/en-us/windows/win32/procthread/priority-inversion),
 [Chromium, `platform_thread_win.cc`](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/base/threading/platform_thread_win.cc),
 [Linux, `sched(7)`](https://man7.org/linux/man-pages/man7/sched.7.html),

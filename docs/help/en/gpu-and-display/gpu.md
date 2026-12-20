@@ -143,8 +143,9 @@ thread that plays the preparation, so that a launch the conductor helps never op
 the conductor. The class taken from that thread is `critical` at most: the thread that opens is
 never real-time. It is born at that class. The opening calls services of the system (the list of the cards, the
 preferences, the compiler of the shaders) that serve it at the class of the thread that calls
-them: a worker of service, kept at a low class so that the work nobody waits for costs little,
-would otherwise hold the first window behind every other program of a loaded machine.
+them: a worker of service, kept at a low class so that the work nobody waits for costs little
+(but under Windows, where it takes `prompt`), would otherwise hold the first window behind every
+other program of a loaded machine.
 
 Under Linux and Android the class is a niceness, and a thread cannot rise above the niceness of
 the thread that made it without a right: the opening is then bounded by the class of the thread

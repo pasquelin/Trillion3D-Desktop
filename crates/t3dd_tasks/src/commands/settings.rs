@@ -454,15 +454,14 @@ pub fn service_class_rule(system: SystemKind, levels: u32) -> ThreadClass {
 /// (`005-ordonnanceur-de-taches/amendements/064-un-plancher-pour-la-classe-des-ouvriers-de-service-sous.md`):
 /// at least `economy` under the systems of Apple until the floor is lowered.
 pub fn service_class_of_host(system: SystemKind, levels: u32, plays_images: bool) -> ThreadClass {
-    if system == SystemKind::Windows {
-        ThreadClass::Prompt
-    } else if levels <= 1 {
-        ThreadClass::Standard
+    let elsewhere = if levels <= 1 {
+        DedicatedClass::Standard
     } else if plays_images && system == SystemKind::MacOs {
-        ThreadClass::Idle
+        DedicatedClass::Idle
     } else {
-        ThreadClass::Economy
-    }
+        DedicatedClass::Economy
+    };
+    awaited_class(system, elsewhere).class()
 }
 
 /// The lowest class of the service family on `system` (`005-ordonnanceur-de-taches/amendements/064-un-plancher-pour-la-classe-des-ouvriers-de-service-sous.md`):
@@ -490,12 +489,11 @@ pub(crate) fn lifted_to_floor(class: ThreadClass, floor: ThreadClass) -> ThreadC
 }
 
 /// Whether a waited worker at `waited` gains something beside workers of service at `service`: it
-/// is above them, or both are at `prompt`, the highest class under the threads of the image —
-/// nothing higher is left to give it, and it still starts the work a person waits for while a
-/// long work holds the workers of service.
+/// is above them, or they are at `prompt`, the highest class under the threads of the image —
+/// no class the setting admits under the images is above it, and the worker, whatever its class,
+/// still starts the work a person waits for while a long work holds the workers of service.
 pub(crate) fn waited_worker_gains(waited: ThreadClass, service: ThreadClass) -> bool {
-    waited.priority() > service.priority()
-        || (waited == ThreadClass::Prompt && service == ThreadClass::Prompt)
+    waited.priority() > service.priority() || service == ThreadClass::Prompt
 }
 
 /// The class, on `system`, of a role whose threads a person waits for, `elsewhere` on the systems
@@ -1027,7 +1025,7 @@ pub struct TaskSettings {
     /// is taken at its next wake. Standard; prompt under Windows.
     #[setting(default = derived(timekeeper_class_setting_rule, reads = [OS]),
               origin = "reasoning: a timer fires on time at the class standard; the lower classes let the system delay it; under Windows every class below the normal priority waits while normal threads fill the cores (Microsoft, Scheduling Priorities)",
-              sources = "project", writer = author)]
+              sources = "project, platform", writer = author)]
     pub timekeeper_class: DedicatedClass,
 
     /// The class of the waited workers, which play the work a person waits for: the steps of the
@@ -1036,7 +1034,7 @@ pub struct TaskSettings {
     /// prompt under Windows.
     #[setting(default = derived(waited_class_setting_rule, reads = [OS]),
               origin = "reasoning: the normal class, which the system neither holds back nor raises above the images, for the work whose result the user waits for (maintainer, 2026-12-09); under Windows that class is prompt, the normal priority: below it a thread waits while normal threads fill the cores (Microsoft, Scheduling Priorities); elsewhere prompt if TM-14 (bench/ordonnanceur, waited part, standard against prompt) finds standard too slow",
-              sources = "project", writer = author)]
+              sources = "project, platform", writer = author)]
     pub waited_class: DedicatedClass,
 
     /// The waited workers of the service family, apart from its other workers: each holds a
@@ -1768,7 +1766,7 @@ pub struct TaskDedicatedClassSettings {
     /// Windows.
     #[setting(default = derived(link_class_setting_rule, reads = [OS]),
               origin = "reasoning: one request to the system per role, asleep at rest; under Windows a thread below the normal priority waits while normal threads fill the cores, and a person waits for the answers of the link (Microsoft, Scheduling Priorities)",
-              sources = "project", writer = author)]
+              sources = "project, platform", writer = author)]
     pub link: DedicatedClass,
 
     /// The class of a thread of a peripheral that waits for an answer.
@@ -2228,7 +2226,8 @@ pub struct TaskPreparationSettings {
     pub max_helpers: u32,
 
     /// The class of the helpers of the screen of loading: that of the workers of service by
-    /// default, never above it; taken at the birth of the set, which a change makes again.
+    /// default, never above it; taken at the birth of the set, which a change makes again. Under
+    /// Windows, `prompt` with them: a person looks at that screen.
     #[setting(default = PreparationClass::Service, machine = none,
               origin = "to_measure: bench/ordonnanceur, part preparation, the class of the screen of loading against the utility class under macOS",
               sources = "project, platform", writer = author)]
@@ -3251,7 +3250,8 @@ mod tests {
 
     /// The classes the rules of each system give leave the waited worker its thread, whatever the
     /// kind of the host, on a machine with slower levels; under Windows on one level too. Fault
-    /// seen failing: the equality at `prompt` taken off `waited_worker_gains`.
+    /// seen failing: the service at `prompt` taken off `waited_worker_gains`. Nor does a class an
+    /// author writes for it take its thread away there.
     #[test]
     fn the_rules_of_each_system_keep_the_waited_worker() {
         for system in [
@@ -3274,6 +3274,19 @@ mod tests {
                         levels > 1 || system == SystemKind::Windows,
                         "{system:?}, {levels} levels, images: {images}"
                     );
+                    for class in [
+                        DedicatedClass::Critical,
+                        DedicatedClass::Prompt,
+                        DedicatedClass::Standard,
+                        DedicatedClass::Economy,
+                        DedicatedClass::Idle,
+                    ] {
+                        assert!(
+                            system != SystemKind::Windows
+                                || waited_worker_gains(class.class(), service),
+                            "{class:?} written, {levels} levels, images: {images}"
+                        );
+                    }
                 }
             }
         }

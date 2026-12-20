@@ -107,7 +107,7 @@ aussi un travail du lot de service.
    `ServiceContext` du premier lot de service (`output`) ; puis `prepare` des modules, rang par
    rang, en parallèle dans un rang (`spawn_boxed` et attente coopérative de la façade) ; puis
    `install` dans l'ordre du tri, dans ce premier lot de service, tous avant le premier pas et
-   même au-delà de leur part (`frame.md` §3.8). Un hôte sans conducteur ne
+   même au-delà de leur part, puis les services que les modules ont demandés, de même (`frame.md` §3.8). Un hôte sans conducteur ne
    crée pas de tableau (`output` vaut `None`). amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md) point 268.
 8. La façade crée le conducteur de `frame.md`, lui donne le tableau des sorties et l'attente de
    l'hôte, et implémente ses `ServiceHooks` ; la première frame part.

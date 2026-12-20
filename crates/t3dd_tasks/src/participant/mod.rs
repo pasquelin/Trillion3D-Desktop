@@ -211,7 +211,7 @@ pub(crate) enum WaitedAbsence {
     NoServiceWorker,
     /// `task.waited_workers = 0`.
     NoneAsked,
-    /// The class of the workers of service is not under `task.waited_class`, nor both at
+    /// The class of the workers of service is not under `task.waited_class`, nor at
     /// `prompt` (`waited_worker_gains`): a thread more would gain nothing.
     ServiceNotBelow,
     /// The provider gave no thread, or every place of participant is taken.

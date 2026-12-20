@@ -383,9 +383,9 @@ back to the service workers until its end, written once to the journal.
 Each waited worker has a place of its own, beside the places of `task.max_participants`, reserved at start for the `task.waited_workers` of that moment: asking more in play makes none past them (`no_thread`), never one that would take the place of a frame or service worker.
 None runs when the service family has no worker (`no_service_worker`), when
 `task.waited_workers` is 0 (`none_asked`), when the service workers are not below
-`task.waited_class` (`service_class_not_below`: a thread more would gain nothing; both at
-`prompt`, the highest class under the threads of the image, the waited worker runs), when no
-thread could be made (`no_thread`), when the system read back a class not above that of the
+`task.waited_class` (`service_class_not_below`: a thread more would gain nothing; when they
+are at `prompt`, the highest class under the threads of the image, the waited worker runs at
+whatever class you gave it), when no thread could be made (`no_thread`), when the system read back a class not above that of the
 service workers (`class_refused`: the worker leaves, and the change that wrote that class makes
 no other when the refusal comes before it counts the workers — the journal says so, even while
 other waited workers run; the next change of `task.*` applied from the start or from a thread at

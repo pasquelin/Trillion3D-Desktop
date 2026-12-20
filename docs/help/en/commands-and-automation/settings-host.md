@@ -233,7 +233,8 @@ lets its registry go.
   own commands through the host) opens it before any server and has its calls applied there,
   without waking this loop.
 - **The workers of the service** of this host take the class `economy` where the machine has
-  slower cores: a host that draws no image has no image to keep fast.
+  slower cores: a host that draws no image has no image to keep fast. Under Windows they take
+  `prompt`, where a thread below the normal priority waits while other programs fill the cores.
 - **Numbering the events**, when nothing was emitted, costs a lot one atomic read; it writes
   nothing and wakes no one. An event of a followed topic costs its emitter one more read, and the
   first one since the last numbering a write and, from another thread, a wake of the loop, which

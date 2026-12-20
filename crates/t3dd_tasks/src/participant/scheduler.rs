@@ -916,7 +916,7 @@ fn resolve_all(
 /// The waited workers `config` asks with `service` workers of service at `service_class`
 /// (amendment 42 point 5 (f)): none without a worker of service, none asked, or none when the
 /// workers of service are not under `task.waited_class` — a thread more would gain nothing —,
-/// unless both are at `prompt` (`waited_worker_gains`); and why, when none.
+/// unless those are at `prompt` (`waited_worker_gains`); and why, when none.
 fn waited_of(
     config: &SchedulerConfig,
     service: u32,
