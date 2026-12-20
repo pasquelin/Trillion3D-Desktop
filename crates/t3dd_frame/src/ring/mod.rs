@@ -701,6 +701,19 @@ struct Waiting {
     held: u64,
 }
 
+impl Waiting {
+    /// `slot`, waiting for the stage of rank `stage`, read by `read`; no room of a join made yet.
+    #[inline]
+    fn new(slot: FrameSlot, stage: u16, read: u64) -> Self {
+        Self {
+            slot,
+            stage,
+            read,
+            held: 0,
+        }
+    }
+}
+
 /// A slot out in an image: its first step, the rank of the stage whose image took it, and the
 /// stages before that read it.
 #[derive(Clone, Copy, Debug)]
@@ -1512,15 +1525,7 @@ impl FrameRing {
         if rank < self.order.stages {
             Self::count(&mut self.pending_ticks, &mut slot, self.order.counts(rank));
             let read = read | read_before(rank);
-            self.waiting.insert(
-                place,
-                Waiting {
-                    slot,
-                    stage: rank,
-                    read,
-                    held: 0,
-                },
-            );
+            self.waiting.insert(place, Waiting::new(slot, rank, read));
             self.gather(rank, false);
         } else {
             Self::count(&mut self.pending_ticks, &mut slot, false);
@@ -1622,15 +1627,7 @@ impl FrameRing {
             let (first, end, read) = (waiting.slot.first(), waiting.slot.end(), waiting.read);
             if let Err(mut slot) = take(waiting.slot) {
                 Self::count(&mut self.pending_ticks, &mut slot, before);
-                self.waiting.insert(
-                    at,
-                    Waiting {
-                        slot,
-                        stage,
-                        read,
-                        held: 0,
-                    },
-                );
+                self.waiting.insert(at, Waiting::new(slot, stage, read));
                 break;
             }
             if let Some(reached) = self.reached.get_mut(usize::from(stage)) {
@@ -1739,15 +1736,7 @@ impl FrameRing {
         }
         Self::count(&mut self.pending_ticks, &mut slot, self.order.counts(stage));
         let place = self.place_of(first);
-        self.waiting.insert(
-            place,
-            Waiting {
-                slot,
-                stage,
-                read,
-                held: 0,
-            },
-        );
+        self.waiting.insert(place, Waiting::new(slot, stage, read));
     }
 }
 

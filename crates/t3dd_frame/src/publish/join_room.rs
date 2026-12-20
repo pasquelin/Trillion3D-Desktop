@@ -130,7 +130,7 @@ pub(crate) fn trim_pool<X: Send + 'static>(
     }
     pool.vectors
         .sort_unstable_by_key(|room| Reverse(room.capacity()));
-    let given: Vec<Vec<X>> = pool.vectors.drain(kept..).collect();
+    let given = pool.vectors.split_off(kept);
     let bytes = given
         .iter()
         .map(|room| room.capacity().saturating_mul(size_of::<X>()))
