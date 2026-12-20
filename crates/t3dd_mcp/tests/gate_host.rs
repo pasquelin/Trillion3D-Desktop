@@ -630,6 +630,10 @@ fn gate_host_close_answers_waiting_calls() -> Outcome {
 fn gate_host_closes_while_a_call_is_in_the_gate() -> Outcome {
     let (registry, _boundary) = registry()?;
     let gate = gate(&registry)?;
+    let finished = registry.topic("job.finished").ok_or("job.finished")?;
+    let topics = json!({"topics": ["job.finished"]}).to_string();
+    let subscribed = json_of(&gate.call(&HostCall::new(EVENT_SUBSCRIBE, &topics)))?;
+    assert_eq!(subscribed["status"], "done", "{subscribed}");
     let (inside, inside_told) = mpsc::channel();
     let (word, word_heard) = mpsc::channel();
     *HELD_IN_THE_GATE.locked() = Some((inside, word_heard));
@@ -652,6 +656,9 @@ fn gate_host_closes_while_a_call_is_in_the_gate() -> Outcome {
     let answer = json_of(&joined(held, "the answer of the call held in the gate")?)?;
     assert_eq!(answer["status"], "done", "{answer}");
     assert_eq!(answer["result"]["value"], 5, "{answer}");
+    // The call held the source while the gate closed: the connection ended as the call left it,
+    // its handles still there.
+    assert_eq!(registry.subscribers(finished), 0);
     Ok(())
 }
 
@@ -1412,6 +1419,31 @@ fn the_end_of_the_gate_gives_its_subscriptions_back() -> Outcome {
     Ok(())
 }
 
+/// A gate closed ends its connection at once, whoever keeps another handle of it (a server that
+/// outlives the close). Fault posed: the source ends with the last handle → the subscription
+/// outlives the close.
+#[test]
+fn a_gate_closed_gives_its_subscriptions_back_whoever_keeps_a_handle() -> Outcome {
+    let (registry, _boundary) = registry()?;
+    let finished = registry.topic("job.finished").ok_or("job.finished")?;
+    let server = gate(&registry)?;
+    let host = server.clone();
+    let args = json!({"topics": ["job.finished"]}).to_string();
+    let subscribed = json_of(&server.call(&HostCall::new(EVENT_SUBSCRIBE, &args)))?;
+    assert_eq!(subscribed["status"], "done", "{subscribed}");
+    assert_eq!(registry.subscribers(finished), 1);
+    // The host closes the gate, the handle of the server still there: a connection closed keeps
+    // nothing in the engine.
+    host.close();
+    assert_eq!(registry.subscribers(finished), 0);
+    host.close();
+    // Nor does a call that comes after.
+    let refused = json_of(&server.call(&HostCall::new(EVENT_SUBSCRIBE, &args)))?;
+    assert_eq!(refused["error"]["code"], "link.interrupted", "{refused}");
+    assert_eq!(registry.subscribers(finished), 0);
+    Ok(())
+}
+
 /// The input of a plan B the test feeds, line by line: closed when the test drops its sender.
 /// Its thread is recorded at each read; when `held`, its drop waits for the word of the test.
 struct FedInput {
@@ -2042,7 +2074,7 @@ fn a_server_that_takes_no_call_more_serves_every_other_message() -> Outcome {
 }
 
 #[test]
-fn a_cancellation_that_needs_a_thread_more_waits_for_the_thread_there_is() -> Outcome {
+fn a_cancellation_whose_thread_does_not_start_never_waits_behind_a_call() -> Outcome {
     let (serving, inside_told, word, cancelled) = served_on_one_thread_of_calls();
     // Two jobs launched (`1v1`, `2v1`), their calls answered; then a call held on the one
     // thread of calls, which will launch a third.
@@ -2058,13 +2090,12 @@ fn a_cancellation_that_needs_a_thread_more_waits_for_the_thread_there_is() -> Ou
     serving.send(&call(4, SESSION_INFO, json!({})))?;
     let after = serving.until_answer(4)?;
     assert!(no_call_more(after.last())?, "{after:?}");
-    // The one thread of calls is held: nothing cancelled yet.
-    assert!(cancelled.try_recv().is_err());
-    // Let go, the call held is answered, and the same thread cancels the job of the first
-    // call, and no other.
+    // The job of the first call is cancelled while the one thread of calls is held: well before
+    // the host lets a call forgotten go by itself (`FACT_WAIT`).
+    assert_eq!(cancelled.recv_timeout(FACT_WAIT / 2)?, r#"{"id":"1v1"}"#);
+    // Let go, the call held is answered, and no other job is cancelled.
     word.send(())?;
     serving.until_answer(3)?;
-    assert_eq!(cancelled.recv_timeout(FACT_WAIT)?, r#"{"id":"1v1"}"#);
     ended_with_an_error(serving)?;
     assert_eq!(
         cancelled.try_iter().collect::<Vec<_>>(),
