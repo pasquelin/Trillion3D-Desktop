@@ -447,6 +447,16 @@ pub fn run_steps(
     })
 }
 
+/// The code of an answer whose steps were not all read, for `error`: a shell the system could not
+/// start ran no step, so none failed.
+fn failure_code(error: &Error) -> t3dd_base::ErrorCode {
+    if matches!(error, Error::Spawn { .. }) {
+        codes::INTERNAL
+    } else {
+        commands::STEP_FAILED
+    }
+}
+
 /// Fixed (standard): the error of the system for a file that is no program it runs: `ENOEXEC` of
 /// the systems of the Unix family, `ERROR_BAD_EXE_FORMAT` of Windows.
 const NOT_A_PROGRAM: i32 = if cfg!(windows) { 193 } else { 8 };
@@ -528,11 +538,11 @@ pub fn run_ignored(
 pub mod commands {
     use std::io;
 
-    use t3dd_command::{CommandError, ControlCtx, HandlerResult, ObserveCtx, Plan, codes};
+    use t3dd_command::{CommandError, ControlCtx, HandlerResult, ObserveCtx, Plan};
 
     use super::{
-        CheckRunArgs, CheckRunReport, IgnoredTestArgs, IgnoredTestReport, planned_steps,
-        run_ignored_test, run_steps, script_shell, shell_setting,
+        CheckRunArgs, CheckRunReport, IgnoredTestArgs, IgnoredTestReport, failure_code,
+        planned_steps, run_ignored_test, run_steps, script_shell, shell_setting,
     };
     use crate::commands::events::{self, topics};
     use crate::commands::{command_error, start_root};
@@ -597,15 +607,7 @@ pub mod commands {
                 );
             },
         )
-        .map_err(|error| {
-            // Without a shell, no step ran: none failed.
-            let code = if matches!(error, Error::Spawn { .. }) {
-                codes::INTERNAL
-            } else {
-                STEP_FAILED
-            };
-            command_error(&error, code)
-        })?;
+        .map_err(|error| command_error(&error, failure_code(&error)))?;
         // Every step asked ran and passed, and the script ended well.
         result.passed = run.succeeded
             && run.steps.len() == steps.len()
@@ -971,6 +973,20 @@ mod tests {
         assert!(steps[0].passed);
         assert_eq!(steps[0].log_tail, "one \u{fffd}\u{fffd}");
         Ok(())
+    }
+
+    /// A shell the system could not start ran no step: the answer names none as failed.
+    #[test]
+    fn a_shell_not_started_is_no_failed_step() {
+        let not_started = Error::Spawn {
+            program: "bash".to_owned(),
+            source: io::Error::from(io::ErrorKind::OutOfMemory),
+        };
+        assert_eq!(failure_code(&not_started), codes::INTERNAL);
+        let failed = Error::Failed {
+            message: "a step failed".to_owned(),
+        };
+        assert_eq!(failure_code(&failed), commands::STEP_FAILED);
     }
 
     /// Only a program that is not there, or is none, is a shell that is missing: a system out

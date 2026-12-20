@@ -1141,6 +1141,33 @@ fn an_incremental_measure_naming_no_crate_leaves_the_leaf_to_the_measure() -> Re
     Ok(())
 }
 
+/// The arguments of the measured build that undo what the measure sets, or silence the log it reads,
+/// are refused from the arguments alone.
+#[test]
+fn an_argument_that_undoes_the_measure_is_refused() {
+    let settings = crate::settings::BuildTimeSettings::default();
+    let given = |arguments: &[&str]| {
+        build_time::MeasureArgs {
+            mode: Some(build_time::MeasureMode::Cold),
+            cargo_args: arguments.iter().map(|&word| word.to_owned()).collect(),
+            ..build_time::MeasureArgs::default()
+        }
+        .options(&settings)
+    };
+    for undoing in [
+        &["--target-dir", "elsewhere"][..],
+        &["--target-dir=elsewhere"],
+        &["--color=never"],
+        &["-vq"],
+    ] {
+        assert!(
+            matches!(given(undoing), Err(Error::Usage(_))),
+            "{undoing:?}"
+        );
+    }
+    assert!(given(&["--package", "leaf"]).is_ok());
+}
+
 /// An incremental measure given arguments for its build and no crate is refused (2) from its
 /// arguments alone: by the dry run of the measure and of the series as by the call, before
 /// anything is read or held; a crate named, or no argument, plans.

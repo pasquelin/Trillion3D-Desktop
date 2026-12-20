@@ -533,6 +533,27 @@ fn path_dependency(dependency: &Value) -> Result<Option<PathDependency>> {
 mod tests {
     use super::*;
     use crate::error::Error;
+    use crate::test_support::{TemporaryDirectory, commit, git};
+
+    /// During a merge with a conflict, git keeps several versions of a file in its index: the file
+    /// is listed once.
+    #[test]
+    fn a_file_in_conflict_is_listed_once() -> Result<()> {
+        let directory = TemporaryDirectory::create("files-in-conflict");
+        directory.write("a.txt", "base\n");
+        commit(&directory)?;
+        git(&directory, &["checkout", "--quiet", "-b", "other"])?;
+        directory.write("a.txt", "other\n");
+        commit(&directory)?;
+        git(&directory, &["checkout", "--quiet", "main"])?;
+        directory.write("a.txt", "main\n");
+        commit(&directory)?;
+        assert!(git(&directory, &["merge", "--quiet", "other"]).is_err());
+        let staged = git(&directory, &["ls-files", "--unmerged"])?;
+        assert_eq!(staged.lines().count(), 3, "{staged}");
+        assert_eq!(repository_files(directory.path())?, "a.txt\0");
+        Ok(())
+    }
 
     const DESCRIPTION: &str = r#"{
         "packages": [

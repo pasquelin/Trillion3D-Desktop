@@ -2054,7 +2054,13 @@ mod tests {
         );
         let mut outcome = TargetOutcome::new(PHONE_TARGETS[0]);
         let mut echoed = Vec::new();
-        assert!(read_messages(lines.as_bytes(), &mut outcome, &mut echoed)?);
+        // A line that is no text (a path of another encoding) does not end the reading.
+        let written = [b"\xff\n", lines.as_bytes()].concat();
+        assert!(read_messages(
+            written.as_slice(),
+            &mut outcome,
+            &mut echoed
+        )?);
         assert_eq!(outcome.refused_crates, ["witness"]);
         assert_eq!(String::from_utf8_lossy(&echoed), "error: refused\n");
         Ok(())

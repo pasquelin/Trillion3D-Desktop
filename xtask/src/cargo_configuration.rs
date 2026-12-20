@@ -446,8 +446,17 @@ mod tests {
         let given = CargoConfiguration::read(
             &root,
             None,
-            &["given/c.toml", "build.jobs=1", "build.rustc-wrapper='w'"],
+            &[
+                "given/c.toml",
+                "build.jobs=1",
+                "build.rustc-wrapper='w'",
+                "build.rustc-wrapper='last'",
+            ],
         )?;
+        assert_eq!(
+            text(&given, &["build", "rustc-wrapper"]).as_deref(),
+            Some("last")
+        );
         assert_eq!(
             given.program("RUSTC", &["build", "rustc"], &set),
             Some(root.join("bin/given").into_os_string())

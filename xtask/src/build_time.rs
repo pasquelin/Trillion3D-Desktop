@@ -953,6 +953,35 @@ mod tests {
         (result, said)
     }
 
+    /// A measure holds the machine: it is refused, with nothing written, while another run does.
+    #[test]
+    fn a_measure_is_refused_while_the_machine_is_held() -> Result<()> {
+        let directory = fixture("machine-held-measure")?;
+        let tools = TemporaryDirectory::create("machine-held-measure-tools");
+        // No Cargo: a measure that went on would fail otherwise.
+        let around =
+            crate::test_support::surroundings(&tools, &tools.path().join("no-cargo"), |_| false);
+        let _held = layout::hold_machine(&around.machine_lock)?;
+        let refused = run_alone(
+            &options(Measure::Cold)?,
+            directory.path(),
+            &around,
+            &mut Progress {
+                lines: &mut Vec::new(),
+                events: &mut |_| {},
+            },
+        );
+        let refused = refused.err().map(|error| error.to_string());
+        assert!(
+            refused
+                .as_deref()
+                .is_some_and(|said| said.contains("lock of the machine")),
+            "{refused:?}"
+        );
+        assert!(!directory.path().join(MEASURES).exists());
+        Ok(())
+    }
+
     fn measure(directory: &TemporaryDirectory, options: &Options) -> Result<Value> {
         measure_saying(directory, options).0
     }
