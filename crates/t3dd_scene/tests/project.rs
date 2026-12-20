@@ -32,7 +32,7 @@ use t3dd_scene::compose::ResolveLimits;
 use t3dd_scene::document::{
     Document, DocumentKey, DocumentLimits, DocumentRead, DocumentReading, DocumentWriter,
 };
-use t3dd_scene::format::syntax::{Blocks, cut_blocks};
+use t3dd_scene::format::syntax::{Blocks, SceneText, cut_scene_text};
 use t3dd_scene::format::{ReadReport, RecordReader, codes as format_codes};
 use t3dd_scene::load::{
     IssueDocument, LoadAdmission, LoadJob, LoadReport, LoadRequest, ModulesNotHosted, estimate_peak,
@@ -1716,7 +1716,7 @@ fn a_loading_cancelled_between_two_stages_says_it_ended() -> Outcome {
     let text = format!("{ROOM}{}", crates(400)).replacen("test.crate@1", "test.crate@0", 1);
     let request = LoadRequest {
         track: TRACK,
-        text,
+        text: SceneText::from(text),
         source_texts: Vec::new(),
         types: Arc::new(world.types().clone()),
         migrations: Arc::new(migrations),
@@ -1843,15 +1843,15 @@ fn idle_projection_allocates_nothing() -> Outcome {
 fn reading_in_pieces_gives_the_same_document() -> Outcome {
     let world = world_of(&[])?;
     let migrations = MigrationRegistry::new();
-    let text = format!("{ROOM}{}", crates(5));
-    let (whole, _) = open_document(&text, world.types(), &migrations)?;
+    let text = SceneText::from(format!("{ROOM}{}", crates(5)));
+    let (whole, _) = open_document(&text.text, world.types(), &migrations)?;
     let context = DocumentRead {
         types: world.types(),
         migrations: &migrations,
         limits: DocumentLimits::default(),
     };
     let mut blocks = Blocks::new();
-    cut_blocks(&text, &mut blocks);
+    cut_scene_text(&text, &mut blocks);
     let mut pieces = Document::new();
     let mut reading = DocumentReading::new();
     let mut reader = RecordReader::new();
@@ -1870,7 +1870,7 @@ fn reading_in_pieces_gives_the_same_document() -> Outcome {
             (&mut reader, &mut report),
         )?;
     }
-    pieces.finish_reading(&mut reading, &context, &mut report);
+    pieces.finish_reading(&mut reading, &context, &mut report)?;
     let mut writer = DocumentWriter::new();
     let (mut first, mut second) = (String::new(), String::new());
     writer.write_text(&whole, &mut first)?;
@@ -2005,8 +2005,11 @@ fn load_admitted(
     };
     let request = LoadRequest {
         track: TRACK,
-        text: text.to_owned(),
-        source_texts: sources.iter().map(|source| (*source).to_owned()).collect(),
+        text: SceneText::from(text.to_owned()),
+        source_texts: sources
+            .iter()
+            .map(|source| SceneText::from((*source).to_owned()))
+            .collect(),
         types: Arc::new(world.types().clone()),
         migrations: Arc::new(MigrationRegistry::new()),
         document_limits: DocumentLimits::default(),

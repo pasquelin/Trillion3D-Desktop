@@ -592,7 +592,8 @@ A tool that builds its own graph follows the same order:
 When the code of a game is loaded again and its types keep their shapes, the world keeps
 every entity: freeze the registry of the new code, then give the world its keys with
 `world.rekey(&types)`. Each type of the world, its resources and its events included, is
-found again by its stable name, or by a former name (an alias). Nothing is copied: each
+found again by its type in Rust, else by its stable name, or by a former name (an alias). A
+former name belongs to one type only: the freeze refuses it twice. Nothing is copied: each
 column keeps its chunks, its marks and its version, each entity its place, each archetype its
 number; resources keep their values, queues of events their events and their readers, the
 structure log its records, written again at the new keys so that a reader of the log misses

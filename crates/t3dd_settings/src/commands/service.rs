@@ -152,6 +152,10 @@ impl<W: SaidWait> ReloadWaits<W> {
     }
 }
 
+/// The moment a write stopped until the next change, or a file held with nothing to write, is
+/// due: never.
+const STALLED: Nanos = Nanos(u64::MAX);
+
 /// A file of the player to write: the file of the user (`profile` empty) or that of one user
 /// profile, `setting.user_save_delay_ms` after the last change of its values.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -604,7 +608,7 @@ impl SettingsService {
         let save = self
             .users
             .iter()
-            .filter(|save| !save.writing && save.due < Nanos(u64::MAX))
+            .filter(|save| !save.writing && save.due < STALLED)
             .map(|save| save.due)
             .min();
         match (self.registry.next_fact_due(), save) {
@@ -733,7 +737,7 @@ impl SettingsService {
                 // Held without a change to write: nothing is due once it is let go.
                 self.users.push(UserSave {
                     profile,
-                    due: Nanos(u64::MAX),
+                    due: STALLED,
                     generation: 0,
                     writing: true,
                 });
@@ -776,7 +780,11 @@ impl SettingsService {
             self.users.swap_remove(at);
         } else if let Some(save) = self.users.get_mut(at) {
             save.writing = false;
-            if let Some(by) = due_by {
+            // A write stopped until the next change (`stall_user_save`, due never) stays
+            // stopped: a work on its file is no change of its values.
+            if let Some(by) = due_by
+                && save.due != STALLED
+            {
                 save.due = save.due.min(by);
             }
         }
@@ -829,7 +837,7 @@ impl SettingsService {
             return;
         };
         save.writing = false;
-        save.due = Nanos(u64::MAX);
+        save.due = STALLED;
         if self.unkept_said {
             return;
         }
@@ -1252,6 +1260,22 @@ mod tests {
         service.apply_waiting();
         let _ = service.registry.close_pass(&mut service.out);
         service.open = false;
+    }
+
+    #[test]
+    fn a_stopped_write_stays_stopped_when_its_file_is_let_go() {
+        let mut service = probe_service();
+        service.mark_user_changed(None);
+        assert!(service.hold_user_file(None));
+        // The service's own write cannot start: stopped until the next change.
+        service.stall_user_save(None);
+        // A reading of the file by its path held it, then lets it go.
+        assert!(service.hold_user_file(None));
+        service.release_user_file(None);
+        assert_eq!(service.user_saves()[0].due, super::STALLED);
+        // A change of its values starts it again.
+        service.mark_user_changed(None);
+        assert_ne!(service.user_saves()[0].due, super::STALLED);
     }
 
     /// The resource of the ring of `ProbeReloads`.

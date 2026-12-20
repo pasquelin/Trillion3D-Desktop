@@ -16,7 +16,8 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use conformity_check::layout::SECTION_HEADING;
+use conformity_check::layout::{SECTION_HEADING, design_is_validated, lines_outside_code};
+use conformity_check::toml_document::Document;
 
 use crate::error::{Error, Result};
 use crate::words::action;
@@ -29,7 +30,7 @@ use super::manifest::Package;
 use super::violation::Violation;
 
 /// The table of the root manifest that declares the dependencies of the workspace.
-const WORKSPACE_DEPENDENCIES_TABLE: &str = "workspace.dependencies";
+const WORKSPACE_DEPENDENCIES: &[&str] = &["workspace", "dependencies"];
 
 /// The directory of the specs, under the workspace root: the designs are the heads of designs in
 /// the folder of each spec, `<family>/<spec>/<NNN>-<design>-sommaire-et-validation.md`.
@@ -40,11 +41,6 @@ const DESIGN_HEAD_SUFFIX: &str = conformity_check::layout::DESIGN_HEAD_SUFFIX;
 
 /// The heading of the section of a design that lists its dependencies.
 const STACK_HEADING: &str = "## 10. Stack et dépendances";
-
-/// The line of the block « Validation » of a design that only the maintainer writes, once
-/// the design is validated: the one the conformity check reads too. The status in the table
-/// at the head of a design is not read: it is not the maintainer's line.
-const VALIDATED_LINE: &str = "- Statut : VALIDÉ";
 
 /// The label, in the table at the head of a design, of the row that gives the work
 /// packages a design belongs to.
@@ -69,13 +65,15 @@ const TABLE_BAR: char = '|';
 const CODE_QUOTE: char = '`';
 
 /// Adds the members that depend on a refused crate, or on a reserved one they may not use,
-/// to `violations`, whatever the kind of the dependency.
+/// to `violations`, whatever the kind of the dependency. One declared twice, for every system
+/// and again for one, is said once.
 pub fn check_refused_and_reserved(packages: &[Package], violations: &mut Vec<Violation>) {
     for package in packages {
+        let mut found = Vec::new();
         for dependency in &package.dependencies {
             let name = dependency.name.as_str();
             if REFUSED_DEPENDENCIES.contains(&name) {
-                violations.push(Violation::RefusedDependency {
+                found.push(Violation::RefusedDependency {
                     name: package.name.clone(),
                     dependency: dependency.name.clone(),
                     kind: dependency.kind,
@@ -83,11 +81,16 @@ pub fn check_refused_and_reserved(packages: &[Package], violations: &mut Vec<Vio
             }
             if RESERVED_DEPENDENCIES.contains(&name) && package.name != RESERVED_DEPENDENCIES_OWNER
             {
-                violations.push(Violation::ReservedDependency {
+                found.push(Violation::ReservedDependency {
                     name: package.name.clone(),
                     dependency: dependency.name.clone(),
                     owner: RESERVED_DEPENDENCIES_OWNER.to_owned(),
                 });
+            }
+        }
+        for (index, violation) in found.iter().enumerate() {
+            if !found[..index].contains(violation) {
+                violations.push(violation.clone());
             }
         }
     }
@@ -97,7 +100,11 @@ pub fn check_refused_and_reserved(packages: &[Package], violations: &mut Vec<Vio
 pub fn check_citations(root: &Path, violations: &mut Vec<Violation>) -> Result<()> {
     let manifest = root.join(ROOT_MANIFEST);
     let text = fs::read_to_string(&manifest).map_err(Error::io(action::READ, &manifest))?;
-    let entries = workspace_dependencies(&text);
+    let entries = Document::read(&text)
+        .map(|document| workspace_dependencies(&document))
+        .map_err(|error| Error::Failed {
+            message: format!("cannot read `{}`: {error}", manifest.display()),
+        })?;
     let cited = cited_names(root)?;
     for entry in entries {
         if !cited.contains(&entry) {
@@ -107,83 +114,21 @@ pub fn check_citations(root: &Path, violations: &mut Vec<Violation>) -> Result<(
     Ok(())
 }
 
-/// The names of the entries of `[workspace.dependencies]`, in the order of the manifest:
-/// the keys of the table, and the tables `[workspace.dependencies.<name>]`.
-///
-/// A small reading of TOML, enough for this table: a key is read only outside any array
-/// or inline table, so that a value written over several lines adds no key.
-fn workspace_dependencies(text: &str) -> Vec<String> {
-    let mut entries = Vec::new();
-    let mut inside = false;
-    // Arrays and inline tables open at the end of the line read.
-    let mut depth = 0_usize;
-    for line in text.lines() {
-        let line = without_comment(line);
-        let trimmed = line.trim();
-        if depth == 0 && trimmed.starts_with('[') {
-            let header = trimmed
-                .trim_matches(|character: char| character == '[' || character == ']')
-                .trim();
-            inside = header == WORKSPACE_DEPENDENCIES_TABLE;
-            if let Some(name) = header
-                .strip_prefix(WORKSPACE_DEPENDENCIES_TABLE)
-                .and_then(|rest| rest.strip_prefix('.'))
-            {
-                entries.push(unquoted(name).to_owned());
-            }
-            continue;
-        }
-        let value = if depth == 0 {
-            match trimmed.split_once('=') {
-                Some((key, value)) if inside && !key.trim().is_empty() => {
-                    entries.push(unquoted(key.trim()).to_owned());
-                    value
-                }
-                Some((_, value)) => value,
-                None => trimmed,
-            }
-        } else {
-            trimmed
-        };
-        depth = depth_after(value, depth);
-    }
-    entries
-}
-
-/// The line without the comment that ends it, if any. A `#` inside a text value is not a
-/// comment.
-fn without_comment(line: &str) -> &str {
-    let mut quoted = None;
-    for (index, character) in line.char_indices() {
-        match (character, quoted) {
-            ('"' | '\'', None) => quoted = Some(character),
-            (closing, Some(opening)) if closing == opening => quoted = None,
-            ('#', None) => return &line[..index],
-            _ => {}
-        }
-    }
-    line
-}
-
-/// A key without the quotes that may enclose it.
-fn unquoted(key: &str) -> &str {
-    key.trim()
-        .trim_matches(|character: char| character == '"' || character == '\'')
-}
-
-/// How deep in arrays and inline tables the reading is after `value`, starting at `depth`.
-fn depth_after(value: &str, mut depth: usize) -> usize {
-    let mut quoted = None;
-    for character in value.chars() {
-        match (character, quoted) {
-            ('"' | '\'', None) => quoted = Some(character),
-            (closing, Some(opening)) if closing == opening => quoted = None,
-            ('[' | '{', None) => depth += 1,
-            (']' | '}', None) => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-    }
-    depth
+/// The names of the entries of `[workspace.dependencies]`, each once, sorted: however TOML lets
+/// one write them, under the header of the table, as a table of its own or by dotted keys.
+fn workspace_dependencies(manifest: &Document) -> BTreeSet<String> {
+    let of_entries = manifest
+        .entries_under(WORKSPACE_DEPENDENCIES)
+        .map(|entry| &entry.path);
+    of_entries
+        .chain(&manifest.tables)
+        .filter(|path| {
+            path.iter()
+                .zip(WORKSPACE_DEPENDENCIES)
+                .all(|(key, wanted)| key == wanted)
+        })
+        .filter_map(|path| path.get(WORKSPACE_DEPENDENCIES.len()).cloned())
+        .collect()
 }
 
 /// Every name the designs and the stack rule cite as described in the head of this file.
@@ -221,13 +166,10 @@ fn design_citations(root: &Path) -> Result<(BTreeSet<String>, BTreeSet<String>)>
     let mut sections_read = 0_usize;
     for design in &designs {
         let text = fs::read_to_string(design).map_err(Error::io(action::READ, design))?;
-        let mut validated = false;
         let mut work_packages = Vec::new();
         let mut in_stack = false;
-        for line in text.lines() {
-            if line.starts_with(VALIDATED_LINE) {
-                validated = true;
-            } else if let Some(cells) = table_cells(line) {
+        for line in lines_outside_code(&text) {
+            if let Some(cells) = table_cells(line) {
                 match cells.first().copied() {
                     Some(WORK_PACKAGE_LABEL) => {
                         work_packages = cells
@@ -244,7 +186,9 @@ fn design_citations(root: &Path) -> Result<(BTreeSet<String>, BTreeSet<String>)>
                 sections_read += usize::from(in_stack);
             }
         }
-        if validated {
+        // The status in the table at the head of a design is not read: it is not the line of
+        // the maintainer.
+        if design_is_validated(&text) {
             validated_work_packages.extend(work_packages);
         }
     }
@@ -373,7 +317,13 @@ mod tests {
     use crate::workspace::DependencyKind;
 
     #[test]
-    fn reads_the_entries_of_the_workspace_dependencies() {
+    fn reads_the_entries_of_the_workspace_dependencies() -> Result<()> {
+        let read = |manifest: &str| -> Result<Vec<String>> {
+            let document = Document::read(manifest).map_err(|error| Error::Failed {
+                message: error.to_string(),
+            })?;
+            Ok(workspace_dependencies(&document).into_iter().collect())
+        };
         let manifest = "[workspace]\nmembers = [\n  \"a\",\n]\n\n\
                         [workspace.dependencies]\n\
                         # glam = \"commented\"\n\
@@ -382,10 +332,45 @@ mod tests {
                         hash = { version = \"1\", note = \"a # b = c\" }\n\
                         \n[workspace.dependencies.serde]\nversion = \"1\"\n\
                         [profile.dev]\nopt-level = 1\n";
-        assert_eq!(
-            workspace_dependencies(manifest),
-            ["glam", "quoted", "hash", "serde"]
+        assert_eq!(read(manifest)?, ["glam", "hash", "quoted", "serde"]);
+        // Every other way TOML has to write the same table.
+        for (written, names) in [
+            ("workspace.dependencies.glam = \"1\"", vec!["glam"]),
+            (
+                "[workspace]\ndependencies.glam.version = \"1\"",
+                vec!["glam"],
+            ),
+            (
+                "[workspace]\ndependencies = { glam = \"1\", hash = \"1\" }",
+                vec!["glam", "hash"],
+            ),
+            (
+                "[ 'workspace' . \"dependencies\" ]\n'glam' = \"1\"",
+                vec!["glam"],
+            ),
+            (
+                "[workspace.dependencies]\nglam.version = \"1\"\nglam.features = []",
+                vec!["glam"],
+            ),
+            ("[workspace.dependencies.'glam']", vec!["glam"]),
+            ("[workspace.dependencies]", vec![]),
+        ] {
+            assert_eq!(read(written)?, names, "{written}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_line_of_validation_outside_its_section_validates_nothing() -> Result<()> {
+        let directory = TemporaryDirectory::create("citations-elsewhere");
+        let quoted = design("SOUMIS", "P1", "serde")
+            .replace("## 9. Before\n", "## 9. Before\n\n- Statut : VALIDÉ\n");
+        directory.write(
+            "docs/specs/P1-coeur-du-moteur/001-socle/001-core-sommaire-et-validation.md",
+            &quoted,
         );
+        assert!(design_citations(directory.path())?.1.is_empty());
+        Ok(())
     }
 
     #[test]
@@ -453,7 +438,7 @@ mod tests {
             .collect();
         // `glam`: its row is of P1, validated. `winit`: of P2, open. `rkyv`: P4 is open.
         // `mimalloc` and `quanta`: outside section 10. `kira`: a table without the columns.
-        assert_eq!(uncited, ["glam", "mimalloc", "quanta", "kira", "ignored"]);
+        assert_eq!(uncited, ["glam", "ignored", "kira", "mimalloc", "quanta"]);
         Ok(())
     }
 
@@ -487,6 +472,9 @@ mod tests {
             member(
                 "t3dd_scene",
                 vec![
+                    dependency("wide", DependencyKind::Normal),
+                    dependency("trillion3d-math", DependencyKind::Development),
+                    // Declared again, for one system.
                     dependency("wide", DependencyKind::Normal),
                     dependency("trillion3d-math", DependencyKind::Development),
                     dependency("serde", DependencyKind::Normal),

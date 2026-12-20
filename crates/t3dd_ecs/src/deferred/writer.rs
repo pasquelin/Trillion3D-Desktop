@@ -980,7 +980,7 @@ struct TaskLane<'t> {
     /// new type in the last entry.
     keys: KeyCache,
     participant: u32,
-    round: u32,
+    round: u64,
 }
 
 impl TaskLane<'_> {

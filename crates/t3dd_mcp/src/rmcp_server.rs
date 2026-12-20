@@ -164,8 +164,14 @@ fn lost() -> ErrorData {
 /// when a reading put it in place meanwhile, and goes on with no thread of blocking and no
 /// reading; otherwise its thread of blocking only reads the catalogue and puts it in place. The
 /// pages it serves are those of the catalogue of now, as for the request that read it. What
-/// changed is kept by the server until a request tells it ([`McpServer::take_unlearned`]).
-async fn refreshed(server: &Arc<Mutex<McpServer>>, reading: &Arc<Reading>) -> Result<(), RpcError> {
+/// changed is kept by the server until a request tells it ([`McpServer::take_unlearned`]); the
+/// streams that asked it are told by the watcher, woken (`kick`) by the reading itself: a request
+/// gone while its catalogue is read silences nobody else.
+async fn refreshed(
+    server: &Arc<Mutex<McpServer>>,
+    reading: &Arc<Reading>,
+    kick: &Arc<Kick>,
+) -> Result<(), RpcError> {
     // The turn goes with the reading itself, whatever becomes of the request that waits for it.
     let turn = Arc::clone(reading).lock_owned().await;
     let (host, to_read, settings) = {
@@ -175,10 +181,15 @@ async fn refreshed(server: &Arc<Mutex<McpServer>>, reading: &Arc<Reading>) -> Re
         };
         (server.host(), to_read, server.settings().clone())
     };
-    let server = Arc::clone(server);
+    let (server, kick) = (Arc::clone(server), Arc::clone(kick));
     tokio::task::spawn_blocking(move || {
         let fetched = fetch(host.as_ref(), to_read, &settings);
-        let installed = server.locked().install(fetched);
+        let installed = {
+            let mut server = server.locked();
+            let installed = server.install(fetched);
+            kick.wake(&mut server);
+            installed
+        };
         drop(turn);
         installed
     })
@@ -448,7 +459,7 @@ async fn watch_events(
         };
         // A catalogue the host froze again meanwhile tells the streams that asked it.
         if stale {
-            let _unreadable = refreshed(&server, &reading).await;
+            let _unreadable = refreshed(&server, &reading, &kick).await;
         }
     }
 }
@@ -557,13 +568,10 @@ impl ServerHandler for Adapter {
         };
         // A catalogue the host gives unreadable does not stop a call.
         if stale {
-            let _unreadable = refreshed(&self.server, &self.reading).await;
-            let mut server = self.server.locked();
-            let newer = server.take_unlearned();
+            let _unreadable = refreshed(&self.server, &self.reading, &self.kick).await;
+            let newer = self.server.locked().take_unlearned();
             changed.tools |= newer.tools;
             changed.resources |= newer.resources;
-            // A stream that asked it is told by the watcher.
-            self.kick.wake(&mut server);
         }
         // Told before any refusal, as the plan B tells it: a client learns its list changed
         // whatever the call gives. The revision is read only when there is a change to tell.
@@ -1096,7 +1104,7 @@ pub async fn serve_rmcp(
                             fresh
                         };
                         if !served_now {
-                            let refreshed = refreshed(&server, &reading).await;
+                            let refreshed = refreshed(&server, &reading, &kick).await;
                             let mut server = server.locked();
                             let changed = refreshed.map(|()| server.take_unlearned());
                             tools_list(&server, &id, &params, changed, &mut answered);
@@ -1117,7 +1125,7 @@ pub async fn serve_rmcp(
                             !server.fresh()
                         };
                         let refreshed = if stale {
-                            refreshed(&server, &reading).await
+                            refreshed(&server, &reading, &kick).await
                         } else {
                             Ok(())
                         };
@@ -1459,21 +1467,95 @@ mod tests {
             settings,
         )));
         let reading = Arc::new(Reading::default());
+        let kick = Arc::new(Kick::default());
         let runtime = tokio::runtime::Builder::new_current_thread()
             .max_blocking_threads(blocking)
             .build()
             .map_err(|error| error.to_string())?;
         runtime.block_on(async {
             // A reading: the catalogue read and put in place, the turn given back.
-            assert!(refreshed(&server, &reading).await.is_ok());
+            assert!(refreshed(&server, &reading, &kick).await.is_ok());
             assert_eq!(seen.readings.load(Ordering::Acquire), 1);
             let elsewhere = seen.looks_elsewhere.load(Ordering::Acquire);
             // The next request has the turn at once: it finds the catalogue fresh here, reads
             // nothing, and looks at nothing on a thread of blocking.
-            assert_eq!(refreshed(&server, &reading).await.ok(), Some(()));
+            assert_eq!(refreshed(&server, &reading, &kick).await.ok(), Some(()));
             assert_eq!(seen.readings.load(Ordering::Acquire), 1);
             assert_eq!(seen.looks_elsewhere.load(Ordering::Acquire), elsewhere);
         });
         Ok(())
+    }
+
+    /// Fixed: how long a fact is waited for, past which the test failed.
+    const FACT_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// A host whose catalogue, once its generation changed, is read when the test says so.
+    struct Awaited {
+        generation: Arc<std::sync::atomic::AtomicU64>,
+        word: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl McpHost for Awaited {
+        fn generation(&self) -> u64 {
+            self.generation.load(Ordering::Acquire)
+        }
+
+        fn catalog(&self) -> Vec<u8> {
+            let _heard = self.word.locked().recv_timeout(FACT_WAIT);
+            crate::server::tests::SESSION_INFO_CATALOGUE.to_vec()
+        }
+
+        fn call(&self, _call: &crate::host::HostCall<'_>) -> Vec<u8> {
+            crate::server::tests::DONE.to_vec()
+        }
+    }
+
+    #[test]
+    fn a_request_gone_while_it_reads_the_catalogue_still_has_the_streams_told() -> Result<(), String>
+    {
+        let generation = Arc::new(std::sync::atomic::AtomicU64::new(1));
+        let (say, word) = std::sync::mpsc::channel();
+        let settings = McpSettings::default();
+        let blocking = settings.blocking_threads();
+        let mut served = McpServer::new(
+            Box::new(Awaited {
+                generation: Arc::clone(&generation),
+                word: Mutex::new(word),
+            }),
+            settings,
+        );
+        // The first catalogue, then a stream told when the list of tools changes.
+        say.send(()).map_err(|error| error.to_string())?;
+        assert!(served.keep_fresh().is_ok());
+        let listened = served.prepare_listen(
+            &Value::from(1),
+            &serde_json::json!({
+                "notifications": {"toolsListChanged": true},
+                "_meta": crate::server::tests::latest_meta(),
+            }),
+        );
+        assert!(listened.is_ok());
+        served.handed_now();
+        let _nothing_yet = (served.take_woken(), served.has_notices());
+        let server = Arc::new(Mutex::new(served));
+        let reading = Arc::new(Reading::default());
+        let kick = Arc::new(Kick::default());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(blocking)
+            .build()
+            .map_err(|error| error.to_string())?;
+        generation.store(2, Ordering::Release);
+        runtime.block_on(async {
+            // The request starts the reading, and goes at once.
+            let gone = first_of(refreshed(&server, &reading, &kick), std::future::ready(()));
+            assert!(gone.await.is_none());
+            say.send(()).map_err(|error| error.to_string())?;
+            // The reading ended: the turn is given back.
+            drop(reading.lock().await);
+            assert!(server.locked().has_notices());
+            let woken = first_of(kick.woken.notified(), std::future::ready(())).await;
+            assert!(woken.is_some(), "the watcher is never woken");
+            Ok(())
+        })
     }
 }

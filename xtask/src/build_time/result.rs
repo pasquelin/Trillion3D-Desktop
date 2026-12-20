@@ -46,6 +46,36 @@ pub(super) struct Trial {
     pub(super) duration: Duration,
     /// What it compiled.
     pub(super) compiled: Compiled,
+    /// Whether its build waited for a lock another Cargo held: the wait is in its duration.
+    pub(super) waited_for_cargo: bool,
+}
+
+impl Trial {
+    /// The trial as the result writes it, `units` the number of units of a full build. A wait for
+    /// another Cargo is written only when there was one.
+    fn to_json(&self, units: usize) -> Value {
+        let mut members = vec![("seconds", document::seconds(self.duration))];
+        match &self.compiled {
+            Compiled::Every => {
+                members.push(("compiled_units", document::count(units)));
+            }
+            Compiled::Named(units) => members.extend([
+                ("compiled_units", document::count(units.len())),
+                (
+                    "rebuilt_units",
+                    document::strings(units.iter().map(String::as_str)),
+                ),
+            ]),
+            Compiled::Packages(packages) => members.push((
+                "compiled_packages",
+                document::strings(packages.iter().map(String::as_str)),
+            )),
+        }
+        if self.waited_for_cargo {
+            members.push(("waited_for_another_cargo", Value::Bool(true)));
+        }
+        document::object(members)
+    }
 }
 
 /// The timed builds of a measure, in order. There is always at least one: a measure runs
@@ -242,26 +272,7 @@ impl ResultDocument<'_> {
             .trials
             .0
             .iter()
-            .map(|trial| {
-                let mut members = vec![("seconds", document::seconds(trial.duration))];
-                match &trial.compiled {
-                    Compiled::Every => {
-                        members.push(("compiled_units", document::count(outcome.units)));
-                    }
-                    Compiled::Named(units) => members.extend([
-                        ("compiled_units", document::count(units.len())),
-                        (
-                            "rebuilt_units",
-                            document::strings(units.iter().map(String::as_str)),
-                        ),
-                    ]),
-                    Compiled::Packages(packages) => members.push((
-                        "compiled_packages",
-                        document::strings(packages.iter().map(String::as_str)),
-                    )),
-                }
-                document::object(members)
-            })
+            .map(|trial| trial.to_json(outcome.units))
             .collect();
 
         let measure = self.builder.options.measure;
@@ -374,6 +385,7 @@ mod tests {
                 .map(|&duration| Trial {
                     duration: Duration::from_millis(duration),
                     compiled: Compiled::Every,
+                    waited_for_cargo: false,
                 })
                 .collect(),
         );
@@ -424,6 +436,22 @@ mod tests {
     }
 
     #[test]
+    fn a_trial_that_waited_for_another_cargo_says_it() {
+        let written = |waited_for_cargo| {
+            Trial {
+                duration: Duration::ZERO,
+                compiled: Compiled::Every,
+                waited_for_cargo,
+            }
+            .to_json(3)
+            .get("waited_for_another_cargo")
+            .cloned()
+        };
+        assert_eq!(written(true), Some(Value::Bool(true)));
+        assert_eq!(written(false), None);
+    }
+
+    #[test]
     fn stops_at_the_first_trial_that_fails() {
         let mut ran = 0;
         let trials = Trials::run(NonZeroUsize::MIN.saturating_add(2), |index| {
@@ -434,6 +462,7 @@ mod tests {
             Ok(Trial {
                 duration: Duration::ZERO,
                 compiled: Compiled::Every,
+                waited_for_cargo: false,
             })
         });
         assert!(trials.is_err());

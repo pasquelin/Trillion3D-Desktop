@@ -9,7 +9,7 @@
 use t3dd_base::{RawHandle, STABLE_ID_TEXT_BYTES, StableId};
 use t3dd_ecs::{ComponentKey, EcsError, ReferenceJudgments};
 
-use crate::document::compact::WithTexts;
+use crate::document::compact::{WithTexts, texts_of};
 use crate::document::error::DocumentError;
 use crate::document::head_edit::tree_bytes;
 use crate::document::store::{
@@ -671,6 +671,9 @@ impl Document {
     ) -> Result<(), DocumentError> {
         let at = self.writable(slot)?;
         let id = self.id(slot).ok_or(DocumentError::Stale)?;
+        let comments = from.aux_range(origin, |aux| aux.comments);
+        // The texts of the comments hold, checked before anything is written.
+        self.texts_fit(texts_of(slice(&from.comments, comments)))?;
         if let Some(node) = from.held_keys(origin) {
             let tree = &from.syntax;
             let to = &mut self.syntax;
@@ -694,9 +697,12 @@ impl Document {
             }
             self.end_keys(at);
         }
-        let comments = from.aux_range(origin, |aux| aux.comments);
         for &entry in slice(&from.comments, comments) {
-            let entry = entry.with_texts(|range| self.store_text(text_in(&from.texts, range)));
+            // Checked above: the texts hold them.
+            let entry = entry.with_texts(|range| {
+                self.store_text(text_in(&from.texts, range))
+                    .unwrap_or_default()
+            });
             self.append_comment(at, entry);
         }
         self.touch(at);

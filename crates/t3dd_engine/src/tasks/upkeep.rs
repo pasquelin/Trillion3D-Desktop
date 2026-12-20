@@ -25,7 +25,7 @@ use t3dd_tasks::{
 use t3dd_topology::{CpuTopology, EnergyState, read_energy_state, read_topology};
 
 use super::{SchedulerFacts, scheduler_config};
-use crate::boot::facts::{LevelsGiven, energy_facts, frame_worker_facts, topology_facts};
+use crate::boot::facts::{LevelsGiven, energy_facts, frame_worker_facts, read_topology_facts};
 use crate::boot::limits::say_quota;
 use crate::boot::over_given;
 use crate::settings::{memory_sets, task_sets};
@@ -251,7 +251,7 @@ impl SchedulerUpkeep {
         match read {
             Some(Ok((topology, energy))) => {
                 let facts = out.get_or_insert_with(FactSet::new);
-                topology_facts(facts, &topology);
+                read_topology_facts(facts, &topology);
                 energy_facts(facts, &energy);
                 say_quota(
                     self.topology_read.as_ref().unwrap_or(&self.topology),
@@ -958,8 +958,8 @@ impl Pump {
             }
         }
         let (mut now, mut before) = (FactSet::new(), FactSet::new());
-        topology_facts(&mut now, read);
-        topology_facts(&mut before, &self.upkeep.topology);
+        read_topology_facts(&mut now, read);
+        read_topology_facts(&mut before, &self.upkeep.topology);
         if now == before {
             self.upkeep.topology_waits = TopologyWait::None;
             self.out

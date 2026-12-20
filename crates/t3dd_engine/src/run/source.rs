@@ -1582,7 +1582,7 @@ mod tests {
     };
     use crate::boot::ConductorLaunch;
     use crate::engine_commands::tracks::TrackAsks;
-    use crate::engine_commands::tracks::codes::TRACK_NAME_TAKEN;
+    use crate::engine_commands::tracks::codes::{TRACK_NAME_TAKEN, TRACK_NAMES_FULL};
     use crate::engine_commands::{PANICS_READ_AT_MOST, wait_until};
     use crate::events::HostSorter;
     use crate::service_only::test_host::ONE_AT_A_TIME;
@@ -2697,17 +2697,16 @@ mod tests {
         harness.services.give_back(main);
     }
 
-    /// The graphs of a world that come back from the lot of its track with their mode of
-    /// authority — the world, still bound to its graph before, refused the mode — are kept and
-    /// carried again at the next lot of that track, without asking one (the conductor tries the
-    /// track again, never in a loop), and never said refused; once installed, the mode written
-    /// runs in that world (`core.md` amendment 54 point 3).
     /// The system of the module of the test `graphed`: it shapes the graphs of the step, so that
     /// its switch-on waits for them; never built, the graphs being never compiled here.
     static GRAPHED_SYSTEM: t3dd_ecs::SystemDecl =
         t3dd_ecs::test_support::system_by_hand(("graphed.system", "graphed"), false, None, None);
 
-    /// A module of the tests that declares one system, prepared at once, that does nothing.
+    /// Whether the preparation of `graphed` waits for the test to let it end.
+    static GRAPHED_HELD: AtomicBool = AtomicBool::new(false);
+
+    /// A module of the tests that declares one system, prepared once the test lets it, that does
+    /// nothing.
     struct Graphed;
 
     impl t3dd_module::ModuleDefinition for Graphed {
@@ -2721,6 +2720,10 @@ mod tests {
             &self,
             _context: &mut t3dd_module::PrepareContext<'_>,
         ) -> Result<Box<dyn t3dd_module::PreparedModule>, t3dd_base::EngineError> {
+            // Bounded: a test that fails before it lets go never holds the worker for ever.
+            let _let_go = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+                !GRAPHED_HELD.load(Ordering::SeqCst)
+            });
             Ok(Box::new(Graphed))
         }
     }
@@ -2754,9 +2757,19 @@ mod tests {
     /// of the maintainer of 2026-12-10): a module switched on waits for the graphs of a recipe
     /// the scheduler then refuses for good; the recipe is posted once, never again at each lot,
     /// the switch-on fails, the refusal is said with its code, and another set is wanted. Before,
-    /// the recipe stayed on the board, never posted again, and the switch-on waited for ever.
+    /// the recipe stayed on the board, never posted again, and the switch-on waited for ever. The
+    /// recipe is built while the module is still prepared in the background: refused before that
+    /// preparation ends, the module is off once it ends, never before.
     #[test]
     fn a_switch_on_fails_when_its_recipe_is_refused_for_good() {
+        for held in [false, true] {
+            switch_on_refused_for_good(held);
+        }
+    }
+
+    /// The test above, the preparation of the module ended after the refusal when `held`.
+    fn switch_on_refused_for_good(held: bool) {
+        GRAPHED_HELD.store(held, Ordering::SeqCst);
         let mut harness = harness_of("\"task.service_class\" = \"standard\"\n", &WITH_GRAPHED);
         let board = harness.board();
         let wanted = board.wanted_generation();
@@ -2797,15 +2810,32 @@ mod tests {
             code_head(Some(code)),
             "the refusal said with its code"
         );
-        let _report = harness.settings_lot(at, None);
-        assert_eq!(
-            board.state_of("graphed"),
-            Some(t3dd_module::ModuleState::Off),
+        if held {
+            let _report = harness.settings_lot(at, None);
+            at += 1;
+            assert_eq!(
+                board.state_of("graphed"),
+                Some(t3dd_module::ModuleState::Stopping),
+                "failed, its preparation running"
+            );
+            GRAPHED_HELD.store(false, Ordering::SeqCst);
+        }
+        assert!(
+            until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+                let _report = harness.settings_lot(at, None);
+                at += 1;
+                board.state_of("graphed") == Some(t3dd_module::ModuleState::Off)
+            }),
             "the switch-on failed"
         );
         assert!(board.wanted_generation() > with, "another set is wanted");
     }
 
+    /// The graphs of a world that come back from the lot of its track with their mode of
+    /// authority — the world, still bound to its graph before, refused the mode — are kept and
+    /// carried again at the next lot of that track, without asking one (the conductor tries the
+    /// track again, never in a loop), and never said refused; once installed, the mode written
+    /// runs in that world (`core.md` amendment 54 point 3).
     #[test]
     fn world_graphs_back_with_their_mode_are_carried_again() {
         let mut harness = harness();
@@ -4459,6 +4489,11 @@ mod tests {
         /// The facade makes worlds born on tracks of their own, as the start gives it: the rules
         /// of the main world, the rate of the main track.
         fn births_on(&mut self) {
+            self.births_named(crate::settings::foundation::DEFAULT_TRACK_NAMES);
+        }
+
+        /// The same, the births giving at most `names` names new to the process.
+        fn births_named(&mut self, names: u32) {
             let rate = main_rate(self.settings.registry());
             let name = t3dd_collections::intern("born")
                 .unwrap_or_else(|refused| panic!("the name of the track: {refused:?}"));
@@ -4475,6 +4510,7 @@ mod tests {
                 (*self.world.rules(), spec),
                 main,
                 name,
+                names,
             ));
         }
 
@@ -4740,6 +4776,52 @@ mod tests {
         );
     }
 
+    /// The names new to the process the births give are bounded (`engine.track_names`): one past
+    /// the bound is refused by its code, and never written in the table of names; a name known
+    /// already is given all the same. The journal says the first refusal, and no other.
+    #[test]
+    fn a_new_name_past_the_bound_is_refused_and_never_kept() {
+        let mut harness = harness();
+        let (commands, mut heard) = harness.births_heard("world.track.opened");
+        harness.births_named(1);
+        let name_key = t3dd_base::test_support::name_key;
+        let (first, past) = ("births_bound_first", "births_bound_past");
+        assert_eq!(t3dd_collections::find_name(first), None);
+        harness.born_asked(None, Some(name_key(first)), |birth| {
+            birth.place = Some(OTHER);
+        });
+        assert!(t3dd_collections::find_name(first).is_some());
+        let before = t3dd_journal::newest_sequence();
+        // Three births asked, two under one new name more, the last under one known.
+        assert!(harness.asks().ask(None, Some(name_key(past))).is_some());
+        let again = "births_bound_again";
+        assert!(harness.asks().ask(None, Some(name_key(again))).is_some());
+        harness.born_asked(None, Some(name_key("born")), |_untouched| {});
+        assert_eq!(t3dd_collections::find_name(past), None, "never kept");
+        assert_eq!(t3dd_collections::find_name(again), None, "never kept");
+        assert!(t3dd_journal::test_support::settle_within(
+            t3dd_base::test_support::TEST_WAIT_LIMIT
+        ));
+        let said =
+            |text| t3dd_journal::test_support::count_after(before, Some(crate::CHANNEL), text).0;
+        let setting = crate::settings::foundation::EngineSettings::TRACK_NAMES_NAME;
+        assert_eq!((said(past), said(setting)), (1, 1), "said once");
+        // The line of every birth refused too, which names the code.
+        assert_eq!(said(TRACK_NAMES_FULL.as_str()), 1, "its code said once");
+        let told: Vec<_> = heard_words(&mut heard, &commands)
+            .into_iter()
+            .map(|words| (words[1], words[2]))
+            .collect();
+        assert_eq!(
+            told,
+            vec![
+                (u64::from(OTHER.to_raw()), 0),
+                (u64::MAX, code_head(Some(TRACK_NAMES_FULL))),
+                (u64::MAX, code_head(Some(TRACK_NAMES_FULL)))
+            ]
+        );
+    }
+
     /// The words of every event `heard` heard on `commands` since it subscribed.
     fn heard_words(
         heard: &mut t3dd_command::test_support::Heard,
@@ -4759,11 +4841,17 @@ mod tests {
     fn births_asked_before_the_launch_are_all_answered() {
         let mut harness = harness_launched("\"task.service_class\" = \"standard\"\n", &[], false);
         let (commands, mut heard) = harness.births_heard("world.track.opened");
-        for _ in 0..2 {
-            assert!(harness.asks().ask(None, None).is_some());
-        }
+        let unborn = "births_never_made";
+        let name = t3dd_base::test_support::name_key(unborn);
+        assert!(harness.asks().ask(None, None).is_some());
+        assert!(harness.asks().ask(None, Some(name)).is_some());
         let main = harness.services.take(TrackId::MAIN, ServiceDemand::TRACKS);
         harness.services.give_back(main);
+        assert_eq!(
+            t3dd_collections::find_name(unborn),
+            None,
+            "a birth refused writes no name"
+        );
         let told: Vec<_> = heard_words(&mut heard, &commands)
             .into_iter()
             .map(|words| (words[1], words[2]))

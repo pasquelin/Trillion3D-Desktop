@@ -2332,6 +2332,12 @@ impl Registry {
         self.catalog().fingerprint
     }
 
+    /// The number of this registry in the process, from 1, drawn at its freeze and never drawn
+    /// again: what tells it from any other, a registry made later at the same address included.
+    pub fn number(&self) -> u64 {
+        self.number
+    }
+
     /// The generation of the catalogue: one more at each reload, and, under the option
     /// `federation`, at each inscription or withdrawal of the commands of a provider.
     pub fn generation(&self) -> u64 {

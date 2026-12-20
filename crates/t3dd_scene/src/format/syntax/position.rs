@@ -101,6 +101,7 @@ impl LineCursor {
             line: self.line,
             column: t3dd_base::saturated_u32(column).saturating_add(1),
             object,
+            shard: None,
         }
     }
 }

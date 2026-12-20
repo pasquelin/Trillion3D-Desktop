@@ -3,9 +3,10 @@
 //! order of registration.
 
 use serde_json::Value;
+use t3dd_base::TimecodeFormat;
 use t3dd_reflect::{
     CATALOG_FORMAT, CatalogFingerprint, FieldDesc, FieldFlags, NumericRange, Reflected,
-    TextPattern, TypeDesc, catalog_fingerprint, export_catalog,
+    TextPattern, TimecodeFormatSource, TypeDesc, ValueKind, catalog_fingerprint, export_catalog,
 };
 
 use crate::Outcome;
@@ -24,12 +25,21 @@ struct Report {
     file: Option<String>,
 }
 
+/// Bounds past ±2⁵³, which the catalog writes as decimal texts.
+#[derive(Default, t3dd_reflect::Reflect)]
+#[reflect(name = "demo.wide")]
+struct Wide {
+    #[reflect(range(-9_007_199_254_740_993..=9_007_199_254_740_993))]
+    offset: i64,
+}
+
 /// What a registry would hold: derived types, the types of the tests of the reflection
 /// written by hand, and the provided types.
 fn registry() -> Vec<&'static TypeDesc> {
     let mut types = vec![
         Everything::TYPE_DESC,
         Report::TYPE_DESC,
+        Wide::TYPE_DESC,
         Mode::TYPE_DESC,
         Follow::TYPE_DESC,
         Camera::TYPE_DESC,
@@ -76,6 +86,40 @@ fn wide_unsigned(value: &Value) -> Option<u64> {
         .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
 }
 
+/// A signed number of 64 bits written as a number, or as a decimal text past ±2⁵³.
+fn wide_signed(value: &Value) -> Option<i64> {
+    value
+        .as_i64()
+        .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+}
+
+/// Compares what a kind carries, read back under `key`: the count of a fixed list, the source
+/// of the format of a time code.
+fn same_carried(read: &Value, key: &str, kind: ValueKind) -> Outcome {
+    let count = read.get(format!("{key}_count")).and_then(Value::as_u64);
+    let format = read.get(format!("{key}_format"));
+    match kind {
+        ValueKind::List { fixed: Some(fixed) } => {
+            assert_eq!(count, Some(u64::from(fixed)), "{key}");
+            assert!(format.is_none(), "{key}");
+        }
+        ValueKind::Timecode { format: source } => {
+            assert!(count.is_none(), "{key}");
+            let format = format.ok_or_else(|| format!("no `{key}_format` in {read}"))?;
+            match source {
+                TimecodeFormatSource::Unset => assert!(format.is_null(), "{key}"),
+                TimecodeFormatSource::Fixed(TimecodeFormat { rate, drop_frame }) => {
+                    assert_eq!(text(format, "rate")?, rate.to_string());
+                    assert_eq!(member(format, "drop_frame")?.as_bool(), Some(drop_frame));
+                }
+                TimecodeFormatSource::Field(name) => assert_eq!(text(format, "field")?, name),
+            }
+        }
+        _ => assert!(count.is_none() && format.is_none(), "{key}"),
+    }
+    Ok(())
+}
+
 /// The texts of a list member.
 fn texts_of<'v>(value: &'v Value, key: &str) -> Result<Vec<&'v str>, String> {
     Ok(list(value, key)?.iter().filter_map(Value::as_str).collect())
@@ -99,8 +143,8 @@ fn flag_words(flags: FieldFlags) -> Vec<&'static str> {
     .collect()
 }
 
-/// Compares the fields read back with their descriptors: names, former names, types, kinds,
-/// bounds, length, pattern, unit, color space and flags.
+/// Compares the fields read back with their descriptors: names, former names, types, kinds and
+/// what they carry, bounds, length, pattern, unit, color space, flags and quantization.
 fn same_fields(read: &[Value], fields: &[FieldDesc], owner: &str) -> Outcome {
     assert_eq!(read.len(), fields.len(), "{owner}");
     for (field, field_desc) in read.iter().zip(fields) {
@@ -109,6 +153,12 @@ fn same_fields(read: &[Value], fields: &[FieldDesc], owner: &str) -> Outcome {
         assert_eq!(text(field, "type")?, field_desc.type_desc().stable_name);
         assert_eq!(text(field, "value")?, field_desc.value_kind.label());
         assert_eq!(text(field, "item")?, field_desc.item_kind.label());
+        same_carried(field, "value", field_desc.value_kind)?;
+        same_carried(field, "item", field_desc.item_kind)?;
+        assert_eq!(
+            field.get("quantize").and_then(Value::as_str),
+            field_desc.quantize
+        );
         assert_eq!(
             field.get("unit").and_then(Value::as_str),
             field_desc.unit.map(|unit| unit.as_str())
@@ -146,8 +196,8 @@ fn same_fields(read: &[Value], fields: &[FieldDesc], owner: &str) -> Outcome {
             }
             Some(NumericRange::Signed { min, max }) => {
                 let range = member(field, "range")?;
-                assert_eq!(member(range, "min")?.as_i64(), Some(min));
-                assert_eq!(member(range, "max")?.as_i64(), Some(max));
+                assert_eq!(wide_signed(member(range, "min")?), Some(min));
+                assert_eq!(wide_signed(member(range, "max")?), Some(max));
             }
             None => assert!(field.get("range").is_none()),
         }

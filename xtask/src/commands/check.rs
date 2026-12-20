@@ -183,7 +183,7 @@ pub fn read_steps(
 ) -> Result<Vec<StepEntry>> {
     let mut steps = Vec::new();
     let mut current: Option<Step> = None;
-    for line in lines.lines() {
+    for line in process::output_lines(lines) {
         let line = line.map_err(Error::io(action::READ, "the lines of the checks"))?;
         let _echoed = writeln!(echo, "{line}").is_ok();
         let mark = line.strip_prefix(STEP_MARK);
@@ -421,8 +421,11 @@ pub fn run_steps(
         read_steps(lines, tail_lines, echo, done)
     })
     .map_err(|error| match error {
-        // The shell itself did not start: no step ran, it is the shell that is missing.
-        Error::Spawn { program, source } => Error::ShellNotStarted { program, source },
+        // The shell itself is not there, or is no program: it is the shell that is missing.
+        // Any other failure to start it (no process, no memory, no file left) is of the system.
+        Error::Spawn { program, source } if cannot_run(&source) => {
+            Error::ShellNotStarted { program, source }
+        }
         other => other,
     })?;
     if status.code() == Some(i32::from(SCRIPT_USAGE_STATUS)) {
@@ -442,6 +445,29 @@ pub fn run_steps(
         steps: entries,
         succeeded: status.success(),
     })
+}
+
+/// The code of an answer whose steps were not all read, for `error`: a shell the system could not
+/// start ran no step, so none failed.
+fn failure_code(error: &Error) -> t3dd_base::ErrorCode {
+    if matches!(error, Error::Spawn { .. }) {
+        codes::INTERNAL
+    } else {
+        commands::STEP_FAILED
+    }
+}
+
+/// Fixed (standard): the error of the system for a file that is no program it runs: `ENOEXEC` of
+/// the systems of the Unix family, `ERROR_BAD_EXE_FORMAT` of Windows.
+const NOT_A_PROGRAM: i32 = if cfg!(windows) { 193 } else { 8 };
+
+/// Whether `error`, met starting a program, is of the program itself: it is not there, or the
+/// system does not run it.
+fn cannot_run(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied | io::ErrorKind::NotADirectory
+    ) || error.raw_os_error() == Some(NOT_A_PROGRAM)
 }
 
 /// Runs the ignored test `test` of the package `package` alone, with the arguments of Cargo
@@ -490,7 +516,7 @@ pub fn run_ignored(
         .args(test_arguments);
     let (run, status) = run_merged(&mut command, |lines| {
         let mut run = IgnoredTestRun::default();
-        for line in lines.lines() {
+        for line in process::output_lines(lines) {
             let line = line.map_err(Error::io(action::READ, "the lines of the test"))?;
             run.ran |= line.starts_with(ONE_RUNNING);
             run.passed |= line.starts_with(ONE_PASSED);
@@ -515,8 +541,8 @@ pub mod commands {
     use t3dd_command::{CommandError, ControlCtx, HandlerResult, ObserveCtx, Plan};
 
     use super::{
-        CheckRunArgs, CheckRunReport, IgnoredTestArgs, IgnoredTestReport, planned_steps,
-        run_ignored_test, run_steps, script_shell, shell_setting,
+        CheckRunArgs, CheckRunReport, IgnoredTestArgs, IgnoredTestReport, failure_code,
+        planned_steps, run_ignored_test, run_steps, script_shell, shell_setting,
     };
     use crate::commands::events::{self, topics};
     use crate::commands::{command_error, start_root};
@@ -581,7 +607,7 @@ pub mod commands {
                 );
             },
         )
-        .map_err(|error| command_error(&error, STEP_FAILED))?;
+        .map_err(|error| command_error(&error, failure_code(&error)))?;
         // Every step asked ran and passed, and the script ended well.
         result.passed = run.succeeded
             && run.steps.len() == steps.len()
@@ -678,8 +704,6 @@ mod tests {
     /// understand.
     const SCRIPT_USAGE_LINE: &str = "usage_status=";
 
-    /// The status the tool reads for a command line the script does not understand is the one
-    /// the script writes.
     /// What starts the line of the script that lists the steps run only when named.
     const ON_DEMAND_STEPS_LINE: &str = "on_demand_steps=\"";
 
@@ -710,6 +734,8 @@ mod tests {
         Ok(())
     }
 
+    /// The status the tool reads for a command line the script does not understand is the one
+    /// the script writes.
     #[test]
     fn the_usage_status_is_the_one_the_script_writes() -> Result<()> {
         let script = bench_runner::test_support::repository_root().join(CHECK_SCRIPT);
@@ -719,6 +745,140 @@ mod tests {
             .find_map(|line| line.strip_prefix(SCRIPT_USAGE_LINE))
             .and_then(|status| status.trim().parse::<u8>().ok());
         assert_eq!(written, Some(SCRIPT_USAGE_STATUS));
+        Ok(())
+    }
+
+    /// Runs the step `step` of the script of the repository, copied in a folder of its own with the
+    /// sources `sources`, the functions `functions` standing for the programs it calls: what it
+    /// gave, and the names left in its temporary folder.
+    fn step_with(
+        step: &str,
+        sources: &[(&str, &str)],
+        functions: &str,
+    ) -> Result<(std::process::Output, Vec<String>)> {
+        let script = bench_runner::test_support::repository_root().join(CHECK_SCRIPT);
+        let text = std::fs::read_to_string(&script).map_err(Error::io(action::READ, &script))?;
+        let folder = crate::test_support::TemporaryDirectory::create("check-step");
+        folder.write(CHECK_SCRIPT, &text);
+        folder.write("functions.sh", functions);
+        folder.write("temporary/kept", "");
+        for (file, text) in sources {
+            folder.write(file, text);
+        }
+        let temporary = folder.path().join("temporary");
+        let mut command = std::process::Command::new(shell()?);
+        command
+            .arg(folder.path().join(CHECK_SCRIPT))
+            .arg(step)
+            .env("BASH_ENV", folder.path().join("functions.sh"))
+            .env("TMPDIR", &temporary)
+            .stdin(std::process::Stdio::null());
+        let output = command.output().map_err(process::spawn_error(&command))?;
+        let left = std::fs::read_dir(&temporary)
+            .map_err(Error::io(action::READ_DIRECTORY, &temporary))?
+            .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
+            .collect::<io::Result<_>>()
+            .map_err(Error::io(action::READ_DIRECTORY, &temporary))?;
+        Ok((output, left))
+    }
+
+    /// `cargo-deny` is asked of Cargo, which finds it outside the `PATH`: missing for Cargo, the
+    /// step fails with the command that installs it; found by Cargo alone, it runs.
+    #[test]
+    fn the_step_deny_asks_cargo_for_cargo_deny() -> Result<()> {
+        let outside = "command() { return 1; }\n";
+        let (found, _) = step_with(
+            "deny",
+            &[],
+            &format!("{outside}cargo() {{ echo \"ran $*\"; }}\n"),
+        )?;
+        let said = String::from_utf8_lossy(&found.stdout);
+        assert!(found.status.success(), "{found:?}");
+        assert!(said.contains("ran deny check bans licenses sources"));
+        let (missing, _) = step_with("deny", &[], "cargo() { return 101; }\n")?;
+        assert!(!missing.status.success());
+        assert!(String::from_utf8_lossy(&missing.stderr).contains("cargo install cargo-deny"));
+        Ok(())
+    }
+
+    /// The step `release` links the bench targets when a crate has one, and says it when none has;
+    /// neither build sees the variables of the seal.
+    #[test]
+    fn the_step_release_links_the_bench_targets() -> Result<()> {
+        for (kind, linked) in [("bench", true), ("lib", false)] {
+            let cargo = format!(
+                "export T3DD_TEST_SHADERS=sealed\ncargo() {{\n    if [ \"$1\" = metadata ]; then\n        \
+                 echo '{{\"targets\":[{{\"kind\":[\"{kind}\"]}}]}}'\n    else\n        \
+                 echo \"ran $* ${{T3DD_TEST_SHADERS:-unsealed}}\"\n    fi\n}}\n"
+            );
+            let (output, _) = step_with("release", &[], &cargo)?;
+            let said = String::from_utf8_lossy(&output.stdout).into_owned();
+            assert!(output.status.success(), "{output:?}");
+            assert!(
+                said.contains("ran build --workspace --release unsealed"),
+                "{said}"
+            );
+            assert_eq!(
+                said.contains("ran build --workspace --release --bench * unsealed"),
+                linked,
+                "{said}"
+            );
+        }
+        Ok(())
+    }
+
+    /// The functions that stand for Cargo under the step `frame-realtime`: it lists `names` as
+    /// the tests left out of a plain run, and plays any.
+    fn frame_realtime_cargo(names: &[String]) -> String {
+        let listed: String = names
+            .iter()
+            .map(|name| format!("        echo '{name}: test'\n"))
+            .collect();
+        format!(
+            "cargo() {{\n    case \"$*\" in\n    *dev.test_shaders.generate*) echo 'export \
+             T3DD_TEST_SHADERS=sealed' ;;\n    *--list*)\n{listed}        ;;\n    \
+             *) echo \"played $*\" ;;\n    esac\n}}\n"
+        )
+    }
+
+    /// The step `frame-realtime` plays nothing when its list is not, name for name, that of the
+    /// tests Cargo lists: one of another name, as many as the marks, fails it.
+    #[test]
+    fn the_step_frame_realtime_compares_the_names() -> Result<()> {
+        let script = bench_runner::test_support::repository_root().join(CHECK_SCRIPT);
+        let text = std::fs::read_to_string(&script).map_err(Error::io(action::READ, &script))?;
+        let mut names: Vec<String> = text
+            .split_once("frame_realtime_tests=\"")
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .map(|(names, _)| names.lines().map(str::to_owned).collect())
+            .unwrap_or_default();
+        assert!(!names.is_empty());
+        let marks = "#[ignore]\n".repeat(names.len());
+        let sources = [("crates/t3dd_frame/tests/cases.rs", marks.as_str())];
+        let (same, _) = step_with("frame-realtime", &sources, &frame_realtime_cargo(&names))?;
+        assert!(same.status.success(), "{same:?}");
+        if let Some(last) = names.last_mut() {
+            last.push_str("_renamed");
+        }
+        let (other, _) = step_with("frame-realtime", &sources, &frame_realtime_cargo(&names))?;
+        assert!(!other.status.success());
+        assert!(!String::from_utf8_lossy(&other.stdout).contains("played"));
+        assert!(String::from_utf8_lossy(&other.stderr).contains("_renamed"));
+        Ok(())
+    }
+
+    /// A script stopped during its seal leaves nothing in the temporary folder, even when a second
+    /// signal comes while it removes its file.
+    #[cfg(unix)]
+    #[test]
+    fn a_seal_stopped_twice_leaves_no_file() -> Result<()> {
+        let (output, left) = step_with(
+            "clippy",
+            &[],
+            "cargo() { kill -TERM $$; }\nrm() { kill -TERM $$; command rm \"$@\"; }\n",
+        )?;
+        assert!(!output.status.success());
+        assert_eq!(left, ["kept"], "{output:?}");
         Ok(())
     }
 
@@ -804,6 +964,47 @@ mod tests {
         Ok(())
     }
 
+    /// Bytes that are no text in what a step writes do not stop the reading of the steps.
+    #[test]
+    fn a_step_that_writes_bytes_that_are_no_text_is_read() -> Result<()> {
+        let lines: &[u8] = b"== a\r\none \xff\xfe\n== a: passed\n";
+        let steps = read_steps(lines, 1, &mut io::sink(), &mut |_| {})?;
+        assert_eq!(steps.len(), 1);
+        assert!(steps[0].passed);
+        assert_eq!(steps[0].log_tail, "one \u{fffd}\u{fffd}");
+        Ok(())
+    }
+
+    /// A shell the system could not start ran no step: the answer names none as failed.
+    #[test]
+    fn a_shell_not_started_is_no_failed_step() {
+        let not_started = Error::Spawn {
+            program: "bash".to_owned(),
+            source: io::Error::from(io::ErrorKind::OutOfMemory),
+        };
+        assert_eq!(failure_code(&not_started), codes::INTERNAL);
+        let failed = Error::Failed {
+            message: "a step failed".to_owned(),
+        };
+        assert_eq!(failure_code(&failed), commands::STEP_FAILED);
+    }
+
+    /// Only a program that is not there, or is none, is a shell that is missing: a system out
+    /// of processes, of memory or of files says nothing of the shell.
+    #[test]
+    fn a_system_out_of_means_is_no_missing_shell() {
+        for kind in [io::ErrorKind::NotFound, io::ErrorKind::PermissionDenied] {
+            assert!(cannot_run(&io::Error::from(kind)), "{kind}");
+        }
+        assert!(cannot_run(&io::Error::from_raw_os_error(NOT_A_PROGRAM)));
+        for kind in [io::ErrorKind::OutOfMemory, io::ErrorKind::WouldBlock] {
+            assert!(!cannot_run(&io::Error::from(kind)), "{kind}");
+        }
+        // Too many files open (Unix), or too many of them (Windows).
+        let no_file_left = if cfg!(windows) { 4 } else { 24 };
+        assert!(!cannot_run(&io::Error::from_raw_os_error(no_file_left)));
+    }
+
     /// The bash of the machine the tests run on, as `dev.check.run` finds it by default.
     fn shell() -> Result<PathBuf> {
         script_shell(SHELL_AUTO, std::env::var_os("PATH").as_deref())
@@ -845,6 +1046,20 @@ mod tests {
         format!("{SHELL_PROGRAM}{}", std::env::consts::EXE_SUFFIX)
     }
 
+    /// A file of `tree` at `relative` that the system may run, as every program of a `PATH` is, and
+    /// that starts nothing: the program its first line names does not exist.
+    fn dead_program(tree: &crate::test_support::TemporaryDirectory, relative: &str) -> Result<()> {
+        tree.write(relative, "#!/nowhere/shell\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let file = tree.path().join(relative);
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))
+                .map_err(Error::io(crate::words::action::WRITE, &file))?;
+        }
+        Ok(())
+    }
+
     /// The shell found by default is the first `bash` of the `PATH`, by its whole path, the
     /// folders before it that hold none skipped; a name without a folder is looked for the
     /// same way; a path is taken as it is; an empty value is refused as an argument.
@@ -852,8 +1067,8 @@ mod tests {
     fn finds_the_first_bash_of_the_path() -> Result<()> {
         let tree = crate::test_support::TemporaryDirectory::create("check-shell");
         let name = bash_name();
-        tree.write(&format!("tools/{name}"), "");
-        tree.write(&format!("later/{name}"), "");
+        dead_program(&tree, &format!("tools/{name}"))?;
+        dead_program(&tree, &format!("later/{name}"))?;
         tree.write("empty/.keep", "");
         let path = path_of(&[
             tree.path().join("empty"),
@@ -882,8 +1097,8 @@ mod tests {
     fn skips_the_launcher_of_the_linux_subsystem() -> Result<()> {
         let tree = crate::test_support::TemporaryDirectory::create("check-wsl");
         let name = bash_name();
-        tree.write(&format!("Windows/System32/{name}"), "");
-        tree.write(&format!("Git/bin/{name}"), "");
+        dead_program(&tree, &format!("Windows/System32/{name}"))?;
+        dead_program(&tree, &format!("Git/bin/{name}"))?;
         let system = tree.path().join("Windows").join("System32");
         let git = tree.path().join("Git").join("bin").join(&name);
         let path = path_of(&[system.clone(), tree.path().join("Git").join("bin")])?;
@@ -971,7 +1186,7 @@ mod tests {
     fn a_shell_that_does_not_start_is_missing() -> Result<()> {
         let tree = crate::test_support::TemporaryDirectory::create("check-dead-shell");
         tree.write(CHECK_SCRIPT, "printf '== fmt\\n== fmt: passed\\n'\n");
-        tree.write(&format!("tools-of-path/{}", bash_name()), "");
+        dead_program(&tree, &format!("tools-of-path/{}", bash_name()))?;
         let nowhere = tree.path().join("nowhere").join(bash_name());
         let found = script_shell(
             SHELL_AUTO,
@@ -1015,9 +1230,9 @@ mod tests {
         }
         let tree = crate::test_support::TemporaryDirectory::create("check-wsl-folders");
         let name = bash_name();
-        tree.write(&format!("Sysnative/{name}"), "");
-        tree.write(&format!("WindowsApps/{name}"), "");
-        tree.write(&format!("Git/bin/{name}"), "");
+        dead_program(&tree, &format!("Sysnative/{name}"))?;
+        dead_program(&tree, &format!("WindowsApps/{name}"))?;
+        dead_program(&tree, &format!("Git/bin/{name}"))?;
         let path = path_of(&[
             tree.path().join("Sysnative"),
             tree.path().join("WindowsApps"),

@@ -2,6 +2,7 @@
 //! its types: descriptors written by hand, without derivation, as any crate may write them.
 
 mod allocation;
+mod combinations;
 mod contract;
 mod fingerprints;
 mod frames;

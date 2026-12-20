@@ -1162,3 +1162,9 @@ Questionnaire sur `docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-
 - 021 : briques de voxels après l'avis du conseil en brevets ; chemin DirectX par paquet éteint en automatique ; coupe par instance sous Metal ; une carte graphique par rôle ; formes de visage par sommet représentant.
 
 **Où.** Les sections « questions » des specs ci-dessus ; écart de 008 §13.1 ; promesse de 030.
+
+## DEC-368 — liste des fins de nom C et C++ refusées, allongée (2026-12-20)
+
+**Question.** Le contrôle de conformité refuse un fichier C ou C++ d'après neuf fins de nom. Il en oublie : un fichier `.tpp`, `.cppm` ou `.cu` passe sans être vu. Seul le mainteneur change cette liste.
+
+**Décision.** Le mainteneur accepte d'allonger la liste : sources, en-têtes, corps de gabarits et de fonctions en ligne, unités de module, variantes pour cartes graphiques. La règle « tout en Rust » ne change pas, elle est mieux gardée. Le lot `outils-bugs-vus` l'applique.

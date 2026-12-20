@@ -16,7 +16,7 @@ use t3dd_reflect::{
 use crate::Outcome;
 use crate::reader::{feed, path, read_into, the_only_refusal};
 use crate::refusals::{NTSC_EVENTS, one_field, with_format};
-use crate::types::{FILM, Shape, TimecodePair, Track};
+use crate::types::{Clip, Cue, FILM, Shape, TimecodePair, Track};
 
 /// A time code at 24 images per second that the drop-frame rule of NTSC skips.
 const MINUTE: Timecode = Timecode {
@@ -147,6 +147,104 @@ fn the_time_codes_of_a_list_wait_for_their_format() -> Outcome {
     let errors = read_into(&mut track, &events);
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(track.marks.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_list_of_time_codes_keeps_its_minimum_once_they_meet_their_format() -> Outcome {
+    let before = vec![MINUTE_AND_TWO; 3];
+    // Two items given, one of which does not fit the format given after them: the list would
+    // hold one item, below its minimum of two. It is refused whole, and keeps its value.
+    let events = with_format(
+        one_field(
+            "marks",
+            &[
+                E::ListStart,
+                E::Text("00:01:00;02"),
+                E::Text("00:01:00;00"),
+                E::ListEnd,
+            ],
+        ),
+        "format",
+        E::TableEnd,
+    );
+    let mut clip = Clip {
+        marks: before.clone(),
+        ..Clip::default()
+    };
+    let errors = read_into(&mut clip, &events);
+    let refusals: Vec<_> = errors
+        .iter()
+        .map(|error| (error.error, error.path))
+        .collect();
+    assert_eq!(
+        refusals,
+        [
+            (ReflectError::TextInvalid, path(&[1, 1])?),
+            (ReflectError::TooShort, path(&[1])?),
+        ],
+        "{errors:?}"
+    );
+    assert_eq!(clip.marks, before);
+    // Both fit: the list takes them.
+    let events = with_format(
+        one_field(
+            "marks",
+            &[
+                E::ListStart,
+                E::Text("00:01:00;02"),
+                E::Text("00:01:00;03"),
+                E::ListEnd,
+            ],
+        ),
+        "format",
+        E::TableEnd,
+    );
+    let mut clip = Clip::default();
+    assert_eq!(read_into(&mut clip, &events), []);
+    assert_eq!(clip.marks.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn an_optional_list_of_time_codes_filled_then_refused_stays_empty() -> Outcome {
+    let cases: [(&[E<'_>], &[ReflectError]); 2] = [
+        // Too short as given: refused at its end, once.
+        (
+            &[E::ListStart, E::Text("00:01:00;02"), E::ListEnd],
+            &[ReflectError::TooShort],
+        ),
+        // Too short once its time codes meet their format.
+        (
+            &[
+                E::ListStart,
+                E::Text("00:01:00;02"),
+                E::Text("00:01:00;00"),
+                E::ListEnd,
+            ],
+            &[ReflectError::TextInvalid, ReflectError::TooShort],
+        ),
+    ];
+    for (list, expected) in cases {
+        let events = with_format(one_field("cues", list), "format", E::TableEnd);
+        let mut clip = Clip::default();
+        let errors = read_into(&mut clip, &events);
+        let refused: Vec<_> = errors.iter().map(|error| error.error).collect();
+        assert_eq!(refused, expected, "{errors:?}");
+        assert_eq!(clip.cues, None);
+    }
+    // A pair of time codes, short of its count, in an optional value it filled: emptied
+    // again, with one error, its time code held gone with it.
+    let pair = [E::ListStart, E::Text("00:01:00;02"), E::ListEnd];
+    let events = with_format(one_field("pair", &pair), "format", E::TableEnd);
+    let mut clip = Clip::default();
+    let errors = read_into(&mut clip, &events);
+    assert_eq!(
+        the_only_refusal(&errors),
+        Some((ReflectError::TooShort, path(&[3])?)),
+        "{errors:?}"
+    );
+    assert_eq!(clip.pair, None);
     Ok(())
 }
 
@@ -384,13 +482,26 @@ fn each_position_of_an_array_of_time_codes_fits_the_new_format() -> Outcome {
     );
     assert_eq!(track.format, FILM);
     assert_eq!(track.stamps, TimecodePair([MINUTE, MINUTE]));
-    // The inverse: the first given does not fit, but the one in place at its position does;
-    // the second given fits. The format is taken, the first refused, the second written.
+    // The inverse: the first given does not fit, so the array stays whole as it was, and the
+    // second in place does not fit either: the format is refused.
+    let before = TimecodePair([MINUTE_AND_TWO, MINUTE]);
     let mut track = Track {
-        stamps: TimecodePair([MINUTE_AND_TWO, MINUTE]),
+        stamps: before,
         ..Track::default()
     };
     let errors = read_into(&mut track, &ntsc_and_stamps("00:01:00:00", "00:01:00;02"));
+    assert_eq!(
+        (errors[0].error, errors[0].path),
+        (ReflectError::TextInvalid, path(&[2])?)
+    );
+    assert_eq!((track.format, track.stamps), (FILM, before));
+    // Both in place fit: the format is taken, the first given refused, and the array, which
+    // the second would have changed, stays whole as it was.
+    let mut track = Track {
+        stamps: TimecodePair([MINUTE_AND_TWO; 2]),
+        ..Track::default()
+    };
+    let errors = read_into(&mut track, &ntsc_and_stamps("00:01:00:00", "00:01:00;03"));
     assert_eq!(
         the_only_refusal(&errors),
         Some((ReflectError::TextInvalid, path(&[20, 0])?)),
@@ -419,5 +530,337 @@ fn a_composite_closed_out_of_place_gives_its_other_errors_after() -> Outcome {
         (ReflectError::TextInvalid, path(&[17, 0])?)
     );
     assert!(track.marks.is_empty());
+    Ok(())
+}
+
+#[test]
+fn an_array_with_a_refused_item_stays_whole_as_it_was() -> Outcome {
+    // One refused item, before or after those accepted: one error, and nothing changed.
+    let ends = [E::ListStart, E::Int(7), E::Int(300), E::ListEnd];
+    let starts = [E::ListStart, E::Int(300), E::Int(7), E::ListEnd];
+    for (events, refused) in [(ends, 1), (starts, 0)] {
+        let mut array = [1u8, 2];
+        let errors = read_into(&mut array, &events);
+        assert_eq!(
+            the_only_refusal(&errors),
+            Some((ReflectError::OutOfRange, path(&[refused])?)),
+            "{errors:?}"
+        );
+        assert_eq!(array, [1, 2]);
+        // An empty optional value it filled: empty again.
+        let mut optional: Option<[u8; 2]> = None;
+        assert_eq!(read_into(&mut optional, &events).len(), 1);
+        assert_eq!(optional, None);
+        // Inside another array, accepted but for it: at any depth, the whole stays.
+        let mut deep = [[1u8, 2], [3, 4]];
+        let within = [
+            &[E::ListStart, E::ListStart, E::Int(5), E::Int(6), E::ListEnd][..],
+            &events,
+            &[E::ListEnd],
+        ]
+        .concat();
+        assert_eq!(read_into(&mut deep, &within).len(), 1);
+        assert_eq!(deep, [[1, 2], [3, 4]]);
+    }
+    // A variant refused, by its name or by what it holds, refuses the item it is.
+    let before = [Shape::Circle(1.0), Shape::Empty];
+    let by_name = [E::TableStart, E::Key("cone"), E::Float(1.0), E::TableEnd];
+    let by_value = [E::TableStart, E::Key("circle"), E::Text("x"), E::TableEnd];
+    for refused in [&by_name, &by_value] {
+        let mut shapes = before.clone();
+        let events = [
+            &[E::ListStart, E::Text("empty")][..],
+            refused,
+            &[E::ListEnd],
+        ]
+        .concat();
+        assert_eq!(read_into(&mut shapes, &events).len(), 1);
+        assert_eq!(shapes, before);
+    }
+    // Every item accepted: taken.
+    let mut array = [1u8, 2];
+    let events = [E::ListStart, E::Int(7), E::Int(8), E::ListEnd];
+    assert_eq!(read_into(&mut array, &events), []);
+    assert_eq!(array, [7, 8]);
+    Ok(())
+}
+
+#[test]
+fn an_optional_pair_with_a_time_code_that_does_not_fit_stays_empty() -> Outcome {
+    let pair = |second| {
+        let pair = [
+            E::ListStart,
+            E::Text("00:01:00;02"),
+            E::Text(second),
+            E::ListEnd,
+        ];
+        with_format(one_field("pair", &pair), "format", E::TableEnd)
+    };
+    let mut clip = Clip::default();
+    let errors = read_into(&mut clip, &pair("00:01:00;00"));
+    assert_eq!(
+        the_only_refusal(&errors),
+        Some((ReflectError::TextInvalid, path(&[3, 1])?)),
+        "{errors:?}"
+    );
+    assert_eq!((clip.format, clip.pair), (ntsc()?, None));
+    // Both fit: taken.
+    assert_eq!(read_into(&mut clip, &pair("00:01:00;02")), []);
+    assert_eq!(clip.pair, Some(TimecodePair([MINUTE_AND_TWO; 2])));
+    Ok(())
+}
+
+#[test]
+fn a_list_put_back_must_fit_the_new_format() -> Outcome {
+    // Too short under the new format, the list would come back with a time code that format
+    // skips: the format is refused, then the list under the former one.
+    let before = vec![MINUTE, MINUTE_AND_TWO];
+    let mut clip = Clip {
+        marks: before.clone(),
+        ..Clip::default()
+    };
+    let marks = [
+        E::ListStart,
+        E::Text("00:01:00;02"),
+        E::Text("00:01:00;00"),
+        E::ListEnd,
+    ];
+    let events = with_format(one_field("marks", &marks), "format", E::TableEnd);
+    let errors = read_into(&mut clip, &events);
+    assert_eq!(
+        (errors[0].error, errors[0].path),
+        (ReflectError::TextInvalid, path(&[0])?),
+        "{errors:?}"
+    );
+    assert_eq!((clip.format, clip.marks), (FILM, before));
+    Ok(())
+}
+
+#[test]
+fn an_optional_value_filled_for_a_refused_variant_is_emptied_again() {
+    // Refused by its name, by its value at once, or at the end of its list: the enumeration is
+    // refused, and the optional value made for it stays empty.
+    let short = [E::ListStart, E::Float(1.0), E::ListEnd];
+    let refused: [(&str, &[E<'_>]); 3] = [
+        ("cone", &[E::Float(1.0)]),
+        ("circle", &[E::Text("x")]),
+        ("segment", &short),
+    ];
+    for (variant, value) in refused {
+        let mut shape: Option<Shape> = None;
+        let errors = read_into(&mut shape, &one_field(variant, value));
+        assert_eq!(errors.len(), 1, "{variant}: {errors:?}");
+        assert_eq!(shape, None, "{variant}");
+        // Full before: the value it had.
+        let mut shape = Some(Shape::Circle(4.0));
+        assert_eq!(read_into(&mut shape, &one_field(variant, value)).len(), 1);
+        assert_eq!(shape, Some(Shape::Circle(4.0)), "{variant}");
+    }
+}
+
+#[test]
+fn a_document_that_stops_ends_what_it_left_open() -> Outcome {
+    // The document stops after an item of a list, its composite still open: the time codes
+    // given meet the format given, as at the end of their composite.
+    let marks = [
+        E::ListStart,
+        E::Text("00:01:00;02"),
+        E::Text("00:01:00;00"),
+        E::ListEnd,
+    ];
+    let mut events = ntsc_then(&[&[E::Key("marks")][..], &marks].concat());
+    for stop in [events.len() - 1, events.len() - 2] {
+        events.truncate(stop);
+        let mut track = Track {
+            marks: vec![MINUTE_AND_TWO; 3],
+            ..Track::default()
+        };
+        let errors = read_into(&mut track, &events);
+        assert_eq!(errors[0].error, ReflectError::UnexpectedEvent, "{errors:?}");
+        assert_eq!(
+            (track.format, &track.marks[..]),
+            (ntsc()?, &[MINUTE_AND_TWO][..])
+        );
+        // Of at least two, the list is refused whole: closed, it would keep one; open, it has
+        // no end.
+        let mut clip = Clip {
+            marks: vec![MINUTE_AND_TWO; 3],
+            ..Clip::default()
+        };
+        read_into(&mut clip, &events);
+        assert_eq!(clip.marks, [MINUTE_AND_TWO; 3]);
+    }
+    // An array left open comes back whole, and the item under way leaves its list.
+    let mut array = [1u8, 2];
+    assert_eq!(read_into(&mut array, &[E::ListStart, E::Int(7)]).len(), 1);
+    assert_eq!(array, [1, 2]);
+    let mut pairs: Vec<[u8; 2]> = Vec::new();
+    let open = [E::ListStart, E::ListStart, E::Int(1), E::Int(2), E::ListEnd];
+    read_into(&mut pairs, &[&open[..], &open[1..3]].concat());
+    assert_eq!(pairs, [[1, 2]]);
+    Ok(())
+}
+
+#[test]
+fn a_tuple_too_short_gives_the_error_of_its_time_code_too() -> Outcome {
+    // Its time code does not fit the format in place, and its format is missing.
+    let events = [E::ListStart, E::Text("00:01:00;02"), E::ListEnd];
+    let errors = read_into(&mut crate::types::Cue::default(), &events);
+    let refused: Vec<_> = errors
+        .iter()
+        .map(|error| (error.error, error.path))
+        .collect();
+    assert_eq!(
+        refused,
+        [
+            (ReflectError::TooShort, path(&[])?),
+            (ReflectError::TextInvalid, path(&[0])?),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_tuple_too_short_stays_as_it_was() {
+    let short = [E::ListStart, E::Float(9.0), E::ListEnd];
+    // The fields of the variant already there, alone, in an optional value and in an array.
+    let before = Shape::Segment(1.0, 2.0);
+    let given = one_field("segment", &short);
+    let mut shape = before.clone();
+    let errors = read_into(&mut shape, &given);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].error, ReflectError::TooShort);
+    assert_eq!(shape, before);
+    let mut optional = Some(before.clone());
+    assert_eq!(read_into(&mut optional, &given).len(), 1);
+    assert_eq!(optional.as_ref(), Some(&before));
+    let mut array = [before.clone(), before.clone()];
+    let events = [&[E::ListStart], &given[..], &given, &[E::ListEnd]].concat();
+    assert_eq!(read_into(&mut array, &events).len(), 2);
+    assert_eq!(array, [before.clone(), before.clone()]);
+    // A list makes its items anew: the refused one leaves it.
+    let mut list = vec![before.clone()];
+    assert_eq!(read_into(&mut list, &events).len(), 2);
+    assert_eq!(list, []);
+    // Left open by a document that stops, or closed by an event out of its place.
+    for end in [&given[..3], &[&given[..4], &[E::TableEnd; 2]].concat()] {
+        let mut shape = before.clone();
+        assert!(!read_into(&mut shape, end).is_empty());
+        assert_eq!(shape, before);
+    }
+    // Whole, it is taken.
+    let whole = [E::ListStart, E::Float(9.0), E::Float(8.0), E::ListEnd];
+    assert!(read_into(&mut shape, &one_field("segment", &whole)).is_empty());
+    assert_eq!(shape, Shape::Segment(9.0, 8.0));
+}
+
+#[test]
+fn a_tuple_too_long_stays_as_it_was() {
+    let long = [
+        E::ListStart,
+        E::Float(9.0),
+        E::Float(8.0),
+        E::Float(7.0),
+        E::ListEnd,
+    ];
+    let given = one_field("segment", &long);
+    let before = Shape::Segment(1.0, 2.0);
+    let mut shape = before.clone();
+    let errors = read_into(&mut shape, &given);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].error, ReflectError::TooLong);
+    assert_eq!(shape, before);
+    let mut optional = Some(before.clone());
+    assert_eq!(read_into(&mut optional, &given).len(), 1);
+    assert_eq!(optional, Some(before.clone()));
+    optional = None;
+    assert_eq!(read_into(&mut optional, &given).len(), 1);
+    assert_eq!(optional, None);
+    let events = [&[E::ListStart], &given[..], &given, &[E::ListEnd]].concat();
+    let mut array = [before.clone(), before.clone()];
+    assert_eq!(read_into(&mut array, &events).len(), 2);
+    assert_eq!(array, [before.clone(), before]);
+    let mut list: Vec<Shape> = Vec::new();
+    assert_eq!(read_into(&mut list, &events).len(), 2);
+    assert_eq!(list, []);
+}
+
+#[test]
+fn an_enumeration_of_two_keys_stays_as_it_was() {
+    let circle = [E::Key("circle"), E::Float(9.0)];
+    let segment = [
+        E::Key("segment"),
+        E::ListStart,
+        E::Float(9.0),
+        E::Float(8.0),
+        E::ListEnd,
+    ];
+    let sphere = [
+        E::Key("sphere"),
+        E::TableStart,
+        E::Key("radius"),
+        E::Float(9.0),
+        E::TableEnd,
+    ];
+    let unknown = [E::Key("x"), E::Int(2)];
+    let table = |first: &[E<'static>], second: &[E<'static>]| {
+        [&[E::TableStart], first, second, &[E::TableEnd]].concat()
+    };
+    let places = [
+        Shape::Empty,
+        Shape::Circle(1.0),
+        Shape::Segment(1.0, 2.0),
+        Shape::Sphere { radius: 1.0 },
+    ];
+    for variant in [&circle[..], &segment, &sphere] {
+        for second in [&unknown[..], variant, &circle] {
+            for given in [table(variant, second), table(second, variant)] {
+                for before in &places {
+                    let mut shape = before.clone();
+                    let errors = read_into(&mut shape, &given);
+                    assert!(!errors.is_empty());
+                    assert_eq!(&shape, before, "{given:?}: {errors:?}");
+                    let mut optional = Some(before.clone());
+                    read_into(&mut optional, &given);
+                    assert_eq!(optional.as_ref(), Some(before), "{given:?}");
+                }
+                let mut empty: Option<Shape> = None;
+                read_into(&mut empty, &given);
+                assert_eq!(empty, None, "{given:?}");
+                // The item refused leaves its list, the next one stays.
+                let next = table(&circle, &[]);
+                let events = [&[E::ListStart], &given[..], &next, &[E::ListEnd]].concat();
+                let mut list: Vec<Shape> = Vec::new();
+                read_into(&mut list, &events);
+                assert_eq!(list, [Shape::Circle(9.0)], "{given:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_tuple_put_back_takes_its_time_codes_and_formats_with_it() -> Outcome {
+    let code = [E::ListStart, E::Text("00:01:00;02")];
+    let whole = [&code[..], &NTSC_EVENTS, &[E::ListEnd]].concat();
+    let long = [&code[..], &NTSC_EVENTS, &[E::Int(1), E::ListEnd]].concat();
+    let cue = Cue(MINUTE_AND_TWO, ntsc()?);
+    let pair = |first: &[E<'static>], second: &[E<'static>]| {
+        [&[E::ListStart], first, second, &[E::ListEnd]].concat()
+    };
+    // Alone, and in an array, put back whole with the cue already accepted.
+    let mut alone = Cue::default();
+    assert_eq!(read_into(&mut alone, &long).len(), 1);
+    assert_eq!(alone, Cue::default());
+    let mut array = [Cue::default(), Cue::default()];
+    for given in [pair(&whole, &long), pair(&long, &whole)] {
+        assert_eq!(read_into(&mut array, &given).len(), 1);
+        assert_eq!(array, [Cue::default(), Cue::default()]);
+        // A list keeps the other one, its time code written in its own place.
+        let mut list: Vec<Cue> = Vec::new();
+        assert_eq!(read_into(&mut list, &given).len(), 1);
+        assert_eq!(list, core::slice::from_ref(&cue));
+    }
+    assert!(read_into(&mut array, &pair(&whole, &whole)).is_empty());
+    assert_eq!(array, [cue.clone(), cue]);
     Ok(())
 }

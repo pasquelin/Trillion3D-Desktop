@@ -180,7 +180,7 @@ impl FoundationInForce {
             // The levels of the channels only when one changed: a change of the file alone
             // looks no channel up.
             if journal.level.as_slice() != self.channel_levels.as_slice() {
-                apply_channel_levels(&journal);
+                apply_channel_levels(registry);
                 self.channel_levels = journal.level.as_slice().to_vec();
             }
             if journal.file != self.journal_file {

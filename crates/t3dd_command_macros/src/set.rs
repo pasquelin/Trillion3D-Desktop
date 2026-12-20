@@ -159,46 +159,93 @@ fn with_payload(item: Item, refusals: &mut Refusals) -> Item {
             #vis type #ident = #c::EventWords;
         });
     }
-    let posed = attrs
-        .iter()
-        .any(|attr| Mark::of(attr).is_none() && posed(&attr.meta) == Some(Posed::Mark));
+    let posed = attrs.iter().any(|attr| {
+        Mark::of(attr).is_none() && posed(&attr.meta, &Derivations::NONE) == Some(Posed::Mark)
+    });
     if topic.is_none() && !posed {
         return item;
     }
     if let Some(span) = topic {
         refusals.at(span, TOPIC_MARKS_AN_ALIAS);
     }
-    let marked = !take_marks(&mut attrs).is_empty();
-    check_conditions(&attrs, marked, refusals);
+    let marked = !take_marks(&mut attrs, &Derivations::NONE).is_empty();
+    check_conditions(&attrs, marked, &Derivations::NONE, refusals);
     Item::Verbatim(quote! {
         #(#attrs)*
         #vis type #ident #rest
     })
 }
 
-/// The attributes of `item`, for the sorts of items a set reads the marks of.
+/// The attributes of `item`, for every sort of item that bears attributes: a mark on any of
+/// them is read, and refused where it does not belong, with the rule of the set.
 fn attrs_of(item: &mut Item) -> Option<&mut Vec<Attribute>> {
     match item {
         Item::Fn(it) => Some(&mut it.attrs),
         Item::Type(it) => Some(&mut it.attrs),
         Item::Struct(it) => Some(&mut it.attrs),
         Item::Enum(it) => Some(&mut it.attrs),
+        Item::Union(it) => Some(&mut it.attrs),
+        Item::Trait(it) => Some(&mut it.attrs),
+        Item::TraitAlias(it) => Some(&mut it.attrs),
         Item::Const(it) => Some(&mut it.attrs),
         Item::Static(it) => Some(&mut it.attrs),
         Item::Mod(it) => Some(&mut it.attrs),
         Item::Impl(it) => Some(&mut it.attrs),
         Item::Use(it) => Some(&mut it.attrs),
+        Item::Macro(it) => Some(&mut it.attrs),
+        Item::ExternCrate(it) => Some(&mut it.attrs),
+        Item::ForeignMod(it) => Some(&mut it.attrs),
         _ => None,
     }
 }
 
+/// The derivations of a type (a structure, an enumeration, a union): for each `derive(…)`, the
+/// predicates of the `cfg_attr` around it, the outer first, none for a `#[derive(…)]`. An
+/// attribute `command(…)` or `plan(…)` written without a path, under those predicates at
+/// least, may be the helper of that derivation (a parser of command lines), and stays its own.
+struct Derivations(Vec<Vec<String>>);
+
+impl Derivations {
+    /// Those of an item that is no type.
+    const NONE: Self = Self(Vec::new());
+
+    /// Those of `item`.
+    fn of(item: &Item) -> Self {
+        let attrs = match item {
+            Item::Struct(it) => &it.attrs,
+            Item::Enum(it) => &it.attrs,
+            Item::Union(it) => &it.attrs,
+            _ => return Self::NONE,
+        };
+        let mut found = Self::NONE;
+        for attr in attrs {
+            walk_posed(&attr.meta, &mut Vec::new(), &mut |meta, predicates| {
+                if meta.path().is_ident("derive") {
+                    found.0.push(predicates.to_vec());
+                }
+            });
+        }
+        found
+    }
+
+    /// Whether one of them stands wherever an attribute under `predicates` does.
+    fn cover(&self, predicates: &[String]) -> bool {
+        self.0.iter().any(|around| predicates.starts_with(around))
+    }
+}
+
 /// Takes the marks out of `attrs`, the other attributes left in place: an item without a mark
-/// keeps its list as it is.
-fn take_marks(attrs: &mut Vec<Attribute>) -> Vec<(Mark, Attribute)> {
+/// keeps its list as it is. A `#[command]` or a `#[plan]` written without a path stays when
+/// one of `derivations` covers it, its helper; one written `#[t3dd_command::…]` is still a mark.
+fn take_marks(attrs: &mut Vec<Attribute>, derivations: &Derivations) -> Vec<(Mark, Attribute)> {
+    let helpers = derivations.cover(&[]);
     let mut marks = Vec::new();
     let mut rank = 0;
     while let Some(attr) = attrs.get(rank) {
         match Mark::of(attr) {
+            Some(Mark::Command | Mark::Plan) if helpers && attr.path().get_ident().is_some() => {
+                rank += 1;
+            }
             Some(mark) => marks.push((mark, attrs.remove(rank))),
             None => rank += 1,
         }
@@ -515,10 +562,11 @@ pub(crate) fn command_set(arguments: TokenStream, item: TokenStream) -> syn::Res
     for item in items {
         let mut item = with_payload(item, &mut refusals);
         let rank = kept.len();
+        let derivations = Derivations::of(&item);
         let marks = match attrs_of(&mut item) {
             Some(attrs) => {
-                let marks = take_marks(attrs);
-                check_conditions(attrs, !marks.is_empty(), &mut refusals);
+                let marks = take_marks(attrs, &derivations);
+                check_conditions(attrs, !marks.is_empty(), &derivations, &mut refusals);
                 marks
             }
             None => Vec::new(),
@@ -1074,8 +1122,9 @@ fn check_game_action(command: &Command, refusals: &mut Refusals) {
     }
 }
 
-/// What an attribute poses that a set refuses.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// What an attribute poses that a set refuses, the weaker first: a mark weighs more than a
+/// condition, since a mark posed is refused on any item.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Posed {
     /// A condition, `cfg(…)`.
     Condition,
@@ -1084,41 +1133,72 @@ enum Posed {
 }
 
 /// What `meta`, an attribute of an item, poses that a set refuses: a condition, or a mark of
-/// the set, itself or by a `cfg_attr(predicate, …)`, whose attributes are read whole, a nested
-/// `cfg_attr` too. The predicate is read as tokens up to its comma, whatever it is (a path,
-/// `all(…)`, `true`, `false`); attributes posed that do not read are left to the compiler.
-fn posed(meta: &syn::Meta) -> Option<Posed> {
-    let path = meta.path();
-    if path.is_ident("cfg") {
-        return Some(Posed::Condition);
-    }
-    if Mark::named(path).is_some() {
-        return Some(Posed::Mark);
-    }
+/// the set, itself or by a `cfg_attr(predicate, …)`; of several, the mark. The helper of one of
+/// `derivations` is no mark.
+fn posed(meta: &syn::Meta, derivations: &Derivations) -> Option<Posed> {
+    let mut most = None;
+    walk_posed(meta, &mut Vec::new(), &mut |meta, predicates| {
+        let path = meta.path();
+        let found = match Mark::named(path) {
+            Some(Mark::Command | Mark::Plan)
+                if path.get_ident().is_some() && derivations.cover(predicates) =>
+            {
+                None
+            }
+            Some(_) => Some(Posed::Mark),
+            None => path.is_ident("cfg").then_some(Posed::Condition),
+        };
+        most = most.max(found);
+    });
+    most
+}
+
+/// Gives `each` the attribute `meta`, or those it poses when it is a `cfg_attr(predicate, …)`,
+/// read whole, a nested `cfg_attr` too: each with the predicates around it, the outer first.
+/// A predicate is read as tokens up to its comma, whatever it is (a path, `all(…)`, `true`,
+/// `false`); attributes posed that do not read are left to the compiler.
+fn walk_posed(
+    meta: &syn::Meta,
+    predicates: &mut Vec<String>,
+    each: &mut dyn FnMut(&syn::Meta, &[String]),
+) {
     let syn::Meta::List(list) = meta else {
-        return None;
+        return each(meta, predicates);
     };
-    if !path.is_ident("cfg_attr") {
-        return None;
+    if !list.path.is_ident("cfg_attr") {
+        return each(meta, predicates);
     }
     // A comma inside the predicate lies in a group: the first one at this level ends it.
     let mut tokens = list.tokens.clone().into_iter();
-    tokens.find(|token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == ','))?;
-    Punctuated::<syn::Meta, Token![,]>::parse_terminated
-        .parse2(tokens.collect())
-        .ok()?
-        .iter()
-        .find_map(posed)
+    let predicate: TokenStream = tokens
+        .by_ref()
+        .take_while(|token| !matches!(token, TokenTree::Punct(punct) if punct.as_char() == ','))
+        .collect();
+    let Ok(attributes) =
+        Punctuated::<syn::Meta, Token![,]>::parse_terminated.parse2(tokens.collect())
+    else {
+        return;
+    };
+    predicates.push(predicate.to_string());
+    for posed in &attributes {
+        walk_posed(posed, predicates, each);
+    }
+    predicates.pop();
 }
 
 /// Refuses the conditions of compilation of `item` that a set cannot follow (commandes.md §3.3): a `#[cfg(…)]` on a command, a plan or a topic (`marked`), whose declaration would
 /// stay in the set when the item goes, or a `#[cfg_attr(…)]` that poses one; a
-/// `#[cfg_attr(…)]` that poses a mark of the set, on any item whose marks the set reads. Any
-/// other `#[cfg_attr(…)]` passes.
-fn check_conditions(attrs: &[Attribute], marked: bool, refusals: &mut Refusals) {
+/// `#[cfg_attr(…)]` that poses a mark of the set, on any item whose marks the set reads, but
+/// the helper of one of `derivations`. Any other `#[cfg_attr(…)]` passes.
+fn check_conditions(
+    attrs: &[Attribute],
+    marked: bool,
+    derivations: &Derivations,
+    refusals: &mut Refusals,
+) {
     // The marks are already taken out of `attrs`: a mark found is one a `cfg_attr` poses.
     for attr in attrs {
-        match posed(&attr.meta) {
+        match posed(&attr.meta, derivations) {
             Some(Posed::Condition) if marked => refusals.at(
                 attr.span(),
                 "a command, a plan or a topic is not conditioned by `cfg`: its declaration \
@@ -1332,6 +1412,33 @@ fn copy_rule(text: &str, label: &str) -> TokenStream {
     }
 }
 
+/// The rule that the plan `plan` takes the arguments of its command, `plan_args` the type it
+/// takes: a refusal in words, at that type, rather than a bare mismatch of types.
+fn same_args_rule(plan: &Ident, command: &Command, plan_args: &Type) -> TokenStream {
+    let text = format!(
+        "the plan `{plan}` takes the arguments `{{Self}}`, its command `{}` takes `{{A}}`: a plan \
+         reads the arguments of its command",
+        command.text
+    );
+    let args = &command.params.args;
+    let check = Ident::new(
+        "__t3dd_same_arguments",
+        Span::call_site().located_at(plan_args.span()),
+    );
+    quote! {
+        #[diagnostic::on_unimplemented(message = #text, label = "take the arguments of the command here")]
+        trait __T3ddSameArguments<A: ?::core::marker::Sized> {}
+        impl<A: ?::core::marker::Sized> __T3ddSameArguments<A> for A {}
+        fn __t3dd_same_arguments<P, A>()
+        where
+            P: ?::core::marker::Sized + __T3ddSameArguments<A>,
+            A: ?::core::marker::Sized,
+        {
+        }
+        #check::<#plan_args, #args>();
+    }
+}
+
 /// The name of `__t3dd_copied`, placed where `ty` is written: a refusal of the rule points
 /// there.
 fn copied_at(ty: &Type) -> Ident {
@@ -1461,13 +1568,20 @@ fn write_shims(command: &Command) -> Shims {
     if let Some((plan, plan_params)) = &command.plan {
         let shim = format_ident!("__t3dd_plan_{}", fn_text);
         let (copy, pass) = pass_args(&args, plan_params, command, Some(plan));
+        let plan_args_ty = &plan_params.args;
+        let same = same_args_rule(plan, command, plan_args_ty);
         code.extend(quote! {
             fn #shim(
                 #args: &dyn #r::Reflect,
                 #ctx: &mut #c::ObserveCtx<'_>,
             ) -> ::core::result::Result<#c::Plan, #c::CommandError> {
+                #same
                 #copy
-                #downcast_args
+                // Downcast to the type the plan takes: the rule above says, alone, when it is not
+                // the command's.
+                let ::core::option::Option::Some(#args) = #r::value_as::<#plan_args_ty>(#args) else {
+                    return ::core::result::Result::Err(#mismatch());
+                };
                 #plan(#pass, #ctx)
             }
         });

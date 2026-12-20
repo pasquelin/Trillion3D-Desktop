@@ -47,6 +47,11 @@ impl ProjectSettings {
             self.create.lock_reopen_tries,
             CreateSettings::LOCK_REOPEN_TRIES_RANGE,
             CreateSettings::LOCK_REOPEN_TRIES,
+        )?;
+        within(
+            self.create.lock_retry_wait_ms,
+            CreateSettings::LOCK_RETRY_WAIT_MS_RANGE,
+            CreateSettings::LOCK_RETRY_WAIT_MS,
         )
     }
 }
@@ -84,12 +89,17 @@ mod tests {
     fn a_value_out_of_its_range_is_refused_with_the_range() {
         assert!(ProjectSettings::default().check().is_ok());
         // Just out of each range, read from the declarations: below the first two, above
-        // the third.
+        // the others.
         let variants = BuildMarkSettings::MAX_VARIANTS_RANGE;
         let blocks = PresenceSettings::READ_BLOCK_BYTES_RANGE;
         let tries = CreateSettings::LOCK_REOPEN_TRIES_RANGE;
-        let (few_variants, small_block, many_tries) =
-            (variants.start() - 1, blocks.start() - 1, tries.end() + 1);
+        let waits = CreateSettings::LOCK_RETRY_WAIT_MS_RANGE;
+        let (few_variants, small_block, many_tries, long_wait) = (
+            variants.start() - 1,
+            blocks.start() - 1,
+            tries.end() + 1,
+            waits.end() + 1,
+        );
         let cases = [
             ProjectSettings {
                 build_mark: BuildMarkSettings {
@@ -106,6 +116,14 @@ mod tests {
             ProjectSettings {
                 create: CreateSettings {
                     lock_reopen_tries: many_tries,
+                    ..CreateSettings::default()
+                },
+                ..ProjectSettings::default()
+            },
+            ProjectSettings {
+                create: CreateSettings {
+                    lock_retry_wait_ms: long_wait,
+                    ..CreateSettings::default()
                 },
                 ..ProjectSettings::default()
             },
@@ -125,6 +143,11 @@ mod tests {
                 "project.create.lock_reopen_tries is {many_tries}, out of its range {} to {}",
                 tries.start(),
                 tries.end()
+            ),
+            format!(
+                "project.create.lock_retry_wait_ms is {long_wait}, out of its range {} to {}",
+                waits.start(),
+                waits.end()
             ),
         ];
         for (settings, said) in cases.iter().zip(&said) {

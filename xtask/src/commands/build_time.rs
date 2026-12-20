@@ -9,7 +9,7 @@ use crate::build_time::series::{NAME_ARGUMENT, SeriesOptions, series_machine_set
 use crate::build_time::{
     ALLOW_DEPENDENTS_ARGUMENT, CARGO_ARGS_ARGUMENT, CargoColor, DEFAULT_PROFILE, MODE_ARGUMENT,
     MODIFIED_CRATE_ARGUMENT, Measure, Options, PROFILE_ARGUMENT, Progress, ProgressEvent,
-    SEED_ARGUMENT, Seed, silences_cargo,
+    SEED_ARGUMENT, Seed, TARGET_DIRECTORY_OPTION, silences_cargo,
 };
 use crate::commands::events::{self, topics};
 use crate::error::{Error, Result};
@@ -237,6 +237,17 @@ impl MeasureArgs {
             return Err(Error::Usage(format!(
                 "`{color}` in `{CARGO_ARGS_ARGUMENT}` is set by the measure: give the color of \
                  the timed builds with `cargo_color`"
+            )));
+        }
+        if let Some(target) = self.cargo_args.iter().find(|argument| {
+            argument
+                .strip_prefix(TARGET_DIRECTORY_OPTION)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+        }) {
+            return Err(Error::Usage(format!(
+                "`{target}` in `{CARGO_ARGS_ARGUMENT}` is set by the measure, which empties the \
+                 directory it builds in: name another one with `{}`",
+                crate::build_time::BUILD_DIR_ARGUMENT
             )));
         }
         if let Some(quiet) = self
@@ -503,7 +514,8 @@ pub mod commands {
     /// `cold`: each trial from an empty build directory; `incremental`: after a one-line
     /// change in a leaf crate; `no_change`: when nothing changed; `fresh_tree`: the first
     /// build of a working tree just made, at a path of its own, after an untimed preparation
-    /// its seed chooses. The working tree is never written. Answers the result
+    /// its seed chooses. The working tree is never written. Holds the lock of the machine:
+    /// another measure, series or bench refuses it (`unavailable`, `machine_locked`). Answers the result
     /// `t3dd.build-time.v2` (median, extremes, every trial, provenance, the command that
     /// replays it); each trial is the event `dev.build_time.trial_done`.
     #[command(name = "dev.build_time.measure", effect = control, phase = immediate,
@@ -523,7 +535,7 @@ pub mod commands {
         let invocation = ctx.site().invocation();
         let registry = ctx.registry();
         let result = with_progress(registry, invocation, |progress| {
-            build_time::run(&options, &start, progress)
+            build_time::run_alone(&options, &start, &surroundings(), progress)
         })
         .map_err(|error| command_error(&error, MEASURE_FAILED))?;
         Ok(MeasureResult {

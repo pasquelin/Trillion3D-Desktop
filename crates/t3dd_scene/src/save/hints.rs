@@ -8,15 +8,17 @@
 //! document takes the same hints at the boundary (`SavedState::record`), as the job wrote them:
 //! the value of each link is read by the reader of TOML once, in the job.
 
+use std::borrow::Cow;
+
 use t3dd_base::StableId;
-use t3dd_collections::FastMap;
+use t3dd_collections::FastSet;
 
 use crate::document::{Document, DocumentKey, ObjectSlot};
 use crate::format::syntax::events::{DriveMode, Driver};
 use crate::format::syntax::scalars::write_text;
 use crate::format::syntax::tree::Span32;
 use crate::format::syntax::value::{ROOT, ValueTree, to_u32};
-use crate::index::{DocumentIndex, DocumentResolver};
+use crate::index::{DocumentIndex, DocumentResolver, composed};
 
 /// Fixed (format): the key of the instance link of an object, and the key of its path hint.
 const INSTANCE_KEY: &str = "instance_of";
@@ -172,9 +174,10 @@ fn write_link(document: &mut Document, (node, at): (usize, usize), hint: &PathHi
 }
 
 /// Writes, in `document`, the path `index` finds for each instance link whose hint names
-/// another file, or none; a link to a document the index does not hold keeps its hint, and a
-/// read-only object (a duplicate of an identity) is left as read. Each hint written goes to
-/// `refreshed` (emptied first): only those written. The count of links brought up to date.
+/// another file, or none (two forms of one accented name are one file); a link to a document the
+/// index does not hold keeps its hint, and a read-only object (a duplicate of an identity) is
+/// left as read. Each hint written goes to `refreshed` (emptied first): only those written. The
+/// count of links brought up to date.
 pub(crate) fn refresh_path_hints(
     document: &mut Document,
     index: &DocumentIndex,
@@ -183,9 +186,10 @@ pub(crate) fn refresh_path_hints(
     refreshed.clear();
     // The place of each hint in `document`, beside it: found once, by the object.
     let mut places = Vec::new();
-    // The identity of each path, built only when a hint names another file than the first of
-    // its identity (a duplicate of the same identity is current too).
-    let mut key_of_path: Option<FastMap<&str, StableId>> = None;
+    // Each file and its identity, built only when a hint names another file than the first of
+    // its identity (a duplicate of the same identity is current too, and so is another form of
+    // the same accented name).
+    let mut files: Option<FastSet<(StableId, Cow<'_, str>)>> = None;
     for slot in document.slots() {
         if document.is_read_only(slot) {
             continue;
@@ -198,12 +202,14 @@ pub(crate) fn refresh_path_hints(
         };
         let current = link.hint.is_some_and(|hint| {
             hint == found
-                || key_of_path
+                || files
                     .get_or_insert_with(|| {
-                        index.entries().map(|(key, path)| (path, key.0)).collect()
+                        index
+                            .entries()
+                            .map(|(key, path)| (key.0, composed(path)))
+                            .collect()
                     })
-                    .get(hint)
-                    == Some(&link.document.0)
+                    .contains(&(link.document.0, composed(hint)))
         });
         if current {
             continue;
@@ -292,6 +298,21 @@ mod tests {
             &mut ReadReport::new(),
         )?;
         Ok(document)
+    }
+
+    /// A hint whose accents have another form than the name of the file still names it: a save
+    /// on another system rewrites nothing.
+    #[test]
+    fn a_hint_of_another_form_of_its_accents_stays() -> Outcome {
+        let key = DocumentKey(StableId::parse("0bb0bb0bb0bb0bb0-0000000000000001")?);
+        let mut document = opened(LINKED)?;
+        let (mut index, mut hints) = (DocumentIndex::new(), Vec::new());
+        index.add("caf\u{e9}.scene.toml", key);
+        assert_eq!(refresh_path_hints(&mut document, &index, &mut hints), 1);
+        index.clear();
+        index.add("cafe\u{301}.scene.toml", key);
+        assert_eq!(refresh_path_hints(&mut document, &index, &mut hints), 0);
+        Ok(())
     }
 
     /// The document a link names moved again and again: the open document takes each new path,

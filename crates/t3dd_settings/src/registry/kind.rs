@@ -115,6 +115,38 @@ impl SettingKind {
             (_, item) => check_scalar(self.scalar, item),
         }
     }
+
+    /// Brings a value this kind admits to the canonical form its field gives back: an integer
+    /// of a float as a float, rounded to 32 bits for an `f32`; `Signed` and `Unsigned` to the
+    /// sign of the field; a whole number of a rate as a rate. In place, each item of a list,
+    /// without an allocation; a value the kind refuses is left as it is.
+    pub(crate) fn canonicalize(self, value: &mut SettingValue) {
+        match value {
+            SettingValue::List(items) => {
+                for item in items.iter_mut() {
+                    canonical_scalar(self.scalar, item);
+                }
+            }
+            item => canonical_scalar(self.scalar, item),
+        }
+    }
+}
+
+/// One scalar in the canonical form of `kind`: the conversion of the type of the field, read
+/// back as its value.
+fn canonical_scalar(kind: ScalarKind, value: &mut SettingValue) {
+    use crate::value::SettingType;
+    let canonical = match kind {
+        ScalarKind::Int { signed: true, .. } => i64::from_value(value).map(|n| n.to_value()),
+        ScalarKind::Int { signed: false, .. } => u64::from_value(value).map(|n| n.to_value()),
+        ScalarKind::Float { bits: 32 } => f32::from_value(value).map(|n| n.to_value()),
+        ScalarKind::Float { .. } => f64::from_value(value).map(|n| n.to_value()),
+        ScalarKind::Rate => t3dd_base::Rate::from_value(value).map(|rate| rate.to_value()),
+        _ => return,
+    };
+    if let Ok(canonical) = canonical {
+        *value = canonical;
+    }
 }
 
 /// The kind of a value of the type `desc`, when it is admitted.

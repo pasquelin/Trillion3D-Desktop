@@ -10,14 +10,14 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::cargo_configuration::{
+    CARGO_CONFIGURATION_DIRECTORY, CARGO_HOME_VARIABLE, CargoConfigurationPlace,
+    cargo_configuration_files, cargo_home, default_cargo_home,
+};
 use crate::document::{self, Shape};
 use crate::error::{Error, Result};
 use crate::process;
 use crate::words::action;
-use crate::workspace::{
-    CARGO_CONFIGURATION_DIRECTORY, CARGO_HOME_VARIABLE, CargoConfigurationPlace,
-    cargo_configuration_files, cargo_home, default_cargo_home,
-};
 use serde_json::Value;
 
 /// What stands for the home of Cargo in a result, whose place on the machine is not
@@ -52,8 +52,9 @@ pub struct Provenance {
 }
 
 impl Provenance {
-    /// Gathers the provenance of a measure of the workspace rooted at `root`.
-    pub fn collect(root: &Path) -> Result<Self> {
+    /// Gathers the provenance of a measure of the workspace rooted at `root`, whose builds are
+    /// given the values `given` of `--config`.
+    pub fn collect(root: &Path, given: &[&str]) -> Result<Self> {
         let elapsed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| Error::ClockBeforeEpoch)?;
@@ -67,7 +68,7 @@ impl Provenance {
             configuration_files: configuration_files(root, cargo_home().as_deref(), &repository)?,
             commit: repository.commit,
             machine: Machine::describe(),
-            toolchain: Toolchain::describe(root)?,
+            toolchain: Toolchain::describe(root, given)?,
             environment: recorded_environment(env::home_dir().as_deref()),
         })
     }
@@ -636,9 +637,9 @@ struct Toolchain {
 impl Toolchain {
     /// Asks Cargo and the compiler, from the workspace root: the toolchain a directory
     /// selects is the one that builds it.
-    fn describe(root: &Path) -> Result<Self> {
+    fn describe(root: &Path, given: &[&str]) -> Result<Self> {
         let cargo = process::capture(process::cargo().arg("--version").current_dir(root))?;
-        let compiler = process::capture(process::compiler().arg("-vV").current_dir(root))?;
+        let compiler = process::capture(process::compiler(root, given)?.arg("-vV"))?;
         let field = |name: &str| {
             compiler
                 .lines()
@@ -749,33 +750,92 @@ pub fn hidden_personal(text: &str) -> String {
     )
 }
 
+/// What stands for the name of the user where the text of the home does not name the home:
+/// in a path that goes through one of the same name elsewhere.
+const USER_LABEL: &str = "<user>";
+
+/// The characters of a name, beside letters and digits, in a path.
+const NAME_MARKS: &str = "_-.";
+
 /// `text` with every mention of the home directory `home` written as [`HOME_LABEL`]: the
 /// home itself, ended by the end of a path (the home of `ann` is not mentioned in the home of
-/// `anne`). The home is first written plainly: no final separator, no separator
-/// doubled after the first character, its separators kept as written. A home that is the
+/// `anne`), as the system reads a path: a separator repeated, and under Windows either separator
+/// and either case. In the middle of a longer path (a copy of the home, `/mnt/backup/…`), only the
+/// name of the user is written as a label. The home is first written plainly: no final separator,
+/// no separator doubled after the first character. A home that is the
 /// root of the file system, empty, or none, leaves the text as it is.
 pub fn without_home(text: &str, home: Option<&Path>) -> String {
+    without_home_on(text, home, cfg!(windows))
+}
+
+/// [`without_home`], the paths read as Windows reads them when `windows` says so.
+fn without_home_on(text: &str, home: Option<&Path>, windows: bool) -> String {
+    let separator = |character: char| is_separator(character, windows);
     let Some(home) = home.and_then(Path::to_str).map(plain_path) else {
         return text.to_owned();
     };
     if Path::new(&home).parent().is_none() {
         return text.to_owned();
     }
-    let home = home.as_str();
+    let of_a_name = |c: char| c.is_alphanumeric() || NAME_MARKS.contains(c);
     let mut written = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(position) = rest.find(home) {
-        let after = &rest[position + home.len()..];
-        let ends_a_path = after
-            .chars()
+    let mut at = 0;
+    while let Some(character) = text[at..].chars().next() {
+        let found = home_length(&text[at..], &home, windows)
+            .filter(|length| !text[at + length..].starts_with(of_a_name));
+        let Some(length) = found else {
+            written.push(character);
+            at += character.len_utf8();
+            continue;
+        };
+        // What stands before, in the same word: a folder makes the home the middle of a path, an
+        // option or a scheme (`-L`, `file://`) does not.
+        let before = text[..at]
+            .rsplit(|c: char| !(of_a_name(c) || separator(c)))
             .next()
-            .is_none_or(|next| !(next.is_alphanumeric() || "_-.".contains(next)));
-        written.push_str(&rest[..position]);
-        written.push_str(if ends_a_path { HOME_LABEL } else { home });
-        rest = after;
+            .unwrap_or_default()
+            .trim_end_matches(separator);
+        let mention = &text[at..at + length];
+        if before.contains(separator) || before.ends_with('.') {
+            let name_at = mention.rfind(separator).map_or(0, |last| last + 1);
+            written.push_str(&mention[..name_at]);
+            written.push_str(USER_LABEL);
+        } else {
+            written.push_str(HOME_LABEL);
+        }
+        at += length;
     }
-    written.push_str(rest);
     written
+}
+
+/// Whether `character` separates the folders of a path, as Windows reads it when `windows` says
+/// so.
+fn is_separator(character: char, windows: bool) -> bool {
+    character == '/' || (windows && character == '\\')
+}
+
+/// The length of the text of the home `home` at the start of `text`, when it stands there: a
+/// separator inside it repeated or not, and under Windows either separator and either case.
+fn home_length(text: &str, home: &str, windows: bool) -> Option<usize> {
+    let mut read = text.char_indices().peekable();
+    for (position, wanted) in home.char_indices() {
+        let (_, character) = read.next()?;
+        if is_separator(wanted, windows) {
+            if !is_separator(character, windows) {
+                return None;
+            }
+            while position > 0
+                && read
+                    .next_if(|&(_, next)| is_separator(next, windows))
+                    .is_some()
+            {}
+        } else if !(character == wanted
+            || (windows && character.to_lowercase().eq(wanted.to_lowercase())))
+        {
+            return None;
+        }
+    }
+    Some(read.peek().map_or(text.len(), |&(end, _)| end))
 }
 
 /// Whether the variable `name` is written in a result when it is set: a variable that changes
@@ -942,6 +1002,15 @@ mod tests {
                 "{written}"
             );
         }
+        // In the middle of a longer path, no path starts at the label, and no name shows.
+        assert_eq!(
+            without_home(&format!("/mnt/backup{ann}/x ..{ann} file://{ann}"), home),
+            format!("/mnt/backup{users}/<user>/x ..{users}/<user> file://<home>")
+        );
+        assert_eq!(
+            without_home(&format!("{ann}{ann} {users}//ann/x"), home),
+            format!("<home>{users}/<user> <home>/x")
+        );
         // The root, an empty home, or none, hide nothing.
         for root in ["/", "//", ""] {
             assert_eq!(
@@ -951,6 +1020,32 @@ mod tests {
             );
         }
         assert_eq!(without_home("/a/b", None), "/a/b");
+    }
+
+    /// Under Windows, either separator and either case name the same home.
+    #[test]
+    fn writes_no_home_directory_of_windows() {
+        let home = format!("C:\\{}\\Ann", "Users");
+        let hidden = |text: &str| without_home_on(text, Some(Path::new(&home)), true);
+        for written in [
+            home.clone(),
+            home.replace('\\', "/"),
+            home.to_lowercase(),
+            home.replace('\\', "\\\\"),
+        ] {
+            assert_eq!(
+                hidden(&format!("--out {written}/r.json")),
+                "--out <home>/r.json",
+                "{written}"
+            );
+            assert_eq!(hidden(&format!("{written}a")), format!("{written}a"));
+        }
+        // Elsewhere, another case is another home.
+        let other = home.to_lowercase();
+        assert_eq!(
+            without_home_on(&other, Some(Path::new(&home)), false),
+            other
+        );
     }
 
     #[test]
@@ -999,7 +1094,7 @@ mod tests {
 
     #[test]
     fn warns_of_a_machine_that_does_not_run_at_full_power() -> Result<()> {
-        let mut provenance = Provenance::collect(Path::new(env!("CARGO_MANIFEST_DIR")))?;
+        let mut provenance = Provenance::collect(Path::new(env!("CARGO_MANIFEST_DIR")), &[])?;
         let platform = &mut provenance.machine.platform;
         platform.power_source = Some(MAINS_POWER_SOURCE.to_owned());
         platform.low_power_mode = Some(false);
@@ -1041,7 +1136,7 @@ mod tests {
 
     #[test]
     fn describes_this_run() -> Result<()> {
-        let provenance = Provenance::collect(Path::new(env!("CARGO_MANIFEST_DIR")))?;
+        let provenance = Provenance::collect(Path::new(env!("CARGO_MANIFEST_DIR")), &[])?;
         // A commit is forty hexadecimal digits, or sixty-four in a SHA-256 repository.
         assert!(
             provenance

@@ -97,8 +97,8 @@ pub use reader::{
     ValueEvent,
 };
 pub use reflect::{
-    Reflect, Reflected, boxed_default, copy_value, current_variant, desc_of, fields_of, value_as,
-    value_as_mut, visit_composite,
+    Reflect, Reflected, boxed_default, copy_value, current_variant, desc_of, fields_of,
+    heap_bytes_of, value_as, value_as_mut, visit_composite,
 };
 #[cfg(feature = "serde")]
 pub use serde_adapters::{ReflectSeed, ValueToSerde};

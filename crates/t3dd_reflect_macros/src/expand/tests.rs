@@ -694,7 +694,7 @@ fn bounds_named_by_constants_are_checked_at_compile_time() -> Result<(), String>
         // Read in the descriptor, inside the implementation: `Self::…` names the type.
         ",1u32,Self::TAG_MAX,\"theleastlengthofthefield`tag`of`Counter`isabovethegreatest\")",
         // The refusal of a range says every rule a named bound is checked against.
-        "integerboundswithinwhatitsintegerholds,finiteboundsforafloat,theleastfirst",
+        "integerboundswithinwhatitsintegerholds,finiteboundsforafloat,notbothpastwhatitholds,theleastfirst",
     ] {
         holds(&spaceless, part)?;
     }

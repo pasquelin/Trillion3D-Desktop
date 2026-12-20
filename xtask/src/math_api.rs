@@ -21,13 +21,15 @@
 //! An implementation of a trait the crate keeps to itself (not `pub`) is seen by no other
 //! crate: it is not refused.
 //!
-//! It is a reading of the text, as `syn` parses each file: a name brought by `use` or a type
-//! alias of the same file is followed, in the module that brings it and the modules written
-//! inside it; a name brought from another file, by `extern crate … as`, or by a macro, is not.
+//! It is a reading of the text, as `syn` parses each file: a name brought by `use`, by
+//! `extern crate … as` or by a type alias is followed through every module of the crate, from
+//! one file to another, and in the modules written inside the one that brings it; a name a macro
+//! brings is not. A file is the module its place names: an attribute `path` is not read.
 //! Every item marked `pub` counts as public, whatever module holds it: within that reading, the
 //! check is stricter than the public interface, never looser. What a test compiles only
 //! (`#[cfg(test)]`) is left out.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -137,41 +139,278 @@ pub struct MathApiReport {
 /// Checks the source of the maths crate under `source`.
 ///
 /// Each file is read once, one at a time, with what `proc-macro2` keeps for its positions: for
-/// the traits the crate keeps to itself and for its signatures. A trait may be defined in a
-/// file read after one of its implementations: what an implementation of a trait shows is kept
-/// with the name of that trait, and let go once every file is read when the trait is private.
+/// the traits the crate keeps to itself, the names its modules bind and its signatures. A trait
+/// or a name may be defined in a file read after one that uses it: each signature is kept with
+/// the paths it names, and judged once every file is read.
 pub fn check(source: &Path) -> Result<MathApiReport> {
     let files = rust_files(source)?;
     let mut private_traits = Vec::new();
-    let mut found = Vec::new();
+    let mut names = Names::default();
+    let mut shown_items = Vec::new();
     for file in &files {
-        let shown = joined(file.strip_prefix(source).unwrap_or(file));
+        let relative = file.strip_prefix(source).unwrap_or(file);
+        let shown = joined(relative);
+        let module = module_of(relative);
         with_rust_file(file, |parsed| {
             private_traits_of(&parsed.items, &mut private_traits);
-            let aliases = library_names(&parsed.items);
-            let mut reader = Reader {
+            names.read(&parsed.items, &module, &module);
+            Reader {
                 file: &shown,
-                aliases: &aliases,
+                module,
                 implemented: None,
-                found: &mut found,
+                header: None,
+                shown: &mut shown_items,
                 line: 0,
-            };
-            reader.items(&parsed.items);
+            }
+            .items(&parsed.items);
         })?;
     }
-    let exposed = found
-        .into_iter()
-        .filter(|(implemented, _)| {
-            implemented
-                .as_ref()
-                .is_none_or(|name| !private_traits.contains(name))
-        })
-        .map(|(_, exposed)| exposed)
-        .collect();
+    let mut exposed = Vec::new();
+    // The headers that name a library: what their implementation holds is said with them.
+    let mut refused_headers = BTreeSet::new();
+    for (index, shown) in shown_items.into_iter().enumerate() {
+        let kept_inside = shown
+            .implemented
+            .as_ref()
+            .is_some_and(|name| private_traits.contains(name))
+            || shown
+                .header
+                .is_some_and(|header| refused_headers.contains(&header));
+        let found = shown
+            .paths
+            .iter()
+            .find_map(|path| Some((path, names.library(&shown.module, path)?)));
+        let Some((path, library)) = found else {
+            continue;
+        };
+        refused_headers.insert(index);
+        if !kept_inside {
+            let item = shown.named.iter().find(|(_, named)| named == path);
+            exposed.push(Exposed {
+                file: shown.file,
+                item: item.map_or(shown.item, |(name, _)| format!("use {name}")),
+                line: shown.line,
+                library,
+            });
+        }
+    }
     Ok(MathApiReport {
         files: files.len(),
         exposed,
     })
+}
+
+/// A path as the source writes it, part by part: `crate::simd::Lane`.
+type Segments = Vec<String>;
+
+/// The module of the file `relative` to the source: the folders above it, then its name, but for
+/// the root of the crate and a `mod.rs`, which are the module of their folder.
+fn module_of(relative: &Path) -> Segments {
+    let mut parts: Segments = relative
+        .with_extension("")
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    if parts
+        .last()
+        .is_some_and(|last| MODULE_ROOTS.contains(&last.as_str()))
+    {
+        parts.pop();
+    }
+    parts
+}
+
+/// The names, without their extension, of the files that are the module of their folder.
+const MODULE_ROOTS: &[&str] = &["lib", "main", "mod"];
+
+/// The names one module binds.
+#[derive(Debug, Default)]
+struct ModuleNames {
+    /// The module of the file that holds it: the names of the modules between the two are read
+    /// too, stricter than the language, which a nested module asks `super` for.
+    file: Segments,
+    /// Each name, with the paths it stands for: one for a `use`, those of its type for an alias.
+    bound: Vec<(String, Vec<Segments>)>,
+    /// The paths whose every name is brought (`use path::*`).
+    globs: Vec<Segments>,
+}
+
+/// The names the modules of a crate bind, to follow a path to a wrapped library.
+#[derive(Debug, Default)]
+struct Names {
+    modules: BTreeMap<Segments, ModuleNames>,
+    /// The names `extern crate … as` binds at the root: read from every module.
+    externs: Vec<(String, Segments)>,
+}
+
+impl Names {
+    /// Reads the names `items`, the items of the module `module` of the file whose module is
+    /// `file`, bind, and those of the modules written inside.
+    fn read(&mut self, items: &[Item], module: &[String], file: &[String]) {
+        let mut names = ModuleNames {
+            file: file.to_vec(),
+            ..ModuleNames::default()
+        };
+        for item in items {
+            match item {
+                Item::Use(used) => {
+                    for (name, path) in uses_of(&used.tree) {
+                        if name == GLOB_NAME {
+                            names.globs.push(path);
+                        } else {
+                            names.bound.push((name, vec![path]));
+                        }
+                    }
+                }
+                Item::ExternCrate(declared) => {
+                    let path = vec![declared.ident.to_string()];
+                    if let Some((_, name)) = &declared.rename {
+                        if module.is_empty() {
+                            self.externs.push((name.to_string(), path.clone()));
+                        }
+                        names.bound.push((name.to_string(), vec![path]));
+                    }
+                }
+                Item::Type(alias) => {
+                    let mut paths = Vec::new();
+                    visit_type(&alias.ty, &mut paths);
+                    names.bound.push((alias.ident.to_string(), paths));
+                }
+                Item::Mod(inner) if !test_only(&inner.attrs) => {
+                    if let Some((_, items)) = &inner.content {
+                        self.read(items, &child(module, &inner.ident.to_string()), file);
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Two files of one module (`a.rs` and `a/mod.rs`) do not compile together: the names
+        // of both are read all the same.
+        let known = self.modules.entry(module.to_vec()).or_default();
+        known.file = names.file;
+        known.bound.extend(names.bound);
+        known.globs.extend(names.globs);
+    }
+
+    /// The wrapped library the path `path`, written in the module `from`, leads to.
+    fn library(&self, from: &[String], path: &[String]) -> Option<String> {
+        self.follow(from, path, &mut Trail::default())
+    }
+
+    /// [`Names::library`], past what `trail` holds.
+    fn follow(&self, from: &[String], path: &[String], trail: &mut Trail) -> Option<String> {
+        let (first, rest) = path.split_first()?;
+        if !trail.followed.insert((from.to_vec(), path.to_vec())) {
+            return None;
+        }
+        match first.as_str() {
+            "crate" => return self.inside(&[], rest, trail),
+            "self" => return self.inside(from, rest, trail),
+            "super" => {
+                let (_, above) = from.split_last()?;
+                return if rest.first().is_some_and(|next| next == "super") {
+                    self.follow(above, rest, trail)
+                } else {
+                    self.inside(above, rest, trail)
+                };
+            }
+            library if WRAPPED_LIBRARIES.contains(&library) => return Some(first.clone()),
+            _ => {}
+        }
+        let file = self
+            .modules
+            .get(from)
+            .map_or(from.len(), |names| names.file.len());
+        (file..=from.len())
+            .rev()
+            .find_map(|end| self.inside(&from[..end], path, trail))
+            .or_else(|| {
+                let (_, library) = self.externs.iter().find(|(name, _)| name == first)?;
+                self.follow(&[], library, trail)
+            })
+    }
+
+    /// The wrapped library the path `path`, read inside the module `module`, leads to: through a
+    /// name it binds, a module under it, or a module whose every name it brings. A library whose
+    /// every name is brought is not followed: that import is refused itself.
+    fn inside(&self, module: &[String], path: &[String], trail: &mut Trail) -> Option<String> {
+        let (first, rest) = path.split_first()?;
+        let names = self.modules.get(module);
+        for (index, (name, starts)) in names
+            .iter()
+            .flat_map(|names| names.bound.iter().enumerate())
+        {
+            if name != first {
+                continue;
+            }
+            let found = trail.through((module.to_vec(), Brought::Name(index)), |trail| {
+                starts.iter().find_map(|start| {
+                    let onward: Segments = start.iter().chain(rest).cloned().collect();
+                    self.follow(module, &onward, trail)
+                })
+            });
+            if found.is_some() {
+                return found;
+            }
+        }
+        if let Some(library) = self.inside(&child(module, first), rest, trail) {
+            return Some(library);
+        }
+        names
+            .iter()
+            .flat_map(|names| names.globs.iter().enumerate())
+            .find_map(|(index, glob)| {
+                trail.through((module.to_vec(), Brought::Every(index)), |trail| {
+                    if self.follow(module, glob, &mut trail.clone()).is_some() {
+                        return None;
+                    }
+                    let onward: Segments = glob.iter().chain(path).cloned().collect();
+                    self.follow(module, &onward, trail)
+                })
+            })
+    }
+}
+
+/// What a module brings from elsewhere, by its place among its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Brought {
+    /// One name.
+    Name(usize),
+    /// Every name of a path.
+    Every(usize),
+}
+
+/// The way of one search through the names, so that it ends whatever the names bring: modules
+/// that bring one another, and a name that stands for a path through itself (`use a::a`).
+#[derive(Debug, Clone, Default)]
+struct Trail {
+    /// The paths followed, each from its module: not followed again.
+    followed: BTreeSet<(Segments, Segments)>,
+    /// What the way goes through now, each once.
+    through: BTreeSet<(Segments, Brought)>,
+}
+
+impl Trail {
+    /// What `search` finds going through `brought`; nothing when the way goes through it already.
+    fn through(
+        &mut self,
+        brought: (Segments, Brought),
+        search: impl FnOnce(&mut Self) -> Option<String>,
+    ) -> Option<String> {
+        if !self.through.insert(brought.clone()) {
+            return None;
+        }
+        let found = search(self);
+        self.through.remove(&brought);
+        found
+    }
+}
+
+/// The path of the module `name` of the module `module`.
+fn child(module: &[String], name: &str) -> Segments {
+    let mut path = module.to_vec();
+    path.push(name.to_owned());
+    path
 }
 
 /// What `read` draws from the file of Rust `file`, read as a tree of `syn`. The tree is let go
@@ -307,152 +546,113 @@ pub fn linked(path: &Path) -> Error {
     ))
 }
 
-/// The names a file binds to a wrapped library, by `use` (renamed or not, a library itself
-/// among them) or by a type alias that names one: each with the library it stands for.
-fn library_names(items: &[Item]) -> Vec<(String, String)> {
+/// The names a `use` tree binds, each with the path it stands for; [`GLOB_NAME`] for every name
+/// of a path.
+fn uses_of(tree: &UseTree) -> Vec<(String, Segments)> {
     let mut names = Vec::new();
-    for item in items {
-        match item {
-            Item::Use(item) => uses(&item.tree, None, &mut names),
-            Item::Type(alias) => {
-                if let Some(library) = named_library(&alias.ty, &names) {
-                    names.push((alias.ident.to_string(), library));
-                }
-            }
-            _ => {}
-        }
-    }
+    uses(tree, &[], &mut names);
     names
 }
 
-/// The names a `use` tree binds, under the library `library` once its first part named one.
-fn uses(tree: &UseTree, library: Option<&str>, names: &mut Vec<(String, String)>) {
-    let start = |ident: &syn::Ident| {
-        library.map(str::to_owned).or_else(|| {
-            let ident = ident.to_string();
-            WRAPPED_LIBRARIES.contains(&ident.as_str()).then_some(ident)
-        })
+/// [`uses_of`], under the path `above`.
+fn uses(tree: &UseTree, above: &[String], names: &mut Vec<(String, Segments)>) {
+    // `self`, at the end of a path, is the path itself.
+    let under = |ident: &syn::Ident| {
+        if ident == "self" && !above.is_empty() {
+            above.to_vec()
+        } else {
+            child(above, &ident.to_string())
+        }
     };
     match tree {
-        UseTree::Path(path) => {
-            if let Some(library) = start(&path.ident) {
-                uses(&path.tree, Some(&library), names);
-            }
-        }
+        UseTree::Path(path) => uses(&path.tree, &under(&path.ident), names),
         UseTree::Name(name) => {
-            if let Some(library) = start(&name.ident) {
-                names.push((name.ident.to_string(), library));
-            }
+            let path = under(&name.ident);
+            names.push((path.last().cloned().unwrap_or_default(), path));
         }
         UseTree::Rename(rename) => {
-            if let Some(library) = start(&rename.ident) {
-                names.push((rename.rename.to_string(), library));
-            }
+            names.push((rename.rename.to_string(), under(&rename.ident)));
         }
         UseTree::Group(group) => {
             for tree in &group.items {
-                uses(tree, library, names);
+                uses(tree, above, names);
             }
         }
-        UseTree::Glob(_) => {
-            if let Some(library) = library {
-                names.push((GLOB_NAME.to_owned(), library.to_owned()));
-            }
-        }
+        UseTree::Glob(_) => names.push((GLOB_NAME.to_owned(), above.to_vec())),
     }
 }
 
-/// The name a glob import binds, in the names of [`uses`]: every name of the library.
+/// The name a glob import binds, in the names of [`uses_of`]: every name of its path.
 const GLOB_NAME: &str = "*";
 
-/// The library a type names, through a path that starts with it or with a name of the file
-/// bound to it.
-fn named_library(ty: &Type, aliases: &[(String, String)]) -> Option<String> {
-    let mut found = None;
-    visit_type(ty, aliases, &mut found);
-    found
-}
-
-/// Looks for a wrapped library in `ty`, and in everything it holds.
-fn visit_type(ty: &Type, aliases: &[(String, String)], found: &mut Option<String>) {
-    if found.is_some() {
-        return;
-    }
+/// Adds to `found` the paths `ty` names, and those of everything it holds.
+fn visit_type(ty: &Type, found: &mut Vec<Segments>) {
     match ty {
         Type::Path(path) => {
             if let Some(qself) = &path.qself {
-                visit_type(&qself.ty, aliases, found);
+                visit_type(&qself.ty, found);
             }
-            visit_path(&path.path, aliases, found);
+            visit_path(&path.path, found);
         }
-        Type::Reference(reference) => visit_type(&reference.elem, aliases, found),
-        Type::Ptr(pointer) => visit_type(&pointer.elem, aliases, found),
-        Type::Slice(slice) => visit_type(&slice.elem, aliases, found),
-        Type::Array(array) => visit_type(&array.elem, aliases, found),
-        Type::Paren(inner) => visit_type(&inner.elem, aliases, found),
-        Type::Group(group) => visit_type(&group.elem, aliases, found),
+        Type::Reference(reference) => visit_type(&reference.elem, found),
+        Type::Ptr(pointer) => visit_type(&pointer.elem, found),
+        Type::Slice(slice) => visit_type(&slice.elem, found),
+        Type::Array(array) => visit_type(&array.elem, found),
+        Type::Paren(inner) => visit_type(&inner.elem, found),
+        Type::Group(group) => visit_type(&group.elem, found),
         Type::Tuple(tuple) => {
             for element in &tuple.elems {
-                visit_type(element, aliases, found);
+                visit_type(element, found);
             }
         }
         Type::FnPtr(function) => {
             for input in &function.inputs {
-                visit_type(&input.ty, aliases, found);
+                visit_type(&input.ty, found);
             }
             if let ReturnType::Type(_, output) = &function.output {
-                visit_type(output, aliases, found);
+                visit_type(output, found);
             }
         }
-        Type::ImplTrait(bounds) => visit_bounds(bounds.bounds.iter(), aliases, found),
-        Type::TraitObject(bounds) => visit_bounds(bounds.bounds.iter(), aliases, found),
+        Type::ImplTrait(bounds) => visit_bounds(bounds.bounds.iter(), found),
+        Type::TraitObject(bounds) => visit_bounds(bounds.bounds.iter(), found),
         _ => {}
     }
 }
 
-/// Looks for a wrapped library in a path and its generic arguments.
-fn visit_path(path: &syn::Path, aliases: &[(String, String)], found: &mut Option<String>) {
-    if let Some(first) = path.segments.first() {
-        let first = first.ident.to_string();
-        if WRAPPED_LIBRARIES.contains(&first.as_str()) {
-            *found = Some(first);
-            return;
-        }
-        if let Some((_, library)) = aliases.iter().find(|(name, _)| *name == first) {
-            *found = Some(library.clone());
-            return;
-        }
-    }
+/// Adds to `found` a path and those of its generic arguments.
+fn visit_path(path: &syn::Path, found: &mut Vec<Segments>) {
+    found.push(
+        path.segments
+            .iter()
+            .map(|segment| segment.ident.to_string())
+            .collect(),
+    );
     for segment in &path.segments {
         if let PathArguments::AngleBracketed(arguments) = &segment.arguments {
             for argument in &arguments.args {
                 match argument {
-                    GenericArgument::Type(ty) => visit_type(ty, aliases, found),
-                    GenericArgument::AssocType(assoc) => visit_type(&assoc.ty, aliases, found),
+                    GenericArgument::Type(ty) => visit_type(ty, found),
+                    GenericArgument::AssocType(assoc) => visit_type(&assoc.ty, found),
                     _ => {}
                 }
             }
         }
         if let PathArguments::Parenthesized(arguments) = &segment.arguments {
             for input in &arguments.inputs {
-                visit_type(&input.ty, aliases, found);
+                visit_type(&input.ty, found);
             }
             if let ReturnType::Type(_, output) = &arguments.output {
-                visit_type(output, aliases, found);
+                visit_type(output, found);
             }
         }
     }
 }
 
-/// Looks for a wrapped library in bounds.
-fn visit_bounds<'b>(
-    bounds: impl Iterator<Item = &'b TypeParamBound>,
-    aliases: &[(String, String)],
-    found: &mut Option<String>,
-) {
+/// Adds to `found` the paths of bounds.
+fn visit_bounds<'b>(bounds: impl Iterator<Item = &'b TypeParamBound>, found: &mut Vec<Segments>) {
     for bound in bounds {
         if let TypeParamBound::Trait(bound) = bound {
-            visit_path(&bound.path, aliases, found);
+            visit_path(&bound.path, found);
         }
     }
 }
@@ -462,15 +662,35 @@ pub fn public(visibility: &Visibility) -> bool {
     matches!(visibility, Visibility::Public(_))
 }
 
+/// A public signature, as it is read: judged once every file is ([`check`]).
+struct Shown {
+    /// The trait of its implementation, by its last name.
+    implemented: Option<String>,
+    /// The header of its implementation, by its place among the signatures.
+    header: Option<usize>,
+    file: String,
+    item: String,
+    line: u32,
+    /// The module that holds it.
+    module: Segments,
+    /// The paths it names.
+    paths: Vec<Segments>,
+    /// For a re-export, each name it gives, with its path.
+    named: Vec<(String, Segments)>,
+}
+
 /// Reads the items of one file.
 struct Reader<'r> {
     file: &'r str,
-    aliases: &'r [(String, String)],
+    /// The module being read.
+    module: Segments,
     /// The trait of the implementation being read, by its last name; `None` outside an
     /// implementation of a trait.
     implemented: Option<String>,
-    /// The signatures found, each with the trait of its implementation.
-    found: &'r mut Vec<(Option<String>, Exposed)>,
+    /// The header of the implementation being read, by its place in `shown`.
+    header: Option<usize>,
+    /// The public signatures read.
+    shown: &'r mut Vec<Shown>,
     /// The line of the item being read.
     line: u32,
 }
@@ -482,69 +702,77 @@ impl Reader<'_> {
         }
     }
 
-    /// Records `item` when `ty` names a wrapped library.
+    /// Records `item`, which names the paths of `ty`.
     fn found_in(&mut self, ty: &Type, item: &str) {
-        let found = named_library(ty, self.aliases);
+        let mut found = Vec::new();
+        visit_type(ty, &mut found);
         self.record(found, item);
     }
 
-    /// Records `item` when the signature names a wrapped library.
+    /// Records `item`, which names the paths of the signature.
     fn signature(&mut self, signature: &Signature, item: &str) {
-        let mut found = None;
+        let mut found = Vec::new();
         for input in &signature.inputs {
             if let FnArg::Typed(typed) = input {
-                visit_type(&typed.ty, self.aliases, &mut found);
+                visit_type(&typed.ty, &mut found);
             }
         }
         if let ReturnType::Type(_, output) = &signature.output {
-            visit_type(output, self.aliases, &mut found);
+            visit_type(output, &mut found);
         }
         self.generics(&signature.generics, &mut found);
         self.record(found, item);
     }
 
-    /// Records `item` when its generic parameters, their bounds, their defaults or their
-    /// `where` clause name a wrapped library.
+    /// Records `item`, which names the paths of its generic parameters, their bounds, their
+    /// defaults and their `where` clause.
     fn generics_of(&mut self, generics: &syn::Generics, item: &str) {
-        let mut found = None;
+        let mut found = Vec::new();
         self.generics(generics, &mut found);
         self.record(found, item);
     }
 
-    /// Records `item` as naming `found`, when it names a library.
-    fn record(&mut self, found: Option<String>, item: &str) {
-        if let Some(library) = found {
-            self.found.push((
-                self.implemented.clone(),
-                Exposed {
-                    file: self.file.to_owned(),
-                    item: item.to_owned(),
-                    line: self.line,
-                    library,
-                },
-            ));
-        }
+    /// Records `item` as naming the paths `found`, when it names any.
+    fn record(&mut self, found: Vec<Segments>, item: &str) {
+        self.record_named(found, item, Vec::new());
     }
 
-    /// Looks for a wrapped library in generic parameters and their bounds.
-    fn generics(&self, generics: &syn::Generics, found: &mut Option<String>) {
+    /// [`Reader::record`], with the names `named` a re-export gives.
+    fn record_named(&mut self, paths: Vec<Segments>, item: &str, named: Vec<(String, Segments)>) {
+        if paths.is_empty() {
+            return;
+        }
+        self.shown.push(Shown {
+            implemented: self.implemented.clone(),
+            header: self.header,
+            file: self.file.to_owned(),
+            item: item.to_owned(),
+            line: self.line,
+            module: self.module.clone(),
+            paths,
+            named,
+        });
+    }
+
+    /// Adds to `found` the paths of generic parameters and their bounds.
+    fn generics(&self, generics: &syn::Generics, found: &mut Vec<Segments>) {
         for parameter in &generics.params {
             match parameter {
                 GenericParam::Type(parameter) => {
-                    visit_bounds(parameter.bounds.iter(), self.aliases, found);
+                    visit_bounds(parameter.bounds.iter(), found);
                     if let Some((_, default)) = &parameter.default {
-                        visit_type(default, self.aliases, found);
+                        visit_type(default, found);
                     }
                 }
-                GenericParam::Const(parameter) => visit_type(&parameter.ty, self.aliases, found),
+                GenericParam::Const(parameter) => visit_type(&parameter.ty, found),
                 GenericParam::Lifetime(_) => {}
             }
         }
         if let Some(clause) = &generics.where_clause {
             for predicate in &clause.predicates {
                 if let WherePredicate::Type(predicate) = predicate {
-                    visit_type(&predicate.bounded_ty, self.aliases, found);
-                    visit_bounds(predicate.bounds.iter(), self.aliases, found);
+                    visit_type(&predicate.bounded_ty, found);
+                    visit_bounds(predicate.bounds.iter(), found);
                 }
             }
         }
@@ -602,16 +830,14 @@ impl Reader<'_> {
                 self.found_in(&stat.ty, &name);
             }
             Item::Use(used) if !test_only(&used.attrs) => {
-                let mut names = Vec::new();
-                uses(&used.tree, None, &mut names);
                 // A re-export of a library; and a glob import of one, public or not: what it
                 // brings cannot be followed.
-                let exposed = names
+                let named: Vec<(String, Segments)> = uses_of(&used.tree)
                     .into_iter()
-                    .find(|(name, _)| public(&used.vis) || name.as_str() == GLOB_NAME);
-                if let Some((name, library)) = exposed {
-                    self.record(Some(library), &format!("use {name}"));
-                }
+                    .filter(|(name, _)| public(&used.vis) || name == GLOB_NAME)
+                    .collect();
+                let paths = named.iter().map(|(_, path)| path.clone()).collect();
+                self.record_named(paths, "use", named);
             }
             Item::Impl(implementation) if !test_only(&implementation.attrs) => {
                 self.implementation(implementation);
@@ -621,14 +847,12 @@ impl Reader<'_> {
             }
             Item::Mod(module) if !test_only(&module.attrs) => {
                 if let Some((_, items)) = &module.content {
-                    // The names the module brings join those of the modules around it.
-                    let mut aliases = self.aliases.to_vec();
-                    aliases.extend(library_names(items));
                     let mut inner = Reader {
                         file: self.file,
-                        aliases: &aliases,
+                        module: child(&self.module, &module.ident.to_string()),
                         implemented: None,
-                        found: self.found,
+                        header: None,
+                        shown: self.shown,
                         line: self.line,
                     };
                     inner.items(items);
@@ -642,8 +866,8 @@ impl Reader<'_> {
     /// associated types, the types of its associated constants, its methods.
     fn public_trait(&mut self, definition: &syn::ItemTrait) {
         let name = format!("trait {}", definition.ident);
-        let mut found = None;
-        visit_bounds(definition.supertraits.iter(), self.aliases, &mut found);
+        let mut found = Vec::new();
+        visit_bounds(definition.supertraits.iter(), &mut found);
         self.generics(&definition.generics, &mut found);
         self.record(found, &name);
         for inner in &definition.items {
@@ -655,11 +879,11 @@ impl Reader<'_> {
                 }
                 syn::TraitItem::Type(associated) => {
                     let item = format!("type {}::{}", definition.ident, associated.ident);
-                    let mut found = None;
-                    visit_bounds(associated.bounds.iter(), self.aliases, &mut found);
+                    let mut found = Vec::new();
+                    visit_bounds(associated.bounds.iter(), &mut found);
                     self.generics(&associated.generics, &mut found);
                     if let Some((_, default)) = &associated.default {
-                        visit_type(default, self.aliases, &mut found);
+                        visit_type(default, &mut found);
                     }
                     self.record(found, &item);
                 }
@@ -685,19 +909,21 @@ impl Reader<'_> {
             .map(|last| last.ident.to_string());
         self.implementation_parts(implementation);
         self.implemented = None;
+        self.header = None;
     }
 
     /// The header and the items of `implementation`, as [`Reader::implementation`] reads them.
     fn implementation_parts(&mut self, implementation: &syn::ItemImpl) {
-        let mut header = None;
+        let mut header = Vec::new();
         if let Some((path, _)) = &implementation.trait_ {
-            visit_type(&implementation.self_ty, self.aliases, &mut header);
-            visit_path(path, self.aliases, &mut header);
+            visit_type(&implementation.self_ty, &mut header);
+            visit_path(path, &mut header);
         }
         self.generics(&implementation.generics, &mut header);
-        if header.is_some() {
+        if !header.is_empty() {
+            let place = self.shown.len();
             self.record(header, "impl");
-            return;
+            self.header = Some(place);
         }
         let inherent = implementation.trait_.is_none();
         for inner in &implementation.items {
@@ -711,9 +937,9 @@ impl Reader<'_> {
                 }
                 syn::ImplItem::Type(associated) if !inherent || public(&associated.vis) => {
                     let name = format!("type {}", associated.ident);
-                    let mut found = None;
+                    let mut found = Vec::new();
                     self.generics(&associated.generics, &mut found);
-                    visit_type(&associated.ty, self.aliases, &mut found);
+                    visit_type(&associated.ty, &mut found);
                     self.record(found, &name);
                 }
                 syn::ImplItem::Const(constant)
@@ -945,6 +1171,78 @@ mod tests {
         let kept = "pub struct Mine;\ntrait Inner { type Raw; }\n\
                     impl Inner for Mine { type Raw = glam::Vec3; }\n";
         assert_eq!(exposed_in(kept)?, []);
+        Ok(())
+    }
+
+    /// A library renamed is followed from one file to another, through the modules, a re-export,
+    /// `extern crate … as` and the names of the module above, in whatever order they are written.
+    #[test]
+    fn a_library_renamed_elsewhere_is_followed() -> Result<()> {
+        let exposed = |files: &[(&str, &str)]| -> Result<Vec<String>> {
+            let directory = TemporaryDirectory::create("math-api-followed");
+            for (file, text) in files {
+                directory.write(file, text);
+            }
+            Ok(check(directory.path())?
+                .exposed
+                .into_iter()
+                .map(|exposed| format!("{}: {}", exposed.file, exposed.item))
+                .collect())
+        };
+        let renamed = ("raw.rs", "pub(crate) use glam::Vec3 as Raw;\n");
+        for (text, item) in [
+            ("pub fn f() -> crate::raw::Raw { todo!() }", "fn f"),
+            ("use crate::raw::Raw as Mine;\npub fn f(m: Mine) {}", "fn f"),
+            ("use super::raw;\npub struct S(pub raw::Raw);", "struct S"),
+            ("use crate::raw::*;\npub type T = Raw;", "type T"),
+            ("pub use crate::raw::Raw;", "use Raw"),
+        ] {
+            assert_eq!(
+                exposed(&[renamed, ("a/mod.rs", text)])?,
+                [format!("a/mod.rs: {item}")],
+                "{text}"
+            );
+        }
+        for (text, item) in [
+            (
+                "extern crate glam as g;\npub fn f() -> g::Vec3 { todo!() }",
+                "fn f",
+            ),
+            ("use glam as g;\npub use g::Vec3;", "use Vec3"),
+            ("use glam as g;\npub use g::*;", "use *"),
+            ("pub type T = Inner;\ntype Inner = glam::Vec3;", "type T"),
+            (
+                "use glam::Vec3 as V;\nmod inner { type W = super::V; pub fn f(w: W) {} }",
+                "fn f",
+            ),
+        ] {
+            assert_eq!(
+                exposed(&[("lib.rs", text)])?,
+                [format!("lib.rs: {item}")],
+                "{text}"
+            );
+        }
+        assert_eq!(
+            exposed(&[
+                ("lib.rs", "extern crate glam as g;\n"),
+                ("a.rs", "pub fn f() -> g::Vec3 { todo!() }\n"),
+            ])?,
+            ["a.rs: fn f"]
+        );
+        // A name of the crate, names that bring one another, and one of another module.
+        for text in [
+            "pub struct Raw;\npub fn f() -> Raw { todo!() }",
+            "use self::b as a;\nuse self::a as b;\npub fn f() -> a::X { todo!() }",
+            "pub fn f() -> Raw { todo!() }",
+            "pub use raw::raw;\npub use raw::*;\npub fn f() -> raw::X { todo!() }",
+            "use a::*;\nmod a { pub use super::*; }\npub fn f() -> Missing { todo!() }",
+        ] {
+            assert_eq!(
+                exposed(&[renamed, ("lib.rs", text)])?,
+                Vec::<String>::new(),
+                "{text}"
+            );
+        }
         Ok(())
     }
 

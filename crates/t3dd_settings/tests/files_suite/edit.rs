@@ -9,8 +9,8 @@ use t3dd_base::Rate;
 use t3dd_base::test_support::name_key;
 use t3dd_settings::fact_names;
 use t3dd_settings::file::{
-    FileEdit, FileSection, edit_settings_file, merge_conflicts, merge3, new_settings_file,
-    schema_directive,
+    FileEdit, FileSection, SettingsFileError, edit_settings_file, merge_conflicts, merge3,
+    new_settings_file, schema_directive,
 };
 use t3dd_settings::test_support::{interned, setting_key};
 use t3dd_settings::{ConditionTest, DeclIndex, EntryValue, FactValue, SettingValue};
@@ -698,6 +698,36 @@ fn an_inline_section_is_named_in_the_refusal() {
         message
             .as_ref()
             .is_err_and(|message| message.contains("inline") && message.contains("values")),
+        "{message:?}"
+    );
+}
+
+#[test]
+fn a_section_written_as_a_value_is_not_called_inline() {
+    let index = index();
+    let text = "format = \"t3dd.settings.v1\"\nvalues = 3\n";
+    let refused = edit_settings_file(
+        text,
+        &[FileEdit::Set {
+            section: FileSection::Values,
+            key: setting_key(&index, "shadow.distance"),
+            value: EntryValue::Value(SettingValue::Float(2.0)),
+        }],
+        &index,
+    );
+    // Its place, line 2: the key of the section.
+    assert!(
+        matches!(&refused, Err(SettingsFileError::Invalid(error))
+            if (error.at.line, error.at.column) == (2, 1)),
+        "{refused:?}"
+    );
+    let message = refused.map_err(|error| error.to_string());
+    assert!(
+        message
+            .as_ref()
+            .is_err_and(|message| !message.contains("inline")
+                && message.contains("written as a value")
+                && message.contains("values")),
         "{message:?}"
     );
 }

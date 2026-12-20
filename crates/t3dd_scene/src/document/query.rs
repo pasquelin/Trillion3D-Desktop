@@ -8,7 +8,9 @@ use core::fmt::Write as _;
 
 use t3dd_base::{BaseError, DECIMAL_64_BYTES, STABLE_ID_TEXT_BYTES};
 
-use crate::document::store::{Document, NONE, ObjectSlot, flag, id_text};
+use crate::document::store::{
+    Document, KeyHolder, NONE, ObjectAux, ObjectSlot, flag, id_text, source_key_hash,
+};
 use crate::identity::{
     LookupError, ObjectRef, PathSegments, path_segments, segment_is, write_segment,
 };
@@ -62,11 +64,16 @@ impl Document {
     }
 
     /// The one object `reference` names in this document: by its identity, or by its path
-    /// (`Ambiguous` when several do: `find_path` gives them). A handle names an entity of a
-    /// world, which the projection resolves: not found here.
+    /// (`Ambiguous` when several do: `find_path` gives them). A path that names another
+    /// document finds nothing here. A handle names an entity of a world, which the projection
+    /// resolves: not found here.
     pub fn resolve(&self, reference: &ObjectRef) -> Result<ObjectSlot, LookupError> {
         match reference {
             ObjectRef::Stable(id) => self.find(*id).ok_or(LookupError::NotFound),
+            ObjectRef::Path {
+                document: Some(document),
+                ..
+            } if self.key() != Some(*document) => Err(LookupError::NotFound),
             ObjectRef::Path { path, .. } => {
                 let segments = path_segments(path).map_err(LookupError::Invalid)?;
                 let mut first = None;
@@ -139,19 +146,33 @@ impl Document {
         self.work.taken = taken;
     }
 
-    /// The objects whose key of source is `key`.
+    /// The objects whose key of source is `key`: one lookup by the hash of the key, and a walk
+    /// of the auxiliary records only when several objects hold that hash.
     pub fn find_source_key<'d>(&'d self, key: &'d str) -> impl Iterator<Item = ObjectSlot> + 'd {
-        self.slots()
+        let (one, several): (Option<ObjectSlot>, &[ObjectAux]) =
+            match self.source_key_holders().get(&source_key_hash(key)) {
+                Some(&KeyHolder::One(at)) => (self.slot_at(at), &[]),
+                Some(KeyHolder::Several) => (None, &self.aux),
+                None => (None, &[]),
+            };
+        let several = several.iter().filter_map(move |aux| {
+            self.step();
+            self.slot_at(aux.owner)
+        });
+        one.into_iter()
+            .chain(several)
             .filter(move |&slot| self.source_key(slot) == Some(key))
     }
 
     /// Calls `each` with each record the path of `segments` names, by a walk of the hierarchy
     /// that only goes down a matching object: no buffer.
     fn each_path_match(&self, segments: &PathSegments<'_>, each: &mut dyn FnMut(u32)) {
-        let count = segments.clone().count();
+        let count = segments.segment_count();
         let mut depth = 0_usize;
-        // The segment of this depth, cut once per change of depth, not once per sibling.
-        let mut segment = segments.clone().next();
+        // The segment of this depth, cut once per change of depth, not once per sibling: going
+        // down reads the next one from `below`, going up cuts the path again.
+        let mut below = segments.clone();
+        let mut segment = below.next();
         let mut list_parent = NONE;
         let mut at = self.first_root;
         loop {
@@ -163,7 +184,7 @@ impl Document {
                         list_parent = at;
                         at = record.first_child;
                         depth += 1;
-                        segment = segments.clone().nth(depth);
+                        segment = below.next();
                         continue;
                     }
                 }
@@ -175,7 +196,8 @@ impl Document {
                 return;
             }
             depth -= 1;
-            segment = segments.clone().nth(depth);
+            below = segments.clone();
+            segment = below.nth(depth);
             let Some(parent) = self.records.get(list_parent as usize) else {
                 return;
             };
@@ -296,6 +318,26 @@ mod tests {
 
     use super::PATH_WINDOW;
     use crate::document::{Document, DocumentError, DocumentKey, ObjectSlot};
+    use crate::identity::{LookupError, ObjectRef};
+
+    #[test]
+    fn a_path_of_another_document_finds_nothing_here() -> Result<(), DocumentError> {
+        let own = DocumentKey(StableId::from_parts(1, 1));
+        let mut document = Document::create(own);
+        let slot = document.insert_object(StableId::from_parts(1, 2), None, None, Some("A"), "")?;
+        let path = |document| ObjectRef::Path {
+            document,
+            path: "/A".to_owned(),
+        };
+        assert_eq!(document.resolve(&path(Some(own))), Ok(slot));
+        assert_eq!(document.resolve(&path(None)), Ok(slot));
+        let other = DocumentKey(StableId::from_parts(1, 9));
+        assert_eq!(
+            document.resolve(&path(Some(other))),
+            Err(LookupError::NotFound)
+        );
+        Ok(())
+    }
 
     /// A chain of `depth` objects named `n0` from the root down, its leaf, and its path.
     fn chain(depth: usize) -> Result<(Document, ObjectSlot, String), DocumentError> {

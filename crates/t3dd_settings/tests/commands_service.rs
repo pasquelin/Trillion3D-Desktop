@@ -834,12 +834,6 @@ fn file_work_migrates_and_merges_on_the_storage() {
         assert!(merged.conflicts.is_empty());
         assert!(merged.text.contains("\"demo.count\" = 6"));
         assert!(merged.text.contains("\"demo.ratio\" = 0.75"));
-        assert_eq!(
-            merged.ours_content,
-            t3dd_collections::ContentHash::of(
-                format!("{head}\"demo.count\" = 6\n\"demo.ratio\" = 0.5\n").as_bytes()
-            )
-        );
         let toml = project_path("settings/old.toml");
         put_text(&storage, &toml, "[values]\n\"demo.amount\" = 2\n");
         let Ok(migrated) = migrate_file(&mut calls, &toml, registry.decl_index(), &limits) else {
@@ -1865,6 +1859,46 @@ fn reload_end_names_its_world() {
             WaitMoment::Scene
         )]
     );
+}
+
+/// A common value of a setting per world waits in each world for the reload of that world: the
+/// scene of world `a` loaded again leaves world `b` on the value it runs.
+#[test]
+fn a_common_value_waits_in_each_world_for_its_own_reload() {
+    let (mut service, commands, _saves, detail) = two_tracks_service();
+    let running = |service: &SettingsService, world: u16| {
+        let registry = service.registry();
+        let (set, field) = registry.decl_index().location(detail)?;
+        registry
+            .current(set, Some(TrackId::from_raw(world)))
+            .map(|set| set.read(field))
+    };
+    let before = running(&service, 2);
+    assert_ne!(before, Some(SettingValue::Unsigned(3)));
+    service.begin_lot(Nanos(1), &commands);
+    let _ = service.apply(
+        1,
+        SettingsEntry::Write(write_named(
+            "demo.detail",
+            SettingValue::Unsigned(3),
+            Source::Session,
+        )),
+    );
+    let _ = service.close_pass(&commands);
+    assert_eq!(running(&service, 1), before);
+    for (world, of_b) in [(1, before.clone()), (2, Some(SettingValue::Unsigned(3)))] {
+        let reloaded = SettingsEntry::Reloaded(t3dd_settings::Reloaded {
+            target: t3dd_settings::ReloadTarget::Scene,
+            module: None,
+            track: Some(TrackId::from_raw(world)),
+        });
+        assert!(service.push(reloaded).is_ok());
+        service.begin_lot(Nanos(u64::from(world) + 1), &commands);
+        service.apply_waiting();
+        let _ = service.close_pass(&commands);
+        assert_eq!(running(&service, 1), Some(SettingValue::Unsigned(3)));
+        assert_eq!(running(&service, 2), of_b, "after the reload of {world}");
+    }
 }
 
 #[test]

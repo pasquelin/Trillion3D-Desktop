@@ -586,3 +586,43 @@ fn set_of_one_setting_per_key_derives() {
             .is_err()
     );
 }
+
+/// A choice of the author that bears the name of a cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect, t3dd_settings::SettingChoice)]
+#[reflect(name = "named.cell", version = 1)]
+pub enum Cell {
+    /// A round one.
+    Round,
+    /// A square one.
+    Square,
+}
+
+/// Settings whose defaults name their own set, and a choice named like a cell.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "named.settings", version = 1, default)]
+#[settings(domain = "named", group = none)]
+pub struct NamedSettings {
+    /// The shape, given by a function of the set.
+    #[setting(default = Self::shape(), machine = none, origin = "reasoning: a test",
+              sources = "project", writer = author)]
+    pub shape: Cell,
+    /// The shape of a host, given by constants of the set.
+    #[setting(default = by_host(development = Self::SHAPES.0, shipped = Self::SHAPES.1),
+              machine = none, origin = "reasoning: a test", sources = "project",
+              writer = author)]
+    pub by_host: Cell,
+}
+
+impl NamedSettings {
+    const SHAPES: (Cell, Cell) = (Cell::Square, Cell::Round);
+
+    fn shape() -> Cell {
+        Cell::Square
+    }
+}
+
+#[test]
+fn a_default_names_its_set_and_a_choice_bears_the_name_of_a_cell() {
+    let start = NamedSettings::default();
+    assert_eq!((start.shape, start.by_host), (Cell::Square, Cell::Square));
+}

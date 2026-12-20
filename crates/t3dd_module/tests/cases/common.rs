@@ -192,10 +192,13 @@ const WITNESS_CHANNEL_LEVEL: t3dd_journal::JournalLevel = t3dd_journal::JournalL
 impl ModuleDefinition for Witness {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
         let mut declared = ModuleDeclarations::new();
-        declared.journal_channel(
-            self.name,
-            t3dd_module::channel_level!(WITNESS_CHANNEL_LEVEL),
-        );
+        // A name longer than a key names no channel (`module.channel_name_refused`).
+        if t3dd_base::NameKey::new(self.name).is_ok() {
+            declared.journal_channel(
+                self.name,
+                t3dd_module::channel_level!(WITNESS_CHANNEL_LEVEL),
+            );
+        }
         if self.shapes_graphs {
             declared.system(&WITNESS_SYSTEM);
         }

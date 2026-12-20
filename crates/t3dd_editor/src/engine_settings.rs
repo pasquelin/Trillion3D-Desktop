@@ -4113,8 +4113,10 @@ mod tests {
         }
     }
 
-    /// A write the host refuses is said, with its setting and why, for the log of the window.
-    /// Fault caught: a refusal of the host the window drops in silence.
+    /// A write the host refuses is said, with its setting and why, for the log of the window: a
+    /// text past the limit in force names the setting of this limit, which the schema only says
+    /// the most of. Fault caught: a refusal of the host the window drops in silence, or one that
+    /// does not say what to change.
     #[test]
     fn a_write_the_host_refuses_is_said() {
         let mut turn = host_turn();
@@ -4126,10 +4128,11 @@ mod tests {
         assert_eq!(settings.set(name, &long), Ok(()));
         assert!(settings.serve_until(&mut link, |settings| !settings.waits()));
         let refused: Vec<(Box<str>, Box<str>)> = settings.take_refused().collect();
+        let limit = t3dd_settings::RegistrySettings::MAX_TEXT_BYTES_NAME;
         assert!(
             refused
                 .iter()
-                .any(|(setting, why)| &**setting == name && !why.is_empty()),
+                .any(|(setting, why)| &**setting == name && why.contains(limit)),
             "{refused:?}"
         );
     }

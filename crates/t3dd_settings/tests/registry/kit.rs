@@ -532,3 +532,232 @@ fn a_family_read_by_one_of_its_members_is_no_cycle() {
     let registry = freeze(builder(HostProfile::Development));
     assert_eq!(value(&registry, "kit.level.max"), SettingValue::Unsigned(2));
 }
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct BoundSettings {
+    pub low: i32,
+    pub odd: f64,
+}
+
+/// Bounds written by hand that hold no value: the least above the greatest, and a bound that
+/// is not a number. The derivation never writes them; a declaration by hand can.
+const BOUND_FIELDS: &[FieldDesc] = &[
+    FieldDesc::of::<i32>("low")
+        .with_range(NumericRange::Signed { min: 5, max: 1 })
+        .with_unit(Unit::None),
+    FieldDesc::of::<f64>("odd")
+        .with_range(NumericRange::Float {
+            min: f64::NAN,
+            max: 1.0,
+        })
+        .with_unit(Unit::Ratio),
+];
+
+static BOUND_LOW_SET: SettingSetDecl = SettingSetDecl {
+    domain: "bound",
+    type_name: "bound.settings",
+    group: GroupName::None,
+    settings: &[base("bound.low", &[0])],
+    new_default: |_| Box::new(BoundSettings::default()),
+    check: None,
+    outweighs: None,
+};
+
+static BOUND_ODD_SET: SettingSetDecl = SettingSetDecl {
+    domain: "bound",
+    type_name: "bound.settings",
+    group: GroupName::None,
+    settings: &[base("bound.odd", &[1])],
+    new_default: |_| Box::new(BoundSettings::default()),
+    check: None,
+    outweighs: None,
+};
+
+crate::sets::settings_set!(BoundSettings, BOUND_LOW_SET, "bound.settings", BOUND_FIELDS, [
+    0 => low,
+    1 => odd,
+]);
+
+#[test]
+fn bounds_that_hold_no_value_are_refused_at_the_freeze() {
+    for (set, name) in [(&BOUND_LOW_SET, "bound.low"), (&BOUND_ODD_SET, "bound.odd")] {
+        let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+        assert!(builder.add_set(ModuleName("bound"), set).is_ok());
+        // Without the check, the clamp of the first resolution panics.
+        let Err(error) = builder.freeze() else {
+            panic!("`{name}` has bounds that hold no value");
+        };
+        assert_eq!(error, SettingsError::BadBounds(name), "{error}");
+        assert!(error.to_string().contains(name));
+    }
+}
+
+#[test]
+fn the_value_of_a_key_takes_the_form_of_its_field() {
+    let mut registry = freeze(builder(HostProfile::Development));
+    // A signed number for an unsigned key: kept as the field gives it back.
+    assert!(write(&mut registry, "kit.level.audio", SettingValue::Signed(3)).is_ok());
+    assert_eq!(
+        value(&registry, "kit.level.audio"),
+        SettingValue::Unsigned(3)
+    );
+    // The same number written unsigned changes nothing: no version.
+    let (_, version, _) = run(
+        &mut registry,
+        vec![set("kit.level.audio", SettingValue::Unsigned(3))],
+        0,
+    );
+    assert!(version.is_none(), "the same value makes no version");
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct FormSettings {
+    pub steps: SettingList<u32>,
+    pub ratio: f32,
+}
+
+/// Items of an unsigned list given signed.
+fn signed_steps(_: &FactView<'_>) -> SettingValue {
+    SettingValue::List(Box::new([SettingValue::Signed(1), SettingValue::Signed(2)]))
+}
+
+/// A whole number for a float, above its bound.
+fn whole_ratio(_: &FactView<'_>) -> SettingValue {
+    SettingValue::Unsigned(3)
+}
+
+const FORM_FIELDS: &[FieldDesc] = &[
+    FieldDesc::of::<SettingList<u32>>("steps").with_unit(Unit::None),
+    FieldDesc::of::<f32>("ratio")
+        .with_range(NumericRange::Float { min: 0.0, max: 2.0 })
+        .with_unit(Unit::Ratio),
+];
+
+static FORM_SET: SettingSetDecl = SettingSetDecl {
+    domain: "form",
+    type_name: "form.settings",
+    group: GroupName::None,
+    settings: &[
+        t3dd_settings::SettingDecl {
+            default: DefaultRule::Derived {
+                rule: signed_steps,
+                reads: &[],
+            },
+            machine: MachineRule::Unstated,
+            ..base("form.steps", &[0])
+        },
+        t3dd_settings::SettingDecl {
+            default: DefaultRule::Derived {
+                rule: whole_ratio,
+                reads: &[],
+            },
+            machine: MachineRule::Unstated,
+            ..base("form.ratio", &[1])
+        },
+    ],
+    new_default: |_| Box::new(FormSettings::default()),
+    check: None,
+    outweighs: None,
+};
+
+crate::sets::settings_set!(FormSettings, FORM_SET, "form.settings", FORM_FIELDS, [
+    0 => steps,
+    1 => ratio,
+]);
+
+#[test]
+fn a_derived_default_takes_the_form_of_its_field() {
+    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+    assert!(builder.add_set(ModuleName("form"), &FORM_SET).is_ok());
+    let registry = freeze(builder);
+    assert_eq!(
+        value(&registry, "form.steps"),
+        SettingValue::List(Box::new([
+            SettingValue::Unsigned(1),
+            SettingValue::Unsigned(2)
+        ]))
+    );
+    // A float, so that its bound holds it.
+    assert_eq!(value(&registry, "form.ratio"), SettingValue::Float(2.0));
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct LengthSettings {
+    pub steps: SettingList<u32>,
+}
+
+/// A length whose least is above its greatest.
+const LENGTH_FIELDS: &[FieldDesc] = &[FieldDesc::of::<SettingList<u32>>("steps")
+    .with_length(4, 1)
+    .with_unit(Unit::None)];
+
+static LENGTH_SET: SettingSetDecl = SettingSetDecl {
+    domain: "length",
+    type_name: "length.settings",
+    group: GroupName::None,
+    settings: &[base("length.steps", &[0])],
+    new_default: |_| Box::new(LengthSettings::default()),
+    check: None,
+    outweighs: None,
+};
+
+crate::sets::settings_set!(LengthSettings, LENGTH_SET, "length.settings", LENGTH_FIELDS, [
+    0 => steps,
+]);
+
+#[test]
+fn a_length_that_holds_no_value_is_refused() {
+    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+    assert!(builder.add_set(ModuleName("length"), &LENGTH_SET).is_ok());
+    let Err(error) = builder.freeze() else {
+        panic!("a length that holds no value is refused");
+    };
+    assert_eq!(error, SettingsError::BadBounds("length.steps"), "{error}");
+}
+
+/// A former name outside the grammar.
+static FORMER_PLAIN_SET: SettingSetDecl = SettingSetDecl {
+    domain: "former",
+    type_name: "former.settings",
+    group: GroupName::None,
+    settings: &[t3dd_settings::SettingDecl {
+        renamed_from: &["former bad"],
+        ..base("former.steps", &[0])
+    }],
+    new_default: |_| Box::new(LengthSettings::default()),
+    check: None,
+    outweighs: None,
+};
+
+/// A former name of a setting per key without its `*`.
+static FORMER_KEYED_SET: SettingSetDecl = SettingSetDecl {
+    domain: "former",
+    type_name: "former.settings",
+    group: GroupName::None,
+    settings: &[t3dd_settings::SettingDecl {
+        keys: Some(KIT_CHANNELS),
+        renamed_from: &["former.old_level"],
+        ..base("former.level.*", &[0])
+    }],
+    new_default: |_| Box::new(LengthSettings::default()),
+    check: None,
+    outweighs: None,
+};
+
+#[test]
+fn a_former_name_outside_the_grammar_is_refused() {
+    for (set, name) in [
+        (&FORMER_PLAIN_SET, "former.steps"),
+        (&FORMER_KEYED_SET, "former.level.*"),
+    ] {
+        let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+        builder.declare_keys(
+            KIT_CHANNELS,
+            &KIT_KEYS.map(name_key).map(t3dd_settings::DeclaredKey::from),
+        );
+        assert_eq!(
+            builder.add_set(ModuleName("former"), set),
+            Err(SettingsError::BadName(name))
+        );
+    }
+}

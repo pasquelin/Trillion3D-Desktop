@@ -13,13 +13,13 @@ use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes, ReferenceJud
 use t3dd_reflect::Reflect;
 
 use crate::document::change::Replaced;
-use crate::document::compact::{WithTexts, copied_entries, moved};
+use crate::document::compact::{WithTexts, copied_entries, moved, texts_of};
 use crate::document::error::DocumentError;
 use crate::document::head_edit::{held, tree_bytes};
 use crate::document::read::dangling_field;
 use crate::document::store::{
     CommentEntry, Document, KeptEntry, Link, NONE, ObjectAux, ObjectSlot, References, TextRange,
-    UNKNOWN, UnknownEntry, append, flag, slice, text_in,
+    UNKNOWN, UnknownEntry, append, empty_map, flag, range_after, slice, text_in,
 };
 use crate::document::syntax_copy::copy_object;
 use crate::document::walk::each_held_handle;
@@ -192,17 +192,68 @@ impl Removed {
         }
     }
 
-    /// The place in `values` of the column of `key`, made at its first value.
+    /// The place in `values` of the column of `key`, made at its first value. A column kept
+    /// from types of before — modules loaded again, the same key for another type — is made
+    /// again for the type `types` names: it is empty, `clear` emptied it.
     fn column_of(
         &mut self,
         types: &FrozenTypes,
         key: ComponentKey,
     ) -> Result<usize, DocumentError> {
+        let decl = types.decl(key)?;
         if let Some(index) = self.values.iter().position(|(known, _)| *known == key) {
+            if let Some((_, column)) = self.values.get_mut(index) {
+                // The key may name another type, or another build of it, since the last removal.
+                if !column.desc().same_type(decl.desc) {
+                    *column = decl.detached();
+                }
+            }
             return Ok(index);
         }
-        self.values.push((key, types.decl(key)?.detached()));
+        self.values.push((key, decl.detached()));
         Ok(self.values.len() - 1)
+    }
+}
+
+/// The entries of `given` that `held` lacks, by `same`: each entry held stands for one given.
+fn missing<T: Copy>(held: &[T], given: &[T], same: impl Fn(&T, &T) -> bool) -> Vec<T> {
+    let mut taken = vec![false; held.len()];
+    given
+        .iter()
+        .filter(|entry| {
+            let alike = held
+                .iter()
+                .zip(&mut taken)
+                .find(|(held, taken)| !**taken && same(held, entry));
+            match alike {
+                Some((_, taken)) => {
+                    *taken = true;
+                    false
+                }
+                None => true,
+            }
+        })
+        .copied()
+        .collect()
+}
+
+/// The entries given back to an object that it lacks.
+struct Lacking {
+    kept: Vec<KeptEntry>,
+    unknown: Vec<UnknownEntry>,
+    comments: Vec<CommentEntry>,
+}
+
+impl Lacking {
+    fn is_empty(&self) -> bool {
+        self.kept.is_empty() && self.unknown.is_empty() && self.comments.is_empty()
+    }
+
+    /// The bytes of their texts.
+    fn texts(&self) -> usize {
+        texts_of(&self.kept)
+            .saturating_add(texts_of(&self.unknown))
+            .saturating_add(texts_of(&self.comments))
     }
 }
 
@@ -273,6 +324,8 @@ impl Document {
         if !self.has_room(removed.objects.len()) {
             return Err(DocumentError::Ecs(EcsError::Full));
         }
+        // Every text of the objects given back holds in the texts, checked once.
+        self.texts_fit(removed.texts.len())?;
         // The values first, each into its column: a refusal takes back those put, and nothing
         // else has changed.
         let mut rows = core::mem::take(&mut self.work.subtree);
@@ -295,29 +348,103 @@ impl Document {
     }
 
     /// Gives back to `slot` what a change of a component took away into `replaced`: kept
-    /// blocks, unknown fields, comments.
+    /// blocks, unknown fields, comments. Only the entries `slot` lacks are added: the same given
+    /// back twice changes nothing.
     pub fn restore_component(
         &mut self,
         slot: ObjectSlot,
         replaced: &Replaced,
     ) -> Result<(), DocumentError> {
         let at = self.writable(slot)?;
+        let lacking = self.lacking(slot, replaced);
+        if lacking.is_empty() && !replaced.is_empty() {
+            return Ok(());
+        }
+        // Every text given back holds in the texts, checked once: none is refused half way.
+        self.texts_fit(lacking.texts())?;
         let from = replaced.texts();
-        for &entry in replaced.kept() {
-            let entry = entry.with_texts(|range| self.store_text(text_in(from, range)));
+        let stored = |document: &mut Self, range| {
+            document
+                .store_text(text_in(from, range))
+                .unwrap_or_default()
+        };
+        for entry in lacking.kept {
+            let entry = entry.with_texts(|range| stored(self, range));
             self.append_kept(at, entry);
         }
-        for &entry in replaced.unknown() {
-            let entry = entry.with_texts(|range| self.store_text(text_in(from, range)));
+        for entry in lacking.unknown {
+            let entry = entry.with_texts(|range| stored(self, range));
             self.append_unknown(at, entry);
         }
-        for &entry in replaced.comments() {
-            let entry = entry.with_texts(|range| self.store_text(text_in(from, range)));
+        for entry in lacking.comments {
+            let entry = entry.with_texts(|range| stored(self, range));
             self.append_comment(at, entry);
         }
         self.touch(at);
         self.compact_if_wasteful();
         Ok(())
+    }
+
+    /// The entries of `replaced` that `slot` lacks, each held one standing for one given back:
+    /// none is lost for another found alike, none is there twice.
+    fn lacking(&self, slot: ObjectSlot, replaced: &Replaced) -> Lacking {
+        let from = replaced.texts();
+        let kept = slice(&self.kept, self.aux_range(slot, |aux| aux.kept));
+        let unknown = slice(&self.unknown, self.aux_range(slot, |aux| aux.unknown));
+        let comments = slice(&self.comments, self.aux_range(slot, |aux| aux.comments));
+        let text = |range| text_in(&self.texts, range);
+        let given = |range| text_in(from, range);
+        let same_kept = |held: &KeptEntry, entry: &KeptEntry| {
+            held.reason == entry.reason
+                && held.version == entry.version
+                && text(held.type_name) == given(entry.type_name)
+                && text(held.text) == given(entry.text)
+        };
+        let same_unknown = |held: &UnknownEntry, entry: &UnknownEntry| {
+            held.key == entry.key
+                && held.path == entry.path
+                && text(held.name) == given(entry.name)
+                && text(held.text) == given(entry.text)
+        };
+        let same_comment = |held: &CommentEntry, entry: &CommentEntry| {
+            held.key == entry.key
+                && held.trailing == entry.trailing
+                && held.field.map(text) == entry.field.map(given)
+                && text(held.text) == given(entry.text)
+        };
+        Lacking {
+            kept: missing(kept, replaced.kept(), same_kept),
+            unknown: missing(unknown, replaced.unknown(), same_unknown),
+            comments: missing(comments, replaced.comments(), same_comment),
+        }
+    }
+
+    /// Refuses (`TextsFull`) what `restore_component` would refuse for want of room: asked
+    /// before the change it follows, so that the two stand or fall together. An entry that change
+    /// takes off `slot` gives back the room it needs to come back.
+    pub(crate) fn replaced_fits(
+        &mut self,
+        slot: ObjectSlot,
+        replaced: &Replaced,
+    ) -> Result<(), DocumentError> {
+        self.replaced_fits_in((slot, replaced), u32::MAX as usize)
+    }
+
+    /// The work of `replaced_fits`, the texts holding `most` bytes.
+    pub(crate) fn replaced_fits_in(
+        &mut self,
+        (slot, replaced): (ObjectSlot, &Replaced),
+        most: usize,
+    ) -> Result<(), DocumentError> {
+        let given = texts_of(replaced.kept())
+            .saturating_add(texts_of(replaced.unknown()))
+            .saturating_add(texts_of(replaced.comments()));
+        // The entries are compared only where they would not all hold.
+        if self.texts_fit_in(given, most).is_ok() {
+            return Ok(());
+        }
+        let lacking = self.lacking(slot, replaced).texts();
+        self.texts_fit_in(lacking, most)
     }
 
     /// Takes off `slot` the blocks kept of the stable type name `type_name` (a type retired,
@@ -354,7 +481,7 @@ impl Document {
         removed.parent = self.records.get(parent as usize).map(|record| record.id);
         let after = self.previous_sibling(top);
         removed.after = self.records.get(after as usize).map(|record| record.id);
-        self.work.placed.clear();
+        empty_map(&mut self.work.placed);
         for (rank, &at) in subtree.iter().enumerate() {
             self.work.placed.insert(at, to_u32(rank));
         }
@@ -399,6 +526,9 @@ impl Document {
             }
             removed.objects.push(object);
         }
+        // Copies share their texts in the document, never here: refused before anything is
+        // removed when they do not hold.
+        range_after(0, removed.texts.len()).ok_or(DocumentError::TextsFull)?;
         self.dangling_to(removed);
         Ok(())
     }
@@ -689,6 +819,7 @@ impl Document {
                 source_key,
             };
         }
+        self.hold_source_key(at);
     }
 
     /// Adds `entry` to a list of the record `at`: the list and its waste `lists` gives, its

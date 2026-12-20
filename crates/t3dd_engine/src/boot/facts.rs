@@ -15,7 +15,8 @@ use t3dd_settings::fact_names::{
 };
 use t3dd_settings::{CpuLevel, FactSet, FactValue};
 use t3dd_topology::{
-    CpuTopology, EnergyState, LevelDescription, ThermalLevel, TopologyDescription, TopologyFact,
+    AbsentFact, CpuTopology, EnergyState, LevelDescription, ThermalLevel, TopologyDescription,
+    TopologyFact,
 };
 use t3dd_user_folders::UserFolders;
 
@@ -94,8 +95,21 @@ fn available_total(topology: &CpuTopology) -> u64 {
         .sum()
 }
 
-/// The facts `topology` gives: its levels, and the units the process may use on them. One
-/// function for the start, a topology given, and every rereading.
+/// The facts `topology`, read on the machine, gives: those of its levels, and the quota of the
+/// process. One function for the start and every rereading: a container whose quota changed has the
+/// workers of the new one.
+pub fn read_topology_facts(facts: &mut FactSet, topology: &CpuTopology) {
+    topology_facts(facts, topology);
+    facts.set(
+        CPU_QUOTA,
+        topology.quota().map_or(FactValue::Absent, |quota| {
+            FactValue::Float(quota.processors())
+        }),
+    );
+}
+
+/// The facts the levels of `topology` give: the levels, and the units the process may use on them.
+/// Alone for levels given, which say nothing of the quota: the quota read stays.
 pub fn topology_facts(facts: &mut FactSet, topology: &CpuTopology) {
     let units = count(available_total(topology));
     // The topology says no plan of workers: the facade fills them from the plan applied, once
@@ -227,12 +241,6 @@ pub fn machine_facts(
         .with(USER_DATA_DIR, folder(folders.data.as_deref()))
         .with(USER_CACHE_DIR, folder(folders.cache.as_deref()))
         .with(USER_RUNTIME_DIR, folder(folders.runtime.as_deref()))
-        .with(
-            CPU_QUOTA,
-            topology.quota().map_or(FactValue::Absent, |quota| {
-                FactValue::Float(quota.processors())
-            }),
-        )
         .with(CPU_OCCUPIED_UNITS, count(UNITS_OCCUPIED_AT_START))
         .with(
             CPU_CACHE_LINE_BYTES,
@@ -263,14 +271,15 @@ pub fn machine_facts(
             DEVICE_CLASS,
             FactValue::Text(Box::from(UNREAD_DEVICE_CLASS.as_str())),
         );
-    topology_facts(&mut facts, topology);
+    read_topology_facts(&mut facts, topology);
     energy_facts(&mut facts, energy);
     facts
 }
 
-/// The topology the levels given describe, on the line and the page read: what the scheduler
-/// starts on when `cpu.levels` is given rather than read. `None` when the fact is not given as
-/// levels.
+/// The topology the levels given describe, on the line and the page of `read`, the topology read:
+/// what the scheduler starts on when `cpu.levels` is given rather than read. `None` when the fact
+/// is not given as levels. It keeps why `read` does not know the quota: the levels given say
+/// nothing of it, and a rereading that does not know it for the same cause says it no more.
 ///
 /// # Errors
 ///
@@ -278,8 +287,7 @@ pub fn machine_facts(
 /// the start stops, never two sources that say otherwise.
 pub fn given_topology(
     levels: &FactValue,
-    line_bytes: u32,
-    page_bytes: u32,
+    read: &CpuTopology,
 ) -> Result<Option<CpuTopology>, String> {
     let FactValue::Levels(levels) = levels else {
         return Ok(None);
@@ -307,11 +315,19 @@ pub fn given_topology(
             ..LevelDescription::cores(level.name.as_str(), u16::MAX)
         })
         .collect();
-    CpuTopology::from_description(&TopologyDescription::of_levels(
-        described, line_bytes, page_bytes,
-    ))
-    .map(Some)
-    .map_err(|refused| format!("the fact {CPU_LEVELS} given is refused by the topology: {refused}"))
+    let mut given = TopologyDescription::of_levels(described, read.line_bytes(), read.page_bytes());
+    let quota = TopologyFact::Quota;
+    given
+        .absent
+        .extend(read.absent_reason(quota).map(|reason| AbsentFact {
+            fact: quota,
+            reason,
+        }));
+    CpuTopology::from_description(&given)
+        .map(Some)
+        .map_err(|refused| {
+            format!("the fact {CPU_LEVELS} given is refused by the topology: {refused}")
+        })
 }
 
 /// The low power mode and the thermal state the facts give, without allocating: each absent
@@ -464,13 +480,14 @@ mod tests {
             frame_workers: 0,
         };
         let twice = FactValue::Levels(Box::new([level("fast"), level("fast")]));
-        let Err(refused) = super::given_topology(&twice, LINE_AND_PAGE.0, LINE_AND_PAGE.1) else {
+        let read = two_levels(false);
+        let Err(refused) = super::given_topology(&twice, &read) else {
             panic!("two levels of one name are refused");
         };
         assert!(refused.contains("fast"), "the name is said: {refused}");
         let two = FactValue::Levels(Box::new([level("fast"), level("slow")]));
         assert!(
-            super::given_topology(&two, LINE_AND_PAGE.0, LINE_AND_PAGE.1).is_ok(),
+            super::given_topology(&two, &read).is_ok(),
             "two names, two levels"
         );
     }

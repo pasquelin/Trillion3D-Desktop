@@ -12,7 +12,7 @@ mod written;
 
 use std::fmt::Write as _;
 
-use t3dd_base::test_support::{Outcome, allocations_of};
+use t3dd_base::test_support::{Draws, Outcome, allocations_of};
 use t3dd_base::{
     ErrorCode, HasErrorCode, IdSource, NanoDuration, RawHandle, SessionSeed, StableId,
 };
@@ -29,7 +29,7 @@ use t3dd_scene::document::{
     Document, DocumentKey, DocumentLimits, DocumentRead, DocumentWriter, InstanceLink,
     KeysReplaced, OverrideEdit, Removed, Replaced,
 };
-use t3dd_scene::format::syntax::{SourceTree, TreeWriter, shard_of};
+use t3dd_scene::format::syntax::{SceneText, SourceTree, TreeWriter, shard_of};
 use t3dd_scene::format::{ReadReport, RecordReader};
 use t3dd_scene::index::DocumentIndex;
 use t3dd_scene::migrate::MigrationRegistry;
@@ -60,9 +60,29 @@ impl Component for Crate {
         &ComponentDecl::of_cloneable::<Crate>().with_role(Role::Authored);
 }
 
+/// A value made of others, held by a component.
+#[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "test.lining")]
+struct Lining {
+    layers: Vec<u32>,
+}
+
+/// A component whose fields are values made of others.
+#[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "test.lined_crate", version = 1)]
+struct LinedCrate {
+    lining: Lining,
+    count: u32,
+}
+
+impl Component for LinedCrate {
+    const DECL: &'static ComponentDecl =
+        &ComponentDecl::of_cloneable::<LinedCrate>().with_role(Role::Authored);
+}
+
 static TEST_TYPES: ComponentSet = ComponentSet {
     module: "test",
-    components: &[Crate::DECL, Lamp::DECL, Samples::DECL],
+    components: &[Crate::DECL, Lamp::DECL, LinedCrate::DECL, Samples::DECL],
 };
 
 /// The component types of these tests, frozen.
@@ -956,7 +976,7 @@ fn a_header_changed_puts_the_text_together_without_shards() -> Outcome {
     let storage = MemoryStorage::new();
     let path = project_path("scenes/crates.scene.toml")?;
     let header = b"format = \"t3dd.scene.v1\"\nshards = 0\n";
-    let mut text = String::new();
+    let mut text = SceneText::default();
     let mut files = Vec::new();
     let joined = read_shards(
         &mut StorageCalls::immediate(&storage),
@@ -967,7 +987,7 @@ fn a_header_changed_puts_the_text_together_without_shards() -> Outcome {
         &mut files,
     )?;
     assert!(joined);
-    assert_eq!(text.as_bytes(), header);
+    assert_eq!(text.text.as_bytes(), header);
     assert!(files.is_empty());
     Ok(())
 }
@@ -1093,7 +1113,7 @@ fn a_document_in_shards_reads_back() -> Outcome {
     assert!(state.record(&mut saved, &mut document, &types).outcome?);
     let header_bytes = bytes_at(&storage, &header)?;
     assert_eq!(shard_count_in(&header_bytes), Some(shards));
-    let (mut text, mut files) = (String::new(), Vec::new());
+    let (mut text, mut files) = (SceneText::default(), Vec::new());
     let joined = read_shards(
         &mut StorageCalls::immediate(&storage),
         &header,
@@ -1105,7 +1125,7 @@ fn a_document_in_shards_reads_back() -> Outcome {
     assert!(joined);
     // Every file as known: hashed only, nothing put together.
     let known = files.clone();
-    let mut again = String::new();
+    let mut again = SceneText::default();
     let joined = read_shards(
         &mut StorageCalls::immediate(&storage),
         &header,
@@ -1115,8 +1135,8 @@ fn a_document_in_shards_reads_back() -> Outcome {
         &mut files,
     )?;
     assert!(!joined);
-    assert!(again.is_empty());
-    let read = open(&text, &types)?;
+    assert!(again.text.is_empty());
+    let read = open(&text.text, &types)?;
     assert_eq!(written(&read)?, written(&document)?);
     assert_eq!(
         files.iter().filter(|file| file.is_some()).count(),
@@ -3075,7 +3095,7 @@ fn a_document_opened_in_shards_writes_only_its_dirty_shard() -> Outcome {
     state.record(&mut saved, &mut document, &types).outcome?;
     // Opened again from its files.
     let header_bytes = bytes_at(&storage, &header)?;
-    let (mut text, mut files) = (String::new(), Vec::new());
+    let (mut text, mut files) = (SceneText::default(), Vec::new());
     read_shards(
         &mut StorageCalls::immediate(&storage),
         &header,
@@ -3084,7 +3104,7 @@ fn a_document_opened_in_shards_writes_only_its_dirty_shard() -> Outcome {
         &mut text,
         &mut files,
     )?;
-    let mut document = open(&text, &types)?;
+    let mut document = open(&text.text, &types)?;
     let stamp = FileStamp {
         path: header.clone(),
         hash: ContentHash::of(&header_bytes),
@@ -3119,6 +3139,455 @@ fn a_document_opened_in_shards_writes_only_its_dirty_shard() -> Outcome {
         saved.written.files.first().map(|file| &file.path),
         Some(&shard)
     );
+    Ok(())
+}
+
+/// A document of 40 crates saved in 4 shards at `header`, and what the module keeps of it.
+fn saved_in_shards(
+    storage: &MemoryStorage,
+    header: &StoragePath,
+    types: &FrozenTypes,
+) -> Outcome<(Document, SavedState)> {
+    let mut document = open(&crates_in_shards(40, 4), types)?;
+    document.advance_revision();
+    let mut state = SavedState::never_saved(Some(header.clone()));
+    let mut saved = save_all(
+        &mut document,
+        &mut state,
+        SaveOptions::default(),
+        storage,
+        types,
+    )?
+    .ok_or("a first save")?;
+    state.record(&mut saved, &mut document, types).outcome?;
+    Ok((document, state))
+}
+
+/// The text of the shard file `shard` of the 4 beside `header`.
+fn shard_text(storage: &MemoryStorage, header: &StoragePath, shard: u32) -> Outcome<String> {
+    let path = shard_path(header, shard, 4)?;
+    Ok(String::from_utf8(bytes_at(storage, &path)?)?)
+}
+
+/// The document of the 4 shards beside `header`, read anew, and what its reading says.
+fn read_in_shards(
+    storage: &MemoryStorage,
+    header: &StoragePath,
+    types: &FrozenTypes,
+) -> Outcome<(Document, ReadReport)> {
+    read_in_shards_of(4, storage, header, types)
+}
+
+/// The document of the `count` shards beside `header`, read anew, and what its reading says.
+fn read_in_shards_of(
+    count: u32,
+    storage: &MemoryStorage,
+    header: &StoragePath,
+    types: &FrozenTypes,
+) -> Outcome<(Document, ReadReport)> {
+    let header_bytes = bytes_at(storage, header)?;
+    let (mut text, mut files) = (SceneText::default(), Vec::new());
+    read_shards(
+        &mut StorageCalls::immediate(storage),
+        header,
+        count,
+        (&header_bytes, None),
+        &mut text,
+        &mut files,
+    )?;
+    let migrations = MigrationRegistry::new();
+    let mut document = Document::new();
+    let mut report = ReadReport::new();
+    document.read_scene_text(
+        &text,
+        &read_context(types, &migrations),
+        &mut RecordReader::new(),
+        &mut report,
+    )?;
+    Ok((document, report))
+}
+
+/// Reads again the files another tool changed.
+fn reload(
+    (document, state): (&mut Document, &mut SavedState),
+    storage: &MemoryStorage,
+    types: &FrozenTypes,
+) -> Outcome {
+    assert_eq!(
+        reload_all(document, state, ReloadOptions::default(), storage, types),
+        Ok(true)
+    );
+    Ok(())
+}
+
+/// Renames an object of the shard `shard`, then saves.
+fn save_a_change_in(
+    (document, state): (&mut Document, &mut SavedState),
+    shard: u32,
+    storage: &MemoryStorage,
+    types: &FrozenTypes,
+) -> Outcome<Saved> {
+    let slot = document
+        .slots()
+        .find(|&slot| document.id(slot).is_some_and(|id| shard_of(id, 4) == shard))
+        .ok_or("an object of the shard")?;
+    document.advance_revision();
+    document.set_name(slot, Some("Renamed"))?;
+    let mut saved = save_all(document, state, SaveOptions::default(), storage, types)?
+        .ok_or("a save of one shard")?;
+    state.record(&mut saved, document, types).outcome?;
+    Ok(saved)
+}
+
+/// A text of several lines never closed in a shard file stays in it, whatever delimiter the next
+/// one holds: no object of another shard is taken with it, none is lost by a save, and the
+/// comment that ends a shard file stays in it, once.
+#[test]
+fn a_text_left_open_in_a_shard_takes_no_object_of_the_next() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let header = project_path("scenes/city.scene/scene.toml")?;
+    let (mut document, mut state) = saved_in_shards(&storage, &header, &types)?;
+    let broken = "[[object]]\nid = '''\nnever closed";
+    let note = "# the mark ''' in a note";
+    for (shard, added) in [(0, broken), (1, note)] {
+        let text = format!("{}\n{added}\n", shard_text(&storage, &header, shard)?);
+        put(&storage, &shard_path(&header, shard, 4)?, text.as_bytes())?;
+    }
+    for shard in [1, 0] {
+        reload((&mut document, &mut state), &storage, &types)?;
+        assert_eq!(document.slots().count(), 40, "every object read");
+        assert_eq!(document.loose_blocks().count(), 1);
+        let saved = save_a_change_in((&mut document, &mut state), shard, &storage, &types)?;
+        assert_eq!(saved.written.files.len(), 1, "its shard alone");
+        let mut whole = String::new();
+        for shard in 0..4 {
+            whole.push_str(&shard_text(&storage, &header, shard)?);
+        }
+        assert_eq!(
+            whole.matches("[[object]]").count(),
+            41,
+            "the crates and the broken block"
+        );
+        assert_eq!(whole.matches(note).count(), 1, "the note, once");
+        let first = shard_text(&storage, &header, 0)?;
+        assert!(first.ends_with(&format!("\n{broken}\n")), "{first}");
+        let second = shard_text(&storage, &header, 1)?;
+        assert!(second.ends_with(&format!("\n{note}\n")), "{second}");
+        // Another tool touches the last shard, so that the document is read again.
+        let mut last = shard_text(&storage, &header, 3)?;
+        last.push_str("# touched\n");
+        put(&storage, &shard_path(&header, 3, 4)?, last.as_bytes())?;
+    }
+    Ok(())
+}
+
+/// A block that cannot be read, first in its shard file, stays in that file: the save of its
+/// shard never drops it, the save of the shard before never copies it.
+#[test]
+fn a_broken_block_first_in_its_shard_stays_there() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let header = project_path("scenes/city.scene/scene.toml")?;
+    let (mut document, mut state) = saved_in_shards(&storage, &header, &types)?;
+    let broken = "[[object]]\nid = = 1\n";
+    let second = format!("{broken}{}", shard_text(&storage, &header, 1)?);
+    put(&storage, &shard_path(&header, 1, 4)?, second.as_bytes())?;
+    reload((&mut document, &mut state), &storage, &types)?;
+    for changed in [1, 0] {
+        save_a_change_in((&mut document, &mut state), changed, &storage, &types)?;
+        for shard in 0..4 {
+            let text = shard_text(&storage, &header, shard)?;
+            assert_eq!(
+                text.contains("id = = 1"),
+                shard == 1,
+                "the shard {shard} after a save of the shard {changed}"
+            );
+        }
+        assert!(shard_text(&storage, &header, 1)?.starts_with(broken));
+    }
+    Ok(())
+}
+
+/// What is said of a block of a shard file names that file, by its rank, and the line of the
+/// block in it, not in the text put together.
+#[test]
+fn a_broken_block_of_a_shard_is_said_at_its_line_of_its_file() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let header = project_path("scenes/city.scene/scene.toml")?;
+    saved_in_shards(&storage, &header, &types)?;
+    let second = format!(
+        "{}\n[[object]]\nid = = 1\n",
+        shard_text(&storage, &header, 1)?
+    );
+    put(&storage, &shard_path(&header, 1, 4)?, second.as_bytes())?;
+    let (_, report) = read_in_shards(&storage, &header, &types)?;
+    let spot = report
+        .remarks
+        .of(t3dd_scene::format::codes::PARSE_FAILED)
+        .map(|remark| remark.spot)
+        .next()
+        .ok_or("the broken block said")?;
+    let before = second.split("id = = 1").next().unwrap_or_default();
+    assert_eq!(spot.shard, Some(1));
+    assert_eq!(spot.line, u32::try_from(before.matches('\n').count() + 1)?);
+    Ok(())
+}
+
+/// What a shard file holds outside any object is a part of it: changed alone, it makes its
+/// shard dirty, and no other.
+#[test]
+fn a_text_outside_any_object_changed_alone_makes_its_shard_dirty() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let header = project_path("scenes/city.scene/scene.toml")?;
+    saved_in_shards(&storage, &header, &types)?;
+    let whole = shard_text(&storage, &header, 1)?;
+    let mut stamps = Vec::new();
+    for added in ["", "# a note\n", "# another\n", "[[object]]\nid = = 1\n"] {
+        let text = format!("{whole}\n{added}");
+        put(&storage, &shard_path(&header, 1, 4)?, text.as_bytes())?;
+        let (document, _) = read_in_shards(&storage, &header, &types)?;
+        let mut of_document = Vec::new();
+        t3dd_scene::save::ShardStamp::of_files(&document, &[], &mut of_document);
+        let members: Vec<_> = of_document.iter().map(|stamp| stamp.members).collect();
+        assert!(!stamps.contains(&members), "{added:?} is a change");
+        if let Some(first) = stamps.first() {
+            let changed: Vec<usize> = (0..4).filter(|&at| members[at] != first[at]).collect();
+            assert_eq!(changed, [1], "its shard alone");
+        }
+        stamps.push(members);
+    }
+    Ok(())
+}
+
+/// What a shard file holds before its first object is kept in it, first, and said at its line:
+/// the mark of a text merge left there, a line an editor broke; comments alone are kept too.
+#[test]
+fn a_text_before_the_first_object_of_a_shard_stays_in_it() -> Outcome {
+    let types = types()?;
+    for (added, said) in [
+        ("<<<<<<< HEAD\n", 1),
+        ("# kept\n\n[[objet]]\nid = 4\n", 3),
+        ("note = 1\n", 1),
+    ] {
+        for shard in [0, 1] {
+            let storage = MemoryStorage::new();
+            let header = project_path("scenes/city.scene/scene.toml")?;
+            let (mut document, mut state) = saved_in_shards(&storage, &header, &types)?;
+            let head = bytes_at(&storage, &header)?;
+            let text = format!("{added}{}", shard_text(&storage, &header, shard)?);
+            put(&storage, &shard_path(&header, shard, 4)?, text.as_bytes())?;
+            let (_, report) = read_in_shards(&storage, &header, &types)?;
+            let spot = report
+                .remarks
+                .of(t3dd_scene::format::codes::PARSE_FAILED)
+                .map(|remark| remark.spot)
+                .next()
+                .ok_or("said")?;
+            assert_eq!((spot.shard, spot.line), (Some(shard), said), "{added}");
+            reload((&mut document, &mut state), &storage, &types)?;
+            assert_eq!(document.slots().count(), 40);
+            for changed in [shard, 2] {
+                save_a_change_in((&mut document, &mut state), changed, &storage, &types)?;
+                let text = shard_text(&storage, &header, shard)?;
+                assert!(text.starts_with(added.trim_end()), "{text}");
+                assert_eq!(text.matches(added.trim_end()).count(), 1);
+                assert_eq!(bytes_at(&storage, &header)?, head, "the header as it was");
+            }
+            // Written in one file, it stays a block of its own, and spoils no object.
+            let whole = written(&document)?;
+            assert_eq!(whole.matches(added.trim_end()).count(), 1);
+            let again = open(&whole, &types)?;
+            assert_eq!(again.slots().count(), 40);
+            assert_eq!(again.loose_blocks().count(), 1);
+            assert_eq!(written(&again)?, whole);
+        }
+    }
+    Ok(())
+}
+
+/// The first object of a shard file opens though a person indented its line, or an editor began
+/// the file with the mark of the order of bytes.
+#[test]
+fn the_first_object_of_a_shard_opens_indented_or_after_a_mark() -> Outcome {
+    let types = types()?;
+    for before in ["  ", "\u{feff}"] {
+        let storage = MemoryStorage::new();
+        let header = project_path("scenes/city.scene/scene.toml")?;
+        saved_in_shards(&storage, &header, &types)?;
+        let text = format!("{before}{}", shard_text(&storage, &header, 1)?.trim_start());
+        assert!(text.starts_with(&format!("{before}[[object]]")));
+        put(&storage, &shard_path(&header, 1, 4)?, text.as_bytes())?;
+        let (document, report) = read_in_shards(&storage, &header, &types)?;
+        assert_eq!(document.slots().count(), 40);
+        assert_eq!(
+            report
+                .remarks
+                .of(t3dd_scene::format::codes::PARSE_FAILED)
+                .count(),
+            0
+        );
+    }
+    Ok(())
+}
+
+/// A comment TOML refuses, alone in its shard file, is kept apart: an object added there later
+/// still reads.
+#[test]
+fn a_comment_toml_refuses_spoils_no_object() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let header = project_path("scenes/city.scene/scene.toml")?;
+    let (mut document, mut state) = saved_in_shards(&storage, &header, &types)?;
+    put(&storage, &shard_path(&header, 2, 4)?, b"# a \x01 note\n")?;
+    reload((&mut document, &mut state), &storage, &types)?;
+    assert_eq!(document.loose_blocks().count(), 1, "said and kept apart");
+    let id = (0..)
+        .map(|rank| StableId::from_parts(7, rank))
+        .find(|&id| shard_of(id, 4) == 2)
+        .ok_or("an identity of the shard")?;
+    document.advance_revision();
+    let parent = document.slots().last();
+    document.insert_object(id, parent, None, Some("Added"), "a0")?;
+    let mut saved = save_all(
+        &mut document,
+        &mut state,
+        SaveOptions::default(),
+        &storage,
+        &types,
+    )?
+    .ok_or("a save")?;
+    state.record(&mut saved, &mut document, &types).outcome?;
+    let (read, _) = read_in_shards(&storage, &header, &types)?;
+    assert!(read.find(id).is_some(), "the object reads");
+    assert!(shard_text(&storage, &header, 2)?.contains("# a \u{1} note"));
+    Ok(())
+}
+
+/// A shard file that holds comments alone, its last object removed, keeps them; none goes to
+/// the file of the document, whatever the count of openings and saves.
+#[test]
+fn a_shard_of_comments_alone_keeps_them() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let header = project_path("scenes/city.scene/scene.toml")?;
+    let (mut document, mut state) = saved_in_shards(&storage, &header, &types)?;
+    let head = bytes_at(&storage, &header)?;
+    for shard in [0, 2] {
+        put(&storage, &shard_path(&header, shard, 4)?, b"# a note\n")?;
+    }
+    for _ in 0..2 {
+        reload((&mut document, &mut state), &storage, &types)?;
+        save_a_change_in((&mut document, &mut state), 1, &storage, &types)?;
+        let mut last = shard_text(&storage, &header, 1)?;
+        last.push_str("# touched\n");
+        put(&storage, &shard_path(&header, 1, 4)?, last.as_bytes())?;
+        for shard in [0, 2] {
+            assert_eq!(shard_text(&storage, &header, shard)?, "# a note\n");
+        }
+        assert_eq!(bytes_at(&storage, &header)?, head);
+        let (read, report) = read_in_shards(&storage, &header, &types)?;
+        assert_eq!(written(&read)?.matches("# a note").count(), 2);
+        assert_eq!(
+            report
+                .remarks
+                .of(t3dd_scene::format::codes::PARSE_FAILED)
+                .count(),
+            0
+        );
+    }
+    Ok(())
+}
+
+/// An object a person wrote in the file of another shard, or in the one of the document, is on
+/// the disk once after any save: in its own.
+#[test]
+fn an_object_written_in_another_file_is_never_lost() -> Outcome {
+    let types = types()?;
+    for (into, changed, indent) in [
+        (Some(0), 0, ""),
+        (Some(0), 3, ""),
+        (None, 0, ""),
+        // Not cut as a block, so that the header holds it.
+        (None, 0, "  "),
+    ] {
+        let storage = MemoryStorage::new();
+        let header = project_path("scenes/city.scene/scene.toml")?;
+        let (mut document, mut state) = saved_in_shards(&storage, &header, &types)?;
+        // The first object of the shard 2 cut from it, and pasted in the other file.
+        let from = shard_text(&storage, &header, 2)?;
+        let at = from.rfind("[[object]]").ok_or("an object")?;
+        let moved = from.get(at..).ok_or("its text")?;
+        let id = moved.lines().nth(1).ok_or("its identity")?;
+        put(
+            &storage,
+            &shard_path(&header, 2, 4)?,
+            from.get(..at).ok_or("the others")?.as_bytes(),
+        )?;
+        let path = match into {
+            Some(shard) => shard_path(&header, shard, 4)?,
+            None => header.clone(),
+        };
+        let mut text = String::from_utf8(bytes_at(&storage, &path)?)?;
+        text.push('\n');
+        text.push_str(indent);
+        text.push_str(moved);
+        put(&storage, &path, text.as_bytes())?;
+        reload((&mut document, &mut state), &storage, &types)?;
+        assert_eq!(document.slots().count(), 40);
+        save_a_change_in((&mut document, &mut state), changed, &storage, &types)?;
+        assert_eq!(
+            shard_text(&storage, &header, 2)?.matches(id).count(),
+            1,
+            "in its own file"
+        );
+        let (read, _) = read_in_shards(&storage, &header, &types)?;
+        assert_eq!(read.slots().count(), 40, "once on the disk");
+    }
+    Ok(())
+}
+
+/// The tables that end a shard file go to the file of the document at the next save, once.
+#[test]
+fn the_tables_that_end_a_shard_file_are_written_once() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let header = project_path("scenes/city.scene/scene.toml")?;
+    let (mut document, mut state) = saved_in_shards(&storage, &header, &types)?;
+    let table = "[[merge_conflict]]\nkind = \"name\"\n";
+    let text = format!("{}\n{table}", shard_text(&storage, &header, 1)?);
+    put(&storage, &shard_path(&header, 1, 4)?, text.as_bytes())?;
+    reload((&mut document, &mut state), &storage, &types)?;
+    save_a_change_in((&mut document, &mut state), 0, &storage, &types)?;
+    let (read, _) = read_in_shards(&storage, &header, &types)?;
+    assert_eq!(written(&read)?.matches("merge_conflict").count(), 1);
+    Ok(())
+}
+
+/// A kept block that leaves a text open ends the file a save writes: a text of several lines
+/// written later, in an object that came after it, never closes it.
+#[test]
+fn a_block_that_leaves_a_text_open_ends_its_file() -> Outcome {
+    let types = types()?;
+    let broken = "[[object]]\nid = \"\"\"\nnever closed\n";
+    let second = "\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"";
+    let text = crates(3).replacen(second, &format!("\n{broken}{second}"), 1);
+    let mut document = open(&text, &types)?;
+    assert_eq!(document.slots().count(), 3);
+    let last = document.slots().last().ok_or("the last crate")?;
+    let changed = Crate {
+        label: "two\nlines".to_owned(),
+        ..Crate::default()
+    };
+    document.set_component(last, &types, &changed, &mut Replaced::default())?;
+    let first = written(&document)?;
+    assert!(first.ends_with(&format!("\n{broken}")), "{first}");
+    let again = open(&first, &types)?;
+    assert_eq!(again.slots().count(), 3, "no object taken by the open text");
+    assert_eq!(again.loose_blocks().count(), 1);
+    assert_eq!(written(&again)?, first, "stable from then on");
     Ok(())
 }
 
@@ -3255,5 +3724,1701 @@ fn a_save_frees_no_arena_of_the_blocks_as_read_at_the_boundary() -> Outcome {
             .map_err(|_| "the drop of the old arena")?;
     }
     assert_eq!(freed.first(), freed.last(), "{freed:?}");
+    Ok(())
+}
+
+/// What a person, an editor or a text merge made of the text of a shard file.
+type LeftInShard = (&'static str, fn(&str) -> String, &'static [&'static str]);
+
+/// The text of every file of the document of the 4 shards beside `header`.
+fn every_text(storage: &MemoryStorage, header: &StoragePath) -> Outcome<String> {
+    let mut all = String::from_utf8(bytes_at(storage, header)?)?;
+    for shard in 0..4 {
+        all.push_str(&shard_text(storage, header, shard)?);
+    }
+    Ok(all)
+}
+
+/// Whatever a shard file holds: the save of another shard leaves it as it is, its own saves keep
+/// every object and every text once, in it, and a file read then written gives the same bytes.
+#[test]
+fn whatever_a_shard_file_holds_is_on_the_disk_once() -> Outcome {
+    let cases: [LeftInShard; 15] = [
+        (
+            "a text never closed first",
+            |t| format!("x = '''MARK\n{t}"),
+            &["MARK"],
+        ),
+        (
+            "the other delimiter",
+            |t| format!("x = \"\"\"MARK\n{t}"),
+            &["MARK"],
+        ),
+        ("the line ends of Windows", |t| t.replace('\n', "\r\n"), &[]),
+        (
+            "a mark of the order of bytes, then a comment",
+            |t| format!("\u{feff}# MARK\r\n{}", t.trim_start().replace('\n', "\r\n")),
+            &["# MARK"],
+        ),
+        (
+            "blanks in the line of the object",
+            |t| t.replacen("[[object]]", "[[ object ]]", 1),
+            &[],
+        ),
+        (
+            "its name quoted",
+            |t| t.replacen("[[object]]", "[[\"object\"]]", 1),
+            &[],
+        ),
+        (
+            "every object indented",
+            |t| t.replace("[[object]]", "  [[object]]"),
+            &[],
+        ),
+        (
+            "a line, then a comment",
+            |t| format!("MARK = 1\n# NOTE\n\n{}", t.trim_start()),
+            &["MARK = 1", "# NOTE"],
+        ),
+        (
+            "a table first",
+            |t| format!("[settings.a]\nMARK = 1\n{t}"),
+            &["MARK = 1"],
+        ),
+        (
+            "two broken blocks first",
+            |t| format!("[[object]]\nid = = MARK\n\n[[object]]\nid = = NOTE\n{t}"),
+            &["MARK", "NOTE"],
+        ),
+        (
+            "a text never closed, a broken block, a last comment",
+            |t| format!("{t}\n[[object]]\nid = '''MARK\n\n[[object]]\nid = = NOTE\n\n# LAST\n"),
+            &["MARK", "NOTE", "# LAST"],
+        ),
+        (
+            "a comment alone, its line not ended",
+            |_| "# MARK".to_owned(),
+            &["# MARK"],
+        ),
+        (
+            "a comment, then a text never closed, no object",
+            |_| "# NOTE\nx = '''MARK\n".to_owned(),
+            &["# NOTE", "MARK"],
+        ),
+        ("blank lines alone", |_| "\n \n".to_owned(), &[]),
+        (
+            "a mark of the order of bytes alone",
+            |_| "\u{feff}".to_owned(),
+            &[],
+        ),
+    ];
+    let types = types()?;
+    for (what, change, marks) in cases {
+        let storage = MemoryStorage::new();
+        let header = project_path("scenes/city.scene/scene.toml")?;
+        let (mut document, mut state) = saved_in_shards(&storage, &header, &types)?;
+        let head = bytes_at(&storage, &header)?;
+        let path = shard_path(&header, 1, 4)?;
+        let whole = shard_text(&storage, &header, 1)?;
+        let text = change(&whole);
+        put(&storage, &path, text.as_bytes())?;
+        reload((&mut document, &mut state), &storage, &types)?;
+        let emptied = !text.contains("id = \"");
+        let gone = if emptied {
+            whole.matches("[[object]]").count()
+        } else {
+            0
+        };
+        assert_eq!(
+            document.slots().count(),
+            40 - gone,
+            "{what}: every object read"
+        );
+        save_a_change_in((&mut document, &mut state), 2, &storage, &types)?;
+        assert_eq!(
+            bytes_at(&storage, &path)?,
+            text.as_bytes(),
+            "{what}: not its save"
+        );
+        if emptied {
+            // An object of its own, so that the shard is written.
+            let id = (0..)
+                .map(|rank| StableId::from_parts(7, rank))
+                .find(|&id| shard_of(id, 4) == 1)
+                .ok_or("an identity of the shard")?;
+            document.advance_revision();
+            let parents: Vec<_> = document.slots().collect();
+            assert!(parents.into_iter().any(|parent| {
+                document
+                    .insert_object(id, Some(parent), None, Some("Added"), "a0")
+                    .is_ok()
+            }));
+        }
+        for turn in 0..2 {
+            save_a_change_in((&mut document, &mut state), 1, &storage, &types)?;
+            let all = every_text(&storage, &header)?;
+            for mark in marks {
+                assert_eq!(all.matches(mark).count(), 1, "{what}, save {turn}: {mark}");
+            }
+            assert_eq!(
+                bytes_at(&storage, &header)?,
+                head,
+                "{what}: the header as it was"
+            );
+            let (mut read, _) = read_in_shards(&storage, &header, &types)?;
+            assert_eq!(read.slots().count(), document.slots().count(), "{what}");
+            // Read, then written whole elsewhere: the same bytes.
+            let copy = project_path("scenes/copy.scene/scene.toml")?;
+            let mut fresh = SavedState::never_saved(Some(copy.clone()));
+            read.advance_revision();
+            save_all(
+                &mut read,
+                &mut fresh,
+                SaveOptions::default(),
+                &storage,
+                &types,
+            )?
+            .ok_or("a save of the copy")?;
+            assert_eq!(
+                shard_text(&storage, &copy, 1)?,
+                shard_text(&storage, &header, 1)?,
+                "{what}, save {turn}: stable"
+            );
+            // Another tool touches a file, so that the document is read again.
+            let far = format!("{}# touched\n", shard_text(&storage, &header, 3)?);
+            put(&storage, &shard_path(&header, 3, 4)?, far.as_bytes())?;
+            reload((&mut document, &mut state), &storage, &types)?;
+        }
+    }
+    Ok(())
+}
+
+/// What the file of a document in shards holds after its header is on the disk once after any
+/// save, and the document saved is then the one its files say: a return to them changes nothing.
+#[test]
+fn what_the_header_of_a_document_in_shards_holds_is_saved_once() -> Outcome {
+    let object = "[[object]]\nid = \"1f2c4a1b7e3d5f60-00000000000000ff\"\n";
+    let broken = "[[object]]\nid = = MARK\n";
+    let open = "[[object]]\nid = '''MARK\n";
+    let held = "00000000000000ff";
+    let types = types()?;
+    for (added, marks) in [
+        (broken.to_owned(), &["MARK"][..]),
+        (open.to_owned(), &["MARK"]),
+        ("# NOTE\n".to_owned(), &["# NOTE"]),
+        (format!("{object}\n{broken}"), &[held, "MARK"]),
+        (format!("{object}\n{open}"), &[held, "MARK"]),
+        (format!("{object}\n# NOTE\n"), &[held, "# NOTE"]),
+    ] {
+        for first in 0..4 {
+            let storage = MemoryStorage::new();
+            let header = project_path("scenes/city.scene/scene.toml")?;
+            let (mut document, mut state) = saved_in_shards(&storage, &header, &types)?;
+            let text = format!(
+                "{}\n{added}",
+                String::from_utf8(bytes_at(&storage, &header)?)?
+            );
+            put(&storage, &header, text.as_bytes())?;
+            reload((&mut document, &mut state), &storage, &types)?;
+            for changed in [first, (first + 1) % 4] {
+                save_a_change_in((&mut document, &mut state), changed, &storage, &types)?;
+                let all = every_text(&storage, &header)?;
+                for mark in marks {
+                    assert_eq!(all.matches(mark).count(), 1, "{added}: {mark}");
+                }
+                let (read, _) = read_in_shards(&storage, &header, &types)?;
+                assert_eq!(read.slots().count(), document.slots().count(), "{added}");
+                let mut diff = t3dd_scene::document::RevertDiff::default();
+                document.revert_diff(&read, &mut diff)?;
+                assert!(!diff.head() && !diff.loose(), "{added}: as its files say");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A block kept after an object gone stays in its shard file, once, when another object takes
+/// the identity of the one gone: it never goes to the file of the document.
+#[test]
+fn a_block_whose_object_is_gone_stays_in_its_shard() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let header = project_path("scenes/city.scene/scene.toml")?;
+    let (mut document, mut state) = saved_in_shards(&storage, &header, &types)?;
+    let head = bytes_at(&storage, &header)?;
+    let of_shard = |shard, session| {
+        (0..)
+            .map(|rank| StableId::from_parts(session, rank))
+            .find(|&id| shard_of(id, 4) == shard)
+            .ok_or("an identity of the shard")
+    };
+    let (gone, twin) = (of_shard(1, 7)?, of_shard(2, 8)?);
+    let object = |id: StableId| format!("\n[[object]]\nid = \"{id}\"\n");
+    for (shard, added) in [
+        (1, format!("{}\n[[object]]\nid = = MARK\n", object(gone))),
+        (2, format!("{0}{0}", object(twin))),
+    ] {
+        let text = format!("{}{added}", shard_text(&storage, &header, shard)?);
+        put(&storage, &shard_path(&header, shard, 4)?, text.as_bytes())?;
+    }
+    reload((&mut document, &mut state), &storage, &types)?;
+    document.advance_revision();
+    let slot = document.find(gone).ok_or("the object")?;
+    document.remove_subtree(slot, &types, &mut Removed::default())?;
+    document.reidentify_occurrence(twin, 2, gone)?;
+    for changed in [1, 0] {
+        save_a_change_in((&mut document, &mut state), changed, &storage, &types)?;
+        assert_eq!(
+            shard_text(&storage, &header, 1)?
+                .matches("= = MARK")
+                .count(),
+            1
+        );
+        assert_eq!(bytes_at(&storage, &header)?, head, "the header as it was");
+    }
+    Ok(())
+}
+
+/// Whether a return of `document` to `file` would change what lies outside any object, or the
+/// header; it changes no object.
+fn outside_differs(document: &Document, file: &Document) -> Outcome<bool> {
+    let mut diff = t3dd_scene::document::RevertDiff::default();
+    document.revert_diff(file, &mut diff)?;
+    assert!(
+        diff.going().is_empty() && diff.changed().is_empty(),
+        "{diff:?}"
+    );
+    Ok(diff.head() || diff.loose())
+}
+
+/// Several blocks kept in one shard file, whose objects changed place since — moved in the
+/// order, removed, or of a new identity, so of another shard —: once saved, the document is the
+/// one its files say. A block changed on the disk is still said.
+#[test]
+fn blocks_whose_objects_changed_place_are_said_as_their_files_hold_them() -> Outcome {
+    let types = types()?;
+    for change in ["order", "removed", "identities", "open text"] {
+        let storage = MemoryStorage::new();
+        let header = project_path("scenes/city.scene/scene.toml")?;
+        let (mut document, mut state) = saved_in_shards(&storage, &header, &types)?;
+        // A block after each of the two roots of the shard, then a comment that ends it.
+        let of_shard: Vec<StableId> = (0..)
+            .map(|rank| StableId::from_parts(7, rank))
+            .filter(|&id| shard_of(id, 4) == 1)
+            .take(2)
+            .collect();
+        let mut text = shard_text(&storage, &header, 1)?;
+        for (rank, id) in of_shard.iter().enumerate() {
+            let broken = if change == "open text" && rank == 0 {
+                "'''MARK"
+            } else {
+                "= MARK"
+            };
+            text.push_str(&format!(
+                "\n[[object]]\nid = \"{id}\"\norder = \"z{}\"\n\n[[object]]\nid = {broken}{rank}\n",
+                rank + 1
+            ));
+        }
+        // An object after them, so that the comment ends the file.
+        let last = (9..)
+            .map(|rank| StableId::from_parts(8, rank))
+            .find(|&id| shard_of(id, 4) == 1)
+            .ok_or("an identity of the shard")?;
+        text.push_str(&format!(
+            "\n[[object]]\nid = \"{last}\"\norder = \"z9\"\n\n# the end\n"
+        ));
+        put(&storage, &shard_path(&header, 1, 4)?, text.as_bytes())?;
+        reload((&mut document, &mut state), &storage, &types)?;
+        assert_eq!(document.loose_blocks().count(), 2);
+        document.advance_revision();
+        let first = document.find(of_shard[0]).ok_or("the first")?;
+        match change {
+            "order" => {
+                let second = document.find(of_shard[1]);
+                document.move_object(first, None, second, "z5")?;
+            }
+            "removed" => {
+                document.remove_subtree(first, &types, &mut Removed::default())?;
+            }
+            "identities" => {
+                let mut ids = IdSource::new(SessionSeed(91), 1)?;
+                let mut pairs = Vec::new();
+                document.fresh_identities(&mut ids, &mut pairs);
+                document.reidentify(
+                    &pairs,
+                    None,
+                    &mut KeysReplaced::default(),
+                    &mut t3dd_scene::document::HeadReplaced::default(),
+                )?;
+            }
+            _ => {}
+        }
+        save_a_change_in((&mut document, &mut state), 1, &storage, &types)?;
+        let (file, _) = read_in_shards(&storage, &header, &types)?;
+        assert!(
+            !outside_differs(&document, &file)?,
+            "{change}: as its files say"
+        );
+        for (from, to) in [("MARK0", "MARK7"), ("# the end", "# an end")] {
+            let saved = shard_text(&storage, &header, 1)?;
+            let edited = saved.replace(from, to);
+            assert_ne!(saved, edited);
+            put(&storage, &shard_path(&header, 1, 4)?, edited.as_bytes())?;
+            let (file, _) = read_in_shards(&storage, &header, &types)?;
+            assert!(
+                outside_differs(&document, &file)?,
+                "{change}: {from} changed"
+            );
+            put(&storage, &shard_path(&header, 1, 4)?, saved.as_bytes())?;
+        }
+        // The two blocks exchanged in the file: said.
+        let saved = shard_text(&storage, &header, 1)?;
+        let edited = saved
+            .replace("MARK0", "MARKx")
+            .replace("MARK1", "MARK0")
+            .replace("MARKx", "MARK1");
+        put(&storage, &shard_path(&header, 1, 4)?, edited.as_bytes())?;
+        let (file, _) = read_in_shards(&storage, &header, &types)?;
+        assert!(outside_differs(&document, &file)?, "{change}: exchanged");
+    }
+    Ok(())
+}
+
+/// The comment that ends a file after its last block stays the last, whatever object comes
+/// between the two; one right under the block is the block's.
+#[test]
+fn the_comment_that_ends_a_file_is_not_its_last_block_s() -> Outcome {
+    let types = types()?;
+    let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\norder = \"b\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\norder = \"c\"\n\n[[object]]\nid = = MARK\n# its own\n\n# the end\n# of the file\n";
+    let mut document = open(text, &types)?;
+    assert_eq!(written(&document)?, text, "as it was");
+    let first = document.find(StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 1));
+    document.move_object(first.ok_or("the object")?, None, None, "a")?;
+    let saved = written(&document)?;
+    assert!(saved.ends_with("\n\n# the end\n# of the file\n"), "{saved}");
+    Ok(())
+}
+
+/// The same in one file.
+#[test]
+fn blocks_of_one_file_whose_objects_changed_place_are_said_as_the_file_holds_them() -> Outcome {
+    let types = types()?;
+    let object = |rank: u32| {
+        format!(
+            "\n[[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000000{rank}\"\norder = \"z{rank}\"\n\n[[object]]\nid = = MARK{rank}\n"
+        )
+    };
+    let text = format!(
+        "format = \"t3dd.scene.v1\"\n{}{}{}",
+        object(1),
+        object(2),
+        object(3)
+    );
+    let id = |rank| StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, rank);
+    for change in ["order", "removed", "all removed", "open text"] {
+        let text = if change == "open text" {
+            format!(
+                "{}\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000004\"\norder = \"z4\"\n\n# the end\n",
+                text.replace("= MARK1", "'''MARK1")
+            )
+        } else {
+            text.clone()
+        };
+        let mut document = open(&text, &types)?;
+        assert_eq!(document.loose_blocks().count(), 3);
+        let first = document.find(id(1)).ok_or("the first")?;
+        if change == "order" {
+            let after = document.find(id(2));
+            document.move_object(first, None, after, "z25")?;
+        } else {
+            document.remove_subtree(first, &types, &mut Removed::default())?;
+        }
+        if change == "all removed" {
+            for rank in [2, 3] {
+                let slot = document.find(id(rank)).ok_or("the object")?;
+                document.remove_subtree(slot, &types, &mut Removed::default())?;
+            }
+        }
+        let saved = written(&document)?;
+        assert!(
+            !outside_differs(&document, &open(&saved, &types)?)?,
+            "{change}"
+        );
+        let edited = open(&saved.replace("MARK1", "MARK7"), &types)?;
+        assert!(
+            outside_differs(&document, &edited)?,
+            "{change}: a block changed"
+        );
+    }
+    Ok(())
+}
+
+/// How many tables of conflicts `document` holds.
+fn conflicts(document: &Document) -> Outcome<usize> {
+    let mut tree = SourceTree::new();
+    DocumentWriter::new().write_tree(document, &mut tree)?;
+    // The blocks whose object is gone are written there too, before them.
+    let tables = tree.trailer_tables().iter();
+    Ok(tables
+        .filter(|table| tree.name(table) == "merge_conflict")
+        .count())
+}
+
+/// The tables that end a file are read after a block that cannot be, in a file that already holds
+/// them so; the comment right under the block stays its own, the one above the table is the
+/// table's.
+#[test]
+fn the_tables_that_end_a_file_are_read_after_an_unreadable_block() -> Outcome {
+    let types = types()?;
+    let head =
+        "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\n";
+    let tables = "\n# settle it\n[[merge_conflict]]\nkind = \"name\"\n\n[[merge_conflict]]\nkind = \"key\"\n\n# the end\n";
+    for broken in [
+        "id = = MARK",
+        "id = \"nope\"",
+        "id = = MARK\n# its own",
+        "label = '''\n[[merge_conflict]]\n'''\nid = = MARK",
+        "[[merge_conflict]]\nkind = = MARK",
+    ] {
+        let text = format!("{head}\n[[object]]\n{broken}\n{tables}");
+        let document = open(&text, &types)?;
+        assert_eq!(conflicts(&document)?, 2, "{broken}");
+        let kept = format!("[[object]]\n{broken}");
+        let blocks: Vec<&str> = document.loose_blocks().map(|(_, text)| text).collect();
+        assert_eq!(blocks, [kept.as_str()]);
+        assert_eq!(written(&document)?, text, "as it was");
+    }
+    Ok(())
+}
+
+/// The comment right under a block that cannot be read stays its own when an object comes after
+/// it, and the file that holds neither change is written as it was.
+#[test]
+fn the_comment_under_an_unreadable_block_stays_with_it() -> Outcome {
+    let types = types()?;
+    let id = |rank| StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, rank);
+    let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\norder = \"a\"\n\n[[object]]\nid = = MARK\n# its own\n";
+    let mut document = open(text, &types)?;
+    assert_eq!(written(&document)?, text, "as it was");
+    let first = document.find(id(1));
+    let added = document.insert_object(id(2), None, first, None, "b")?;
+    let saved = written(&document)?;
+    let mut again = open(&saved, &types)?;
+    assert!(!outside_differs(&document, &again)?, "{saved}");
+    assert_eq!(written(&again)?, saved);
+    document.remove_subtree(added, &types, &mut Removed::default())?;
+    assert_eq!(written(&document)?, text);
+    let added = again.find(id(2)).ok_or("the object added")?;
+    again.remove_subtree(added, &types, &mut Removed::default())?;
+    assert_eq!(
+        written(&again)?,
+        text,
+        "the comment did not go with the object"
+    );
+    // Right above an object, with no blank line, it is the object's.
+    let above = saved.replace("# its own\n\n", "# its own\n");
+    let mut document = open(&above, &types)?;
+    let added = document.find(id(2)).ok_or("the object")?;
+    document.remove_subtree(added, &types, &mut Removed::default())?;
+    assert!(!written(&document)?.contains("# its own"));
+    Ok(())
+}
+
+/// A table of the header written after an object is said and kept, never lost.
+#[test]
+fn a_table_of_the_header_after_an_object_is_kept() -> Outcome {
+    let types = types()?;
+    let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\n\n# late\n[settings.values]\n\"frame.sim.rate_hz\" = 60\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\n\n[[variant]]\nname = \"ruined\"\n\n# the end\n";
+    let (document, report) = open_document(text, &types, &MigrationRegistry::new())?;
+    assert_eq!(report.kept, 2);
+    let lines: Vec<u32> = report
+        .remarks
+        .list()
+        .iter()
+        .map(|remark| remark.spot.line)
+        .collect();
+    assert_eq!(lines, [7, 13]);
+    let saved = written(&document)?;
+    for held in [
+        "# late\n[settings.values]\n\"frame.sim.rate_hz\" = 60\n",
+        "[[variant]]\nname = \"ruined\"\n",
+    ] {
+        assert_eq!(saved.matches(held).count(), 1, "{saved}");
+    }
+    assert!(saved.ends_with("\n\n# the end\n"), "{saved}");
+    let again = open(&saved, &types)?;
+    assert!(!outside_differs(&document, &again)?);
+    assert_eq!(written(&again)?, saved);
+    Ok(())
+}
+
+/// What a made scene holds: each text it writes bears a mark of its own.
+#[derive(Default)]
+struct MadeFile {
+    text: String,
+    /// The marks, and the object whose removal takes each with it.
+    marks: Vec<(String, Option<StableId>)>,
+    conflicts: usize,
+    /// The marks of the comments that go to what comes next.
+    waiting: Vec<String>,
+    /// What opens each text of several lines left open.
+    open: Vec<&'static str>,
+    /// The marks of the comments at the end of a list: to the object, or to what comes next.
+    inner: Vec<(String, Option<StableId>)>,
+    /// Whether an object, readable or not, ended the header.
+    opened: bool,
+}
+
+impl MadeFile {
+    /// Whether this is a header that holds a conflict already: a table of the header after it
+    /// refuses the file.
+    fn header_is_over(&self) -> bool {
+        self.text.starts_with("format") && !self.opened && self.conflicts > 0
+    }
+
+    fn mark(&mut self, count: &mut u32) -> String {
+        *count += 1;
+        format!("MARK{count}.")
+    }
+
+    /// What comes next takes the comments above it.
+    fn settle(&mut self, object: Option<StableId>) {
+        for mark in self.waiting.drain(..) {
+            self.marks.push((mark, object));
+        }
+    }
+
+    /// The line that opens an object, sometimes as only a person writes it.
+    fn object_line(&mut self, draws: &mut Draws) -> &'static str {
+        self.opened = true;
+        let by_hand = [
+            "[[ object ]]",
+            "  [[object]]",
+            "[[\"object\"]]",
+            "\t[[ 'object' ]]",
+            "[[\"obj\\u0065ct\"]]",
+        ];
+        by_hand.get(draws.below(16)).unwrap_or(&"[[object]]")
+    }
+
+    /// The text of a list of several lines: lists in it, one that looks like the line of an
+    /// object, and a comment at its end, of `object` or of what follows.
+    fn list(&mut self, object: Option<StableId>, draws: &mut Draws, count: &mut u32) -> String {
+        let mark = self.mark(count);
+        let nested = [
+            "",
+            "[[\"object\"]]\n",
+            "[['object']], # it\n[[\"object\"]]\n\n",
+        ];
+        let nested = nested[draws.below(3)];
+        let list = if draws.below(2) == 0 {
+            format!("[\n{nested}# {mark}\n]")
+        } else {
+            format!("[[1],\n  # {mark}\n  {nested}]")
+        };
+        self.inner.push((mark, object));
+        list
+    }
+
+    /// Adds up to three things after what is there, drawn.
+    fn gap(&mut self, draws: &mut Draws, count: &mut u32) {
+        for _ in 0..draws.below(4) {
+            let mark = self.mark(count);
+            let drawn = draws.below(9);
+            let delimiter = ["'''", "\"\"\""][draws.below(2)];
+            let broken = match drawn {
+                0 | 1 => Some(format!("id = = {mark}")),
+                3 if !self.open.contains(&delimiter) => {
+                    self.open.push(delimiter);
+                    Some(format!("id = {delimiter}{mark}"))
+                }
+                _ => None,
+            };
+            let line = match (&broken, drawn) {
+                (Some(_), _) | (None, 2) => self.object_line(draws),
+                _ => "",
+            };
+            if let Some(broken) = broken.or((drawn == 2).then(|| format!("id = \"nope {mark}\""))) {
+                self.settle(None);
+                self.text.push_str(&format!("\n{line}\n{broken}\n"));
+                self.marks.push((mark, None));
+                if draws.below(2) == 0 {
+                    let own = self.mark(count);
+                    self.text.push_str(&format!("# {own}\n"));
+                    self.marks.push((own, None));
+                }
+            } else if drawn == 4 {
+                self.settle(None);
+                self.text
+                    .push_str(&format!("\n[[merge_conflict]]\nkind = \"{mark}\"\n"));
+                self.marks.push((mark, None));
+                self.conflicts += 1;
+            } else if drawn == 5 && !self.header_is_over() {
+                // A table of the header, at its place or after an object.
+                self.settle(None);
+                let list = self.list(None, draws, count);
+                self.text.push_str(&format!(
+                    "\n[settings.s{count}]\nnote = \"{mark}\"\ndeep = {list}\n"
+                ));
+                self.marks.push((mark, None));
+            } else {
+                self.text.push_str(&format!("\n# {mark}\n"));
+                self.waiting.push(mark);
+            }
+        }
+    }
+
+    /// Adds the object `id`, sometimes with a component and with a block of a module absent.
+    fn object(
+        &mut self,
+        (id, parent, order): (StableId, Option<StableId>, usize),
+        draws: &mut Draws,
+        count: &mut u32,
+    ) {
+        self.settle(Some(id));
+        let line = self.object_line(draws);
+        let parent = parent.map_or_else(String::new, |id| format!("parent = \"{id}\"\n"));
+        self.text.push_str(&format!(
+            "\n{line}\nid = \"{id}\"\n{parent}order = \"k{order}\"\n"
+        ));
+        if draws.below(4) == 0 {
+            let list = self.list(Some(id), draws, count);
+            self.text.push_str(&format!("deep = {list}\n"));
+        }
+        for (block, key) in [("far.module@1", "kept"), ("test.crate@2", "label")] {
+            if draws.below(4) == 0 {
+                let (note, value) = (self.mark(count), self.mark(count));
+                self.text.push_str(&format!(
+                    "\n# {note}\n[object.\"{block}\"]\n{key} = \"{value}\"\n"
+                ));
+                self.marks.extend([(note, Some(id)), (value, Some(id))]);
+                if draws.below(2) == 0 {
+                    let mark = self.mark(count);
+                    self.text
+                        .push_str(&format!("tags = [\"a\",\n  # {mark}\n]\n"));
+                    self.inner.push((mark, Some(id)));
+                }
+            }
+        }
+    }
+}
+
+/// A change of one object, as an undo holds it.
+enum Change {
+    /// Removed, when it is not `made`; added, when it is.
+    Presence {
+        removed: Box<Removed>,
+        made: Option<StableId>,
+    },
+    /// Moved: where it was, then where it went.
+    Place {
+        id: StableId,
+        places: [(Option<StableId>, Option<StableId>, String); 2],
+    },
+}
+
+impl Change {
+    /// Makes a change of one object of `document`, drawn: the `rank`-th one; with the objects it
+    /// changes.
+    fn make(
+        (document, rank): (&mut Document, usize),
+        draws: &mut Draws,
+        types: &FrozenTypes,
+    ) -> Outcome<(Self, Vec<StableId>)> {
+        let slots: Vec<_> = document.slots().collect();
+        document.advance_revision();
+        let drawn = draws.below(5);
+        // Before, or after, every key of the changes made before.
+        let (first, end) = (format!("a{}", 99 - rank), format!("z{}", 10 + rank));
+        let Some(&slot) = slots.get(draws.below(slots.len())).filter(|_| drawn < 4) else {
+            let after = document.children(None).last();
+            let id = StableId::from_parts(77, draws.number());
+            document.insert_object(id, None, after, None, &end)?;
+            let change = Self::Presence {
+                removed: Box::default(),
+                made: Some(id),
+            };
+            return Ok((change, vec![id]));
+        };
+        let id = document.id(slot).ok_or("its identity")?;
+        if drawn < 2 {
+            let mut removed = Removed::default();
+            document.remove_subtree(slot, types, &mut removed)?;
+            let gone = removed.ids().collect();
+            let change = Self::Presence {
+                removed: Box::new(removed),
+                made: None,
+            };
+            return Ok((change, gone));
+        }
+        let parent = document.parent(slot);
+        let before = document.children(parent).take_while(|&other| other != slot);
+        let before = before.last().and_then(|other| document.id(other));
+        let was = (
+            parent.and_then(|parent| document.id(parent)),
+            before,
+            document.order(slot).unwrap_or_default().to_owned(),
+        );
+        let last = document.children(None).filter(|&root| root != slot).last();
+        let goes = if drawn == 2 {
+            (None, None, first)
+        } else {
+            (None, last.and_then(|last| document.id(last)), end)
+        };
+        let change = Self::Place {
+            id,
+            places: [was, goes],
+        };
+        change.move_to(document, 1)?;
+        Ok((change, vec![id]))
+    }
+
+    fn move_to(&self, document: &mut Document, which: usize) -> Outcome {
+        if let Self::Place { id, places } = self {
+            let (parent, after, order) = &places[which];
+            let of = |id: &Option<StableId>| id.and_then(|id| document.find(id));
+            let (slot, parent, after) = (of(&Some(*id)), of(parent), of(after));
+            document.move_object(slot.ok_or("the object")?, parent, after, order)?;
+        }
+        Ok(())
+    }
+
+    /// Takes the change back (`back`), or makes it again.
+    fn turn(&mut self, document: &mut Document, back: bool, types: &FrozenTypes) -> Outcome {
+        document.advance_revision();
+        let Self::Presence { removed, made } = self else {
+            return self.move_to(document, usize::from(!back));
+        };
+        if made.is_some() == back {
+            let top = made.or_else(|| removed.ids().next()).ok_or("the object")?;
+            let slot = document.find(top).ok_or("the object")?;
+            document.remove_subtree(slot, types, removed)?;
+        } else {
+            let after = removed.after().and_then(|after| document.find(after));
+            document.restore_subtree(removed, after, types)?;
+        }
+        Ok(())
+    }
+}
+
+/// The files of the document at `header`: its own, then each of its shards.
+fn files_of(storage: &MemoryStorage, header: &StoragePath) -> Outcome<Vec<String>> {
+    let bytes = bytes_at(storage, header)?;
+    let shards = shard_count_in(&bytes);
+    let mut files = vec![String::from_utf8(bytes)?];
+    for shard in 0..shards.unwrap_or(0) {
+        let path = shard_path(header, shard, shards.unwrap_or(0))?;
+        files.push(String::from_utf8(
+            bytes_at(storage, &path).unwrap_or_default(),
+        )?);
+    }
+    Ok(files)
+}
+
+/// The document at `header`, read anew, in one file or in shards.
+fn read_anew(
+    storage: &MemoryStorage,
+    header: &StoragePath,
+    types: &FrozenTypes,
+) -> Outcome<Document> {
+    let bytes = bytes_at(storage, header)?;
+    match shard_count_in(&bytes) {
+        Some(count) => Ok(read_in_shards_of(count, storage, header, types)?.0),
+        None => open(core::str::from_utf8(&bytes)?, types),
+    }
+}
+
+/// The text of `document`: in one file or, when only its shards can hold the texts it leaves
+/// open, that of its files.
+fn text_of(document: &mut Document, header: &StoragePath, types: &FrozenTypes) -> Outcome<String> {
+    match written(document) {
+        Ok(text) => Ok(text),
+        Err(_) => Ok(saved_anew(document, header, types)?.concat()),
+    }
+}
+
+/// Writes `document` in `storage`, empty, whole.
+fn saved_anew(
+    document: &mut Document,
+    header: &StoragePath,
+    types: &FrozenTypes,
+) -> Outcome<Vec<String>> {
+    let storage = MemoryStorage::new();
+    let mut state = SavedState::never_saved(Some(header.clone()));
+    document.advance_revision();
+    save_all(
+        document,
+        &mut state,
+        SaveOptions::default(),
+        &storage,
+        types,
+    )?
+    .ok_or("a save")?;
+    files_of(&storage, header)
+}
+
+/// A scene being worked on: its document, what the module keeps of its files, and its files.
+struct Worked<'t> {
+    document: Document,
+    state: SavedState,
+    storage: MemoryStorage,
+    header: StoragePath,
+    types: &'t FrozenTypes,
+    made: Vec<MadeFile>,
+    /// How many changes were made.
+    changes: usize,
+    /// Whether what ends the file of the document is held by its header, as a reading in shards
+    /// leaves it: the header can then change alone.
+    read_in_shards: bool,
+    /// The files a save wrote, by their rank.
+    written: std::collections::BTreeSet<usize>,
+}
+
+impl<'t> Worked<'t> {
+    /// Puts `made` on the disk and opens it.
+    fn open(made: Vec<MadeFile>, types: &'t FrozenTypes) -> Outcome<Self> {
+        let storage = MemoryStorage::new();
+        let header = project_path("scenes/city.scene/scene.toml")?;
+        let (document, state) = if made.len() == 1 {
+            put(&storage, &header, made[0].text.as_bytes())?;
+            opened(&storage, &header, types)?
+        } else {
+            let text = format!("{HEADER}shards = 4\n");
+            put(&storage, &header, text.as_bytes())?;
+            let (mut document, mut state) = opened(&storage, &header, types)?;
+            put(&storage, &header, made[0].text.as_bytes())?;
+            for (shard, file) in made[1..].iter().enumerate() {
+                let path = shard_path(&header, u32::try_from(shard)?, 4)?;
+                put(&storage, &path, file.text.as_bytes())?;
+            }
+            reload_all(
+                &mut document,
+                &mut state,
+                ReloadOptions::default(),
+                &storage,
+                types,
+            )
+            .map_err(|code| format!("{code:?}"))?;
+            (document, state)
+        };
+        Ok(Self {
+            // A text left open takes the comments above it, which a header alone then lacks.
+            read_in_shards: made.len() > 1 && made[0].open.is_empty(),
+            written: std::collections::BTreeSet::new(),
+            document,
+            state,
+            storage,
+            header,
+            types,
+            made,
+            changes: 0,
+        })
+    }
+
+    /// Saves, then checks that the files give the same document, with every text once, and that
+    /// the files read then saved whole are the same, byte for byte.
+    fn save(&mut self) -> Outcome {
+        let mut saved = save_all(
+            &mut self.document,
+            &mut self.state,
+            SaveOptions::default(),
+            &self.storage,
+            self.types,
+        )?
+        .ok_or("a save")?;
+        let recorded = self
+            .state
+            .record(&mut saved, &mut self.document, self.types);
+        recorded.outcome?;
+        let files = files_of(&self.storage, &self.header)?;
+        let mut again = read_anew(&self.storage, &self.header, self.types)?;
+        let gone: Vec<StableId> = self
+            .made
+            .iter()
+            .flat_map(|file| file.marks.iter().chain(&file.inner))
+            .filter_map(|&(_, object)| object)
+            .filter(|&id| self.document.find(id).is_none())
+            .collect();
+        same_once_read_again((&self.document, &again), &files.concat(), &self.made, &gone)?;
+        let whole = saved_anew(&mut again, &self.header, self.types)?;
+        for (rank, (file, whole)) in files.iter().zip(&whole).enumerate() {
+            let path = match rank.checked_sub(1) {
+                Some(shard) => shard_path(
+                    &self.header,
+                    u32::try_from(shard)?,
+                    u32::try_from(files.len() - 1)?,
+                )?,
+                None => self.header.clone(),
+            };
+            // A file this save left alone is as a person, or the saves before, left it.
+            if saved.written.files.iter().all(|file| file.path != path) {
+                continue;
+            }
+            self.written.insert(rank);
+            assert!(
+                file == whole,
+                "file {rank} saved whole\n{file}\n---\n{whole}"
+            );
+        }
+        Ok(())
+    }
+
+    /// Changes one object, takes the change back and makes it again, saved at each step or not;
+    /// of the files a save wrote, only those of the object change.
+    fn change(&mut self, draws: &mut Draws) -> Outcome {
+        let settled = self.written.clone();
+        let files = files_of(&self.storage, &self.header)?;
+        let before = text_of(&mut self.document, &self.header, self.types)?;
+        let (mut change, objects) =
+            Change::make((&mut self.document, self.changes), draws, self.types)?;
+        self.changes += 1;
+        let after = text_of(&mut self.document, &self.header, self.types)?;
+        if draws.below(2) == 0 {
+            self.save()?;
+        }
+        change.turn(&mut self.document, true, self.types)?;
+        assert_eq!(
+            text_of(&mut self.document, &self.header, self.types)?,
+            before,
+            "taken back"
+        );
+        if draws.below(2) == 0 {
+            self.save()?;
+            // Objects under one of another file may lie in another order there: their file is not
+            // written again when that one moves.
+            let sorted = |text: &str| {
+                let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+                lines.sort_unstable();
+                lines
+            };
+            let now = files_of(&self.storage, &self.header)?;
+            for &rank in &settled {
+                assert_eq!(sorted(&now[rank]), sorted(&files[rank]), "taken back");
+            }
+        }
+        change.turn(&mut self.document, false, self.types)?;
+        assert_eq!(
+            text_of(&mut self.document, &self.header, self.types)?,
+            after,
+            "made again"
+        );
+        self.save()?;
+        let shards = shard_count_of(&self.document);
+        let of_objects = |shard| {
+            let mut objects = objects.iter();
+            shards.is_none_or(|count| objects.any(|&id| shard_of(id, count) == shard))
+        };
+        let now = files_of(&self.storage, &self.header)?;
+        for &rank in settled.iter().filter(|&&rank| rank > 0) {
+            assert!(
+                of_objects(u32::try_from(rank - 1)?) || files[rank] == now[rank],
+                "the file {rank} changed"
+            );
+        }
+        Ok(())
+    }
+
+    /// Puts the document in `shards` shards, or in one file: `whole`, as a reading of its text
+    /// gives it; otherwise its header alone changes, as when another tool writes the key. When two
+    /// blocks of a same file would then leave the same text open, the writing is refused, each
+    /// named, and nothing is written.
+    fn lay_out(&mut self, shards: Option<u32>, whole: bool) -> Outcome {
+        let now = shard_count_of(&self.document);
+        let key = |count: Option<u32>| {
+            count.map_or_else(String::new, |count| format!("shards = {count}\n"))
+        };
+        let changed = |text: &str| {
+            let (from, to) = (key(now), key(shards));
+            text.replacen(&format!("{ID_LINE}{from}"), &format!("{ID_LINE}{to}"), 1)
+        };
+        let replaced = &mut t3dd_scene::document::HeadReplaced::default();
+        let mut left_open: Vec<&str> = self
+            .made
+            .iter()
+            .flat_map(|file| file.open.clone())
+            .collect();
+        left_open.sort_unstable();
+        let apart = left_open.windows(2).all(|two| two[0] != two[1]);
+        let in_one_text = written(&self.document);
+        assert_eq!(in_one_text.is_ok(), apart, "in one text");
+        if !apart && (whole || shards.is_none() || !self.read_in_shards) {
+            return Ok(());
+        }
+        self.document.advance_revision();
+        let was_written = core::mem::take(&mut self.written);
+        let files = files_of(&self.storage, &self.header)?;
+        let read_in_shards = core::mem::take(&mut self.read_in_shards);
+        if let (false, true, Some(count)) = (whole, read_in_shards, shards) {
+            let alone = MemoryStorage::new();
+            let text = changed(&files[0]);
+            put(&alone, &self.header, text.as_bytes())?;
+            let (file, _) = read_in_shards_of(count, &alone, &self.header, self.types)?;
+            self.document.take_head_of(&file, replaced);
+        } else {
+            let file = open(&changed(&in_one_text?), self.types)?;
+            self.document.take_head_of(&file, replaced);
+            self.document
+                .take_loose_of(&file, &mut t3dd_scene::document::LooseReplaced::default())?;
+        }
+        assert_eq!(shard_count_of(&self.document), shards);
+        match self.save() {
+            Err(error) if !apart && error.to_string().contains("each leave a text open") => {
+                assert_eq!(error.to_string().matches("(shard ").count(), 2, "{error}");
+                assert_eq!(files_of(&self.storage, &self.header)?, files, "{error}");
+                self.document
+                    .restore_head(replaced, &mut Default::default());
+                (self.written, self.read_in_shards) = (was_written, true);
+                Ok(())
+            }
+            saved => saved,
+        }
+    }
+}
+
+/// The header of a made scene, whose identity is on `ID_LINE`.
+const HEADER: &str = "format = \"t3dd.scene.v1\"\nid = \"0aa0aa0aa0aa0aa0-0000000000000001\"\n";
+const ID_LINE: &str = "id = \"0aa0aa0aa0aa0aa0-0000000000000001\"\n";
+
+/// Checks `document`, saved as `saved` and read again as `again`: the same document, the same
+/// conflicts, no text lost nor doubled but those of the objects `gone`.
+fn same_once_read_again(
+    (document, again): (&Document, &Document),
+    saved: &str,
+    files: &[MadeFile],
+    gone: &[StableId],
+) -> Outcome {
+    let expected = files.iter().map(|file| file.conflicts).sum::<usize>();
+    assert_eq!(
+        conflicts(document)?,
+        expected,
+        "the conflicts of the document"
+    );
+    assert_eq!(
+        conflicts(again)?,
+        expected,
+        "the conflicts read again\n{saved}"
+    );
+    assert_eq!(document.len(), again.len(), "the objects\n{saved}");
+    assert!(!outside_differs(document, again)?, "a difference\n{saved}");
+    assert_eq!(
+        document.loose_blocks().count(),
+        again.loose_blocks().count()
+    );
+    for (mark, object) in files.iter().flat_map(|file| &file.marks) {
+        let held = usize::from(object.is_none_or(|object| !gone.contains(&object)));
+        assert_eq!(saved.matches(mark.as_str()).count(), held, "{mark}");
+    }
+    for (mark, object) in files.iter().flat_map(|file| &file.inner) {
+        let count = saved.matches(mark.as_str()).count();
+        let may_be_gone = count == 0 && object.is_some_and(|object| gone.contains(&object));
+        assert!(count == 1 || may_be_gone, "{mark} {count} times\n{saved}");
+    }
+    Ok(())
+}
+
+/// The files of a scene drawn, and its objects: in one file, or in 4 shards.
+fn made_files(draws: &mut Draws, in_shards: bool) -> Vec<MadeFile> {
+    let mut count = 0;
+    let mut files: Vec<MadeFile> = Vec::new();
+    files.resize_with(if in_shards { 5 } else { 1 }, MadeFile::default);
+    let key = if in_shards { "shards = 4\n" } else { "" };
+    files[0].text = format!("{HEADER}{key}");
+    let ids: Vec<StableId> = (0..2 + draws.below(4))
+        .map(|_| StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, draws.number()))
+        .collect();
+    for (rank, &id) in ids.iter().enumerate() {
+        let parent = (rank > 0 && draws.below(4) == 0).then(|| ids[draws.below(rank)]);
+        // Most objects in their shard; some where a person left them.
+        let own = 1 + shard_of(id, 4) as usize;
+        let at = match draws.below(6) {
+            _ if !in_shards => 0,
+            0 => draws.below(5),
+            _ => own,
+        };
+        files[at].gap(draws, &mut count);
+        files[at].object((id, parent, rank), draws, &mut count);
+    }
+    let windows = draws.below(4) == 0;
+    for file in &mut files {
+        file.gap(draws, &mut count);
+        file.settle(None);
+        if windows {
+            file.text = file.text.replace('\n', "\r\n");
+        }
+    }
+    files
+}
+
+/// Scenes made of objects, of blocks that cannot be read, of comments under them or apart and of
+/// tables of conflicts, in every order, in one file or in shards, with the line breaks of any
+/// system; objects removed, moved or added, the change taken back and made again, saved several
+/// times; then the scene put in more shards, in fewer or in one file. At each save the files give
+/// the same document, the same conflicts, no difference said, no text lost, and no shard file
+/// changes but those of the object.
+#[test]
+fn whatever_a_scene_mixes_is_saved_then_read_the_same() -> Outcome {
+    const IN_ONE_FILE: u64 = 4000;
+    const IN_SHARDS: u64 = 2000;
+    /// The scenes are shared between a few threads: the test stays short.
+    const THREADS: u64 = 4;
+    let failed: Vec<String> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..THREADS)
+            .map(|first| {
+                let cases = (first..IN_ONE_FILE + IN_SHARDS).step_by(THREADS as usize);
+                scope.spawn(move || {
+                    cases
+                        .filter_map(|case| made_scene_fails(case, case >= IN_ONE_FILE))
+                        .next()
+                })
+            })
+            .collect();
+        let ended = threads.into_iter().map(|thread| thread.join());
+        ended
+            .filter_map(|failed| failed.unwrap_or_else(|_| Some("a thread fails".to_owned())))
+            .collect()
+    });
+    assert!(failed.is_empty(), "{}", failed.join("\n\n"));
+    Ok(())
+}
+
+/// Why the scene drawn from `case` is not saved then read the same, with its files; `None` when
+/// it is.
+fn made_scene_fails(case: u64, in_shards: bool) -> Option<String> {
+    let mut draws = Draws::new(0x5eed_0001 + case * 2);
+    let files = made_files(&mut draws, in_shards);
+    let made: Vec<String> = files.iter().map(|file| file.text.clone()).collect();
+    let check = || -> Outcome {
+        let types = types()?;
+        let mut scene = Worked::open(files, &types)?;
+        scene.change(&mut draws)?;
+        scene.change(&mut draws)?;
+        for _ in 0..2 {
+            let now = shard_count_of(&scene.document);
+            let to = [None, Some(2), Some(4), Some(8)][draws.below(4)];
+            if to != now {
+                scene.lay_out(to, draws.below(2) == 0)?;
+                scene.change(&mut draws)?;
+            }
+        }
+        Ok(())
+    };
+    let why = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)) {
+        Ok(Ok(())) => return None,
+        Ok(Err(error)) => error.to_string(),
+        Err(panic) => panic
+            .downcast_ref::<String>()
+            .map_or_else(|| "a check fails".to_owned(), String::clone),
+    };
+    Some(format!(
+        "case {case}: {why}\nmade of:\n{}",
+        made.join("\n======\n")
+    ))
+}
+
+/// Objects only a person opens so (blanks between the brackets, an indented line, a name in
+/// quotes) beside one that cannot be read: no text between them is lost, each comment stays to
+/// what it is under, in the header of the file as after it.
+#[test]
+fn objects_opened_by_hand_lose_nothing_beside_an_unreadable_one() -> Outcome {
+    let types = types()?;
+    let object = |line: &str, rank: u32| {
+        format!("\n{line}\nid = \"1f2c4a1b7e3d5f60-000000000000000{rank}\"\n")
+    };
+    let broken = |line: &str, mark: &str| format!("\n{line}\nid = \"nope {mark}\"\n");
+    let setting = "\n[settings.s1]\nnote = \"MARK1\"\n";
+    let conflict = "\n[[merge_conflict]]\nkind = \"MARK1\"\n";
+    let (cut, spaced, quoted) = ("[[object]]", "[[ object ]]", "[[\"object\"]]");
+    for (name, objects, text) in [
+        (
+            "a table of the header before an unreadable object",
+            1,
+            [&object(cut, 1), setting, &broken(quoted, "MARK2")].concat(),
+        ),
+        (
+            "a conflict before an unreadable object",
+            2,
+            [
+                &object(cut, 1),
+                conflict,
+                &object(spaced, 2),
+                &broken("  [[object]]", "MARK2"),
+            ]
+            .concat(),
+        ),
+        (
+            "an unreadable object in the header",
+            1,
+            [&broken(spaced, "MARK1"), "# MARK2\n", &object(cut, 1)].concat(),
+        ),
+        (
+            "an object under an unreadable one of the header",
+            1,
+            [&broken(quoted, "MARK1"), "# MARK2\n", &object(spaced, 1)].concat(),
+        ),
+    ] {
+        let document = open(&format!("{HEADER}{text}"), &types)?;
+        assert_eq!(document.len(), objects, "{name}");
+        let saved = written(&document)?;
+        for mark in ["MARK1", "MARK2"] {
+            assert_eq!(saved.matches(mark).count(), 1, "{name}: {mark}\n{saved}");
+        }
+        let again = open(&saved, &types)?;
+        assert!(!outside_differs(&document, &again)?, "{name}");
+        assert_eq!(written(&again)?, saved, "{name}");
+    }
+    // The comment right under an unreadable object does not go with the object under it.
+    let text = [
+        &broken(cut, "MARK1"),
+        "# MARK2\n",
+        &object(spaced, 1),
+        &object(cut, 2),
+    ]
+    .concat();
+    let mut document = open(&format!("{HEADER}{text}"), &types)?;
+    let first = document.find(StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 1));
+    document.remove_subtree(first.ok_or("the object")?, &types, &mut Removed::default())?;
+    assert!(written(&document)?.contains("# MARK2\n"));
+    // An unreadable object of the header hides no count of shards.
+    let header = format!("{HEADER}shards = 4\n{}", broken(spaced, "MARK1"));
+    assert_eq!(shard_count_in(header.as_bytes()), Some(4));
+    Ok(())
+}
+
+/// Objects written inline at the start of a shard file: every one is read or kept, none is lost.
+#[test]
+fn objects_inline_in_a_shard_file_lose_nothing() -> Outcome {
+    let types = types()?;
+    let [first, second] = two_of_shard(1);
+    let storage = MemoryStorage::new();
+    let header = project_path("scenes/city.scene/scene.toml")?;
+    put(
+        &storage,
+        &header,
+        format!("{HEADER}shards = 4\n").as_bytes(),
+    )?;
+    let text = format!(
+        "object = [{{ id = \"{first}\", name = \"MARK1\" }}, {{ id = \"{second}\", name = \"MARK2\" }}]\n"
+    );
+    put(&storage, &shard_path(&header, 1, 4)?, text.as_bytes())?;
+    let (document, _) = read_in_shards(&storage, &header, &types)?;
+    let saved = written(&document)?;
+    for mark in ["MARK1", "MARK2"] {
+        assert_eq!(saved.matches(mark).count(), 1, "{mark}\n{saved}");
+    }
+    Ok(())
+}
+
+/// A line of a list that looks like the one of an object opens none: in the header, in a table of
+/// it, in an object.
+#[test]
+fn a_line_inside_a_list_opens_no_object() -> Outcome {
+    let types = types()?;
+    let object = "\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\n";
+    for list in [
+        "[\n[[\"object\"]]\n]",
+        "[\n[['object']], # it\n  [[ \"object\" ]] # last\n\n# c\n]",
+        "[\n[[\"obj\\u0065ct\"]]\n, 1]",
+    ] {
+        for text in [
+            format!("{HEADER}deep = {list}\n{object}"),
+            format!("{HEADER}\n[settings.s]\ndeep = {list}\n{object}"),
+            format!("{HEADER}{object}deep = {list}\n"),
+        ] {
+            let (document, report) = open_document(&text, &types, &MigrationRegistry::new())?;
+            assert_eq!((document.len(), report.kept), (1, 0), "{text}");
+            let saved = written(&document)?;
+            assert_eq!(written(&open(&saved, &types)?)?, saved);
+        }
+    }
+    Ok(())
+}
+
+/// An object a person opened is read under a block that is not TOML, however its line is written.
+#[test]
+fn an_object_opened_by_hand_is_read_under_a_block_that_is_not_toml() -> Outcome {
+    let types = types()?;
+    for line in [
+        "  [[object]]",
+        "[[ object ]]",
+        "[[\"object\"]]",
+        "[['object']]",
+        "[[\"\\x6fbj\\U00000065ct\"]]",
+    ] {
+        let id = "1f2c4a1b7e3d5f60-0000000000000001";
+        let text = format!("{HEADER}\n[[object]]\nid = = 1\n\n{line}\nid = \"{id}\"\n");
+        let (document, report) = open_document(&text, &types, &MigrationRegistry::new())?;
+        assert_eq!((document.len(), report.kept), (1, 1), "{line}");
+        assert!(written(&document)?.contains(&format!("[[object]]\nid = \"{id}\"\n")));
+    }
+    Ok(())
+}
+
+/// Two blocks that each leave the same text open, each in its shard, are never put in one file:
+/// the second would be lost in the first. The save is refused before anything is written, and
+/// names both.
+#[test]
+fn two_texts_left_open_are_refused_in_one_file() -> Outcome {
+    let types = types()?;
+    let [first, second] = [0, 1].map(|shard| two_of_shard(shard)[0]);
+    let storage = MemoryStorage::new();
+    let header = project_path("scenes/city.scene/scene.toml")?;
+    let head = format!("{HEADER}shards = 4\n");
+    put(&storage, &header, head.as_bytes())?;
+    for (shard, id, text) in [(0, first, "MARK1"), (1, second, "")] {
+        let text = format!("[[object]]\nid = \"{id}\"\nname = \"\"\"{text}\n");
+        put(&storage, &shard_path(&header, shard, 4)?, text.as_bytes())?;
+    }
+    let (mut document, mut state) = opened(&storage, &header, &types)?;
+    reload((&mut document, &mut state), &storage, &types)?;
+    let files = files_of(&storage, &header)?;
+    let mut save = |document: &mut Document, head: &str| -> Outcome {
+        document.advance_revision();
+        document.take_head_of(
+            &open(head, &types)?,
+            &mut t3dd_scene::document::HeadReplaced::default(),
+        );
+        let options = SaveOptions::default();
+        let saved = save_all(document, &mut state, options, &storage, &types)?;
+        let mut saved = saved.ok_or("a save")?;
+        state.record(&mut saved, document, &types).outcome?;
+        Ok(())
+    };
+    let refused = save(&mut document, HEADER)
+        .err()
+        .ok_or("a refusal")?
+        .to_string();
+    for block in ["shard 0, line 3", "shard 1, line 3"] {
+        assert!(refused.contains(block), "{refused}");
+    }
+    assert_eq!(files_of(&storage, &header)?, files, "nothing written");
+    assert!(written(&document).is_err());
+    // Its shards still hold it.
+    save(&mut document, &head)?;
+    assert_eq!(files_of(&storage, &header)?, files);
+    Ok(())
+}
+
+/// Two texts left open that share a file without ending each other, the first with the line breaks
+/// of Windows: once saved, no difference is said.
+#[test]
+fn two_texts_left_open_in_one_file_are_said_the_same_once_saved() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let header = project_path("scenes/city.scene/scene.toml")?;
+    put(
+        &storage,
+        &header,
+        format!("{HEADER}shards = 4\n").as_bytes(),
+    )?;
+    let first = "[[object]]\r\nid = \"\"\"MARK1\r\n\r\n# MARK2\r\n";
+    for (shard, text) in [(0, first), (1, "[[object]]\nid = \'\'\'MARK3\n")] {
+        put(&storage, &shard_path(&header, shard, 4)?, text.as_bytes())?;
+    }
+    let (mut document, _) = read_in_shards(&storage, &header, &types)?;
+    document.take_head_of(
+        &open(HEADER, &types)?,
+        &mut t3dd_scene::document::HeadReplaced::default(),
+    );
+    let saved = written(&document)?;
+    for mark in ["MARK1", "MARK2", "MARK3"] {
+        assert_eq!(saved.matches(mark).count(), 1, "{saved}");
+    }
+    let again = open(&saved, &types)?;
+    assert_eq!(again.loose_blocks().count(), 2);
+    assert!(!outside_differs(&document, &again)?, "{saved:?}");
+    assert_eq!(written(&again)?, saved);
+    Ok(())
+}
+
+/// A comment inside the last list of a table stays to the field of that list, whatever follows:
+/// a table of the header, a kept block, nothing.
+#[test]
+fn a_comment_inside_the_last_list_stays_to_its_field() -> Outcome {
+    let types = types()?;
+    let far = "\n[object.\"far.module@1\"]\nkept = 1\n";
+    for field in [
+        "x = [1,\n# inner\n]\n",
+        "\n[object.\"test.crate@2\"]\ntags = [\"a\", # first\n# inner\n] # last\n",
+        "\n[object.\"far.other@1\"]\ntags = [\"a\",\n# inner\n]\n",
+    ] {
+        for after in [
+            "",
+            "\n[settings.s]\nnote = 1\n",
+            far,
+            "\n[[object]]\nid = = 1\n",
+        ] {
+            let id = "1f2c4a1b7e3d5f60-0000000000000001";
+            let text = format!("{HEADER}\n[[object]]\nid = \"{id}\"\n{field}{after}");
+            let mut document = open(&text, &types)?;
+            let saved = written(&document)?;
+            for comment in ["# inner", "# first", "# last"] {
+                let held = usize::from(field.contains(comment));
+                assert_eq!(saved.matches(comment).count(), held, "{text}\n---\n{saved}");
+            }
+            let again = open(&saved, &types)?;
+            assert_eq!(written(&again)?, saved);
+            assert!(!outside_differs(&document, &again)?, "{saved}");
+            // It goes with its object.
+            let slot = document.slots().next().ok_or("the object")?;
+            document.remove_subtree(slot, &types, &mut Removed::default())?;
+            assert!(!written(&document)?.contains("# inner"), "{text}");
+        }
+    }
+    Ok(())
+}
+
+/// A kept block of several tables keeps every comment of its file.
+#[test]
+fn a_kept_block_of_several_tables_keeps_its_comments() -> Outcome {
+    let types = types()?;
+    let object = "\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\n";
+    let block = "\n# a\n[object.\"far.module@1\"] # b\nkept = [1,\n# c\n] # d\n\n# e\n[object.\"far.module@1\".sub] # f\n# g\nx = 1 # h\n";
+    let text = format!("{HEADER}{object}{block}");
+    assert_eq!(written(&open(&text, &types)?)?, text);
+    Ok(())
+}
+
+/// Two identities of the shard `shard` of 4.
+fn two_of_shard(shard: u32) -> [StableId; 2] {
+    let mut of_shard = (1..)
+        .map(|rank| StableId::from_parts(9, rank))
+        .filter(|&id| shard_of(id, 4) == shard);
+    core::array::from_fn(|_| of_shard.next().unwrap_or(StableId::from_parts(9, 1)))
+}
+
+/// The text of a shard file is the same whatever the other shards written with it: an object whose
+/// parent is in a clean shard keeps its place in the order of the whole document.
+#[test]
+fn a_shard_written_alone_keeps_the_order_of_the_whole_document() -> Outcome {
+    let types = types()?;
+    let ([first, last], [child, root]) = (two_of_shard(0), two_of_shard(1));
+    // The child sorts after the root by its key, and before it by its parent.
+    let text = format!(
+        "{HEADER}shards = 4\n\n[[object]]\nid = \"{first}\"\norder = \"a\"\n\n[[object]]\nid = \"{child}\"\nparent = \"{first}\"\norder = \"z\"\n\n[[object]]\nid = \"{root}\"\norder = \"b\"\n\n[[object]]\nid = \"{last}\"\norder = \"c\"\n"
+    );
+    let storage = MemoryStorage::new();
+    let header = project_path("scenes/city.scene/scene.toml")?;
+    let mut document = open(&text, &types)?;
+    document.advance_revision();
+    let mut state = SavedState::never_saved(Some(header.clone()));
+    let options = SaveOptions::default;
+    let mut saved =
+        save_all(&mut document, &mut state, options(), &storage, &types)?.ok_or("a first save")?;
+    state.record(&mut saved, &mut document, &types).outcome?;
+    let whole = shard_text(&storage, &header, 1)?;
+    document.advance_revision();
+    let slot = document.find(root).ok_or("the root")?;
+    document.set_name(slot, Some("Named"))?;
+    let saved = save_all(&mut document, &mut state, options(), &storage, &types)?;
+    assert_eq!(saved.ok_or("a save")?.written.files.len(), 1);
+    let named = format!("id = \"{root}\"\n");
+    assert_eq!(
+        shard_text(&storage, &header, 1)?,
+        whole.replace(&named, &format!("{named}name = \"Named\"\n"))
+    );
+    Ok(())
+}
+
+/// A block kept outside any object that comes after another object, or that was read in no shard,
+/// makes the shard it is written in dirty, though no object of it changed.
+#[test]
+fn a_block_that_changes_place_alone_is_written() -> Outcome {
+    let types = types()?;
+    let [first, second] = two_of_shard(1);
+    let block = "\n[[object]]\nid = = MARK\n";
+    let objects = |of_first: &str, of_second: &str| {
+        format!(
+            "[[object]]\nid = \"{first}\"\norder = \"a\"\n{of_first}\n[[object]]\nid = \"{second}\"\norder = \"b\"\n{of_second}"
+        )
+    };
+    let storage = MemoryStorage::new();
+    let header = project_path("scenes/city.scene/scene.toml")?;
+    let head = format!("{HEADER}shards = 4\n");
+    put(&storage, &header, head.as_bytes())?;
+    let (mut document, mut state) = opened(&storage, &header, &types)?;
+    put(
+        &storage,
+        &shard_path(&header, 1, 4)?,
+        objects(block, "").as_bytes(),
+    )?;
+    reload((&mut document, &mut state), &storage, &types)?;
+    // The same scene, its block after the second object: read in shards, then in one text.
+    let other = MemoryStorage::new();
+    put(&other, &header, head.as_bytes())?;
+    put(
+        &other,
+        &shard_path(&header, 1, 4)?,
+        objects("", block).as_bytes(),
+    )?;
+    let (in_shards, _) = read_in_shards(&other, &header, &types)?;
+    let in_one = open(&format!("{head}\n{}", objects(block, "")), &types)?;
+    for (file, expected) in [
+        (in_shards, objects("", block)),
+        (in_one, objects(block, "")),
+    ] {
+        document.advance_revision();
+        document.take_loose_of(&file, &mut t3dd_scene::document::LooseReplaced::default())?;
+        let mut saved = save_all(
+            &mut document,
+            &mut state,
+            SaveOptions::default(),
+            &storage,
+            &types,
+        )?
+        .ok_or("a save")?;
+        state.record(&mut saved, &mut document, &types).outcome?;
+        assert_eq!(shard_text(&storage, &header, 1)?, expected);
+    }
+    // Read in no shard, then gone: its shard file loses it.
+    document.advance_revision();
+    let none = open(&head, &types)?;
+    document.take_loose_of(&none, &mut t3dd_scene::document::LooseReplaced::default())?;
+    save_all(
+        &mut document,
+        &mut state,
+        SaveOptions::default(),
+        &storage,
+        &types,
+    )?
+    .ok_or("a save")?;
+    assert_eq!(shard_text(&storage, &header, 1)?, objects("", ""));
+    Ok(())
+}
+
+/// A file left with no object holds its last comments in its header: taking its header back takes
+/// what ended the objects too, and the comments are there once.
+#[test]
+fn a_return_to_a_file_without_objects_holds_its_last_comments_once() -> Outcome {
+    let types = types()?;
+    let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\n\n# the end\n";
+    let mut document = open(text, &types)?;
+    let slot = document.slots().next().ok_or("the object")?;
+    document.remove_subtree(slot, &types, &mut Removed::default())?;
+    let saved = written(&document)?;
+    assert!(!outside_differs(&document, &open(&saved, &types)?)?);
+    let changed = saved.replace("# the end", "[settings.s1]\nnote = 1\n\n# the end");
+    let file = open(&changed, &types)?;
+    let mut diff = t3dd_scene::document::RevertDiff::default();
+    document.revert_diff(&file, &mut diff)?;
+    if diff.head() {
+        document.take_head_of(&file, &mut t3dd_scene::document::HeadReplaced::default());
+    }
+    if diff.loose() {
+        document.take_loose_of(&file, &mut t3dd_scene::document::LooseReplaced::default())?;
+    }
+    assert_eq!(written(&document)?, changed);
+    Ok(())
+}
+
+/// Objects a person wrote with blanks between the brackets, so that one block holds them all: one
+/// that cannot be read is kept with the comments above it, a table of conflict after it is read.
+#[test]
+fn an_unreadable_object_of_a_block_of_several_keeps_its_comments() -> Outcome {
+    let types = types()?;
+    let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\n\n# MARK1\n[[ object ]]\nid = \"nope MARK2\"\n\n# MARK3\n[[ object ]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\n\n# MARK4\n[[ object ]]\nid = \"nope MARK5\"\n\n[[merge_conflict]]\nkind = \"MARK6\"\n";
+    let document = open(text, &types)?;
+    assert_eq!(
+        (document.slots().count(), document.loose_blocks().count()),
+        (2, 2)
+    );
+    assert_eq!(conflicts(&document)?, 1);
+    let saved = written(&document)?;
+    for rank in 1..=6 {
+        assert_eq!(
+            saved.matches(&format!("MARK{rank}")).count(),
+            1,
+            "{rank}: {saved}"
+        );
+    }
+    let again = open(&saved, &types)?;
+    assert!(!outside_differs(&document, &again)?);
+    assert_eq!(conflicts(&again)?, 1);
+    Ok(())
+}
+
+/// What a person writes with the forms of TOML 1.1, the line breaks of Windows or no last line
+/// break: every comment is written once, and a second writing changes nothing. Fault seen failing:
+/// the comments of a dotted key of the object itself were lost.
+#[test]
+fn every_comment_is_kept_whatever_the_form_of_the_file() -> Outcome {
+    let types = types()?;
+    let object = "\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\n";
+    let tables = [
+        "",
+        "\n[object.\"test.crate@2\"]\n",
+        "\n[object.\"far.module@1\"]\n",
+        "\n[object.\"far.module@1\"]\nk = 1\n\n[object.\"far.module@1\".sub]\n",
+        "\n[object.\"test.lined_crate@1\"]\n",
+        "\n[object.\"test.crate@2\"]\nmore = [1, # more\n2]\n\n[object.\"test.lined_crate@1\"]\n",
+    ];
+    let values = [
+        "tags = [\"a\", # C1\n# C2\n\"b\", # C3\n] # C4\n",
+        // An unknown field inside a known one.
+        "lining = { layers = [1, 2], deep = [1, # C1\n# C2\n2], # C3\n} # C4\n",
+        "lining = { deep = { a = 1, # C1\n# C2\n}, layers = [\n# C3\n1] } # C4\n",
+        "deep = [1, # C1\n# C2\n\n  # C3\n] # C4\n",
+        "deep = { a = 1, # C1\n# C2\n b = [\n# C3\n2],\n} # C4\n",
+        "deep = [[1], # C1\n# C2\n[\n# C3\n[\"object\"]]\n] # C4\n",
+        "deep = \"\"\"\n[[object]]\n# no\n\"\"\" # C1\n# C2\nlast = '''\n[[ 'object' ]]''' # C3\n# C4\n",
+        "# C1\n# C2\ndeep = [\n[[\"object\"]]\n# C3\n]\n\n# C4",
+        // Two fields side by side, each with its comments.
+        "tags = [\"a\", # C1\n# C2\n]\ndeep = [1, # C3\n2] # C4\n",
+        "deep = [1, # C1\n# C2\n2]\ntags = [\"a\", # C3\n] # C4\n",
+        "deep = [1 # C1\n, 2 # C2\n # C3\n] # C4\n",
+        // A dotted key, its table then written on one line.
+        "lining.deep = [1, # C1\n# C2\n2, # C3\n] # C4\n",
+        "deep.a = [1, # C1\n# C2\n 2 # C3\n] # C4\n",
+        "deep.a = [1, # C1\n 2]\n# C2\ndeep.b = [\n# C3\n 2]\n# C4\n",
+    ];
+    let afters = [
+        "",
+        "\n  [[ \"object\" ]] # next\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\n",
+        // The block is read through the tree.
+        "\n[object.\"test.crate@2\".sub]\nz = 1\n",
+        "\n[object.\"test.lined_crate@1\".sub]\nz = 1\n",
+        // Another field follows: it takes none of the comments at the end of a line.
+        "count = 1\n",
+    ];
+    let mut faults = String::new();
+    for table in tables {
+        for value in values {
+            for after in afters {
+                let text = format!("{HEADER}{object}{table}{value}{after}");
+                let cut = text.trim_end().to_owned();
+                for text in [text.clone(), cut, text.replace('\n', "\r\n")] {
+                    let (document, report) =
+                        open_document(&text, &types, &MigrationRegistry::new())?;
+                    let saved = written(&document)?;
+                    let twice = written(&open(&saved, &types)?)?;
+                    let objects = 1 + usize::from(after.contains("[["));
+                    let mut lost = String::new();
+                    for mark in ["# C1", "# C2", "# C3", "# C4"] {
+                        if saved.matches(mark).count() != 1 {
+                            lost.push_str(mark);
+                        }
+                    }
+                    // At the end of the line of the value, as it was written.
+                    let ends_line = |text: &str| {
+                        text.lines().any(|line| {
+                            let line = line.split_once("# C4").map(|(before, _)| before.trim());
+                            line.is_some_and(|line| !line.is_empty() && !line.starts_with("count"))
+                        })
+                    };
+                    if ends_line(&text) && !ends_line(&saved) {
+                        lost.push_str("the end of the line");
+                    }
+                    if document.len() != objects || !lost.is_empty() || twice != saved {
+                        faults.push_str(&format!(
+                            "== {} objects, lost {lost}, stable {}, kept {}\n{text:?}\n-> {saved:?}\n",
+                            document.len(),
+                            twice == saved,
+                            report.kept
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{faults}");
     Ok(())
 }

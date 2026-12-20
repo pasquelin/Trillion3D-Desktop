@@ -715,7 +715,7 @@ impl SaveWork {
             .iter()
             .enumerate()
             .map(|(shard, &members)| ShardStamp {
-                members,
+                members: Some(members),
                 file: if dirty.get(shard).copied().unwrap_or(false) {
                     shards
                         .get(shard)

@@ -8,12 +8,15 @@
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use std::sync::OnceLock;
+
 use t3dd_base::{FieldPath, RawHandle, STABLE_ID_TEXT_BYTES, StableId};
-use t3dd_collections::{BitSet, FastMap};
+use t3dd_collections::{BitSet, FastMap, FastSet};
 use t3dd_command::Revision;
 use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes};
 use t3dd_reflect::Reflect;
 
+use crate::document::error::DocumentError;
 use crate::document::referrers::Referrers;
 use crate::document::snapshot::{ChangeWatch, IdPlace, MigratedOrigins};
 use crate::document::walk::renumber_held;
@@ -54,7 +57,7 @@ pub(crate) mod flag {
     pub(crate) const RETIRED: u32 = 1 << 3;
     /// The texts of its kept blocks, unknown fields and comments may be shared with a copy,
     /// or with its source: they live while the other does, and are no dead room when it goes.
-    /// Set by a copy that shares them, cleared by the compaction, which gives each its own.
+    /// Set by a copy that shares them, cleared by a compaction that finds no text shared.
     pub(crate) const SHARED_TEXTS: u32 = 1 << 4;
     /// Its name may be shared with a copy, or with its source, the same way. Cleared too when
     /// it takes a new name.
@@ -62,7 +65,7 @@ pub(crate) mod flag {
     /// Its order key may be shared with a copy, or with its source (the copy of an object
     /// under a source keeps its key), the same way. Cleared too when it takes a new key.
     pub(crate) const SHARED_ORDER: u32 = 1 << 6;
-    /// Every mark of a shared text: what the compaction clears.
+    /// Every mark of a shared text: what a compaction that finds none clears.
     pub(crate) const SHARED: u32 = SHARED_TEXTS | SHARED_NAME | SHARED_ORDER;
 }
 
@@ -175,11 +178,90 @@ pub(crate) struct LooseBlock {
     pub(crate) block: KeptEntry,
     /// The object before it in the file; `None` before every object.
     pub(crate) after: Option<StableId>,
+    /// Among the objects of the identity `after` — a file may hold one twice —, the rank of
+    /// the one it followed, in the order of the records.
+    pub(crate) twin: u32,
+    /// How many times another object took the identity `after` since the one it followed went
+    /// away: past 0, it follows no object of that identity.
+    pub(crate) past: u32,
+    /// The shard file it was read from, where it stays; `NONE` for the file of the document.
+    pub(crate) shard: u32,
 }
+
+impl LooseBlock {
+    /// Follows a change of identities: the object of the identity `after` now has `moved`
+    /// (`None`: it keeps it, or is gone), and another object took `after` (`taken`). The change
+    /// the other way round gives back what it was.
+    pub(crate) fn follow(&mut self, moved: Option<StableId>, taken: bool) {
+        if self.past == 0
+            && let Some(to) = moved
+        {
+            self.after = Some(to);
+            return;
+        }
+        self.past = self
+            .past
+            .saturating_sub(u32::from(moved.is_some()))
+            .saturating_add(u32::from(taken));
+    }
+}
+
+/// A comment that ends a file.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TailComment {
+    pub(crate) text: TextRange,
+    /// The shard file it ends; `NONE` for the file of the document.
+    pub(crate) shard: u32,
+}
+
+/// Who holds a key of source, by the hash of its text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeyHolder {
+    /// The record of the one object that holds it (or held it, when it was removed since).
+    One(u32),
+    /// Several objects, or two keys of one hash: a walk of the auxiliary records finds them.
+    Several,
+}
+
+/// The hash a key of source is held under.
+pub(crate) fn source_key_hash(key: &str) -> u64 {
+    use core::hash::BuildHasher;
+    t3dd_collections::FastHash::default().hash_one(key)
+}
+
+/// The range of a text of `len` bytes added after `held` bytes: `None` when it would end past
+/// the 32-bit offsets of the texts.
+pub(crate) fn range_after(held: usize, len: usize) -> Option<TextRange> {
+    let end = held.checked_add(len)?;
+    u32::try_from(end).ok()?;
+    Some(TextRange {
+        start: u32::try_from(held).ok()?,
+        len: u32::try_from(len).ok()?,
+    })
+}
+
+/// Fixed (structure): how many times more room than entries a map of the work keeps when it
+/// is emptied: past it, the room of one large change is given back, so that each small change
+/// after it empties a small map, not the room of the large one.
+const MAP_ROOM_KEPT: usize = 8;
+
+/// Empties `map`, its room kept for the next change of the same size. A map that holds far
+/// fewer entries than its room — a large change came before a small one — is made again to
+/// the size of the small one: emptying costs its room, not its entries.
+pub(crate) fn empty_map<K: Eq + core::hash::Hash, V>(map: &mut FastMap<K, V>) {
+    let len = map.len();
+    map.clear();
+    if len > 0 && map.capacity() > len.saturating_mul(MAP_ROOM_KEPT) {
+        map.shrink_to(len);
+    }
+}
+
+/// The holders of each text a copy shares with its source, by its range (start, length).
+pub(crate) type SharedTexts = FastMap<(u32, u32), u32>;
 
 /// The room of the buffers no live object uses any more, by buffer: what the compaction
 /// gives back once it passes the room in use.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Waste {
     pub(crate) texts: usize,
     pub(crate) links: usize,
@@ -191,9 +273,64 @@ pub(crate) struct Waste {
     /// The bytes of the text of the syntax no entry holds any more: the values a path hint
     /// replaced, weighed against the length of that text.
     pub(crate) syntax_text: usize,
-    /// Whether a copy shares texts with its source: the texts are then compacted at a save
-    /// even without a dead room counted.
-    pub(crate) shared: bool,
+    /// The holders of each shared text: it dies with the last of them. Their compaction moves
+    /// the text and keeps its holders.
+    pub(crate) holders: SharedTexts,
+    /// The bytes these shared texts take more once each holder has its own.
+    pub(crate) repeated: usize,
+}
+
+impl Waste {
+    /// No room counted dead, no text shared: the capacity of its map kept.
+    pub(crate) fn forget(&mut self) {
+        let mut holders = core::mem::take(&mut self.holders);
+        empty_map(&mut holders);
+        *self = Self {
+            holders,
+            ..Self::default()
+        };
+    }
+
+    /// Notes one more holder of the text `range`, now shared: its source and its copy at the
+    /// first copy.
+    pub(crate) fn hold(&mut self, range: TextRange) {
+        if range.len > 0 {
+            let holders = self.holders.entry((range.start, range.len)).or_insert(1);
+            *holders = holders.saturating_add(1);
+            self.repeated = self.repeated.saturating_add(range.len as usize);
+        }
+    }
+
+    /// Takes the shared texts as a compaction `placed` them: where each went, and its holders.
+    pub(crate) fn share_again(&mut self, placed: &FastMap<(u32, u32), (TextRange, u32)>) {
+        empty_map(&mut self.holders);
+        self.repeated = 0;
+        for &(range, holders) in placed.values() {
+            let more = holders.saturating_sub(1);
+            if more > 0 {
+                self.holders.insert((range.start, range.len), holders);
+                let bytes = (range.len as usize).saturating_mul(more as usize);
+                self.repeated = self.repeated.saturating_add(bytes);
+            }
+        }
+    }
+
+    /// Counts the text `range` one holder lets go: dead when it held it alone — the text is
+    /// not `shared`, or that holder is the last of its holders.
+    pub(crate) fn let_go(&mut self, shared: bool, range: TextRange) {
+        if shared
+            && range.len > 0
+            && let Some(holders) = self.holders.get_mut(&(range.start, range.len))
+        {
+            *holders = holders.saturating_sub(1);
+            if *holders > 0 {
+                self.repeated = self.repeated.saturating_sub(range.len as usize);
+                return;
+            }
+            self.holders.remove(&(range.start, range.len));
+        }
+        self.texts += range.len as usize;
+    }
 }
 
 /// The buffers of the changes and the lookups of a document, their capacity kept from one to
@@ -250,6 +387,8 @@ pub(crate) struct Work {
     pub(crate) id_places: Vec<IdPlace>,
     /// The buffers of the last compaction, kept for the next one.
     pub(crate) spare_texts: String,
+    /// Where the last compaction of the texts put each shared one, and its holders there.
+    pub(crate) placed_texts: FastMap<(u32, u32), (TextRange, u32)>,
     pub(crate) spare_links: Vec<Link>,
     pub(crate) spare_aux: Vec<ObjectAux>,
     pub(crate) spare_kept: Vec<KeptEntry>,
@@ -308,7 +447,7 @@ const REFERENCE_GENERATION: NonZeroU32 = NonZeroU32::MIN;
 impl References {
     pub(crate) fn clear(&mut self) {
         self.ids.clear();
-        self.numbers.clear();
+        empty_map(&mut self.numbers);
     }
 
     /// The reference to `id`, numbered at its first use.
@@ -389,6 +528,10 @@ pub struct Document {
     pub(crate) free: Vec<u32>,
     /// Identity to record; the first of two objects of the same identity.
     pub(crate) index: FastMap<StableId, u32>,
+    /// The object that holds each key of source, by the hash of its text: what
+    /// `find_source_key` reads. Filled as keys are given; an entry of an object removed stays
+    /// until the texts are compacted, and each lookup checks the key it finds.
+    pub(crate) source_keys: OnceLock<FastMap<u64, KeyHolder>>,
     pub(crate) first_root: u32,
     pub(crate) links: Vec<Link>,
     /// By the number of the type (`ComponentKey::raw`).
@@ -403,8 +546,11 @@ pub struct Document {
     pub(crate) syntax: SourceTree,
     /// Blocks kept outside any object: an object whose keys cannot be read.
     pub(crate) loose: Vec<LooseBlock>,
-    /// The comments that end the file.
-    pub(crate) tail: Vec<TextRange>,
+    /// The comments that end the file, or a shard file.
+    pub(crate) tail: Vec<TailComment>,
+    /// The shard files (`NONE`: the file of the document) whose objects or tables the reading
+    /// found in another file than theirs: no save may hold them written already.
+    pub(crate) misplaced: FastSet<u32>,
     pub(crate) references: References,
     /// For each identity a value names, the values that name it.
     pub(crate) referrers: Referrers,
@@ -448,6 +594,7 @@ impl Document {
             records: Vec::new(),
             free: Vec::new(),
             index: FastMap::default(),
+            source_keys: OnceLock::new(),
             first_root: NONE,
             links: Vec::new(),
             columns: Vec::new(),
@@ -459,6 +606,7 @@ impl Document {
             syntax: SourceTree::new(),
             loose: Vec::new(),
             tail: Vec::new(),
+            misplaced: FastSet::default(),
             references: References::default(),
             referrers: Referrers::default(),
             revision: FIRST_REVISION,
@@ -488,6 +636,7 @@ impl Document {
         self.records.clear();
         self.free.clear();
         self.index.clear();
+        self.source_keys = OnceLock::new();
         self.first_root = NONE;
         self.links.clear();
         self.columns.clear();
@@ -502,11 +651,12 @@ impl Document {
         self.syntax.clear();
         self.loose.clear();
         self.tail.clear();
+        self.misplaced.clear();
         self.references.clear();
         self.referrers.clear();
         self.revision = FIRST_REVISION;
         self.origins.clear();
-        self.waste = Waste::default();
+        self.waste.forget();
         self.work.renewed.clear();
         self.work.renewed_text.clear();
         self.watch = ChangeWatch::default();
@@ -678,9 +828,61 @@ impl Document {
 
     /// The key of `slot` in its file of origin.
     pub fn source_key(&self, slot: ObjectSlot) -> Option<&str> {
-        let record = self.record(slot)?;
+        self.source_key_at(self.at(slot)?)
+    }
+
+    /// The key of source of the live record `at`.
+    pub(crate) fn source_key_at(&self, at: u32) -> Option<&str> {
+        let record = self
+            .records
+            .get(at as usize)
+            .filter(|r| r.has(flag::LIVE))?;
         let key = self.aux_of(record)?.source_key?;
         Some(self.text(key))
+    }
+
+    /// Records that the live record `at` holds its key of source: `find_source_key` finds it
+    /// in one lookup. A second holder of the same hash marks the hash as held by several.
+    pub(crate) fn hold_source_key(&mut self, at: u32) {
+        // Before the first search, nothing is held: the search reads every key then.
+        if let Some(mut holders) = self.source_keys.take() {
+            self.hold_source_key_in(&mut holders, at);
+            self.source_keys = OnceLock::from(holders);
+        }
+    }
+
+    /// Records in `holders` that the live record `at` holds its key of source.
+    fn hold_source_key_in(&self, holders: &mut FastMap<u64, KeyHolder>, at: u32) {
+        let Some(key) = self.source_key_at(at) else {
+            return;
+        };
+        let hash = source_key_hash(key);
+        let holder = match holders.get(&hash).copied() {
+            None => KeyHolder::One(at),
+            Some(KeyHolder::One(other))
+                if other != at
+                    && self
+                        .source_key_at(other)
+                        .is_some_and(|held| source_key_hash(held) == hash) =>
+            {
+                KeyHolder::Several
+            }
+            Some(KeyHolder::One(_)) => KeyHolder::One(at),
+            Some(KeyHolder::Several) => KeyHolder::Several,
+        };
+        holders.insert(hash, holder);
+    }
+
+    /// The holders of the keys of source, made from the live objects at the first search.
+    pub(crate) fn source_key_holders(&self) -> &FastMap<u64, KeyHolder> {
+        self.source_keys.get_or_init(|| {
+            let mut holders = FastMap::default();
+            // An entry without an object holds nothing.
+            for aux in self.aux.iter().filter(|aux| aux.owner != NONE) {
+                self.hold_source_key_in(&mut holders, aux.owner);
+            }
+            holders
+        })
     }
 
     // ---- components ----
@@ -761,13 +963,47 @@ impl Document {
         text_in(&self.texts, range)
     }
 
-    pub(crate) fn store_text(&mut self, text: &str) -> TextRange {
-        let start = t3dd_base::saturated_u32(self.texts.len());
-        self.texts.push_str(text);
-        TextRange {
-            start,
-            len: t3dd_base::saturated_u32(text.len()),
+    /// Refuses (`TextsFull`) `len` bytes more of texts when they would end past their 32-bit
+    /// offsets: a change that stores several texts checks them all before the first. The dead
+    /// room of the texts is given back before a refusal. They must hold too once each object has
+    /// its own texts: what a save writes. The ranges held before the call are no longer valid.
+    pub(crate) fn texts_fit(&mut self, len: usize) -> Result<(), DocumentError> {
+        self.texts_fit_in(len, u32::MAX as usize)
+    }
+
+    /// The work of `texts_fit`, the texts holding `most` bytes.
+    pub(crate) fn texts_fit_in(&mut self, len: usize, most: usize) -> Result<(), DocumentError> {
+        let holds = |held: usize| held.checked_add(len).is_some_and(|end| end <= most);
+        // Counted as the texts are shared and let go; read from every text only past the bound.
+        let Waste {
+            texts: dead,
+            repeated,
+            ..
+        } = self.waste;
+        let apart = self
+            .texts
+            .len()
+            .saturating_sub(dead)
+            .saturating_add(repeated);
+        if !holds(apart) && !holds(self.texts_apart()) {
+            return Err(DocumentError::TextsFull);
         }
+        if !holds(self.texts.len()) && dead > 0 {
+            self.compact_texts();
+        }
+        if holds(self.texts.len()) {
+            Ok(())
+        } else {
+            Err(DocumentError::TextsFull)
+        }
+    }
+
+    /// Adds `text` to the texts of the document; its range. Refused (`TextsFull`) when the
+    /// texts would end past their 32-bit offsets: nothing is added.
+    pub(crate) fn store_text(&mut self, text: &str) -> Result<TextRange, DocumentError> {
+        let range = range_after(self.texts.len(), text.len()).ok_or(DocumentError::TextsFull)?;
+        self.texts.push_str(text);
+        Ok(range)
     }
 
     pub(crate) fn links_of(&self, record: &ObjectRecord) -> &[Link] {

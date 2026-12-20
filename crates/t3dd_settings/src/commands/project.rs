@@ -15,8 +15,8 @@ use crate::commands::edit::{
     AuthorTarget, AuthorWork, FileChange, FileWork, all_projects_place, name_key, storage_path,
 };
 use crate::commands::forms::{
-    ConditionArg, FactArg, MatchClearArgs, MatchSetArgs, NamedValue, NamesArgs, OrderArgs,
-    PlatformArgs, PlatformClearArgs, PlatformCreateArgs, PlatformSetArgs, ProfileArgs,
+    ConditionArg, FactArg, LimitArg, MatchClearArgs, MatchSetArgs, NamedValue, NamesArgs,
+    OrderArgs, PlatformArgs, PlatformClearArgs, PlatformCreateArgs, PlatformSetArgs, ProfileArgs,
     ProfileClearArgs, ProfileWriteArgs, ProjectSetArgs, SaveArgs, SaveTarget,
 };
 use crate::commands::observe::{Aim, key_named};
@@ -435,12 +435,31 @@ fn limit_value(
         name,
         text,
     )? {
-        EntryValue::Value(value) if value.as_float().is_some() => Ok(Some(value)),
+        // Any number, an integer past 2⁵³ too: the limits compare exactly.
+        EntryValue::Value(
+            value @ (SettingValue::Float(_) | SettingValue::Signed(_) | SettingValue::Unsigned(_)),
+        ) => Ok(Some(value)),
         _ => Err(failure(
             codes::WRONG_TYPE,
             format!("{name}: a limit is a number, never `auto`"),
         )),
     }
+}
+
+/// The two ends of the limit `limit` of `name`, refused when they cross.
+fn limit_values(
+    registry: &SettingsRegistry,
+    name: &str,
+    limit: &LimitArg,
+) -> Result<(Option<SettingValue>, Option<SettingValue>), CommandError> {
+    let min = limit_value(registry, name, limit.min.as_deref())?;
+    let max = limit_value(registry, name, limit.max.as_deref())?;
+    if let (Some(least), Some(greatest)) = (&min, &max)
+        && least.compare_number(greatest) == Some(core::cmp::Ordering::Greater)
+    {
+        return Err(crossed_bounds(name, "a limit"));
+    }
+    Ok((min, max))
 }
 
 /// `setting.platform.set`: a value, or a limit of the device, of a platform file.
@@ -472,15 +491,7 @@ pub(crate) fn platform_set(
         // The checks of a value first: the source of a platform admits it, the build does
         // not fix it, the game is not shipped for a setting of the author.
         let key = writable_key(registry, &args.name, Source::Platform)?;
-        let min = limit_value(registry, &args.name, limit.min.as_deref())?;
-        let max = limit_value(registry, &args.name, limit.max.as_deref())?;
-        if let (Some(least), Some(greatest)) = (
-            min.as_ref().and_then(SettingValue::as_float),
-            max.as_ref().and_then(SettingValue::as_float),
-        ) && least > greatest
-        {
-            return Err(crossed_bounds(&args.name, "a limit"));
-        }
+        let (min, max) = limit_values(registry, &args.name, limit)?;
         change.push(FileEdit::SetLimit { key, min, max });
     }
     if change.is_empty() {
@@ -490,11 +501,8 @@ pub(crate) fn platform_set(
         ));
     }
     let file = platform_file(registry, platform, edits(change, false))?;
-    // A platform whose conditions do not hold on this machine fills no place: nothing to say.
-    let aim = registry
-        .posed_in(Source::Platform, Some(platform))
-        .map_or(Aim::Unplaced, Aim::Direct);
-    Ok(AuthorWork::new(service, vec![file]).writes(written, aim))
+    // Placed when the write ends: a platform whose conditions do not hold then fills no place.
+    Ok(AuthorWork::new(service, vec![file]).writes(written, Aim::Platform(platform)))
 }
 
 /// `setting.platform.clear`: values and limits removed from a platform file.
@@ -525,11 +533,8 @@ pub(crate) fn platform_clear(
     change.extend(limits.into_iter().map(|key| FileEdit::RemoveLimit { key }));
     let held = held_in(snapshot, &keys);
     let file = platform_file(registry, platform, edits(change, false))?;
-    // A platform whose conditions do not hold on this machine fills no place: nothing to say.
-    let aim = registry
-        .posed_in(Source::Platform, Some(platform))
-        .map_or(Aim::Unplaced, Aim::Cleared);
-    Ok(AuthorWork::new(service, vec![file]).writes(held, aim))
+    // Placed when the write ends: a platform whose conditions do not hold then fills no place.
+    Ok(AuthorWork::new(service, vec![file]).writes(held, Aim::PlatformCleared(platform)))
 }
 
 /// A condition on a fact, as a call gives it: the fact must be known.
@@ -1409,10 +1414,109 @@ pub(crate) fn save_to_file(
         (None, Some(place)) => all_projects_file(registry, place, change),
         (None, None) => project_file(registry, values(change, true))?,
     };
-    let aim = registry
-        .posed_in(source, platform)
-        .map_or(Aim::Unplaced, Aim::Direct);
+    let aim = match platform {
+        Some(platform) => Aim::Platform(platform),
+        None => registry
+            .posed_in(source, None)
+            .map_or(Aim::Unplaced, Aim::Direct),
+    };
     Ok(AuthorWork::new(service, vec![file])
         .writes(keys, aim)
         .then_clear_session(moved))
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::HostKind;
+    use t3dd_reflect::Reflect;
+
+    use super::limit_values;
+    use crate::commands::forms::LimitArg;
+    use crate::test_support::frozen_sets;
+    use crate::{SettingValue, Settings};
+
+    /// A number that takes every integer of 64 bits.
+    #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+    #[reflect(name = "wide.settings", version = 1, default)]
+    #[settings(domain = "wide", group = none)]
+    struct WideSettings {
+        /// The number.
+        #[reflect(range(0..=18_446_744_073_709_551_615), unit = "none")]
+        #[setting(default = 1, machine = none, origin = "reasoning: a test",
+                  sources = "project, platform", writer = author)]
+        size: u64,
+    }
+
+    /// Past 2⁵³ the two ends are compared exactly. Fault seen failing: read as floats, such an
+    /// end had no value, and was refused as no number.
+    #[test]
+    fn the_ends_of_a_limit_past_the_exact_floats_are_compared_exactly() {
+        let registry = frozen_sets(HostKind::Game, &[("wide", WideSettings::DECL)]);
+        let limit = |min: u64, max: u64| LimitArg {
+            min: Some(min.to_string()),
+            max: Some(max.to_string()),
+        };
+        let (low, high) = ((1_u64 << 53) + 1, (1_u64 << 53) + 2);
+        assert_eq!(
+            limit_values(&registry, "wide.size", &limit(low, high)),
+            Ok((
+                Some(SettingValue::Unsigned(low)),
+                Some(SettingValue::Unsigned(high))
+            ))
+        );
+        assert!(limit_values(&registry, "wide.size", &limit(high, low)).is_err());
+    }
+
+    /// Every integer of 64 bits comes back exactly from a file of the player, written by the
+    /// engine or as a number by hand.
+    #[test]
+    fn an_integer_past_the_exact_floats_comes_back_from_a_file_of_the_player() {
+        use crate::file::{FileLimits, KeptEntries, write_player_file};
+        use crate::source::{EntryValue, FileLayer, FileOrigin, SourceEntry, SourceSnapshot};
+
+        let registry = frozen_sets(HostKind::Game, &[("wide", WideSettings::DECL)]);
+        let index = registry.decl_index();
+        let key = crate::test_support::setting_key(index, "wide.size");
+        let edge = 1_u64 << 53;
+        for value in [edge - 1, edge, edge + 1, i64::MAX.unsigned_abs(), u64::MAX] {
+            let origin = || FileOrigin {
+                layer: FileLayer::Project,
+                path: Box::from("project:settings.json"),
+                content: t3dd_collections::ContentHash::of(b""),
+            };
+            let read = |text: &str| {
+                let (file, _) = crate::file::parse_player_file(
+                    text,
+                    origin(),
+                    index,
+                    registry.registry_settings(),
+                    &FileLimits::default(),
+                );
+                assert!(file.errors.is_empty(), "{text}: {:?}", file.errors);
+                file.values
+                    .into_iter()
+                    .map(|entry| entry.value)
+                    .collect::<Vec<_>>()
+            };
+            let held = vec![EntryValue::Value(SettingValue::Unsigned(value))];
+            let snapshot = SourceSnapshot {
+                values: vec![(
+                    key,
+                    SourceEntry {
+                        value: held[0].clone(),
+                        origin: crate::source::ValueOrigin::Code,
+                    },
+                )],
+                ..SourceSnapshot::default()
+            };
+            let mut text = String::new();
+            let written =
+                write_player_file(index, &snapshot, &KeptEntries::default(), "", &mut text);
+            assert!(written.is_ok(), "{written:?}");
+            assert_eq!(read(&text), held, "{text}");
+            let by_hand =
+                format!("{{\"format\":\"t3dd.settings.v1\",\"values\":{{\"wide.size\":{value}}}}}");
+            assert_eq!(read(&by_hand), held, "{by_hand}");
+        }
+    }
 }

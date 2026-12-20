@@ -19,6 +19,7 @@
 use serde_json::{Map, Value, json};
 use t3dd_collections::ContentHash;
 use t3dd_command::{SCHEMA_DIALECT, SchemaStyle, VALUE_KIND_MARK, schema_of};
+use t3dd_reflect::NumericRange;
 
 use crate::commands::answer::{
     BUILD_TEXT, NAME_KEY_TEXT, NEXT_STEP_TEXT, RELOAD_OF, RESTART_TEXT, reload_effect_text,
@@ -30,6 +31,7 @@ use crate::decl::{
 };
 use crate::file::{AUTO, FORMAT, KeptEntries, SELECT, VALUES, write_player_file};
 use crate::index::{DeclIndex, SettingKey};
+use crate::own::RegistrySettings;
 use crate::registry::SettingsRegistry;
 use crate::registry::kind::{ScalarKind, Shape};
 use crate::source::{EntryValue, SourceEntry, SourceSnapshot, ValueOrigin};
@@ -346,8 +348,7 @@ fn schema_document(
     full: bool,
 ) -> Value {
     let index = registry.decl_index();
-    let own = registry.registry_settings();
-    let caps = (own.max_text_bytes, own.max_list_items);
+    let caps = Caps::declared(registry);
     // The schema of each set, written once by the writer of the commands.
     let set_schemas: Vec<Value> = registry
         .sets
@@ -377,7 +378,7 @@ fn schema_document(
             schema = item;
         }
         refine(&mut schema, info.kind.scalar);
-        cap(&mut schema, caps);
+        caps.bound(&mut schema, info.kind.shape == Shape::List);
         // A derived default admits `"auto"`; the description and the annotations go on the
         // whole.
         if decl.default.is_derived() {
@@ -458,7 +459,7 @@ fn schema_document(
             "profiles": {"type": "object", "properties": profiles, "additionalProperties": false},
             "platforms": {
                 "type": "object",
-                "properties": {"order": {"type": "array", "items": {"type": "string"}}},
+                "properties": {"order": {"type": "array", "items": {"type": "string", "pattern": name_key_pattern()}}},
                 "additionalProperties": false
             },
             "match": {"type": "object"},
@@ -498,36 +499,89 @@ fn keep_texts(from: &Value, into: &mut Value) {
     }
 }
 
+/// The bounds a cap of the registry can take, as its setting declares them.
+#[derive(Clone, Copy)]
+struct Cap {
+    setting: &'static str,
+    least: u64,
+    most: u64,
+}
+
+impl Cap {
+    /// The cap the setting `named` gives, read from its declaration.
+    fn declared(registry: &SettingsRegistry, named: Option<&'static SettingDecl>) -> Option<Self> {
+        let decl = named?;
+        let crate::index::Lookup::Found { key, .. } = registry.decl_index().lookup(decl.name)
+        else {
+            return None;
+        };
+        match registry.info(key)?.leaf.range {
+            Some(NumericRange::Unsigned { min, max }) => Some(Self {
+                setting: decl.name,
+                least: min,
+                most: max,
+            }),
+            _ => None,
+        }
+    }
+}
+
 /// The caps every text and list of the registry obeys (`setting.max_text_bytes`,
-/// `setting.max_list_items`, as frozen), on every text and list of `schema` that does not
-/// say a tighter bound. What stays unsaid: the cap of a text counts bytes, `maxLength`
-/// counts characters, so a text of characters of several bytes may pass the schema and be
-/// refused.
-fn cap(schema: &mut Value, (text, items): (u32, u32)) {
-    match schema {
-        Value::Object(map) => {
-            let bound = match map.get("type").and_then(Value::as_str) {
-                Some("string") => Some(("maxLength", text)),
-                Some("array") => Some(("maxItems", items)),
-                _ => None,
-            };
-            if let Some((key, most)) = bound {
-                let tighter = map
-                    .get(key)
-                    .and_then(Value::as_u64)
-                    .map_or(u64::from(most), |own| own.min(u64::from(most)));
-                map.insert(key.to_owned(), Value::from(tighter));
-            }
-            for value in map.values_mut() {
-                cap(value, (text, items));
-            }
+/// `setting.max_list_items`): the most each can be raised to, never its value in force, which
+/// changes after the freeze. The registry refuses what is past the value in force.
+struct Caps {
+    text: Option<Cap>,
+    items: Option<Cap>,
+}
+
+impl Caps {
+    fn declared(registry: &SettingsRegistry) -> Self {
+        Self {
+            text: Cap::declared(registry, RegistrySettings::MAX_TEXT_BYTES.decl()),
+            items: Cap::declared(registry, RegistrySettings::MAX_LIST_ITEMS.decl()),
         }
-        Value::Array(values) => {
-            for value in values {
-                cap(value, (text, items));
+    }
+
+    /// Writes the most each cap admits on every text of `schema`, and on its array when it is
+    /// the schema of a list (`list`), where no tighter bound is declared; and names the setting
+    /// of the cap wherever the cap may be under the bound (`schema_words::CAPPED_BY`). Only a
+    /// list is capped, as the registry caps it: a vector is an array of the schema too, its
+    /// length fixed by its type. What stays unsaid: the cap of a text counts bytes, `maxLength`
+    /// counts characters, so a text of characters of several bytes may pass the schema and be
+    /// refused.
+    fn bound(&self, schema: &mut Value, list: bool) {
+        match schema {
+            Value::Object(map) => {
+                let bound = match map.get("type").and_then(Value::as_str) {
+                    Some("string") => self.text.map(|cap| ("maxLength", cap)),
+                    Some("array") if list => self.items.map(|cap| ("maxItems", cap)),
+                    _ => None,
+                };
+                if let Some((key, cap)) = bound {
+                    let most = map
+                        .get(key)
+                        .and_then(Value::as_u64)
+                        .map_or(cap.most, |declared| declared.min(cap.most));
+                    map.insert(key.to_owned(), Value::from(most));
+                    // The names of a choice are fixed: no length to bound.
+                    if most > cap.least && !map.contains_key("enum") {
+                        map.insert(schema_words::CAPPED_BY.to_owned(), Value::from(cap.setting));
+                    }
+                }
+                // The list itself is capped, never what it holds; a choice of forms (`anyOf`)
+                // keeps the list at its level.
+                for (key, value) in map.iter_mut() {
+                    let level = list && matches!(key.as_str(), "anyOf" | "oneOf");
+                    self.bound(value, level);
+                }
             }
+            Value::Array(values) => {
+                for value in values {
+                    self.bound(value, list);
+                }
+            }
+            _ => {}
         }
-        _ => {}
     }
 }
 
@@ -768,6 +822,10 @@ pub(crate) mod schema_words {
     /// The key of the unit of a value (kept from the form the schema of the commands writes).
     pub const UNIT: &str = "x-t3dd-unit";
 
+    /// The key of the setting that caps a text or a list: the bound written beside it is the
+    /// most this setting can be raised to; the registry refuses what is past its value in force.
+    pub const CAPPED_BY: &str = "x-t3dd-capped-by";
+
     /// The key of the format of the document.
     pub const FORMAT: &str = "x-t3dd-format";
 
@@ -899,10 +957,12 @@ fn profile_schemas(
     for &(selector, selects) in selectors {
         let selector_name = index.name(selector);
         let mut members = Map::new();
-        members.insert("extends".to_owned(), json!({"type": "string"}));
+        // The names of profiles are keys of the engine: their grammar and their length.
+        let profile_name = json!({"type": "string", "pattern": name_key_pattern()});
+        members.insert("extends".to_owned(), profile_name.clone());
         members.insert(
             "after".to_owned(),
-            json!({"type": "array", "items": {"type": "string"}}),
+            json!({"type": "array", "items": profile_name}),
         );
         for key in (0..registry.len()).filter_map(crate::registry::key_at) {
             let Some(info) = registry.info(key) else {
@@ -955,18 +1015,41 @@ fn pointer_escaped(name: &str) -> String {
     name.replace('~', "~0").replace('/', "~1")
 }
 
+/// Fixed (text): the abbreviations of English that a word always follows, so that their full
+/// stop never ends a sentence; one of single letters (`e.g.`, `i.e.`) is told by its form.
+const ABBREVIATIONS: &[&str] = &["vs", "cf", "approx", "resp"];
+/// Fixed (text): the abbreviation that may end a sentence: a capital after it begins the next.
+const AND_OTHERS: &str = "etc";
+
 /// The first sentence of a documentation: up to its first full stop followed by the end, or
-/// by spaces and a capital (an abbreviation, `e.g.`, goes on), or the whole text without one,
+/// by a space and anything (a capital, a digit, code, a lowercase word) that does not follow an
+/// abbreviation (`e.g.`; `etc.` before anything but a capital); or the whole text without one,
 /// its spaces folded.
 pub(crate) fn first_sentence(doc: &str) -> String {
     let doc = doc.trim();
     let mut end = doc.len();
     for (at, _) in doc.match_indices('.') {
         let rest = &doc[at + 1..];
-        let after = rest.trim_start();
-        let ends = rest.is_empty()
-            || (after.len() < rest.len() && after.chars().next().is_some_and(char::is_uppercase));
-        if ends {
+        let spaced = rest.starts_with(char::is_whitespace);
+        // The word the stop ends, from the last space before it.
+        let word = doc[..at]
+            .rsplit(char::is_whitespace)
+            .next()
+            .unwrap_or_default()
+            .trim_start_matches(|c: char| !c.is_alphanumeric());
+        // Letters each with its stop, `e.g`: a version (`1.5`) or a file name is a word.
+        let lettered = word.contains('.')
+            && word.split('.').all(|part| {
+                let mut letters = part.chars();
+                letters.next().is_some_and(char::is_alphabetic) && letters.next().is_none()
+            });
+        let abbreviation = lettered
+            || ABBREVIATIONS
+                .iter()
+                .any(|known| word.eq_ignore_ascii_case(known))
+            || (word.eq_ignore_ascii_case(AND_OTHERS)
+                && !rest.trim_start().starts_with(char::is_uppercase));
+        if rest.is_empty() || (spaced && !abbreviation) {
             end = at + 1;
             break;
         }
@@ -1104,9 +1187,13 @@ fn type_text(schema: &Value) -> String {
         (Some(min), Some(max)) => format!(", {min} to {max} characters"),
         _ => String::new(),
     };
+    let capped = match schema.get(schema_words::CAPPED_BY).and_then(Value::as_str) {
+        Some(setting) => format!(", at most `{setting}`"),
+        None => String::new(),
+    };
     match kind {
         "array" => format!(
-            "list of {}",
+            "list of {}{capped}",
             schema
                 .get("items")
                 .map_or_else(|| String::from("values"), type_text)
@@ -1119,7 +1206,7 @@ fn type_text(schema: &Value) -> String {
         {
             String::from(NAME_KEY_TEXT)
         }
-        "string" => format!("text{length}"),
+        "string" => format!("text{length}{capped}"),
         other => format!("{other}{bounds}"),
     }
 }
@@ -1202,12 +1289,26 @@ fn without_work(text: &str) -> Option<String> {
     (!kept.is_empty() && !names_work(&kept)).then_some(kept)
 }
 
-/// Whether `text` names a document of work: a path of the repository or of a file.
+/// Whether `text` names a document of work: a path of the repository (under `docs/` or
+/// `bench/`) or of a file (its last segment has an extension of letters). A web address, a
+/// ratio (`1/2.2`) or a word that only begins as a folder does (`docstring/x`) is none.
 fn names_work(text: &str) -> bool {
     text.split_whitespace().any(|word| {
         let word = word.trim_matches(|letter: char| !letter.is_alphanumeric());
-        word.contains('/')
-            && (word.starts_with("docs") || word.starts_with("bench") || word.contains('.'))
+        if !word.contains('/') || word.contains("://") {
+            return false;
+        }
+        let in_repository = matches!(word.split('/').next(), Some("docs" | "bench"));
+        let file = word
+            .rsplit('/')
+            .next()
+            .and_then(|last| last.rsplit_once('.'))
+            .is_some_and(|(stem, extension)| {
+                !stem.is_empty()
+                    && !extension.is_empty()
+                    && extension.chars().all(|letter| letter.is_ascii_alphabetic())
+            });
+        in_repository || file
     })
 }
 
@@ -1259,8 +1360,96 @@ fn effect_text(value: Option<&Value>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{effect_text, takes_effect};
+    use super::{Cap, Caps, effect_text, first_sentence, names_work, schema_words, takes_effect};
     use crate::decl::{ReloadTarget, TakesEffect};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn a_document_of_work_is_a_path_not_an_address_nor_a_ratio() {
+        for (text, work) in [
+            ("see docs/specs/reglages.md", true),
+            ("bench/settings", true),
+            ("src/registry/engine.rs", true),
+            ("https://example.org/page.html", false),
+            ("a gamma of 1/2.2", false),
+            ("docstring/x", false),
+            ("a measure, no path", false),
+        ] {
+            assert_eq!(names_work(text), work, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_first_sentence_ends_where_a_sentence_ends() {
+        for (doc, first) in [
+            ("One. Two.", "One."),
+            ("One. `code` goes on.", "One."),
+            ("One. 3 goes on.", "One."),
+            ("One. then lowercase.", "One."),
+            (
+                "A path, e.g. Vulkan, then. More.",
+                "A path, e.g. Vulkan, then.",
+            ),
+            (
+                "Cats, dogs, etc. and more. End.",
+                "Cats, dogs, etc. and more.",
+            ),
+            ("A ratio of 1.5 here. Next.", "A ratio of 1.5 here."),
+            ("A ratio of 1.5. Next.", "A ratio of 1.5."),
+            ("Reads settings.toml. Next.", "Reads settings.toml."),
+            ("Cats, dogs, etc. The end.", "Cats, dogs, etc."),
+            ("No stop at all", "No stop at all"),
+        ] {
+            assert_eq!(first_sentence(doc), first, "{doc}");
+        }
+    }
+
+    /// A cap of lists under the length of a vector leaves the vector whole: only a list is
+    /// capped, as the registry caps only a list.
+    #[test]
+    fn the_cap_of_lists_leaves_a_vector_whole() {
+        let cap = |setting, least, most| {
+            Some(Cap {
+                setting,
+                least,
+                most,
+            })
+        };
+        let caps = Caps {
+            text: cap("texts", 4, 16),
+            items: cap("lists", 1, 2),
+        };
+        let capped = |mut schema: Value, list: bool| -> Value {
+            caps.bound(&mut schema, list);
+            schema
+        };
+        let vector =
+            json!({"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3});
+        assert_eq!(capped(vector.clone(), false), vector);
+        let list = capped(
+            json!({"type": "array", "items": {"type": "array", "minItems": 3, "maxItems": 3}}),
+            true,
+        );
+        assert_eq!(list["maxItems"], json!(2));
+        assert_eq!(list[schema_words::CAPPED_BY], json!("lists"));
+        assert_eq!(list["items"]["maxItems"], json!(3));
+        assert_eq!(list["items"].get(schema_words::CAPPED_BY), None);
+        let texts = capped(
+            json!({"type": "array", "items": {"type": "string", "maxLength": 8}}),
+            true,
+        );
+        assert_eq!(
+            texts["items"]["maxLength"],
+            json!(8),
+            "the tighter bound holds"
+        );
+        assert_eq!(texts["items"][schema_words::CAPPED_BY], json!("texts"));
+        let text = capped(json!({"type": "string", "maxLength": 64}), false);
+        assert_eq!(text["maxLength"], json!(16));
+        // A bound no value of the cap is under: the cap never refuses what it admits.
+        let short = capped(json!({"type": "string", "maxLength": 4}), false);
+        assert_eq!(short, json!({"type": "string", "maxLength": 4}));
+    }
 
     /// The manual, built from the schema, and the answers, built from the declaration, say the
     /// same words for each moment a value takes effect.

@@ -50,6 +50,14 @@ impl Remarks {
         });
     }
 
+    /// Says that the remarks from the rank `first` lie in the shard file `shard`.
+    #[cfg(feature = "engine")]
+    pub(crate) fn place_in_shard(&mut self, first: usize, shard: u32) {
+        for remark in self.list.iter_mut().skip(first) {
+            remark.spot.shard = Some(shard);
+        }
+    }
+
     /// The remarks, in order.
     pub fn list(&self) -> &[Remark] {
         &self.list

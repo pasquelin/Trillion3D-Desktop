@@ -129,7 +129,7 @@ pub fn read_command_line(
     own: &RegistrySettings,
 ) -> CommandLineRead {
     let mut read = CommandLineRead::default();
-    let mut values = ValueReader::new(index);
+    let mut values = ValueReader::of_many(index, own);
     let mut at = 0;
     while at < arguments.len() {
         let rank = t3dd_base::saturated_u32(at);
@@ -361,7 +361,11 @@ pub(crate) fn fact_text(value: &FactValue) -> String {
     match value {
         FactValue::Absent => json_value(&Plain::Null, &mut out),
         FactValue::Bool(value) => json_value(&Plain::Bool(*value), &mut out),
-        FactValue::Unsigned(value) => json_value(&Plain::Unsigned(*value), &mut out),
+        // Always a number, as `read_fact` reads a count: never the text a file of the player
+        // gives an integer past 2⁵³, which would read back as a text.
+        FactValue::Unsigned(value) => {
+            let _ = write!(out, "{value}");
+        }
         FactValue::Float(value) if value.is_finite() => {
             json_value(&Plain::Float(*value, FLOAT_64_BITS), &mut out);
         }
@@ -400,7 +404,7 @@ pub(crate) fn fact_text(value: &FactValue) -> String {
                     out.push_str(", ");
                     json_string(key, &mut out);
                     out.push_str(": ");
-                    json_value(&Plain::Unsigned(number), &mut out);
+                    let _ = write!(out, "{number}");
                 }
                 out.push('}');
             }
@@ -775,5 +779,19 @@ mod tests {
                 "{given}"
             );
         }
+    }
+
+    /// A count past ±2⁵³, which no fact read holds, is written as the number it is, and refused
+    /// by name when it is given back. Fault seen failing: written quoted, as in a file of the
+    /// player, it read back as a text, without a word.
+    #[test]
+    fn a_count_past_the_exact_floats_is_refused_when_given_back() {
+        let written = fact_text(&FactValue::Unsigned(u64::MAX));
+        assert_eq!(written, u64::MAX.to_string());
+        let given = format!("{}={written}", fact_names::CPU_ALLOWED_UNITS);
+        assert!(
+            matches!(read_fact(&given, 0), Err(refused) if refused.code == codes::OUT_OF_RANGE),
+            "{given}"
+        );
     }
 }

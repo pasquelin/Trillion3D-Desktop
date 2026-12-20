@@ -14,6 +14,7 @@ use t3dd_command::persist::{StorageCalls, StorageError, StoragePath, copies_of};
 
 use crate::document::Released;
 use crate::document::{Document, DocumentKey, DocumentRead};
+use crate::format::syntax::SceneText;
 use crate::format::{ReadReport, RecordReader};
 use crate::save::error::SaveError;
 use crate::save::files::into_text;
@@ -125,7 +126,7 @@ impl ReloadWork {
                         // The shards hashed first, under a header unchanged: put together only
                         // when one differs. A header changed puts it together always.
                         let known = unchanged.then_some(self.shards.as_slice());
-                        let mut text = String::new();
+                        let mut text = SceneText::default();
                         let header = (current.as_slice(), known);
                         if !read_shards(
                             &mut files,
@@ -140,7 +141,7 @@ impl ReloadWork {
                         text
                     }
                     None if unchanged => return Ok(Reloaded::Unchanged),
-                    None => into_text(current, &self.path)?,
+                    None => into_text(current, &self.path)?.into(),
                 };
                 (text, shards, false)
             }
@@ -151,7 +152,11 @@ impl ReloadWork {
                         in_shards: true,
                     });
                 }
-                (kept_copy(&mut files, &self.path, rank)?, Vec::new(), true)
+                (
+                    kept_copy(&mut files, &self.path, rank)?.into(),
+                    Vec::new(),
+                    true,
+                )
             }
         };
         let mut document = Document::new();
@@ -161,7 +166,7 @@ impl ReloadWork {
             migrations: context.migrations,
             limits: limits.reading(context.limits),
         };
-        document.read(&text, &context, &mut RecordReader::new(), &mut report)?;
+        document.read_scene_text(&text, &context, &mut RecordReader::new(), &mut report)?;
         let mut stamps = Vec::new();
         if !from_backup {
             ShardStamp::of_files(&document, &shards, &mut stamps);
