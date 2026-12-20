@@ -2,7 +2,7 @@
 
 > Autorité : `docs/regles/00-brief.md`. Ce fichier précise la règle et la rend vérifiable.
 > En cas de contradiction, le brief l'emporte, sauf sur une décision du mainteneur qui
-> l'amende : la décision l'emporte (`docs/regles/13-decisions.md`, en-tête du brief).
+> l'amende : la décision l'emporte (« Choix du mainteneur » des specs, en-tête du brief).
 
 ## 1. Principe
 

@@ -319,4 +319,4 @@ Aucun banc publié ne compare la reprise ou la reproductibilité de deux moteurs
 - Vidéo : Apple (ProRes autorisés 2026-11-06 ; M2 Pro et M2 Max 2023-01-17 ; M3 2023-10-30 ; M4 Max) ; Sisvel (2025-07-31, 2026-09-10, 2026-11-05) ; AOM licence de brevets 1.0 ; Khronos `VK_KHR_video_encode_av1` ; ASWF guide ProRes ; OpenAPV ; crates.io (`rav1e`, `mp4`, `openh264`, `vk-video`, `openusd`) ; Via LA (AVC).
 - Apple `fsync(2)` ; SQLite `PRAGMA fullfsync` ; Metal `MTLMathMode`.
 - Brevets (Google Patents) : US 6,686,918 B1 ; US 8,134,558 B1 ; US 11,508,116 B2 ; US 11,539,979 B2.
-- Dépôt : `docs/regles/13-decisions.md` (DEC-181, 182, 201, 313, 323, 332, 335, 339, 349, 357) ; `03-techniques-de-pointe/03-physique.md` (`T-FILM-1` à `T-FILM-12`) ; `core` §3.13 ; `014` §3.19 ; `019` §3.36 à §3.46 ; `030` (hachage).
+- Dépôt : « Choix du mainteneur » des specs (DEC-181, 182, 201, 313, 323, 332, 335, 339, 349, 357) ; `03-techniques-de-pointe/03-physique.md` (`T-FILM-1` à `T-FILM-12`) ; `core` §3.13 ; `014` §3.19 ; `019` §3.36 à §3.46 ; `030` (hachage).

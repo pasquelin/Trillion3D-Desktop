@@ -33,7 +33,7 @@ privé. L'éditeur naît dès que le renderer existe, et grandit avec le moteur.
 
 | Tu es… | Lis |
 |--------|-----|
-| le mainteneur | [`docs/regles/15-plan-d-action.md`](docs/regles/15-plan-d-action.md), puis [`docs/regles/13-decisions.md`](docs/regles/13-decisions.md) |
+| le mainteneur | [`docs/regles/15-plan-d-action.md`](docs/regles/15-plan-d-action.md), puis `docs/specs/A-FAIRE-DANS-L-ORDRE.md` |
 | un agent | [`AGENTS.md`](AGENTS.md), puis [`docs/specs/A-FAIRE-DANS-L-ORDRE.md`](docs/specs/A-FAIRE-DANS-L-ORDRE.md) |
 | curieux du projet | [`docs/regles/00-brief.md`](docs/regles/00-brief.md) |
 

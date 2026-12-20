@@ -10,8 +10,8 @@
 | **Designs dont celui-ci dépend** | validés : `P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (Philox `t3dd_math::draw`, `WorldPosition`, journal) ; `163-reglages-sommaire-et-validation.md` ; `002-boucle-d-image/` (pas fixe, horloge du monde, sommeil) ; `004-monde-entites-et-composants/` (`CellKey`, origine de lot `Cell`, `world.cell.base_size_m`) ; `005-ordonnanceur-de-taches/` ; `006-scenes-et-sauvegarde/` (`t3dd.cell_delta.v1`, `project_cell`, historique par tuiles) ; `007-commandes-et-pilotage/` (grammaire, domaines `terrain`, `vegetation`) ; `P3-…/012-graphe-de-rendu/`, `013-shaders-et-pipelines/`, `014-rendu-de-la-scene/` (VALIDÉ : sections, tampon de visibilité, deux phases, `surface.slang`, choix du niveau §3.12). Brouillons lus, sans recouvrement : `015-eclairage-et-matieres/` (`ShadingClassDecl`, programmes de matière), `024-ombres-ciel-et-image/` (`t3dd_weather`, `wind_at`, vues `Shadow`, tranche `far`), `032-image-temporelle-…`, `P4-…/017-…` (`ResidencyClient`, `RuntimeKind`), `018-…` (sortes de cuisson), `P5-physique/027-physique/` (`physics.heightfield.set`, `MATERIAL_HOLE`), `P6-…/026-particules/` (Philox sur la carte), `019-animation/` ; spec seule : `P10-rendu-avance/031-textures-virtuelles/` ; à écrire : `monde.md` (service de cellules, P6), `niveaux-de-rendu.md` (P3) |
 
 Sources de ce design, lues le 2026-12-18 : la spec et les études de ce dossier en entier ; les décisions
-DEC-141, DEC-142, DEC-148, DEC-298, DEC-299, DEC-302, DEC-313, DEC-323 à DEC-351 (`docs/regles/13-decisions.md`,
-texte dans `docs/regles/14-decisions-texte-complet.md`) ; les règles `docs/regles/02` à `05`, `07` à `11` ; les
+DEC-141, DEC-142, DEC-148, DEC-298, DEC-299, DEC-302, DEC-313, DEC-323 à DEC-351 (« Choix du mainteneur » des specs,
+texte dans les specs) ; les règles `docs/regles/02` à `05`, `07` à `11` ; les
 designs ci-dessus, aux sections citées ; le code de `crates/` cherché par nom (partie 021, §3.3). Chaque technique
 cite sa source (lien et date) ou la spec d'entrée. Ce qui n'est pas prouvé porte « à mesurer » et son banc.
 

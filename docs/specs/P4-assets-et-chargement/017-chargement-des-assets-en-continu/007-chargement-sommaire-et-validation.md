@@ -11,7 +11,7 @@
 
 Sources de ce design, lues le 2026-12-18 : la spec et les cinq études ci-dessus en entier ; les
 décisions DEC-142, DEC-148, DEC-167, DEC-214, DEC-295, DEC-313, DEC-320, DEC-323, DEC-327, DEC-328 et
-DEC-329, DEC-331, DEC-336, DEC-338, DEC-342, DEC-360 (`docs/regles/13-decisions.md`, texte dans `docs/regles/14-decisions-texte-complet.md`) ; les
+DEC-329, DEC-331, DEC-336, DEC-338, DEC-342, DEC-360 (« Choix du mainteneur » des specs, texte dans les specs) ; les
 règles `docs/regles/02` à `05` et `07` à `11` ; les designs validés listés ci-dessus, aux sections
 citées dans la partie 008 ; les manifestes de `crates/t3dd_io`, `crates/t3dd_streaming`,
 `crates/t3dd_asset` (vides : aucune ligne de code) et la table `tools/crates.tsv` ; le manifeste de

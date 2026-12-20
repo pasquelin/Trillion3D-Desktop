@@ -159,7 +159,7 @@ sélection du niveau de CPU et les chemins de sources dans le build livré (P7).
 
 **Questions pour le mainteneur** (aucune posée pendant son absence ; à la porte) :
 
-**Réponses du mainteneur, le 2026-11-17**, par questionnaire (`docs/regles/13-decisions.md`) ;
+**Réponses du mainteneur, le 2026-11-17**, par questionnaire (« Choix du mainteneur » des specs) ;
 le texte des questions est laissé tel qu'il a été posé :
 
 | Question | Réponse | Décision |

@@ -11,8 +11,8 @@
 
 Sources de ce design, lues le 2026-12-18 : la spec et les huit études ci-dessus en entier ; les
 décisions DEC-105, DEC-142, DEC-148, DEC-181, DEC-185, DEC-186, DEC-187, DEC-297, DEC-313, DEC-323,
-DEC-329, DEC-330, DEC-332, DEC-333, DEC-334, DEC-337, DEC-339, DEC-347, DEC-349 (`docs/regles/13-decisions.md`, texte dans
-`docs/regles/14-decisions-texte-complet.md`) ; les règles `docs/regles/02` à `05` et `07` à `11` ; les
+DEC-329, DEC-330, DEC-332, DEC-333, DEC-334, DEC-337, DEC-339, DEC-347, DEC-349 (« Choix du mainteneur » des specs, texte dans
+les specs) ; les règles `docs/regles/02` à `05` et `07` à `11` ; les
 designs validés listés ci-dessus, aux sections citées dans la partie 011 ; les crates `t3dd_collections`
 (`SpscRing`, `BoundedQueue`), `t3dd_topology` (`ThreadClass::RealtimeAudio`), `t3dd_tasks`
 (`DedicatedRole::Peripheral`), `t3dd_base` (`Rate`, `RationalTime`, `Timecode`, `Nanos`), `t3dd_editor`

@@ -11,7 +11,7 @@
 
 Sources de ce design, lues le 2026-12-18 : la spec `004` et l'étude `005` en entier ; l'étude de Trillion3D
 en entier ; le brief du chantier ; les décisions DEC-181, DEC-182, DEC-201, DEC-313, DEC-323 à DEC-360
-(texte complet de `docs/regles/14-decisions-texte-complet.md`, surtout DEC-335, DEC-349, DEC-357,
+(texte complet de les specs, surtout DEC-335, DEC-349, DEC-357,
 DEC-358, DEC-360) ; les règles `02` à `05` et `07` à `11` ; les designs ci-dessus, aux sections citées ; le code de
 `t3dd_base` (`Rate`), `t3dd_command` (`TimeBase`, `persist`), `t3dd_ecs` (accès réfléchi),
 `t3dd_reflect` ; crates.io et la RFC 9559, lus le 2026-12-18 (DEC-313). Rien ne vient du source de l'app

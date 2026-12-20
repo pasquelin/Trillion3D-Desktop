@@ -11,7 +11,7 @@
 
 Sources de ce design, lues le 2026-12-18 : la spec et les sept études du dossier, en entier ; le brief du
 chantier ; les décisions DEC-024, DEC-133, DEC-134, DEC-171, DEC-173, DEC-178 à DEC-182, DEC-296, DEC-313,
-DEC-323 à DEC-350, DEC-360, DEC-362 (texte complet de `docs/regles/14-decisions-texte-complet.md`) ; les règles `02` à `05`
+DEC-323 à DEC-350, DEC-360, DEC-362 (texte complet de les specs) ; les règles `02` à `05`
 et `07` à `11` ; les designs ci-dessus, leurs parties qui touchent l'animation (`ecs.md` §3.12 et §3.20,
 `frame.md` §3.7, §3.9, §3.16, `ordonnanceur.md` §3.23, `scene.md` §3.20, `014-rendu-de-la-scene` §3.5,
 §3.6, §3.21) ; le code des crates `t3dd_math` et `t3dd_collections` (exports publics) ; les pages web
