@@ -39,6 +39,7 @@ const TEST: &str = "opening_cost_follows_the_objects_made";
 #[test]
 #[ignore = "run by the step bridge-alloc of tools/check.sh, without debug assertions"]
 fn opening_cost_follows_the_objects_made() {
+    t3dd_alloc::say_installed_choice(ENGINE_ALLOCATOR);
     if child_opening() {
         return;
     }

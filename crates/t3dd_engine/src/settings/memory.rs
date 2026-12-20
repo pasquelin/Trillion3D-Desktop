@@ -717,7 +717,7 @@ pub struct MemorySettings {
     #[setting(default = alloc::DEFAULT_ALLOCATOR, machine = none,
               origin = "reasoning: the memory protections of the phones (DEC-153)",
               writer = author,
-              takes_effect = build(value = alloc::DEFAULT_ALLOCATOR,
+              takes_effect = build(value = t3dd_alloc::installed_choice(),
                                    reason = "the global allocator is chosen when the program is built"))]
     pub allocator: AllocatorChoice,
 }

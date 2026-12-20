@@ -24,11 +24,13 @@ const LAUNCH_PROFILE: HostProfile = HostProfile::Development;
 const LAUNCH_PROFILE: HostProfile = HostProfile::ShippedGame;
 
 fn main() -> ExitCode {
-    let builder = EngineBuilder::new(HostKind::Game, LAUNCH_PROFILE).modules(
-        engine_modules::PRESENT,
-        engine_modules::DIRECTORY,
-        engine_modules::MARK,
-    );
+    let builder = EngineBuilder::new(HostKind::Game, LAUNCH_PROFILE)
+        .modules(
+            engine_modules::PRESENT,
+            engine_modules::DIRECTORY,
+            engine_modules::MARK,
+        )
+        .allocator(engine_modules::ENGINE_ALLOCATOR);
     // What the demonstrations of the example add before the start; the output stage of trial is
     // served by the module of the game, once it runs.
     scene_demo::enter(builder).run_to_exit()

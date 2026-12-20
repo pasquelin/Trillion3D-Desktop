@@ -369,6 +369,12 @@ déclaré. La provenance est `default` quand les deux valeurs sont égales, et
 `default, by the build` sinon. L'éditeur montre le réglage en lecture seule et dit que le build
 le fixe.
 
+**`memory.allocator` montre l'allocateur que le programme installe.** Aucune crate ne voit la ligne
+`install_engine_allocator!` du programme. Cette ligne écrit aussi la constante `ENGINE_ALLOCATOR`.
+Le programme la donne à `EngineBuilder::allocator`, avant le départ de l'hôte. Le compilateur
+signale un programme qui oublie de la lire. Un programme sans cette ligne montre `system` :
+c'est l'allocateur sur lequel il tourne. `memory.info` lit la même valeur.
+
 **La frontière entre chaud et build se mesure** (lue avec DEC-130 : tout gain lisible compte).
 Un réglage lu dans une boucle chaude passe au build dès que le banc `bench/reglages`, scénario
 « build contre exécution », montre que le lire comme constante est plus rapide que le lire comme
