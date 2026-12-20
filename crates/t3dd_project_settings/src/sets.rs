@@ -74,9 +74,11 @@ pub struct CreateSettings {
     /// Windows, how many times its removal is tried again too.
     #[reflect(range(1..=64), unit = "count(tries)")]
     #[setting(default = 8, machine = none,
-              origin = "reasoning: each try means another creation of the same game ended \
-                        between an opening and its check; eight in a row are not seen in \
-                        practice (docs/design/core.md, amendment 23, point 1)",
+              origin = "reasoning: a try means that another creation of the same game ended \
+                        between an opening and its check, and eight in a row are not seen in \
+                        practice; or that a file is held, and eight waits of the default of \
+                        project.create.lock_retry_wait_ms outlast a program that reads it for a \
+                        moment (docs/design/core.md, amendment 23, point 1)",
               sources = "user, session", writer = author)]
     pub lock_reopen_tries: u32,
     /// How much longer than the one before each wait of a lock file that another program holds
@@ -86,8 +88,9 @@ pub struct CreateSettings {
     #[reflect(range(0..=1000), unit = "ms")]
     #[setting(default = 50, machine = none,
               origin = "reasoning: an antivirus, an indexer, a backup or a synchronization holds \
-                        a file of Windows for a moment; the tools that try again do it for about \
-                        two seconds, which the eight tries by default spend",
+                        a file of Windows for a moment; the tools of Go try again for 2,000 ms at \
+                        most (cmd/internal/robustio), and the eight tries by default wait \
+                        1,800 ms in all",
               sources = "user, session", writer = author)]
     pub lock_retry_wait_ms: u32,
 }
