@@ -341,7 +341,8 @@ command_parity() {
     run_ignored_test xtask commands::tests::parity_dev_commands_reach_every_surface_of_the_tool \
         && run_ignored_test t3dd_mcp parity_mcp_schemas --arg cargo_args --test --arg cargo_args surface \
         && run_ignored_test t3dd_cli terminal::tests::parity_terminal --arg cargo_args --lib \
-        && run_ignored_test t3dd_cli parity_terminal_to_catalog --arg cargo_args --test --arg cargo_args terminal
+        && run_ignored_test t3dd_cli parity_terminal_to_catalog --arg cargo_args --test --arg cargo_args terminal \
+        && run_ignored_test t3dd_utcp parity_utcp --arg cargo_args --test --arg cargo_args manual
 }
 
 # The boundary crates and the realizations on them, one test at a time: first without the debug
@@ -587,8 +588,8 @@ step() {
             shown="cargo xtask call dev.settings_coverage.check --arg write_report false; its test: cargo test --locked --workspace --exclude xtask \$(cargo xtask call dev.features.list --result-text argument) --test commands_coverage -- --ignored --exact settings_coverage --show-output"
             set -- cargo xtask call dev.settings_coverage.check --arg write_report false ;;
         command-parity)
-            description="parity of the commands: the catalogue of the tooling follows its schema; each command in it, its help and its gate; the tools of MCP follow the catalogue; every command of the catalogue is a subcommand of the terminal t3dd, on three compositions of modules, and the other way"
-            shown="cargo xtask call dev.ignored_test.run, test commands::tests::parity_dev_commands_reach_every_surface_of_the_tool of xtask, then test parity_mcp_schemas of t3dd_mcp (--test surface), then tests terminal::tests::parity_terminal (--lib) and parity_terminal_to_catalog (--test terminal) of t3dd_cli"
+            description="parity of the commands: the catalogue of the tooling follows its schema; each command in it, its help and its gate; the tools of MCP and the manual of UTCP follow the catalogue; every command of the catalogue is a subcommand of the terminal t3dd, on three compositions of modules, and the other way"
+            shown="cargo xtask call dev.ignored_test.run, test commands::tests::parity_dev_commands_reach_every_surface_of_the_tool of xtask, then test parity_mcp_schemas of t3dd_mcp (--test surface), then tests terminal::tests::parity_terminal (--lib) and parity_terminal_to_catalog (--test terminal) of t3dd_cli, then test parity_utcp of t3dd_utcp (--test manual)"
             set -- command_parity ;;
         bridge-alloc)
             # The boundary crates that exist and the realizations on them; each chooses its
