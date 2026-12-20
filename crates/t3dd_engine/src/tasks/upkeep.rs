@@ -448,7 +448,8 @@ impl UpkeepOut {
         self.reread_waits.load(Ordering::Acquire)
     }
 
-    /// A rereading was asked, or ended, or facts wait in the pump: the conductor woken, the facade
+    /// A rereading was asked, or ended, facts wait in the pump, or an application of `task.*` ended,
+    /// whose changes the pump tells: the conductor woken, the facade
     /// asks a lot, whose return posts the pump.
     fn wants_the_pump(&self) {
         self.reread_waits.store(true, Ordering::Release);
@@ -1066,5 +1067,9 @@ pub(crate) fn apply_task_values(
     };
     // Another machine: its levels are other ones, whatever the units of the workers.
     pump.tell_frame_workers(units, changed);
+    // What the scheduler tells of this application (`task.workers.changed`), the pump posted at
+    // the return that posted this job may have looked before it: one more lot posts it again,
+    // the conductor at rest too.
+    pump.out.wants_the_pump();
     told
 }

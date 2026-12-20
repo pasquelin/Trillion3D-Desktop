@@ -3361,6 +3361,33 @@ mod tests {
         );
     }
 
+    /// The end of an application of `task.*` asks the pump again, whatever it changed: the pump
+    /// posted with it may have looked before the scheduler changed its workers, and no other lot
+    /// comes at rest. Fault caught: `task.workers.changed` never told, when the frame workers stay
+    /// where `cpu.levels` says, or when the person gives them.
+    #[test]
+    fn an_application_of_task_values_asks_the_pump_again() {
+        let harness = harness();
+        let Some(upkeep) = harness.services.upkeep.as_ref() else {
+            panic!("the passage of the pump");
+        };
+        let applied = |service: u32| {
+            crate::tasks::upkeep::apply_task_values(
+                &harness.services.scheduler.control(),
+                Some(t3dd_tasks::SchedulerConfig {
+                    frame_workers: t3dd_tasks::Count::Set(1),
+                    service_workers: t3dd_tasks::Count::Set(service),
+                    ..t3dd_tasks::SchedulerConfig::default()
+                }),
+            );
+            let _facts = crate::tasks::upkeep::trial_take_frame_workers_pending();
+            upkeep.take_reread_wait()
+        };
+        let _first = applied(1);
+        assert!(applied(2), "the workers of service alone changed");
+        assert!(!upkeep.reread_waits(), "asked once");
+    }
+
     /// While a topology read again waits for the scheduler, an application of `task.*` that does
     /// not take it says no frame worker over its levels: the application that takes it says them
     /// (`core.md` amendment 118 point 2 (c)).
