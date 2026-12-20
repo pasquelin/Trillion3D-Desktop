@@ -1812,8 +1812,9 @@ impl RemovedFiles {
 /// go once every file is removed. A path that holds no file is passed over; a path given twice
 /// is removed once. A file of the project that leads out of the folder of the project by a link
 /// is refused before any effect (`command.link_outside_project`). A removal that keeps no copy
-/// (`keeps_copies` false) leaves none, and touches none kept before. A removal that fails on the way, the sync of a folder included, puts back
-/// what it removed; the error names each file it could not put back, with its kept copy.
+/// (`keeps_copies` false) leaves none, and touches none kept before. A removal that fails on the
+/// way, the sync of a folder included, puts back what it removed; the error names each file it
+/// could not put back, with its kept copy.
 pub fn remove_files(
     storage: &mut StorageCalls<'_>,
     paths: &[&StoragePath],
@@ -3356,6 +3357,7 @@ mod native {
             bytes: &[u8],
             sync: bool,
         ) -> Result<Option<StorageLock>, StorageError> {
+            self.refuse_out_of_project(path)?;
             let real = self.path(path)?;
             make_parent(&real, sync)?;
             // Opened without emptying it: a file another holder locks is left untouched. Read
@@ -3427,11 +3429,11 @@ mod native {
             }
         }
 
-        /// The refusal of a write, a rename onto or a removal of the file `path` of the project
-        /// when it leads out of the folder of the project by a link ([`Self::out_of_project`]).
-        /// `replace_files` and `remove_files` ask it first; it is asked again here for every other
-        /// change of a file of the project (a copy put back, a write resumed or rolled back), and
-        /// for a link made meanwhile.
+        /// The refusal of a write, a temporary written under its lock, a rename onto or a removal
+        /// of the file `path` of the project when it leads out of the folder of the project by a
+        /// link ([`Self::out_of_project`]). `replace_files` and `remove_files` ask it first; it is
+        /// asked again here for every other change of a file of the project (a copy put back, a
+        /// write resumed or rolled back), and for a link made meanwhile.
         fn refuse_out_of_project(&self, path: &StoragePath) -> Result<(), StorageError> {
             match self.out_of_project(path)? {
                 Some(place) => Err(StorageError::failed(
@@ -5039,6 +5041,22 @@ mod tests {
         Ok(())
     }
 
+    /// A test folder named `name` with a folder `project` and a folder `away` out of it, which
+    /// holds `mine.toml`; the folder `profiles` of the project is a link to `away`.
+    #[cfg(unix)]
+    fn project_with_link_away(
+        name: &str,
+    ) -> Outcome<(TestFolder, std::path::PathBuf, std::path::PathBuf)> {
+        let folder = TestFolder::new(name);
+        let (project, away) = (folder.path().join("project"), folder.path().join("away"));
+        for made in [&project, &away] {
+            std::fs::create_dir_all(made)?;
+        }
+        std::fs::write(away.join("mine.toml"), b"mine")?;
+        std::os::unix::fs::symlink(&away, project.join("profiles"))?;
+        Ok((folder, project, away))
+    }
+
     /// A removal of a file of the project that lies in a folder that is a link out of the folder
     /// of the project is refused before any effect (`command.link_outside_project`): the file out
     /// of the project stays, no copy is kept. Fault seen failing: the removal copied the file of
@@ -5046,13 +5064,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_removal_never_leaves_the_project_by_a_link() -> Outcome {
-        let folder = TestFolder::new("t3dd-persist-link-removal");
-        let (project, away) = (folder.path().join("project"), folder.path().join("away"));
-        for made in [&project, &away] {
-            std::fs::create_dir_all(made)?;
-        }
-        std::fs::write(away.join("mine.toml"), b"mine")?;
-        std::os::unix::fs::symlink(&away, project.join("profiles"))?;
+        let (folder, project, away) = project_with_link_away("t3dd-persist-link-removal")?;
         let backup = folder.path().join("backup");
         let storage = NativeFiles::new(vec![
             (StorageRoot::Project, project),
@@ -5077,13 +5089,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_dry_run_is_refused_as_the_call_by_a_link_out_of_the_project() -> Outcome {
-        let folder = TestFolder::new("t3dd-persist-link-dry-run");
-        let (project, away) = (folder.path().join("project"), folder.path().join("away"));
-        for made in [&project, &away] {
-            std::fs::create_dir_all(made)?;
-        }
-        std::fs::write(away.join("mine.toml"), b"mine")?;
-        std::os::unix::fs::symlink(&away, project.join("profiles"))?;
+        let (_folder, project, away) = project_with_link_away("t3dd-persist-link-dry-run")?;
         let storage = NativeFiles::new(vec![(StorageRoot::Project, project)]);
         let mut calls = StorageCalls::immediate(&storage);
         let file = path("profiles/mine.toml")?;
@@ -5107,20 +5113,15 @@ mod tests {
         Ok(())
     }
 
-    /// The native storage refuses a write or a removal of a file of the project that leads out of
-    /// the folder of the project by a link, as it refuses a rename onto it: the roll back of a
-    /// resumed write, which writes and removes, never reaches a file of the person. Fault seen
-    /// failing: the write changed the file out of the project, and the removal removed it.
+    /// The native storage refuses a write, a temporary under its lock or a removal of a file of the
+    /// project that leads out of the folder of the project by a link, as it refuses a rename onto
+    /// it: the roll back of a resumed write, which writes and removes, never reaches a file of the
+    /// person, and a copy put back leaves no temporary there. Fault seen failing: the write changed
+    /// the file out of the project, the removal removed it, and the temporary was made there.
     #[cfg(unix)]
     #[test]
     fn the_native_storage_writes_and_removes_nothing_out_of_the_project() -> Outcome {
-        let folder = TestFolder::new("t3dd-persist-link-native");
-        let (project, away) = (folder.path().join("project"), folder.path().join("away"));
-        for made in [&project, &away] {
-            std::fs::create_dir_all(made)?;
-        }
-        std::fs::write(away.join("mine.toml"), b"mine")?;
-        std::os::unix::fs::symlink(&away, project.join("profiles"))?;
+        let (_folder, project, away) = project_with_link_away("t3dd-persist-link-native")?;
         let storage = NativeFiles::new(vec![(StorageRoot::Project, project.clone())]);
         let mut calls = StorageCalls::immediate(&storage);
         let file = path("profiles/mine.toml")?;
@@ -5130,6 +5131,15 @@ mod tests {
         let removed = calls.remove(&file);
         assert!(removed.is_err(), "{removed:?}");
         assert_eq!(std::fs::read(away.join("mine.toml"))?, b"mine");
+        // A temporary beside it, as a copy put back writes it once its rename is refused.
+        let temp = path("profiles/.mine.toml.back-1.tmp")?;
+        let locked = calls.write_holding_lock(&temp, b"two", false);
+        assert!(locked.is_err(), "{locked:?}");
+        assert_eq!(
+            std::fs::read_dir(&away)?.count(),
+            1,
+            "nothing made out of the project"
+        );
         // Within the project, both still work.
         let inside = path("inside.toml")?;
         calls.write(&inside, b"one", false).map_err(io)?;
