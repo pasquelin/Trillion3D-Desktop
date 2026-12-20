@@ -296,8 +296,10 @@ impl PublishReserves {
     /// to that part (`LaneReserve::lower_marks`), the lanes of each slot of `slots` are brought to them
     /// (`LaneFamily::bring_to`), the spares last (`LaneReserve::settle_spares`), then the cases
     /// of the publication `feed` the track last published by (`PublishFeed::bring_cases`); a
-    /// family not measured is left as it is, never brought to marks the trim did not read; and
-    /// each slot is given the shape the families its consumers give it must have now. Every
+    /// family no slot measured comes down to the share `keep_permille` of the need its steps
+    /// marked (`LaneReserve::unmeasured`), at 0 to nothing, its lanes brought to the marks all the
+    /// same, so that no step raises one because of a trim; a family no step marked is left as it
+    /// is; and each slot is given the shape the families its consumers give it must have now. Every
     /// buffer the trim frees, shrinks or makes, here, never in a step. What was freed and made.
     pub(crate) fn trim(
         &mut self,
