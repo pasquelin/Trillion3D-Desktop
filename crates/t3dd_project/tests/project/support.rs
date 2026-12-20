@@ -80,6 +80,36 @@ impl ProjectWriter for DiskWriter {
     }
 }
 
+/// Writes on the disk as [`DiskWriter`] does, another program writing `OTHER` at `at` just before.
+pub struct AnotherWritesFirst {
+    /// The file the other program writes.
+    pub at: PathBuf,
+}
+
+impl AnotherWritesFirst {
+    /// What the other program writes.
+    pub const OTHER: &str = "# Of another.\n";
+
+    /// The other program writes, when `path` is its file.
+    fn other_writes(&self, path: &Path) {
+        if path == self.at {
+            assert!(std::fs::write(path, Self::OTHER).is_ok());
+        }
+    }
+}
+
+impl ProjectWriter for AnotherWritesFirst {
+    fn replace_file(&mut self, path: &Path, bytes: &[u8]) -> Result<(), EngineError> {
+        self.other_writes(path);
+        DiskWriter::default().replace_file(path, bytes)
+    }
+
+    fn create_file(&mut self, path: &Path, bytes: &[u8]) -> Result<bool, EngineError> {
+        self.other_writes(path);
+        DiskWriter::default().create_file(path, bytes)
+    }
+}
+
 /// Reads the types of the scenes of the tests: one `type = <name>` per line.
 pub struct TypeLines;
 

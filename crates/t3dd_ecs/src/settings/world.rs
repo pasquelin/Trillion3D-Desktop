@@ -2141,6 +2141,34 @@ mod tests {
             .ok_or("no delta")?)
     }
 
+    /// A change of the settings given while a task reads the copies is refused, `Busy`: nothing
+    /// is taken, and the same delta is applied once the reader lets go.
+    #[test]
+    fn a_change_of_settings_met_by_a_reader_is_refused() -> Outcome {
+        let mut registry = registry(FactSet::new())?;
+        let track = TrackId::MAIN;
+        let mut world = world_of(&EcsSettings::default())?;
+        world.install_settings(
+            registry.track_born(track, None, None),
+            registry.decl_index(),
+        )?;
+        let mut held = SourceSnapshot::default();
+        let spare = [(
+            EcsChunkSettings::SPARE_PER_COLUMN_NAME,
+            SettingValue::Unsigned(7),
+        )];
+        let mut delta = swapped_delta(&mut registry, &mut held, track, &spare)?;
+        let cells = std::sync::Arc::clone(&world.cells);
+        let reading = cells.settings.shared()?;
+        let refused = world.apply_settings_delta(&mut delta).err();
+        assert_eq!(refused, Some(crate::EcsError::Busy));
+        assert_ne!(world.rules().chunk_spare_per_column, 7);
+        drop(reading);
+        world.apply_settings_delta(&mut delta)?;
+        assert_eq!(world.rules().chunk_spare_per_column, 7);
+        Ok(())
+    }
+
     /// A change of a set `ecs.*` from the registry to the world, whole, through `apply_delta`:
     /// the copies written, the rules drawn from them and applied. A delta that does not grow
     /// the window of the log allocates nothing, the first as the others (amendment 25 points 2

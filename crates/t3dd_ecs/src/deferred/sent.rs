@@ -15,7 +15,8 @@ use std::sync::Arc;
 use atomic_refcell::AtomicRefMut;
 use t3dd_command::{SentCommandSink, SystemSendable, run_sent};
 
-use crate::deferred::lanes::{Op, WriterTable, round};
+use crate::deferred::lanes::{DeferredCells, Op, WriterTable, round};
+use crate::deferred::plan::Ending;
 use crate::entity::world::World;
 use crate::registry::error::EcsError;
 
@@ -129,14 +130,19 @@ impl World {
     ///
     /// The table of the writers stays in the world, borrowed for writing, while the commands
     /// run. A command that reaches the table again finds it lent: a call that needs it is
-    /// refused as `Busy` (a rekey is refused before reaching it, by a graph bound or by the
-    /// second handle of the cells); a call that only reports on it or tidies it passes it by
-    /// (`sent_commands_pending` says none waits; the bytes held count none of the lanes, and a
-    /// trim gives none back).
+    /// refused as `Busy` (a rekey says that a change waits); a call that only reports on it or
+    /// tidies it passes it by (`sent_commands_pending` says none waits; the bytes held count
+    /// none of the lanes, and a trim gives none back).
     /// Whatever way the drain ends, a command that panics included, the mark `sent` of every
     /// writer is cleared, and each writer whose changes are applied has its lanes emptied and
     /// is at rest; a writer whose changes still wait keeps its lanes for its point of
-    /// application. The commands not run yet are dropped, and none runs twice.
+    /// application. The commands not run yet are dropped, and none runs twice. A command that
+    /// abandons the step (`World::abandon_step`) is the last one run: the drain ends there, and
+    /// every change and every command that waits is dropped, those of every writer.
+    ///
+    /// An application a failed call left unfinished is ended first, so that a command never
+    /// meets the world half changed: `Busy`, nothing run, while a store it needs is read
+    /// elsewhere.
     pub fn drain_sent_commands(
         &mut self,
         sink: &mut dyn SentCommandSink,
@@ -149,18 +155,20 @@ impl World {
             Ok(_) => {}
             Err(_) => return Err(EcsError::Busy),
         }
+        self.end_application(Ending::Boundary)?;
         // A command reaches the whole world: the table, left in place, is borrowed through a
         // second handle of the cells, which leaves `&mut self` to the commands; the round ends
         // when the guard drops.
         let cells = Arc::clone(&self.cells);
-        let mut held = SentRound(
-            cells
+        let mut held = SentRound {
+            table: cells
                 .deferred
                 .writers
                 .try_borrow_mut()
                 .map_err(|_| EcsError::Busy)?,
-        );
-        self.run_sent_commands(&mut held.0, sink).map(|()| true)
+            deferred: &cells.deferred,
+        };
+        self.run_sent_commands(&mut held.table, sink).map(|()| true)
     }
 
     /// Runs the commands of `table` in the order of the key. The drain holds the table alone:
@@ -210,6 +218,10 @@ impl World {
                             .get(usize::try_from(slot).unwrap_or(usize::MAX))
                     {
                         queue.args.run(index, self, sink);
+                        // The command abandoned the step: those left are dropped with it.
+                        if self.cells.deferred.drop_owed.load(Ordering::Relaxed) {
+                            return Ok(());
+                        }
                     }
                 }
             }
@@ -221,11 +233,19 @@ impl World {
 /// The table of the writers held while their commands run. Dropped on every way out of the
 /// drain, an unwinding panic included: it leaves the writers as `World::drain_sent_commands`
 /// says, their lanes' capacity kept, then gives the table back.
-struct SentRound<'t>(AtomicRefMut<'t, WriterTable>);
+struct SentRound<'t> {
+    table: AtomicRefMut<'t, WriterTable>,
+    /// The cells the table is of.
+    deferred: &'t DeferredCells,
+}
 
 impl Drop for SentRound<'_> {
     fn drop(&mut self) {
-        for writer in &mut self.0.writers {
+        // A step abandoned meanwhile drops all that waits: done here, where the table is held.
+        if self.deferred.drop_owed.swap(false, Ordering::AcqRel) {
+            self.deferred.drop_rounds(&self.table);
+        }
+        for writer in &mut self.table.writers {
             // Written only where set: a writer that sent nothing keeps its cache line clean.
             let sent = writer.sent.get_mut();
             if *sent {

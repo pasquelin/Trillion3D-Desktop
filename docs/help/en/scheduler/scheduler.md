@@ -170,7 +170,9 @@ the calling one included — and each worker leaves at its next turn; the journa
 (level `info`). A start asked there returns as soon as its workers are made: the calibration
 of the spinning finishes among them, and the loop of the speed probe is calibrated and the
 ratio of the levels measured later, after it, at the first rest of a worker of frame
-(`task.topology.get` shows the measure pending until then). The host
+(`task.topology.get` shows the measure pending until then). Without a worker of frame, no worker
+could do it later: the loop of the speed probe is calibrated at the start itself, on the thread
+that asks it. The host
 stops its scheduler from its own thread (`Scheduler::stop_here`), and that stop waits as
 always for the tasks under way and the workers of frame, whatever other handles still live.
 If the only stop so far came from a task, dropping the scheduler on a thread that may block

@@ -231,13 +231,32 @@ trait SliceSameBits<T> {
     fn same_bits_slice(&self, other: &[T]) -> bool;
 }
 
+/// Fixed (structure): the bytes of a list compared together without a branch, four vectors of
+/// 128 bits, what the standard library searches a slice by. A list has any length, where a row
+/// has a few fields: the comparison stops after the first run that differs, and each run still
+/// vectorises. In bytes, so that what is compared past a difference is bounded whatever the type.
+const BYTES_PER_RUN: usize = 64;
+
+/// The elements of a run of a list of `T`: one at least.
+const fn elements_per_run<T>() -> usize {
+    match BYTES_PER_RUN.checked_div(size_of::<T>()) {
+        None | Some(0) => 1,
+        Some(elements) => elements,
+    }
+}
+
 impl<T: SameBits> SliceSameBits<T> for [T] {
     fn same_bits_slice(&self, other: &[T]) -> bool {
-        (self.len() == other.len())
-            & self
-                .iter()
-                .zip(other)
-                .fold(true, |same, (left, right)| same & left.same_bits(right))
+        let run = const { elements_per_run::<T>() };
+        self.len() == other.len()
+            && self
+                .chunks(run)
+                .zip(other.chunks(run))
+                .all(|(left, right)| {
+                    left.iter()
+                        .zip(right)
+                        .fold(true, |same, (left, right)| same & left.same_bits(right))
+                })
     }
 }
 
@@ -613,5 +632,44 @@ mod tests {
         each_element_compared!(0 1 2 3 4 5);
         each_element_compared!(0 1 2 3 4 5 6);
         each_element_compared!(0 1 2 3 4 5 6 7);
+    }
+
+    /// A number that counts the comparisons of its kind made on the thread.
+    struct Counted(u32);
+
+    std::thread_local! {
+        static COMPARED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+
+    impl SameBits for Counted {
+        fn same_bits(&self, other: &Self) -> bool {
+            COMPARED.set(COMPARED.get() + 1);
+            self.0 == other.0
+        }
+    }
+
+    /// Two long lists that differ are told apart without reading past the run that differs;
+    /// whole when they are the same, and wherever the difference is.
+    #[test]
+    fn a_long_list_is_compared_up_to_the_run_that_differs() {
+        let run = elements_per_run::<Counted>();
+        assert_eq!(run * size_of::<Counted>(), BYTES_PER_RUN);
+        assert_eq!(elements_per_run::<[Counted; 100]>(), 1);
+        let length = run * 100 + 3;
+        let list = |changed: Option<usize>| -> Vec<Counted> {
+            (0..length)
+                .map(|at| Counted(u32::from(Some(at) == changed)))
+                .collect()
+        };
+        let base = list(None);
+        COMPARED.set(0);
+        assert!(!base.same_bits(&list(Some(0))));
+        assert_eq!(COMPARED.take(), run);
+        assert!(base.same_bits(&list(None)));
+        assert_eq!(COMPARED.take(), length);
+        for changed in [run - 1, run, length - 1] {
+            assert!(!base.same_bits(&list(Some(changed))), "element {changed}");
+        }
+        assert!(!base.same_bits(&Vec::new()));
     }
 }

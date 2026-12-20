@@ -228,8 +228,9 @@ fn system_of_unit(words: &Words, at: usize) -> bool {
     glued || followed_by_system || joined_by_capital
 }
 
-/// In a name, any case: every occurrence of the name that is also a unit, but its plural that
-/// ends a word and is not followed by a word of the system. The occurrence found, if any.
+/// In a name, any case: every occurrence of the name that is also a unit, but its plural, its `s`
+/// in the case of the letter before it, that ends a word and is not followed by a word of the
+/// system. The occurrence found, if any.
 fn refused_unit_name(name: &str) -> Option<String> {
     let lower = name.to_ascii_lowercase();
     lower.match_indices(SHARED_UNIT).find_map(|(at, _)| {
@@ -239,7 +240,7 @@ fn refused_unit_name(name: &str) -> Option<String> {
                 .bytes()
                 .next()
                 .is_some_and(|byte| byte.is_ascii_alphanumeric())
-        });
+        }) && same_case_at(name, at + SHARED_UNIT.len());
         let system_follows = after
             .strip_prefix('s')
             .and_then(|rest| rest.strip_prefix(['_', '-']))
@@ -251,6 +252,13 @@ fn refused_unit_name(name: &str) -> Option<String> {
         let refused = !plural_ends || system_follows;
         (refused && !admitted(&lower, &lower)).then(|| name.to_owned())
     })
+}
+
+/// Whether the letters of `name` before and at `at` are both capitals or both small: the mark of
+/// a plural is, where an `S` after a small letter starts a word of its own.
+fn same_case_at(name: &str, at: usize) -> bool {
+    let is_capital = |at: usize| name.as_bytes().get(at).map(u8::is_ascii_uppercase);
+    at.checked_sub(1).and_then(is_capital) == is_capital(at)
 }
 
 /// Whether the maintainer admits the word `word`, or the words joined from it, `joined`.
@@ -336,6 +344,7 @@ mod tests {
         for path in [
             format!("src/{plural}.rs"),
             format!("src/{plural}_per_watt.rs"),
+            format!("src/{}.rs", plural.to_ascii_uppercase()),
         ] {
             assert!(refused_alone(&path, Reading::Name).is_none(), "{path}");
         }
@@ -345,6 +354,9 @@ mod tests {
             format!("{}-notes.txt", name.to_ascii_uppercase()),
             format!("src/{plural}_{system}.rs"),
             format!("vo{name}.rs"),
+            // An `S` after a small letter is a word glued to the name, no plural.
+            format!("src/L{}S.rs", &name[1..]),
+            format!("src/{name}S.rs"),
         ] {
             assert!(refused_alone(&path, Reading::Name).is_some(), "{path}");
         }

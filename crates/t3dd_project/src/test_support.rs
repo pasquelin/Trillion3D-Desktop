@@ -31,4 +31,8 @@ impl ProjectWriter for NotingWriter {
         self.0.push(path.to_path_buf());
         Ok(())
     }
+
+    fn create_file(&mut self, path: &Path, bytes: &[u8]) -> Result<bool, EngineError> {
+        self.replace_file(path, bytes).map(|()| true)
+    }
 }

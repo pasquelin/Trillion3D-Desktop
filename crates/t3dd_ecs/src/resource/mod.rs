@@ -36,7 +36,7 @@ use t3dd_math::draw;
 use t3dd_reflect::{Reflect, Reflected, TypeDesc, ValueKind};
 use t3dd_tasks::NodeRank;
 
-use crate::change::step::PerGraph;
+use crate::change::step::{PerGraph, graph_rank};
 use crate::change::{VersionRange, WorldVersion};
 use crate::entity::world::{StorageShare, World, WorldCells};
 use crate::event::EventDecl;
@@ -333,6 +333,11 @@ impl FrozenResources {
     /// The key of `T` in this build.
     pub fn key_of<T: Resource>(&self) -> Option<ResourceKey> {
         self.table.rank_of(TypeId::of::<T>()).map(ResourceKey)
+    }
+
+    /// The descriptions of the declarations, in order.
+    pub(crate) fn descs(&self) -> impl Iterator<Item = &'static TypeDesc> + '_ {
+        self.table.decls().map(Declared::desc)
     }
 
     /// The declaration of the resource of `key`.
@@ -798,8 +803,8 @@ impl World {
 
     /// Declares the resources the node of rank `node` of the graph 0 writes, for the step's
     /// write summary: when a graph is bound, out of a step. A second declaration of a rank
-    /// replaces the first. The API of low level of the graph 0; `prepare_systems` is the
-    /// ordinary way, for any graph.
+    /// replaces the first. `Full` for a rank no graph compiles (`MOST_NODES`). The API of low
+    /// level of the graph 0; `prepare_systems` is the ordinary way, for any graph.
     pub fn declare_node_resource_writes(
         &mut self,
         node: NodeRank,
@@ -819,7 +824,7 @@ impl World {
         node: NodeRank,
         keys: &[ResourceKey],
     ) -> Result<(), EcsError> {
-        let rank = usize::try_from(node.0).map_err(|_| EcsError::Full)?;
+        let rank = graph_rank(node)?;
         let by_rank = self.node_resources.get_mut(graph);
         if by_rank.len() <= rank {
             by_rank.resize_with(rank.saturating_add(1), Vec::new);

@@ -1,6 +1,7 @@
 //! git, as the check runs it, reads the repository of the folder it is given, even when the
 //! caller points git elsewhere: a git hook, or the command of `git rebase --exec`, runs the
-//! check with `GIT_DIR` and `GIT_INDEX_FILE` set to its own repository.
+//! check with `GIT_DIR` and `GIT_INDEX_FILE` set to its own repository. Nor do the exclusions of
+//! that person hide a file from it.
 
 mod common;
 
@@ -10,6 +11,7 @@ use std::process::Command;
 use bench_runner::test_support::TestFolder;
 use bench_runner::test_support::isolated_git;
 use common::{git, write};
+use conformity_check::{Section, check};
 
 /// The variable through which the test below gives the repository to read to the copy of this
 /// test binary it runs.
@@ -69,5 +71,25 @@ fn probe_lists_the_repository_it_is_given() -> Result<(), String> {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), "read.md\n");
+    Ok(())
+}
+
+/// A file that only the exclusions of whoever works on the machine hide is checked: nothing of
+/// the repository says it is ignored, so git would follow it on another machine.
+#[test]
+fn a_file_only_personal_exclusions_hide_is_checked() -> Result<(), String> {
+    let scratch = TestFolder::new("personal-exclusions");
+    let root = scratch.join("repository");
+    repository_following(&root, "read.md")?;
+    write(&root.join(".gitignore"), "/built/\n")?;
+    write(&root.join(".git/info/exclude"), "/kept/\n")?;
+    write(&root.join("kept/x.cpp"), "int x;\n")?;
+    write(&root.join("built/x.cpp"), "int x;\n")?;
+    let report = check(&root, &[Section::Provenance]).map_err(|error| error.to_string())?;
+    let files: Vec<&str> = report
+        .errors()
+        .map(|finding| finding.file.as_str())
+        .collect();
+    assert_eq!(files, ["kept/x.cpp"]);
     Ok(())
 }

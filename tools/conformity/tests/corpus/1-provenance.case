@@ -17,6 +17,30 @@ int x;
 === inc/x.hh
 int x;
 
+### case header-hp | tool: 1
+=== inc/x.hp
+int x;
+
+### case header-ipp | tool: 1
+=== inc/x.ipp
+int x;
+
+### case source-cp | tool: 1
+=== src/x.cp
+int x;
+
+### case source-cpp-module | tool: 1
+=== src/x.cppm
+int x;
+
+### case source-cuda | tool: 1
+=== src/x.cu
+int x;
+
+### case source-opencl | tool: 1
+=== src/x.cl
+int x;
+
 ### case inline-file | tool: 1
 === inc/x.inl
 int x;

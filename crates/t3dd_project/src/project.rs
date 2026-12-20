@@ -152,10 +152,9 @@ impl Project<'_> {
         usize::try_from(self.settings.presence.read_block_bytes).unwrap_or(usize::MAX)
     }
 
-    /// How many times a creation opens its lock file again
-    /// (`project.create.lock_reopen_tries`, checked when the project was made).
-    pub(crate) fn lock_reopen_tries(&self) -> u32 {
-        self.settings.create.lock_reopen_tries
+    /// The settings of the creation (`project.create.*`, checked when the project was made).
+    pub(crate) fn create_settings(&self) -> crate::settings::CreateSettings {
+        self.settings.create
     }
 
     /// The path the game's manifest writes for the crate at `crate_path` in the engine's
@@ -408,6 +407,7 @@ mod tests {
             },
             create: CreateSettings {
                 lock_reopen_tries: 3,
+                lock_retry_wait_ms: 7,
             },
         };
         let project = made(&widest)?;
@@ -416,7 +416,7 @@ mod tests {
             Ok(most_variants)
         );
         assert_eq!(u32::try_from(project.read_block_bytes()), Ok(least_block));
-        assert_eq!(project.lock_reopen_tries(), 3);
+        assert_eq!(project.create_settings(), widest.create);
         assert_eq!(project.clone().settings, widest);
         Ok(())
     }

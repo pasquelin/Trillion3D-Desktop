@@ -394,6 +394,8 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
     let wait_out = Arc::new(WaitOut::new());
     let journal_file = Arc::new(AtomicBool::new(socle.holds_journal_file()));
     let post_retry = Arc::new(AtomicU64::new(post_retry_ns(service.registry())));
+    let track_names =
+        resolved::<EngineSettings>(service.registry(), EngineSettings::DECL).track_names;
     let stop_limit = Arc::new(AtomicU64::new(
         crate::stop::user_files_budget(service.registry()).0,
     ));
@@ -576,6 +578,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
             (rules, spec),
             key,
             unnamed,
+            track_names,
         ));
     }
     pump_held.0 = false;
