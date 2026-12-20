@@ -30,11 +30,12 @@ const HOME_FOLDERS: &[&str] = &["/Users/", "/home/"];
 /// doubled, as a text of Rust, JSON or TOML writes it.
 const WINDOWS_HOMES: &[&str] = &[":\\Users", ":\\\\Users"];
 /// What may follow the name of a user to end a path of macOS or Linux, besides a separator: a
-/// quote, a backquote, a mark that closes or separates what a text or a list of paths holds, or
+/// quote, a backquote, the backslash of a quote escaped, a mark that closes or separates what a text or a list of paths holds, or
 /// the end of the line, when the path is absolute (its first `/` after no character of a path), so
 /// that a folder `home` inside a relative path is no home.
 const NAME_ENDS: &[char] = &[
-    '"', '\'', '`', ')', ']', '}', '>', ',', ';', ':', '|', '&', '!', '?', '*', '#', '=',
+    '"', '\'', '’', '”', '»', '`', '\\', ')', ']', '}', '>', ',', ';', ':', '|', '&', '!', '?',
+    '*', '#', '=',
 ];
 
 /// Refuses what `text`, the text of `file`, holds: the section reads every file. A name is read
@@ -244,6 +245,12 @@ fn holds_local_path(line: &str) -> bool {
             after.len() < rest.len()
                 && match after.chars().next() {
                     Some('/') => true,
+                    // A name of several words, which a separator ends.
+                    Some(' ') => {
+                        let end = after.trim_start_matches(|of| in_name(of) || of == ' ');
+                        let words = after.strip_suffix(end).unwrap_or_default();
+                        absolute && end.starts_with('/') && !words.ends_with(' ')
+                    }
                     Some(after) => absolute && NAME_ENDS.contains(&after),
                     None => absolute,
                 }
@@ -278,17 +285,21 @@ mod tests {
         assert!(holds_local_path(&format!("{}ann", HOME_FOLDERS[0])));
         assert!(holds_local_path(&format!("\"{}ann\";", HOME_FOLDERS[1])));
         // A mark of a text, or of a list of paths, ends it too; a name may be accented.
-        for end in [")", ",", ";", "]", "}", ">", ":/tmp"] {
+        for end in [")", ",", ";", "]", "}", ">", ":/tmp", "»", "”", "\\\""] {
             assert!(
                 holds_local_path(&format!("(see {}ann{end}", HOME_FOLDERS[0])),
                 "{end}"
             );
         }
         assert!(holds_local_path(&format!("{}zoé/x", HOME_FOLDERS[0])));
-        assert!(!holds_local_path(&format!(
-            "{}ann and more",
-            HOME_FOLDERS[0]
-        )));
+        // A name may hold spaces: the separator after it tells it from a sentence.
+        assert!(holds_local_path(&home(HOME_FOLDERS[0], "ann de la tour")));
+        for sentence in ["ann and more", "ann and /tmp/x", "ann and more / less"] {
+            assert!(
+                !holds_local_path(&format!("{}{sentence}", HOME_FOLDERS[0])),
+                "{sentence}"
+            );
+        }
         // A folder `home` inside a relative path is no home, but with a separator after the
         // name it is refused anywhere, as the former check refused it.
         assert!(!holds_local_path(&format!(

@@ -10,7 +10,7 @@ use crate::cargo_configuration::CargoConfiguration;
 use crate::error::{Error, Result};
 
 /// The key of the directory of intermediate files, which the measure sets.
-const BUILD_DIRECTORY_KEY: &[&str] = &["build", "build-dir"];
+pub(super) const BUILD_DIRECTORY_KEY: &[&str] = &["build", "build-dir"];
 
 /// The key that silences Cargo, whose words the measure reads.
 const QUIET_KEY: &[&str] = &["term", "quiet"];

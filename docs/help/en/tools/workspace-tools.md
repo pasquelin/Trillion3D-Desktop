@@ -367,8 +367,10 @@ compare.
 
 A measure stops and tells you what to do. These refusals come from its arguments, and exit
 with status `2` (`command.invalid_arguments`), for a measure alone as for a series; another
-measure holding the same build directory exits with status `3` (`command.unavailable`), its
-reason `build_directory_in_use` in `details.reason`. The refusals are:
+measure, a series or a bench running on the machine, from whatever working tree, makes it exit
+with status `3` (`command.unavailable`), its reason `machine_locked` in `details.reason`; a
+build directory held by another program gives the reason `build_directory_in_use`. The refusals
+are:
 
 | Refusal | What to do |
 |---------|------------|
@@ -391,7 +393,8 @@ reason `build_directory_in_use` in `details.reason`. The refusals are:
 | `--color` in `cargo_args` | give the color of the timed builds with `cargo_color` |
 | `-q` or `--quiet` in `cargo_args`, alone or among other short options (`-vq`): it would silence the log the measure reads (the packages each build compiles, the linker); so would a `--config` that turns `term.quiet` on | leave it out |
 | `--target-dir` in `cargo_args`, or a `--config` that gives `build.build-dir` | leave it out: the measure sets both, and empties the directory it builds in |
-| another measure holds the same build directory | wait for it, or give another `build_dir` |
+| another measure, a series or a bench holds the machine (`machine_locked`) | wait for it to end |
+| another program holds the same build directory (`build_directory_in_use`) | wait for it, or give another `build_dir` |
 
 ### The build directory, the logs and the lock
 
@@ -412,10 +415,10 @@ The measure works in `<build directory>/<measure>/`, for example
 - When a measure succeeds, it deletes its whole directory, logs included, unless
   `keep_build_dir` is set. If the directory cannot be deleted, you get a warning and the
   result is still answered.
-- A lock file in the build directory keeps two measures apart. A second measure in the
-  same build directory is refused. The system releases the lock when the process ends,
-  however it ends. Measures with different `build_dir` values do not share a lock, but
-  see [When a figure can be published](#when-a-figure-can-be-published).
+- The lock of the machine, the one the benches take, keeps two measures apart: a second
+  measure is refused on the whole machine, whatever its `build_dir` and its working tree. A
+  lock file in the build directory also keeps that directory for one measure. The system
+  releases both when the process ends, however it ends.
 
 ### The result: `t3dd.build-time.v2`
 
@@ -596,7 +599,7 @@ The tool records these conditions in the result, but does not enforce all of the
 | mains power | records `power_source`; prints a warning before the measure if it is not mains, and goes on |
 | highest-performance energy mode | records `energy_mode_setting`; prints a warning if the low-power mode is on, and goes on. It does not check that the highest-performance mode is the one in use |
 | nothing else running | not checked. `thermal_state` shows whether the system recorded a thermal warning |
-| one measure at a time | only measures in the same build directory are refused, by the lock |
+| one measure at a time | a second measure, series or bench on the machine is refused, by the lock of the machine |
 | committed tree | records `tree_changes`; no warning, no refusal |
 
 Do not publish a figure whose result does not meet them. A series
@@ -2018,7 +2021,9 @@ cargo xtask call dev.conformity.check --args '{"sections": ["gate"], "threads": 
 ```
 
 The check reads every file git lists in the repository that holds the current folder (what
-`git ls-files` gives, the files git would add included, the files it ignores left out). It
+`git ls-files` gives, the files git would add included, the files it ignores left out). Only the
+`.gitignore` files of the repository hide a file: `.git/info/exclude` and the personal exclusions
+of git hide none. It
 compiles nothing of the repository, so it runs on a lot whose code does not build. It reads
 the repository in one pass: each file is read once, given to every section that reads it, then
 let go, so that its memory stays that of a few files, however large the repository grows. The
@@ -2042,9 +2047,9 @@ checks them all. Name a section by its name or its number.
 | 2 | `languages` | a source file in a language other than Rust or Slang: Objective-C, Swift, Metal, WGSL, HLSL, GLSL and its stages, effects, and the scripting languages (Python, JavaScript, TypeScript, Ruby, Perl, Lua, PHP, PowerShell, the command files of Windows, the shells); `tools/check.sh` is the one script allowed. A Rust or Slang extension not in lower case. A `.mesh` or `.task` file whose first useful line is a version directive of a shading language |
 | 3 | `documentation` | in `docs/`: a C, C++ or shader code block, a marker of the studied engine's C++ (`#include`, its reflection macros), a path or a file name of its source tree; in `docs/specs/`, any code block. In every file: a local path under the home of a user, on macOS, Linux or Windows. An identifier in the form of the studied engine's in a spec or a design is a warning, to check by hand |
 | 4 | `structure` | a spec of `docs/specs/` or a design of `docs/design/` without one of its required sections, a design without one of the rows D1 to D16 of its defaults; a study of Trillion3D (`docs/references/trillion3d-*.md`) without its note `Notions, pas plafond (DEC-057)`, or with a former reference (the former name of the rule on Trillion3D, the former number of the duty to read it again in its head) |
-| 5 | `gate` | code (Rust or Slang) in a crate of `crates/` whose design is missing or not `Statut : VALIDÉ`; a crate missing from `tools/crates.tsv`, listed twice, or whose manifest says another work package or design; a crate moved to `P0` outside the crates exempt from the gate. The table is the authority |
+| 5 | `gate` | code (Rust or Slang) in a crate of `crates/` whose design is missing or not `Statut : VALIDÉ` (the line counts only in the section « Validation » of the design); a crate missing from `tools/crates.tsv`, listed twice, or whose manifest says another work package or design; a crate moved to `P0` outside the crates exempt from the gate. The table is the authority |
 | 6 | `vocabulary` | a name of the studied engine in the code (Rust, Slang, TOML, and the files of the languages section 2 refuses), in the user documentation, in a file or folder name, in the name of a package, in the table of the crates |
-| 7 | `clean-code` | in all the Rust of the repository, outside the boundary crates of `tools/frontieres-autorisees.txt`: `unsafe` in any of its uses, `transmute`, an item `static mut`, a function of ours named `…_unchecked`, `UnsafeCell`, `mem::forget`, `ManuallyDrop`, raw pointers, `#[allow]` in any of its forms, `#[expect]` without `reason = "…"`, an `#[expect]` of a lint of the lists of the web (`clippy::disallowed_methods`, `clippy::disallowed_types`), or of a group that holds one (`clippy::all`, `clippy::style`), under no condition false on the web target, an `include!` or a `#[path]` aimed at a file that is not Rust, a file that does not read as Rust. A lint level lowered in a configuration of Cargo. A member of the workspace whose lints are not the workspace's alone; a project outside the workspace whose lints do not keep `unsafe_code` at `forbid` or `deny`; a byte order mark in front of a manifest. A boundary crate listed that does not exist |
+| 7 | `clean-code` | in all the Rust of the repository, outside the boundary crates of `tools/frontieres-autorisees.txt`: `unsafe` in any of its uses, `transmute`, an item `static mut`, a function of ours named `…_unchecked`, `UnsafeCell`, `mem::forget`, `ManuallyDrop`, raw pointers, `#[allow]` in any of its forms, `#[expect]` without `reason = "…"`, an `#[expect]` of a lint of the lists of the web (`clippy::disallowed_methods`, `clippy::disallowed_types`), or of a group that holds one (`clippy::all`, `clippy::style`), under no condition false on the web target, an `include!` or a `#[path]` aimed at a file that is not Rust, a file of Rust brought in from outside the repository, a file that does not read as Rust. A lint level lowered in a configuration of Cargo. A member of the workspace whose lints are not the workspace's alone; a project outside the workspace whose lints do not keep `unsafe_code` at `forbid` or `deny`; a byte order mark in front of a manifest. A boundary crate listed that does not exist |
 
 The program writes each section, then `ok` or what it found, one line each: the file, the
 line when the finding has one, what is wrong, and its identifier between brackets. With
@@ -2089,8 +2094,9 @@ Cargo is read as TOML: every form of a key is the same key (`[lints] workspace =
 header, and a table `workspace` in any form makes a workspace. The Rust is read as tokens:
 comments and the text of literals are never code, a lifetime `'static` is no item, and the
 tokens inside a macro are read like the rest; each attribute is read as a meta item, the
-forms of `cfg_attr` unfolded. The file an `include!` brings in is read as code, even when git
-ignores it.
+forms of `cfg_attr` unfolded. The file an `include!`, a `#[path]` or a `mod` brings in is read as
+code, and those it brings in turn, at any depth, even when git ignores it or when it lies in a
+boundary crate; one outside the repository is refused.
 
 **Where the lists live.** The patterns that name the engine studied live in one file,
 `tools/conformity/src/vocabulary_patterns.rs`, the one file the vocabulary does not read. The
@@ -2113,6 +2119,7 @@ this check.
 | `unsafe-code`, `transmute`, `static-mut`, `unchecked-function`, `unsafe-cell`, `mem-forget`, `manually-drop`, `raw-pointer`, `allow-attribute`, `expect-without-reason` | 7 | what gets around the compiler, one identifier each |
 | `web-expectation-unguarded` | 7 | an expectation of a lint of the lists of the web, or of a group that holds one, that no condition of its attribute makes false on the web target: it would silence the refusal on the web itself. A condition is read for what it says of `wasm32-unknown-unknown` (its `target_arch`, `target_os` and `target_family`, the families `unix` and `windows`, `not`, `all`, `any`); a condition written on the item or on a module around it, rather than on the attribute, is not read, and the expectation is refused |
 | `include-not-rust`, `path-not-rust`, `rust-unreadable` | 7 | an `include!` or a `#[path]` aimed at a file that is not Rust, or whose path is not written out; a file that does not read as Rust |
+| `rust-outside-repository` | 7 | an `include!`, a `#[path]` or a `mod` that brings in a file of Rust from outside the repository |
 | `lowered-lint`, `cargo-configuration-unreadable` | 7 | a lint level lowered in a configuration of Cargo; a configuration that is not TOML |
 | `lints-not-inherited`, `own-lints`, `own-workspace-lints`, `bom-in-manifest`, `manifest-unreadable` | 7 | a member without the workspace's lints, or with lints of its own; a project outside the workspace whose lints let `unsafe` through; a byte order mark; a manifest that is not TOML |
 | `unknown-boundary-crate` | 7 | a boundary crate listed that does not exist |
@@ -2120,6 +2127,7 @@ this check.
 
 **Limits.**
 
+- A local path whose user name is followed by a space, with no separator after it, passes.
 - A finding in an attribute says the line of its `#`, even when the attribute spans several
   lines; a file that does not read as Rust says the line where the reading stopped.
 - A mesh or task stage written without a version directive passes (a file included by

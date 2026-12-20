@@ -11,6 +11,7 @@ use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+use super::conditions::BUILD_DIRECTORY_KEY;
 use super::layout::{Layout, Tree, remove_if_present, text_of};
 use super::{LOG_EXTENSION, Options, TRIAL_STEP, unexpected};
 use crate::document::Shape;
@@ -26,9 +27,6 @@ use bench_runner::{ProcessList, ProcessStart};
 #[cfg(unix)]
 use rustix::process::Signal;
 use serde_json::Value;
-
-/// Cargo configuration key of the directory of intermediate build files.
-const BUILD_DIRECTORY_KEY: &str = "build.build-dir";
 
 /// The option of Cargo that names the target directory: the measure sets it, and refuses it
 /// among the arguments of the measured build.
@@ -195,7 +193,11 @@ impl Builder<'_> {
             .args([TARGET_DIRECTORY_OPTION, target])
             .args([
                 "--config",
-                &format!("{BUILD_DIRECTORY_KEY}={}", toml_basic_string(target)),
+                &format!(
+                    "{}={}",
+                    BUILD_DIRECTORY_KEY.join("."),
+                    toml_basic_string(target)
+                ),
             ])
             .args([COLOR_OPTION, self.options.cargo_color.name()])
             .args(&self.options.cargo_arguments);
