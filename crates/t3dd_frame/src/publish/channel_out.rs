@@ -1954,7 +1954,9 @@ mod tests {
             let slot = lot.slot.as_mut().ok_or("the slot of the lot")?;
             let (_, transforms, sets) = slot.trim_measured(0, lot.reserves.reserved());
             let slots = core::slice::from_mut(slot);
-            let _ = lot.reserves.trim((transforms, sets), 0, slots, Some(&feed));
+            let _ = lot
+                .reserves
+                .trim((transforms, sets), (0, false), slots, Some(&feed));
             Ok(())
         }
     }

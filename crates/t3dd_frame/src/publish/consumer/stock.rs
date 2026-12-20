@@ -24,12 +24,10 @@ pub(crate) struct LaneStock<T> {
     /// added after the shapes converged is never short of it; brought down with the shape a trim
     /// brings down.
     pub(super) floor: Option<FamilyShape>,
-    /// The track whose slots ask shapes, while one track alone asks them: only a smaller shape of
-    /// that track is the mark of a trim (`want`).
-    track: Option<TrackId>,
-    /// Whether slots of two tracks asked a shape (a consumer of every track): no smaller shape is
-    /// then the mark of a trim, the shapes only covered.
-    tracks_asked: bool,
+    /// The last shape the slots of each track asked: a smaller one of the same track is the mark of
+    /// a trim of that track, and the packages come down to what every track asks still (`note`).
+    /// Room for one track more is kept, made off the image (`settle`).
+    asked: Vec<(TrackId, FamilyShape)>,
     /// Whether a package taken was short of the shape its slot keeps, or the stock short with no
     /// package held, since the conductor last grew it: every empty package and the stock are given
     /// the shape at the next point of service of its stage, off the image.
@@ -42,8 +40,7 @@ impl<T> Default for LaneStock<T> {
             loose: Vec::new(),
             shape: None,
             floor: None,
-            track: None,
-            tracks_asked: false,
+            asked: Vec::with_capacity(1),
             reshape: false,
         }
     }
@@ -62,67 +59,62 @@ impl<T> LaneStock<T> {
         self.shape.or(self.floor)
     }
 
-    /// Notes a slot of `track` that asks a shape.
+    /// Notes `shape`, the one a slot of `track` about to be taken asks. The slots of a track come in
+    /// the order of their steps: a shape smaller than its last one is the mark of a trim of that
+    /// track, or of fewer steps kept ready (`frame.publish.reserve_ticks`), and the shapes of the
+    /// packages follow (`lower`); smaller than that of another track, it is none. One comparison
+    /// per track that asks, nothing allocated: a track without a place gets one at the next point
+    /// of service.
     #[inline]
-    pub(super) fn note_track(&mut self, track: TrackId) {
-        if !self.tracks_asked && self.track != Some(track) {
-            self.tracks_asked = self.track.is_some();
-            self.track = Some(track);
-        }
-    }
-
-    /// A package that holds `shape` takes its slot: a shape smaller than the one asked or the
-    /// floor (`trims`) is the mark of a trim of the track, and both follow, so that no package is
-    /// made again at the peak gone, nor the stock kept at it.
-    #[inline]
-    pub(super) fn follow_trim(&mut self, shape: FamilyShape) {
-        if self.trims(shape) {
-            self.lower_to(shape);
-            // The lanes the packages share never go round in a calm play: brought down at the next
-            // point of service, off the image.
+    pub(super) fn note(&mut self, track: TrackId, shape: FamilyShape) {
+        if let Some((_, last)) = self.asked.iter_mut().find(|(of, _)| *of == track) {
+            if *last != shape {
+                let falls = shape.falls_below(*last);
+                *last = shape;
+                if falls {
+                    self.lower();
+                }
+            }
+        } else if self.asked.len() < self.asked.capacity() {
+            self.asked.push((track, shape));
+        } else {
             self.reshape = true;
         }
     }
 
-    /// A package short of `shape` takes its slot: the shape joins the one every empty package is
-    /// given at the next point of service of its stage. A shape smaller than the one asked
-    /// (`trims`), while one track alone asks shapes, which only a trim of that track brings, takes its
-    /// place instead, and that of the floor, never covered by a peak gone; once two tracks asked,
-    /// shapes are only covered, so that no family is made too small for a track. The shape asked is
-    /// forgotten once every package holds it.
+    /// A package short of `shape` takes its slot: a shape that holds it and those of every track
+    /// joins the one every empty package is given at the next point of service of its stage. The
+    /// shape asked is forgotten once every package holds it.
     #[cold]
     #[inline(never)]
     pub(super) fn want(&mut self, shape: FamilyShape) {
-        if self.trims(shape) {
-            self.lower_to(shape);
-            self.shape = Some(shape);
-        } else {
-            self.shape = Some(shape.covering(self.shape));
-        }
+        self.shape = Some(shape.covering(self.shape).covering(self.asked_by_all()));
         self.reshape = true;
     }
 
-    /// The cold path of a trim of the track: the shape asked, if any, and the floor brought down
-    /// to `shape`.
-    #[cold]
-    #[inline(never)]
-    fn lower_to(&mut self, shape: FamilyShape) {
-        if self.shape.is_some() {
-            self.shape = Some(shape);
-        }
-        self.floor = Some(shape);
+    /// The smallest shape that holds the last one of each track.
+    fn asked_by_all(&self) -> Option<FamilyShape> {
+        let shapes = self.asked.iter().map(|&(_, shape)| shape);
+        shapes.reduce(|one, other| one.covering(Some(other)))
     }
 
-    /// Whether `shape`, of a smaller room, fewer lanes kept or fewer spares than the one asked or
-    /// the floor, is the mark of a trim, or of fewer steps kept ready
-    /// (`frame.publish.reserve_ticks`): only while one track alone asks shapes, whose slots come in
-    /// the order of their steps.
-    #[inline]
-    fn trims(&self, shape: FamilyShape) -> bool {
-        !self.tracks_asked
-            && self.wanted().is_some_and(|than| {
-                shape.room < than.room || shape.kept < than.kept || shape.spare < than.spare
-            })
+    /// The cold path of a trim of a track: the shape asked, if any, and the floor brought down to
+    /// what the tracks ask still, so that no package is made again at the peak gone, nor one made
+    /// too small for another track. The lanes the packages share never go round in a calm play:
+    /// they are brought down at the next point of service, off the image.
+    #[cold]
+    #[inline(never)]
+    fn lower(&mut self) {
+        let Some(all) = self.asked_by_all() else {
+            return;
+        };
+        if self.wanted().is_some_and(|than| all.falls_below(than)) {
+            if self.shape.is_some() {
+                self.shape = Some(all);
+            }
+            self.floor = Some(all);
+            self.reshape = true;
+        }
     }
 
     /// The lanes `given`, the family of a package, misses to take one of `taken` lanes whose slot
@@ -217,7 +209,8 @@ impl<T> LaneStock<T> {
     /// Makes the stock whole, off the image, under `account`: the lanes one backlog takes past
     /// those a package keeps, less those `lent` to the packages in flight, each at the room, the
     /// ones past them freed; then
-    /// the shape is forgotten once every package holds it, unless `lacking`.
+    /// the shape is forgotten once every package holds it, unless `lacking`. A place is kept for
+    /// the shapes of one track more.
     pub(super) fn settle(&mut self, lent: usize, lacking: bool, account: MemoryAccount) {
         if let Some(shape) = self.wanted() {
             let kept = shape.spare.saturating_sub(lent);
@@ -229,6 +222,7 @@ impl<T> LaneStock<T> {
             }
             .give_to(&mut self.loose, account);
         }
+        self.asked.reserve(1);
         self.reshape = lacking;
         if !lacking && let Some(shape) = self.shape.take() {
             self.floor = Some(shape);
@@ -296,10 +290,8 @@ fn covers_family<T>(
 ) -> bool {
     let shape = slot.shape();
     if let Some(shape) = shape {
-        stock.note_track(track);
-        if shape.held_by(package.held(), package.room_of_lanes()) {
-            stock.follow_trim(shape);
-        } else {
+        stock.note(track, shape);
+        if !shape.held_by(package.held(), package.room_of_lanes()) {
             stock.want(shape);
         }
     }
@@ -367,7 +359,7 @@ impl<T: Copy + Send + 'static> ChannelStock for ChannelStocks<T> {
             let families = package
                 .channel_mut(place)
                 .and_then(KeptLane::families_mut::<T>);
-            let Some(families) = families.filter(|families| !self.holds(families)) else {
+            let Some(families) = families else {
                 continue;
             };
             for (stock, family) in [

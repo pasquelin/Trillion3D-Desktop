@@ -273,6 +273,10 @@ pub struct ServiceLoad {
     /// while the ring grew (`FrameRing::take_back_lent`): the list keeps its room then, never
     /// given back on the thread of the conductor, until the next lot that trims takes it.
     pub trim_slots: Vec<FrameSlot>,
+    /// Whether the lot gives back the memory a peak of publication took (`PeakWatch`): node S5
+    /// trims the lanes of the publication alone, unless its demand carries the whole trim, and
+    /// lets it down.
+    pub(crate) after_peak: bool,
     /// The mode of authority the world waits for, as node S6 read it.
     pub authority_waiting: Option<AuthorityCheck>,
     /// The costs of the propagation measured on this machine: given to each track born in the

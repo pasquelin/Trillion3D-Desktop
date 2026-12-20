@@ -70,6 +70,9 @@ pub(crate) struct LaneFamily<T> {
     /// The lanes a consumer took that its package gave none for: owed to the reserve at the next
     /// settling, so that the spares stay whole (`take_family`).
     missing: usize,
+    /// The bytes its lanes hold past the room, for those past twice it: lanes of a peak a trim did
+    /// not reach, told to the reserve at the next settling (`settle_lanes`).
+    over: u64,
     /// The lane opened last to be written by hand (`lane_of_step`): never one a writer's case was
     /// exchanged against.
     by_hand: Option<usize>,
@@ -88,6 +91,7 @@ impl<T> Default for LaneFamily<T> {
             own_need: None,
             account: None,
             missing: 0,
+            over: 0,
             by_hand: None,
         }
     }
@@ -184,6 +188,7 @@ impl<T> LaneFamily<T> {
         }
         // The end of the trim makes every spare that misses (`LaneReserve::settle_spares`).
         self.missing = 0;
+        self.over = 0;
         let past = reserve.width.min(self.lanes.len());
         for lane in self.lanes.drain(past..) {
             bytes.freed = bytes.freed.saturating_add(reserve.take_back_or_free(lane));
@@ -261,6 +266,9 @@ impl<T> LaneFamily<T> {
         if self.round != reserve.round {
             self.adopt(reserve, lanes);
         }
+        if self.over != 0 {
+            reserve.left = reserve.left.saturating_add(core::mem::take(&mut self.over));
+        }
         let room = reserve.room();
         let mut at = reserve.width;
         while let Some(lane) = self.lanes.get(at) {
@@ -290,11 +298,13 @@ impl<T> LaneFamily<T> {
     /// The first step of the slot since the marks of `reserve` moved, however late it comes: the
     /// slot takes the part the reserve kept for it when they moved (`LaneReserve::cover`), a
     /// vector of `lanes` lanes, and a spare for each lane it keeps that is missing or below the
-    /// room. Exchanges only, nothing allocated.
+    /// room. Exchanges only, nothing allocated. The lanes a trim brought the marks well below
+    /// are counted (`over`): the slot was out at that trim.
     #[cold]
     #[inline(never)]
     fn adopt(&mut self, reserve: &mut LaneReserve<T>, lanes: usize) {
         self.round = reserve.round;
+        self.over = bytes_over(&self.lanes, reserve.room);
         if self.lanes.capacity() < lanes
             && let Some(mut vector) = reserve.vectors.pop()
         {
@@ -376,6 +386,7 @@ impl<T> LaneFamily<T> {
             let given =
                 given.filter(|(at, lane)| *at < shape.kept || lane.capacity() >= shape.room);
             self.missing += taken.saturating_sub(given.count());
+            self.over = bytes_over(&self.lanes, shape.room);
         }
     }
 
@@ -628,6 +639,12 @@ pub(crate) struct LaneReserve<T> {
     refused: Vec<FrameBuffer<T>>,
     /// The share the last trim kept, in thousandths, while no step published since.
     trimmed_at: Option<u32>,
+    /// The most lanes one step wrote, and the most values a lane held, since the window under way
+    /// opened (`open_window`): never past the marks.
+    seen: KeptLanes,
+    /// The bytes of a peak the slots settled since the last trim still hold
+    /// (`LaneFamily::settle_lanes`).
+    left: u64,
 }
 
 impl<T> Default for LaneReserve<T> {
@@ -654,6 +671,8 @@ impl<T> Default for LaneReserve<T> {
             covered_for: (0, 0, 0),
             refused: Vec::new(),
             trimmed_at: None,
+            seen: KeptLanes { width: 0, need: 0 },
+            left: 0,
         }
     }
 }
@@ -826,18 +845,68 @@ impl<T> LaneReserve<T> {
 
     /// Notes what a step wrote of this family, its buffers under `account`: `width` lanes, the
     /// longest of which held `need` values. The room rises to the power of two above the need
-    /// only when the need passes it.
+    /// only when the need passes it. A step within what the window under way saw costs its
+    /// comparison with it, and nothing else: the marks are never below what it saw.
     #[inline]
     pub(crate) fn note_step(&mut self, width: usize, need: usize, account: MemoryAccount) {
-        self.width = self.width.max(width);
-        self.need = self.need.max(need);
-        if self.need > self.room {
-            self.room = room_above(self.need);
+        if width > self.seen.width || need > self.seen.need {
+            self.note_most(width, need);
         }
         if self.account.is_none() {
             self.account = Some(account);
         }
         self.trimmed_at = None;
+    }
+
+    /// The path of `note_step` for a step past every other of its window.
+    #[cold]
+    #[inline(never)]
+    fn note_most(&mut self, width: usize, need: usize) {
+        self.seen.width = self.seen.width.max(width);
+        self.seen.need = self.seen.need.max(need);
+        self.width = self.width.max(width);
+        self.need = self.need.max(need);
+        if self.need > self.room {
+            self.room = room_above(self.need);
+        }
+    }
+
+    /// Opens a window: what its steps need is noted anew.
+    pub(crate) fn open_window(&mut self) {
+        self.seen = KeptLanes { width: 0, need: 0 };
+        self.left = 0;
+    }
+
+    /// What the window under way says of the memory of the family (`WindowBytes`).
+    pub(crate) fn window_bytes(&self) -> WindowBytes {
+        WindowBytes {
+            held: self.bytes_for(self.width, self.room),
+            seen: self.bytes_for(self.seen.width, room_above(self.seen.need).min(self.room)),
+            left: self.left,
+        }
+    }
+
+    /// The bytes the track keeps for steps of `width` lanes at `room`: the lanes of each slot, the
+    /// spares of the backlogs, and the cases of one step.
+    fn bytes_for(&self, width: usize, room: usize) -> u64 {
+        let spares = self.steps.saturating_mul(self.sets);
+        let steps = self.slots.saturating_add(spares).saturating_add(1);
+        bytes_of::<T>(width.saturating_mul(room).saturating_mul(steps))
+    }
+
+    /// Whether slots settled since the last trim still hold lanes of a peak.
+    #[inline]
+    pub(crate) fn peak_left(&self) -> bool {
+        self.left != 0
+    }
+
+    /// What a trim after a peak keeps: the share `keep_permille` of the most a step of the window
+    /// needed, whatever the last lots of the slots it is lent needed, since one may be the peak.
+    pub(crate) fn kept_after_peak(&self, keep_permille: u32) -> KeptLanes {
+        KeptLanes {
+            width: self.seen.width,
+            need: TrimShare::OfNeed { keep_permille }.kept(self.seen.need, 0),
+        }
     }
 
     /// Notes a case the step under way exchanges, reserved for `need` values: for a family whose
@@ -900,6 +969,7 @@ impl<T> LaneReserve<T> {
             self.slots.saturating_sub(lent)
         };
         self.sets = self.sets_asked;
+        self.left = 0;
         self.round = self.round.wrapping_add(1);
         let added = self.slots.saturating_sub(self.covered);
         self.covered = self.slots;
@@ -932,6 +1002,9 @@ impl<T> LaneReserve<T> {
         self.width = self.width.min(kept.width);
         self.need = self.need.min(kept.need);
         self.room = self.room.min(room_above(kept.need));
+        // Never past the marks: a step past them raises them, whatever the window saw before.
+        self.seen.width = self.seen.width.min(self.width);
+        self.seen.need = self.seen.need.min(self.need);
         self.owed = 0;
     }
 
@@ -1116,6 +1189,27 @@ impl KeptLanes {
     }
 }
 
+/// What a window of steps says of the memory a publication keeps, in bytes: what the conductor
+/// judges a trim after a peak on (`PeakWatch`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WindowBytes {
+    /// What its marks keep.
+    pub(crate) held: u64,
+    /// What marks at the most a step of the window needed would keep.
+    pub(crate) seen: u64,
+    /// What the slots a trim did not reach still hold of a peak.
+    pub(crate) left: u64,
+}
+
+impl WindowBytes {
+    /// Adds `other`.
+    pub(crate) fn add(&mut self, other: Self) {
+        self.held = self.held.saturating_add(other.held);
+        self.seen = self.seen.saturating_add(other.seen);
+        self.left = self.left.saturating_add(other.left);
+    }
+}
+
 /// What a trim of the lot of service freed and made, in bytes: said apart in the journal, so
 /// that a buffer made again never hides one given back.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1138,6 +1232,16 @@ impl TrimBytes {
 /// The bytes `values` values of `T` hold.
 fn bytes_of<T>(values: usize) -> u64 {
     u64::try_from(values.saturating_mul(size_of::<T>())).unwrap_or(u64::MAX)
+}
+
+/// The bytes `lanes` hold past `room`, for those past twice it: none for lanes of the room.
+fn bytes_over<T>(lanes: &[FrameBuffer<T>], room: usize) -> u64 {
+    let over = lanes
+        .iter()
+        .map(FrameBuffer::capacity)
+        .filter(|capacity| capacity / ROOM_SLACK > room)
+        .map(|capacity| capacity - room);
+    bytes_of::<T>(over.sum())
 }
 
 /// Gives `lane`, empty, back down to `room` when it holds more, off the steps, at the trim of the
@@ -1190,6 +1294,12 @@ impl FamilyShape {
             },
             None => self,
         }
+    }
+
+    /// Whether it is below `other`: a smaller room, fewer lanes kept or fewer spares.
+    #[inline]
+    pub(crate) fn falls_below(self, other: Self) -> bool {
+        self.room < other.room || self.kept < other.kept || self.spare < other.spare
     }
 
     /// Whether `family`, whose vector has room for `capacity` lanes, has this shape or a larger

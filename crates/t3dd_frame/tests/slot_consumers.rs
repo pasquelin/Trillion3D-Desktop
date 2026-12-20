@@ -49,7 +49,9 @@ use t3dd_frame::publish::{
     ConsumerWants, DISPLAY_SET_TYPES, PublishChannel, PublishSince, SlotConsumer, SlotFeed,
     StepLanes, TransformRecord, flags,
 };
-use t3dd_frame::settings::{FrameConsumerSettings, OutputBoardSettings, PUBLISH_SETS};
+use t3dd_frame::settings::{
+    FrameConsumerSettings, FramePublishSettings, OutputBoardSettings, PUBLISH_SETS,
+};
 use t3dd_frame::step::{STEP_RESOURCES, StepSystem, StepTemplate};
 use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_reflect::Reflect;
@@ -971,6 +973,341 @@ fn after_a_trim(consumed: bool) {
         before,
         "a buffer made, freed or resized after the trim, consumed: {consumed}"
     );
+}
+
+/// Fixed (test): the window of the watch of a peak in these tests, in milliseconds: twelve steps
+/// at 120 steps a second; and the fewest bytes it gives back, under what their peaks take.
+const PEAK_WINDOW_MS: u64 = 100;
+const PEAK_WINDOW_STEPS: u64 = 12;
+const PEAK_MIN_BYTES: u64 = 64 * 1_024;
+
+/// Fixed (test): the entities of the crowd, published whole by the opening of the scene and by each
+/// surge, and those that move at every step after.
+const CROWD: u32 = 4_000;
+const MOVERS: u32 = 8;
+
+/// Fixed (test): the least a peak given back divides the memory of the publication by.
+const PEAK_GIVES: u64 = 10;
+
+/// The steps an entity of the crowd moves at: one in `every`, from `first`.
+#[derive(Clone, Copy, Default, Reflect, Component)]
+#[reflect(name = "consumers_test.surge")]
+struct Surge {
+    first: u64,
+    every: u64,
+}
+
+/// The types of the surges.
+static SURGE_TYPES: ComponentSet = component_set!(consumers_test: Surge);
+
+/// Moves each entity at the steps its surge names.
+#[system(module = "consumers_test", always)]
+fn surge(
+    clock: ResourceRead<'_, SimClock>,
+    mut rows: Query<'_, (&Surge, &mut Placement)>,
+) -> Result<(), EcsError> {
+    let tick = clock.tick.0;
+    rows.for_each_chunk(|view| {
+        let (surges, mut placements) = view.split();
+        placements.write_tracked_with(surges, |placement, surge| {
+            let moves = tick
+                .checked_sub(surge.first)
+                .is_some_and(|since| since.is_multiple_of(surge.every));
+            if !moves {
+                return *placement;
+            }
+            let [x, y, z] = placement.position.to_array();
+            Placement {
+                position: WorldPosition::from_array([x + HOP_METRES, y, z]),
+                ..*placement
+            }
+        });
+    })
+}
+
+/// A world of a crowd that moves as `crowd` says and of `movers` entities that move at each step,
+/// its window of the watch of a peak `window`, none when `None`.
+fn crowded_world(crowd: Surge, movers: u32, window: Option<u64>) -> World {
+    let mut types = TypeRegistry::new();
+    types.declare(&SPATIAL_TYPES);
+    types.declare_resources(&SPATIAL_RESOURCES);
+    types.declare(&DISPLAY_SET_TYPES);
+    types.declare(&SURGE_TYPES);
+    types.declare_resources(&STEP_RESOURCES);
+    let mut world = l2_common::world_of(&types, &l2_common::facts::test_rules());
+    let sets: Vec<(&'static str, &'static SettingSetDecl)> =
+        PUBLISH_SETS.iter().map(|&set| ("frame", set)).collect();
+    let mut registry = TrialSettings::of(&sets);
+    for (name, value) in [
+        (
+            FramePublishSettings::PEAK_RELEASE_MS_NAME,
+            window.map_or(SettingValue::Empty, SettingValue::Unsigned),
+        ),
+        (
+            FramePublishSettings::PEAK_RELEASE_MIN_BYTES_NAME,
+            SettingValue::Unsigned(PEAK_MIN_BYTES),
+        ),
+    ] {
+        // No world is born yet: the write makes no version, and the copies of the birth hold it.
+        let _ = registry.apply_with(|_, _| {
+            let value = t3dd_settings::EntryValue::Value(value);
+            t3dd_settings::test_support::named_write(t3dd_settings::Source::User, name, value)
+        });
+    }
+    let copies = registry.track_born(TrackId::MAIN, "consumers_world");
+    assert!(
+        world
+            .install_settings(copies, registry.decl_index())
+            .is_ok()
+    );
+    for rank in 0..CROWD + movers {
+        let placed = Placement {
+            position: WorldPosition::from_array([f64::from(rank), 0.0, 0.0]),
+            ..Placement::default()
+        };
+        let surge = if rank < CROWD {
+            crowd
+        } else {
+            Surge { first: 0, every: 1 }
+        };
+        let made = world.create_now(&mut ReflectedValues(&[
+            (Placement::DECL, &placed),
+            (GlobalPlacement::DECL, &GlobalPlacement::default()),
+            (Surge::DECL, &surge),
+        ]));
+        assert!(made.is_ok(), "an entity of the crowd");
+    }
+    world
+}
+
+/// A play of a crowded world: its rig, its track, the channel of its rows, and where it is.
+struct Crowded {
+    rig: Rig,
+    track: TrackId,
+    rows: PublishChannel<RowSaid>,
+    start: Nanos,
+    step: u64,
+}
+
+impl Crowded {
+    /// The rig whose track plays `crowded_world` with `systems`, its service reaching node S5.
+    fn new(crowd: Surge, movers: u32, window: Option<u64>, systems: &[StepSystem]) -> Self {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let service = trial::service_graph(&rig, t3dd_frame::service::ServiceTemplate::track());
+        let board = rig.conductor.output_board();
+        let (track, _) = add_track_in(
+            &mut rig,
+            "consumers.track",
+            StepTemplate::ordinary().with_channels(board.clone()),
+            systems,
+            false,
+            service,
+            crowded_world(crowd, movers, window),
+        );
+        let Ok(rows) = board.channels().declare_value::<Rows>(MODULE) else {
+            panic!("the channel of the rows");
+        };
+        let start = rig.conductor.time();
+        Self {
+            rig,
+            track,
+            rows,
+            start,
+            step: 0,
+        }
+    }
+
+    /// `new` for a crowd, movers, and a window of `PEAK_WINDOW_MS`.
+    fn watched(crowd: Surge) -> Self {
+        let systems = [StepSystem::core(&SURGE), StepSystem::core(&WRITE_ROWS)];
+        Self::new(crowd, MOVERS, Some(PEAK_WINDOW_MS), &systems)
+    }
+
+    /// Plays `steps` steps one at a time; the most bytes the publication held after one.
+    fn play(&mut self, steps: u64) -> u64 {
+        let mut most = 0;
+        for _ in 0..steps {
+            trial::play(&mut self.rig, self.start, self.step..self.step + 1);
+            self.step += 1;
+            most = most.max(bytes_held());
+        }
+        most
+    }
+
+    /// The lots of service its track ran.
+    fn served(&self) -> u64 {
+        l2_common::service_lots(&self.rig, self.track)
+    }
+}
+
+/// The bytes the publication, the lanes given to the consumers and the channel of the rows hold.
+fn bytes_held() -> u64 {
+    let placed: u64 = publication_memory().iter().map(|&(_, bytes)| bytes).sum();
+    match t3dd_alloc::declare_account(Rows::ACCOUNT) {
+        Ok(account) => placed + account.stats().reserved_bytes,
+        Err(error) => panic!("the account of the rows: {error}"),
+    }
+}
+
+/// The bytes the publication holds before its peak went back, and after.
+fn said(case: &str, before: u64, after: u64) {
+    eprintln!("{case}: {before} bytes before, {after} after");
+}
+
+/// A crowd that never moves after the opening of the scene.
+const NEVER_AGAIN: Surge = Surge {
+    first: u64::MAX,
+    every: 1,
+};
+
+/// The opening of a scene publishes its whole world in one step: once the steps publish well less
+/// for a window, a lot of service nobody asked gives the memory back, off the steps; the steps under
+/// the room it leaves make no buffer; with a consumer, whose packages follow, and without.
+#[test]
+fn the_memory_of_a_peak_goes_back_by_itself() {
+    for consumed in [false, true] {
+        within_alone(move || {
+            let mut crowded = Crowded::watched(NEVER_AGAIN);
+            let start = crowded.start;
+            let (output, generation, _probe) =
+                add_consumers_view(&mut crowded.rig, OutputRedraw::WhileAwake, start);
+            let shape = Shape {
+                record: false,
+                ..Shape::of("scene").with_rows(crowded.rows)
+            };
+            let _consumer =
+                consumed.then(|| inscribe(&mut crowded.rig, output, generation, shape, start));
+            let peak = crowded.play(PEAK_WINDOW_STEPS - 2);
+            assert_eq!(crowded.served(), 0, "never before a whole window");
+            assert_eq!(bytes_held(), peak, "kept for a window");
+            crowded.play(6 * PEAK_WINDOW_STEPS);
+            let after = bytes_held();
+            said("a peak gone", peak, after);
+            assert!(
+                after * PEAK_GIVES < peak,
+                "{peak} bytes at the peak, {after} after, consumed: {consumed}"
+            );
+            let (served, memory) = (crowded.served(), publication_memory());
+            crowded.play(6 * PEAK_WINDOW_STEPS);
+            assert_eq!(crowded.served(), served, "no trim asked again at rest");
+            assert_eq!(publication_memory(), memory, "no buffer made by the steps");
+        });
+    }
+}
+
+/// A load that rises and falls within a window keeps its memory: no trim at any of its troughs,
+/// no buffer made by any of its peaks.
+#[test]
+fn a_load_that_comes_back_keeps_its_memory() {
+    within_alone(|| {
+        let mut crowded = Crowded::watched(Surge {
+            first: 0,
+            every: PEAK_WINDOW_STEPS - 4,
+        });
+        crowded.play(2 * PEAK_WINDOW_STEPS);
+        let memory = publication_memory();
+        crowded.play(10 * PEAK_WINDOW_STEPS);
+        assert_eq!(crowded.served(), 0, "no trim at a trough");
+        assert_eq!(publication_memory(), memory, "no buffer made nor freed");
+    });
+}
+
+/// A peak that comes back after its memory went back takes it again once: the steps of the same
+/// size after it, within a window, make nothing.
+#[test]
+fn a_peak_that_comes_back_takes_its_memory_once() {
+    within_alone(|| {
+        let back = 8 * PEAK_WINDOW_STEPS;
+        let mut crowded = Crowded::watched(Surge {
+            first: back,
+            every: 2,
+        });
+        crowded.play(back - 2);
+        let small = bytes_held();
+        crowded.play(6);
+        let memory = publication_memory();
+        assert!(bytes_held() > small * PEAK_GIVES, "taken again");
+        crowded.play(4 * PEAK_WINDOW_STEPS);
+        assert_eq!(publication_memory(), memory, "once");
+    });
+}
+
+/// A slot out at the trim, its image late, comes back with the lanes of the peak: they go back at
+/// the next window, though no step comes near the peak any more.
+#[test]
+fn a_slot_out_at_the_trim_gives_its_peak_back_later() {
+    within_alone(|| {
+        let mut crowded = Crowded::watched(NEVER_AGAIN);
+        let start = crowded.start;
+        let (_, _, probe) = add_consumers_view(&mut crowded.rig, OutputRedraw::WhileAwake, start);
+        probe.stalled.store(true, Ordering::Release);
+        let peak = crowded.play(2);
+        // The stage reads nothing: the slot of the peak waits, full, while the trim runs.
+        crowded.play(2 * PEAK_WINDOW_STEPS);
+        let trimmed = bytes_held();
+        assert!(trimmed < peak, "trimmed but the slot out");
+        assert!(
+            trimmed * PEAK_GIVES > peak / 4,
+            "the slot out keeps its lanes"
+        );
+        probe.stalled.store(false, Ordering::Release);
+        crowded.play(6 * PEAK_WINDOW_STEPS);
+        let after = bytes_held();
+        said("a slot out at the trim", trimmed, after);
+        assert!(
+            after * PEAK_GIVES < trimmed,
+            "{trimmed} bytes, {after} after"
+        );
+    });
+}
+
+/// A scene where nothing moves any more: its track sleeps, the loop has nothing to wake for, and
+/// yet its next deadline is the end of the window, where the memory goes back; then none.
+#[test]
+fn a_scene_at_rest_gives_its_opening_back() {
+    within_alone(|| {
+        let mut crowded = Crowded::new(NEVER_AGAIN, 0, Some(PEAK_WINDOW_MS), &[]);
+        let peak = crowded.play(4);
+        let (track, start) = (crowded.track, crowded.start);
+        assert!(
+            matches!(
+                crowded.rig.track_state(track),
+                t3dd_frame::track::TrackState::Asleep { .. }
+            ),
+            "asleep"
+        );
+        let now = start.saturating_add(NanoDuration(4 * STEP_120));
+        let wakes = crowded.rig.cycle(now).deadline;
+        let Some(wakes) = wakes else {
+            panic!("a deadline for the memory of the opening");
+        };
+        assert!(wakes <= now.saturating_add(NanoDuration::from_millis(PEAK_WINDOW_MS)));
+        crowded.rig.settle(wakes);
+        let after = bytes_held();
+        said("a scene at rest", peak, after);
+        assert!(after * 4 < peak, "{peak} bytes, {after} after");
+        assert_eq!(crowded.served(), 1);
+        assert_eq!(crowded.rig.cycle(wakes).deadline, None, "nothing more");
+    });
+}
+
+/// Without a window (`frame.publish.peak_release_ms` empty), the memory of a peak stays.
+#[test]
+fn without_a_window_a_peak_keeps_its_memory() {
+    within_alone(|| {
+        let systems = [StepSystem::core(&SURGE), StepSystem::core(&WRITE_ROWS)];
+        let mut crowded = Crowded::new(NEVER_AGAIN, MOVERS, None, &systems);
+        let peak = crowded.play(2);
+        // Past the default window, how often the settings are read again: twice.
+        let window = FramePublishSettings::PEAK_RELEASE_MS_DEFAULT.unwrap_or_default();
+        let window = NanoDuration::from_millis(u64::from(window)).0 / STEP_120;
+        for _ in 0..2 {
+            crowded.step += window;
+            crowded.play(4);
+        }
+        assert_eq!(bytes_held(), peak);
+        assert_eq!(crowded.served(), 0);
+    });
 }
 
 /// Fixed (test): the steps of a late stage, past the most steps a track keeps pending: each

@@ -411,17 +411,14 @@ impl ConsumerReserve {
         steps: usize,
         shape: Option<FamilyShape>,
     ) -> Option<Package> {
-        if shape.is_some() {
-            self.placements.note_track(track);
+        if let Some(shape) = shape {
+            self.placements.note(track, shape);
         }
         if let Some(package) = self.empty.last()
             && package.holds_steps(steps)
         {
             if !package.holds_shape(shape) {
                 return self.take_short_of(steps, shape);
-            }
-            if let Some(shape) = shape {
-                self.placements.follow_trim(shape);
             }
             return self.empty.pop();
         }
@@ -589,12 +586,11 @@ impl ConsumerReserve {
         }
         // Only the empty packages are given the index and the shape: a package held is in flight,
         // its lanes read by its consumer. The shape stays asked while one held lacks it, for the
-        // next point of service, once its image gave it back.
+        // next point of service, once its image gave it back. One that holds more is given it too:
+        // a package no image reaches would keep the room of a peak a trim gave back.
         let (steps, shape, account) = (self.steps, self.placements.wanted(), self.account);
         for package in &mut self.empty {
-            if !package.holds(steps, shape) {
-                package.reserve_steps(steps, shape, account);
-            }
+            package.reserve_steps(steps, shape, account);
         }
         let lacking = self.held.iter().any(|package| !package.holds(steps, shape));
         let lent = self
@@ -1021,6 +1017,49 @@ mod tests {
             Some(large),
             "the floor of the main track kept"
         );
+    }
+
+    /// A consumer of every track: when the track that held the peak is trimmed, the packages and
+    /// the lanes they share come down to what the tracks ask still, the largest of them.
+    #[test]
+    fn a_trim_of_the_largest_track_brings_the_packages_of_every_track_down() {
+        let Some(one) = NonZeroU32::new(1) else {
+            panic!("counts");
+        };
+        let steps = 16;
+        let mut reserve = ConsumerReserve::new(&scene_wants(), one, one)
+            .unwrap_or_else(|error| panic!("{error}"));
+        reserve.grow(0, steps, 1);
+        let peak = FamilyShape {
+            lanes: steps,
+            kept: 1,
+            room: 4_096,
+            spare: 15,
+        };
+        let other = FamilyShape { room: 512, ..peak };
+        let trimmed = FamilyShape { room: 64, ..peak };
+        let mut take = |track: TrackId, shape: FamilyShape| {
+            let taken = reserve.take_empty(track, steps, Some(shape));
+            reserve.hold(taken.into_iter());
+            let _ = reserve.release_through(FrameIndex(0));
+            while reserve.reshape_now() {
+                reserve.grow(0, steps, 1);
+            }
+            reserve.placements.bytes()
+        };
+        let bytes_at = |shape: FamilyShape| shape.spare * shape.room * size_of::<TransformRecord>();
+        let second = TrackId::from_raw(1);
+        // A track's first shape is noted when a place is kept for it: twice, at the most.
+        for _ in 0..2 {
+            assert_eq!(take(TrackId::MAIN, peak), bytes_at(peak));
+            assert_eq!(take(second, other), bytes_at(peak), "covered");
+        }
+        assert_eq!(
+            take(TrackId::MAIN, trimmed),
+            bytes_at(other),
+            "down to what the other track asks"
+        );
+        assert_eq!(take(second, trimmed), bytes_at(trimmed), "down with it");
     }
 
     /// A reserve below its bound asks to grow at each image found short; at its bound, a slot

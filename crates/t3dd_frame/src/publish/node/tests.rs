@@ -1586,7 +1586,7 @@ fn a_trim_of_slots_never_written_keeps_the_share_asked() {
     for (keep_permille, room) in [(1_000, 1_024), (500, 512), (500, 512), (0, 0)] {
         let (_, transforms, sets) = slots[0].trim_measured(keep_permille, reserves.reserved());
         assert!(transforms.is_none(), "nothing measured");
-        let _bytes = reserves.trim((transforms, sets), keep_permille, &mut slots, None);
+        let _bytes = reserves.trim((transforms, sets), (keep_permille, false), &mut slots, None);
         assert_eq!(reserves.transforms.room(), room, "at {keep_permille}");
     }
     assert_eq!(account.stats().reserved_bytes, 0, "everything given back");
@@ -1654,7 +1654,7 @@ fn a_slot_out_keeps_its_part_when_a_stage_is_added_before_a_trim() {
             let (_, transforms, _) = slot.trim_measured(1_000, reserves.reserved());
             kept = crate::publish::KeptLanes::join(kept, transforms);
         }
-        let _bytes = reserves.trim((kept, None), 1_000, &mut lent, None);
+        let _bytes = reserves.trim((kept, None), (1_000, false), &mut lent, None);
         assert_eq!(reserves.transforms.room(), 1_024);
         let mut case = case_of(1_000);
         let counted = t3dd_base::test_support::allocations_of!(|| {
@@ -1815,7 +1815,7 @@ fn a_stage_added_again_after_a_trim_has_its_spares_made_with_it() {
             let (_, transforms, _) = slot.trim_measured(1_000, reserves.reserved());
             kept = crate::publish::KeptLanes::join(kept, transforms);
         }
-        let _bytes = reserves.trim((kept, None), 1_000, &mut lent, None);
+        let _bytes = reserves.trim((kept, None), (1_000, false), &mut lent, None);
         ring.take_back_lent(&mut lent);
     }
 }

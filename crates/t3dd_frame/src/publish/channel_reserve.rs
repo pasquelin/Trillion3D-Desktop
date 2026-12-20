@@ -10,7 +10,7 @@ use core::any::Any;
 use t3dd_alloc::MemoryAccount;
 
 use super::channel::{ChannelFamilies, KeptLane, PublishChannel, SlotChannels};
-use super::lanes::{KeptLanes, LaneReserve, TrimBytes};
+use super::lanes::{KeptLanes, LaneReserve, TrimBytes, WindowBytes};
 use crate::ring::FrameSlot;
 
 /// The values a lane of each family of a channel holds at least: what its writers reserve their
@@ -90,13 +90,29 @@ pub(crate) trait ChannelReserve: Any + Send {
     /// width of a family moved.
     fn end_step(&mut self, kept: &mut KeptLane, spare_steps: usize) -> bool;
 
+    /// Whether slots settled since the last trim still hold lanes of a peak.
+    fn peak_left(&self) -> bool;
+
+    /// Opens a window (`LaneReserve::open_window`).
+    fn open_window(&mut self);
+
+    /// What the window under way says of the memory of the channel.
+    fn window_bytes(&self) -> WindowBytes;
+
     /// The rooms the writers of the channel reserve their cases at.
     fn rooms(&self) -> ChannelRooms;
 
     /// The trim of the lot of service, off the steps: the marks brought to what the last lots of
-    /// `slots` needed of the channel of `rank`, the share `keep_permille`, then their lanes and
-    /// the spares (`LaneReserve::begin_trim`). What was freed and made.
-    fn trim(&mut self, rank: usize, slots: &mut [FrameSlot], keep_permille: u32) -> TrimBytes;
+    /// `slots` needed of the channel of `rank`, the share `keep_permille`, or after a peak
+    /// (`after_peak`) to what the window saw, then their lanes and the spares
+    /// (`LaneReserve::begin_trim`). What was freed and made.
+    fn trim(
+        &mut self,
+        rank: usize,
+        slots: &mut [FrameSlot],
+        keep_permille: u32,
+        after_peak: bool,
+    ) -> TrimBytes;
 }
 
 impl<T: Copy + Send + 'static> ChannelReserve for ChannelReserves<T> {
@@ -140,7 +156,28 @@ impl<T: Copy + Send + 'static> ChannelReserve for ChannelReserves<T> {
         }
     }
 
-    fn trim(&mut self, rank: usize, slots: &mut [FrameSlot], keep_permille: u32) -> TrimBytes {
+    fn peak_left(&self) -> bool {
+        self.head.peak_left() || self.blocks.peak_left()
+    }
+
+    fn open_window(&mut self) {
+        self.head.open_window();
+        self.blocks.open_window();
+    }
+
+    fn window_bytes(&self) -> WindowBytes {
+        let mut bytes = self.head.window_bytes();
+        bytes.add(self.blocks.window_bytes());
+        bytes
+    }
+
+    fn trim(
+        &mut self,
+        rank: usize,
+        slots: &mut [FrameSlot],
+        keep_permille: u32,
+        after_peak: bool,
+    ) -> TrimBytes {
         let mut kept = (None, None);
         let mut lent = 0;
         each_family::<T>(rank, slots, &mut |_, families| {
@@ -149,6 +186,12 @@ impl<T: Copy + Send + 'static> ChannelReserve for ChannelReserves<T> {
             kept.0 = KeptLanes::join(kept.0, head);
             kept.1 = KeptLanes::join(kept.1, blocks);
         });
+        if after_peak {
+            kept = (
+                Some(self.head.kept_after_peak(keep_permille)),
+                Some(self.blocks.kept_after_peak(keep_permille)),
+            );
+        }
         let mut bytes = TrimBytes::default();
         self.head.begin_trim(kept.0, lent, keep_permille);
         self.blocks.begin_trim(kept.1, lent, keep_permille);
@@ -198,6 +241,9 @@ pub(crate) struct ChannelsReserve {
     tables_made: usize,
     slots: usize,
     backlogs: usize,
+    /// Whether a mark of a channel rose, or a slot held lanes of a peak, since it was last asked
+    /// (`take_moved`).
+    moved: bool,
 }
 
 impl ChannelsReserve {
@@ -301,9 +347,31 @@ impl ChannelsReserve {
         }
         let rank = usize::from(rank);
         let reserve = self.channels.get_mut(rank)?.as_mut()?;
-        reserve
-            .end_step(channels.kept_at_mut(rank)?, spare_steps)
-            .then(|| reserve.rooms())
+        let rose = reserve.end_step(channels.kept_at_mut(rank)?, spare_steps);
+        self.moved |= rose || reserve.peak_left();
+        rose.then(|| reserve.rooms())
+    }
+
+    /// Whether a mark of a channel rose, or a slot held lanes of a peak, since the last call.
+    #[inline]
+    pub(crate) fn take_moved(&mut self) -> bool {
+        core::mem::take(&mut self.moved)
+    }
+
+    /// Opens a window for every channel (`LaneReserve::open_window`).
+    pub(crate) fn open_window(&mut self) {
+        for reserve in self.channels.iter_mut().flatten() {
+            reserve.open_window();
+        }
+    }
+
+    /// What the window under way says of the memory of every channel.
+    pub(crate) fn window_bytes(&self) -> WindowBytes {
+        let mut bytes = WindowBytes::default();
+        for reserve in self.channels.iter().flatten() {
+            bytes.add(reserve.window_bytes());
+        }
+        bytes
     }
 
     /// The rooms the writers of the channel of `rank` reserve their cases at; none for a channel
@@ -316,11 +384,16 @@ impl ChannelsReserve {
     }
 
     /// The trim of the lot of service, off the steps, of every channel (`ChannelReserve::trim`).
-    pub(crate) fn trim(&mut self, slots: &mut [FrameSlot], keep_permille: u32) -> TrimBytes {
+    pub(crate) fn trim(
+        &mut self,
+        slots: &mut [FrameSlot],
+        keep_permille: u32,
+        after_peak: bool,
+    ) -> TrimBytes {
         let mut bytes = TrimBytes::default();
         for (rank, reserve) in self.channels.iter_mut().enumerate() {
             if let Some(reserve) = reserve {
-                bytes.add(reserve.trim(rank, slots, keep_permille));
+                bytes.add(reserve.trim(rank, slots, keep_permille, after_peak));
             }
         }
         bytes
