@@ -1426,9 +1426,9 @@ impl FrameRing {
     /// newest slot: two may wait unjoined, under the two states an image slides between, and
     /// `gather` joins the newer into the older. Never the oldest of an older run: a slot it may not
     /// join to starts the run every step to come joins. In the room of the track, a vector for its
-    /// index and for each of its vectors of lanes that the steps after it to `end` will make short,
-    /// rounded up to a power of two as a growing vector doubles (`PublishReserves::hold_join_room`),
-    /// and the part of each channel it holds none of. Off the steps: the join, at the return of an
+    /// index and for each of its vectors of lanes that the steps after it to `end` will make
+    /// short, rounded up to a power of two as a growing vector doubles
+    /// (`PublishReserves::hold_join_room`), and the part of each channel it holds none of. Off the steps: the join, at the return of an
     /// image, takes it and grows nothing; a delay as long as one before finds it all, the slots
     /// given back to the room what their vectors held past their own once started again
     /// (`FrameSlot::give_room_back`). Each launch is a round of its own: every slot it makes the
