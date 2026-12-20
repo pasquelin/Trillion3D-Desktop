@@ -2473,6 +2473,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
                 tick,
                 track,
                 &mut commands.ids,
+                report.reads_deadline.0,
             );
             report.slices += 1;
             if ran == Ran::Again {
@@ -2600,6 +2601,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             commands,
             owner_state.as_deref_mut(),
             call_began,
+            report.reads_deadline.0,
         );
         if ran == Ran::Again {
             again_before_stop += usize::from(before_stop);
@@ -2694,6 +2696,12 @@ fn boundary_clock(registry: &Registry) -> u64 {
     #[cfg(test)]
     let now = now + test_clock_advance(registry);
     now
+}
+
+/// Whether the clock of `registry` passed `deadline`, the instant the budget of a boundary ends;
+/// the clock is not read when there is none (`u64::MAX`).
+pub(crate) fn past_deadline(registry: &Registry, deadline: u64) -> bool {
+    deadline != u64::MAX && boundary_clock(registry) >= deadline
 }
 
 /// For the tests: what a read of the clock by a boundary adds, then the advance raised by
@@ -3107,6 +3115,7 @@ enum Ran {
 
 /// Applies the end of a job on the world of its track: an internal continuation, one slice
 /// per boundary while it answers `Continue`, all under the scope of its call (one step).
+/// `deadline`, the instant the budget of the boundary ends.
 #[expect(
     clippy::too_many_arguments,
     reason = "the parts of node 1, each borrowed apart"
@@ -3120,6 +3129,7 @@ fn apply_job_end(
     tick: TickIndex,
     track: TrackId,
     ids: &mut IdSource,
+    deadline: u64,
 ) -> Ran {
     let Some((args, mut result)) = envelope.take_call_parts() else {
         return Ran::Over;
@@ -3139,6 +3149,7 @@ fn apply_job_end(
         site: CallSite {
             dry_run: envelope.dry_run,
             prepared: envelope.prepared.as_deref_mut(),
+            deadline,
             ..CallSite::plain(
                 registry,
                 track,
@@ -3192,7 +3203,7 @@ fn apply_job_end(
 }
 
 /// Applies one call of a surface on the world of its track; `began`, the instant node 1
-/// read as it began the call, when it timed it. The handler is lent what the holder of the
+/// read as it began the call, when it timed it; `deadline`, the one the budget ends at. The handler is lent what the holder of the
 /// boundary lends (`owner_state`) and the table of the answers held of the track: a call whose
 /// handler held its answer, and answered, is handed over to its place (`hold_its_answer`).
 #[expect(
@@ -3210,6 +3221,7 @@ fn apply_one(
     commands: &mut TrackCommands,
     owner_state: Option<&mut (dyn core::any::Any + Send)>,
     began: Option<u64>,
+    deadline: u64,
 ) -> Ran {
     let Some((args, mut result)) = envelope.take_call_parts() else {
         return Ran::Over;
@@ -3248,6 +3260,7 @@ fn apply_one(
                 place: &mut envelope.held_place,
                 asked: &mut asked,
             }),
+            deadline,
             ..CallSite::plain(
                 registry,
                 track,
@@ -4507,6 +4520,8 @@ impl<'w> ServicePass<'w> {
             self.tick,
             TrackId::MAIN,
             &mut *self.ids,
+            // No boundary: node S2 has no budget of a step.
+            u64::MAX,
         );
         self.report.slices += 1;
         if ran == Ran::Again {

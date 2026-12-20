@@ -13,6 +13,7 @@ use t3dd_base::{ErrorMessage, MessageTemplate, TickIndex};
 use crate::codes;
 use crate::error::CommandError;
 use crate::ids::{Author, DocumentId, InvocationId, Revision, StepGroup, StepNumber, StepScope};
+use crate::registry::Registry;
 
 /// What a step touched: an object, a component, a field.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -36,7 +37,7 @@ pub enum UndoProgress {
 }
 
 /// What an entry receives when it is undone or redone.
-pub struct UndoCtx {
+pub struct UndoCtx<'a> {
     /// The step of the boundary.
     pub tick: TickIndex,
     /// The slice: 0 for the first call, then one more at each boundary the entry answered
@@ -45,23 +46,47 @@ pub struct UndoCtx {
     /// announces (`UndoEntry::bytes`) do not count there. After a step that failed, the next
     /// call starts again at 0: an entry then puts every value back, those already there too.
     pub slice: u32,
+    /// The clock and the instant the budget of the boundary ends; none without a boundary.
+    until: Option<(&'a Registry, u64)>,
 }
 
-/// The call that undoes or redoes: its step, and whether it may go on at the next boundary.
+impl UndoCtx<'_> {
+    /// Whether the budget of the boundary is spent: an entry of many objects reads it between two
+    /// of them, then answers `Continue`. Never without a budget
+    /// (`command.boundary_budget_permille` at 0), nor in the rollback of a batch.
+    pub fn past_deadline(&self) -> bool {
+        self.until
+            .is_some_and(|(registry, deadline)| crate::boundary::past_deadline(registry, deadline))
+    }
+}
+
+/// The call that undoes or redoes: its step, the deadline of its boundary, and whether it may go
+/// on at the next one.
 #[derive(Clone, Copy)]
-pub struct UndoCall {
+pub struct UndoCall<'a> {
     /// The step of the boundary.
     tick: TickIndex,
     pace: Pace,
+    /// The clock and the instant the budget of the boundary ends.
+    until: Option<(&'a Registry, u64)>,
 }
 
-impl UndoCall {
+impl<'a> UndoCall<'a> {
     /// A call applied alone at step `tick`: an entry that answers `Continue` goes on at the next
-    /// boundary.
+    /// boundary. Without a deadline.
     pub fn at(tick: TickIndex) -> Self {
         Self {
             tick,
             pace: Pace::Slices,
+            until: None,
+        }
+    }
+
+    /// The same call, the budget of its boundary ending at `deadline` on the clock of `registry`.
+    pub(crate) fn until(self, registry: &'a Registry, deadline: u64) -> Self {
+        Self {
+            until: Some((registry, deadline)),
+            ..self
         }
     }
 
@@ -123,13 +148,13 @@ pub trait UndoEntry: Send + Sync {
     fn revert(
         &self,
         target: &mut dyn DocumentAccess,
-        ctx: &mut UndoCtx,
+        ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError>;
     /// Redoes the step on `target`.
     fn reapply(
         &self,
         target: &mut dyn DocumentAccess,
-        ctx: &mut UndoCtx,
+        ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError>;
     /// Takes the next value of a gesture in place: a drag stays one step of a few bytes.
     fn absorb(&mut self, next: &dyn UndoEntry) -> bool;
@@ -910,7 +935,7 @@ impl HistoryStore {
         document: DocumentId,
         request: UndoRequest,
         documents: &mut OpenDocuments,
-        call: UndoCall,
+        call: UndoCall<'_>,
     ) -> Result<HistoryOutcome, Box<HistoryFailed>> {
         match request {
             UndoRequest::Selective(step) => {
@@ -947,7 +972,7 @@ impl HistoryStore {
         document: DocumentId,
         group: StepGroup,
         documents: &mut OpenDocuments,
-        call: UndoCall,
+        call: UndoCall<'_>,
     ) -> Result<HistoryOutcome, Box<HistoryFailed>> {
         let mut outcome = HistoryOutcome::default();
         // A document where a newer step covers the group: undoing it would be the
@@ -1121,7 +1146,7 @@ impl HistoryStore {
         document: DocumentId,
         count: usize,
         documents: &mut OpenDocuments,
-        call: UndoCall,
+        call: UndoCall<'_>,
     ) -> Result<HistoryOutcome, Box<HistoryFailed>> {
         let most = self.bounds.max_slices;
         let access = documents.get_mut(document).ok_or_else(unknown_document)?;
@@ -1179,7 +1204,7 @@ impl HistoryStore {
         &mut self,
         document: DocumentId,
         documents: &mut OpenDocuments,
-        call: UndoCall,
+        call: UndoCall<'_>,
     ) -> Result<HistoryOutcome, Box<HistoryFailed>> {
         let most = self.bounds.max_slices;
         let access = documents.get_mut(document).ok_or_else(unknown_document)?;
@@ -1605,14 +1630,15 @@ impl SlicesFailed {
 /// (`history.max_slices`) is taken for one that never ends: its step fails, so that neither a
 /// boundary nor the documents it holds are ever kept by it.
 fn run_slices(
-    mut slice: impl FnMut(&mut UndoCtx) -> Result<UndoProgress, CommandError>,
+    mut slice: impl FnMut(&mut UndoCtx<'_>) -> Result<UndoProgress, CommandError>,
     most: u32,
-    call: UndoCall,
+    call: UndoCall<'_>,
     first: u32,
 ) -> Result<Option<u32>, Box<SlicesFailed>> {
     let mut ctx = UndoCtx {
         tick: call.tick,
         slice: first,
+        until: call.until,
     };
     loop {
         match slice(&mut ctx) {

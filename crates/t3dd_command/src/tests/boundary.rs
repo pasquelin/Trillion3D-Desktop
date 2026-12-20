@@ -4,6 +4,7 @@ use super::*;
 use crate::codes;
 use crate::envelope::Status;
 use crate::gate::{CallRequest, CallTicket};
+use crate::history::StepSink;
 use crate::settings::CommandSettingsChanged;
 use t3dd_base::test_support::{Outcome, allocations_of};
 
@@ -982,5 +983,172 @@ fn dry_runs_keep_the_budget_of_the_boundary() -> Outcome {
     let report = track.step(&registry);
     assert_eq!(report.applied, 1, "{report:?}");
     assert_eq!(report.deferred_by_budget, burst - 1, "{report:?}");
+    Ok(())
+}
+
+/// Fixed (test): the objects of the long edit and of the long undo of the tests of the deadline,
+/// more than a budget of a few reads of the clock lets through.
+const OBJECTS: i64 = 100;
+
+/// Goes over the objects until `past` says the budget is spent: how many it did.
+fn objects_done(past: impl Fn() -> bool) -> i64 {
+    (0..OBJECTS)
+        .take_while(|_| !past())
+        .fold(0, |done, _| done + 1)
+}
+
+fn long_edit(
+    _: &dyn t3dd_reflect::Reflect,
+    out: &mut dyn t3dd_reflect::Reflect,
+    ctx: &mut EditCtx<'_>,
+) -> HandlerResult {
+    value_as_mut::<ValueResult>(out)
+        .ok_or_else(crate::gate::internal)?
+        .value = objects_done(|| ctx.past_deadline());
+    Ok(Applied::Done)
+}
+
+static LONG_EDIT: CommandDecl = CommandDecl::new(
+    "demo.long.set",
+    "Edit many objects until the budget of the boundary is spent.",
+    desc!(crate::commands::NoArgs),
+    desc!(ValueResult),
+    Entry::Edit(long_edit),
+)
+.plan(plan)
+.undo(crate::decl::UndoKind::Step)
+.examples(&[Example {
+    args: "{}",
+    result: None,
+}]);
+
+static LONG_SET_OF: CommandSet = CommandSet {
+    module: Some(ModuleName("demo")),
+    commands: &[&LONG_EDIT],
+    topics: &[],
+};
+
+/// A step of many objects, whose undo leaves in the document how many it did.
+struct LongStep;
+
+impl crate::history::UndoEntry for LongStep {
+    fn label(&self) -> &'static str {
+        "demo.long.set"
+    }
+    fn bytes(&self) -> usize {
+        0
+    }
+    fn keys(&self) -> &[crate::history::ChangeKey] {
+        &[]
+    }
+    fn takes_several_boundaries(&self) -> bool {
+        true
+    }
+    fn revert(
+        &self,
+        target: &mut dyn crate::history::DocumentAccess,
+        ctx: &mut crate::history::UndoCtx<'_>,
+    ) -> Result<crate::history::UndoProgress, CommandError> {
+        test_document(target)?.value = objects_done(|| ctx.past_deadline());
+        Ok(crate::history::UndoProgress::Done)
+    }
+    fn reapply(
+        &self,
+        target: &mut dyn crate::history::DocumentAccess,
+        ctx: &mut crate::history::UndoCtx<'_>,
+    ) -> Result<crate::history::UndoProgress, CommandError> {
+        self.revert(target, ctx)
+    }
+    fn absorb(&mut self, _next: &dyn crate::history::UndoEntry) -> bool {
+        false
+    }
+    fn as_any(&self) -> &dyn core::any::Any {
+        self
+    }
+}
+
+/// Plays `call` on a track at a budget of a few reads of the clock, each read a step later, then
+/// without a budget: what `done` reads after each. The objects done, stopped by the deadline then
+/// all of them.
+fn assert_stops_at_the_deadline(
+    call: (&str, &str),
+    mut done: impl FnMut(&mut Track, &Envelope) -> Outcome<i64>,
+) -> Outcome {
+    let registry = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&LONG_SET_OF).map(|_| ())
+    })?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    let document = open_document(&mut track)?;
+    let step = crate::boundary::BOUNDARY_CLOCK_TEST_STEP_NS;
+    let unlimited = track.budget;
+    let limited = BoundaryBudget {
+        budget_permille: 1000,
+        step_ns: step * 10,
+        ..unlimited
+    };
+    registry
+        .boundary_clock_advance
+        .store(step, core::sync::atomic::Ordering::Relaxed);
+    for (budget, all) in [(limited, false), (unlimited, true)] {
+        track.budget = budget;
+        track.history.record(
+            &crate::tests::history::scope(1, crate::ids::StepGroup::Call),
+            document,
+            Box::new(LongStep),
+        )?;
+        if call.0 == "history.redo" {
+            let documents = track.world.resource::<OpenDocuments>().ok_or("documents")?;
+            let call = crate::history::UndoCall::at(TickIndex(0));
+            track
+                .history
+                .undo(document, crate::history::UndoRequest::Last, documents, call)?;
+        }
+        let request = CallRequest::json(call.0, call.1);
+        let answer = call_on_track(&registry, &mut track, &mut interface(), request)?;
+        assert_eq!(answer.status, Status::Done, "{answer:?}");
+        let done = done(&mut track, &answer)?;
+        if all {
+            assert_eq!(done, OBJECTS, "no deadline");
+        } else {
+            assert!(
+                (1..OBJECTS).contains(&done),
+                "{done} objects, then it stops"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// An edit reads that the budget of its boundary is spent, alone and as a step of a batch; without
+/// a budget, never. Fault caught: the deadline not handed to the call, or to the steps of a batch.
+#[test]
+fn edit_reads_the_deadline_of_its_boundary() -> Outcome {
+    assert_stops_at_the_deadline(("demo.long.set", "{}"), |_, answer| {
+        Ok(answer.result_as::<ValueResult>().ok_or("a result")?.value)
+    })?;
+    let steps = r#"{"steps":[{"name":"demo.long.set","args":{}}]}"#;
+    assert_stops_at_the_deadline(("command.run_batch", steps), |_, answer| {
+        let result = answer
+            .result_as::<crate::batch::BatchResult>()
+            .ok_or("a result")?;
+        let step = &result.steps[0].result;
+        Ok(serde_json::from_str::<serde_json::Value>(step)?["value"]
+            .as_i64()
+            .ok_or("a value")?)
+    })
+}
+
+/// An undo and a redo read that the budget of their boundary is spent; without a budget, never.
+/// Fault caught: the deadline not handed to the entry.
+#[test]
+fn undo_reads_the_deadline_of_its_boundary() -> Outcome {
+    for name in ["history.undo", "history.redo"] {
+        assert_stops_at_the_deadline((name, r#"{"document":"0v1"}"#), |track, _| {
+            let documents = track.world.resource::<OpenDocuments>().ok_or("documents")?;
+            let document = crate::ids::DocumentId::from_raw(t3dd_base::test_support::handle_at(0));
+            let access = documents.get_mut(document).ok_or("the document")?;
+            Ok(test_document(access)?.value)
+        })?;
+    }
     Ok(())
 }

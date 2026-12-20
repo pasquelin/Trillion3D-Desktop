@@ -244,6 +244,9 @@ pub struct CallSite<'a> {
     /// Where a handler holds its answer (`CallSite::hold_answer`): lent at node 1 only, for a
     /// call of a surface applied there; absent everywhere else.
     pub(crate) hold: Option<HoldLend<'a>>,
+    /// The instant the budget of the boundary ends, on the clock of the registry; `u64::MAX`
+    /// without a budget, and everywhere else than node 1.
+    pub(crate) deadline: u64,
 }
 
 /// The table of the answers held of a track, lent to a call applied at its boundary, and where
@@ -301,6 +304,7 @@ impl<'a> CallSite<'a> {
             ending: EndingSlot::Closed,
             owner_state: None,
             hold: None,
+            deadline: u64::MAX,
         }
     }
 
@@ -598,6 +602,13 @@ impl<'a> EditCtx<'a> {
     /// Records that the call pushed `undo`: the envelope says it.
     pub fn pushed(&mut self, undo: UndoRef) {
         self.undo = Some(undo);
+    }
+
+    /// Whether the budget of the boundary is spent: an edit of many objects reads it between two
+    /// of them, then stops and goes on at the next boundary (`again`). Never without a budget
+    /// (`command.boundary_budget_permille` at 0), nor where no boundary runs the call.
+    pub fn past_deadline(&self) -> bool {
+        crate::boundary::past_deadline(self.site.registry, self.site.deadline)
     }
 
     /// The call is not over: it runs again at the next boundary of its track, under the same

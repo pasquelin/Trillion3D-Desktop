@@ -1996,7 +1996,7 @@ mod declared {
         DocumentId,
         &HistoryArgs,
         &mut OpenDocuments,
-        UndoCall,
+        UndoCall<'_>,
     ) -> Result<crate::history::HistoryOutcome, Box<HistoryFailed>>;
 
     fn history_edit(
@@ -2008,7 +2008,7 @@ mod declared {
     ) -> HandlerResult {
         let document = document_of(&args.document)?;
         let tick = ctx.site.tick;
-        let mut call = UndoCall::at(tick);
+        let mut call = UndoCall::at(tick).until(ctx.site.registry, ctx.site.deadline);
         if matches!(ctx.scope.group, StepGroup::Batch(_)) {
             call = call.in_batch();
         }

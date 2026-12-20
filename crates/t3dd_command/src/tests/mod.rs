@@ -271,7 +271,7 @@ impl UndoEntry for SetValue {
     fn revert(
         &self,
         target: &mut dyn DocumentAccess,
-        _ctx: &mut UndoCtx,
+        _ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         let document = test_document(target)?;
         document.value = self.before;
@@ -281,7 +281,7 @@ impl UndoEntry for SetValue {
     fn reapply(
         &self,
         target: &mut dyn DocumentAccess,
-        _ctx: &mut UndoCtx,
+        _ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         let document = test_document(target)?;
         document.value = self.after;

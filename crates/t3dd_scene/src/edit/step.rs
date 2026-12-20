@@ -484,7 +484,7 @@ impl UndoEntry for SceneStep {
     fn revert(
         &self,
         target: &mut dyn DocumentAccess,
-        _ctx: &mut UndoCtx,
+        _ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         scene_document(target)?
             .revert(self)
@@ -495,7 +495,7 @@ impl UndoEntry for SceneStep {
     fn reapply(
         &self,
         target: &mut dyn DocumentAccess,
-        _ctx: &mut UndoCtx,
+        _ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         scene_document(target)?
             .reapply(self)
@@ -569,7 +569,7 @@ impl UndoEntry for GestureGoesOn {
     fn revert(
         &self,
         _target: &mut dyn DocumentAccess,
-        _ctx: &mut UndoCtx,
+        _ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         Ok(UndoProgress::Done)
     }
@@ -577,7 +577,7 @@ impl UndoEntry for GestureGoesOn {
     fn reapply(
         &self,
         _target: &mut dyn DocumentAccess,
-        _ctx: &mut UndoCtx,
+        _ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         Ok(UndoProgress::Done)
     }

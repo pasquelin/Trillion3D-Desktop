@@ -747,7 +747,7 @@ impl crate::history::UndoEntry for Keyed {
     fn revert(
         &self,
         target: &mut dyn crate::history::DocumentAccess,
-        _ctx: &mut crate::history::UndoCtx,
+        _ctx: &mut crate::history::UndoCtx<'_>,
     ) -> Result<crate::history::UndoProgress, CommandError> {
         test_document(target)?.value = self.before;
         Ok(crate::history::UndoProgress::Done)
@@ -755,7 +755,7 @@ impl crate::history::UndoEntry for Keyed {
     fn reapply(
         &self,
         target: &mut dyn crate::history::DocumentAccess,
-        _ctx: &mut crate::history::UndoCtx,
+        _ctx: &mut crate::history::UndoCtx<'_>,
     ) -> Result<crate::history::UndoProgress, CommandError> {
         test_document(target)?.value = self.after;
         Ok(crate::history::UndoProgress::Done)
@@ -1110,14 +1110,14 @@ impl UndoEntry for Sliced {
     fn revert(
         &self,
         _target: &mut dyn DocumentAccess,
-        _ctx: &mut UndoCtx,
+        _ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         self.run()
     }
     fn reapply(
         &self,
         _target: &mut dyn DocumentAccess,
-        _ctx: &mut UndoCtx,
+        _ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         self.run()
     }
@@ -1294,7 +1294,7 @@ impl UndoEntry for ByHalves {
     fn revert(
         &self,
         target: &mut dyn DocumentAccess,
-        ctx: &mut UndoCtx,
+        ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         match self.undo {
             None if ctx.slice > 0 && !self.mended.load(core::sync::atomic::Ordering::Relaxed) => {
@@ -1316,7 +1316,7 @@ impl UndoEntry for ByHalves {
     fn reapply(
         &self,
         target: &mut dyn DocumentAccess,
-        _ctx: &mut UndoCtx,
+        _ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         Self::set(target, 10)?;
         Ok(UndoProgress::Done)

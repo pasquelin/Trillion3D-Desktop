@@ -859,7 +859,7 @@ impl UndoEntry for SlowSet {
     fn revert(
         &self,
         target: &mut dyn DocumentAccess,
-        ctx: &mut UndoCtx,
+        ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         let document = test_document(target)?;
         if ctx.slice == 0 {
@@ -872,7 +872,7 @@ impl UndoEntry for SlowSet {
     fn reapply(
         &self,
         target: &mut dyn DocumentAccess,
-        _ctx: &mut UndoCtx,
+        _ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         let document = test_document(target)?;
         document.value = self.after;
@@ -1018,14 +1018,14 @@ impl UndoEntry for SlowBoth {
     fn revert(
         &self,
         target: &mut dyn DocumentAccess,
-        ctx: &mut UndoCtx,
+        ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         self.run(target, ctx.slice, self.before)
     }
     fn reapply(
         &self,
         target: &mut dyn DocumentAccess,
-        ctx: &mut UndoCtx,
+        ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         self.run(target, ctx.slice, self.after)
     }
@@ -1385,7 +1385,7 @@ impl UndoEntry for LongUndo {
     fn revert(
         &self,
         _target: &mut dyn DocumentAccess,
-        ctx: &mut UndoCtx,
+        ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         Ok(if ctx.slice + 1 < LONG_UNDO {
             UndoProgress::Continue
@@ -1396,7 +1396,7 @@ impl UndoEntry for LongUndo {
     fn reapply(
         &self,
         _target: &mut dyn DocumentAccess,
-        _ctx: &mut UndoCtx,
+        _ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         Ok(UndoProgress::Done)
     }

@@ -658,14 +658,17 @@ fn run_step(
         .default_value
         .ok_or_else(crate::gate::internal)?)();
     let mut warnings = Warnings::default();
-    let site = CallSite::plain(
-        registry,
-        ctx.site.track,
-        ctx.site.tick,
-        &mut warnings,
-        ctx.site.invocation,
-        ctx.site.grants,
-    );
+    let site = CallSite {
+        deadline: ctx.site.deadline,
+        ..CallSite::plain(
+            registry,
+            ctx.site.track,
+            ctx.site.tick,
+            &mut warnings,
+            ctx.site.invocation,
+            ctx.site.grants,
+        )
+    };
     let applied = match decl.entry {
         Entry::Observe(handler) => handler(
             args.as_ref(),
