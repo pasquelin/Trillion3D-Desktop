@@ -1194,6 +1194,57 @@ mod tests {
         assert!(!gone.is_empty() && reserve.placements.gone.is_empty());
     }
 
+    /// A track removed leaves nothing either in the lanes of a channel its consumer reads.
+    #[test]
+    fn a_track_removed_keeps_no_lane_of_a_channel() {
+        let Some(one) = NonZeroU32::new(1) else {
+            panic!("counts");
+        };
+        let channel = crate::test_support::test_channel("test.frame.reserve_channel");
+        let mut wants = scene_wants();
+        assert!(wants.channels.push(channel).is_ok());
+        let mut reserve =
+            ConsumerReserve::new(&wants, one, one).unwrap_or_else(|error| panic!("{error}"));
+        reserve
+            .add_channel(channel)
+            .unwrap_or_else(|error| panic!("{error}"));
+        let peak = peak_of(16);
+        let other = FamilyShape { room: 64, ..peak };
+        let gone = TrackId::from_raw(1);
+        let account = channel.account();
+        // A slot of each track that asks its shape of the channel, again once the growth made the
+        // place of its track.
+        for (track, shape) in [(TrackId::MAIN, other), (gone, peak)].repeat(2) {
+            if reserve.reshape_now() {
+                reserve.grow(0, 16, 1);
+            }
+            let mut slot = KeptLane::empty::<u32>(account, 16);
+            let Some(families) = slot.families_mut::<u32>() else {
+                panic!("the families of the channel");
+            };
+            families.head.set_shape(shape);
+            let package = KeptLane::empty::<u32>(account, 16);
+            let Some(Some(stock)) = reserve.stocks.first_mut() else {
+                panic!("the stock of the channel");
+            };
+            let _short = stock.covers(track, &package, &slot, true);
+        }
+        let channel_bytes = |reserve: &mut ConsumerReserve| {
+            reserve.grow(0, 16, 1);
+            reserve
+                .stocks
+                .iter()
+                .flatten()
+                .map(|stock| stock.bytes())
+                .sum::<usize>()
+        };
+        let bytes_at = |shape: FamilyShape| shape.spare * shape.room * size_of::<u32>();
+        assert_eq!(channel_bytes(&mut reserve), bytes_at(peak));
+        reserve.keep_tracks(&|track| track != gone);
+        assert!(reserve.reshape_now(), "brought down");
+        assert_eq!(channel_bytes(&mut reserve), bytes_at(other));
+    }
+
     /// A reserve below its bound asks to grow at each image found short; at its bound, a slot
     /// lent is only counted: it says it once as it reaches the bound, and asks nothing more.
     #[test]

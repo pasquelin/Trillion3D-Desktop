@@ -232,7 +232,7 @@ pub struct FramePublishSettings {
     /// the limit from giving back and taking again.
     #[reflect(range(0..=1000), unit = "count(thousandths)")]
     #[setting(default = 250, machine = none,
-              origin = "reasoning: a room doubles when it is short and is given back under a quarter, the rule of a growing table that also shrinks: after a trim, the load must double before anything is made again",
+              origin = "reasoning: given back under a quarter, as a growing table that also shrinks; the room kept is the power of two above the need, and the load must pass that power, not double, before anything is made again",
               sources = "project, user", writer = author)]
     pub peak_release_permille: u32,
 

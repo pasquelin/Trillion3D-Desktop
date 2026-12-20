@@ -10007,6 +10007,31 @@ mod tests {
         Ok(())
     }
 
+    /// The background refuses the task that frees the buffers given up: they are freed at once, on
+    /// the thread of the conductor, and the journal says it.
+    #[test]
+    fn buffers_the_background_refuses_are_freed_and_said() -> Outcome {
+        let mut config = t3dd_tasks::SchedulerConfig::for_tests(0, 0);
+        config.attached_participants_max = 0;
+        // The fewest the setting takes.
+        config.boxed_task_slots = t3dd_tasks::Count::Set(64);
+        let scheduler = Scheduler::start(&config, &one_level_machine(TEST_CORES))?;
+        // No worker takes a task: the reserve of the tasks fills.
+        let mut posts = 0;
+        while drop_apart(&scheduler, ()).is_ok() {
+            posts += 1;
+            assert!(posts < 1_000_000, "the background refuses at last");
+        }
+        let account = t3dd_alloc::declare_account("test.frame.free_refused")?;
+        let mut gone = GoneLanes::default();
+        gone.add(&mut vec![t3dd_alloc::FrameBuffer::<u64>::new(account, 64)]);
+        assert!(account.stats().reserved_bytes > 0);
+        free_lanes_apart(&scheduler, gone.into_task());
+        assert_eq!(account.stats().reserved_bytes, 0, "freed");
+        assert_eq!(frame_lines("was freed on the conductor"), 1);
+        Ok(())
+    }
+
     /// The lines of the channel of the frame the journal holds with `text`, once drained.
     fn frame_lines(text: &str) -> usize {
         assert!(

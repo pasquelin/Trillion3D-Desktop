@@ -112,9 +112,9 @@ impl<T> LaneStock<T> {
         shapes.reduce(|one, other| one.covering(Some(other)))
     }
 
-    /// The cold path of a trim of a track, or of its removal: the shape asked, if any, and the floor brought down to
-    /// what the tracks ask still, so that no package is made again at the peak gone, nor one made
-    /// too small for another track. The lanes the packages share never go round in a calm play:
+    /// The cold path of a trim of a track, or of its removal: the shape asked, if any, and the floor
+    /// brought down to what the tracks ask still, so that no package is made again at the peak gone,
+    /// nor one made too small for another track. The lanes the packages share never go round in a calm play:
     /// they are brought down at the next point of service, off the image.
     #[cold]
     #[inline(never)]
@@ -220,8 +220,7 @@ impl<T> LaneStock<T> {
 
     /// Makes the stock whole, off the image, under `account`: the lanes one backlog takes past
     /// those a package keeps, less those `lent` to the packages in flight, each at the room, the
-    /// ones past them given up (`gone`); then
-    /// the shape is forgotten once every package holds it, unless `lacking`. A place is kept for
+    /// ones past them given up (`gone`); then the shape is forgotten once every package holds it, unless `lacking`. A place is kept for
     /// the shapes of one track more.
     pub(super) fn settle(&mut self, lent: usize, lacking: bool, account: MemoryAccount) {
         if let Some(shape) = self.wanted() {

@@ -218,6 +218,44 @@ mod tests {
         }
     }
 
+    /// A lot that failed before its trim gave nothing back: the trim is asked again at the end of
+    /// the next window, never before; one that reached it is not asked again.
+    #[test]
+    fn a_lot_that_missed_its_trim_is_asked_again() {
+        /// Fixed (test): the records of the peak, past the fewest bytes worth a trim by default.
+        const PEAK: usize = 1 << 19;
+        let world = crate::step::tests::world(0).unwrap_or_else(|error| panic!("{error}"));
+        let Ok(account) = t3dd_alloc::declare_account("test.frame.peak_missed") else {
+            panic!("an account");
+        };
+        let window = rule_of(&world).0;
+        for done in [false, true] {
+            let mut reserves = PublishReserves::default();
+            reserves.mark_placements(PEAK, account);
+            let mut watch = PeakWatch::default();
+            let start = Nanos(1);
+            watch.open(&mut reserves, &world, start);
+            let ends = start.saturating_add(window);
+            assert!(
+                watch.asks(&mut reserves, (&world, 1), ends),
+                "the peak gone"
+            );
+            watch.came_back(done, &mut reserves, &world, ends);
+            assert!(!watch.due());
+            assert!(
+                !watch.asks(&mut reserves, (&world, 1), ends),
+                "never in a loop"
+            );
+            // Seen again as large: nothing more to give back once the lot reached its trim.
+            if done {
+                reserves.mark_placements(PEAK, account);
+            }
+            let next = ends.saturating_add(window);
+            assert_eq!(watch.wakes_at(), Some(next));
+            assert_eq!(watch.asks(&mut reserves, (&world, 1), next), !done);
+        }
+    }
+
     /// A peak is gone at the share asked, never above it, and only for the bytes asked at least; a
     /// track that keeps less than those opens no window, which would wake a loop at rest.
     #[test]

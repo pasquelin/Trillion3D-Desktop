@@ -593,10 +593,13 @@ A track gives memory back only at a lot of service that trims. Today two things 
 the modules that stopped before its end, taken again at the next lot of service, and a peak of
 publication gone (below), which trims what the publication keeps and nothing of the world. The
 command `memory.trim` will ask it too, once it is written. A trim never runs in a
-step or an image, and never on the thread of the loop: everything below runs on a worker. The steps
-of the track wait for its lot of service. That lot only sets the buffers of the publication aside: a
-background worker frees them, so that no step waits for the system to take them back. The stores and
-the world are still freed in the lot itself, when the trim asks them.
+step or an image. What a track keeps is trimmed on a worker, never on the thread of the loop. Only the
+shared lanes of the slot consumers are brought down on that thread, between two images; a background
+worker frees their memory too, unless its queue is full: the loop then frees it and the journal says so.
+
+The steps of the track wait for its lot of service. That lot only sets the buffers of the publication
+aside: a background worker frees them, so that no step waits for the system to take them back. The
+stores and the world are still freed in the lot itself, when the trim asks them.
 
 - **The stores of its world.** A graph of service compiled for the world of the track
   (`ServiceTemplate::for_world`, as the graphs of the modules are) holds one node per store of
@@ -679,6 +682,8 @@ the world are still freed in the lot itself, when the trim asks them.
     track writes in it again. While nothing moves, a slot an image still holds keeps its lanes.
   - No step allocates while the load stays under the room kept. When a load of the size of the
     peak comes back later, the step that brings it takes the memory again, once.
+  - The three settings `frame.publish.peak_release_*` are read when a window opens: a change takes
+    effect at the next window.
   - Leave `frame.publish.peak_release_ms` empty to never give it back by itself. Lower it to free
     memory sooner; raise it when your peaks come back at longer intervals.
 - **The reserves of the slot consumers** are not trimmed: they live with the stage, which only
