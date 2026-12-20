@@ -89,6 +89,6 @@ Le lot tient les points ci-dessus. Ce qu'il change :
 **Vérification.**
 - Relecture complète : trois tours, le plafond. Les corrections du tour 3 n'ont pas eu de quatrième tour. La conformité les a relues.
 - Conformité : un premier passage « à reprendre » (valeurs en dur, place des accès comptée par passe, écarts entre référence et Metal, points 15, 16 et 18 inexacts, doublons, liens morts, pages d'aide). Tous corrigés. Second passage : conforme.
-- Écarts mineurs fermés le 2026-12-20 : le rang d'un état de profondeur est écrit cas par cas, et un essai le fixe (`each_comparison_has_its_own_rank`) ; le pas des arguments d'un dessin vient de `DRAW_ARGS_BYTES` ; l'aide explique `gpu.table_full`, qui nomme `declared_per_pass` et donne la place entière.
+- Écarts mineurs fermés le 2026-12-20 : le rang d'un état de profondeur vient d'une table écrite (`COMPARISONS`), jamais de l'ordre de `CompareOp`, et un essai le fixe (`each_comparison_has_its_own_rank`) ; le pas des arguments d'un dessin vient de `DRAW_ARGS_BYTES` ; l'aide explique `gpu.table_full`, qui nomme `declared_per_pass` et donne la place entière.
 - Choix du mainteneur : sur un Mac sans Metal 4 ou sans `slangc`, les essais concernés disent « non joué » au lieu d'échouer.
 - `tools/check.sh` passé en entier le 2026-12-19.

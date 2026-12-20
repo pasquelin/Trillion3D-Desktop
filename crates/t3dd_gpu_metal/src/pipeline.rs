@@ -55,8 +55,18 @@ pub(crate) struct RenderPose {
     pub(crate) bias: [f32; bridge::DEPTH_BIAS_VALUES],
 }
 
-/// Fixed (structure): the comparisons of depth, the eight of [`CompareOp`].
-const COMPARISONS: usize = 8;
+/// Fixed (structure): the comparisons of depth, the eight of [`CompareOp`], each at its rank among
+/// the states of depth: written here, so that no rank follows the order the type is declared in.
+const COMPARISONS: [CompareOp; 8] = [
+    CompareOp::Never,
+    CompareOp::Less,
+    CompareOp::Equal,
+    CompareOp::LessEqual,
+    CompareOp::Greater,
+    CompareOp::NotEqual,
+    CompareOp::GreaterEqual,
+    CompareOp::Always,
+];
 
 /// Fixed (structure): the writes of a state of depth: written or not.
 const DEPTH_WRITES: usize = 2;
@@ -64,23 +74,14 @@ const DEPTH_WRITES: usize = 2;
 /// Fixed (structure): the states of depth a device makes at most: one per comparison, written or
 /// not. A state of stencil is never made before the lot `metal-gabarit-echantillons`. The boundary
 /// counts them with the pipelines: it is opened with this room more than `gpu.objects.max_pipelines`.
-pub(crate) const DEPTH_STATES: usize = COMPARISONS * DEPTH_WRITES;
+pub(crate) const DEPTH_STATES: usize = COMPARISONS.len() * DEPTH_WRITES;
 
-/// The rank of the state of depth of `op` and `write`: the place of `op` among the
-/// [`COMPARISONS`], written case by case, so that it never follows the order [`CompareOp`] is
-/// declared in, then whether it writes.
-const fn depth_rank(op: CompareOp, write: bool) -> usize {
-    let place = match op {
-        CompareOp::Never => 0,
-        CompareOp::Less => 1,
-        CompareOp::Equal => 2,
-        CompareOp::LessEqual => 3,
-        CompareOp::Greater => 4,
-        CompareOp::NotEqual => 5,
-        CompareOp::GreaterEqual => 6,
-        CompareOp::Always => 7,
-    };
-    place * DEPTH_WRITES + write as usize
+/// The rank of the state of depth of `op` and `write`: the place of `op` in [`COMPARISONS`], then
+/// whether it writes; `None` for a comparison the table leaves out. Read at the creation of a
+/// pipeline alone.
+fn depth_rank(op: CompareOp, write: bool) -> Option<usize> {
+    let place = COMPARISONS.iter().position(|known| *known == op)?;
+    Some(place * DEPTH_WRITES + usize::from(write))
 }
 
 /// The states of depth of a device: made at the first pipeline that asks one, then shared by every
@@ -100,11 +101,12 @@ impl DepthStates {
         compare: CompareOp,
         write: bool,
     ) -> Result<bridge::NativeSlot, GpuError> {
-        let rank = depth_rank(compare, write);
         let mut made = self.made.locked();
-        let held = made.get_mut(rank).ok_or(GpuError::InvalidDescription {
-            reason: "a comparison of depth outside the eight",
-        })?;
+        let held = depth_rank(compare, write)
+            .and_then(|rank| made.get_mut(rank))
+            .ok_or(GpuError::InvalidDescription {
+                reason: "a comparison of depth outside the eight",
+            })?;
         if let Some(slot) = *held {
             return Ok(slot);
         }
@@ -380,23 +382,21 @@ mod tests {
     /// order [`CompareOp`] is declared in (`op as usize`), two of its cases swapped.
     #[test]
     fn each_comparison_has_its_own_rank() {
-        let ranks = [
-            (CompareOp::Never, [0, 1]),
-            (CompareOp::Less, [2, 3]),
-            (CompareOp::Equal, [4, 5]),
-            (CompareOp::LessEqual, [6, 7]),
-            (CompareOp::Greater, [8, 9]),
-            (CompareOp::NotEqual, [10, 11]),
-            (CompareOp::GreaterEqual, [12, 13]),
-            (CompareOp::Always, [14, 15]),
-        ];
-        assert_eq!(ranks.len() * DEPTH_WRITES, DEPTH_STATES);
-        for (op, expected) in ranks {
-            assert_eq!(
-                [false, true].map(|write| depth_rank(op, write)),
-                expected,
-                "{op:?}"
-            );
+        for op in COMPARISONS {
+            // Without a wildcard: a comparison added to the type does not build until its rank is
+            // written here, beside the table that must hold it.
+            let place = match op {
+                CompareOp::Never => 0,
+                CompareOp::Less => 1,
+                CompareOp::Equal => 2,
+                CompareOp::LessEqual => 3,
+                CompareOp::Greater => 4,
+                CompareOp::NotEqual => 5,
+                CompareOp::GreaterEqual => 6,
+                CompareOp::Always => 7,
+            };
+            let ranks = [false, true].map(|write| depth_rank(op, write));
+            assert_eq!(ranks, [Some(2 * place), Some(2 * place + 1)], "{op:?}");
         }
     }
 }
