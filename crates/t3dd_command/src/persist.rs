@@ -2948,8 +2948,9 @@ mod native {
     //! of `persist.sync` per platform (`File::sync_all` is a full flush on Apple systems).
 
     use std::fs::{self, File, OpenOptions};
-    use std::io::{Read, Write};
+    use std::io::{Read, Seek, SeekFrom, Write};
     use std::path::{Component, Path, PathBuf};
+    use std::sync::{Arc, Mutex, Weak};
 
     use super::{
         PendingNames, StorageAnswer, StorageBackend, StorageError, StorageLock, StorageOp,
@@ -2961,6 +2962,10 @@ mod native {
     pub struct NativeFiles {
         roots: Vec<(StorageRoot, PathBuf)>,
         pending: PendingNames,
+        /// The files written under a lock still held (`write_locked`), each by the handle that
+        /// holds it: a copy onto another disk reads such a file through that handle, since on
+        /// Windows a lock refuses the reading of any other handle, even of this process.
+        held: Mutex<Vec<(PathBuf, Weak<File>)>>,
     }
 
     impl NativeFiles {
@@ -2969,6 +2974,7 @@ mod native {
             Self {
                 roots,
                 pending: PendingNames::default(),
+                held: Mutex::new(Vec::new()),
             }
         }
 
@@ -3128,12 +3134,26 @@ mod native {
 
     /// Puts `from` onto `target`, on another disk, which no rename crosses: its bytes written
     /// beside `target`, synced when `sync`, then renamed onto it, so that it is never seen half
-    /// written; then `from` removed.
-    pub(super) fn copied_onto(from: &Path, target: &Path, sync: bool) -> Result<(), StorageError> {
+    /// written; then `from` removed. `held`: the handle that holds the lock of `from`, which reads
+    /// it, since on Windows a lock refuses the reading of any other handle, even of this process;
+    /// none for a file no lock holds, opened then by its path.
+    pub(super) fn copied_onto(
+        from: &Path,
+        held: Option<&File>,
+        target: &Path,
+        sync: bool,
+    ) -> Result<(), StorageError> {
         let aside = aside_of(target);
-        let copied = File::open(from).and_then(|mut read| {
-            let mut made = File::create_new(&aside)?;
-            std::io::copy(&mut read, &mut made)?;
+        let copied = File::create_new(&aside).and_then(|mut made| {
+            match held {
+                Some(mut read) => {
+                    read.seek(SeekFrom::Start(0))?;
+                    std::io::copy(&mut read, &mut made)?;
+                }
+                None => {
+                    std::io::copy(&mut File::open(from)?, &mut made)?;
+                }
+            }
             if sync {
                 made.sync_all()?;
             }
@@ -3146,9 +3166,10 @@ mod native {
         fs::remove_file(from).map_err(|failure| error(from, &failure))
     }
 
-    /// A lock on an open file, released when the file closes.
+    /// A lock on an open file, released when the file closes: the storage keeps a weak hold on
+    /// a file written under its lock, to read it through this handle (`copied_onto`).
     struct FileLock {
-        _file: File,
+        _file: Arc<File>,
     }
 
     /// The name a file of `real` is made under, aside, before it is renamed onto it: a token
@@ -3242,7 +3263,9 @@ mod native {
                 Err(failure) => return Err(error(&real, &failure)),
             };
             match file.try_lock() {
-                Ok(()) => Ok(Some(StorageLock::new(Box::new(FileLock { _file: file })))),
+                Ok(()) => Ok(Some(StorageLock::new(Box::new(FileLock {
+                    _file: Arc::new(file),
+                })))),
                 Err(std::fs::TryLockError::WouldBlock) => Ok(None),
                 Err(std::fs::TryLockError::Error(failure)) => Err(error(&real, &failure)),
             }
@@ -3285,7 +3308,9 @@ mod native {
                     }
                 }
             })?;
-            Ok(StorageLock::new(Box::new(FileLock { _file: file })))
+            Ok(StorageLock::new(Box::new(FileLock {
+                _file: Arc::new(file),
+            })))
         }
 
         fn write_locked(
@@ -3296,8 +3321,10 @@ mod native {
         ) -> Result<Option<StorageLock>, StorageError> {
             let real = self.path(path)?;
             make_parent(&real, sync)?;
-            // Opened without emptying it: a file another holder locks is left untouched.
+            // Opened without emptying it: a file another holder locks is left untouched. Read
+            // too: a copy onto another disk reads it through this handle (`copied_onto`).
             let mut file = OpenOptions::new()
+                .read(true)
                 .write(true)
                 .create(true)
                 .truncate(false)
@@ -3314,6 +3341,8 @@ mod native {
             if sync {
                 file.sync_all().map_err(|failure| error(&real, &failure))?;
             }
+            let file = Arc::new(file);
+            self.hold(real, &file);
             Ok(Some(StorageLock::new(Box::new(FileLock { _file: file }))))
         }
 
@@ -3325,6 +3354,24 @@ mod native {
     }
 
     impl NativeFiles {
+        /// Keeps a weak hold on `file`, written at `real` under the lock it holds; the holds of
+        /// the files closed since are dropped.
+        fn hold(&self, real: PathBuf, file: &Arc<File>) {
+            if let Ok(mut held) = self.held.lock() {
+                held.retain(|(_, kept)| kept.strong_count() > 0);
+                held.push((real, Arc::downgrade(file)));
+            }
+        }
+
+        /// The handle that holds the lock of the file at `real`, while its lock is held.
+        pub(super) fn held_handle(&self, real: &Path) -> Option<Arc<File>> {
+            let held = self.held.lock().ok()?;
+            held.iter()
+                .rev()
+                .find(|(path, _)| path == real)
+                .and_then(|(_, kept)| kept.upgrade())
+        }
+
         /// Where the file `path` of the project lands out of the folder of the project
         /// ([`landing_out_of`]); none for another root, or while the folder of the project is not
         /// made: nothing in it can be a link then.
@@ -3349,7 +3396,7 @@ mod native {
             match fs::rename(from, target) {
                 Ok(()) => {}
                 Err(failure) if failure.kind() == std::io::ErrorKind::CrossesDevices => {
-                    copied_onto(from, target, sync)?;
+                    copied_onto(from, self.held_handle(from).as_deref(), target, sync)?;
                 }
                 Err(failure) => return Err(error(from, &failure)),
             }
@@ -4981,20 +5028,66 @@ mod tests {
     }
 
     /// A file put onto the target of a link on another disk, which no rename crosses: the target
-    /// takes its bytes, and nothing stays beside it nor at its old place.
+    /// takes its bytes, and nothing stays beside it nor at its old place. A temporary still under
+    /// its lock is read through the handle that holds it, the one a lock lets read on Windows;
+    /// a file no lock holds is read by its path.
     #[cfg(not(target_family = "wasm"))]
     #[test]
     fn a_file_put_on_another_disk_leaves_nothing_behind() -> Outcome {
         let folder = TestFolder::new("t3dd-persist-other-disk");
         let (here, there) = (folder.path().join("here"), folder.path().join("there"));
-        std::fs::create_dir_all(&here)?;
         std::fs::create_dir_all(&there)?;
-        std::fs::write(here.join("made"), b"two")?;
+        let storage = NativeFiles::new(vec![(StorageRoot::Project, here.clone())]);
+        let made = path("made")?;
+        let lock = storage
+            .write_locked(&made, b"two", true)
+            .map_err(io)?
+            .ok_or("the lock")?;
+        let held = storage.held_handle(&here.join("made")).ok_or("held")?;
+        for (bytes, handle) in [(b"two", Some(&*held)), (b"six", None)] {
+            std::fs::write(there.join("target"), b"one")?;
+            if handle.is_none() {
+                std::fs::write(here.join("made"), bytes)?;
+            }
+            native::copied_onto(&here.join("made"), handle, &there.join("target"), true)
+                .map_err(io)?;
+            assert_eq!(std::fs::read(there.join("target"))?, bytes);
+            assert_eq!(std::fs::read_dir(&here)?.count(), 0);
+            assert_eq!(std::fs::read_dir(&there)?.count(), 1);
+        }
+        drop(lock);
+        drop(held);
+        assert!(storage.held_handle(&here.join("made")).is_none());
+        Ok(())
+    }
+
+    /// A temporary under its lock is copied onto another disk from the handle that holds the lock,
+    /// never by its path: another file put at its path meanwhile is not what the target takes.
+    /// Fault seen failing: the copy opened the path again, which a lock refuses on Windows; here,
+    /// where a lock leaves the reading free, the target took the other file.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_onto_another_disk_reads_the_temporary_by_its_lock() -> Outcome {
+        let folder = TestFolder::new("t3dd-persist-other-disk-lock");
+        let (here, there) = (folder.path().join("here"), folder.path().join("there"));
+        std::fs::create_dir_all(&there)?;
         std::fs::write(there.join("target"), b"one")?;
-        native::copied_onto(&here.join("made"), &there.join("target"), true).map_err(io)?;
+        let storage = NativeFiles::new(vec![(StorageRoot::Project, here.clone())]);
+        let _lock = storage
+            .write_locked(&path("made")?, b"two", false)
+            .map_err(io)?
+            .ok_or("the lock")?;
+        std::fs::write(here.join("other"), b"not this")?;
+        std::fs::rename(here.join("other"), here.join("made"))?;
+        let held = storage.held_handle(&here.join("made"));
+        native::copied_onto(
+            &here.join("made"),
+            held.as_deref(),
+            &there.join("target"),
+            false,
+        )
+        .map_err(io)?;
         assert_eq!(std::fs::read(there.join("target"))?, b"two");
-        assert_eq!(std::fs::read_dir(&here)?.count(), 0);
-        assert_eq!(std::fs::read_dir(&there)?.count(), 1);
         Ok(())
     }
 
