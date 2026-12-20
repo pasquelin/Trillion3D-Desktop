@@ -154,7 +154,8 @@ pub struct FrameSlot {
     room_tried: Option<u64>,
     /// The round of the last launch that set room apart in the room of the joins for the joins
     /// into it, or into a slot joined into it (`FrameRing::ready_joins`), 0 for none: it goes
-    /// with the slot, waiting or out in an image, so that the room stays while the slot may still be joined into (`lend_room`).
+    /// with the slot, waiting or out in an image, so that the room stays while the slot may still
+    /// be joined into (`lend_room`).
     joins_round: u64,
     /// Boxed: what the steps published stays in place when the slot moves from owner to owner
     /// at each lot and image; the slot itself moves in a few words (its track, its first step,
