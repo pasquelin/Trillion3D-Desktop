@@ -16,10 +16,11 @@ use t3dd_gpu::conformance::{
 };
 use t3dd_gpu::{
     AccessMask, BufferCopy, BufferId, BufferUsage, COMPUTE_PIPELINE_OUTSIDE_ITS_PASS, CommandTape,
-    CompareOp, DRAW_ARGS_BYTES, DepthState, DeviceOptions, DrawArgs, GpuDevice, GpuError,
-    GpuHandleSettings, MemoryKind, MetalApi, PassRegion, PipelineId, PipelineState, QueueRole,
-    RENDER_PIPELINE_OUTSIDE_ITS_PASS, ReadTicket, RegionOutcome, ResourceState, SkipReason,
-    StageMask, SyncCut, TextureDesc, TextureId, TextureUsage, ViewDesc, ViewResource,
+    CompareOp, DRAW_ARGS_BYTES, DepthAttachment, DepthState, DeviceOptions, DrawArgs, GpuDevice,
+    GpuError, GpuHandleSettings, MemoryKind, MetalApi, PassRegion, PipelineId, PipelineState,
+    QueueRole, RENDER_PIPELINE_OUTSIDE_ITS_PASS, ReadTicket, RegionOutcome, ResourceState,
+    SkipReason, StageMask, StoreAction, SyncCut, TextureDesc, TextureId, TextureUsage, ViewDesc,
+    ViewResource,
 };
 
 use super::draw::{
@@ -117,10 +118,12 @@ fn depth_state_follows_its_pipeline() {
 /// `331-carte-graphique-metal-dessin-et-calcul` point 20): a cut between two draws of a render pass
 /// ends the pass and opens it again, what it posed posed again. The nearer triangle, the cut, then
 /// the farther one, behind the test of depth, the depth not stored by the pass: the nearer stays,
-/// so that the colour and the depth went from one part to the next. Pushed data posed before the
+/// so that the colour and the depth went from one part to the next. The memory of the depth holds the
+/// farthest beforehand, stored by a pass of its own: a depth not stored at the cut reads so, and the
+/// farther is drawn. Pushed data posed before the
 /// cut reaches the draw after it. Nothing is skipped, and the texels are those of the same pass
 /// without the cut. On each path. Fault seen failing: the targets cleared again, the farther drawn;
-/// the pushed data not posed again.
+/// the pushed data not posed again; the depth not stored by the first part.
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn a_cut_between_two_draws_keeps_what_they_drew() {
@@ -135,8 +138,16 @@ fn a_cut_between_two_draws_keeps_what_they_drew() {
         };
         let cuts: [&[SyncCut]; 2] = [&[], &[COLOUR_TO_DRAWS]];
         let (pairs, pushed) = (cuts.map(|_| draw.target()), cuts.map(|_| draw.target()));
-        let depth = draw.depth_target();
+        let depths = cuts.map(|_| draw.depth_target());
         draw.card.settle();
+        let farthest = depths.map(|depth| {
+            let stored = DepthAttachment {
+                store: StoreAction::Store,
+                ..depth_cleared(depth)
+            };
+            draw.render(PassRegion::without(), (&[], Some(stored)), |_| {})
+        });
+        draw.card.run(&farthest.iter().collect::<Vec<_>>());
         let pair = draw.pipeline(&draw.shaders.depth_pair(
             (COLOUR, DEPTH),
             Some(NEAREST),
@@ -147,7 +158,9 @@ fn a_cut_between_two_draws_keeps_what_they_drew() {
         let lease = draw.lease();
         let region = lease.pass_region();
         let mut tapes = Vec::new();
-        for (cut, (pair_target, pushed_target)) in cuts.iter().zip(pairs.iter().zip(&pushed)) {
+        for ((cut, depth), (pair_target, pushed_target)) in
+            cuts.iter().zip(depths).zip(pairs.iter().zip(&pushed))
+        {
             tapes.push(draw.render(
                 region,
                 (

@@ -111,12 +111,12 @@ pub use backend::{
     PIPELINE_ON_ANOTHER_OBJECT, PresentMode, PresentModes, PresentedKind, PresentedTime,
     READ_OF_ANOTHER_FORMAT, RENDER_PIPELINE_OUTSIDE_ITS_PASS, ReadRingId, Realization,
     RegionOutcome, Released, ResourceDesc, RuntimeConstraints, RuntimeImages,
-    SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand, SlotRead, SubmitBackend,
-    SurfaceBackend, SurfaceColorSpace, SurfaceCounters, SurfaceDesc, SurfaceFormat, SurfaceMaking,
-    SurfaceTarget, SurfaceWindow, TargetTime, WaitOutcome, WindowKind, check_apart,
-    check_copy_destination, check_copy_source, check_fill, check_inside, check_rows_hold,
-    check_rows_steps, faulty_command, misused_command, presented_history, presented_window,
-    push_presented_time,
+    SKIPPED_CUT_BEFORE_NEXT_TAPE, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand,
+    SlotRead, SubmitBackend, SurfaceBackend, SurfaceColorSpace, SurfaceCounters, SurfaceDesc,
+    SurfaceFormat, SurfaceMaking, SurfaceTarget, SurfaceWindow, TargetTime, WaitOutcome,
+    WindowKind, check_apart, check_copy_destination, check_copy_source, check_fill, check_inside,
+    check_rows_hold, check_rows_steps, faulty_command, misused_command, presented_history,
+    presented_window, push_presented_time,
 };
 pub use binding::{
     SamplerAddress, SamplerDesc, SamplerFilter, SamplerId, ViewDesc, ViewId, ViewResource,
@@ -209,7 +209,7 @@ pub use t3dd_gpu_words::{
 };
 pub use tape::cut::{
     AccessMask, DECLARED_READS, DrawStart, Layout, PassKinds, RenderCuts, StageMask,
-    SubresourceRange, SyncCut, read_cuts,
+    SubresourceRange, SyncCut, draws, read_cuts,
 };
 pub use tape::format::{
     AccelBuild, BufferCopy, BufferRange, BufferRef, BufferTexels, CHANNELS, ColorAttachment,

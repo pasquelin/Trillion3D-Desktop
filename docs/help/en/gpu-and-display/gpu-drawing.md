@@ -67,7 +67,13 @@ fragments of another draw of the same pass. So the encoding writes the cut aroun
 
 When the pass opens again, its targets, its pipeline and its pushed data are those it had: the image
 is the same. A cut between attachments alone (colour and depth on both sides) does not end the pass:
-the draws reach each texel in their order.
+the draws reach each texel in their order. A draw of no vertex or no instance does not count as a
+draw.
+
+A render pass can be recorded in several tapes. A cut recorded after the last draw of a tape cannot
+hold back the draws of the next tape: it is skipped and counted with `gpu.path_blocked`
+(`cut_between_tapes_of_a_render_pass`), on every graphics API and on the reference. It still orders
+the passes that follow. Record the cut in the next tape, before its draw.
 
 To keep a pass fast, record its cuts before its first draw.
 

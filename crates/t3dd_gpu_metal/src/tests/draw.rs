@@ -890,6 +890,57 @@ fn a_read_back_after_a_refused_pass_reads_unwritten() {
     }
 }
 
+/// `a_cut_splits_a_pass_for_a_draw_of_its_own_tape_alone` (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 20): a draw of nothing before the cut begins
+/// no draw, so the cut splits nothing; a cut after the last draw of a tape that suspends its pass
+/// holds back draws of the next tape: said by its path, counted. On each path; under Metal 3 a pass
+/// suspended is itself refused by its path. Fault seen failing: the draw of nothing counted, one
+/// split; the cut left to the next tape unsaid.
+#[test]
+fn a_cut_splits_a_pass_for_a_draw_of_its_own_tape_alone() {
+    /// Fixed (test): a draw of no vertex.
+    const NOTHING: DrawArgs = DrawArgs {
+        vertex_count: 0,
+        ..ONE_TRIANGLE
+    };
+    for api in paths() {
+        let Some(mut card) = Card::on(api) else {
+            continue;
+        };
+        let target = card.texture(COLOUR, TextureUsage::RENDER_TARGET);
+        card.settle();
+        for (first, suspends, left) in [(NOTHING, false, 0), (ONE_TRIANGLE, true, 1)] {
+            let pass = RenderPassDesc {
+                colors: &[cleared(target, BLACK.0)],
+                depth: None,
+                resumes: false,
+                suspends,
+            };
+            let header = PassHeader::on(1, QueueRole::Main, PassRegion::without());
+            let tape = card
+                .device
+                .begin_render(&pass, &header)
+                .and_then(|mut recorder| {
+                    recorder.draw(&first);
+                    recorder.cuts(&[COLOUR_TO_DRAWS]);
+                    if !suspends {
+                        recorder.draw(&ONE_TRIANGLE);
+                    }
+                    recorder.finish()
+                })
+                .unwrap_or_else(|error| panic!("a render pass: {error:?}"));
+            let before = SPLITS.get();
+            let report = encode_alone(&card.device, &[&tape]);
+            assert_eq!(SPLITS.get() - before, 0, "{api:?}");
+            assert_eq!(
+                report.skipped[SkipReason::PathBlocked.rank()],
+                left,
+                "{api:?}: {report:?}"
+            );
+        }
+    }
+}
+
 /// The writes of colour made visible to the draws that follow.
 pub(crate) const COLOUR_TO_DRAWS: SyncCut = SyncCut::Stages {
     before: StageMask::COLOR_OUTPUT,
@@ -903,7 +954,8 @@ pub(crate) const COLOUR_TO_DRAWS: SyncCut = SyncCut::Stages {
 /// render pass; the realization writes it before the pass, between its two parts, or at its end. A
 /// cut to the copies or to the draws, before a draw, between two draws or after the last one, is
 /// encoded, nothing skipped by its path: the two draws alone, without a pipeline, are. The cut to
-/// the draws splits the pass once, between the two; the cut to the copies never. On each path. Fault seen failing: the cut given to the boundary inside the pass, refused by
+/// the draws splits the pass once, between the two; the cut to the copies never. On each path. Fault
+/// seen failing: the cut given to the boundary inside the pass, refused by
 /// `gpu.invalid_description`; the cut to the draws skipped (`gpu.path_blocked`); the second draw let
 /// go without the split.
 #[test]

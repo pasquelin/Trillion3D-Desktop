@@ -684,6 +684,87 @@ fn a_cut_inside_a_render_pass_is_encoded() {
     }
 }
 
+/// `a_draw_of_nothing_begins_no_draw_of_its_pass` (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 20): a draw of no vertex, then a cut, then a
+/// draw: the cut still orders the whole pass, its clears included, as the strict verifier reads its
+/// border, and no draw splits the pass. Fault seen failing: the draw of nothing counted as the first
+/// draw, the pass split and its clears left unordered.
+#[test]
+fn a_draw_of_nothing_begins_no_draw_of_its_pass() {
+    use crate::tape::cut::{PassKinds, SyncCut};
+    let device = device(&DeviceOptions::default());
+    let colors = discarded_target(&device);
+    let nothing = DrawArgs {
+        vertex_count: 0,
+        instance_count: 1,
+        first_vertex: 0,
+        first_instance: 0,
+    };
+    let tape = device
+        .begin_render(&render_pass(&colors), &HEADER)
+        .and_then(|mut recorder| {
+            recorder.draw(&nothing);
+            recorder.cuts(&[SyncCut::Stages {
+                before: StageMask::COPY,
+                after: StageMask::COLOR_OUTPUT,
+                before_access: AccessMask::COPY_WRITE,
+                after_access: AccessMask::COLOR_WRITE,
+            }]);
+            recorder.draw(&DrawArgs {
+                vertex_count: 3,
+                ..nothing
+            });
+            recorder.finish()
+        })
+        .unwrap_or_else(|error| panic!("a render pass: {error}"));
+    let cuts = tape.cuts_inside();
+    assert_eq!((cuts.entry(), cuts.splits()), (PassKinds::COPY, 0));
+}
+
+/// `a_cut_left_to_the_next_tape_of_a_pass_is_said` (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 20): a cut recorded after the last draw of a
+/// tape that suspends its render pass holds back draws of the next tape, which no realization
+/// orders: it is said by its path and counted, never lost in silence; without the suspension, nothing
+/// is skipped. Fault seen failing: the cut encoded, its order lost unsaid.
+#[test]
+fn a_cut_left_to_the_next_tape_of_a_pass_is_said() {
+    use crate::tape::cut::SyncCut;
+    let device = device(&DeviceOptions::default());
+    let colors = discarded_target(&device);
+    for suspends in [false, true] {
+        let tape = device
+            .begin_render(
+                &RenderPassDesc {
+                    suspends,
+                    ..render_pass(&colors)
+                },
+                &HEADER,
+            )
+            .and_then(|mut recorder| {
+                recorder.draw(&DrawArgs {
+                    vertex_count: 3,
+                    instance_count: 1,
+                    first_vertex: 0,
+                    first_instance: 0,
+                });
+                recorder.cuts(&[SyncCut::Stages {
+                    before: StageMask::COLOR_OUTPUT,
+                    after: StageMask::FRAGMENT,
+                    before_access: AccessMask::COLOR_WRITE,
+                    after_access: AccessMask::SHADER_READ,
+                }]);
+                recorder.finish()
+            })
+            .unwrap_or_else(|error| panic!("a render pass: {error}"));
+        let report = run(&device, &[&tape]);
+        assert_eq!(
+            report.skipped[SkipReason::PathBlocked.rank()],
+            u32::from(suspends),
+            "{report:?}"
+        );
+    }
+}
+
 /// `pushed_data_takes_its_slice_as_on_a_realization` (spec
 /// `331-carte-graphique-metal-dessin-et-calcul` point 9): the reference takes the slice of the
 /// pushed data of a tape at its encoding by the path of the layer, as Metal does. A pass without a

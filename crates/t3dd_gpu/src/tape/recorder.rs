@@ -411,7 +411,7 @@ impl<'d> PassRecorder<'d> {
             names_upload_ring: false,
             serves: PassKinds::NONE,
             owes: PassKinds::NONE,
-            cuts_inside: RenderCuts::opened(false),
+            cuts_inside: RenderCuts::opened(false, false),
             timing: device.timing.scopes(),
             timing_depth: 0,
         };
@@ -506,8 +506,9 @@ impl<'d> PassRecorder<'d> {
         let (serves, owes) = command_kinds(opcode, CommandWords::new(written));
         self.owes = self.owes.followed_by(serves, owes);
         self.serves = self.serves.with(serves);
-        // `opcode` is a constant of each recorder: the test costs nothing once compiled.
-        if opcode.draws() {
+        // The rule of `cut::draws`, its sorts already read. `opcode` is a constant of each recorder:
+        // the test costs nothing once compiled.
+        if opcode.draws() && serves.contains(PassKinds::RENDER) {
             self.cuts_inside.draw();
         }
         writing.at = sink.at;
@@ -545,7 +546,7 @@ impl<'d> PassRecorder<'d> {
 
     /// Opens the render pass `pass`: its attachments and their actions.
     fn begin_pass(&mut self, pass: &RenderPassDesc<'_>) {
-        self.cuts_inside = RenderCuts::opened(pass.resumes);
+        self.cuts_inside = RenderCuts::opened(pass.resumes, pass.suspends);
         let colors = t3dd_base::saturated_u32(pass.colors.len());
         let depth = u32::from(pass.depth.is_some());
         // Counted whole: a pass of more attachments than one command holds is refused for its

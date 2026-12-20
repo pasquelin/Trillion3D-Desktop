@@ -68,9 +68,9 @@ use crate::backend::submit::{
     DECLARED_ACCESSES_TABLE, DRAW_WITHOUT_PIPELINE, EncodeReport, HeadCuts, INDIRECT_ALIGN,
     KeptBatch, KeptStale, NativeBatch, PASS_COMMAND_REFUSED, PIPELINE_ON_ANOTHER_OBJECT,
     READ_OF_ANOTHER_FORMAT, RENDER_PIPELINE_OUTSIDE_ITS_PASS, ReadRingId,
-    SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand, SlotRead, SubmitBackend, WaitOutcome,
-    check_apart, check_copy_destination, check_copy_source, check_fill, check_inside,
-    check_rows_hold, check_rows_steps, faulty_command, misused_command,
+    SKIPPED_CUT_BEFORE_NEXT_TAPE, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand,
+    SlotRead, SubmitBackend, WaitOutcome, check_apart, check_copy_destination, check_copy_source,
+    check_fill, check_inside, check_rows_hold, check_rows_steps, faulty_command, misused_command,
 };
 use crate::handle_table::{HandleTable, Resolved};
 use crate::memory::kinds::{BufferUsage, TextureFormat, TextureUsage};
@@ -2116,6 +2116,9 @@ impl ReferenceDevice {
                     report.count_skip((reason, error));
                 }
             }
+        }
+        if refused.is_none() && !skipping && tape.cuts_inside().left_to_next_tape() {
+            report.count_skip(SKIPPED_CUT_BEFORE_NEXT_TAPE);
         }
     }
 

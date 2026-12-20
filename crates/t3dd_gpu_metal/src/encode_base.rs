@@ -1030,6 +1030,9 @@ impl MetalDevice {
                 }
             }
         }
+        if state.refused().is_none() && !skipping && tape.cuts_inside().left_to_next_tape() {
+            report.count_skip(t3dd_gpu::SKIPPED_CUT_BEFORE_NEXT_TAPE);
+        }
         if let Err(skipped) = self.end_tape(&mut open.batch, &state) {
             report.count_skip(skipped);
         }

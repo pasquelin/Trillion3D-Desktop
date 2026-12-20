@@ -461,19 +461,30 @@ pub struct RenderCuts {
     splits: u32,
     drawn: bool,
     waits: bool,
+    suspends: bool,
+}
+
+/// Whether a command draws: a draw of no vertex, of no instance or of no group reaches nothing, so
+/// it neither begins the draws of its pass nor waits for a cut, for [`RenderCuts`] as for the border
+/// the strict verifier reads.
+#[inline]
+pub fn draws(opcode: Opcode, words: CommandWords<'_>) -> bool {
+    opcode.draws() && command_kinds(opcode, words).0.contains(PassKinds::RENDER)
 }
 
 impl RenderCuts {
     /// Fixed (format): the stages that reach the attachments alone, in the order of the draws.
     const ATTACHMENTS: StageMask = StageMask::COLOR_OUTPUT.with(StageMask::DEPTH);
 
-    /// A render pass just opened; `resumes`, it goes on from a tape that may have drawn.
-    pub const fn opened(resumes: bool) -> Self {
+    /// A render pass just opened; `resumes`, it goes on from a tape that may have drawn;
+    /// `suspends`, the next tape goes on with it.
+    pub const fn opened(resumes: bool, suspends: bool) -> Self {
         Self {
             entry: PassKinds::NONE,
             splits: 0,
             drawn: resumes,
             waits: false,
+            suspends,
         }
     }
 
@@ -511,6 +522,13 @@ impl RenderCuts {
     /// The sorts of pass the whole pass waits for: those of the cuts before its first draw.
     pub const fn entry(&self) -> PassKinds {
         self.entry
+    }
+
+    /// Whether a cut waits for a draw of the next tape of the pass: its order is lost, since the
+    /// encoding of a tape knows its own commands alone. Each realization says it
+    /// ([`crate::SKIPPED_CUT_BEFORE_NEXT_TAPE`]).
+    pub const fn left_to_next_tape(&self) -> bool {
+        self.suspends && self.waits
     }
 
     /// The times a draw split the pass.
@@ -634,7 +652,7 @@ mod tests {
             after_access: AccessMask::ALL,
         };
         let sampled = cut(StageMask::COLOR_OUTPUT, StageMask::FRAGMENT);
-        let mut cuts = RenderCuts::opened(false);
+        let mut cuts = RenderCuts::opened(false, true);
         cuts.cut(&cut(StageMask::COPY, StageMask::FRAGMENT));
         cuts.cut(&cut(StageMask::COMPUTE, StageMask::COPY));
         assert_eq!(cuts.entry(), PassKinds::COPY);
@@ -649,9 +667,12 @@ mod tests {
         assert_eq!(cuts.draw(), DrawStart::Goes);
         cuts.cut(&sampled);
         assert_eq!((cuts.entry(), cuts.splits()), (PassKinds::COPY, 1));
+        // The draw it holds back is in the next tape; a pass that ends here holds none back.
+        assert!(cuts.left_to_next_tape());
         // A pass that goes on from another tape may have drawn there.
-        let mut resumed = RenderCuts::opened(true);
+        let mut resumed = RenderCuts::opened(true, false);
         resumed.cut(&sampled);
+        assert!(!resumed.left_to_next_tape());
         assert_eq!(resumed.draw(), DrawStart::Splits);
     }
 }

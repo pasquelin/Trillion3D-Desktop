@@ -598,6 +598,19 @@ pub const DRAW_WITHOUT_PIPELINE: GpuError = GpuError::InvalidDescription {
     reason: "a draw without a render pipeline posed in its render pass",
 };
 
+/// The skip of a cut recorded after the last draw of a tape that suspends its render pass, and that
+/// holds back the draws of the next tape ([`crate::RenderCuts::left_to_next_tape`]): the two tapes are
+/// one render pass, which a card by tiles cannot cut, and which neither tape can split alone. Said
+/// and counted the same way on every realization (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 20).
+pub const SKIPPED_CUT_BEFORE_NEXT_TAPE: SkippedCommand = (
+    SkipReason::PathBlocked,
+    GpuError::PathBlocked {
+        capability: "cut_between_tapes_of_a_render_pass",
+        reason: "a cut that holds back the draws of the next tape of its render pass: record it before a draw of that tape",
+    },
+);
+
 /// The table a pass declares its accesses in, which `gpu.table_full` names past the place of the
 /// accesses of a list (`gpu.tape.tapes_per_image` times `gpu.validate.declared_per_pass`, the
 /// setting it names): the same on every realization, each skipping at its encoding a pass past it.

@@ -377,7 +377,7 @@ impl MetalDevice {
             posed: Posed::default(),
             held_cut: None,
             recorded_cuts: tape.cuts_inside(),
-            cuts: RenderCuts::opened(false),
+            cuts: RenderCuts::opened(false, false),
             begin: None,
         }
     }
@@ -428,7 +428,7 @@ impl MetalDevice {
         batch: &mut bridge::NativeBatch,
         state: &mut TapeEncoding<'r>,
     ) -> Result<(), SkippedCommand> {
-        if opcode.draws() && state.in_render_pass() {
+        if state.in_render_pass() && t3dd_gpu::draws(opcode, words) {
             match state.cuts.draw() {
                 DrawStart::Goes => {}
                 DrawStart::First => state.draws_released(),
@@ -635,7 +635,7 @@ impl MetalDevice {
             suspends: flags & SUSPENDS != 0 && !part.goes_on,
         };
         if !part.again {
-            state.cuts = RenderCuts::opened(resumes);
+            state.cuts = RenderCuts::opened(resumes, flags & SUSPENDS != 0);
             let before = encoded_kinds(state.recorded_cuts.entry());
             if !before.is_empty() {
                 let cut = bridge::Cut {

@@ -181,7 +181,7 @@ impl Opcode {
     }
 
     /// Whether the command draws, with direct or indirect arguments.
-    pub const fn draws(self) -> bool {
+    pub(crate) const fn draws(self) -> bool {
         matches!(
             self,
             Self::Draw
