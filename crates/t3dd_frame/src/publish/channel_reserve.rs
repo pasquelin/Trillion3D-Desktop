@@ -88,6 +88,11 @@ pub(crate) trait ChannelReserve: Any + Send {
     /// Lanes for `steps` more steps in `kept` (`LaneFamily::make_ready`).
     fn make_ready(&mut self, kept: &mut KeptLane, steps: usize);
 
+    /// The index of each part kept for the slots made ready to hold `room` steps: before a lot
+    /// writes in a slot that holds more steps than its lots, where the channel may write for the
+    /// first time (`SlotChannels::lanes_mut`). Off the steps.
+    fn ready_parts(&mut self, room: usize);
+
     /// The end of a step that wrote the channel in `kept`: the marks raised, the lanes made for
     /// `spare_steps` steps and the families of the slots that miss them. Whether the room or the
     /// width of a family moved.
@@ -141,6 +146,12 @@ impl<T: Copy + Send + 'static> ChannelReserve for ChannelReserves<T> {
         if let Some(families) = kept.families_mut::<T>() {
             families.head.make_ready(&mut self.head, steps);
             families.blocks.make_ready(&mut self.blocks, steps);
+        }
+    }
+
+    fn ready_parts(&mut self, room: usize) {
+        for part in &mut self.parts {
+            part.reserve_steps(room);
         }
     }
 
@@ -297,13 +308,18 @@ impl ChannelsReserve {
         }
     }
 
-    /// Lanes for `steps` more steps in each channel `channels` holds (`LaneFamily::make_ready`).
+    /// Lanes for `steps` more steps in each channel `channels` holds (`LaneFamily::make_ready`);
+    /// for a channel it holds none of yet, the index of the parts made ready to the room of the
+    /// slot (`ChannelReserve::ready_parts`).
     pub(crate) fn make_ready(&mut self, channels: &mut SlotChannels, steps: usize) {
+        let room = channels.room();
         for (rank, reserve) in self.channels.iter_mut().enumerate() {
-            if let Some(reserve) = reserve
-                && let Some(kept) = channels.kept_at_mut(rank)
-            {
-                reserve.make_ready(kept, steps);
+            let Some(reserve) = reserve else {
+                continue;
+            };
+            match channels.kept_at_mut(rank) {
+                Some(kept) => reserve.make_ready(kept, steps),
+                None => reserve.ready_parts(room),
             }
         }
     }

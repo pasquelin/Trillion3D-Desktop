@@ -472,8 +472,10 @@ impl ConsumerReserve {
         let family = publication.transforms().family();
         // A consumer that does not take the placements is given no shape of their family.
         let shape = family.shape().filter(|_| taking.placements);
+        // The index of the slot may hold more steps than its lots write, for a late view: the
+        // package left in it gets that many, so that no lot after grows it.
         let mut package = self
-            .take_empty(slot.track(), slot.capacity(), shape)
+            .take_empty(slot.track(), slot.room(), shape)
             .ok_or(NotTaken::Packages)?;
         let idle = self.held.is_empty();
         // A slot whose steps wrote no lane of the placements keeps its own.

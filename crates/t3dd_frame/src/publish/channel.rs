@@ -427,15 +427,16 @@ impl SlotChannels {
     }
 
     /// The families of `channel` in this slot, made the first time, their index reserved for the
-    /// steps of the slot: one allocation per slot and channel, off the steady state.
+    /// steps the slot holds now (`room`): one allocation per slot and channel, off the steady
+    /// state.
     fn kept_mut<T: Copy + Send + 'static>(
         &mut self,
         channel: PublishChannel<T>,
     ) -> Option<&mut KeptLane> {
-        let (steps, closed) = (self.steps, self.closed);
+        let (room, closed) = (self.room, self.closed);
         let kept = self.place_mut(channel.rank)?.get_or_insert_with(|| {
             // Families made after some steps closed: they wrote nothing in them.
-            let mut lane = KeptLane::empty::<T>(channel.account, steps);
+            let mut lane = KeptLane::empty::<T>(channel.account, room);
             lane.ends.resize(closed, LaneEnds::default());
             lane
         });
@@ -461,17 +462,20 @@ impl SlotChannels {
     /// writers against their next lanes (`frame.md` amendment 57 point 7), settled with
     /// `reserves`: those kept ready for the slot the first time the channel writes into it, its
     /// list of channels long enough already (`ChannelsReserve::ready_table`); `None` for a channel
-    /// of another type.
+    /// of another type. Their index holds the steps the slot holds now (`room`): in a slot that
+    /// holds more steps than its lots write, for a late view, the part was made ready to it before
+    /// the lot left (`ChannelsReserve::make_ready`).
     #[inline]
     pub(crate) fn lanes_mut<T: Copy + Send + 'static>(
         &mut self,
         channel: PublishChannel<T>,
         reserves: &mut ChannelReserves<T>,
     ) -> Option<&mut ChannelFamilies<T>> {
-        let (steps, closed) = (self.steps, self.closed);
+        let (steps, room, closed) = (self.steps, self.room, self.closed);
         let kept = self.place_mut(channel.rank)?.get_or_insert_with(|| {
             // Families taken after some steps closed: they wrote nothing in them.
             let mut lane = reserves.take_part(steps);
+            lane.reserve_steps(room);
             lane.ends.resize(closed, LaneEnds::default());
             lane
         });
@@ -601,6 +605,13 @@ impl SlotChannels {
             kept.ends.push(ends);
         }
         wrote
+    }
+
+    /// The steps it holds at most now: those its lots write, or more while it holds the steps of
+    /// a late view (`reserve_steps`).
+    #[inline]
+    pub(crate) fn room(&self) -> usize {
+        self.room
     }
 
     /// Room for `steps` steps in the index of each channel: off the steps.
@@ -809,6 +820,34 @@ mod tests {
             assert_eq!(values_of(slot.of_step(bones, 0)), [1, 2, 4, 3]);
             assert_eq!(values_of(slot.of_step(bones, 1)), [5, 6, 7]);
             slot.restart();
+        }
+    }
+
+    /// A slot that holds more steps than its lots write, for a late view: a channel it holds no
+    /// lane of yet, written for the first time past those steps, by its writers or by hand, gets
+    /// an index of the room of the slot, so that no step after it grows the index.
+    #[test]
+    fn a_channel_first_written_past_the_steps_of_a_slot_has_its_room() {
+        let bones = crate::test_support::test_channel("test.frame.channel_room");
+        let (steps, room) = (2, 6);
+        let mut reserves = ChannelReserves::new(bones.account, (1, 1));
+        for by_hand in [false, true] {
+            let mut slot = SlotChannels::new(steps);
+            slot.reserve_steps(room);
+            for _ in 0..=steps {
+                slot.close_step();
+            }
+            if by_hand {
+                assert!(slot.lane_mut(bones).is_some());
+            } else {
+                assert!(slot.lanes_mut(bones, &mut reserves).is_some());
+            }
+            assert!(
+                slot.kept(bones.rank().raw())
+                    .is_some_and(|kept| kept.holds_steps(room)),
+                "the index of a channel first written past the steps holds the room, by hand: \
+                 {by_hand}"
+            );
         }
     }
 
