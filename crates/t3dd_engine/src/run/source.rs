@@ -2697,17 +2697,16 @@ mod tests {
         harness.services.give_back(main);
     }
 
-    /// The graphs of a world that come back from the lot of its track with their mode of
-    /// authority — the world, still bound to its graph before, refused the mode — are kept and
-    /// carried again at the next lot of that track, without asking one (the conductor tries the
-    /// track again, never in a loop), and never said refused; once installed, the mode written
-    /// runs in that world (`core.md` amendment 54 point 3).
     /// The system of the module of the test `graphed`: it shapes the graphs of the step, so that
     /// its switch-on waits for them; never built, the graphs being never compiled here.
     static GRAPHED_SYSTEM: t3dd_ecs::SystemDecl =
         t3dd_ecs::test_support::system_by_hand(("graphed.system", "graphed"), false, None, None);
 
-    /// A module of the tests that declares one system, prepared at once, that does nothing.
+    /// Whether the preparation of `graphed` waits for the test to let it end.
+    static GRAPHED_HELD: AtomicBool = AtomicBool::new(false);
+
+    /// A module of the tests that declares one system, prepared once the test lets it, that does
+    /// nothing.
     struct Graphed;
 
     impl t3dd_module::ModuleDefinition for Graphed {
@@ -2721,6 +2720,10 @@ mod tests {
             &self,
             _context: &mut t3dd_module::PrepareContext<'_>,
         ) -> Result<Box<dyn t3dd_module::PreparedModule>, t3dd_base::EngineError> {
+            // Bounded: a test that fails before it lets go never holds the worker for ever.
+            let _let_go = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+                !GRAPHED_HELD.load(Ordering::SeqCst)
+            });
             Ok(Box::new(Graphed))
         }
     }
@@ -2754,9 +2757,19 @@ mod tests {
     /// of the maintainer of 2026-12-10): a module switched on waits for the graphs of a recipe
     /// the scheduler then refuses for good; the recipe is posted once, never again at each lot,
     /// the switch-on fails, the refusal is said with its code, and another set is wanted. Before,
-    /// the recipe stayed on the board, never posted again, and the switch-on waited for ever.
+    /// the recipe stayed on the board, never posted again, and the switch-on waited for ever. The
+    /// recipe is built while the module is still prepared in the background: refused before that
+    /// preparation ends, the module is off once it ends, never before.
     #[test]
     fn a_switch_on_fails_when_its_recipe_is_refused_for_good() {
+        for held in [false, true] {
+            switch_on_refused_for_good(held);
+        }
+    }
+
+    /// The test above, the preparation of the module ended after the refusal when `held`.
+    fn switch_on_refused_for_good(held: bool) {
+        GRAPHED_HELD.store(held, Ordering::SeqCst);
         let mut harness = harness_of("\"task.service_class\" = \"standard\"\n", &WITH_GRAPHED);
         let board = harness.board();
         let wanted = board.wanted_generation();
@@ -2797,15 +2810,32 @@ mod tests {
             code_head(Some(code)),
             "the refusal said with its code"
         );
-        let _report = harness.settings_lot(at, None);
-        assert_eq!(
-            board.state_of("graphed"),
-            Some(t3dd_module::ModuleState::Off),
+        if held {
+            let _report = harness.settings_lot(at, None);
+            at += 1;
+            assert_eq!(
+                board.state_of("graphed"),
+                Some(t3dd_module::ModuleState::Stopping),
+                "failed, its preparation running"
+            );
+            GRAPHED_HELD.store(false, Ordering::SeqCst);
+        }
+        assert!(
+            until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+                let _report = harness.settings_lot(at, None);
+                at += 1;
+                board.state_of("graphed") == Some(t3dd_module::ModuleState::Off)
+            }),
             "the switch-on failed"
         );
         assert!(board.wanted_generation() > with, "another set is wanted");
     }
 
+    /// The graphs of a world that come back from the lot of its track with their mode of
+    /// authority — the world, still bound to its graph before, refused the mode — are kept and
+    /// carried again at the next lot of that track, without asking one (the conductor tries the
+    /// track again, never in a loop), and never said refused; once installed, the mode written
+    /// runs in that world (`core.md` amendment 54 point 3).
     #[test]
     fn world_graphs_back_with_their_mode_are_carried_again() {
         let mut harness = harness();
