@@ -123,7 +123,8 @@ thread that plays it after it was told played included. Under a full
 load of images, a frame worker that never rests may not play it for a while: the enlistment
 stays `pending`, and nothing is wrong, only that worker may make its structure once, inside
 an image. The table of enlistments is made at start: `task.priming.max_entries` (8 by
-default) bounds them, and 0 refuses them all.
+default) bounds them, and 0 refuses them all. The engine takes one, `command.prime_thread`: it makes
+each worker ready to answer a call at a boundary without allocating there.
 
 ## Waiting from your code
 

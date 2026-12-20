@@ -167,9 +167,9 @@ pub use federation::{
 };
 pub use gate::{CallArgs, CallRequest, CallTicket, REQUEST_KEY_MAX_BYTES, RecordedStamp};
 pub use history::{
-    ChangeKey, DocumentAccess, EditExpectations, HistoryBounds, HistoryOutcome, HistoryStore,
-    NoDocuments, OpenDocuments, RecordedStep, Step, StepSink, TileDiff, TileTarget, UndoCtx,
-    UndoEntry, UndoProgress, UndoRequest, write_tiles_all_or_none,
+    ChangeKey, DocumentAccess, EditExpectations, HistoryBounds, HistoryFailed, HistoryOutcome,
+    HistoryStore, NoDocuments, OpenDocuments, RecordedStep, Step, StepSink, TileDiff, TileTarget,
+    UndoCtx, UndoEntry, UndoProgress, UndoRequest, write_tiles_all_or_none,
 };
 pub use ids::{
     AppliedAt, Author, AuthorId, AuthorKind, BatchId, CallOrigin, DocumentId, GestureId,
@@ -202,7 +202,7 @@ pub use record::{
 };
 pub use registry::{
     HostFacts, ModuleWait, OutboundWaker, Registry, RegistryBuilder, ServiceWaker, ShippedOutput,
-    WakerHold,
+    WakerHold, prime_this_thread,
 };
 pub use schema::{
     SCHEMA_DIALECT, SchemaStyle, UNTRUSTED_MARK, VALUE_KIND_MARK, envelope_schema, nested_schema,

@@ -29,6 +29,27 @@ pub(super) fn looked_for<T>(what: &str, mut fact: impl FnMut() -> Option<T>) -> 
     found.ok_or_else(|| format!("{what}: not seen within {TEST_WAIT_LIMIT:?}"))
 }
 
+/// On a new thread, made ready, the first wake of the endpoint allocates nothing: a boundary
+/// answers from any worker, inside an image. (Not made ready, it allocates the node `arc-swap`
+/// gives the thread, unless a thread that ended left one to take again.)
+#[test]
+fn a_primed_thread_wakes_without_allocating() -> Outcome {
+    let registry = registry()?;
+    let wakes = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
+    assert!(registry.set_waker(Box::new(CountingWaker(std::sync::Arc::clone(&wakes)))));
+    let counted = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                crate::prime_this_thread();
+                t3dd_base::test_support::allocations_of!(|| registry.wake())
+            })
+            .join()
+    });
+    assert_eq!(counted.map_err(|_| "the thread panicked")?, 0);
+    assert_eq!(wakes.load(core::sync::atomic::Ordering::Relaxed), 1);
+    Ok(())
+}
+
 /// An endpoint closed leaves its place to the next; one closed late, or that never had the
 /// place, takes the waker of no other out.
 #[test]

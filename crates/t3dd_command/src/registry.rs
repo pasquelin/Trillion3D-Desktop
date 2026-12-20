@@ -1650,6 +1650,15 @@ impl Drop for Registry {
     }
 }
 
+/// Makes, on the calling thread, what its first call of a registry would make inside an image:
+/// the node `arc-swap` gives each thread at its first read, by one allocation (`LocalNode::get`,
+/// `src/debt/list.rs` of `arc-swap` 1.9.5). The host plays it once on each thread that runs its
+/// tasks, off the image; a thread that ends leaves its node to the next one.
+pub fn prime_this_thread() {
+    static PRIMER: ArcSwapOption<()> = ArcSwapOption::const_empty();
+    drop(PRIMER.load());
+}
+
 /// The place of the waker of the endpoint, shared with the guard that takes it out: read by one
 /// load without a lock, changed by one exchange, at the opening and the closing of an endpoint.
 type PlacedWaker = Arc<ArcSwapOption<Box<dyn OutboundWaker>>>;
