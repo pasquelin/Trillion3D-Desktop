@@ -68,10 +68,9 @@ use crate::backend::submit::{
     DECLARED_ACCESSES_TABLE, DRAW_WITHOUT_PIPELINE, EncodeReport, HeadCuts, INDIRECT_ALIGN,
     KeptBatch, KeptStale, NativeBatch, PASS_COMMAND_REFUSED, PIPELINE_ON_ANOTHER_OBJECT,
     READ_OF_ANOTHER_FORMAT, RENDER_PIPELINE_OUTSIDE_ITS_PASS, ReadRingId,
-    SKIPPED_CUT_INSIDE_RENDER_PASS, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand,
+    SKIPPED_CUT_BEFORE_NEXT_TAPE, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand,
     SlotRead, SubmitBackend, WaitOutcome, check_apart, check_copy_destination, check_copy_source,
-    check_fill, check_inside, check_rows_hold, check_rows_steps, cut_holds_draws, faulty_command,
-    misused_command,
+    check_fill, check_inside, check_rows_hold, check_rows_steps, faulty_command, misused_command,
 };
 use crate::handle_table::{HandleTable, Resolved};
 use crate::memory::kinds::{BufferUsage, TextureFormat, TextureUsage};
@@ -88,7 +87,6 @@ use crate::retire::widen;
 use crate::settings::validate::GpuValidateSettings;
 #[cfg(test)]
 use crate::tape::cut::PassKinds;
-use crate::tape::cut::read_cuts;
 use crate::tape::format::{
     CHANNELS, CommandWords, CopyKind, DRAW_ARGS_BYTES, DrawArgs, EXTENT_AXES, HandleKind,
     HandleWord, LoadAction, Opcode, PLACE_FIELDS, ReadKind, RenderCounts, TimingLabel, WordSink,
@@ -115,8 +113,6 @@ struct InTape {
     kind: PassKind,
     /// The region of the upload ring its pushed data is taken from, as its header names it.
     region: PassRegion,
-    /// Whether its render pass is open: its `BeginRender` encoded.
-    opened: bool,
     /// Whether a draw may be encoded: a render pipeline posed in its render pass.
     drawable: bool,
 }
@@ -998,8 +994,8 @@ impl ReferenceExecution {
     }
 
     /// The execution, its encoding testing the declaration of each pass against `room` live
-    /// buffers and textures, the accesses of the declared entry of a list, which its passes share,
-    ///or testing nothing for `None`
+    /// buffers and textures, the accesses of the declared entry of a list, which its passes share
+    /// (`010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` line 8), or testing nothing for `None`
     /// (`gpu.validate.declared_accesses` off). The list of the declaration of each case is
     /// reserved now to `room` entries, off the image: one pass may take the whole place.
     pub(super) fn checking_declared(mut self, room: Option<u32>) -> Self {
@@ -1763,7 +1759,7 @@ impl ReferenceDevice {
     /// The rows `rows` of a buffer checked to hold `extent` texels of `texel` bytes, and the
     /// shape of the buffer: the range inside the buffer, each row as long as a row of the region,
     /// the rows inside the range, their start and their step on a texel; then the steps of the
-    /// limits of its profile, as a realization checks
+    /// limits of its profile (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 2), as a realization checks
     /// them, at the same rank: the offset on the step of the copy `way`, the rows on the step of
     /// the rows.
     fn native_rows(
@@ -1836,19 +1832,10 @@ impl ReferenceDevice {
             return Err(misused_command(COPY_INSIDE_RENDER_PASS));
         }
         match opcode {
-            // The reference executes in order, alone: a cut orders nothing, but one inside its
-            // open render pass that holds back the draws left in it is skipped, as on every
-            // realization (spec `331-carte-graphique-metal-dessin-et-calcul` point 20).
-            Opcode::Cuts => {
-                if at.opened && read_cuts(words).any(|cut| cut_holds_draws(&cut)) {
-                    Err(SKIPPED_CUT_INSIDE_RENDER_PASS)
-                } else {
-                    Ok(())
-                }
-            }
             Opcode::PushData => self.push_data(handles, words, at.region),
-            // A phase change orders nothing on the reference.
-            Opcode::NextPhase => Ok(()),
+            // The reference executes in order, alone: a cut and a phase change order nothing, inside
+            // a render pass as outside it.
+            Opcode::Cuts | Opcode::NextPhase => Ok(()),
             Opcode::CopyBuffer => {
                 let from = words.range().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 let to = words.handle().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
@@ -2004,8 +1991,8 @@ impl ReferenceDevice {
                 sink.word(stride);
                 Ok(())
             }
-            // One draw whose arguments the card reads (
-            // spec `331-carte-graphique-metal-dessin-et-calcul` point 12): its range inside
+            // One draw whose arguments the card reads (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8
+            // (b); spec `331-carte-graphique-metal-dessin-et-calcul` point 12): its range inside
             // its buffer, the use `INDIRECT`, its offset on a word, its four words inside the
             // range; then its buffer declared read by the pass.
             Opcode::DrawOneIndirect => {
@@ -2100,7 +2087,6 @@ impl ReferenceDevice {
         let mut at = InTape {
             kind: tape.kind(),
             region: tape.header().region,
-            opened: false,
             drawable: false,
         };
         for (opcode, words) in tape.read() {
@@ -2113,7 +2099,6 @@ impl ReferenceDevice {
             };
             match encoded {
                 Ok(()) => {
-                    at.opened |= opcode == Opcode::BeginRender;
                     // A pipeline let go since the recording leaves the one posed before.
                     at.drawable |= render && opcode == Opcode::SetPipeline;
                     report.commands += 1;
@@ -2131,6 +2116,9 @@ impl ReferenceDevice {
                     report.count_skip((reason, error));
                 }
             }
+        }
+        if refused.is_none() && !skipping && tape.cuts_inside().left_to_next_tape() {
+            report.count_skip(SKIPPED_CUT_BEFORE_NEXT_TAPE);
         }
     }
 

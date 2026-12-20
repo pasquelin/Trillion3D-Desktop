@@ -357,6 +357,27 @@ fn trusted_folder(view: &FactView<'_>) -> SettingValue {
 /// The module of a setting of the simulation.
 pub const SIM_MODULE: ModuleName = ModuleName("sim");
 
+/// The module of the settings of the build.
+pub const FORGED_MODULE: ModuleName = ModuleName("forged");
+
+/// Two settings of the build: one whose build compiled another value than its default, one at
+/// its default.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "forged.settings", version = 1, default)]
+#[settings(domain = "forged", group = none)]
+pub struct ForgedSettings {
+    /// The room the build kept.
+    #[reflect(range(1..=64), unit = "none")]
+    #[setting(default = 4, machine = none, origin = "reasoning: a test", writer = author,
+              takes_effect = build(value = 9, reason = "the room is an array"))]
+    pub room: u32,
+    /// The depth the build left at its default.
+    #[reflect(range(1..=64), unit = "none")]
+    #[setting(default = 3, machine = none, origin = "reasoning: a test", writer = author,
+              takes_effect = build(value = 3, reason = "the depth is an array"))]
+    pub depth: u32,
+}
+
 /// The module of a pace imposed by the authority of a world under a cap of the person.
 pub const TILT_MODULE: ModuleName = ModuleName("tilt");
 
@@ -576,6 +597,8 @@ pub struct Start {
     pub simulated: bool,
     /// Whether the host declares a pace imposed under a cap (`TiltSettings`).
     pub tilted: bool,
+    /// Whether the host declares settings of the build (`ForgedSettings`).
+    pub forged: bool,
     /// The profile of the host; development when not said.
     pub profile: Option<HostProfile>,
     /// Whether the system gives a folder of configuration (`os.user_config_dir`): the place of
@@ -659,6 +682,9 @@ impl Host {
         }
         if start.tilted {
             builder.add_set(TILT_MODULE, TiltSettings::DECL)?;
+        }
+        if start.forged {
+            builder.add_set(FORGED_MODULE, ForgedSettings::DECL)?;
         }
         // The files of the author, read as the facade reads them at the start; a build
         // without them has none.

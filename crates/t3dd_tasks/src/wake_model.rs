@@ -30,10 +30,10 @@
 //! the latest, or was told, or the worker is not asleep.
 //!
 //! The shelf of the indivisible steps without a worker of service has a scenario of its own
-//! (its first point): the post of a step and the close of the last run
+//! (`001-socle-du-moteur-et-reglages/amendements/086-les-choix-du-lot-core-travail-de-fond-une-etagere-reservee.md`, its first point): the post of a step and the close of the last run
 //! cross, each with its barrier between its write and its look; the attached participant that
 //! sleeps is woken by one of them once no run is open. The shelf of preparation under the bound of
-//! memory has one too: the end of a creation and the sleep of a
+//! memory has one too (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md`): the end of a creation and the sleep of a
 //! helper cross, and the step left waiting is taken.
 
 use std::sync::OnceLock;
@@ -1369,7 +1369,7 @@ impl Sleeper {
     }
 }
 
-/// The shelf of the indivisible steps without a worker of service (its
+/// The shelf of the indivisible steps without a worker of service (`001-socle-du-moteur-et-reglages/amendements/086-les-choix-du-lot-core-travail-de-fond-une-etagere-reservee.md`, its
 /// first point): an attached participant takes it only while no run of a frame band is open. A
 /// post pushes, passes a barrier and wakes it when the engine's rule says someone takes the shelf
 /// (`indivisible_takeable_by`); the close of the last run passes a barrier and wakes it when the
@@ -1453,7 +1453,7 @@ fn indivisible_shelf_scenario(close_looks: bool) {
 }
 
 /// The post of an indivisible step and the close of the last run cross: the step is taken
-/// (its first point).
+/// (`001-socle-du-moteur-et-reglages/amendements/086-les-choix-du-lot-core-travail-de-fond-une-etagere-reservee.md`, its first point).
 #[test]
 fn wake_protocol_targeted_the_indivisible_shelf_is_taken_once_the_run_closes() {
     indivisible_shelf_scenario(true);
@@ -1467,8 +1467,8 @@ fn wake_protocol_targeted_a_close_without_its_look_is_found() {
     indivisible_shelf_scenario(false);
 }
 
-/// The shelf of preparation under the bound of memory:
-/// a helper finds a step waiting but no place under the bound, and sleeps — its mark, a
+/// The shelf of preparation under the bound of memory (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 6
+/// (c)): a helper finds a step waiting but no place under the bound, and sleeps — its mark, a
 /// barrier, its last look by the engine's rule (`admits_by`), then `park` —, while the creation in
 /// flight ends — its place given back, a barrier, then the shelf read and a helper asleep woken
 /// (`creation_ended`). The step is taken once the creation ended.

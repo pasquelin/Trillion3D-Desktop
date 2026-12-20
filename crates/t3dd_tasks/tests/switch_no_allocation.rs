@@ -1,7 +1,7 @@
-//! Switching systems, and the counts of each node, allocate nothing in steady state.
-//!The counting allocator of t3dd_alloc sees every
+//! Switching systems, and the counts of each node, allocate nothing in steady state
+//! (`005-ordonnanceur-de-taches/amendements/050-un-systeme-s-eteint-et-se-rallume-ses-executions-ses-sauts.md`). The counting allocator of t3dd_alloc sees every
 //! allocation of the process; one test in this program, run without the standard harness on the
-//! main thread, so that nothing else allocates while its window is open: no other
+//! main thread (`005-ordonnanceur-de-taches/amendements/077-les-fenetres-sans-allocation-seules-dans-leur-programme.md`), so that nothing else allocates while its window is open: no other
 //! test, whose end allocates after it let go of any turn — its end sent to the harness, its line
 //! written, its thread gone —, which a loaded machine may delay into the window; and no warning of
 //! the standard harness, which writes one for a test still running after 60 s.

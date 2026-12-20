@@ -1,6 +1,6 @@
 //! The two tests of the loop of the module `window` that need the real loop of winit on the main
 //! thread (`docs/design/presentation.md` 16.17 (n) (3), the part that is winit's own, and §3.3,
-//! switching on and off in operation), without the harness: winit makes its
+//! switching on and off in operation; `011-affichage-a-l-ecran-et-latence/amendements/022-ce-que-le-code-de-fenetre-l1-a-demande-et-que-le-design.md` point 9), without the harness: winit makes its
 //! loop on the main thread only, once per process, and the standard harness runs each test on a
 //! thread of its own. Both run in the one loop of this process, one after the other, driven by a
 //! thread of the test while the main thread runs the loop.
@@ -9,7 +9,7 @@
 //! daily check) has not. Without the variable `T3DD_WINDOW_LOOP_TESTS` set to `1`, the binary says
 //! its one test, `winit_wait`, ignored, with the reason, and succeeds. The arguments are read by
 //! `libtest-mimic` (`--list` lists the test without running it, a filter chooses it or leaves it
-//! out), and the test runs on the main thread. To run
+//! out; `011-affichage-a-l-ecran-et-latence/amendements/032-le-harnais-d-un-essai-en-fenetre-ne-lit-plus-les-arguments.md`), and the test runs on the main thread. To run
 //! them, on a machine with a screen:
 //!
 //! ```text

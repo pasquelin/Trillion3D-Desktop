@@ -29,6 +29,19 @@ That line is the only place an allocator is installed. A choice that has no buil
 target (mimalloc in WebAssembly, `mimalloc_v2` without its option) is refused when the list
 is generated, and does not compile.
 
+The line also writes the constant `ENGINE_ALLOCATOR`, the choice it installs. The program gives
+it to the engine when it starts, as the generated `main.rs` does:
+
+```rust
+EngineBuilder::new(HostKind::Game, LAUNCH_PROFILE)
+    .modules(/* … */)
+    .allocator(engine_modules::ENGINE_ALLOCATOR)
+```
+
+`memory.allocator` then shows the allocator installed, read only. A program without the line runs
+on the system's allocator, and the setting shows `system`. The compiler warns about a program that
+installs an allocator and never gives the constant.
+
 ## Reading it back
 
 `t3dd_alloc::allocator_info` reads what the program runs on; it is the reading the command

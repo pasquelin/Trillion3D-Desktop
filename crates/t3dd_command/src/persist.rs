@@ -246,17 +246,30 @@ pub enum StorageOp<'a> {
         /// Whether the file is synced.
         sync: bool,
     },
-    /// Renames `from` onto `to`, replacing it.
+    /// Renames `from` onto `to`, replacing it. A `to` that is a symbolic link stays one: the
+    /// file it names is replaced, and its folder synced when `sync`; the caller knows the folder
+    /// of the link alone.
     Rename {
         /// The file renamed.
         from: &'a StoragePath,
         /// Its new path.
         to: &'a StoragePath,
+        /// Whether the folder of the file a link names is synced (`persist.sync`).
+        sync: bool,
     },
     /// Removes a file; a missing file is not an error.
     Remove(&'a StoragePath),
     /// Whether a file exists.
     Exists(&'a StoragePath),
+    /// Whether two paths name one file that exists, as the storage sees its names: another case
+    /// where it ignores it, a symbolic link. Asked of the storage, never supposed of a system:
+    /// one machine may mix folders that ignore the case and folders that do not.
+    SameFile {
+        /// A path.
+        one: &'a StoragePath,
+        /// The other one.
+        other: &'a StoragePath,
+    },
     /// Whether the folder of a root exists: a logical path never names a root whole. Something
     /// there that is no folder is an error, never an absence.
     RootExists(StorageRoot),
@@ -287,7 +300,7 @@ pub enum StorageAnswer {
     Bytes(Vec<u8>),
     /// Done.
     Done,
-    /// Whether the file exists, or whether its lock was free.
+    /// Whether the file exists, whether two paths name it, or whether its lock was free.
     Flag(bool),
     /// The names of a folder.
     Names(Vec<String>),
@@ -373,10 +386,15 @@ pub trait StorageBackend: Send + Sync {
     /// system has none for the others. Without one for `Backup`, no interrupted write waits. No answer by
     /// default: a storage that hands its files to another gives the answer of that one.
     fn holds_root(&self, root: StorageRoot) -> bool;
+    /// Where the file `path` of the project lands out of the folder of the project once the
+    /// system follows its links, those of its folders too: that place, said; none when it lies
+    /// within, for a path of another root, or in a storage without links. Asked before a write
+    /// touches anything, and never waits. No answer by default, as for `holds_root`.
+    fn link_out_of_project(&self, path: &StoragePath) -> Result<Option<String>, StorageError>;
 }
 
 /// A backend shared by its holders (a host and the reader of its start, a registry and its test):
-/// each of the nine methods given to the backend held, those with a body by default too.
+/// each of the ten methods given to the backend held, those with a body by default too.
 impl<T: StorageBackend + ?Sized> StorageBackend for std::sync::Arc<T> {
     fn begin(&self, op: StorageOp<'_>, wake: StorageWake) -> StorageStart {
         (**self).begin(op, wake)
@@ -421,6 +439,10 @@ impl<T: StorageBackend + ?Sized> StorageBackend for std::sync::Arc<T> {
 
     fn holds_root(&self, root: StorageRoot) -> bool {
         (**self).holds_root(root)
+    }
+
+    fn link_out_of_project(&self, path: &StoragePath) -> Result<Option<String>, StorageError> {
+        (**self).link_out_of_project(path)
     }
 }
 
@@ -681,9 +703,15 @@ impl<'a> StorageCalls<'a> {
         self.done(path, StorageOp::Write { path, bytes, sync })
     }
 
-    /// Renames `from` onto `to`, replacing it.
-    pub fn rename(&mut self, from: &StoragePath, to: &StoragePath) -> Result<(), StorageError> {
-        self.done(from, StorageOp::Rename { from, to })
+    /// Renames `from` onto `to`, replacing it; `sync`: whether the folder of the file a link `to`
+    /// names is synced ([`StorageOp::Rename`]).
+    pub fn rename(
+        &mut self,
+        from: &StoragePath,
+        to: &StoragePath,
+        sync: bool,
+    ) -> Result<(), StorageError> {
+        self.done(from, StorageOp::Rename { from, to, sync })
     }
 
     /// Removes a file; a missing file is not an error.
@@ -696,6 +724,18 @@ impl<'a> StorageCalls<'a> {
         match self.run(StorageOp::Exists(path))? {
             StorageAnswer::Flag(flag) => Ok(flag),
             other => Err(unexpected(path, &other)),
+        }
+    }
+
+    /// Whether `one` and `other` name one file that exists (`StorageOp::SameFile`).
+    pub fn same_file(
+        &mut self,
+        one: &StoragePath,
+        other: &StoragePath,
+    ) -> Result<bool, StorageError> {
+        match self.run(StorageOp::SameFile { one, other })? {
+            StorageAnswer::Flag(flag) => Ok(flag),
+            answer => Err(unexpected(one, &answer)),
         }
     }
 
@@ -848,6 +888,13 @@ impl<'a> StorageCalls<'a> {
         Ok(free)
     }
 
+    /// Where the file `path` of the project lands out of the folder of the project, its links
+    /// followed (`StorageBackend::link_out_of_project`): asked of the backend at once, never kept
+    /// in the log, the same answer at a replay.
+    pub fn link_out_of_project(&self, path: &StoragePath) -> Result<Option<String>, StorageError> {
+        self.backend.link_out_of_project(path)
+    }
+
     /// Whether the backend answers every operation at once.
     fn answers_at_once(&self) -> bool {
         self.backend.answers_at_once()
@@ -903,6 +950,7 @@ impl StorageOp<'_> {
             Self::Read(_)
             | Self::ReadAtMost { .. }
             | Self::Exists(_)
+            | Self::SameFile { .. }
             | Self::RootExists(_)
             | Self::List(_)
             | Self::ListFolders(_) => None,
@@ -972,9 +1020,14 @@ pub struct WrittenFiles {
 
 impl WrittenFiles {
     /// What a write of `files` would make, without touching anything: the answer of a dry
-    /// run, refused as the write is when a path is given twice.
-    pub(crate) fn planned(files: &[FileWrite<'_>]) -> Result<Self, CommandError> {
+    /// run, refused as the write is when a path is given twice, or when a file of the project
+    /// leads out of the project by a link (`storage` only read).
+    pub(crate) fn planned(
+        storage: &StorageCalls<'_>,
+        files: &[FileWrite<'_>],
+    ) -> Result<Self, CommandError> {
         written_once(files)?;
+        within_project(storage, files.iter().map(|file| file.path))?;
         Ok(Self {
             files: files
                 .iter()
@@ -1490,14 +1543,14 @@ fn resume_record(
                 {
                     storage.link_or_copy(&line.path, copy, sync).map_err(io)?;
                 }
-                storage.rename(&line.temp, &line.path).map_err(io)?;
+                storage.rename(&line.temp, &line.path, sync).map_err(io)?;
             } else if line.old == Some(line.new) {
                 // A version written again as it was: the file says nothing of its rename, and its
                 // temporary may still be there.
                 storage.remove(&line.temp).map_err(io)?;
             }
         }
-        sync_parents(storage, record.lines.iter().map(|line| &line.path), sync)?;
+        sync_parents(storage, record.lines.iter().map(|line| &line.path), sync).map_err(io)?;
         remove_record(storage, &record_file)?;
         return Ok(outcome(ResumeKind::Completed));
     }
@@ -1535,7 +1588,7 @@ fn sync_parents<'a>(
     storage: &mut StorageCalls<'_>,
     paths: impl Iterator<Item = &'a StoragePath>,
     sync: bool,
-) -> Result<(), CommandError> {
+) -> Result<(), StorageError> {
     if !sync {
         return Ok(());
     }
@@ -1547,7 +1600,7 @@ fn sync_parents<'a>(
         }
     }
     for folder in folders {
-        storage.sync_folder(&folder).map_err(io)?;
+        storage.sync_folder(&folder)?;
     }
     Ok(())
 }
@@ -1723,6 +1776,32 @@ pub struct RemovedFiles {
     pub dry_run: bool,
 }
 
+impl RemovedFiles {
+    /// What a removal of `paths` would remove, without touching anything: the answer of a dry
+    /// run, the files that exist without copies, refused as the removal is when a file of the
+    /// project leads out of the project by a link (`storage` only read).
+    pub(crate) fn planned(
+        storage: &mut StorageCalls<'_>,
+        paths: &[&StoragePath],
+    ) -> Result<Self, CommandError> {
+        within_project(storage, paths.iter().copied())?;
+        let mut planned = Self {
+            dry_run: true,
+            ..Self::default()
+        };
+        for (rank, path) in paths.iter().enumerate() {
+            // A path given twice is removed once, as the removal does.
+            if !paths[..rank].contains(path) && storage.exists(path).map_err(io)? {
+                planned.files.push(RemovedFile {
+                    path: (*path).clone(),
+                    backup: None,
+                });
+            }
+        }
+        Ok(planned)
+    }
+}
+
 /// Removes `paths`, keeping the last version of each in the common store of copies
 /// (docs/design/commandes.md §3.4.1, the class `persist`): `backup.list` lists it and
 /// `backup.restore` gives it back. In a job only, like `replace_files`. The interrupted writes
@@ -1731,13 +1810,17 @@ pub struct RemovedFiles {
 /// synced per `persist.sync`, and only then removed: cut, a removal leaves the file and its
 /// copy, never the file gone without its copy. The oldest copies past `persist.backups_kept`
 /// go once every file is removed. A path that holds no file is passed over; a path given twice
-/// is removed once. A removal that keeps no copy (`keeps_copies` false) leaves none, and touches
-/// none kept before.
+/// is removed once. A file of the project that leads out of the folder of the project by a link
+/// is refused before any effect (`command.link_outside_project`). A removal that keeps no copy
+/// (`keeps_copies` false) leaves none, and touches none kept before. A removal that fails on the
+/// way, the sync of a folder included, puts back what it removed; the error names each file it
+/// could not put back, with its kept copy.
 pub fn remove_files(
     storage: &mut StorageCalls<'_>,
     paths: &[&StoragePath],
     options: &PersistOptions,
 ) -> Result<RemovedFiles, CommandError> {
+    within_project(storage, paths.iter().copied())?;
     let sync = options.sync == PersistSync::Full;
     let (resumed, unreadable_records) = settle_interrupted(storage, paths, options)?;
     let mut removed = RemovedFiles {
@@ -1771,12 +1854,12 @@ pub fn remove_files(
         storage,
         removed.files.iter().filter_map(|file| file.backup.as_ref()),
         sync,
-    )?;
+    )
+    .map_err(io)?;
     // 2. The files removed, then their folders.
-    for file in &removed.files {
-        storage.remove(&file.path).map_err(io)?;
+    if let Err(failure) = remove_each(storage, &removed.files, sync) {
+        return Err(io(put_removed_back(storage, &removed.files, sync, failure)));
     }
-    sync_parents(storage, removed.files.iter().map(|file| &file.path), sync)?;
     // 3. The oldest copies: the removal holds, a copy left is said, never a failure.
     for old in dropped_copies {
         if storage.remove(&old).is_err() {
@@ -1784,6 +1867,116 @@ pub fn remove_files(
         }
     }
     Ok(removed)
+}
+
+/// The files removed, then their folders synced when `sync`.
+fn remove_each(
+    storage: &mut StorageCalls<'_>,
+    files: &[RemovedFile],
+    sync: bool,
+) -> Result<(), StorageError> {
+    for file in files {
+        storage.remove(&file.path)?;
+    }
+    sync_parents(storage, files.iter().map(|file| &file.path), sync)
+}
+
+/// Puts back each of `files` a removal that failed took away, by its kept copy, and gives back
+/// `failure`, the error of the removal: it names each file that could not be put back and the
+/// copy that keeps it. A wait on the storage is given back as it is.
+fn put_removed_back(
+    storage: &mut StorageCalls<'_>,
+    files: &[RemovedFile],
+    sync: bool,
+    mut failure: StorageError,
+) -> StorageError {
+    if failure.waiting {
+        return failure;
+    }
+    for file in files {
+        // Still there, or written again by another program: nothing to put back.
+        let put = match (storage.exists(&file.path), &file.backup) {
+            (Ok(true), _) => continue,
+            (Ok(false), Some(copy)) => put_copy_back(storage, &file.path, copy, sync),
+            (Ok(false), None) => Err(StorageError::failed(
+                &file.path,
+                "removed, and no copy of it was kept".to_owned(),
+            )),
+            (Err(error), Some(copy)) => Err(kept_in(error, copy)),
+            (Err(error), None) => Err(error),
+        };
+        let Err(error) = put else {
+            continue;
+        };
+        if error.waiting {
+            return error;
+        }
+        // Put back, its folder not synced, as it was when the removal failed: it is there.
+        match storage.exists(&file.path) {
+            Ok(true) => {}
+            Err(error) if error.waiting => return error,
+            _ => {
+                failure.cause = format!(
+                    "{}; not put back: {}: {}",
+                    failure.cause,
+                    file.path.to_text(),
+                    error.cause
+                );
+            }
+        }
+    }
+    failure
+}
+
+/// Fixed (format): what begins, before the number of its copy, the batch named by the temporary
+/// of a file put back.
+pub const BACK: &str = "back-";
+
+/// Puts `path` back as its kept copy `copy` holds it: the copy renamed onto it, the very file it
+/// was; or, where the reserve lies on another disk, which no rename crosses, its bytes written
+/// aside then renamed, so that the file is never seen half written, the copy kept. The folder is
+/// synced when `sync`. An error that leaves the copy where it is names it.
+pub fn put_copy_back(
+    storage: &mut StorageCalls<'_>,
+    path: &StoragePath,
+    copy: &StoragePath,
+    sync: bool,
+) -> Result<(), StorageError> {
+    let failure = match storage.rename(copy, path, sync) {
+        Ok(()) if sync => return storage.sync_folder(&path.folder()),
+        Ok(()) => return Ok(()),
+        Err(failure) if failure.waiting => return Err(failure),
+        Err(failure) => failure,
+    };
+    let bytes = match storage.read(copy) {
+        Ok(bytes) => bytes,
+        Err(error) if error.waiting => return Err(error),
+        Err(_) => return Err(kept_in(failure, copy)),
+    };
+    // Not the temporary of the batch itself, written once already in this call: the number of
+    // the copy names this one, which the next write of the file removes if a cut leaves it.
+    let name = temporary_name(path.file_name(), &format!("{BACK}{}", copy.file_name()));
+    let Some(aside) = path.sibling(&name) else {
+        return Err(kept_in(failure, copy));
+    };
+    let file = FileWrite {
+        path,
+        bytes: &bytes,
+    };
+    put_by_temporary(storage, &file, &aside, (sync, None)).map_err(|error| kept_in(error, copy))
+}
+
+/// `error`, which left a file as a call made it, naming the copy that keeps the text the file
+/// had before; a wait on the storage names none.
+pub fn kept_in(mut error: StorageError, copy: &StoragePath) -> StorageError {
+    if !error.waiting {
+        error.cause = format!(
+            "{}; the text it had is kept in {}",
+            error.cause,
+            copy.to_text()
+        );
+    }
+    error
 }
 
 /// Writes `files` in one batch, keeping the previous versions (docs/design/commandes.md
@@ -1797,6 +1990,7 @@ pub fn replace_files(
     options: &PersistOptions,
 ) -> Result<WrittenFiles, CommandError> {
     written_once(files)?;
+    within_project(storage, files.iter().map(|file| file.path))?;
     if !options.keeps_copies {
         let [file] = files else {
             return Err(built(
@@ -1891,7 +2085,8 @@ pub fn replace_files(
             .iter()
             .flat_map(|line| core::iter::once(&line.temp).chain(line.copy.as_ref())),
         sync,
-    )?;
+    )
+    .map_err(io)?;
     if sync && let Some(folder) = pending_folder() {
         storage.sync_folder(&folder).map_err(io)?;
     }
@@ -1899,13 +2094,13 @@ pub fn replace_files(
     // its file: no other writer takes it for an orphan meanwhile), then the folders of
     // arrival.
     for (rank, line) in record.lines.iter().enumerate() {
-        storage.rename(&line.temp, &line.path).map_err(io)?;
+        storage.rename(&line.temp, &line.path, sync).map_err(io)?;
         storage.release_lock(&line.temp);
         if rank == 0 && options.cut == Some(CutPoint::AfterFirstRename) {
             return Ok(written);
         }
     }
-    sync_parents(storage, record.lines.iter().map(|line| &line.path), sync)?;
+    sync_parents(storage, record.lines.iter().map(|line| &line.path), sync).map_err(io)?;
     if options.cut == Some(CutPoint::AfterLastRename) {
         return Ok(written);
     }
@@ -1995,7 +2190,7 @@ pub fn put_by_temporary(
     if cut == Some(CutPoint::AfterTemporaries) {
         return Ok(());
     }
-    if let Err(failure) = storage.rename(temp, file.path) {
+    if let Err(failure) = storage.rename(temp, file.path, sync) {
         if failure.waiting {
             return Err(failure);
         }
@@ -2026,6 +2221,32 @@ fn erase_failed_temporary(
         Err(error) if error.waiting => error,
         _ => failure,
     }
+}
+
+/// The refusal of a write or a removal of `paths` when a file of the project is a link, or lies in
+/// a folder that is one, whose target is out of the folder of the project
+/// (`command.link_outside_project`): asked before any effect, so nothing is touched. A project
+/// received from elsewhere may hold a link to a file of the person; the files of the other roots
+/// are not asked.
+fn within_project<'p>(
+    storage: &StorageCalls<'_>,
+    paths: impl IntoIterator<Item = &'p StoragePath>,
+) -> Result<(), CommandError> {
+    for path in paths
+        .into_iter()
+        .filter(|path| path.root == StorageRoot::Project)
+    {
+        if let Some(place) = storage.link_out_of_project(path).map_err(io)? {
+            return Err(built(
+                codes::LINK_OUTSIDE_PROJECT,
+                format!(
+                    "{} leads by a link to {place}, out of the folder of the project: a file is never written or removed out of the project by a link, and nothing is touched",
+                    path.to_text()
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The error of a write that can neither complete nor roll back.
@@ -2096,6 +2317,10 @@ struct TestLevers {
     locks_tried: AtomicU64,
     /// The removals of the files whose names end so fail (`""` for all).
     fail_removes: Mutex<Option<String>>,
+    /// The folder whose synchronisation fails (`fail_folder_sync`).
+    fail_folder_sync: Mutex<Option<StoragePath>>,
+    /// Two names that differ by their case alone name one file (`ignore_case`).
+    ignore_case: AtomicBool,
     /// The last ticket given to an operation that answers later.
     next_ticket: AtomicU64,
     /// Operations begun later: their ticket, wake, and answer or operation, until released.
@@ -2319,6 +2544,21 @@ impl MemoryStorage {
         }
     }
 
+    /// Makes the synchronisation of `folder` fail (`None`: none fails).
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn fail_folder_sync(&self, folder: Option<StoragePath>) {
+        if let Ok(mut failing) = self.levers.fail_folder_sync.lock() {
+            *failing = folder;
+        }
+    }
+
+    /// Answers, asked whether two paths name one file, as a disk that ignores the case of the
+    /// names.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn ignore_case(&self, ignore: bool) {
+        self.levers.ignore_case.store(ignore, Ordering::Relaxed);
+    }
+
     /// Holds the lock of `path` as another writer would, for the tests of orphans.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn hold_lock(&self, path: &StoragePath) {
@@ -2337,7 +2577,7 @@ impl MemoryStorage {
             StorageOp::Write { path, bytes, .. } => {
                 self.write(path, bytes).map(|()| StorageAnswer::Done)
             }
-            StorageOp::Rename { from, to } => {
+            StorageOp::Rename { from, to, .. } => {
                 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
                 self.count_write(to)?;
                 let mut files = self.files.lock().map_err(|_| Self::poisoned(from))?;
@@ -2347,6 +2587,9 @@ impl MemoryStorage {
             }
             StorageOp::Remove(path) => self.remove(path).map(|()| StorageAnswer::Done),
             StorageOp::Exists(path) => Ok(StorageAnswer::Flag(self.exists(path))),
+            StorageOp::SameFile { one, other } => {
+                Ok(StorageAnswer::Flag(self.same_file(one, other)))
+            }
             // Every root of a storage in memory is there: it holds its files, no folder.
             StorageOp::RootExists(_) => Ok(StorageAnswer::Flag(true)),
             StorageOp::List(folder) => {
@@ -2372,8 +2615,41 @@ impl MemoryStorage {
                 let bytes = self.read(from)?;
                 self.write(to, &bytes).map(|()| StorageAnswer::Done)
             }
-            StorageOp::SyncFolder(_) => Ok(StorageAnswer::Done),
+            StorageOp::SyncFolder(folder) => self.sync_folder(folder).map(|()| StorageAnswer::Done),
         }
+    }
+
+    /// Syncs nothing: no file here outlives the process.
+    #[cfg(not(any(test, all(feature = "test-support", debug_assertions))))]
+    fn sync_folder(&self, _folder: &StoragePath) -> Result<(), StorageError> {
+        Ok(())
+    }
+
+    /// Syncs nothing, or fails for the folder `fail_folder_sync` names.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    fn sync_folder(&self, folder: &StoragePath) -> Result<(), StorageError> {
+        let failing = self.levers.fail_folder_sync.lock();
+        if failing.is_ok_and(|failing| failing.as_ref() == Some(folder)) {
+            return Err(StorageError::failed(folder, "failure of test".to_owned()));
+        }
+        Ok(())
+    }
+
+    /// Whether the two paths name one file that exists: names told apart by their case.
+    #[cfg(not(any(test, all(feature = "test-support", debug_assertions))))]
+    fn same_file(&self, one: &StoragePath, other: &StoragePath) -> bool {
+        one == other && self.exists(one)
+    }
+
+    /// Whether the two paths name one file that exists: names told apart by their case, unless
+    /// `ignore_case` says otherwise.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    fn same_file(&self, one: &StoragePath, other: &StoragePath) -> bool {
+        let same = one == other
+            || (self.levers.ignore_case.load(Ordering::Relaxed)
+                && one.root == other.root
+                && one.relative.to_lowercase() == other.relative.to_lowercase());
+        same && (self.exists(one) || self.exists(other))
     }
 
     /// Whether the removal of `path` fails, as `fail_removes_ending` asked.
@@ -2482,9 +2758,14 @@ enum OwnedOp {
     Rename {
         from: StoragePath,
         to: StoragePath,
+        sync: bool,
     },
     Remove(StoragePath),
     Exists(StoragePath),
+    SameFile {
+        one: StoragePath,
+        other: StoragePath,
+    },
     RootExists(StorageRoot),
     List(StoragePath),
     ListFolders(StoragePath),
@@ -2511,12 +2792,17 @@ impl OwnedOp {
                 bytes: bytes.to_vec(),
                 sync,
             },
-            StorageOp::Rename { from, to } => Self::Rename {
+            StorageOp::Rename { from, to, sync } => Self::Rename {
                 from: from.clone(),
                 to: to.clone(),
+                sync,
             },
             StorageOp::Remove(path) => Self::Remove(path.clone()),
             StorageOp::Exists(path) => Self::Exists(path.clone()),
+            StorageOp::SameFile { one, other } => Self::SameFile {
+                one: one.clone(),
+                other: other.clone(),
+            },
             StorageOp::RootExists(root) => Self::RootExists(root),
             StorageOp::List(folder) => Self::List(folder.clone()),
             StorageOp::ListFolders(folder) => Self::ListFolders(folder.clone()),
@@ -2542,9 +2828,14 @@ impl OwnedOp {
                 bytes,
                 sync: *sync,
             },
-            Self::Rename { from, to } => StorageOp::Rename { from, to },
+            Self::Rename { from, to, sync } => StorageOp::Rename {
+                from,
+                to,
+                sync: *sync,
+            },
             Self::Remove(path) => StorageOp::Remove(path),
             Self::Exists(path) => StorageOp::Exists(path),
+            Self::SameFile { one, other } => StorageOp::SameFile { one, other },
             Self::RootExists(root) => StorageOp::RootExists(*root),
             Self::List(folder) => StorageOp::List(folder),
             Self::ListFolders(folder) => StorageOp::ListFolders(folder),
@@ -2562,6 +2853,11 @@ impl OwnedOp {
 impl StorageBackend for MemoryStorage {
     fn holds_root(&self, _root: StorageRoot) -> bool {
         true
+    }
+
+    /// No file here is a link.
+    fn link_out_of_project(&self, _path: &StoragePath) -> Result<Option<String>, StorageError> {
+        Ok(None)
     }
 
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
@@ -2690,8 +2986,9 @@ mod native {
     //! of `persist.sync` per platform (`File::sync_all` is a full flush on Apple systems).
 
     use std::fs::{self, File, OpenOptions};
-    use std::io::{Read, Write};
-    use std::path::{Path, PathBuf};
+    use std::io::{Read, Seek, SeekFrom, Write};
+    use std::path::{Component, Path, PathBuf};
+    use std::sync::{Arc, Mutex, Weak};
 
     use super::{
         PendingNames, StorageAnswer, StorageBackend, StorageError, StorageLock, StorageOp,
@@ -2703,6 +3000,10 @@ mod native {
     pub struct NativeFiles {
         roots: Vec<(StorageRoot, PathBuf)>,
         pending: PendingNames,
+        /// The files written under a lock still held (`write_locked`), each by the handle that
+        /// holds it: a copy onto another disk reads such a file through that handle, since on
+        /// Windows a lock refuses the reading of any other handle, even of this process.
+        held: Mutex<Vec<(PathBuf, Weak<File>)>>,
     }
 
     impl NativeFiles {
@@ -2711,21 +3012,25 @@ mod native {
             Self {
                 roots,
                 pending: PendingNames::default(),
+                held: Mutex::new(Vec::new()),
             }
         }
 
-        fn path(&self, path: &StoragePath) -> Result<PathBuf, StorageError> {
-            let root = self
-                .roots
+        /// The folder of `root`, when the host gave one.
+        fn folder_of(&self, root: StorageRoot) -> Option<&PathBuf> {
+            self.roots
                 .iter()
-                .find(|(root, _)| *root == path.root)
+                .find(|(given, _)| *given == root)
                 .map(|(_, folder)| folder)
-                .ok_or_else(|| {
-                    StorageError::failed(
-                        path,
-                        format!("no folder for the root {}", path.root.as_str()),
-                    )
-                })?;
+        }
+
+        fn path(&self, path: &StoragePath) -> Result<PathBuf, StorageError> {
+            let root = self.folder_of(path.root).ok_or_else(|| {
+                StorageError::failed(
+                    path,
+                    format!("no folder for the root {}", path.root.as_str()),
+                )
+            })?;
             Ok(path
                 .relative
                 .split('/')
@@ -2787,9 +3092,122 @@ mod native {
         }
     }
 
-    /// A lock on an open file, released when the file closes.
+    /// The path `real` resolved by the system: its links followed, and each name as the disk
+    /// holds it where the system says it; none when no file is there.
+    fn resolved(real: &Path) -> Result<Option<PathBuf>, StorageError> {
+        match fs::canonicalize(real) {
+            Ok(resolved) => Ok(Some(resolved)),
+            Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(failure) => Err(error(real, &failure)),
+        }
+    }
+
+    /// Whether two resolved paths name one file that has one name alone: the same device and the
+    /// same number, with a single link. Linux gives a name as it was asked, not as the disk
+    /// holds it, so that two cases of it stay two texts in a folder that ignores the case. A file
+    /// of several names (hard links) is left apart: writing one of them leaves the others.
+    #[cfg(unix)]
+    fn one_name(one: &Path, other: &Path) -> Result<bool, StorageError> {
+        use std::os::unix::fs::MetadataExt;
+        let facts = |path: &Path| {
+            fs::metadata(path)
+                .map(|facts| (facts.dev(), facts.ino(), facts.nlink()))
+                .map_err(|failure| error(path, &failure))
+        };
+        let (first, second) = (facts(one)?, facts(other)?);
+        Ok(first == second && first.2 == 1)
+    }
+
+    /// Elsewhere the system resolves a path to the names of the disk: the paths compared say all.
+    #[cfg(not(unix))]
+    fn one_name(_one: &Path, _other: &Path) -> Result<bool, StorageError> {
+        Ok(false)
+    }
+
+    /// The file the symbolic link `real` names; none when `real` is no link, or when its target is
+    /// not there: the link is then replaced as a file is.
+    fn target_of_link(real: &Path) -> Result<Option<PathBuf>, StorageError> {
+        if fs::symlink_metadata(real).is_ok_and(|found| found.is_symlink()) {
+            resolved(real)
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Where `path` lands out of `folder` once the system follows every link, those of the folders
+    /// above it too: none when it lies within `folder`; else that place, or `path` itself when no
+    /// place can be told (a name that goes up, `..`, below what exists). The place is the file
+    /// when it exists, else the nearest folder above it that exists, resolved, then the names
+    /// below it. An error when `folder` itself cannot be resolved (absent, unreadable).
+    pub fn landing_out_of(path: &Path, folder: &Path) -> std::io::Result<Option<PathBuf>> {
+        let root = fs::canonicalize(folder)?;
+        Ok(match resolved_place(path) {
+            Some(place) if place.starts_with(&root) => None,
+            Some(place) => Some(place),
+            None => Some(path.to_path_buf()),
+        })
+    }
+
+    /// The place `path` names once the system follows its links ([`landing_out_of`]); none when
+    /// nothing above it resolves, or when a name below what exists goes up.
+    fn resolved_place(path: &Path) -> Option<PathBuf> {
+        for above in path.ancestors() {
+            // A relative path of one name lies in the current folder.
+            let asked = if above.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                above
+            };
+            let Ok(resolved) = fs::canonicalize(asked) else {
+                continue;
+            };
+            let below = path.strip_prefix(above).ok()?;
+            return below
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)))
+                .then(|| resolved.join(below));
+        }
+        None
+    }
+
+    /// Puts `from` onto `target`, on another disk, which no rename crosses: its bytes written
+    /// beside `target`, synced when `sync`, then renamed onto it, so that it is never seen half
+    /// written; then `from` removed. `held`: the handle that holds the lock of `from`, which reads
+    /// it, since on Windows a lock refuses the reading of any other handle, even of this process;
+    /// none for a file no lock holds, opened then by its path.
+    pub(super) fn copied_onto(
+        from: &Path,
+        held: Option<&File>,
+        target: &Path,
+        sync: bool,
+    ) -> Result<(), StorageError> {
+        let aside = aside_of(target);
+        let copied = File::create_new(&aside).and_then(|mut made| {
+            match held {
+                Some(mut read) => {
+                    read.seek(SeekFrom::Start(0))?;
+                    std::io::copy(&mut read, &mut made)?;
+                }
+                None => {
+                    std::io::copy(&mut File::open(from)?, &mut made)?;
+                }
+            }
+            if sync {
+                made.sync_all()?;
+            }
+            fs::rename(&aside, target)
+        });
+        if let Err(failure) = copied {
+            let _ = fs::remove_file(&aside);
+            return Err(error(target, &failure));
+        }
+        fs::remove_file(from).map_err(|failure| error(from, &failure))
+    }
+
+    /// A lock on an open file, released when the file closes: the storage keeps a weak hold on
+    /// a file written under its lock, to read it through this handle (`copied_onto`).
     struct FileLock {
-        _file: File,
+        _file: Arc<File>,
     }
 
     /// The name a file of `real` is made under, aside, before it is renamed onto it: a token
@@ -2883,7 +3301,9 @@ mod native {
                 Err(failure) => return Err(error(&real, &failure)),
             };
             match file.try_lock() {
-                Ok(()) => Ok(Some(StorageLock::new(Box::new(FileLock { _file: file })))),
+                Ok(()) => Ok(Some(StorageLock::new(Box::new(FileLock {
+                    _file: Arc::new(file),
+                })))),
                 Err(std::fs::TryLockError::WouldBlock) => Ok(None),
                 Err(std::fs::TryLockError::Error(failure)) => Err(error(&real, &failure)),
             }
@@ -2926,7 +3346,9 @@ mod native {
                     }
                 }
             })?;
-            Ok(StorageLock::new(Box::new(FileLock { _file: file })))
+            Ok(StorageLock::new(Box::new(FileLock {
+                _file: Arc::new(file),
+            })))
         }
 
         fn write_locked(
@@ -2935,10 +3357,13 @@ mod native {
             bytes: &[u8],
             sync: bool,
         ) -> Result<Option<StorageLock>, StorageError> {
+            self.refuse_out_of_project(path)?;
             let real = self.path(path)?;
             make_parent(&real, sync)?;
-            // Opened without emptying it: a file another holder locks is left untouched.
+            // Opened without emptying it: a file another holder locks is left untouched. Read
+            // too: a copy onto another disk reads it through this handle (`copied_onto`).
             let mut file = OpenOptions::new()
+                .read(true)
                 .write(true)
                 .create(true)
                 .truncate(false)
@@ -2955,11 +3380,89 @@ mod native {
             if sync {
                 file.sync_all().map_err(|failure| error(&real, &failure))?;
             }
+            let file = Arc::new(file);
+            self.hold(real, &file);
             Ok(Some(StorageLock::new(Box::new(FileLock { _file: file }))))
+        }
+
+        fn link_out_of_project(&self, path: &StoragePath) -> Result<Option<String>, StorageError> {
+            Ok(self
+                .out_of_project(path)?
+                .map(|place| place.display().to_string()))
         }
     }
 
     impl NativeFiles {
+        /// Keeps a weak hold on `file`, written at `real` under the lock it holds; the holds of
+        /// the files closed since are dropped.
+        fn hold(&self, real: PathBuf, file: &Arc<File>) {
+            if let Ok(mut held) = self.held.lock() {
+                held.retain(|(_, kept)| kept.strong_count() > 0);
+                held.push((real, Arc::downgrade(file)));
+            }
+        }
+
+        /// The handle that holds the lock of the file at `real`, while its lock is held.
+        pub(super) fn held_handle(&self, real: &Path) -> Option<Arc<File>> {
+            let held = self.held.lock().ok()?;
+            held.iter()
+                .rev()
+                .find(|(path, _)| path == real)
+                .and_then(|(_, kept)| kept.upgrade())
+        }
+
+        /// Where the file `path` of the project lands out of the folder of the project
+        /// ([`landing_out_of`]); none for another root, or while the folder of the project is not
+        /// made: nothing in it can be a link then.
+        fn out_of_project(&self, path: &StoragePath) -> Result<Option<PathBuf>, StorageError> {
+            if path.root != StorageRoot::Project {
+                return Ok(None);
+            }
+            let real = self.path(path)?;
+            let Some(folder) = self.folder_of(StorageRoot::Project) else {
+                return Ok(None);
+            };
+            match landing_out_of(&real, folder) {
+                Ok(place) => Ok(place),
+                Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(failure) => Err(error(folder, &failure)),
+            }
+        }
+
+        /// The refusal of a write, a temporary written under its lock, a rename onto or a removal
+        /// of the file `path` of the project when it leads out of the folder of the project by a
+        /// link ([`Self::out_of_project`]). `replace_files` and `remove_files` ask it first; it is
+        /// asked again here for every other change of a file of the project (a copy put back, a
+        /// write resumed or rolled back), and for a link made meanwhile.
+        fn refuse_out_of_project(&self, path: &StoragePath) -> Result<(), StorageError> {
+            match self.out_of_project(path)? {
+                Some(place) => Err(StorageError::failed(
+                    path,
+                    format!(
+                        "it leads by a link to {}, out of the folder of the project",
+                        place.display()
+                    ),
+                )),
+                None => Ok(()),
+            }
+        }
+
+        /// Renames `from` onto `target`, the file a link names, then syncs the folder of `target`
+        /// when `sync`: the writer knows the folder of the link alone.
+        fn onto_target(&self, from: &Path, target: &Path, sync: bool) -> Result<(), StorageError> {
+            match fs::rename(from, target) {
+                Ok(()) => {}
+                Err(failure) if failure.kind() == std::io::ErrorKind::CrossesDevices => {
+                    copied_onto(from, self.held_handle(from).as_deref(), target, sync)?;
+                }
+                Err(failure) => return Err(error(from, &failure)),
+            }
+            match target.parent() {
+                Some(folder) if sync => sync_entries(folder),
+                _ => Ok(()),
+            }
+        }
+
         /// The names of the entries of `folder` whose kind `keep` holds; none when the folder is
         /// absent.
         fn names_in(
@@ -2996,11 +3499,14 @@ mod native {
                 StorageOp::Write { path, bytes, sync } => {
                     self.write(path, bytes, sync).map(|()| StorageAnswer::Done)
                 }
-                StorageOp::Rename { from, to } => {
-                    self.rename(from, to).map(|()| StorageAnswer::Done)
+                StorageOp::Rename { from, to, sync } => {
+                    self.rename(from, to, sync).map(|()| StorageAnswer::Done)
                 }
                 StorageOp::Remove(path) => self.remove(path).map(|()| StorageAnswer::Done),
                 StorageOp::Exists(path) => Ok(StorageAnswer::Flag(self.exists(path))),
+                StorageOp::SameFile { one, other } => {
+                    self.same_file(one, other).map(StorageAnswer::Flag)
+                }
                 StorageOp::RootExists(root) => self.root_exists(root).map(StorageAnswer::Flag),
                 StorageOp::List(folder) => self.list(folder).map(StorageAnswer::Names),
                 StorageOp::ListFolders(folder) => {
@@ -3023,6 +3529,17 @@ mod native {
                     self.sync_folder(folder).map(|()| StorageAnswer::Done)
                 }
             }
+        }
+
+        /// Whether the two paths name one file that exists: one path once resolved by the
+        /// system, which gives each name as the disk holds it (macOS, Windows), or one file of a
+        /// single name (`one_name`).
+        fn same_file(&self, one: &StoragePath, other: &StoragePath) -> Result<bool, StorageError> {
+            let (one, other) = (self.path(one)?, self.path(other)?);
+            let (Some(one), Some(other)) = (resolved(&one)?, resolved(&other)?) else {
+                return Ok(false);
+            };
+            Ok(one == other || one_name(&one, &other)?)
         }
 
         fn read(&self, path: &StoragePath) -> Result<Vec<u8>, StorageError> {
@@ -3049,6 +3566,7 @@ mod native {
         }
 
         fn write(&self, path: &StoragePath, bytes: &[u8], sync: bool) -> Result<(), StorageError> {
+            self.refuse_out_of_project(path)?;
             let real = self.path(path)?;
             make_parent(&real, sync)?;
             let mut file = File::create(&real).map_err(|failure| error(&real, &failure))?;
@@ -3060,15 +3578,25 @@ mod native {
             Ok(())
         }
 
-        fn rename(&self, from: &StoragePath, to: &StoragePath) -> Result<(), StorageError> {
+        fn rename(
+            &self,
+            from: &StoragePath,
+            to: &StoragePath,
+            sync: bool,
+        ) -> Result<(), StorageError> {
+            self.refuse_out_of_project(to)?;
             let (from, to) = (self.path(from)?, self.path(to)?);
             // The folder of a file put in place by its temporary is there already; another rename
             // into a new folder is synced by its caller (`sync_folder`).
             make_parent(&to, false)?;
-            fs::rename(&from, &to).map_err(|failure| error(&from, &failure))
+            match target_of_link(&to)? {
+                Some(target) => self.onto_target(&from, &target, sync),
+                None => fs::rename(&from, &to).map_err(|failure| error(&from, &failure)),
+            }
         }
 
         fn remove(&self, path: &StoragePath) -> Result<(), StorageError> {
+            self.refuse_out_of_project(path)?;
             let real = self.path(path)?;
             match fs::remove_file(&real) {
                 Ok(()) => Ok(()),
@@ -3140,7 +3668,7 @@ mod native {
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub use native::NativeFiles;
+pub use native::{NativeFiles, landing_out_of};
 
 #[cfg(test)]
 mod tests {
@@ -3289,6 +3817,116 @@ mod tests {
             assert_eq!(copies.len(), 2);
             assert_eq!(read_now(storage.as_ref(), &copies[1])?, b"two");
         }
+        Ok(())
+    }
+
+    /// The sync of a folder that fails once its files are removed: each comes back from its kept
+    /// copy, and the error is that of the sync. Fault seen failing: the files stayed removed, and
+    /// the error did not say where their copies are.
+    #[test]
+    fn a_removal_whose_folder_is_not_synced_comes_back() -> Outcome {
+        let storage = MemoryStorage::new();
+        let (a, b) = (path("scenes/a.toml")?, path("scenes/b.toml")?);
+        for file in [&a, &b] {
+            storage.write(file, file.relative.as_bytes()).map_err(io)?;
+        }
+        storage.fail_folder_sync(Some(a.folder()));
+        let removed = remove_files(
+            &mut StorageCalls::immediate(&storage),
+            &[&a, &b],
+            &options(PersistSync::Full, None),
+        );
+        let said = removed.err().ok_or("the removal fails")?.to_string();
+        assert!(said.contains("failure of test"), "{said}");
+        assert!(!said.contains("not put back"), "{said}");
+        for file in [&a, &b] {
+            assert_eq!(read_now(&storage, file)?, file.relative.as_bytes());
+            let copies = copies_of(&mut StorageCalls::immediate(&storage), file)?;
+            assert!(copies.is_empty(), "the copy is the file again: {copies:?}");
+        }
+        Ok(())
+    }
+
+    /// A removal asked to keep no copy has nothing to put back: its error says which file is
+    /// gone. Fault seen failing: the error was that of the sync alone, the file gone in silence.
+    #[test]
+    fn a_file_removed_without_a_copy_is_named_when_the_removal_fails() -> Outcome {
+        let storage = MemoryStorage::new();
+        let a = path("scenes/a.toml")?;
+        storage.write(&a, b"text").map_err(io)?;
+        storage.fail_folder_sync(Some(a.folder()));
+        let removed = remove_files(
+            &mut StorageCalls::immediate(&storage),
+            &[&a],
+            &PersistOptions {
+                keeps_copies: false,
+                ..options(PersistSync::Full, None)
+            },
+        );
+        let said = removed.err().ok_or("the removal fails")?.to_string();
+        assert!(said.contains("failure of test"), "{said}");
+        assert!(
+            said.contains(&format!("not put back: {}", a.to_text())),
+            "{said}"
+        );
+        Ok(())
+    }
+
+    /// A removal that fails and whose file cannot be put back names its kept copy.
+    #[test]
+    fn a_file_removed_and_not_put_back_is_named_with_its_copy() -> Outcome {
+        let storage = MemoryStorage::new();
+        let a = path("scenes/a.toml")?;
+        storage.write(&a, b"text").map_err(io)?;
+        storage.fail_folder_sync(Some(a.folder()));
+        // The one write left is the kept copy: nothing is renamed nor written after it.
+        storage.fail_writes_after(1);
+        let removed = remove_files(
+            &mut StorageCalls::immediate(&storage),
+            &[&a],
+            &options(PersistSync::Full, None),
+        );
+        let said = removed.err().ok_or("the removal fails")?.to_string();
+        let copies = copies_of(&mut StorageCalls::immediate(&storage), &a)?;
+        let [copy] = &copies[..] else {
+            return Err("one copy is kept".into());
+        };
+        assert!(said.contains(&a.to_text()), "{said}");
+        assert!(said.contains(&copy.to_text()), "{said}");
+        Ok(())
+    }
+
+    /// The disk says whether two paths name one file: the same path, another case where the disk
+    /// ignores it, a symbolic link. A hard link is another file, whose writing leaves the first
+    /// one; a path of no file names none.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_disk_says_whether_two_paths_name_one_file() -> Outcome {
+        let folder = TestFolder::new("t3dd-same-file");
+        let root = folder.path().join("project");
+        let native = NativeFiles::new(vec![(StorageRoot::Project, root.clone())]);
+        let mut calls = StorageCalls::immediate(&native);
+        let known = path("settings/project.toml")?;
+        calls.write(&known, b"text", false).map_err(io)?;
+        assert!(calls.same_file(&known, &known).map_err(io)?);
+        for other in ["settings/PROJECT.toml", "SETTINGS/project.toml"] {
+            // Read of the disk, never supposed: the only file there answers to this name, or not.
+            let ignored = root.join(other).exists();
+            let same = calls.same_file(&path(other)?, &known).map_err(io)?;
+            assert_eq!(same, ignored, "{other}");
+        }
+        #[cfg(unix)]
+        {
+            let link = path("settings/link.toml")?;
+            std::os::unix::fs::symlink("project.toml", root.join(&link.relative))?;
+            assert!(calls.same_file(&link, &known).map_err(io)?);
+        }
+        let hard = path("settings/hard.toml")?;
+        std::fs::hard_link(root.join(&known.relative), root.join(&hard.relative))?;
+        assert!(!calls.same_file(&hard, &known).map_err(io)?);
+        let absent = path("settings/absent.toml")?;
+        assert!(!calls.same_file(&absent, &known).map_err(io)?);
+        assert!(!calls.same_file(&absent, &absent).map_err(io)?);
         Ok(())
     }
 
@@ -4261,6 +4899,7 @@ mod tests {
             ("absolute.toml", project.join("target.toml")),
         ];
         for (name, target) in &targets {
+            std::fs::write(project.join("target.toml"), b"one")?;
             std::os::unix::fs::symlink(target, project.join(name))?;
             let file = path(name)?;
             let write = [FileWrite {
@@ -4274,6 +4913,337 @@ mod tests {
             let copy = copies_of(&mut calls, &path(name)?)?.pop().ok_or("a copy")?;
             assert_eq!(calls.read(&copy).map_err(io)?, b"one", "{name}");
         }
+        Ok(())
+    }
+
+    /// A file written that is a symbolic link stays one, and the file it names takes the text,
+    /// in its folder or in another folder of the project; its kept copy put back goes the same
+    /// way. Fault seen failing: the link became a file, and its target kept the old text.
+    #[cfg(unix)]
+    #[test]
+    fn a_symbolic_link_written_stays_a_link_and_its_target_is_written() -> Outcome {
+        let folder = TestFolder::new("t3dd-persist-link-kept");
+        let project = folder.path().join("project");
+        let shared = project.join("shared");
+        std::fs::create_dir_all(&shared)?;
+        let storage = NativeFiles::new(vec![
+            (StorageRoot::Project, project.clone()),
+            (StorageRoot::Backup, folder.path().join("backup")),
+        ]);
+        let mut calls = StorageCalls::immediate(&storage);
+        for (name, target) in [
+            ("inside.toml", project.join("target.toml")),
+            ("elsewhere.toml", shared.join("target.toml")),
+        ] {
+            let link = project.join(name);
+            let is_link = || std::fs::symlink_metadata(&link).is_ok_and(|found| found.is_symlink());
+            std::fs::write(&target, b"one")?;
+            std::os::unix::fs::symlink(&target, &link)?;
+            let file = path(name)?;
+            let write = [FileWrite {
+                path: &file,
+                bytes: b"two",
+            }];
+            replace_files(&mut calls, &write, &options(PersistSync::Full, None))?;
+            assert!(is_link(), "{name}: the link became a file");
+            assert_eq!(std::fs::read(&target)?, b"two", "{name}");
+            let copy = copies_of(&mut calls, &file)?.pop().ok_or("a copy")?;
+            put_copy_back(&mut calls, &file, &copy, true).map_err(io)?;
+            assert!(is_link(), "{name}: put back over the link");
+            assert_eq!(std::fs::read(&target)?, b"one", "{name}");
+        }
+        // Its target gone, a link names no file: the one written takes its place.
+        std::fs::remove_file(shared.join("target.toml"))?;
+        let file = path("elsewhere.toml")?;
+        let write = [FileWrite {
+            path: &file,
+            bytes: b"new",
+        }];
+        replace_files(&mut calls, &write, &options(PersistSync::None, None))?;
+        assert_eq!(std::fs::read(project.join("elsewhere.toml"))?, b"new");
+        Ok(())
+    }
+
+    /// A file of the project that is a link out of the folder of the project, or lies in a folder
+    /// that is one, is refused before any effect (`command.link_outside_project`): the file out of
+    /// the project, the link and the folders of the project are as they were, no copy is kept, and
+    /// a rename onto it, which a copy put back makes, is refused too. A link of another root (the
+    /// file for all the projects, in the folder of the person) is still written through. Fault seen
+    /// failing: the write went through the link, and the file out of the project took its text.
+    #[cfg(unix)]
+    #[test]
+    fn a_write_never_leaves_the_project_by_a_link() -> Outcome {
+        let folder = TestFolder::new("t3dd-persist-link-out");
+        let (project, away) = (folder.path().join("project"), folder.path().join("away"));
+        let user = folder.path().join("user");
+        for made in [&project, &away, &user] {
+            std::fs::create_dir_all(made)?;
+        }
+        std::fs::write(away.join("target.toml"), b"one")?;
+        std::os::unix::fs::symlink(away.join("target.toml"), project.join("file.toml"))?;
+        std::os::unix::fs::symlink(&away, project.join("folder"))?;
+        std::os::unix::fs::symlink(away.join("target.toml"), user.join("all.toml"))?;
+        let backup = folder.path().join("backup");
+        let storage = NativeFiles::new(vec![
+            (StorageRoot::Project, project.clone()),
+            (StorageRoot::User, user),
+            (StorageRoot::Backup, backup.clone()),
+        ]);
+        let mut calls = StorageCalls::immediate(&storage);
+        let names = |at: &std::path::Path| -> Outcome<Vec<String>> {
+            let mut names = std::fs::read_dir(at)?
+                .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
+                .collect::<Result<Vec<_>, _>>()?;
+            names.sort();
+            Ok(names)
+        };
+        for (relative, place) in [
+            ("file.toml", away.join("target.toml")),
+            ("folder/target.toml", away.join("target.toml")),
+            ("folder/new.toml", away.join("new.toml")),
+        ] {
+            let file = path(relative)?;
+            let write = [FileWrite {
+                path: &file,
+                bytes: b"two",
+            }];
+            let refused = replace_files(&mut calls, &write, &options(PersistSync::Full, None))
+                .err()
+                .ok_or("refused")?;
+            assert_eq!(refused.code(), codes::LINK_OUTSIDE_PROJECT, "{relative}");
+            let message = refused.to_string();
+            let place = std::fs::canonicalize(place.parent().ok_or("a folder")?)?
+                .join(place.file_name().ok_or("a name")?);
+            assert!(message.contains(&file.to_text()), "{message}");
+            assert!(message.contains(&place.display().to_string()), "{message}");
+            assert_eq!(
+                std::fs::read(away.join("target.toml"))?,
+                b"one",
+                "{relative}"
+            );
+            assert_eq!(names(&away)?, ["target.toml"], "{relative}");
+            assert_eq!(names(&project)?, ["file.toml", "folder"], "{relative}");
+            assert!(!backup.exists(), "{relative}: nothing kept, no record");
+        }
+        // A rename onto the link, as a copy put back makes it: refused, the target kept.
+        std::fs::write(project.join("copy"), b"three")?;
+        let refused = calls.rename(&path("copy")?, &path("file.toml")?, false);
+        assert!(refused.is_err(), "{refused:?}");
+        assert_eq!(std::fs::read(away.join("target.toml"))?, b"one");
+        // The file for all the projects keeps its way: written through its link.
+        let all = StoragePath::new(StorageRoot::User, "all.toml").ok_or("a path")?;
+        let write = [FileWrite {
+            path: &all,
+            bytes: b"four",
+        }];
+        replace_files(&mut calls, &write, &options(PersistSync::None, None))?;
+        assert_eq!(std::fs::read(away.join("target.toml"))?, b"four");
+        Ok(())
+    }
+
+    /// A test folder named `name` with a folder `project` and a folder `away` out of it, which
+    /// holds `mine.toml`; the folder `profiles` of the project is a link to `away`.
+    #[cfg(unix)]
+    fn project_with_link_away(
+        name: &str,
+    ) -> Outcome<(TestFolder, std::path::PathBuf, std::path::PathBuf)> {
+        let folder = TestFolder::new(name);
+        let (project, away) = (folder.path().join("project"), folder.path().join("away"));
+        for made in [&project, &away] {
+            std::fs::create_dir_all(made)?;
+        }
+        std::fs::write(away.join("mine.toml"), b"mine")?;
+        std::os::unix::fs::symlink(&away, project.join("profiles"))?;
+        Ok((folder, project, away))
+    }
+
+    /// A removal of a file of the project that lies in a folder that is a link out of the folder
+    /// of the project is refused before any effect (`command.link_outside_project`): the file out
+    /// of the project stays, no copy is kept. Fault seen failing: the removal copied the file of
+    /// the person into the kept copies, then removed it.
+    #[cfg(unix)]
+    #[test]
+    fn a_removal_never_leaves_the_project_by_a_link() -> Outcome {
+        let (folder, project, away) = project_with_link_away("t3dd-persist-link-removal")?;
+        let backup = folder.path().join("backup");
+        let storage = NativeFiles::new(vec![
+            (StorageRoot::Project, project),
+            (StorageRoot::Backup, backup.clone()),
+        ]);
+        let mut calls = StorageCalls::immediate(&storage);
+        let file = path("profiles/mine.toml")?;
+        let refused = remove_files(&mut calls, &[&file], &options(PersistSync::Full, None))
+            .err()
+            .ok_or("refused")?;
+        assert_eq!(refused.code(), codes::LINK_OUTSIDE_PROJECT);
+        assert!(refused.to_string().contains(&file.to_text()), "{refused}");
+        assert_eq!(std::fs::read(away.join("mine.toml"))?, b"mine");
+        assert!(!backup.exists(), "nothing kept, no record");
+        Ok(())
+    }
+
+    /// A dry run of a write or of a removal of a file of the project that leads out of the folder
+    /// of the project by a link is refused as the call itself is (`command.link_outside_project`),
+    /// nothing touched. Fault seen failing: the dry run answered the write and the removal it
+    /// planned, and the call itself was then refused.
+    #[cfg(unix)]
+    #[test]
+    fn a_dry_run_is_refused_as_the_call_by_a_link_out_of_the_project() -> Outcome {
+        let (_folder, project, away) = project_with_link_away("t3dd-persist-link-dry-run")?;
+        let storage = NativeFiles::new(vec![(StorageRoot::Project, project)]);
+        let mut calls = StorageCalls::immediate(&storage);
+        let file = path("profiles/mine.toml")?;
+        let write = [FileWrite {
+            path: &file,
+            bytes: b"two",
+        }];
+        let planned = WrittenFiles::planned(&calls, &write);
+        assert_eq!(
+            planned.as_ref().err().map(CommandError::code),
+            Some(codes::LINK_OUTSIDE_PROJECT),
+            "{planned:?}"
+        );
+        let planned = RemovedFiles::planned(&mut calls, &[&file]);
+        assert_eq!(
+            planned.as_ref().err().map(CommandError::code),
+            Some(codes::LINK_OUTSIDE_PROJECT),
+            "{planned:?}"
+        );
+        assert_eq!(std::fs::read(away.join("mine.toml"))?, b"mine");
+        Ok(())
+    }
+
+    /// The native storage refuses a write, a temporary under its lock or a removal of a file of the
+    /// project that leads out of the folder of the project by a link, as it refuses a rename onto
+    /// it: the roll back of a resumed write, which writes and removes, never reaches a file of the
+    /// person, and a copy put back leaves no temporary there. Fault seen failing: the write changed
+    /// the file out of the project, the removal removed it, and the temporary was made there.
+    #[cfg(unix)]
+    #[test]
+    fn the_native_storage_writes_and_removes_nothing_out_of_the_project() -> Outcome {
+        let (_folder, project, away) = project_with_link_away("t3dd-persist-link-native")?;
+        let storage = NativeFiles::new(vec![(StorageRoot::Project, project.clone())]);
+        let mut calls = StorageCalls::immediate(&storage);
+        let file = path("profiles/mine.toml")?;
+        let written = calls.write(&file, b"two", false);
+        assert!(written.is_err(), "{written:?}");
+        assert_eq!(std::fs::read(away.join("mine.toml"))?, b"mine");
+        let removed = calls.remove(&file);
+        assert!(removed.is_err(), "{removed:?}");
+        assert_eq!(std::fs::read(away.join("mine.toml"))?, b"mine");
+        // A temporary beside it, as a copy put back writes it once its rename is refused.
+        let temp = path("profiles/.mine.toml.back-1.tmp")?;
+        let locked = calls.write_holding_lock(&temp, b"two", false);
+        assert!(locked.is_err(), "{locked:?}");
+        assert_eq!(
+            std::fs::read_dir(&away)?.count(),
+            1,
+            "nothing made out of the project"
+        );
+        // Within the project, both still work.
+        let inside = path("inside.toml")?;
+        calls.write(&inside, b"one", false).map_err(io)?;
+        assert_eq!(std::fs::read(project.join("inside.toml"))?, b"one");
+        calls.remove(&inside).map_err(io)?;
+        assert!(!project.join("inside.toml").exists());
+        Ok(())
+    }
+
+    /// A write through a symbolic link syncs the folder of its target as `persist.sync` says:
+    /// once with `full`, never with `none`. Fault seen failing: `none` synced it.
+    #[cfg(not(any(target_family = "wasm", windows)))]
+    #[test]
+    fn the_folder_of_a_link_target_is_synced_as_persist_sync_says() -> Outcome {
+        use crate::probe::{Probe, counted};
+        let folder = TestFolder::new("t3dd-persist-link-sync");
+        let project = folder.path().join("project");
+        let shared = project.join("shared");
+        std::fs::create_dir_all(&shared)?;
+        std::fs::write(shared.join("target.toml"), b"one")?;
+        std::os::unix::fs::symlink(shared.join("target.toml"), project.join("link.toml"))?;
+        let storage = NativeFiles::new(vec![(StorageRoot::Project, project)]);
+        let file = path("link.toml")?;
+        let synced = |sync: PersistSync| -> Outcome<u64> {
+            let before = counted(Probe::FolderSync);
+            let options = PersistOptions {
+                keeps_copies: false,
+                ..options(sync, None)
+            };
+            let write = [FileWrite {
+                path: &file,
+                bytes: b"two",
+            }];
+            replace_files(&mut StorageCalls::immediate(&storage), &write, &options)?;
+            Ok(counted(Probe::FolderSync) - before)
+        };
+        assert_eq!(synced(PersistSync::None)?, 0);
+        // The folder of the target, then the one of the link.
+        assert_eq!(synced(PersistSync::Full)?, 2);
+        assert_eq!(std::fs::read(shared.join("target.toml"))?, b"two");
+        Ok(())
+    }
+
+    /// A file put onto the target of a link on another disk, which no rename crosses: the target
+    /// takes its bytes, and nothing stays beside it nor at its old place. A temporary still under
+    /// its lock is read through the handle that holds it, the one a lock lets read on Windows;
+    /// a file no lock holds is read by its path.
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn a_file_put_on_another_disk_leaves_nothing_behind() -> Outcome {
+        let folder = TestFolder::new("t3dd-persist-other-disk");
+        let (here, there) = (folder.path().join("here"), folder.path().join("there"));
+        std::fs::create_dir_all(&there)?;
+        let storage = NativeFiles::new(vec![(StorageRoot::Project, here.clone())]);
+        let made = path("made")?;
+        let lock = storage
+            .write_locked(&made, b"two", true)
+            .map_err(io)?
+            .ok_or("the lock")?;
+        let held = storage.held_handle(&here.join("made")).ok_or("held")?;
+        for (bytes, handle) in [(b"two", Some(&*held)), (b"six", None)] {
+            std::fs::write(there.join("target"), b"one")?;
+            if handle.is_none() {
+                std::fs::write(here.join("made"), bytes)?;
+            }
+            native::copied_onto(&here.join("made"), handle, &there.join("target"), true)
+                .map_err(io)?;
+            assert_eq!(std::fs::read(there.join("target"))?, bytes);
+            assert_eq!(std::fs::read_dir(&here)?.count(), 0);
+            assert_eq!(std::fs::read_dir(&there)?.count(), 1);
+        }
+        drop(lock);
+        drop(held);
+        assert!(storage.held_handle(&here.join("made")).is_none());
+        Ok(())
+    }
+
+    /// A temporary under its lock is copied onto another disk from the handle that holds the lock,
+    /// never by its path: another file put at its path meanwhile is not what the target takes.
+    /// Fault seen failing: the copy opened the path again, which a lock refuses on Windows; here,
+    /// where a lock leaves the reading free, the target took the other file.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_onto_another_disk_reads_the_temporary_by_its_lock() -> Outcome {
+        let folder = TestFolder::new("t3dd-persist-other-disk-lock");
+        let (here, there) = (folder.path().join("here"), folder.path().join("there"));
+        std::fs::create_dir_all(&there)?;
+        std::fs::write(there.join("target"), b"one")?;
+        let storage = NativeFiles::new(vec![(StorageRoot::Project, here.clone())]);
+        let _lock = storage
+            .write_locked(&path("made")?, b"two", false)
+            .map_err(io)?
+            .ok_or("the lock")?;
+        std::fs::write(here.join("other"), b"not this")?;
+        std::fs::rename(here.join("other"), here.join("made"))?;
+        let held = storage.held_handle(&here.join("made"));
+        native::copied_onto(
+            &here.join("made"),
+            held.as_deref(),
+            &there.join("target"),
+            false,
+        )
+        .map_err(io)?;
+        assert_eq!(std::fs::read(there.join("target"))?, b"two");
         Ok(())
     }
 
@@ -4322,7 +5292,7 @@ mod tests {
     }
 
     /// Fixed (structure): the methods of `StorageBackend`.
-    const STORAGE_METHODS: usize = 9;
+    const STORAGE_METHODS: usize = 10;
 
     /// A backend that counts each method called and keeps a memory of names.
     #[derive(Default)]
@@ -4383,6 +5353,10 @@ mod tests {
             self.called(8);
             false
         }
+        fn link_out_of_project(&self, _path: &StoragePath) -> Result<Option<String>, StorageError> {
+            self.called(9);
+            Ok(None)
+        }
     }
 
     /// A storage of one folder, with no place for the copies: a file is written without a copy,
@@ -4423,6 +5397,7 @@ mod tests {
         // The memory of the names of the backend held, never the default of the trait.
         assert!(shared.pending_names().is_some());
         assert!(!shared.holds_root(StorageRoot::Backup));
+        assert_eq!(shared.link_out_of_project(&file).map_err(io)?, None);
         for (method, calls) in counted.calls.iter().enumerate() {
             assert_eq!(calls.load(Ordering::Relaxed), 1, "method {method}");
         }
@@ -4584,7 +5559,7 @@ mod tests {
             .map(|(path, bytes)| FileWrite { path, bytes })
             .collect();
         assert_eq!(
-            WrittenFiles::planned(&files)
+            WrittenFiles::planned(&StorageCalls::immediate(&storage), &files)
                 .err()
                 .map(|error| error.code()),
             Some(codes::INVALID_ARGUMENTS)
@@ -4685,7 +5660,7 @@ mod tests {
         let batch = records(calls)?.into_keys().next().ok_or("a record")?;
         let kept = record_path(&batch).ok_or("a path")?;
         let moved = record_path(&batch_name_of(2, 2)).ok_or("a path")?;
-        calls.rename(&kept, &moved).map_err(io)?;
+        calls.rename(&kept, &moved, false).map_err(io)?;
         let (found, unreadable) = records_and_unreadable(calls, true)?;
         assert!(found.is_empty());
         assert_eq!(unreadable, [moved.file_name().to_owned()]);

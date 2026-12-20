@@ -1,4 +1,4 @@
-//! The gate of the image: the one way a task of an image
+//! The gate of the image (`010-carte-graphique/amendements/046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image.md`): the one way a task of an image
 //! holds the device, and the four nodes of the card a graph of an image places.
 //!
 //! **The gate.** One atomic word per device: its bit 31 says the gate closed, its other bits
@@ -47,7 +47,7 @@ use crate::tape::kept::KeptTape;
 /// count the tasks inside, far more than a process runs threads.
 const CLOSED: u32 = 1 << 31;
 
-/// A device, by its number in its module: what the
+/// A device, by its number in its module (`010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md` line 4): what the
 /// commands and the modules above the layer name a device by, the same number as the group of its
 /// images (`ImageAccess::group`). Two devices of two identical cards have two numbers. A device
 /// opened outside a module has a number of its own, drawn at its opening, which no device of a
@@ -128,7 +128,7 @@ impl ImageGate {
         self.device_number.store(index, Ordering::Relaxed);
     }
 
-    /// The device, by its number in its module: the group of its images.
+    /// The device, by its number in its module: the group of its images (`010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md` line 4).
     pub(crate) fn device(&self) -> DeviceId {
         // Relaxed: noted before the watcher starts, which every reader comes after.
         DeviceId(self.device_number.load(Ordering::Relaxed))
@@ -382,7 +382,7 @@ impl Drop for GateExit<'_> {
 }
 
 impl GpuDevice {
-    /// The device, by its number in its module: the group of its images.
+    /// The device, by its number in its module (`010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md` line 4): the group of its images.
     /// Noted before its watcher starts; one relaxed load.
     pub fn id(&self) -> DeviceId {
         self.gate.device()
@@ -418,7 +418,7 @@ impl GpuDevice {
     /// Makes the gate of the image refuse this device as a device without a watcher
     /// (`gpu.device_unwatched`), `on`, or take it again: the hook of a test that plays a device
     /// whose watcher does not run, without stopping the watcher of a device of a module
-    /// (under the option of the tests only, absent otherwise).
+    /// (`010-carte-graphique/amendements/049-le-crochet-d-essai-d-un-appareil-sans-veilleur.md`; under the option of the tests only, absent otherwise).
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn withhold_watch_for_tests(&self, on: bool) {
         self.watch.withhold(on);

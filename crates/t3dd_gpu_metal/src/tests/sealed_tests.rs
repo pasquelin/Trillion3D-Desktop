@@ -1,5 +1,5 @@
 //! The tests of the realization that read the package of sealed test shaders
-//! ((d); spec
+//! (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (c) and (d); spec
 //! `331-carte-graphique-metal-dessin-et-calcul` point 16): each runs on Metal 4 and Metal 3, is
 //! ignored by the plain run of the tests, and is run by the step `sealed-draw` of `tools/check.sh`,
 //! one at a time, with the package the tooling sealed and the key of the build it is signed by
@@ -16,17 +16,18 @@ use t3dd_gpu::conformance::{
 };
 use t3dd_gpu::{
     AccessMask, BufferCopy, BufferId, BufferUsage, COMPUTE_PIPELINE_OUTSIDE_ITS_PASS, CommandTape,
-    CompareOp, DRAW_ARGS_BYTES, DepthState, DeviceOptions, DrawArgs, GpuDevice, GpuError,
-    GpuHandleSettings, MemoryKind, MetalApi, PassRegion, PipelineId, PipelineState, QueueRole,
-    RENDER_PIPELINE_OUTSIDE_ITS_PASS, ReadTicket, RegionOutcome, ResourceState, SkipReason,
-    StageMask, SyncCut, TextureDesc, TextureId, TextureUsage, ViewDesc, ViewResource,
+    CompareOp, DRAW_ARGS_BYTES, DepthAttachment, DepthState, DeviceOptions, DrawArgs, GpuDevice,
+    GpuError, GpuHandleSettings, MemoryKind, MetalApi, PassHeader, PassRegion, PipelineId,
+    PipelineState, QueueRole, RENDER_PIPELINE_OUTSIDE_ITS_PASS, ReadTicket, RegionOutcome,
+    RenderPassDesc, ResourceState, SkipReason, StageMask, StoreAction, SyncCut, TextureDesc,
+    TextureId, TextureUsage, ViewDesc, ViewResource,
 };
 
 use super::draw::{
-    AFTER_COMPUTE, BLACK, COLOUR, DEPTH, DISPATCH_BYTES, DrawCard, ONE_TRIANGLE, TRIANGLE,
-    TWO_TRIANGLES, case_of, cleared, compute_tape, copies_tape, depth_cleared, float_bytes,
-    kernel_bytes, lease_of, range, read_buffer_tape, ready_pipeline, render_tape, sealed_shaders,
-    upload_into, view_case, words_of,
+    AFTER_COMPUTE, BLACK, COLOUR, COLOUR_TO_DRAWS, DEPTH, DISPATCH_BYTES, DrawCard, ONE_TRIANGLE,
+    TRIANGLE, TWO_TRIANGLES, case_of, cleared, compute_tape, copies_tape, depth_cleared,
+    float_bytes, kernel_bytes, lease_of, range, read_buffer_tape, ready_pipeline, render_tape,
+    sealed_shaders, upload_into, view_case, words_of,
 };
 use super::{
     EXTENT, FIRST, FOLDED_ROUNDS, FOLDED_SIDE, Folded, SECOND, account, all_texels, buffer_desc,
@@ -46,7 +47,7 @@ const NEAREST: DepthState = DepthState {
     write: true,
 };
 
-/// `depth_state_follows_its_pipeline` ((d);
+/// `depth_state_follows_its_pipeline` (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (a) and (d);
 /// spec `331-carte-graphique-metal-dessin-et-calcul` point 5): the state of depth is made with its
 /// pipeline, from its fixed state, and posed with it. The pair of triangles covers the target, red
 /// at a depth of 0.25 drawn first, green at 0.75 after; each pass clears its target of depth to the
@@ -108,6 +109,186 @@ fn depth_state_follows_its_pipeline() {
             assert!(
                 all_texels(&draw.texels(*target), texel, 1),
                 "{api:?}: {said}"
+            );
+        }
+    }
+}
+
+/// Fixed (test): the second triangle of the pair, the farther.
+const SECOND_TRIANGLE: DrawArgs = DrawArgs {
+    first_vertex: ONE_TRIANGLE.vertex_count,
+    ..ONE_TRIANGLE
+};
+
+/// The tape of a pass that stores the farthest in `depth`: what a later pass reads there if it
+/// loads a depth no part of it stored.
+fn farthest_stored(draw: &DrawCard, depth: TextureId) -> CommandTape {
+    let stored = DepthAttachment {
+        store: StoreAction::Store,
+        ..depth_cleared(depth)
+    };
+    draw.render(PassRegion::without(), (&[], Some(stored)), |_| {})
+}
+
+/// `a_cut_between_two_draws_keeps_what_they_drew` (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 20): a cut between two draws of a render pass
+/// ends the pass and opens it again, what it posed posed again. The nearer triangle, the cut, then
+/// the farther one, behind the test of depth, the depth not stored by the pass: the nearer stays,
+/// so that the colour and the depth went from one part to the next. The memory of the depth holds the
+/// farthest beforehand, stored by a pass of its own: a depth not stored at the cut reads so, and the
+/// farther is drawn. Pushed data posed before the
+/// cut reaches the draw after it. Nothing is skipped, and the texels are those of the same pass
+/// without the cut. On each path. Fault seen failing: the targets cleared again, the farther drawn;
+/// the pushed data not posed again; the depth not stored by the first part.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_cut_between_two_draws_keeps_what_they_drew() {
+    for api in paths() {
+        let Some(mut draw) = DrawCard::open(api) else {
+            continue;
+        };
+        let cuts: [&[SyncCut]; 2] = [&[], &[COLOUR_TO_DRAWS]];
+        let (pairs, pushed) = (cuts.map(|_| draw.target()), cuts.map(|_| draw.target()));
+        let depths = cuts.map(|_| draw.depth_target());
+        draw.card.settle();
+        let farthest = depths.map(|depth| farthest_stored(&draw, depth));
+        draw.card.run(&farthest.iter().collect::<Vec<_>>());
+        let pair = draw.pipeline(&draw.shaders.depth_pair(
+            (COLOUR, DEPTH),
+            Some(NEAREST),
+            name(),
+            account(),
+        ));
+        let triangle = draw.triangle();
+        let lease = draw.lease();
+        let region = lease.pass_region();
+        let mut tapes = Vec::new();
+        for ((cut, depth), (pair_target, pushed_target)) in
+            cuts.iter().zip(depths).zip(pairs.iter().zip(&pushed))
+        {
+            tapes.push(draw.render(
+                region,
+                (
+                    &[cleared(*pair_target, BLACK.0)],
+                    Some(depth_cleared(depth)),
+                ),
+                |pass| {
+                    assert_eq!(pass.set_pipeline(pair), Ok(()));
+                    pass.draw(&ONE_TRIANGLE);
+                    pass.cuts(cut);
+                    pass.draw(&SECOND_TRIANGLE);
+                },
+            ));
+            tapes.push(draw.render(
+                region,
+                (&[cleared(*pushed_target, BLACK.0)], None),
+                |pass| {
+                    assert_eq!(pass.set_pipeline(triangle), Ok(()));
+                    assert_eq!(pass.push_data(&float_bytes(TRIANGLE.0)), Ok(()));
+                    pass.draw(&ONE_TRIANGLE);
+                    assert_eq!(pass.push_data(&float_bytes(RED.0)), Ok(()));
+                    pass.cuts(cut);
+                    pass.draw(&ONE_TRIANGLE);
+                },
+            ));
+        }
+        let tapes: Vec<&CommandTape> = tapes.iter().collect();
+        let report = encode_alone(draw.device(), &tapes);
+        assert_eq!(
+            report.skipped,
+            [0; SkipReason::COUNT],
+            "{api:?}: {report:?}"
+        );
+        draw.submit(&tapes, lease);
+        for (cut, (pair_target, pushed_target)) in cuts.iter().zip(pairs.iter().zip(&pushed)) {
+            assert!(
+                all_texels(&draw.texels(*pair_target), NEAR, 1),
+                "{api:?}: the nearer stays, cuts: {}",
+                cut.len()
+            );
+            assert!(
+                all_texels(&draw.texels(*pushed_target), RED.1, 1),
+                "{api:?}: the data pushed last, cuts: {}",
+                cut.len()
+            );
+        }
+    }
+}
+
+/// `a_pass_in_three_tapes_is_one_pass` (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 20): a render pass recorded in three tapes, the
+/// first suspending it, the second resuming and suspending it, the third resuming it, encoded in one
+/// batch on each path, with and without a cut between two draws of the second. The nearer triangle
+/// drawn by one tape, the farther by the two others, behind the test of depth, the depth not stored
+/// by the pass and its memory holding the farthest beforehand: the nearer stays whichever tape drew
+/// it, so that each tape drew, and the colour and the depth went from each to the next. Fault seen
+/// failing: the tapes suspended and resumed in one command buffer, which the validation of Metal 4
+/// refuses, the nearer of the first tape lost.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_pass_in_three_tapes_is_one_pass() {
+    /// Fixed (test): the tapes of the pass.
+    const TAPES: usize = 3;
+    for api in paths() {
+        let Some(mut draw) = DrawCard::open(api) else {
+            continue;
+        };
+        let cases: Vec<(usize, bool)> = (0..TAPES)
+            .flat_map(|near| [(near, false), (near, true)])
+            .collect();
+        let targets: Vec<_> = cases
+            .iter()
+            .map(|_| (draw.target(), draw.depth_target()))
+            .collect();
+        draw.card.settle();
+        let pair = draw.pipeline(&draw.shaders.depth_pair(
+            (COLOUR, DEPTH),
+            Some(NEAREST),
+            name(),
+            account(),
+        ));
+        for ((near, cut), (target, depth)) in cases.into_iter().zip(targets) {
+            let farthest = farthest_stored(&draw, depth);
+            draw.card.run(&[&farthest]);
+            let tapes: Vec<CommandTape> = (0..TAPES)
+                .map(|rank| {
+                    let pass = RenderPassDesc {
+                        colors: &[cleared(target, BLACK.0)],
+                        depth: Some(depth_cleared(depth)),
+                        resumes: rank > 0,
+                        suspends: rank + 1 < TAPES,
+                    };
+                    let header = PassHeader::on(1, QueueRole::Main, PassRegion::without());
+                    let triangle = if rank == near {
+                        ONE_TRIANGLE
+                    } else {
+                        SECOND_TRIANGLE
+                    };
+                    draw.device()
+                        .begin_render(&pass, &header)
+                        .and_then(|mut recorder| {
+                            assert_eq!(recorder.set_pipeline(pair), Ok(()));
+                            recorder.draw(&triangle);
+                            if cut && rank == 1 {
+                                recorder.cuts(&[COLOUR_TO_DRAWS]);
+                                recorder.draw(&SECOND_TRIANGLE);
+                            }
+                            recorder.finish()
+                        })
+                        .unwrap_or_else(|error| panic!("a tape of the pass: {error:?}"))
+                })
+                .collect();
+            let tapes: Vec<&CommandTape> = tapes.iter().collect();
+            let report = encode_alone(draw.device(), &tapes);
+            assert_eq!(
+                report.skipped,
+                [0; SkipReason::COUNT],
+                "{api:?}, near {near}, cut {cut}: {report:?}"
+            );
+            draw.card.run(&tapes);
+            assert!(
+                all_texels(&draw.texels(target), NEAR, 1),
+                "{api:?}: the nearer, of tape {near}, stays, cut: {cut}"
             );
         }
     }
@@ -375,7 +556,7 @@ fn a_pipeline_outside_its_pass_is_skipped() {
     }
 }
 
-/// `draw_on_a_pipeline_not_ready_is_refused` (
+/// `draw_on_a_pipeline_not_ready_is_refused` (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (d);
 /// `shaders-et-pipelines.md` G-S2): a pipeline is posed only once ready. A creation asked before
 /// the creations of the device are armed fails (`gpu.path_blocked`); one asked once they are made
 /// by hand waits for its step (pending); the pose of either is refused at its recording
@@ -486,7 +667,7 @@ fn draw_on_a_pipeline_not_ready_is_refused() {
     }
 }
 
-/// `drawing_cases_agree_under_both_paths`: the
+/// `drawing_cases_agree_under_both_paths` (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (d)): the
 /// cases of the conformance suite that draw or dispatch agree with the reference under Metal 4 and
 /// Metal 3, each played with the package: `one_indirect_draw_reads_its_arguments`. A case that
 /// says it has nothing to draw with fails here, where the package is read.
@@ -681,7 +862,8 @@ impl FoldedCompute {
 }
 
 /// The cases of compute of `folded_queue_wait_orders_the_tape_that_waits`
-/// (:
+/// (`010-carte-graphique/amendements/027-la-surface-et-la-premiere-fenetre-de-metal-l1-coupure.md` line 1 (g), `010-carte-graphique/amendements/028-le-second-temps-de-metal-l1-une-part-partagee.md` line 4;
+/// `010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (d):
 /// they go with the dispatches, written by this lot), on the card, Metal 4 and Metal 3, the
 /// compute queue folded on the main one, `Main` waiting for the submission of `Compute` of the
 /// image, its tapes pushed first; the cases of render and copy, (a) to (c), stay in the test of
@@ -828,7 +1010,7 @@ fn folded_queue_wait_orders_the_tape_that_waits() {
     }
 }
 
-/// `pipeline_is_made_off_the_workers_of_the_image` (
+/// `pipeline_is_made_off_the_workers_of_the_image` (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8
 /// (a) and (d); spec `331-carte-graphique-metal-dessin-et-calcul` point 1): with the module `gpu`
 /// installed by a host, on Metal 4 and Metal 3, a pipeline asked from the thread of the test is
 /// made by a work of the module on a worker of the service family, never on a worker of the frame

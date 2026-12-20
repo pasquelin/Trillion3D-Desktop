@@ -243,7 +243,8 @@ fn root_of(op: &StorageOp<'_>) -> StorageRoot {
         | StorageOp::ReadAtMost { path, .. }
         | StorageOp::Write { path, .. }
         | StorageOp::Rename { from: path, .. }
-        | StorageOp::LinkOrCopy { from: path, .. } => path.root,
+        | StorageOp::LinkOrCopy { from: path, .. }
+        | StorageOp::SameFile { one: path, .. } => path.root,
         StorageOp::RootExists(root) => *root,
     }
 }
@@ -295,6 +296,10 @@ impl StorageBackend for ToolFiles {
 
     fn pending_names(&self) -> Option<&PendingNames> {
         self.native().pending_names()
+    }
+
+    fn link_out_of_project(&self, path: &StoragePath) -> Result<Option<String>, StorageError> {
+        self.files_of(path.root).link_out_of_project(path)
     }
 }
 

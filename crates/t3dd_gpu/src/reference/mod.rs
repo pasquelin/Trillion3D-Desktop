@@ -134,8 +134,8 @@ const BUFFER_COPY_ALIGNMENT: u64 = 4;
 const SIMULATED_UPLOAD_ALIGN: u32 = TextureFormat::texel_alignment(BUFFER_COPY_ALIGNMENT);
 
 /// Fixed (structure): the steps of the copies between a buffer and a texture of a simulated
-/// adapter, the offsets both ways and the rows, the widest of every API (`docs/design/gpu.md`):
-///the reference refuses only what every API refuses, and checks the
+/// adapter, the offsets both ways and the rows, the widest of every API (`docs/design/gpu.md`
+/// `010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 2): the reference refuses only what every API refuses, and checks the
 /// limits of its profile as a realization does.
 const SIMULATED_TEXEL_COPY_STEP: u32 = 1;
 

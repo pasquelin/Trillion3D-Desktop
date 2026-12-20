@@ -154,7 +154,7 @@ pub(crate) fn attach(
 
 /// Attaches the calling thread, the main thread of the process, in the role `Main` at the class
 /// `class`, posed and read back (`TaskOpener::attach_main`): the loop of the system's events of
-/// the module `window`, whose class is its own setting.
+/// the module `window` (`011-affichage-a-l-ecran-et-latence/amendements/022-ce-que-le-code-de-fenetre-l1-a-demande-et-que-le-design.md`), whose class is its own setting.
 pub(crate) fn attach_main(
     shared: &Arc<Shared>,
     class: ThreadClass,
@@ -279,7 +279,7 @@ enum ClassAtAttach {
 
 /// Gives the thread of the timekeeper, already listed at `thread_place` with its class, the
 /// place of participant kept for it, out of the count of `task.attached_participants_max`, its
-/// arena and its inbox, so that it runs what is due itself.
+/// arena and its inbox, so that it runs what is due itself (`005-ordonnanceur-de-taches/amendements/038-le-gardien-du-temps-sur-un-fil-a-lui.md`).
 /// Its listing stays its own: given back by the thread as it ends, a place refused included.
 /// Refused `task.stopping` once the stop is written: its place taken, a barrier, then the stop
 /// read — the stop writes the stop, a barrier, then waits for the thread — so a stop never
@@ -502,7 +502,7 @@ impl AttachedThread {
 
     /// The turns of the timekeeper at participant `place`, until the stop, its class `class`: at
     /// each wake, `task.timekeeper_class` read again (one atomic read, one comparison), and a
-    /// class changed posed, read back and listed;
+    /// class changed posed, read back and listed (`005-ordonnanceur-de-taches/amendements/038-le-gardien-du-temps-sur-un-fil-a-lui.md` point 6 (a));
     /// a class the system refused is posed again at a change of the frame, service or waited
     /// class (`class_epoch`, amendment 55), as at a change of its own.
     fn keep_time_turns(&mut self, shared: &Shared, place: usize, class: &mut super::PosedClass) {
@@ -658,7 +658,8 @@ impl AttachedThread {
     /// on work of the service it posted (`core.md` §3.7, the start that waits cooperatively for
     /// its preparations), so that its wait never hangs on a worker of the
     /// service the system keeps off the cores for its class. Off every image. The shelf of the
-    /// indivisible steps is one of those bands, taken only while no run of a frame band is open.
+    /// indivisible steps is one of those bands, taken only while no run of a frame band is open
+    /// (`005-ordonnanceur-de-taches/amendements/071-une-etagere-reservee-aux-pas-indivisibles.md`, `001-socle-du-moteur-et-reglages/amendements/086-les-choix-du-lot-core-travail-de-fond-une-etagere-reservee.md` point 1).
     ///
     /// # Errors
     ///

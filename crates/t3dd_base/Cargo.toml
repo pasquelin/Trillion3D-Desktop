@@ -21,7 +21,7 @@ web-target = true
 # with it the bound of a wait of the tests (`TEST_WAIT_LIMIT`), as the profile `bridge-alloc`
 # builds tests without the debug assertions (the tests of `t3dd_gpu_metal` take that bound there);
 # every other aid stays under `cfg(any(test, all(feature = "test-support", debug_assertions)))`
-# (docs/regles/07-conventions-rust.md; docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md).
+# (docs/regles/07-conventions-rust.md; docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md `001-socle-du-moteur-et-reglages/amendements/067-les-aides-d-essai-du-socle-de-la-facade-et-de-l-hote.md` point 7).
 test-support = []
 
 # No dependency of the engine, and one third-party dependency: `quanta`, the source of

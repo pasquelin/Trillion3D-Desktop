@@ -1,5 +1,5 @@
 //! The pipelines of render and of compute under Metal (`009-gpu-lectures-gpu-vers-processeur-ex.md`
-//! §3.14
+//! §3.14; `010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (a); `010-carte-graphique/amendements/068-ce-que-gpu-l6-a-trouve-en-codant-les-pipelines-natifs.md`
 //! lines 2 and 3; spec `331-carte-graphique-metal-dessin-et-calcul` points 3 to 6): a package of
 //! shaders verified by the boundary, whose proof the layer's package carries; a pipeline made from
 //! its sealed artifacts by the compiler of Metal 4, or by the device under Metal 3, the permission
@@ -27,7 +27,7 @@ use crate::table::Native;
 
 /// For the tests: each pipeline asked of the realization, by its name, and the thread its creation
 /// ran on, so that a test sees that it ran on a worker of service, never on one of the image
-/// (`pipeline_is_made_off_the_workers_of_the_image`).
+/// (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (d), `pipeline_is_made_off_the_workers_of_the_image`).
 #[cfg(test)]
 pub(crate) static MADE_ON: Mutex<Vec<(t3dd_collections::NameId, Option<String>)>> =
     Mutex::new(Vec::new());
@@ -37,22 +37,36 @@ pub(crate) static MADE_ON: Mutex<Vec<(t3dd_collections::NameId, Option<String>)>
 pub(crate) enum PipelinePose {
     /// A pipeline of render: its state of depth, none for a pipeline that tests no depth, and the
     /// state of the rasterizer its fixed state gives.
-    Render {
-        /// The state of depth posed with it.
-        depth: Option<bridge::NativeSlot>,
-        /// The faces not drawn.
-        cull: bridge::CullFaces,
-        /// The winding of the front faces.
-        front: bridge::FrontWinding,
-        /// The bias of depth: the constant, the slope, the clamp.
-        bias: [f32; bridge::DEPTH_BIAS_VALUES],
-    },
+    Render(RenderPose),
     /// A pipeline of compute: its group of threads is the boundary's.
     Compute,
 }
 
-/// Fixed (structure): the comparisons of depth, the eight of [`CompareOp`].
-const COMPARISONS: usize = 8;
+/// How a pipeline of render is posed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct RenderPose {
+    /// The state of depth posed with it.
+    pub(crate) depth: Option<bridge::NativeSlot>,
+    /// The faces not drawn.
+    pub(crate) cull: bridge::CullFaces,
+    /// The winding of the front faces.
+    pub(crate) front: bridge::FrontWinding,
+    /// The bias of depth: the constant, the slope, the clamp.
+    pub(crate) bias: [f32; bridge::DEPTH_BIAS_VALUES],
+}
+
+/// Fixed (structure): the comparisons of depth, the eight of [`CompareOp`], each at its rank among
+/// the states of depth: written here, so that no rank follows the order the type is declared in.
+const COMPARISONS: [CompareOp; 8] = [
+    CompareOp::Never,
+    CompareOp::Less,
+    CompareOp::Equal,
+    CompareOp::LessEqual,
+    CompareOp::Greater,
+    CompareOp::NotEqual,
+    CompareOp::GreaterEqual,
+    CompareOp::Always,
+];
 
 /// Fixed (structure): the writes of a state of depth: written or not.
 const DEPTH_WRITES: usize = 2;
@@ -60,12 +74,14 @@ const DEPTH_WRITES: usize = 2;
 /// Fixed (structure): the states of depth a device makes at most: one per comparison, written or
 /// not. A state of stencil is never made before the lot `metal-gabarit-echantillons`. The boundary
 /// counts them with the pipelines: it is opened with this room more than `gpu.objects.max_pipelines`.
-pub(crate) const DEPTH_STATES: usize = COMPARISONS * DEPTH_WRITES;
+pub(crate) const DEPTH_STATES: usize = COMPARISONS.len() * DEPTH_WRITES;
 
-/// The rank of the state of depth of `op` and `write`: the rank of `op` in the order of
-/// [`CompareOp`], one of the [`COMPARISONS`], then whether it writes.
-fn depth_rank(op: CompareOp, write: bool) -> usize {
-    op as usize * DEPTH_WRITES + usize::from(write)
+/// The rank of the state of depth of `op` and `write`: the place of `op` in [`COMPARISONS`], then
+/// whether it writes; `None` for a comparison the table leaves out. Read at the creation of a
+/// pipeline alone.
+fn depth_rank(op: CompareOp, write: bool) -> Option<usize> {
+    let place = COMPARISONS.iter().position(|known| *known == op)?;
+    Some(place * DEPTH_WRITES + usize::from(write))
 }
 
 /// The states of depth of a device: made at the first pipeline that asks one, then shared by every
@@ -85,11 +101,12 @@ impl DepthStates {
         compare: CompareOp,
         write: bool,
     ) -> Result<bridge::NativeSlot, GpuError> {
-        let rank = depth_rank(compare, write);
         let mut made = self.made.locked();
-        let held = made.get_mut(rank).ok_or(GpuError::InvalidDescription {
-            reason: "a comparison of depth outside the eight",
-        })?;
+        let held = depth_rank(compare, write)
+            .and_then(|rank| made.get_mut(rank))
+            .ok_or(GpuError::InvalidDescription {
+                reason: "a comparison of depth outside the eight",
+            })?;
         if let Some(slot) = *held {
             return Ok(slot);
         }
@@ -192,7 +209,7 @@ fn unposed(desc: &PipelineDesc<'_>) -> Option<GpuError> {
 /// The pose of the rasterizer the fixed state of `desc` gives, and its state of depth.
 fn render_pose(desc: &PipelineDesc<'_>, depth: Option<bridge::NativeSlot>) -> PipelinePose {
     let raster = &desc.fixed.raster;
-    PipelinePose::Render {
+    PipelinePose::Render(RenderPose {
         depth,
         cull: match raster.cull {
             CullMode::None => bridge::CullFaces::None,
@@ -208,7 +225,7 @@ fn render_pose(desc: &PipelineDesc<'_>, depth: Option<bridge::NativeSlot>) -> Pi
             raster.bias.slope,
             raster.bias.clamp,
         ],
-    }
+    })
 }
 
 /// The constant of a bias of depth, a count of the smallest steps of depth, as Metal takes it: a
@@ -351,6 +368,35 @@ impl MetalDevice {
             }
             PipelineKind::Mesh { .. } => Err(blocked("mesh_pipeline")),
             PipelineKind::Tile { .. } => Err(blocked("tile_pipeline")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `each_comparison_has_its_own_rank` (spec `331-carte-graphique-metal-dessin-et-calcul`
+    /// point 5): the rank of each comparison, written or not, is fixed, and the sixteen ranks fill
+    /// the table of the states of depth, each once. Fault seen failing: the rank taken from the
+    /// order [`CompareOp`] is declared in (`op as usize`), two of its cases swapped.
+    #[test]
+    fn each_comparison_has_its_own_rank() {
+        for op in COMPARISONS {
+            // Without a wildcard: a comparison added to the type does not build until its rank is
+            // written here, beside the table that must hold it.
+            let place = match op {
+                CompareOp::Never => 0,
+                CompareOp::Less => 1,
+                CompareOp::Equal => 2,
+                CompareOp::LessEqual => 3,
+                CompareOp::Greater => 4,
+                CompareOp::NotEqual => 5,
+                CompareOp::GreaterEqual => 6,
+                CompareOp::Always => 7,
+            };
+            let ranks = [false, true].map(|write| depth_rank(op, write));
+            assert_eq!(ranks, [Some(2 * place), Some(2 * place + 1)], "{op:?}");
         }
     }
 }

@@ -1,5 +1,5 @@
 //! The words of the GPU layer, written once for the layer (`t3dd_gpu`) and for the boundaries
-//! under it (`t3dd_metal_bridge`): the kinds of memory, the
+//! under it (`t3dd_metal_bridge`) (`010-carte-graphique/amendements/067-les-mots-du-gpu-ecrits-une-fois-la-crate-t3dd-gpu-words.md`): the kinds of memory, the
 //! uses of a buffer and of a texture, the formats of a texture, the room a resource takes in a
 //! heap, what opening a region of the upload ring gave, what a batch is for and the axes of a count of groups, the logical queues,
 //! the stages, the accesses and the sorts of passes of a cut, the names of the paths, the colour

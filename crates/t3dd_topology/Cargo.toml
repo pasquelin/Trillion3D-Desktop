@@ -21,46 +21,46 @@ public-deps = ["t3dd_base"]
 
 [features]
 # The machines the tests of other crates are given (`CpuTopology::given_levels`,
-# `given_one_level`). Asked only by a
+# `given_one_level`; `005-ordonnanceur-de-taches/amendements/040-l-audit-du-code-de-t3dd-tasks-et-de-t3dd-topology.md` point 3). Asked only by a
 # `[dev-dependencies]`. Exception (1) of the rule of the aids of tests
 # (docs/regles/07-conventions-rust.md): under `cfg(any(test, feature = "test-support"))`
 # alone, because the tests of `t3dd_gpu_metal` call it under the profile `bridge-alloc`; the
-# cores of the machine given to the tests (`TEST_CORES`), under
+# cores of the machine given to the tests (`TEST_CORES`, `005-ordonnanceur-de-taches/amendements/080-les-curs-de-la-machine-donnee-aux-essais-ecrits-une-fois.md`), under
 # the two barriers of the rule, `cfg(any(test, all(feature = "test-support", debug_assertions)))`.
 test-support = []
 
 # Each lot of docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md adds the lines of the dependencies its code
-# starts to use, with their targets from §10 (DEC-234), and names in
+# starts to use, with their targets from §10 (DEC-234, `005-ordonnanceur-de-taches/amendements/002-ce-que-le-lot-l0-a-trouve.md`), and names in
 # `public-deps` those its interface shows. Lot L1: the foundation types, and the readings
 # of each system below, none of them seen through the interface. The foundation's types
-# and its noise rule (DEC-103); the logarithm of the cut of the
+# and its noise rule (DEC-103, `005-ordonnanceur-de-taches/amendements/003-ce-que-le-lot-l1-a-trouve.md`, point 9); the logarithm of the cut of the
 # durations from the engine's maths.
 [dependencies]
 t3dd_base = { path = "../t3dd_base" }
 t3dd_math = { path = "../t3dd_math" }
-# The readings of the system the foundation shares (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md):
+# The readings of the system the foundation shares (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md `005-ordonnanceur-de-taches/amendements/036-l-arret-de-l-ordonnanceur-et-le-registre-des-commandes.md` point 3):
 # the kernel keys of the levels of cores and their caches on the systems of Apple, and the
 # control groups of the process under Linux and Android, found as the memory finds them.
 t3dd_alloc = { path = "../t3dd_alloc" }
-# The set of bits a set of units rests on: one
+# The set of bits a set of units rests on (`005-ordonnanceur-de-taches/amendements/040-l-audit-du-code-de-t3dd-tasks-et-de-t3dd-topology.md` point 7): one
 # writing of a set of small numbers in the foundation; private to the crate.
 t3dd_collections = { path = "../t3dd_collections" }
 
 # The classes of threads posed through `gdt-cpus` (§3.4, §10), and under Windows the
-# processors, their kinds, their caches and their memory nodes (§3.3): only on
-# the three systems where the library acts; elsewhere it would only
+# processors, their kinds, their caches and their memory nodes (§3.3, `005-ordonnanceur-de-taches/amendements/003-ce-que-le-lot-l1-a-trouve.md`): only on
+# the three systems where the library acts (`005-ordonnanceur-de-taches/amendements/003-ce-que-le-lot-l1-a-trouve.md`, point 2); elsewhere it would only
 # answer "unsupported", which this crate says itself.
 [target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))'.dependencies]
 gdt-cpus = { workspace = true }
 
-# Every Apple system: the class of a thread read back, the low power mode and
+# Every Apple system (`005-ordonnanceur-de-taches/amendements/001-les-dependances-propres-a-macos-et-le-mode-d-economie.md`): the class of a thread read back, the low power mode and
 # the thermal state (`NSThread`, `NSProcessInfo`), each reading in its own pool of released
 # objects (`objc2::rc::autoreleasepool`).
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2 = { workspace = true }
 objc2-foundation = { workspace = true }
 
-# Linux and Android: the mask of the process
+# Linux and Android (`005-ordonnanceur-de-taches/amendements/003-ce-que-le-lot-l1-a-trouve.md`, points 3 and 4): the mask of the process
 # (`thread::sched_getaffinity` of the process's id) and, under Android, the class of a
 # thread posed and read back by its niceness (`thread::gettid`,
 # `process::setpriority_process`, `process::getpriority_process`).

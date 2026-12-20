@@ -148,7 +148,7 @@ pub(crate) fn linked_sets() -> Result<Vec<&'static SettingSetDecl>, String> {
 /// editor's and the controls', the editor's full screen (`system_ui.full_screen.*`, a set the editor
 /// passes and follows, which the host files under the first word of its domain), and `link`, whose
 /// entry point the editor opens itself on the values the host resolves and follows, and on its
-/// switch (`module.link.initial_state`). The settings of every other
+/// switch (`module.link.initial_state`, `001-socle-du-moteur-et-reglages/amendements/108-le-programme-lit-et-suit-les-reglages-d-un-module.md`). The settings of every other
 /// module are carried for their declarations alone (the world, the conductor, the scene, the
 /// modules declared and never run): a value written changes nothing yet, and their lines say so
 /// (the decision of the conductor of 2026-12-06, lot E2).
@@ -3229,7 +3229,8 @@ fn wide_digits(signed: bool, words: &str) -> Option<SettingValue> {
 }
 
 /// `line` shows the value the JSON `text` gives it, from the source `source`: whether it moved.
-/// A default is `default`, or `default, by its rule` when a rule derives it: never « modified ».
+/// A default is `default`, `default, by its rule` when a rule derives it, or `default, by the
+/// build` when the build compiled another value: never « modified ».
 fn show(line: &mut Line, text: &str, source: &str) -> bool {
     let value = value_of(line, text);
     let changed = source.split(',').next() != Some(DEFAULT_SOURCE);
@@ -4141,7 +4142,7 @@ mod tests {
     const TOO_LONG: usize = 1 << 20;
 
     /// The settings of `link` and its switch are put in force by the host of the editor (its entry
-    /// point opens on them): their lines never say a value changes nothing
+    /// point opens on them, `001-socle-du-moteur-et-reglages/amendements/108-le-programme-lit-et-suit-les-reglages-d-un-module.md`): their lines never say a value changes nothing
     /// yet; the switch of a module declared and never run still says it. Fault caught: the window
     /// telling the person that `module.link.initial_state` or `link.*` does nothing.
     #[test]
@@ -5272,6 +5273,33 @@ mod tests {
             ),
             Err(Refusal::Unfit),
             "no more boxes than a machine holds"
+        );
+    }
+
+    /// A setting the build fixes shows the value compiled, not its declared default, never
+    /// « modified », and its line is written at no level. The texts are off by default, and the
+    /// editor is built with them.
+    #[test]
+    fn a_setting_the_build_fixes_shows_the_value_compiled_as_its_default() {
+        use t3dd_engine::settings::build::ReflectSettings;
+        let mut turn = host_turn();
+        let (mut settings, mut link) = turn.settings();
+        assert!(
+            settings.serve_until(&mut link, |settings| {
+                settings
+                    .key(ReflectSettings::DESCRIPTIONS_NAME)
+                    .is_some_and(|key| settings.value(key).is_some())
+            }),
+            "the host gives the value"
+        );
+        let Some(key) = settings.key(ReflectSettings::DESCRIPTIONS_NAME) else {
+            panic!("the window has a line of the setting");
+        };
+        assert_eq!(settings.value(key), Some(&SettingValue::Bool(true)));
+        assert!(!settings.changed(key), "a value compiled is no change");
+        assert_eq!(
+            settings.greyed(key),
+            Some(crate::labels::Label::SetFixedByBuild)
         );
     }
 

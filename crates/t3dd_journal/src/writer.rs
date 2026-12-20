@@ -146,7 +146,7 @@ impl RingEntry {
     /// the budget has room for all of it, and leaves it to the thread. Says whether it did. The
     /// service alone calls it, in a drain: the thread makes nothing while it writes.
     pub(crate) fn complete(&self, missing: u32) -> bool {
-        if !reserve_whole(missing, settings::rings_max_bytes()) {
+        if !reserve_whole(&RINGS_BYTES, missing, settings::rings_max_bytes()) {
             return false;
         }
         let Some(more) = WritingEnd::of_bytes_reserved(missing, 0, self.thread()) else {
@@ -771,7 +771,7 @@ impl Drop for EndOfThread {
     /// thread wrote woke the loop already, when they marked its ring —, and an empty journal
     /// wakes nothing at rest. The ring and its bytes come back at the next drain that finds the
     /// ring empty, whatever wakes it, or before, empty, at the birth of a ring they would cut
-    /// down; a thread of a host
+    /// down (`001-socle-du-moteur-et-reglages/amendements/034-les-cinq-arrets-de-core-l7b-defaut-et-precision.md` point 13); a thread of a host
     /// stopped earlier, ending late, no longer wakes the host that runs now.
     fn drop(&mut self) {
         let untaken = {
@@ -818,16 +818,13 @@ impl ThreadWriter {
         };
         let least = settings::min_ring_records().min(wanted);
         let budget = settings::rings_max_bytes();
-        // Past the budget, the empty rings of ended threads come back first: their bytes cut no
-        // ring down for the life of its thread. Relaxed: a guess, the reservation counts.
-        if RINGS_BYTES
-            .load(Ordering::Relaxed)
-            .saturating_add(ring_bytes(wanted))
-            > budget
-        {
-            service::give_back_ended_rings();
-        }
-        let (records, past_budget) = reserve_ring(wanted, least, budget);
+        let (records, past_budget) = reserve_new_ring(
+            &RINGS_BYTES,
+            wanted,
+            least,
+            budget,
+            service::give_back_ended_rings,
+        );
         let thread = NEXT_THREAD
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
                 Some(next.saturating_add(1))
@@ -901,11 +898,46 @@ impl ThreadWriter {
     }
 }
 
+/// The count of the bytes of the rings: the engine's atomic, or the one of the model checker
+/// (`ring_budget_model`).
+trait RingsBytes {
+    /// Replaces the bytes used by what `next` makes of them, in one atomic step; leaves them when
+    /// it gives nothing. Returns the bytes used before, `Err` when they were left.
+    fn update(&self, next: impl FnMut(u64) -> Option<u64>) -> Result<u64, u64>;
+}
+
+impl RingsBytes for AtomicU64 {
+    fn update(&self, next: impl FnMut(u64) -> Option<u64>) -> Result<u64, u64> {
+        self.try_update(Ordering::Relaxed, Ordering::Relaxed, next)
+    }
+}
+
+/// Reserves the bytes of the ring of a thread being registered: the whole of it when `budget`
+/// has room. Only when it has none, `give_back` gives back the empty rings of ended threads,
+/// whose bytes must cut no ring down, and the ring is cut down to what remains, never under
+/// `least`. The lack of room is read by the reservation itself, never by a look before it: two
+/// threads that looked together would both see the room of one ring, and the second would be cut
+/// down without giving anything back. Returns the records of the ring, and whether it takes the
+/// rings past the budget.
+fn reserve_new_ring(
+    bytes: &impl RingsBytes,
+    wanted: u32,
+    least: u32,
+    budget: u64,
+    give_back: impl FnOnce(),
+) -> (u32, bool) {
+    if reserve_whole(bytes, wanted, budget) {
+        return (wanted, false);
+    }
+    give_back();
+    reserve_ring(bytes, wanted, least, budget)
+}
+
 /// Reserves the bytes of a ring of `records` records when the whole of it fits in `budget`. Says
 /// whether it did.
-fn reserve_whole(records: u32, budget: u64) -> bool {
-    RINGS_BYTES
-        .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+fn reserve_whole(bytes: &impl RingsBytes, records: u32, budget: u64) -> bool {
+    bytes
+        .update(|used| {
             used.checked_add(ring_bytes(records))
                 .filter(|&total| total <= budget)
         })
@@ -915,14 +947,12 @@ fn reserve_whole(records: u32, budget: u64) -> bool {
 /// Reserves the bytes of a ring of `wanted` records, cut down to what remains of `budget`,
 /// never under `least`. Returns the records of the ring, and whether it takes the rings past
 /// the budget.
-fn reserve_ring(wanted: u32, least: u32, budget: u64) -> (u32, bool) {
+fn reserve_ring(bytes: &impl RingsBytes, wanted: u32, least: u32, budget: u64) -> (u32, bool) {
     let records_for = |used: u64| {
         let room = budget.saturating_sub(used) / RECORD_BYTES_WIDE;
         t3dd_base::saturated_u32_of(room).clamp(least, wanted)
     };
-    let reserved = RINGS_BYTES.try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-        Some(used.saturating_add(ring_bytes(records_for(used))))
-    });
+    let reserved = bytes.update(|used| Some(used.saturating_add(ring_bytes(records_for(used)))));
     // The closure always gives a value: `Ok` holds the bytes used before this ring.
     let (Ok(used) | Err(used)) = reserved;
     let records = records_for(used);
@@ -1050,6 +1080,9 @@ fn publish(record: WriterRecord) {
 
 #[cfg(test)]
 mod idle_wake_model;
+
+#[cfg(test)]
+mod ring_budget_model;
 
 #[cfg(test)]
 mod tests {

@@ -60,8 +60,8 @@ pub(crate) struct TakenModule {
     pub only_in: OnlyIn,
 }
 
-/// The module a game declares in its own manifest:
-/// its code declares the game's types, systems and commands through it.
+/// The module a game declares in its own manifest (`001-socle-du-moteur-et-reglages/amendements/047-ce-que-la-facade-doit-aux-commandes-du-monde-le-module.md`,
+/// point 4): its code declares the game's types, systems and commands through it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GameModule {
     /// The module, read as a module of the engine is.
@@ -612,13 +612,14 @@ impl GameManifest {
     }
 
     /// Makes the feature `t3dd-test` turn on the option `descriptions` of each dependency of
-    /// the game that offers it, as `catalog` says (docs/design/core.md §3.2,
+    /// the game that offers it, as `catalog` says (docs/design/core.md §3.2, `001-socle-du-moteur-et-reglages/amendements/023-l-audit-tout-est-reglable-du-socle-et-du-projet.md`,
     /// point 16): `key/descriptions` for a dependency kept in every output,
     /// `key?/descriptions` for an optional one, which the feature then never turns on: a
     /// module keeps the outputs of its mark. The other form, which a change of mark leaves,
     /// goes. A dependency the workspace renames (`workspace = true`) is left to
     /// `project.module.generate`, which the commands that edit the manifest all call: it reads
-    /// its package from Cargo's description of the game.
+    /// its package from Cargo's description of the game (`001-socle-du-moteur-et-reglages/amendements/023-l-audit-tout-est-reglable-du-socle-et-du-projet.md`,
+    /// point 39 (a)).
     pub fn turn_on_descriptions(&mut self, catalog: &ModuleCatalog) -> Result<(), EngineError> {
         let entries = descriptions_wanted(&self.declared_dependencies(), catalog);
         self.write_descriptions(&entries)
@@ -715,7 +716,7 @@ pub(crate) struct DescriptionsEntry {
 /// The entries of the feature `t3dd-test` that turn on the option `descriptions` of each of
 /// `dependencies` that `catalog` says offers it, each once, in their order: the one rule
 /// that the edits of the manifest, `project.module.check` and `project.module.generate`
-/// follow.
+/// follow (`001-socle-du-moteur-et-reglages/amendements/023-l-audit-tout-est-reglable-du-socle-et-du-projet.md`, point 38 (b)).
 pub(crate) fn descriptions_wanted(
     dependencies: &[DeclaredDependency],
     catalog: &ModuleCatalog,

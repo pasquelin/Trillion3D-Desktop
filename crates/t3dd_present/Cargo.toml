@@ -12,7 +12,7 @@ publish.workspace = true
 chantier = "P2"
 couche = 2
 design = "docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md"
-# A module a project chooses (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md §3.3): a dedicated
+# A module a project chooses (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md §3.3, `010-carte-graphique/amendements/023-ce-que-gpu-metal-accords-a-trouve-la-borne-des-cases-d-image.md` line 1): a dedicated
 # server, which shows no image, takes it out.
 kind = "module"
 # t3dd_base through the instants and the images it counts; t3dd_frame through the output stage it
@@ -22,7 +22,7 @@ kind = "module"
 # graph. Its commands, their results and the state they read stay inside the crate.
 public-deps = ["t3dd_base", "t3dd_frame", "t3dd_gpu", "t3dd_platform", "t3dd_module", "t3dd_settings", "t3dd_reflect", "t3dd_tasks"]
 
-# The module "present" (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md §3.3). It owns the domain
+# The module "present" (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md §3.3, `010-carte-graphique/amendements/023-ce-que-gpu-metal-accords-a-trouve-la-borne-des-cases-d-image.md` line 1). It owns the domain
 # `present`. It requires `gpu`: it starts after it, stops before it, and a reload of `gpu` stops
 # and starts it again. It lives in the game and the editor, never on a dedicated server nor in a
 # tool. A new project takes it, switched on.
@@ -36,7 +36,7 @@ initial-state = { development = "on", shipped = "on" }
 # The account of the memory of the outputs (t3dd_alloc); the base types and the names (t3dd_base, t3dd_collections); the commands and the world of their
 # state (t3dd_command, t3dd_ecs); the stage and the board of the outputs (t3dd_frame); the
 # surface, the gate of the image and the nodes of the card (t3dd_gpu), and the crate of the
-# module `gpu`, the dependency `requires` asks;
+# module `gpu`, the dependency `requires` asks (`010-carte-graphique/amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md` line 28);
 # the contract of the modules (t3dd_module); the windows
 # (t3dd_platform); the settings `present.*` (t3dd_settings, t3dd_reflect); the nodes and the
 # threads (t3dd_tasks).
@@ -89,7 +89,7 @@ t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 # The window of the test of the view of winit (`tests/winit_child_view.rs`).
 winit = { workspace = true }
 # The harness of the two programs of tests of a window, without the standard one: their test runs
-# on the main thread (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`).
+# on the main thread (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` `010-carte-graphique/amendements/054-les-programmes-d-essai-sans-le-harnais-standard-lisent-leurs.md`).
 libtest-mimic = { workspace = true }
 
 # The realisation of Metal, for the test of the view of winit on the systems of Apple.

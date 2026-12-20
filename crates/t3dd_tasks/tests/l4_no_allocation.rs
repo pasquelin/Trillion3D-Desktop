@@ -8,7 +8,7 @@
 //! frame. One test in this program, so that no other test allocates while its window is open.
 //! The change of stage itself (the reset of the arenas by stage) is measured by the programs
 //! `l2_no_allocation` and `l3_no_allocation`. A third phase posts the steps of jobs a person
-//! waits for (test (k); amendment 51 point 12), blocking and not
+//! waits for (`005-ordonnanceur-de-taches/amendements/042-les-commandes-declarees-interactive-ont-leur-ouvrier.md`, test (k); amendment 51 point 12), blocking and not
 //! mixed, with tasks a person waits for (`TaskTraits::waited`), blocking and not: their post on
 //! the two shelves of the waited steps, their takes in turn, the wake of the waited worker, the
 //! count of their time against their budget and their return to the workers of service past it
@@ -162,7 +162,7 @@ const WAITED_WARM_ROUNDS_MOST: u64 = 1_000;
 /// and sleeps. The start waits for the workers of frame only: a worker of service that a loaded
 /// machine keeps off the cores is born later, and makes its ring of the journal and its arena
 /// then — off the frame, never inside a window. A waited worker sleeps apart: each phase that
-/// has one warms until it played.
+/// has one warms until it played (`005-ordonnanceur-de-taches/amendements/052-le-pret-de-priorite-de-l-arret-et-l-aide-de-qui-attend.md` point 13 (f)).
 fn started(config: &SchedulerConfig) -> Result<Scheduler, TaskError> {
     let scheduler = Scheduler::start(config, &one_level(4))?;
     let born = until(|| {
@@ -215,7 +215,7 @@ fn job_steps_allocate_nothing() {
 fn waited_steps() -> Result<usize, TaskError> {
     let mut config = SchedulerConfig::for_tests(1, 1);
     // Never `idle`: a busy system may keep that class off the cores, and the steps sent back
-    // run on the worker of service.
+    // run on the worker of service (`005-ordonnanceur-de-taches/amendements/047-les-essais-de-l-ouvrier-de-l-attente-les-ouvriers-de-service.md`).
     config.service_class = Some(ThreadClass::Economy);
     config.waited_workers = 1;
     config.waited_job_budget_ms = WAITED_BUDGET_MS;
@@ -373,8 +373,8 @@ fn steps_and_lanes() -> Result<usize, TaskError> {
             } else {
                 JobPriority::Normal
             };
-            // The second job of each round is indivisible: its steps go to their own shelf,
-            //which allocates nothing more.
+            // The second job of each round is indivisible: its steps go to their own shelf
+            // (`001-socle-du-moteur-et-reglages/amendements/086-les-choix-du-lot-core-travail-de-fond-une-etagere-reservee.md`), which allocates nothing more.
             handles.push(spawner.spawn_job(
                 job,
                 JobTraits {

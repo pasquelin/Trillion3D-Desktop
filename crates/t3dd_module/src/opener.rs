@@ -243,8 +243,8 @@ impl ModuleOpener {
     /// Attaches the calling thread, the main thread a module was given through the door of the
     /// main thread (`MainThreadDoor`), in the role `Main` at the class `class`: called by the loop
     /// of the module on that thread, once it runs there, never in a preparation, which never
-    /// touches the main thread (`presentation.md` §3.6).
-    ///The attachment lives with the value it returns, on that thread.
+    /// touches the main thread (`001-socle-du-moteur-et-reglages/amendements/044-la-remise-du-fil-principal-la-porte-le-fil-du-conducteur.md` point 10 (b); `presentation.md` §3.6,
+    /// `001-socle-du-moteur-et-reglages/amendements/021-la-conformite-de-reglages-l1.md`). The attachment lives with the value it returns, on that thread.
     ///
     /// # Errors
     ///
@@ -327,7 +327,7 @@ impl ModuleOpener {
         &self.opener
     }
 
-    /// Posts `work`, a work of the background of `traits`:
+    /// Posts `work`, a work of the background of `traits` (`001-socle-du-moteur-et-reglages/amendements/084-un-module-pose-un-travail-de-fond-en-boite-sa-fin-redemande.md`):
     /// the scheduler plays it off every image and off the service lot — an indivisible work
     /// (`JobTraits::indivisible`) never on a frame worker —, and its end comes back at node S3
     /// (`RunningModule::background_done`), its service asked as it ends. Anywhere out of a step:
@@ -428,8 +428,8 @@ impl ModuleOpener {
     }
 
     /// Cancels the work of the background of `ticket`, posted by the life of this handle, only
-    /// while it is at rest: no step of it ran nor runs.
-    /// True: the work never steps, and its end comes back `Cancelled` with what it was given.
+    /// while it is at rest: no step of it ran nor runs (`001-socle-du-moteur-et-reglages/amendements/098-annuler-un-travail-de-fond-seulement-s-il-est-au-repos-lire.md` point
+    /// 1). True: the work never steps, and its end comes back `Cancelled` with what it was given.
     /// False once a step began — it runs, or it ran and waits for its next one: the work goes to
     /// its end, and `cancel_background` is the way to stop it —, for any end, and for a ticket of
     /// another life. The first step and this cancel dispute one gate of the case by a

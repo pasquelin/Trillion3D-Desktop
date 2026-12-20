@@ -122,7 +122,7 @@ pub enum CoreOccupancy {
     /// It sleeps most of the time (the entry point, the conductor).
     Sleeping,
     /// It runs during the image, at the lowest priority, and yields to every worker: a helper of
-    /// preparation in play. Not counted among the
+    /// preparation in play (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 5 (c)). Not counted among the
     /// threads that occupy a core (`cpu.occupied_units`): the default `off` of the mode of play
     /// and the measure that turns a mode on hold it.
     Yielding,
@@ -180,7 +180,7 @@ pub struct DedicatedSpec {
     /// Its class; `None`: the setting of its role (`task.dedicated_class.*`). For a thread that
     /// works for a person who waits (`waited`), a floor only.
     pub class: Option<ThreadClass>,
-    /// Whether it works for a person who waits (amendment 57 of the
+    /// Whether it works for a person who waits (`010-carte-graphique/amendements/051-l-appareil-s-ouvre-sur-un-fil-a-lui-a-la-classe.md`, amendment 57 of the
     /// scheduler): it is then born at the highest of `task.waited_class`, of `class` when given,
     /// and of the class of the thread that makes it, that one taken at `critical` at most — a
     /// dedicated thread is never born real-time unless a setting chose it.
@@ -264,7 +264,7 @@ pub enum ThreadKind {
     /// The thread of the timekeeper, which sleeps until the deadline of the keeper of time and
     /// fires what is due then.
     Timekeeper,
-    /// A helper of preparation of a set: no worker, no
+    /// A helper of preparation of a set (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 4): no worker, no
     /// dedicated thread, not counted against `task.max_dedicated_threads`.
     Preparation(crate::preparation::HelperSet),
 }

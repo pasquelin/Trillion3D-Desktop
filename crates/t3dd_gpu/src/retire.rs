@@ -1141,8 +1141,8 @@ impl GpuDevice {
         ]
     }
 
-    /// Weighs the hold of the epochs a service point read:
-    /// its delay is `gpu.epoch.stall_ms` while a batch of an image is open, else
+    /// Weighs the hold of the epochs a service point read (`010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md`
+    /// line 2 (d)): its delay is `gpu.epoch.stall_ms` while a batch of an image is open, else
     /// `gpu.epoch.background_stall_ms`; held past it, an epoch never said is said once, and given
     /// back; held within it, the watcher asks the service at the instant it passes. A note without
     /// a hold changes nothing but the reading. No allocation, no lock.
@@ -1315,7 +1315,7 @@ impl GpuDevice {
         Err(refused)
     }
 
-    /// Gives the pipeline `id` back (`docs/design/gpu.md` §3.14): its slot
+    /// Gives the pipeline `id` back (`docs/design/gpu.md` §3.14, `010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md` line 2): its slot
     /// reads "released" at once, its generation advanced, so that every handle of before is
     /// `gpu.stale_handle`; its native object is given back by the queue of the retirements, after
     /// the last submission that may bind it, as a buffer is, never in the middle of an image, and

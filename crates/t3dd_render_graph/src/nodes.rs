@@ -1,6 +1,6 @@
 //! The graph of the image of an output (§3.5): the head of its owner, then the three nodes of this
 //! crate — the plan (exclusive), the recording (parallel), the gathering (exclusive) — then the
-//! nodes of the card in the order of (lend, encode, submit, take back), the
+//! nodes of the card in the order of `010-carte-graphique/amendements/046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image.md` (lend, encode, submit, take back), the
 //! node of the lock of the camera just before the submission, the notice just after.
 //!
 //! What the three nodes share lives in one `OutputImage`, made off the image with its form: the
@@ -115,7 +115,7 @@ pub struct OutputCounts {
     pub images_lost: AtomicU64,
     /// Tokens of another pass given to `bind`, answered by the neutral index.
     pub tokens_refused: AtomicU64,
-    /// Tapes the card refused to keep: recorded again at the next image.
+    /// Tapes the card refused to keep: the pass at fault, recorded again at the next image.
     pub keep_refused: AtomicU64,
     /// Passes without a stamp of their own, at the last image.
     pub without_stamp: AtomicU64,
@@ -128,6 +128,16 @@ impl OutputCounts {
     fn add(counter: &AtomicU64, value: u64) {
         counter.fetch_add(value, Ordering::Relaxed);
     }
+}
+
+/// A pass whose recording failed, whose tape the card refused, or which the list had no place
+/// for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PassFault {
+    /// The pass.
+    pub pass: NameKey,
+    /// Why: the code its recording gave, or the one of the card.
+    pub code: ErrorCode,
 }
 
 /// The tables of the exclusive nodes of an image: taken by the node that runs, put back as it
@@ -170,7 +180,11 @@ pub struct OutputImage {
     images_in_flight: u32,
     neutral: NeutralObjects,
     state: BoundedQueue<Box<ImageState>>,
-    tapes: BlockOutput<Option<CommandTape>>,
+    /// The tape each unit recorded, or why it has none; nothing when the device ends.
+    tapes: BlockOutput<Option<Result<CommandTape, ErrorCode>>>,
+    /// The first pass at fault since the last point of service, written by the gathering, taken
+    /// there.
+    fault: BoundedQueue<PassFault>,
     /// The positions of the passes to record at this image, and how many.
     units: Box<[AtomicU64]>,
     unit_count: AtomicU32,
@@ -334,6 +348,7 @@ impl OutputImage {
             neutral: parts.neutral,
             state,
             tapes: BlockOutput::with_capacity(units, || None),
+            fault: BoundedQueue::new(NonZeroUsize::MIN),
             units: (0..units).map(|_| AtomicU64::new(0)).collect(),
             unit_count: AtomicU32::new(0),
             words: (0..passes).map(|_| AtomicU64::new(0)).collect(),
@@ -440,7 +455,17 @@ impl OutputImage {
     /// The tape the unit `block` of this image recorded, taken out of its case.
     #[cfg(test)]
     pub(crate) fn take_tape(&self, block: u32) -> Option<CommandTape> {
-        self.tapes.write(block, Option::take).ok().flatten()
+        self.tapes
+            .write(block, Option::take)
+            .ok()
+            .flatten()
+            .and_then(Result::ok)
+    }
+
+    /// Loses the kept tapes the plan took back, before the gathering.
+    #[cfg(test)]
+    pub(crate) fn lose_taken_back(&self) {
+        let _ = self.with_state(|state| state.reused.fill_with(|| None));
     }
 
     /// The cuts the tape of the unit `block` of this image poses, read in place.
@@ -448,7 +473,8 @@ impl OutputImage {
     pub(crate) fn tape_cuts(&self, block: u32) -> Vec<t3dd_gpu::SyncCut> {
         self.tapes
             .write(block, |case| {
-                case.as_ref().map_or_else(Vec::new, |tape| {
+                let recorded = case.as_ref().and_then(|recorded| recorded.as_ref().ok());
+                recorded.map_or_else(Vec::new, |tape| {
                     tape.read()
                         .filter(|(opcode, _)| *opcode == t3dd_gpu::Opcode::Cuts)
                         .flat_map(|(_, words)| t3dd_gpu::read_cuts(words))
@@ -793,7 +819,7 @@ impl OutputImage {
             .get(usize::try_from(block).unwrap_or(usize::MAX))
             .map_or(u64::MAX, |word| word.load(Ordering::Relaxed));
         let (position, unit, units) = ImagePlan::unit_of(word);
-        let tape = device.and_then(|device| {
+        let tape = device.ok_or(crate::codes::DEVICE_ENDED).and_then(|device| {
             self.record_pass(
                 device,
                 facts,
@@ -802,20 +828,20 @@ impl OutputImage {
                 units,
             )
         });
-        if let (Some(tape), Some(words)) = (
+        if let (Ok(tape), Some(words)) = (
             tape.as_ref(),
             self.words
                 .get(usize::try_from(position).unwrap_or(usize::MAX)),
         ) {
             words.fetch_add(tape.words(), Ordering::Relaxed);
         }
-        let _ = self.tapes.write(block, |case| *case = tape);
+        let _ = self.tapes.write(block, |case| *case = Some(tape));
     }
 
     /// Records the unit `unit` of `units` of the pass at `position`: the cuts of its entry at
     /// its first unit, its code, the cuts of its exit at its last unit; a render pass cut into
     /// units suspended at the end of each unit but the last and resumed at the start of each but
-    /// the first. `None` when the card or the code refused.
+    /// the first. The fault of its code first, then the refusal of the card, when it failed.
     fn record_pass(
         &self,
         device: &GpuDevice,
@@ -823,11 +849,15 @@ impl OutputImage {
         position: usize,
         unit: u32,
         units: u32,
-    ) -> Option<CommandTape> {
-        let pass = self.form.pass_at(position)?;
+    ) -> Result<CommandTape, ErrorCode> {
+        let pass = self
+            .form
+            .pass_at(position)
+            .ok_or(crate::codes::PASS_UNBOUND)?;
         let case = self
             .bound
-            .case(position, ImagePlan::case_of(pass, &facts))?;
+            .case(position, ImagePlan::case_of(pass, &facts))
+            .ok_or(crate::codes::PASS_UNBOUND)?;
         let header = PassHeader {
             pass: t3dd_base::saturated_u32(position),
             queue: QueueRole::Main,
@@ -849,7 +879,7 @@ impl OutputImage {
             PassKind::Compute => device.begin_compute(&header),
             PassKind::Copy => device.begin_copy(&header),
         };
-        let mut recorder = recorder.ok()?;
+        let mut recorder = recorder.map_err(|error| error.code())?;
         if first {
             let taking_over = self
                 .taking_over_flag(pass, position, &facts)
@@ -905,8 +935,8 @@ impl OutputImage {
         if last {
             recorder.cuts(case.exit());
         }
-        let tape = recorder.finish().ok();
-        recorded.ok().and(tape)
+        let tape = recorder.finish().map_err(|error| error.code());
+        recorded.map_err(|fault| fault.code).and(tape)
     }
 
     /// The node of the gathering: the tapes in the order of submission, the kept ones at their
@@ -979,6 +1009,27 @@ impl OutputImage {
             .map_or(0, |words| words.load(Ordering::Relaxed))
     }
 
+    /// `held`, whether the list of the image held the tape of `pass`: a list full is a fault of the
+    /// pass, as a tape refused (`gpu.tape_full`; `gpu.tape.tapes_per_image` is the one to raise).
+    fn pushed(&self, pass: &FormPass, held: bool) -> bool {
+        if !held {
+            self.note_fault(pass.name, t3dd_gpu::codes::TAPE_FULL);
+        }
+        held
+    }
+
+    /// Counts the pass `pass` at fault, and notes why for the next point of service: the first
+    /// since the last one, the count says the others.
+    fn note_fault(&self, pass: NameKey, code: ErrorCode) {
+        OutputCounts::add(&self.counts.faults, 1);
+        let _ = self.fault.push(PassFault { pass, code });
+    }
+
+    /// The first pass at fault since the last call, taken at the point of service.
+    pub(crate) fn take_fault(&self) -> Option<PassFault> {
+        self.fault.pop()
+    }
+
     /// The gathering, its state held.
     fn gather_with(&self, state: &mut ImageState) -> ExclusiveOutcome {
         let Some(mut list) = self.slot.take_for_new_image() else {
@@ -1006,11 +1057,16 @@ impl OutputImage {
                 let place =
                     ImagePlan::kept_place(&self.form, position, &facts, unit).unwrap_or(u32::MAX);
                 let broken = state.broken.get(position).copied().unwrap_or(false);
+                // Why no tape comes: what its recording noted, or none where one was due.
+                let mut refused = crate::codes::PASS_UNBOUND;
                 let tape = if decision == Some(PassDecision::Record) {
                     let taken = self.tapes.write(block, Option::take).ok().flatten();
                     block += 1;
-                    taken.map(Gathered::Recorded)
+                    taken
+                        .and_then(|taken| taken.map_err(|code| refused = code).ok())
+                        .map(Gathered::Recorded)
                 } else {
+                    refused = crate::codes::KEPT_TAPE_MISSING;
                     state
                         .reused
                         .get_mut(usize::try_from(place).unwrap_or(usize::MAX))
@@ -1020,7 +1076,9 @@ impl OutputImage {
                 let Some(tape) = tape.filter(|_| !broken) else {
                     // A fault, or a pass that reads one: skipped with what reads it, recorded
                     // again at the next image.
-                    OutputCounts::add(&self.counts.faults, u64::from(!broken));
+                    if !broken {
+                        self.note_fault(pass.name, refused);
+                    }
                     state.plan.forget(&self.form, position);
                     if let Some(flag) = state.broken.get_mut(position) {
                         *flag = true;
@@ -1037,7 +1095,9 @@ impl OutputImage {
                     continue;
                 };
                 let pushed = match tape {
-                    Gathered::Kept(kept) => self.slot.push_kept(&mut list, place, kept).is_ok(),
+                    Gathered::Kept(kept) => {
+                        self.pushed(pass, self.slot.push_kept(&mut list, place, kept).is_ok())
+                    }
                     Gathered::Recorded(tape) => {
                         let reads_block = self
                             .read_blocks
@@ -1051,15 +1111,19 @@ impl OutputImage {
                             && !self.taking_over_at(pass, position, &facts);
                         if keeps {
                             match tape.keep() {
-                                Ok(kept) => self.slot.push_kept(&mut list, place, kept).is_ok(),
-                                Err(_) => {
+                                Ok(kept) => self.pushed(
+                                    pass,
+                                    self.slot.push_kept(&mut list, place, kept).is_ok(),
+                                ),
+                                Err(error) => {
                                     OutputCounts::add(&self.counts.keep_refused, 1);
+                                    self.note_fault(pass.name, error.code());
                                     state.plan.forget(&self.form, position);
                                     false
                                 }
                             }
                         } else {
-                            list.push(ImageTape::Recorded(tape)).is_ok()
+                            self.pushed(pass, list.push(ImageTape::Recorded(tape)).is_ok())
                         }
                     }
                 };

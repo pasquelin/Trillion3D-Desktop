@@ -158,7 +158,7 @@ pub(crate) struct BoardEntry {
     /// ended (`ModuleBoard::request_ends`) or by the publication of its state on; cleared by node
     /// S3 just before it takes them, and at the end of a life and the beginning of the next. Apart
     /// from its service: node S3 calls its `serve` after its ends only when one was handed or its
-    /// service was asked.
+    /// service was asked (`001-socle-du-moteur-et-reglages/amendements/086-les-choix-du-lot-core-travail-de-fond-une-etagere-reservee.md` point 8).
     ends: AtomicBool,
     /// What it misses while it waits blocked, a pair kept without a lock: the number of the
     /// interned name of the capability, plus one — 0 for none, or for a name the table of
@@ -177,9 +177,9 @@ pub(crate) struct BoardEntry {
     /// gap later (`module.service_min_gap_us`): written by the host, read by `module.status`.
     dues_in_past: AtomicU64,
     /// The targets its settings take effect at the reload of, and whether it said each reloaded
-    /// (`ModuleOpener::say_reloaded`).
+    /// (`ModuleOpener::say_reloaded`, `001-socle-du-moteur-et-reglages/amendements/050-un-module-dit-qu-une-de-ses-ressources-est-rechargee.md`).
     pub(crate) reloads: ReloadFlags,
-    /// The shelf of its works of the background, made at its
+    /// The shelf of its works of the background (`001-socle-du-moteur-et-reglages/amendements/084-un-module-pose-un-travail-de-fond-en-boite-sa-fin-redemande.md`), made at its
     /// first post and never again: a module that posts none pays an empty cell.
     pub(crate) background: OnceLock<BackgroundShelf>,
     /// Its hold and its watch of the window of loading (`007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md`).
@@ -408,7 +408,7 @@ impl BoardEntry {
     /// — whatever its cause: an installation, a stop refused, any later way — looks, after a
     /// barrier, at the ends of its works of the background, and raises the flag of its ends when
     /// one waits: facing a work that ends (its end pushed, a barrier, the state read), one of the two
-    /// sees the other. Every state on is
+    /// sees the other (`001-socle-du-moteur-et-reglages/amendements/084-un-module-pose-un-travail-de-fond-en-boite-sa-fin-redemande.md` point 5 (c)). Every state on is
     /// published at node S3, whose pass serves the flags raised after it: no wake here.
     pub(crate) fn publish(&self, byte: StateByte) {
         self.state.store(byte.byte(), Ordering::Release);
@@ -467,7 +467,8 @@ t3dd_base::define_flags! {
         /// Values of the settings of the scheduler wait to be applied.
         TASK_VALUES,
         /// A track was asked to be born or removed (`world.track.open`, `world.track.close`),
-        /// or a world being born was prepared: the lot of the main track carries it.
+        /// or a world being born was prepared: the lot of the main track carries it
+        /// (`001-socle-du-moteur-et-reglages/amendements/057-la-facade-fait-naitre-le-monde-d-une-piste-et-le-lache.md`).
         TRACKS,
     }
 }
@@ -517,7 +518,7 @@ pub(crate) struct HostCounts {
     /// the high half, and the lots it carried them over, in the low half: one word, written at
     /// each carry (`ModuleBoard::authority_carried`), so that a reader never mixes two carries.
     authority_carried: AtomicU64,
-    /// The works of the background the modules posted: those
+    /// The works of the background the modules posted (`001-socle-du-moteur-et-reglages/amendements/084-un-module-pose-un-travail-de-fond-en-boite-sa-fin-redemande.md`): those
     /// taken by the scheduler.
     pub(crate) background_posted: AtomicU64,
     /// The posts refused: past `module.background_per_module`, by the scheduler, or by a life
@@ -705,13 +706,13 @@ pub struct ModuleBoard {
     recipe_awaited: AtomicBool,
     /// The word of the recipe in its place (`ready_word`: its fill and its world; `READY_NONE`
     /// for none), and whether node S3 waits for that place, holding a recipe of another world
-    /// due: the facade that takes it wakes node S3.
+    /// due: the facade that takes it wakes node S3 (`001-socle-du-moteur-et-reglages/amendements/052-un-seul-circuit-de-recette-de-compilation-d-installation.md`).
     ready_world: AtomicU64,
     place_awaited: AtomicBool,
     pub(crate) counts: HostCounts,
     /// The distinct targets the settings of the modules take effect at the reload of, which
     /// node S3 reads the waits of, and whether a module said one reloaded since node S3 last
-    /// pushed them.
+    /// pushed them (`001-socle-du-moteur-et-reglages/amendements/050-un-module-dit-qu-une-de-ses-ressources-est-rechargee.md`).
     pub(crate) reload_targets: Box<[ReloadTarget]>,
     reloads_said: AtomicBool,
     /// The queue of the switches asked, which the host alone takes: none without a module
@@ -844,7 +845,7 @@ impl ModuleBoard {
     }
 
     /// Cancels the work of the background of `ticket` as `cancel_background` does, only while
-    /// it is at rest — no step of it ran nor runs:
+    /// it is at rest — no step of it ran nor runs (`001-socle-du-moteur-et-reglages/amendements/098-annuler-un-travail-de-fond-seulement-s-il-est-au-repos-lire.md` point 1):
     /// false once a step passed its gate.
     pub(crate) fn cancel_background_idle(
         &self,
@@ -871,8 +872,8 @@ impl ModuleBoard {
     }
 
     /// Ends the works of the background of every life of the module at `place` but its living
-    /// one, after the revocation of the life that ended and the emptying of the box of its facts:
-    ///each work of such a life cancelled in the
+    /// one, after the revocation of the life that ended and the emptying of the box of its facts
+    /// (`001-socle-du-moteur-et-reglages/amendements/084-un-module-pose-un-travail-de-fond-en-boite-sa-fin-redemande.md` point 6 (c)): each work of such a life cancelled in the
     /// scheduler by `opener`, then their ends waiting dropped caught, their cases given back.
     /// Never a wait: a case a list or a cancel holds is left — whether one was: the host tries
     /// again at its next pass, which covers every life left at once.
@@ -910,7 +911,7 @@ impl ModuleBoard {
     /// shelf dropped caught; an end pushed after, its pusher reads the flag after its own barrier
     /// and drops it (`BackgroundShelf::push_end_unless_closed`): what a work holds never stays on
     /// the board, even a handle that holds the board itself. The module is handed none of these
-    /// ends: no `background_done` after its host is gone.
+    /// ends: no `background_done` after its host is gone (`001-socle-du-moteur-et-reglages/amendements/086-les-choix-du-lot-core-travail-de-fond-une-etagere-reservee.md` point 5).
     pub(crate) fn close_background(&self) {
         self.background_closed.store(true, Ordering::SeqCst);
         let tasks = self.tasks.get();
@@ -1312,8 +1313,8 @@ impl ModuleBoard {
     /// the sets `settings` changed taken, so that no pass piles up, and noted to be told — every
     /// set, every field marked — at the first lot that lends the host; the waits for a new graph
     /// of steps the lot said, of any world or common, are noted apart: that lot compares each
-    /// world the host holds to its last graph built,
-    /// so that a set changed alone compiles no graph, and a wait of one world no graph of
+    /// world the host holds to its last graph built (`001-socle-du-moteur-et-reglages/amendements/052-un-seul-circuit-de-recette-de-compilation-d-installation.md` point
+    /// 4), so that a set changed alone compiles no graph, and a wait of one world no graph of
     /// another. A few atomic writes, off the steady state: a fault of the facade.
     pub(crate) fn take_missed(&self, settings: Option<&mut SettingsService>) {
         let counts = &self.counts;
@@ -1971,7 +1972,7 @@ fn depots_of(entries: &[BoardEntry]) -> Box<[Depot]> {
 
 impl ModuleBoard {
     /// Opens a window of loading of `kind`, for `reason`, which the journal says (core decision
-    /// 090
+    /// 090, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/088-la-fenetre-de-chargement-de-la-facade-toolruns-et-programs.md`
     /// point 2 (a)): its number. Every module that watches or holds the window is woken, and so is
     /// the service point of the host, which says the window open. From any thread; a few atomic
     /// operations and a walk of the modules present.
@@ -2499,7 +2500,7 @@ mod tests {
     /// A wait for a new graph of steps said by a lot of the main track that came without the
     /// host is noted missed, of the main world or of another: the first lot that lends the host
     /// compares each world it holds to its last graph built, so that only a world whose graph
-    /// changes is compiled again.
+    /// changes is compiled again (`001-socle-du-moteur-et-reglages/amendements/052-un-seul-circuit-de-recette-de-compilation-d-installation.md` point 4).
     #[test]
     fn a_missed_wait_of_any_world_is_noted() -> Outcome {
         use t3dd_ecs::AuthorityCheck;
@@ -2573,7 +2574,7 @@ mod tests {
 
     /// A value of a module that begins to wait for one of its targets, said by a lot of the main
     /// track that came without the host, is noted missed, to be told from the registry at the
-    /// first lot that lends the host; a lot
+    /// first lot that lends the host (`001-socle-du-moteur-et-reglages/amendements/050-un-module-dit-qu-une-de-ses-ressources-est-rechargee.md` point 5 (c)); a lot
     /// that says no such wait notes nothing. Fault seen failing: `take_missed` that reads the
     /// waits for a new graph of steps only.
     #[test]
@@ -2834,7 +2835,7 @@ mod tests {
 
     /// The facade that took a recipe empties the place only while it still names that recipe:
     /// a newer recipe node S3 posted between the take and the emptying keeps its place, so that
-    /// it is compiled. Node S3 waiting for the place
+    /// it is compiled (`001-socle-du-moteur-et-reglages/amendements/052-un-seul-circuit-de-recette-de-compilation-d-installation.md` point 3). Node S3 waiting for the place
     /// is woken. Before, the place was said empty whatever it held, and the newer recipe was
     /// replaced as if of another world, never compiled.
     #[test]
@@ -2859,7 +2860,7 @@ mod tests {
     }
 
     /// A bit raised while the host is lent wakes nobody; the same, once the host is back and
-    /// the word taken, wakes.
+    /// the word taken, wakes (`001-socle-du-moteur-et-reglages/amendements/034-les-cinq-arrets-de-core-l7b-defaut-et-precision.md` point 2).
     #[test]
     fn a_raise_while_lent_wakes_nobody() {
         let board = counted_board();
@@ -2895,7 +2896,7 @@ mod tests {
     }
 
     /// A deferred bit left up (`RECIPE_READY`) keeps no wake from coming: the compilation that
-    /// ends wakes.
+    /// ends wakes (`001-socle-du-moteur-et-reglages/amendements/034-les-cinq-arrets-de-core-l7b-defaut-et-precision.md` point 3 (b)).
     #[test]
     fn a_deferred_bit_never_swallows_a_wake() {
         let board = counted_board();
@@ -2917,7 +2918,8 @@ mod tests {
     }
 
     /// The removals asked are taken once each, by a walk of the places of the table only, and
-    /// only when one was asked since the last take; a removal stays asked until it ends.
+    /// only when one was asked since the last take; a removal stays asked until it ends
+    /// (`001-socle-du-moteur-et-reglages/amendements/057-la-facade-fait-naitre-le-monde-d-une-piste-et-le-lache.md`).
     #[test]
     fn removals_asked_are_taken_once_within_the_places() {
         let board = counted_board();

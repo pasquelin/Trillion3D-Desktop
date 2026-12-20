@@ -283,6 +283,11 @@ mod set {
         pub skipped: u64,
         /// Passes at fault, skipped with their group.
         pub faults: u64,
+        /// The last pass at fault noted since the output opened; empty without one.
+        pub last_fault_pass: String,
+        /// Why it was at fault, its error code: what its recording gave, or the refusal of the card
+        /// (`gpu.tape_full`); empty without one.
+        pub last_fault_code: String,
         /// Images lost.
         pub images_lost: u64,
         /// Tokens refused.
@@ -335,6 +340,12 @@ mod set {
             compilations_stale: facts.compilations_stale,
             compilations_let_go: facts.compilations_let_go,
             last_compile_us: facts.last_compile_ns / t3dd_base::NS_PER_US,
+            last_fault_pass: facts
+                .last_fault
+                .map_or_else(String::new, |fault| fault.pass.as_str().to_owned()),
+            last_fault_code: facts
+                .last_fault
+                .map_or_else(String::new, |fault| fault.code.as_str().to_owned()),
             ..ImageCountsEntry::default()
         });
         if let Some(image) = image {
@@ -1576,10 +1587,11 @@ mod set {
     #[event_topic(name = "render_graph.compile_failed")]
     pub(crate) type CompileFailed;
 
-    /// Passes of an output were skipped since the last point of service.
+    /// Passes of an output were skipped, or at fault, since the last point of service.
     ///
-    /// Its words: the output (its slot, its generation), then the passes skipped: one event that
-    /// counts, never one per image.
+    /// Its words: the output (its slot, its generation), then the passes skipped, then the passes
+    /// at fault: one event that counts, never one per image. `render_graph.stats.read` says the
+    /// last pass at fault and why, by name.
     #[event_topic(name = "render_graph.pass_skipped")]
     pub(crate) type PassSkipped;
 

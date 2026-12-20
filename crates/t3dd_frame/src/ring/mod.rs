@@ -31,14 +31,14 @@
 
 use std::collections::VecDeque;
 
-use t3dd_alloc::MemoryAccount;
+use t3dd_alloc::{FrameBuffer, MemoryAccount};
 use t3dd_base::{TickIndex, TrackId};
 
 use crate::clock::{RealAnchor, SimClock};
 use crate::conductor::{count_out_of_range, wide};
 use crate::publish::{
-    FamilyShape, KeptLanes, PublishCursor, PublishReserves, PublishedSteps, Reserved, SegmentEnds,
-    SlotPublication, SlotSettings, TrimShare,
+    FamilyShape, GoneLanes, KeptLanes, PublishCursor, PublishReserves, PublishedSteps, Reserved,
+    SegmentEnds, SlotPublication, SlotSettings, TransformRecord, TrimShare,
 };
 use crate::settings::FramePipelineSettings;
 use crate::track::FrameError;
@@ -207,6 +207,11 @@ impl FrameSlot {
     /// so that a lot of the shape before grows none; below, it gives back down to that share of
     /// its room, at 0 everything.
     pub fn release_capacity_keeping(&mut self, keep_permille: u32) -> usize {
+        self.release_into(keep_permille, &mut GoneLanes::default())
+    }
+
+    /// `release_capacity_keeping`, the buffers given up left in `gone` rather than freed here.
+    fn release_into(&mut self, keep_permille: u32, gone: &mut GoneLanes) -> usize {
         let whole = t3dd_base::PERMILLE_U32;
         let share = match self.trimmed_at {
             None if self.steps.is_empty() && keep_permille >= whole => return 0,
@@ -224,7 +229,7 @@ impl FrameSlot {
         self.trimmed_at = Some(keep_permille);
         self.steps.clear();
         self.last_changed = None;
-        self.publication.release_capacity_keeping(share)
+        self.publication.release_capacity_keeping(share, gone)
     }
 
     /// The trim of the slot at the lot of service when the track's publication keeps its lanes
@@ -240,19 +245,20 @@ impl FrameSlot {
     /// is `release_capacity_keeping`'s for every family, and what the lanes of a family the
     /// reserve brings kept is what the reserve comes down to. A second trim at a share as high,
     /// or a slot without a step at the whole share, gives nothing and keeps nothing. The bytes
-    /// given back, and what each family the reserve brings keeps.
+    /// given back, the buffers given up left in `gone`, and what each family the reserve brings keeps.
     pub(crate) fn trim_measured(
         &mut self,
         keep_permille: u32,
         reserved: Reserved,
+        gone: &mut GoneLanes,
     ) -> (usize, Option<KeptLanes>, Option<KeptLanes>) {
         if self.trimmed_at.is_some() || self.steps.is_empty() {
             let had = (
-                self.publication.transforms().has_lanes(),
-                self.publication.sets().has_lanes(),
+                self.publication.transforms().family().has_lanes(),
+                self.publication.sets().family().has_lanes(),
             );
             let trimmed_before = self.trimmed_at;
-            let given = self.release_capacity_keeping(keep_permille);
+            let given = self.release_into(keep_permille, gone);
             if self.trimmed_at == trimmed_before {
                 // Nothing applied: a second trim at a share as high, or the whole share.
                 return (given, None, None);
@@ -262,8 +268,14 @@ impl FrameSlot {
                 kept_permille: trimmed_before.unwrap_or(t3dd_base::PERMILLE_U32),
             };
             let kept = (
-                self.publication.transforms_mut().kept_room(had.0, share),
-                self.publication.sets_mut().kept_room(had.1, share),
+                self.publication
+                    .transforms_mut()
+                    .family_mut()
+                    .kept_room(had.0, share),
+                self.publication
+                    .sets_mut()
+                    .family_mut()
+                    .kept_room(had.1, share),
             );
             return (
                 given,
@@ -283,13 +295,19 @@ impl FrameSlot {
         let needed = (
             self.publication
                 .transforms_mut()
+                .family_mut()
                 .needed(width(transforms), share),
-            self.publication.sets_mut().needed(width(sets), share),
+            self.publication
+                .sets_mut()
+                .family_mut()
+                .needed(width(sets), share),
         );
         self.trimmed_at = Some(keep_permille);
         self.steps.clear();
         self.last_changed = None;
-        let given = self.publication.release_unreserved_keeping(share, reserved);
+        let given = self
+            .publication
+            .release_unreserved_keeping(share, reserved, gone);
         (
             given,
             reserved.transforms.then_some(needed.0),
@@ -397,6 +415,51 @@ impl RingOrder {
     }
 }
 
+/// The backlogs a ring of `slots` slots ordered by `order` may hold at once, each as deep as a
+/// slot holds steps (`max_pending_ticks`). Without a stage, one: a slot is free again as soon as it
+/// is published. When every stage must show every step, two: the steps that wait for them, every
+/// slot together, never pass one backlog (`FrameRing::pending_ticks`), and the last of them reads
+/// one more. With a stage that may skip, whose slots wait uncounted, every slot may hold one.
+#[inline]
+fn deep_backlogs(slots: usize, order: RingOrder) -> usize {
+    /// Fixed (structure): the backlog that waits, and the one the last stage reads.
+    const WAITING_AND_READ: usize = 2;
+    if order.stages == 0 {
+        1
+    } else if order.kept == order.stages {
+        WAITING_AND_READ.min(slots)
+    } else {
+        slots
+    }
+}
+
+/// Makes in `ahead` the spares of `added` backlogs more, shaped as `like` says, with room in its
+/// vector for every spare of a ring of `slots` slots that may hold `backlogs` backlogs. Off the
+/// image, when a stage is added; nothing before a step marked the reserve.
+fn make_ahead(
+    ahead: &mut Vec<FrameBuffer<TransformRecord>>,
+    like: Option<(FamilyShape, MemoryAccount)>,
+    (added, backlogs, slots): (usize, usize, usize),
+) {
+    let Some((shape, account)) = like else {
+        return;
+    };
+    let kept = ahead
+        .len()
+        .saturating_add(added.saturating_mul(shape.spare));
+    let all = FamilyShape {
+        lanes: shape
+            .spare
+            .saturating_mul(backlogs)
+            .saturating_add(shape.kept.saturating_mul(slots))
+            .saturating_add(kept),
+        kept,
+        ..shape
+    };
+    // Spares of an older room are raised, never brought down.
+    all.give_to(ahead, account, &mut Vec::new());
+}
+
 /// A published slot and the rank in the ring of the output stage it waits for.
 #[derive(Debug)]
 struct Waiting {
@@ -452,6 +515,28 @@ pub struct FrameRing {
     /// What the slots past the first `born_from` were made with, all of them.
     born: BornLanes,
     born_from: usize,
+    /// The spares of the backlogs a stage added lets the ring hold, made with it off the image
+    /// (`grow_to`), by family, until the next lot gives them to its reserve
+    /// (`PublishReserves::follow_ring`); and the backlogs spares were made for, which follow what
+    /// its reserve covers at each launch (`note_backlogs`).
+    ahead: AheadLanes,
+    backlogs: usize,
+}
+
+/// Spares made ahead for the placements, then for the display sets.
+#[derive(Default)]
+pub(crate) struct AheadLanes(
+    pub(crate) Vec<FrameBuffer<TransformRecord>>,
+    pub(crate) Vec<FrameBuffer<TransformRecord>>,
+);
+
+impl core::fmt::Debug for AheadLanes {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_tuple("AheadLanes")
+            .field(&self.0.len())
+            .field(&self.1.len())
+            .finish()
+    }
 }
 
 /// What the two families of lanes of a slot added to a ring are made with: the placements, then
@@ -494,6 +579,7 @@ impl FrameRing {
         if wide(capacity) < u64::from(*steps.start()) {
             return Err(too_few_steps(capacity));
         }
+        let backlogs = deep_backlogs(slots, order);
         Ok(Self {
             track,
             free: (0..slots)
@@ -518,6 +604,8 @@ impl FrameRing {
             like: BornLanes::default(),
             born: BornLanes::default(),
             born_from: 0,
+            ahead: AheadLanes::default(),
+            backlogs,
         })
     }
 
@@ -535,6 +623,32 @@ impl FrameRing {
         }
         let shape = |born: Option<(FamilyShape, MemoryAccount)>| born.map(|(shape, _)| shape);
         (shape(self.born.0), shape(self.born.1))
+    }
+
+    /// The backlogs its slots may hold at once, each as deep as a slot holds steps: what the
+    /// publication keeps spares for (`deep_backlogs`).
+    #[inline]
+    pub(crate) fn deep_backlogs(&self) -> usize {
+        deep_backlogs(self.slots, self.order)
+    }
+
+    /// The spares made with the last stage added, by family, which the next lot takes.
+    #[inline]
+    pub(crate) fn ahead_mut(&mut self) -> &mut AheadLanes {
+        &mut self.ahead
+    }
+
+    /// Notes the backlogs the reserve of the publication covers: what a stage added next makes
+    /// spares past (`grow_to`).
+    #[inline]
+    pub(crate) fn note_backlogs(&mut self, backlogs: usize) {
+        self.backlogs = backlogs;
+    }
+
+    /// The free slots, whose idle lanes the launch of a lot takes back.
+    #[inline]
+    pub(crate) fn free_mut(&mut self) -> &mut [FrameSlot] {
+        &mut self.free
     }
 
     /// The order of the stages its slots pass through.
@@ -567,6 +681,21 @@ impl FrameRing {
         self.out.reserve(self.slots.saturating_sub(self.out.len()));
         self.lent
             .reserve(self.slots.saturating_sub(self.lent.len()));
+        let backlogs = self.deep_backlogs();
+        if backlogs > self.backlogs {
+            let added = backlogs - self.backlogs;
+            self.backlogs = backlogs;
+            make_ahead(
+                &mut self.ahead.0,
+                self.like.0,
+                (added, backlogs, self.slots),
+            );
+            make_ahead(
+                &mut self.ahead.1,
+                self.like.1,
+                (added, backlogs, self.slots),
+            );
+        }
     }
 
     /// Passes the slots through the stages of `order` from now on, when a stage is added, off
@@ -713,6 +842,9 @@ impl FrameRing {
     /// added since the last lot of steps too. No allocation, no memory given back here.
     pub(crate) fn lend_free(&mut self, into: &mut Vec<FrameSlot>, reserves: &mut PublishReserves) {
         reserves.follow_ring(self);
+        // The trim brings the spares down to the backlogs of the ring (`LaneReserve::begin_trim`):
+        // a stage added again after it makes its own once more.
+        self.backlogs = self.deep_backlogs();
         self.lent_count = self.free.len();
         self.lent.append(&mut self.free);
         core::mem::swap(&mut self.lent, into);
@@ -878,8 +1010,8 @@ impl FrameRing {
     #[inline]
     pub fn publish(&mut self, mut slot: FrameSlot, news_only: &[bool]) {
         let publication = slot.publication();
-        if let Some(like) = publication.transforms().born_as() {
-            self.like = (Some(like), publication.sets().born_as());
+        if let Some(like) = publication.transforms().family().born_as() {
+            self.like = (Some(like), publication.sets().family().born_as());
         }
         if self.order.stages == 0 || slot.ticks() == 0 {
             Self::count(&mut self.pending_ticks, &mut slot, false);
@@ -1480,6 +1612,20 @@ mod tests {
     /// The phase master, then a stage that must show every step.
     const KEPT: RingOrder = RingOrder::new(2, 2);
 
+    /// The backlogs the reserve of the publication covers: one without a stage; the one that waits
+    /// and the one read when every stage shows every step; one per slot when a stage may skip.
+    #[test]
+    fn the_backlogs_a_ring_may_hold_follow_its_stages() {
+        assert_eq!(ring_of(5, RingOrder::new(0, 0)).deep_backlogs(), 1);
+        assert_eq!(ring_of(5, ONE).deep_backlogs(), 2);
+        assert_eq!(ring_of(5, KEPT).deep_backlogs(), 2);
+        assert_eq!(ring_of(5, SKIPPING).deep_backlogs(), 5);
+        let mut ring = ring_of(3, ONE);
+        ring.reorder(SKIPPING, &[0]);
+        ring.grow_to(4);
+        assert_eq!(ring.deep_backlogs(), 4);
+    }
+
     /// A lot of `ticks` steps from `first` published in `ring`.
     fn publish_lot(ring: &mut FrameRing, first: u64, ticks: u32) {
         let Some(mut slot) = ring.take_for_steps(TickIndex(first)) else {
@@ -1796,6 +1942,7 @@ mod tests {
             lanes: 4,
             kept: 1,
             room: 64,
+            spare: 0,
         };
         let mut ring = ring_of(3, ONE);
         ring.grow_to(4);

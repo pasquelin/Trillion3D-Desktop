@@ -13,17 +13,17 @@ chantier = "P1"
 couche = 5
 design = "docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md"
 # A crate of the tool `t3dd`, of the editor and of the tooling, never in a game: a game launches
-# no provider of commands (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md).
+# no provider of commands (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md, `001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md`, point 2).
 kind = "tool"
 # t3dd_command is public: the transport implements its `ProviderTransport`, and the one way to
-# make a provider served by it gives a `ProviderDecl` from a `ServiceWaker`.
-# `t3dd_base` is public under the option `runs`: `ToolRunId` is a handle of its own over
+# make a provider served by it gives a `ProviderDecl` from a `ServiceWaker` (`001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md`,
+# point 4). `t3dd_base` is public under the option `runs`: `ToolRunId` is a handle of its own over
 # a raw handle of the foundation (`007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md`, point 8). Without an option, no dependency is
 # public.
 public-deps = ["t3dd_base", "t3dd_command"]
 
 [features]
-# The transport itself: the launch, the tree, the reading of the error
+# The transport itself (`001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md`, point 3): the launch, the tree, the reading of the error
 # stream and the surface of point 4. Without an option, the wait without reaping (Unix) and the
 # search of a program in the path alone, which `xtask` takes: neither the federation of
 # `t3dd_command` nor, under Windows, `process-wrap`.
@@ -56,7 +56,7 @@ t3dd_base = { path = "../t3dd_base", optional = true }
 # without the federation.
 t3dd_command = { path = "../t3dd_command", optional = true }
 # The journal says, once per call, a line of the error stream longer than the longest event line,
-# and, under Windows, a reading thread left; and, once, the
+# and, under Windows, a reading thread left (`001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md`, points 6 and 8); and, once, the
 # one-shot launches that fall back to a thread per launch (`007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md`, point 8 (f)).
 t3dd_journal = { path = "../t3dd_journal", optional = true }
 
@@ -75,7 +75,7 @@ signal-hook = { workspace = true, optional = true }
 # be reaped by the system (option `runs`).
 t3dd_unix_signal_disposition = { path = "../t3dd_unix_signal_disposition", optional = true }
 
-# The job object that stops the whole tree of a call, and of a one-shot
+# The job object that stops the whole tree of a call (`001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md`, point 15), and of a one-shot
 # launch through its options `tokio1` (option `runs`).
 [target.'cfg(windows)'.dependencies]
 process-wrap = { workspace = true, features = ["std", "job-object", "kill-on-drop"], optional = true }
@@ -85,7 +85,7 @@ process-wrap = { workspace = true, features = ["std", "job-object", "kill-on-dro
 tokio = { workspace = true, optional = true }
 
 [dev-dependencies]
-# A real registry, its answers read by `KeptAnswers`.
+# A real registry, its answers read by `KeptAnswers` (`001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md`, point 16).
 t3dd_command = { path = "../t3dd_command", features = ["federation", "test-support"] }
 # The allocator that counts (`reading_a_line_allocates_nothing`).
 t3dd_alloc = { path = "../t3dd_alloc", features = ["counting"] }

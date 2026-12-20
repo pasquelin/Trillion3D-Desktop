@@ -20,7 +20,7 @@ use crate::tape::format::{
 use crate::tape::recorder::CommandTape;
 
 /// Fixed (format): the bytes of one record of the arguments of a draw, four words.
-const STRIDE: u32 = 16;
+const STRIDE: u32 = t3dd_base::saturated_u32_of(DRAW_ARGS_BYTES);
 /// Fixed (format): the records the buffer of the arguments holds.
 const RECORDS: u32 = 4;
 /// Fixed (format): the most draws the batch reads.
@@ -187,7 +187,7 @@ const CUT_SHORT: u64 = DRAW_ARGS_BYTES - size_of::<u32>() as u64;
 /// without the use `INDIRECT`.
 const REFUSED_DRAWS: u32 = 3;
 
-/// `one_indirect_draw_reads_its_arguments` (spec
+/// `one_indirect_draw_reads_its_arguments` (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (b); spec
 /// `331-carte-graphique-metal-dessin-et-calcul` point 13): the arguments of two draws uploaded and
 /// copied into a buffer of the use `INDIRECT`, then, after a cut, a render pass that poses the
 /// pipeline of the triangle of the sealed test shaders and draws each by `draw_one_indirect`, in

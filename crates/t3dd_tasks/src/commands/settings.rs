@@ -1,4 +1,4 @@
-//! The settings `task.*` (`docs/design/ordonnanceur.md` §9, « Réglages », and
+//! The settings `task.*` (`docs/design/ordonnanceur.md` §9, « Réglages », and `005-ordonnanceur-de-taches/amendements/005-ce-que-l-ecriture-de-l2-a-trouve.md`
 //! point 3, 7 point 1, 16 point 5, 21 point 15, 24 point 14): declared by the derivation of
 //! `t3dd_settings`, one set per domain of names (`task`, `task.throttle`, `task.service`…),
 //! since a name of setting is the domain of its set followed by the name of its field.
@@ -7,7 +7,7 @@
 //! the facts it declares, written here once: the rules of the numbers of workers are those of
 //! `t3dd_topology` (`plan_workers`, `placement_rule`, `level_ratio_rule`…), fed with a
 //! topology made of the facts. The scheduler resolves the same rules on the topology it reads
-//! itself: the facade passes it an author's value, never the value of a
+//! itself (`005-ordonnanceur-de-taches/amendements/005-ce-que-l-ecriture-de-l2-a-trouve.md` point 6): the facade passes it an author's value, never the value of a
 //! rule, through `TaskSettingSets::apply_to`.
 
 use core::ops::RangeInclusive;
@@ -21,13 +21,13 @@ use t3dd_settings::fact_names::{
     CPU_ALLOWED_UNITS, CPU_LEVEL_RATIO, CPU_LEVELS, CPU_OCCUPIED_UNITS, CPU_QUOTA, HOST_KIND, OS,
 };
 use t3dd_settings::{
-    CombinationError, FactView, FieldIndex, SettingSetDecl, SettingSetValue, SettingType,
+    CombinationError, CpuLevel, FactView, FieldIndex, SettingSetDecl, SettingSetValue, SettingType,
     SettingValue, Settings, SettingsBuilder, SettingsError,
 };
 use t3dd_topology::{
     CpuTopology, LevelDescription, LevelLabel, Placement, SystemKind, ThermalLevel, ThreadClass,
-    TopologyDescription, WorkerPlan, WorkerRules, level_ratio_rule, placement_rule, plan_workers,
-    release_factor_rule, throttle_factor_rule,
+    TopologyDescription, UnitDescription, UnitSet, WorkerPlan, WorkerRules, level_ratio_rule,
+    placement_rule, plan_workers, release_factor_rule, throttle_factor_rule,
 };
 
 use crate::graph::{GraphConfig, MOST_GRAPHS, PanicPolicy};
@@ -39,7 +39,8 @@ use crate::participant::{
 };
 use crate::preparation::{GuardConfig, InPlayMode, PreparationConfig};
 use crate::sleep::{
-    SPIN_CLOCK_READ_EVERY_DEFAULT, SPIN_CLOCK_READ_EVERY_LEAST, SPIN_CLOCK_READ_EVERY_MOST,
+    SPIN_CLOCK_READ_EVERY, SPIN_CLOCK_READ_EVERY_DEFAULT, SPIN_CLOCK_READ_EVERY_LEAST,
+    SPIN_CLOCK_READ_EVERY_MOST,
 };
 use crate::timer::TimerConfig;
 
@@ -48,33 +49,66 @@ pub const TASK_MODULE: t3dd_base::ModuleName = t3dd_base::ModuleName("task");
 
 // ----- the facts the rules read ------------------------------------------------------------
 
-/// The topology the facts describe: each level with the units the process may use on it, one
-/// thread per core, no capacity (the fact does not carry it), the count of units allowed and
-/// the share of processor time. `None` when the facts give no level.
+/// The machine the levels `levels` of `cpu.levels` describe: each level with the units the
+/// process may use on it, on the cores that hold them (`CpuLevel::cores_in_use`; one thread per
+/// core where the level does not say), and no capacity (the fact does not carry it); the line and
+/// the page as given. The one reading of these levels, for the rules of the settings and for the
+/// scheduler a person starts on them. `None` when they have more units than a machine numbers.
+pub fn machine_of_levels(
+    levels: &[CpuLevel],
+    line_bytes: u32,
+    page_bytes: u32,
+) -> Option<TopologyDescription> {
+    // The units are listed one by one: a mask may leave a core with fewer units than the others.
+    let mut units: Vec<UnitDescription> = Vec::new();
+    let mut allowed = UnitSet::new();
+    let mut first_core = 0_u32;
+    let mut described = Vec::with_capacity(levels.len());
+    for (rank, level) in levels.iter().enumerate() {
+        let rank = u8::try_from(rank).ok()?;
+        let open = level.units_in_use();
+        let cores = level.cores_in_use();
+        // A level closed to the process stays a level of the machine: one unit stands for it,
+        // never allowed.
+        let spread = cores.max(1);
+        for unit in 0..open.max(1) {
+            let os_id = u16::try_from(units.len()).ok()?;
+            units.push(UnitDescription {
+                os_id,
+                level: rank,
+                core: first_core.saturating_add(unit % spread),
+                memory_node: 0,
+            });
+            if unit < open {
+                allowed.insert(os_id);
+            }
+        }
+        first_core = first_core.saturating_add(spread);
+        let threads = level.threads_per_core.max(1);
+        described.push(LevelDescription {
+            label: LevelLabel::from_system_name(level.name.as_str()),
+            capacity: None,
+            cores: t3dd_base::saturated_u16_of_u32(cores),
+            cores_max: t3dd_base::saturated_u16_of_u32(level.max.div_ceil(threads).max(cores)),
+            threads_per_core: t3dd_base::saturated_u8_of_u32(threads),
+            cores_per_l2: t3dd_base::saturated_u16_of_u32(level.cores_per_l2),
+            l1d_bytes: t3dd_base::saturated_u32_of(level.l1d_bytes),
+            l2_bytes: level.l2_bytes,
+        });
+    }
+    let mut description = TopologyDescription::of_levels(described, line_bytes, page_bytes);
+    description.units = units;
+    description.allowed = Some(allowed);
+    description.hardware_threads_told = levels.iter().all(|level| level.threads_per_core > 0);
+    Some(description)
+}
+
+/// The topology the facts describe: its levels (`machine_of_levels`), the count of units allowed
+/// and the share of processor time. `None` when the facts give no level the process may use.
 fn topology_of_facts(view: &FactView<'_>) -> Option<CpuTopology> {
     let levels = view.levels(CPU_LEVELS);
-    if levels.is_empty() {
-        return None;
-    }
-    let described = levels
-        .iter()
-        .map(|level| {
-            let max = t3dd_base::saturated_u16_of_u32(level.max);
-            LevelDescription {
-                label: LevelLabel::from_system_name(level.name.as_str()),
-                capacity: None,
-                cores: t3dd_base::saturated_u16_of_u32(level.units_in_use()),
-                cores_max: max,
-                threads_per_core: 1,
-                cores_per_l2: t3dd_base::saturated_u16_of_u32(level.cores_per_l2),
-                l1d_bytes: t3dd_base::saturated_u32_of(level.l1d_bytes),
-                l2_bytes: level.l2_bytes,
-            }
-        })
-        .collect();
-    // The line and the page are not read by the rules: a description needs them, zero says
-    // « not given ».
-    let mut description = TopologyDescription::of_levels(described, 0, 0);
+    // The line and the page are not read by the rules: zero says « not given ».
+    let mut description = machine_of_levels(levels, 0, 0)?;
     description.units_bound = view
         .unsigned(CPU_ALLOWED_UNITS)
         .and_then(|units| u32::try_from(units).ok());
@@ -83,9 +117,9 @@ fn topology_of_facts(view: &FactView<'_>) -> Option<CpuTopology> {
         .filter(|share| *share > 0.0 && *share < 1.0)
         .map(|share| {
             // Summed without overflow, whatever a fact given by hand says.
-            let units = levels
-                .iter()
-                .fold(0_u32, |units, level| units.saturating_add(level.available));
+            let units = levels.iter().fold(0_u32, |units, level| {
+                units.saturating_add(level.units_in_use())
+            });
             super::quota_of(f64::from(units) * share)
         });
     CpuTopology::from_description(&description).ok()
@@ -235,8 +269,8 @@ fn service_retained<'p>(view: &FactView<'_>, plan: impl FnOnce() -> &'p WorkerPl
         .unwrap_or_else(|| service_workers_within(plan().service))
 }
 
-/// The frame workers the rule of §3.3 gives, `frame`, within the range of `task.frame_workers`,
-///and within the most places of participant less `service`, the
+/// The frame workers the rule of §3.3 gives, `frame`, within the range of `task.frame_workers`
+/// (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 19 (c)), and within the most places of participant less `service`, the
 /// service workers retained — the author's or the rule's (`service_workers_within`): past the
 /// most places, the frame family yields and the service keeps its count, so that the frame
 /// workers derived always hold beside the service within the places, and a service count
@@ -266,14 +300,16 @@ fn service_workers_rule(view: &FactView<'_>) -> SettingValue {
 }
 
 /// The service workers the rule of §3.3 gives, `service`, within the range of
-/// `task.service_workers`: the registry and the scheduler read it here.
+/// `task.service_workers`: the registry and the scheduler read it here (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md`
+/// point 22 (a)).
 pub(crate) fn service_workers_within(service: u32) -> u32 {
     let range = TaskSettings::SERVICE_WORKERS_RANGE;
     service.clamp(*range.start(), *range.end())
 }
 
 /// The blocking tasks the rule of §3.3 gives, `blocking`, within the range of
-/// `task.service.max_blocking`: the registry and the scheduler read it here.
+/// `task.service.max_blocking`: the registry and the scheduler read it here (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md`
+/// point 22 (a)).
 pub(crate) fn blocking_within(blocking: u32) -> u32 {
     let range = TaskServiceSettings::MAX_BLOCKING_RANGE;
     blocking.clamp(*range.start(), *range.end())
@@ -287,7 +323,7 @@ fn blocking_rule(view: &FactView<'_>) -> SettingValue {
 
 /// `task.max_participants`: the participants possible, the sum of the most units of the
 /// levels, and at least one more than the frame workers resolved — the author's or the
-/// rule's —, the range of `task.frame_workers`, and the workers of
+/// rule's —, the range of `task.frame_workers` (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 19 (d)), and the workers of
 /// the two families (point 22 (g)). The plan of the workers, which allocates, is made once at
 /// most, and only for a count the view does not give.
 fn participants_max_rule(view: &FactView<'_>) -> SettingValue {
@@ -332,7 +368,7 @@ fn reserve_of(
 }
 
 /// Fixed (structure): the places of participant kept for the thread of the timekeeper, out of
-/// the count of `task.attached_participants_max`: one thread, one place.
+/// the count of `task.attached_participants_max` (`005-ordonnanceur-de-taches/amendements/038-le-gardien-du-temps-sur-un-fil-a-lui.md`): one thread, one place.
 pub(crate) const TIMEKEEPER_PLACES: u32 = 1;
 
 /// Fixed (structure): the places of participant kept for the conductor's thread, out of the
@@ -347,7 +383,7 @@ pub const KEPT_PLACES: u32 = CONDUCTOR_PLAYER_PLACES + TIMEKEEPER_PLACES;
 
 /// The participants the reserves count: `task.max_participants` resolved,
 /// `task.attached_participants_max` and the places kept (the conductor's player, the
-/// timekeeper), the count of the scheduler. The registry and the
+/// timekeeper), the count of the scheduler (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 20 (b)). The registry and the
 /// scheduler read it here.
 pub(crate) fn reserve_participants(max_participants: u32, attached: u32) -> u32 {
     max_participants
@@ -384,7 +420,7 @@ fn per_participant(
 }
 
 /// The rule of `task.global_queue_slots` and of `task.boxed_task_slots`
-/// (`task.global_queue_slots.*`).
+/// (`task.global_queue_slots.*`, `005-ordonnanceur-de-taches/amendements/005-ce-que-l-ecriture-de-l2-a-trouve.md` point 3).
 fn global_rule_of(view: &FactView<'_>) -> ReserveRule {
     reserve_of(
         view,
@@ -423,7 +459,7 @@ fn fixed_slots_rule(view: &FactView<'_>) -> SettingValue {
     per_participant(view, rule, TaskSettings::FIXED_TASK_SLOTS_RANGE)
 }
 
-/// `task.job_slots`.
+/// `task.job_slots` (`005-ordonnanceur-de-taches/amendements/021-le-branchement-de-l4-voies-minuteurs-travaux-de-fond-sur-l2.md` point 15).
 fn job_slots_rule(view: &FactView<'_>) -> SettingValue {
     let rule = reserve_of(
         view,
@@ -448,7 +484,8 @@ pub fn service_class_rule(system: SystemKind, levels: u32) -> ThreadClass {
 /// image, on every system — nothing then bounds the wait of a task of service, and no speed of
 /// image is to keep —; for a host that plays images, `idle` under macOS, where the measure read it,
 /// `economy` elsewhere (designed, not measured). The class posed is this one lifted to
-/// `service_class_floor_of_system`:
+/// `service_class_floor_of_system`
+/// (`005-ordonnanceur-de-taches/amendements/064-un-plancher-pour-la-classe-des-ouvriers-de-service-sous.md`):
 /// at least `economy` under the systems of Apple until the floor is lowered.
 pub fn service_class_of_host(system: SystemKind, levels: u32, plays_images: bool) -> ThreadClass {
     let elsewhere = if levels <= 1 {
@@ -461,7 +498,7 @@ pub fn service_class_of_host(system: SystemKind, levels: u32, plays_images: bool
     awaited_class(system, elsewhere).class()
 }
 
-/// The lowest class of the service family on `system`:
+/// The lowest class of the service family on `system` (`005-ordonnanceur-de-taches/amendements/064-un-plancher-pour-la-classe-des-ouvriers-de-service-sous.md`):
 /// `economy` under the systems of Apple, for every kind of host — their lowest class, the
 /// quality of service `background`, stays mostly on the efficiency cores, where the workers of
 /// service waited at least 600 s (the bound of the test) for a core on a loaded machine, and the
@@ -1261,7 +1298,7 @@ fn task_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 /// Which setting `task.*` acts in place of the value of `field` (REG-14,
 /// `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`): `task.service_class_floor` for a
 /// `task.service_class` below it, which the scheduler lifts to the floor (`lifted_to_floor`,
-/// the one rule); nothing for any other field, nor for a class at or above its
+/// the one rule, `005-ordonnanceur-de-taches/amendements/064-un-plancher-pour-la-classe-des-ouvriers-de-service-sous.md`); nothing for any other field, nor for a class at or above its
 /// floor.
 fn task_outweighs(set: &dyn SettingSetValue, field: FieldIndex) -> Option<FieldIndex> {
     let (class, floor) = (
@@ -1292,7 +1329,7 @@ pub(crate) fn local_queue_valid(slots: Option<u64>) -> Result<(), CombinationErr
 }
 
 /// `task.frame_workers` ≤ `task.max_participants` − 1: the range §9 declares for
-/// `task.frame_workers`.
+/// `task.frame_workers` (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 15 (c)).
 pub(crate) fn frame_workers_valid(
     frame: Option<u64>,
     participants: Option<u64>,
@@ -1312,7 +1349,8 @@ pub(crate) fn frame_workers_valid(
 }
 
 /// `task.frame_workers` + `task.service_workers` ≤ `task.max_participants`: the workers take
-/// places of participant, which nothing raises past what is written.
+/// places of participant, which nothing raises past what is written (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point
+/// 22 (g)).
 pub(crate) fn workers_valid(
     frame: Option<u64>,
     service: Option<u64>,
@@ -1334,7 +1372,7 @@ pub(crate) fn workers_valid(
 }
 
 /// The settings of the domain `task.rule`: the values of the rule of the numbers of workers
-/// (§3.3), which the derived defaults of the numbers read and the
+/// (§3.3, `005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 4), which the derived defaults of the numbers read and the
 /// scheduler applies on the topology it reads. Read at start.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "task.rule_settings", version = 1, default)]
@@ -1426,9 +1464,9 @@ pub const JOB_SLOTS_LEAST: u32 = 16;
 pub const JOB_SLOTS_MOST: u32 = 65_536;
 
 /// The most places of participant the settings admit: the most participants, or the workers
-/// past them, the places of the most waited workers,
+/// past them, the places of the most waited workers (`005-ordonnanceur-de-taches/amendements/046-l-ouvrier-de-l-attente-tel-que-le-lot-15-l-ecrit.md` point 1),
 /// the places of the helpers of preparation — two sets of the most of
-/// `task.preparation.max_helpers` —, the attached threads and
+/// `task.preparation.max_helpers` (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md`) —, the attached threads and
 /// the two places kept (`KEPT_PLACES`): that of the conductor's player and that of the
 /// timekeeper. What names a place in a word holds it.
 pub(crate) const MOST_PARTICIPANT_PLACES: u64 = {
@@ -1449,8 +1487,8 @@ pub(crate) const MOST_PARTICIPANT_PLACES: u64 = {
         + KEPT_PLACES as u64
 };
 
-/// The settings of the domain `task.job_slots`: the rule of the places of the jobs in steps.
-///Read at start.
+/// The settings of the domain `task.job_slots`: the rule of the places of the jobs in steps
+/// (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 4). Read at start.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "task.job_slots_settings", version = 1, default)]
 #[settings(domain = "task.job_slots", group = none)]
@@ -1484,7 +1522,7 @@ impl TaskJobSlotsSettings {
 }
 
 /// The settings of the domain `task.global_queue_slots`: the rule of the places of a global
-/// queue and of the boxed tasks. Read at start.
+/// queue and of the boxed tasks (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 4). Read at start.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "task.global_queue_slots_settings", version = 1, default)]
 #[settings(domain = "task.global_queue_slots", group = none)]
@@ -1518,7 +1556,7 @@ impl TaskGlobalQueueSlotsSettings {
 }
 
 /// The settings of the domain `task.fixed_task_slots`: the rule of the reserve of the tasks
-/// of fixed payload. Read at start.
+/// of fixed payload (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 4). Read at start.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "task.fixed_task_slots_settings", version = 1, default)]
 #[settings(domain = "task.fixed_task_slots", group = none)]
@@ -1551,8 +1589,8 @@ impl TaskFixedTaskSlotsSettings {
     }
 }
 
-/// The settings of the domain `task.noise`: the factors of the rule of the noise (DEC-103)
-///that the measure of the ratio of the levels
+/// The settings of the domain `task.noise`: the factors of the rule of the noise (DEC-103,
+/// `001-socle-du-moteur-et-reglages/amendements/023-l-audit-tout-est-reglable-du-socle-et-du-projet.md` point 8) that the measure of the ratio of the levels
 /// reads while it runs; their defaults are the constants of `t3dd_base::noise`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "task.noise_settings", version = 1, default)]
@@ -1584,7 +1622,8 @@ impl TaskNoiseSettings {
     }
 }
 
-/// The settings of the domain `task.spin`: the spinning before sleep, a setting of the build.
+/// The settings of the domain `task.spin`: the spinning before sleep, a setting of the build
+/// (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 6).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "task.spin_settings", version = 1, default)]
 #[settings(domain = "task.spin", group = none)]
@@ -1596,7 +1635,8 @@ pub struct TaskSpinSettings {
     #[setting(default = SPIN_CLOCK_READ_EVERY_DEFAULT, machine = none,
               origin = "reasoning: a read of the clock every few tens of turns costs nothing beside them and keeps the spinning within a few turns of its end",
               writer = author,
-              takes_effect = build(reason = "the period is a constant of the loop of the spinning"))]
+              takes_effect = build(value = u64::from(SPIN_CLOCK_READ_EVERY),
+                                   reason = "the period is a constant of the loop of the spinning"))]
     pub clock_read_every: u64,
 }
 
@@ -1907,7 +1947,7 @@ fn perf_hint_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 
 /// The fill that wakes the owner of the session of the performance hint: one place of its
 /// queue at least. The product is read after the tolerance of the rounding of the engine
-/// (`t3dd_base::noise::whole_of`, the one `whole_rounded_up` shares
+/// (`t3dd_base::noise::whole_of`, the one `whole_rounded_up` shares, `005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point
 /// 19 (e)): a part of exactly one place in reals, 1/49 of 49 places, is one place, as the
 /// engine takes it.
 pub(crate) fn wake_fill_valid(
@@ -2067,12 +2107,13 @@ pub struct TaskThrottleSettings {
     #[setting(default = t3dd_topology::PROBE_PIECES_DEFAULT, machine = none,
               origin = "reasoning: the pieces of the bench of the probe, so that the durations of the engine and of the bench compare",
               writer = author,
-              takes_effect = build(reason = "the pieces are a constant of the loop of the probe"))]
+              takes_effect = build(value = u64::from(t3dd_topology::PROBE_PIECES),
+                                   reason = "the pieces are a constant of the loop of the probe"))]
     pub probe_pieces: u64,
 }
 
 // The most pieces of a run of the probe a build admits read the clock once per step at most
-// on the shortest length `task.throttle.probe_iterations` admits.
+// on the shortest length `task.throttle.probe_iterations` admits (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 19 (h)).
 const _: () = assert!(
     t3dd_topology::PROBE_PIECES_MOST
         <= *TaskThrottleSettings::PROBE_ITERATIONS_RANGE.start() as u64
@@ -2099,7 +2140,7 @@ pub struct TaskThreadsSettings {
 /// bound of `task.preparation.helpers` too.
 pub const PREPARATION_HELPERS_MOST: u32 = 4096;
 
-/// `P` on the facts: the hardware threads permitted,
+/// `P` on the facts (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 4 (a)): the hardware threads permitted,
 /// bounded by the quota rounded down; the least machine when the facts tell nothing.
 fn hardware_threads_of_facts(view: &FactView<'_>) -> u32 {
     topology_of_facts(view)
@@ -2110,7 +2151,7 @@ fn hardware_threads_of_facts(view: &FactView<'_>) -> u32 {
 }
 
 /// `task.preparation.helpers`: the rule of the screen of loading, `P − s`, at least one from two
-/// hardware threads.
+/// hardware threads (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 4 (c)).
 fn preparation_helpers_rule(view: &FactView<'_>) -> SettingValue {
     let hardware = hardware_threads_of_facts(view);
     let plan = plan_of_facts(view);
@@ -2163,7 +2204,7 @@ impl PreparationClass {
 pub enum InPlayClass {
     /// The lowest priority the system lets pose without `unsafe`: `SCHED_IDLE` under Linux and
     /// Android, the class `idle` under macOS and Windows, the lowest of the normal policy under
-    /// iOS and iPadOS.
+    /// iOS and iPadOS (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 4 ter).
     #[default]
     Lowest,
     /// The class `idle`.
@@ -2187,7 +2228,7 @@ impl InPlayClass {
 /// default under Linux and macOS.
 pub const PREPARATION_STACK_DECLARED: u64 = 8 * MIB;
 /// Setting default (task.preparation.creation_bytes): 2 GiB, what a thread of compilation may use
-/// at most.
+/// at most (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 6 (a)).
 pub const CREATION_BYTES_DECLARED: u64 = 2 * GIB;
 /// Setting default (task.preparation.creation_floor_bytes): 256 MiB.
 pub const CREATION_FLOOR_DECLARED: u64 = 256 * MIB;
@@ -2199,7 +2240,7 @@ pub const CREATION_BYTES_LEAST: u64 = 16 * MIB;
 pub const CREATION_BYTES_MOST: u64 = 16 * GIB;
 
 /// The settings of the domain `task.preparation`: the window of preparation, its helpers, the
-/// bound of memory and the guard of the image. Each takes
+/// bound of memory and the guard of the image (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 7). Each takes
 /// effect at the next window but where it says otherwise.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "task.preparation_settings", version = 1, default)]
@@ -2376,7 +2417,7 @@ pub struct TaskPreparationSettings {
 const IN_PLAY_CLASS_REASON: &str =
     "the helpers of play never take a class above the helpers of the screen of loading";
 
-/// The class of play never above the class of the screen of loading:
+/// The class of play never above the class of the screen of loading (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 4 (b)):
 /// the rule of the classes asked written once, for the set and for the scheduler.
 pub(crate) fn in_play_class_valid(
     loading: Option<ThreadClass>,
@@ -2417,7 +2458,7 @@ const CREATION_FLOOR_REASON: &str =
     "the floor of the cost of a creation never passes its prudent cost";
 
 /// `task.preparation.creation_floor_bytes` never past `task.preparation.creation_bytes`: the
-/// measure lowers the estimate between the two. A value absent is not judged.
+/// measure lowers the estimate between the two (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md` point 13). A value absent is not judged.
 pub(crate) fn creation_floor_valid(
     floor: Option<u64>,
     cost: Option<u64>,
@@ -2494,7 +2535,7 @@ pub(crate) fn calibration_runs_valid(runs: Option<u64>) -> Result<(), Combinatio
 /// The lengths of the loop of the probe a calibration chooses among: the least no longer
 /// than the most. The registry gives both from the one setting `task.throttle.probe_iterations`
 /// (one length, or its whole range), which never breaks this; a configuration written by
-/// hand holds two values, judged here.
+/// hand holds two values, judged here (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 22).
 pub(crate) fn iterations_valid(least: u32, most: u32) -> Result<(), CombinationError> {
     if least > most {
         return Err(CombinationError {
@@ -2553,7 +2594,8 @@ pub struct TaskTopologySettings {
 pub const REREAD_INTERVAL_LEAST_MS: u64 = 500;
 
 /// The refusal of a shorter interval of rereading, with the range it admits, the number read
-/// from `REREAD_INTERVAL_LEAST_MS` when this compiles: the text never copies it (REG-6).
+/// from `REREAD_INTERVAL_LEAST_MS` when this compiles: the text never copies it (REG-6,
+/// `005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 22 (b)).
 const REREAD_INTERVAL_REASON: &str = {
     match core::str::from_utf8(&REREAD_REASON_BYTES) {
         Ok(reason) => reason,
@@ -2807,7 +2849,7 @@ impl OtherDomains {
 }
 
 impl TaskSettingSets {
-    /// Writes the settings `task.*` into `config` (§9): a setting whose
+    /// Writes the settings `task.*` into `config` (§9, `005-ordonnanceur-de-taches/amendements/005-ce-que-l-ecriture-de-l2-a-trouve.md` point 6): a setting whose
     /// default is a rule of the machine reaches the scheduler only when `authored(name)` says
     /// a source other than the declared default gave it — the scheduler resolves the rule
     /// itself, on the topology it reads, otherwise. `task.service_class` reaches it as the
@@ -2881,7 +2923,8 @@ impl TaskSettingSets {
             waited_workers: task.waited_workers,
             waited_class: task.waited_class.class(),
             waited_job_budget_ms: task.waited_job_budget_ms,
-            // The class the registry resolved, authored or not, lifted to its floor.
+            // The class the registry resolved, authored or not, lifted to its floor
+            // (`005-ordonnanceur-de-taches/amendements/064-un-plancher-pour-la-classe-des-ouvriers-de-service-sous.md`).
             service_class: Some(lifted_to_floor(
                 task.service_class.class(),
                 task.service_class_floor.class(),
@@ -2962,7 +3005,7 @@ impl TaskSettingSets {
         }
     }
 
-    /// The window of preparation.
+    /// The window of preparation (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 7).
     fn preparation_config(&self, authored: &dyn Fn(&str) -> bool) -> PreparationConfig {
         let preparation = &self.preparation;
         PreparationConfig {
@@ -3085,7 +3128,7 @@ impl TaskSettingSets {
 
 #[cfg(test)]
 mod tests {
-    use t3dd_settings::{CpuLevel, FactSet, FactValue};
+    use t3dd_settings::{FactSet, FactValue};
 
     use super::*;
 
@@ -3097,6 +3140,8 @@ mod tests {
             l1d_bytes: 0,
             l2_bytes: 0,
             cores_per_l2: 0,
+            threads_per_core: 0,
+            available_cores: 0,
             frame_workers: 0,
         }
     }
@@ -3105,6 +3150,77 @@ mod tests {
         FactSet::new()
             .with(CPU_LEVELS, FactValue::Levels(levels.into_boxed_slice()))
             .with(OS, FactValue::Text(os.into()))
+    }
+
+    /// The two settings of the build say the constants the loops were built with, whatever the
+    /// defaults. Fault seen failing, on a build at `T3DD_TASK_SPIN_CLOCK_READ_EVERY=most` and
+    /// `T3DD_TASK_THROTTLE_PROBE_PIECES=most`: they said the defaults. The step `build-settings`
+    /// of `tools/check.sh` plays it at the first; the default build compiles the defaults, and
+    /// `a_setting_of_the_build_answers_the_value_compiled` of `t3dd_settings` proves there that a
+    /// setting of the build shows its value compiled.
+    #[test]
+    fn the_settings_of_the_build_say_the_constants_compiled() {
+        let spin = TaskSpinSettings::default().clock_read_every;
+        assert_eq!(spin, u64::from(SPIN_CLOCK_READ_EVERY));
+        let pieces = TaskThrottleSettings::default().probe_pieces;
+        assert_eq!(pieces, u64::from(t3dd_topology::PROBE_PIECES));
+    }
+
+    /// The cores permitted and the units of each level of the machine `levels` describe.
+    fn cores_and_units(levels: Vec<CpuLevel>) -> Vec<(u16, u16)> {
+        let facts = facts(levels, "linux");
+        let Some(topology) = topology_of_facts(&FactView::of_facts(&facts, READS)) else {
+            panic!("these levels describe a machine");
+        };
+        topology
+            .levels()
+            .iter()
+            .map(|level| (level.cores_permitted, level.units_permitted))
+            .collect()
+    }
+
+    /// Levels described by hand count their cores, each by its own threads per core, and the
+    /// rule of the workers counts those cores. Fault seen failing: every unit was a core, eight
+    /// cores of two threads giving the workers of sixteen cores.
+    #[test]
+    fn levels_given_count_their_cores_by_their_threads() {
+        let of = |name, available, max, threads_per_core| CpuLevel {
+            threads_per_core,
+            ..level(name, available, max)
+        };
+        assert_eq!(cores_and_units(vec![of("all", 16, 16, 2)]), [(8, 16)]);
+        // A machine of two kinds of cores: those of the first level alone have two threads.
+        let mixed = vec![of("fast", 16, 16, 2), of("slow", 8, 8, 1)];
+        assert_eq!(cores_and_units(mixed.clone()), [(8, 16), (8, 8)]);
+        let mixed = facts(mixed, "linux");
+        let plan = plan_of_facts(&FactView::of_facts(&mixed, READS));
+        assert_eq!((plan.units, plan.fast_units), (16, 8));
+        // An odd count of units: a core of which one thread alone is permitted is a core.
+        assert_eq!(cores_and_units(vec![of("all", 5, 16, 2)]), [(3, 5)]);
+        // Not said, a unit is a core, as in a fact written before this field.
+        assert_eq!(cores_and_units(vec![of("all", 16, 16, 0)]), [(16, 16)]);
+    }
+
+    /// A mask that leaves one thread of each core leaves as many cores as units: the level says
+    /// so, the units alone do not.
+    #[test]
+    fn a_mask_of_one_thread_per_core_keeps_its_cores() {
+        let masked = CpuLevel {
+            threads_per_core: 2,
+            available_cores: 4,
+            ..level("all", 4, 8)
+        };
+        assert_eq!(cores_and_units(vec![masked]), [(4, 4)]);
+    }
+
+    /// A level the process may not use stays described, with no core of it counted, and leaves the
+    /// others as they are. Fault seen failing: the whole machine fell back to one unit.
+    #[test]
+    fn a_level_closed_to_the_process_leaves_the_others() {
+        let levels = || vec![level("fast", 0, 8), level("slow", 4, 4)];
+        assert_eq!(cores_and_units(levels()), [(0, 0), (4, 4)]);
+        let facts = facts(levels(), "linux");
+        assert_eq!(plan_of_facts(&FactView::of_facts(&facts, READS)).units, 4);
     }
 
     const READS: &[&str] = &[
@@ -3135,6 +3251,16 @@ mod tests {
         );
         assert_eq!(participants_max_rule(&view), SettingValue::Unsigned(12));
         assert!(plan.frame >= 1);
+    }
+
+    /// The share of the quota is taken of the units in use, those the levels are described with.
+    /// Fault seen failing: a level said with more units available than it has gave half of the
+    /// units said, so no limit at all.
+    #[test]
+    fn a_quota_is_a_share_of_the_units_in_use() {
+        let halved =
+            facts(vec![level("all", 16, 8)], "linux").with(CPU_QUOTA, FactValue::Float(0.5));
+        assert_eq!(plan_of_facts(&FactView::of_facts(&halved, READS)).units, 4);
     }
 
     #[test]
@@ -3285,7 +3411,7 @@ mod tests {
         }
     }
 
-    /// The floor of the class of service: `economy` under the systems of Apple,
+    /// The floor of the class of service (`005-ordonnanceur-de-taches/amendements/064-un-plancher-pour-la-classe-des-ouvriers-de-service-sous.md`): `economy` under the systems of Apple,
     /// for every kind of host and a kind unknown; `idle`, no floor, on every other system.
     /// Fault seen failing: the floor `idle` everywhere.
     #[test]
@@ -3383,8 +3509,8 @@ mod tests {
         );
     }
 
-    /// The floor outweighs a class of service below it, and only then (`reglages.md`):
-    ///`idle` under `economy` names the floor; a class at or above it, the floor
+    /// The floor outweighs a class of service below it, and only then (`reglages.md`
+    /// `005-ordonnanceur-de-taches/amendements/045-les-aides-d-essai-de-l-ordonnanceur-telles-que-le-lot-11.md`): `idle` under `economy` names the floor; a class at or above it, the floor
     /// itself and any other field name nothing. Fault seen failing: the rule that named the floor
     /// for a class equal to it.
     #[test]
@@ -3479,7 +3605,7 @@ mod tests {
         );
     }
 
-    /// the workers of the two families hold within the places of
+    /// `005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 22 (g): the workers of the two families hold within the places of
     /// participant written: four workers of service and two of frame on four places are
     /// refused, the three keys named; as many workers as places are taken.
     #[test]
@@ -3497,7 +3623,7 @@ mod tests {
         assert_eq!(task_valid(&set_of(4, 2, 2)), Ok(()));
     }
 
-    /// with every count left to its rule, up to the most places of
+    /// `005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 22 (g): with every count left to its rule, up to the most places of
     /// participant, the counts derived are those of before the workers of service were
     /// counted — the frame workers of the plan, the participants the larger of the units and of
     /// one more than the frame workers — on the least machine, the machine of measure, a very
@@ -3578,7 +3704,7 @@ mod tests {
         }
     }
 
-    /// and zone 1 N13: on a machine past the most units the counts
+    /// `005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 19 (c) and zone 1 N13: on a machine past the most units the counts
     /// admit, the rules of `task.frame_workers` and `task.max_participants` stop at the most
     /// of their ranges, by the functions the scheduler reads too.
     #[test]
@@ -3589,7 +3715,7 @@ mod tests {
         );
         let past = participants.end().saturating_mul(2);
         assert_eq!(frame_workers_within(past, 0), *frame.end());
-        // beside the service workers, within the most places.
+        // `005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 22 (g): beside the service workers, within the most places.
         assert_eq!(frame_workers_within(past, past), *frame.start());
         assert_eq!(
             frame_workers_within(past, *frame.end()),
@@ -3603,7 +3729,7 @@ mod tests {
         // The workers of the two families past the units and one more than the frame workers.
         assert_eq!(participants_within(4, 2, 4), 6);
         // On a machine past the most places, the frame workers of the rule leave their places
-        // to the service workers of the rule.
+        // to the service workers of the rule (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 22 (g)).
         let wide = facts(vec![level("performance", past, past)], "linux");
         let view = FactView::of_facts(&wide, READS);
         let service_of_rule = service_workers_within(plan_of_facts(&view).service);
@@ -3611,7 +3737,7 @@ mod tests {
             frame_workers_rule(&view),
             SettingValue::Unsigned(u64::from(participants.end() - service_of_rule))
         );
-        // the service and its blocking tasks on two levels of
+        // `005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 22 (a): the service and its blocking tasks on two levels of
         // three times the most blocking tasks, the machine of
         // `the_counts_resolved_stay_within_their_ranges`, stop at the most of their ranges.
         let (service, blocking) = (
@@ -3637,7 +3763,7 @@ mod tests {
         );
     }
 
-    /// REG-6 and: the refusal of a shorter interval of rereading
+    /// REG-6 and `005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 22 (b): the refusal of a shorter interval of rereading
     /// gives the range it admits, its number read from the bound.
     #[test]
     fn the_refusal_of_an_interval_gives_its_range() {

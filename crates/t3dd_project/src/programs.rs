@@ -31,7 +31,7 @@ const TARGET_SPECIFICATION_EXTENSION: &str = "json";
 pub(crate) const TREE_LINE_FORMAT: &str = "{p}|{f}|";
 
 /// The programs of the Rust toolchain the tool runs, from the settings `project.cargo.*` and
-/// `project.rustc.*` this crate declares (docs/design/core.md §9).
+/// `project.rustc.*` this crate declares (docs/design/core.md §9, `001-socle-du-moteur-et-reglages/amendements/023-l-audit-tout-est-reglable-du-socle-et-du-projet.md`, point 13).
 /// Each is run in the directory of the game, so that the toolchain the game pins is the one
 /// asked.
 #[derive(Clone, Debug, PartialEq, Eq)]

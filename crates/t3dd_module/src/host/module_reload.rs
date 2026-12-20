@@ -1,4 +1,4 @@
-//! The targets of the modules that reload (
+//! The targets of the modules that reload (`001-socle-du-moteur-et-reglages/amendements/050-un-module-dit-qu-une-de-ses-ressources-est-rechargee.md`,
 //! `001-socle-du-moteur-et-reglages/219-reglages-decision-040-qui-dit-rechargees-les-cibles-dun-module.md`): a setting of a module whose value takes effect at the
 //! reload of a resource of the module (`reload(resource("…"))`) or of the module itself
 //! (`reload(module)`) waits, its new value resolved but not running, until the module says the

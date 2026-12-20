@@ -220,7 +220,7 @@ les documents, l'arrêt continue). Qui reçoit les signaux du système,
 ce qu'ils demandent, ce que fait un signal pendant un arrêt et ce qui reste à la fin de l'hôte :
 amendement [`051-l-arret-sur-un-signal-du-systeme`](amendements/051-l-arret-sur-un-signal-du-systeme.md), points 2 à 8.
 
-**L'ordonnanceur s'arrête depuis le fil de l'hôte** (point 278 (m)
+**L'ordonnanceur s'arrête depuis le fil de l'hôte** (point 278 (m) ; `ordonnanceur.md` amendement [`034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot`](../005-ordonnanceur-de-taches/amendements/034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot.md)
 point 20). L'hôte arrête son ordonnanceur depuis son propre fil, avant de lâcher sa poignée et avant
 de vider et fermer le fichier du journal, par `Scheduler::stop_here` : un arrêt qui ne dépend pas des
 autres poignées de l'ordonnanceur et attend, comme `stop`, la fin des pas en cours et la sortie des
@@ -231,8 +231,8 @@ de panique retient cette écriture au plus le reste de `engine.stop.user_files_b
 échéance, prise au début de l'arrêt, borne les fichiers du joueur d'abord, puis cette attente. Les
 piles que rien ne retient s'écrivent même passé l'échéance. Le journal dit, si des piles manquent,
 au niveau `warn`, combien de piles manquent. Essai `engine_stop_waits_while_a_task_command_holds_the_scheduler`. Lot : `tasks-fin-sans-blocage`, par
-exception sur `crates/t3dd_engine/src/stop.rs` (le seul appel de l'arrêt, la documentation de `StopReport::workers_left` et les commentaires qui nomment l'arrêt de l'hôte , accord du 2026-12-01, écrit par l'architecte, validé par DEC-233 après sa conformité) et sur
-`crates/t3dd_engine/tests/l7a_host.rs` (cet essai). Lot : `tasks-fin-sans-blocage`, par exception sur `crates/t3dd_module/src/opener.rs` (la seule ligne `# Errors` de `ModuleOpener::open_lane`, le code `task.lane_too_large` , accord des paniques du troisième relais, écrit par l'architecte, validé par DEC-233 après sa conformité ; versé ici le 2026-12-02 par l'agent qui conduit).
+exception sur `crates/t3dd_engine/src/stop.rs` (le seul appel de l'arrêt, la documentation de `StopReport::workers_left` et les commentaires qui nomment l'arrêt de l'hôte ; `ordonnanceur.md` amendement [`034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot`](../005-ordonnanceur-de-taches/amendements/034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot.md) point 20, accord du 2026-12-01, écrit par l'architecte, validé par DEC-233 après sa conformité) et sur
+`crates/t3dd_engine/tests/l7a_host.rs` (cet essai). Lot : `tasks-fin-sans-blocage`, par exception sur `crates/t3dd_module/src/opener.rs` (la seule ligne `# Errors` de `ModuleOpener::open_lane`, le code `task.lane_too_large` ; `ordonnanceur.md` amendement [`034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot`](../005-ordonnanceur-de-taches/amendements/034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot.md) point 14, accord des paniques du troisième relais, écrit par l'architecte, validé par DEC-233 après sa conformité ; versé ici le 2026-12-02 par l'agent qui conduit).
 
 **Une panique qui arrête le moteur** (point 278 (n) ; `ordonnanceur.md` §3.24 et amendement 34
 point 21 (d) ; point 278 (n)). Une panique d'un nœud du gabarit ou d'un nœud exclusif du lot de
@@ -249,9 +249,9 @@ essais `engine_stops_in_order_on_a_worker_panic_when_on_system_is_stop`,
 `engine_stops_in_order_on_a_template_node_panic`. D'ici là, en `stop`, le worker finit et le moteur
 continue.
 
-**La pompe d'un fil attaché** (point 279).
+**La pompe d'un fil attaché** (`ordonnanceur.md` amendement [`034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot`](../005-ordonnanceur-de-taches/amendements/034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot.md) point 24 ; point 279).
 `AttachedThread::pump` rend `Result<PumpReport, TaskError>` et refuse `task.wait_inside_task` quand
-il est appelé depuis une tâche. La façade n'appelle pas
+il est appelé depuis une tâche (`ordonnanceur.md` amendement [`034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot`](../005-ordonnanceur-de-taches/amendements/034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot.md) point 24). La façade n'appelle pas
 `pump` (ni ce design ni `crates/t3dd_engine/src`, lus le 2026-11-30) ; si un lot l'y appelle, c'est
 sur le fil de l'hôte, hors de toute tâche, et l'erreur remonte en `EngineError` de même code, jamais
 avalée.

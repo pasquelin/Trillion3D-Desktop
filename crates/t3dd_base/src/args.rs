@@ -21,13 +21,13 @@ const SLOT_BYTES: usize = size_of::<u64>();
 const WIDE_SLOTS: usize = size_of::<u128>() / SLOT_BYTES;
 
 /// Fixed (format): the bits of the kind of a slot, enough for the fifteen kinds, in the
-/// word of the kinds that the history of the journal keeps.
+/// word of the kinds that the history of the journal keeps (`001-socle-du-moteur-et-reglages/amendements/001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible.md` point 4).
 const KIND_BITS: usize = 4;
 
 /// Fixed (structure): the mask of the bits of the kind of a slot.
 const KIND_MASK: u64 = (1 << KIND_BITS) - 1;
 
-/// Fixed (format): the slots of a record of the journal.
+/// Fixed (format): the slots of a record of the journal (`001-socle-du-moteur-et-reglages/amendements/001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible.md` point 4).
 pub const ENCODED_ARGS_SLOTS: usize = 12;
 
 /// Fixed (format): the words of `EncodedArgs` as stored in the history of the journal: the
@@ -35,7 +35,7 @@ pub const ENCODED_ARGS_SLOTS: usize = 12;
 pub const ENCODED_ARGS_WORDS: usize = ENCODED_ARGS_SLOTS + 1;
 
 /// Fixed (structure): the slots of an error message, which keep `EngineError` under 128
-/// bytes.
+/// bytes (`001-socle-du-moteur-et-reglages/amendements/001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible.md` point 2).
 pub const MESSAGE_ARGS_SLOTS: usize = 6;
 
 /// Fixed (format): the first byte of a text holds its length on its low 7 bits.

@@ -734,6 +734,31 @@ fn a_file_out_of_the_project_through_a_link_is_refused() {
     );
 }
 
+/// A file of a scene under a folder of the project not made yet lies in the project: accepted;
+/// under such a folder below a folder that is a link out of the project: refused. Fault seen
+/// failing: the file under a folder not made yet was refused, its folder unresolved.
+#[cfg(unix)]
+#[test]
+fn a_file_under_a_folder_not_made_yet_is_judged_by_the_folders_above() {
+    let folder = crate::test_kit::HostTestFolder::new(None);
+    let project = folder.project().join("Game");
+    let elsewhere = folder.project().join("Elsewhere");
+    assert!(std::fs::create_dir_all(&project).is_ok());
+    assert!(std::fs::create_dir_all(&elsewhere).is_ok());
+    assert!(std::os::unix::fs::symlink(&elsewhere, project.join("Out")).is_ok());
+    let new_inside = project.join("New/Deeper/A.scene.toml");
+    assert_eq!(within_project(&new_inside, Some(&project)), Ok(()));
+    assert!(!project.join("New").exists(), "nothing made");
+    let new_through = project.join("Out/New/A.scene.toml");
+    let refused = within_project(&new_through, Some(&project));
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|why| why.starts_with(crate::command::codes::OUTSIDE_PROJECT.as_str())),
+        "{refused:?}"
+    );
+}
+
 /// The fault: closing the editor while the thread of the files read a large scene waited for the
 /// end of the reading. An opening under way never holds the close; a saving still does. The
 /// reading here never ends by itself: a pipe of the system that nobody writes yet (`mkfifo`, a

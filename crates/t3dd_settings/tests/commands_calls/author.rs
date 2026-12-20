@@ -1587,6 +1587,164 @@ fn a_removal_the_disk_refuses_leaves_the_project_as_it_was() {
     assert_eq!(host.file(&project_path(PROJECT_FILE)), project);
 }
 
+/// The folder of a platform cannot be synced once its file is removed: the file comes back with
+/// the order that lists it, and nothing of the call holds. Fault seen failing: the project still
+/// listed the platform, its file gone, and the answer did not name the kept copy.
+#[test]
+fn a_platform_whose_folder_is_not_synced_comes_back_whole() {
+    let path = project_path(crate::host::settings_file!(platform "small"));
+    let mut host = shaped();
+    let project = host.file(&project_path(PROJECT_FILE));
+    host.storage.fail_folder_sync(Some(path.folder()));
+    let answer = host.run(
+        t3dd_settings::commands::commands::PlatformRemoveCommand::NAME,
+        r#"{"platform":"small"}"#,
+    );
+    host.storage.fail_folder_sync(None);
+    assert_eq!(answer.status, Status::Failed, "{answer:?}");
+    assert_eq!(host.file(&path).as_deref(), Some(SMALL));
+    assert_eq!(host.file(&project_path(PROJECT_FILE)), project);
+}
+
+/// A file the registry reads is known under another case where the disk ignores it: read again or
+/// migrated, it is taken in, and the answer names it as the registry does. Where the disk tells
+/// the cases apart, the path names no file. Fault seen failing: `setting.file.reload` answered
+/// `command.not_found` on every disk.
+#[test]
+fn a_known_file_is_known_under_another_case() -> Outcome {
+    let known = project_path(PROJECT_FILE);
+    let path = json!({ "path": known.to_text().replace("project.toml", "PROJECT.toml") });
+    for name in [FileReloadCommand::NAME, FileMigrateCommand::NAME] {
+        let mut host = Host::new(Start {
+            project: Some(crate::surface::PROJECT),
+            ..Start::default()
+        });
+        host.put(&known, &crate::surface::PROJECT.replace('7', "9"));
+        let apart = host.run(name, &path.to_string());
+        assert_eq!(
+            apart.error.as_ref().map(|error| error.code()),
+            Some(t3dd_command::codes::NOT_FOUND),
+            "{name}: {apart:?}"
+        );
+        assert_eq!(value(&mut host, "calls.count")?, "7", "{name}");
+        host.storage.ignore_case(true);
+        let same = host.run(name, &path.to_string());
+        assert_eq!(same.status, Status::Done, "{name}: {same:?}");
+        assert_eq!(value(&mut host, "calls.count")?, "9", "{name}");
+    }
+    Ok(())
+}
+
+/// A known file checked or compared under another case is read as its own source, under the path
+/// the registry knows, its storage answering at once or later. Fault seen failing: the files were
+/// read as the session, and the sections and the values of their kind refused.
+#[test]
+fn a_known_file_under_another_case_is_read_as_its_source() -> Outcome {
+    for later in [false, true] {
+        for known in [
+            crate::host::project_file_text(),
+            crate::host::file_text(crate::host::settings_file!(platform "small")),
+            crate::host::file_text(crate::host::settings_file!(profiles "tier")),
+        ] {
+            let mut host = shaped();
+            host.storage.ignore_case(true);
+            let path = known.replace("settings/", "SETTINGS/");
+            let id = StoragePath::parse(&known).ok_or("a path")?;
+            // The storage in memory holds one text per spelling: the same under both, as a disk
+            // that ignores the case gives it.
+            let text = host.file(&id).ok_or("the text")?;
+            host.put(&StoragePath::parse(&path).ok_or("a path")?, &text);
+            let run = |host: &mut Host, name: &str, args: &str| {
+                if later {
+                    host.run_later(name, args)
+                } else {
+                    host.run(name, args)
+                }
+            };
+            let check = run(
+                &mut host,
+                FileCheckCommand::NAME,
+                &crate::host::path_args(&path),
+            );
+            assert_eq!(check.status, Status::Done, "{check:?}");
+            let findings = &check
+                .result_as::<CheckResult>()
+                .ok_or("the findings")?
+                .findings;
+            assert!(findings.is_empty(), "{path}: {findings:?}");
+            let diff = run(
+                &mut host,
+                DiffCommand::NAME,
+                &format!(r#"{{"a":{{"file":"{path}"}},"b":{{"file":"{known}"}}}}"#),
+            );
+            let diff = diff.result_as::<DiffResult>().ok_or("the differences")?;
+            assert!(diff.refused.is_empty(), "{path}: {:?}", diff.refused);
+            assert!(
+                diff.differences.is_empty(),
+                "{path}: {:?}",
+                diff.differences
+            );
+            // A finding names the file as the registry does.
+            host.put(&id, "format = ");
+            let check = run(
+                &mut host,
+                FileCheckCommand::NAME,
+                &crate::host::path_args(&path),
+            );
+            let check = check.result_as::<CheckResult>().ok_or("the findings")?;
+            let named: Vec<&str> = check
+                .findings
+                .iter()
+                .map(|finding| finding.file.as_str())
+                .collect();
+            assert!(
+                !named.is_empty() && named.iter().all(|file| *file == known),
+                "{known}: {named:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A profile written in a file the registry reads, named under another case, goes into that file
+/// where the disk ignores the case: the file never becomes a second source. Where the disk tells
+/// the cases apart, it is a new file. Fault seen failing: a second file of profiles was read.
+#[test]
+fn a_profile_written_under_another_case_goes_into_the_file_known() -> Outcome {
+    let known = project_path(crate::host::settings_file!(profiles "tier"));
+    let other = StoragePath::parse(&known.to_text().replace("tier", "TIER")).ok_or("a path")?;
+    // A profile made, and a profile of the engine replaced in the project.
+    for (name, profile) in [
+        (ProfileCreateCommand::NAME, "top"),
+        (ProfileSetCommand::NAME, "ultra"),
+    ] {
+        for (ignored, later) in [(false, false), (true, false), (true, true)] {
+            let mut host = shaped();
+            host.storage.ignore_case(ignored);
+            let args = json!({
+                "selector": "calls.tier",
+                "profile": profile,
+                "file": other.to_text(),
+                "values": [{"name": "calls.detail", "value": "7"}],
+            })
+            .to_string();
+            let answer = if later {
+                host.run_later(name, &args)
+            } else {
+                host.run(name, &args)
+            };
+            assert_eq!(answer.status, Status::Done, "{name}: {answer:?}");
+            let table = format!(".{profile}]");
+            let holds = |host: &Host, path: &StoragePath| {
+                host.file(path).is_some_and(|text| text.contains(&table))
+            };
+            assert_eq!(holds(&host, &known), ignored, "{name}");
+            assert_eq!(host.file(&other).is_some(), !ignored, "{name}");
+        }
+    }
+    Ok(())
+}
+
 /// Another program writes the file of a platform while it is removed: its text stays, with the
 /// order that lists the platform, under `command.conflict`; or it was read, and goes with its
 /// copy kept. Fault seen failing: the text was removed, and the answer was `Done`.

@@ -22,6 +22,30 @@ journal (`gpu.validate.declared_accesses_off`), and `gpu.status` shows
 A command that names a buffer or a texture its pass did not declare is skipped and said
 (`gpu.access_undeclared`).
 
+### When the place of the declarations is full (`gpu.table_full`)
+
+The passes of a list share one place for the accesses they declare. Its size is
+`gpu.tape.tapes_per_image` times `gpu.validate.declared_per_pass`. Past it, the answer is
+`gpu.table_full`, with two values:
+
+- the **capacity** is the whole place, in accesses;
+- the **setting** is `gpu.validate.declared_per_pass`, the one to raise.
+
+So the capacity is not the value of the setting. For example, with 8 accesses per pass and 512
+tapes per image, the error says a capacity of 4 096 and names `gpu.validate.declared_per_pass`,
+whose value is 8.
+
+| The table the error names | What is full | What happens |
+|---------------------------|--------------|--------------|
+| `declared accesses of a pass` | one pass declares more live buffers and textures than the whole place | the pass is skipped, each of its commands counted |
+| `declared entry of a list` | the passes of an image fill the place together | the submission refuses the image |
+
+What to do: raise `gpu.validate.declared_per_pass`, or declare fewer resources in the passes. The
+new value takes effect at the reload of the module. The place takes memory only while
+`gpu.validate.declared_accesses` or `gpu.validate.tracking` is on.
+
+The code `gpu.table_full` also names other tables and other settings: read the setting it gives.
+
 ## The strict verifier
 
 The strict verifier replays every list as it leaves for its queue, in the real order of the

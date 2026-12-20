@@ -1,6 +1,6 @@
 //! How the frame workers are placed (`task.pin_workers`): a closed choice of the topology,
 //! held here, in the foundation, so that the reflection and the settings, which name it, do
-//! not wait for the detection of the processor to build.
+//! not wait for the detection of the processor to build (`001-socle-du-moteur-et-reglages/amendements/076-les-choix-fermes-d-une-crate-basse-tenus-par-leur-crate.md`).
 //! The topology gives it its rule (`placement_rule`) and applies it.
 
 crate::define_choice_table! {

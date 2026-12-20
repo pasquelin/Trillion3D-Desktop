@@ -67,7 +67,7 @@ d'occlusion matérielle, pas de second chemin pour la géométrie faite à chaqu
 |--------|------------------|-----------------|-------------|
 | `render_ids` | passes d'identifiants et de composition (AOV, T-FILM-9), élimination ordonnée et déterministe, mode de référence (§3.19) | non dans un jeu ; oui dans les profils « film » et « production virtuelle » de P6e et P9c, et dans l'éditeur | aucune passe déclarée, aucun réglage, aucune commande |
 | `render_diag` | vues de diagnostic (tampon de visibilité, paquets, instances, blocs, pyramide, vitesse, niveau de détail, mobiles), figer l'élimination, compteurs détaillés par passe (§3.17, §9) | oui dans l'éditeur et les builds de développement ; non dans un jeu livré | idem |
-| `render_xr` | vues d'yeux par paire, stéréo en un tour, fovéation fixe par la voie du matériel (§3.8) | non ; requis par le module des casques (P2) | idem |
+| `render_xr` | vues d'yeux par paire, stéréo en un tour, fovéation fixe par la voie du matériel (§3.8) | non ; requis par le module des casques (P2, `presentation.md` amendement [`007-ce-que-le-contrat-des-modules-donne-au-module-des-entrees`](../../P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/amendements/007-ce-que-le-contrat-des-modules-donne-au-module-des-entrees.md)) | idem |
 | `render_dense` | la hiérarchie de paquets à l'image, son format, sa résidence par groupe et sa lecture du disque, le dessin logiciel des triangles minuscules (géométrie dense, point 7) | oui dans les hôtes « jeu » et « éditeur » ; jamais l'hôte « serveur » | son code n'est pas dans le jeu livré (option de compilation) : aucune passe, aucun réglage, aucune commande |
 
 Le manifeste de `t3dd_renderer` porte `kind = "module"` dans `[package.metadata.t3dd]` et le bloc
@@ -505,8 +505,8 @@ Chaque règle porte un identifiant stable `R1.n`, cité par les autres parties.
     et `execute/tests.rs` (la copie privée retirée). Aucun résultat ne change : les deux écritures
     donnaient les mêmes bits. La dépendance neuve `t3dd_gpu` → `t3dd_math` (socle vers socle, sans
     cycle) est couverte par DEC-072 ; la retouche de `t3dd_gpu` est faite par cette exception de
-    fichier nommée, **validée** par l'agent qui conduit le 2026-12-14. **Avec elle,
-    par la même exception**, passent dans `t3dd_math` : le codage
+    fichier nommée, **validée** par l'agent qui conduit le 2026-12-14 (`gpu.md` amendement [`062-le-moteur-de-reference-prend-la-conversion-en-demi-flottant`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/062-le-moteur-de-reference-prend-la-conversion-en-demi-flottant.md)). **Avec elle,
+    par la même exception**, passent dans `t3dd_math` (`core.md` amendement [`082-t3dd-math-gagne-demi-flottants-octaedrique-normale-aire`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/082-t3dd-math-gagne-demi-flottants-octaedrique-normale-aire.md)) : le codage
     octaédrique (`t3dd_math::octahedral`, `crates/t3dd_math/src/octahedral.rs`, déplacé de
     `t3dd_geometry` avec ses essais), la normale et l'aire d'un triangle (`t3dd_math::triangle`,
     `src/triangle.rs`, et la dimension `TRIANGLE_CORNERS` dans `src/fixed.rs`, que
@@ -516,7 +516,7 @@ Chaque règle porte un identifiant stable `R1.n`, cité par les autres parties.
     1.100.0 (E0658 ; https://github.com/rust-lang/rust/issues/116909, encore ouvert, lu le 2026-12-14) ; la
     crate `half` 2.7.1 (MIT OR Apache-2.0) n'apporte que de la vitesse, hors de tout chemin d'image,
     au prix d'une dépendance : notre conversion, essayée au bit près, est gardée, `t3dd_math::half`
-    restant la seule porte (raison complète).
+    restant la seule porte (raison complète : `core.md` amendement [`082-t3dd-math-gagne-demi-flottants-octaedrique-normale-aire`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/082-t3dd-math-gagne-demi-flottants-octaedrique-normale-aire.md), point 1).
 
 **R1.14** **Le poids de la dispersion des normales** (réglage neuf `render.meshlet.cone_weight`, flottant,
     défaut **0,5**, bornes 0 à 1, sans unité, portée projet, prise d'effet au rechargement : les
@@ -551,7 +551,7 @@ Chaque règle porte un identifiant stable `R1.n`, cité par les autres parties.
     `shapes_too_finely_cut_are_refused_before_anything_is_allocated`.
 
 **R1.16** **Les vecteurs en 64 bits** : la demande à `core.md` qu'écrivait ce point est sans objet. Les
-    opérations sont dans `t3dd_math::double`, par l'exception du R1.13 et
+    opérations sont dans `t3dd_math::double`, par l'exception du R1.13 et `core.md` amendement [`082-t3dd-math-gagne-demi-flottants-octaedrique-normale-aire`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/082-t3dd-math-gagne-demi-flottants-octaedrique-normale-aire.md) ;
     `src/vector.rs` est retiré de `t3dd_geometry`.
 
 **R1.17** **Les bornes comme la carte les lit** : sphères, cônes et boîte du maillage sont calculés sur la

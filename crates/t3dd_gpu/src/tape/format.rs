@@ -42,7 +42,7 @@ pub const PLACE_FIELDS: usize = 4;
 /// The axes of a count of groups, written once with the boundaries (`t3dd_gpu_words`).
 pub use t3dd_gpu_words::GROUP_AXES;
 /// Fixed (format): a fill starts and ends on a word of four bytes, the word it repeats, on every
-/// realization (Metal asks it under macOS).
+/// realization (Metal asks it under macOS: `010-carte-graphique/amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md` line 206).
 pub const FILL_ALIGN: u64 = 4;
 
 /// Whether `bytes` bytes from the offset `from` and from the offset `to` of one buffer share a
@@ -87,7 +87,8 @@ pub enum Opcode {
     Draw,
     /// Draws whose arguments and count the GPU reads.
     DrawIndirect,
-    /// One draw whose four arguments the GPU reads, without a count.
+    /// One draw whose four arguments the GPU reads, without a count
+    /// (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (b)).
     DrawOneIndirect,
     /// A draw of mesh groups.
     DrawMesh,
@@ -176,6 +177,18 @@ impl Opcode {
         matches!(
             self,
             Self::CopyBuffer | Self::CopyTexture | Self::FillBuffer | Self::ReadBack
+        )
+    }
+
+    /// Whether the command draws, with direct or indirect arguments.
+    pub(crate) const fn draws(self) -> bool {
+        matches!(
+            self,
+            Self::Draw
+                | Self::DrawIndirect
+                | Self::DrawOneIndirect
+                | Self::DrawMesh
+                | Self::DrawMeshIndirect
         )
     }
 }
@@ -310,7 +323,7 @@ pub struct DrawArgs {
 }
 
 /// Fixed (format): the bytes of the arguments of one draw the GPU reads, the four words of
-/// [`DrawArgs`]; the same on every API.
+/// [`DrawArgs`] (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (b)); the same on every API.
 pub const DRAW_ARGS_BYTES: u64 = size_of::<DrawArgs>() as u64;
 
 /// Draws whose arguments and count the GPU reads (level 1 everywhere, §3.15).
@@ -574,7 +587,7 @@ pub(crate) const TYPICAL_COMMAND_WORDS: u32 = 1 + INDIRECT_WORDS;
 const DEPTH_COUNT_SHIFT: u32 = u16::BITS;
 
 /// The first word of a render pass: the count of its color attachments in its low half, that of
-/// its depth attachments in its high half. Written by
+/// its depth attachments in its high half (`010-carte-graphique/amendements/071-le-sceau-des-shaders-le-mot-des-attaches-d-une-passe.md` line 2). Written by
 /// the recorder, read by the cut, the reference and the realizations: one writing of the word.
 /// A pass names at most as many attachments as the words of one command hold, far below a half.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

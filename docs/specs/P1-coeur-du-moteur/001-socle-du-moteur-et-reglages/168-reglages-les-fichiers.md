@@ -314,6 +314,38 @@ code `setting.file_format_unknown`, dont le message nomme le fichier et les deux
 admises (le moteur ne devine pas un format au contenu). Un jeu livré, qui n'a que le lecteur
 JSON (§3.11), refuse un fichier `.toml` de la même façon, avec `setting.author_files_absent`.
 
+**Un fichier a un seul nom pour le registre.** `setting.file.reload`, `setting.file.migrate`,
+`setting.file.check` et `setting.diff` reconnaissent un fichier lu par le registre, même écrit
+autrement (autre casse, lien symbolique). Les deux dernières le lisent comme sa propre source.
+La préparation dans le lot de service (S2) compare seulement les textes. Pour un chemin qu'aucun
+texte ne reconnaît, la tâche de fond demande au disque si les deux chemins nomment le même fichier
+(`StorageOp::SameFile`). Le moteur ne suppose jamais que le disque ignore la casse : sous
+Windows et Linux, c'est un choix de chaque dossier. Le disque répond par le chemin résolu, puis,
+sous Unix, par le numéro de périphérique et le numéro de fichier d'un fichier à un seul nom. Deux
+liens durs restent deux fichiers : écrire l'un laisse l'autre. La commande travaille et répond
+ensuite sous le chemin que le registre connaît.
+
+`setting.profile.create` et `setting.profile.set` suivent la même règle pour leur argument `file`.
+Un profil écrit dans un fichier déjà lu va dans ce fichier : un fichier n'est jamais deux sources.
+
+Un hôte sans le fichier commun à tous les projets refuse ce fichier sous tous ses noms. La tâche de
+fond le demande au disque avant toute lecture : `setting.file.reload`, `setting.file.migrate`,
+`setting.file.check`, `setting.import` et `setting.diff` répondent `setting.all_projects_absent`.
+
+**Un lien symbolique reste un lien.** Quand un fichier de réglages est un lien, une écriture ou une
+migration change le fichier que le lien nomme. Le lien n'est jamais remplacé par un fichier, sauf si
+sa cible n'existe pas.
+
+**Choix du mainteneur (2026-12-20) : une écriture ne sort jamais du dossier du projet par un lien.**
+Quand la cible résolue d'un lien est hors du dossier du projet, l'écriture, la migration et le
+retrait sont refusés, avant tout effet, avec un message clair qui nomme le fichier demandé et sa
+cible. Le fichier hors du projet reste intact. La raison : un projet reçu d'ailleurs peut porter un lien vers un fichier de
+l'utilisateur. L'éditeur suit déjà cette règle pour une scène. Le fichier commun à tous les projets
+n'est pas concerné : il vit dans le dossier de l'utilisateur, qui est son propre dossier.
+Le refus porte le code `command.link_outside_project`. Il vaut aussi pour un fichier sous un
+dossier du projet qui est un lien vers l'extérieur. La spec des commandes 004 dit où le stockage le
+vérifie.
+
 ### 3.13 Les réglages de build
 
 Un réglage de build reste un réglage : déclaré, décrit, borné, lisible par commande ; sa
@@ -337,6 +369,22 @@ qu'il retire du jeu livré** (DEC-101 : ce qui ne sert pas n'y est pas), mesuré
 `prep-reglages-formats` (161,8 Kio dans un programme d'essai minimal, §12), et non pour le coût
 d'une lecture chaude : la règle ci-dessous ne s'y applique pas. Il se lit par `setting.get`
 comme tout réglage ; l'écrire à l'exécution rend `setting.build_time`.
+
+**Une seule écriture dit les deux valeurs.** La déclaration porte le défaut
+(`default = …`) et la valeur que ce build a compilée :
+`takes_effect = build(value = …, reason = "…")`. La crate qui lit la constante donne cette même
+constante à `value`. La dérivation refuse un réglage de build sans `value`, ou dont le défaut
+vient d'une règle ou du système. Le registre tient la valeur compilée : `setting.get`,
+`setting.list` et l'éditeur la montrent. `setting.describe` et le schéma gardent le défaut
+déclaré. La provenance est `default` quand les deux valeurs sont égales, et
+`default, by the build` sinon. L'éditeur montre le réglage en lecture seule et dit que le build
+le fixe.
+
+**`memory.allocator` montre l'allocateur que le programme installe.** Aucune crate ne voit la ligne
+`install_engine_allocator!` du programme. Cette ligne écrit aussi la constante `ENGINE_ALLOCATOR`.
+Le programme la donne à `EngineBuilder::allocator`, avant le départ de l'hôte. Le compilateur
+signale un programme qui oublie de la lire. Un programme sans cette ligne montre `system` :
+c'est l'allocateur sur lequel il tourne. `memory.info` lit la même valeur.
 
 **La frontière entre chaud et build se mesure** (lue avec DEC-130 : tout gain lisible compte).
 Un réglage lu dans une boucle chaude passe au build dès que le banc `bench/reglages`, scénario

@@ -1,4 +1,4 @@
-//! Android: the class of a thread posed and read back by its
+//! Android (`005-ordonnanceur-de-taches/amendements/003-ce-que-le-lot-l1-a-trouve.md`, point 3): the class of a thread posed and read back by its
 //! niceness, through the safe functions of `rustix` (`thread::gettid`,
 //! `process::setpriority_process`, `process::getpriority_process`): the kernel of Android
 //! is Linux, where a priority of process given a thread's number sets that thread. The
@@ -58,7 +58,7 @@ pub(crate) fn class_of_niceness(niceness: i32) -> ThreadClass {
 }
 
 /// What the niceness `niceness` of a thread reads back as: `Exact` only for the niceness of
-/// a class, `Differs` with the class it stands for otherwise.
+/// a class, `Differs` with the class it stands for otherwise (`005-ordonnanceur-de-taches/amendements/003-ce-que-le-lot-l1-a-trouve.md`, point 16).
 pub(crate) fn read_back_of_niceness(niceness: i32) -> crate::class::ReadBack {
     let class = class_of_niceness(niceness);
     if niceness_of(class) == Some(niceness) {
@@ -129,7 +129,7 @@ mod tests {
 
     /// The table the library poses under Linux, as `gdt-cpus` 0.2606.1 gives it, copied here:
     /// the test reads nothing of the library; it fixes our table, to be read again at each
-    /// update of `gdt-cpus`.
+    /// update of `gdt-cpus` (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 19 (j)).
     #[test]
     fn the_table_is_the_one_the_library_poses() {
         let library = |class| match class {

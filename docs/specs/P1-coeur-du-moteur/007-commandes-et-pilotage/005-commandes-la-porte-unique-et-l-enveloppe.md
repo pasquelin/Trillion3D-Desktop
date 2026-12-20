@@ -123,6 +123,7 @@ préfixe. `link.interrupted` est écrit par `t3dd_command` avec l'enveloppe d'un
 | `limit_exceeded` | taille de message, nombre d'éléments, budget |
 | `link.interrupted` | le lien avec l'hôte est tombé pendant un appel qui écrit : rappeler avec la même clé de requête |
 | `io_failed` | erreur d'entrée-sortie, avec sa cause |
+| `link_outside_project` | un fichier du projet mène, par un lien, hors du dossier du projet : l'écriture ou le retrait est refusé avant tout effet ; le message nomme le fichier et la cible |
 | `not_sendable_from_system` | une commande de portée `global` (une écriture de réglage, par exemple) envoyée par un système. Refusée à la compilation par le type (§4) ; ce code couvre les chemins où le type n'est pas connu à la compilation (un identifiant de commande lu dans une donnée, du code de jeu rechargé) : « les réglages sont globaux et s'appliquent dans le lot de service ; un système ne peut pas en écrire un — passez par une donnée du monde » |
 | `internal` | défaut du moteur ; un rapport est écrit au journal |
 

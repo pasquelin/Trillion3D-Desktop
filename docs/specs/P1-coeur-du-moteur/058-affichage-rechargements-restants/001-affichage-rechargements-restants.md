@@ -8,7 +8,7 @@
 
 Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
-- **Id** : `present-rechargements-restants` (créé par le conducteur le 2026-12-10, relecture de `modules-ressources-rechargees`)
+- **Id** : `present-rechargements-restants` (créé par le conducteur le 2026-12-10, relecture de `modules-ressources-rechargees` ; `core.md` amendement [`050-un-module-dit-qu-une-de-ses-ressources-est-rechargee`](../001-socle-du-moteur-et-reglages/amendements/050-un-module-dit-qu-une-de-ses-ressources-est-rechargee.md) point 9)
 - **Contenu** : **`present` dit rechargées ses deux autres cibles** : `present.thread_class` (cible `present_thread`) et `present.fallback_refresh_hz` (cible `module`) attendent aujourd'hui pour toujours ; les prendre, c'est relancer les fils de présentation ou réajouter les étages, au coût d'images à mesurer et à borner ; amendement de `presentation.md` à son départ
 - **Fichiers possédés** : à fixer à son départ (`crates/t3dd_present/**`, ses essais)
 - **Dépend de** : `modules-ressources-rechargees` fusionné

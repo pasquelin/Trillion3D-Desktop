@@ -215,7 +215,7 @@ struct WatchShared {
     /// The deadline of service, in nanoseconds of the monotonic clock since `origin`, `u64::MAX`
     /// for none: passed, the watcher asks the service of the module once. Brought nearer only,
     /// by `fetch_min`: by the layer at the deadline of an epoch held, and by the watcher itself
-    /// while the card reaches values submitted.
+    /// while the card reaches values submitted (`010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md` line 2 (e)).
     service_due: AtomicU64,
     /// The watcher sleeps without a deadline: an arm wakes it.
     idle: AtomicBool,
@@ -467,7 +467,8 @@ impl WatchShared {
 /// raised by a guard that lowers it as it falls (`WatcherHold`, or the tests' `Lift`), so a
 /// test that fails, panics or returns early never leaves it raised; its bound of last resort is
 /// `TEST_RUN_LIMIT`, above every wait of the tests (`test_support::TEST_DEVICE_WAIT_LIMIT`,
-/// `TEST_WAIT_LIMIT`), so it never lets go by itself before the test saw what it must (core.md).
+/// `TEST_WAIT_LIMIT`), so it never lets go by itself before the test saw what it must (core.md
+/// `010-carte-graphique/amendements/070-le-canal-du-journal-du-module-gpu-cite-par-sa-constante.md` point 2).
 #[cfg(test)]
 fn hold_while(hold: &AtomicBool, held: &AtomicBool) {
     if hold.load(Ordering::SeqCst) {
@@ -498,7 +499,7 @@ impl Drop for WatcherHold {
 }
 
 /// For the tests: the steps of the deadline of service, written by the watcher alone, in order,
-/// so that a test checks the rule of on the
+/// so that a test checks the rule of `010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md` line 2 (e) on the
 /// instants of the watcher itself, whatever the load of the machine.
 #[cfg(test)]
 struct ServiceTrace {
@@ -1537,8 +1538,8 @@ fn watch(
     let_go_of_waits(shared, &mut wakes, &mut tools);
 }
 
-/// The deadline of service at this turn of the watcher:
-/// passed, it is cleared from the value read (a deadline set meanwhile is kept) and the
+/// The deadline of service at this turn of the watcher (`010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md` line 2
+/// (e)): passed, it is cleared from the value read (a deadline set meanwhile is kept) and the
 /// service of the module is asked, once; then `reached`, a value submitted reached since the turn
 /// before, brings it to `stall_ms` from now when it lies further or is not set, so that the last
 /// image is always followed by one service point. The deadline left, as an instant. One atomic
@@ -3012,7 +3013,7 @@ pub(crate) mod tests {
         options
     }
 
-    /// `a_held_epoch_wakes_the_service_at_its_deadline`:
+    /// `a_held_epoch_wakes_the_service_at_its_deadline` (`010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md` line 2):
     /// a device of the reference with its watcher, an epoch held for 5 ms under a delay of 50 ms,
     /// no other service point asked: the watcher asks one no sooner than 45 ms later, at most
     /// `LATE` past 50 ms on a loaded machine, and that service point says the epoch. Fault seen
@@ -3141,8 +3142,8 @@ pub(crate) mod tests {
         Ok(())
     }
 
-    /// `images_bring_a_service_point_every_stall_delay`:
-    /// the reference and its watcher, `gpu.epoch.stall_ms` at 20, a deadline of a minute set
+    /// `images_bring_a_service_point_every_stall_delay` (`010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md` line 2
+    /// (e)): the reference and its watcher, `gpu.epoch.stall_ms` at 20, a deadline of a minute set
     /// first; images submitted and reached, without a destruction, until they brought 8 service
     /// points, then none; each image is reached once the watcher took a turn that began after its
     /// value was armed and waited, a turn without an image new to it between images. The rule is
@@ -3327,7 +3328,7 @@ pub(crate) mod tests {
         Ok(())
     }
 
-    /// `presents_alone_give_their_reserves_back`:
+    /// `presents_alone_give_their_reserves_back` (`010-carte-graphique/amendements/027-la-surface-et-la-premiere-fenetre-de-metal-l1-coupure.md` line 3):
     /// presents without an image nor a service asked by the caller, the background reservoir of
     /// the family at 1 (`gpu.pools.background` and `gpu.pools.max_growth_factor` at 1), the card
     /// held; each present arms the service on its own value, never asked before the card reached

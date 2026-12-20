@@ -1,5 +1,5 @@
 //! The seal of the artifacts of shaders (`docs/design/gpu.md` §3.14, "Seuls des artefacts scellés
-//! entrent dans le pilote"; F8, P18, P94, P119 of the audit).
+//! entrent dans le pilote"; F8, P18, P94, P119 of the audit; `010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` lines 3 (a), 4 and 13).
 //!
 //! Only sealed bytes reach the driver. A package of artifacts comes with a **signed table**: per
 //! artifact, the BLAKE3 hash of its `metallib` and the capabilities of the device it needs; the
@@ -14,9 +14,9 @@
 //! the bytes are copied once into the data Metal is given, hashed on that copy, and only then
 //! given to `newLibraryWithData:error:`.
 //!
-//! **The form of the signed table** (written by the one writer of the
+//! **The form of the signed table** (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 13 (b); written by the one writer of the
 //! repository, the tooling of the test shaders, `008-modules-et-compilation/amendements/049-ce-que-le-lot-outils-sceau-essai-a-trouve-en-codant-le-15-68.md` point 5) and the key
-//! of the build are written once, in `t3dd_gpu_words`, for the writer and
+//! of the build are written once, in `t3dd_gpu_words` (`010-carte-graphique/amendements/071-le-sceau-des-shaders-le-mot-des-attaches-d-une-passe.md` line 1), for the writer and
 //! for both readers, this module and the reference backend of the layer: a word of 32 bits
 //! little-endian, the version `1`; the count of the artifacts; then, per artifact in the order of
 //! the package, its BLAKE3 hash (32 bytes), the count of the capabilities it needs and each of
@@ -52,7 +52,7 @@ enum Reading {
 
 /// Fixed (format): how Metal says whether a device carries each path an artifact may need, in the
 /// order of `SEALED_NEEDS` (`t3dd_gpu_words`, the one closed list of the boundaries and of the
-/// reference backend). Each capability is read on every
+/// reference backend; `010-carte-graphique/amendements/067-les-mots-du-gpu-ecrits-une-fois-la-crate-t3dd-gpu-words.md` and `010-carte-graphique/amendements/068-ce-que-gpu-l6-a-trouve-en-codant-les-pipelines-natifs.md`). Each capability is read on every
 /// family that carries it, as Apple's tables list them: the edition of 2022-06-06, the last that
 /// has a column `Mac2` (archived by the Wayback Machine on 2023-05-30, read on 2026-12-14), gives
 /// "Mesh shading" on `Metal3`, Apple7, Apple8 and `Mac2`, all of which carry `Metal3`, read alone;

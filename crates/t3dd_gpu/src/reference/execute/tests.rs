@@ -23,8 +23,8 @@ use crate::retire::tests::{buffer_desc, buffer_with, device, heap_desc, referenc
 use crate::settings::memory::{OBJECTS_LOWEST, RESOURCE_SLOTS_LOWEST, SAMPLER_SLOTS_LOWEST};
 use crate::tape::cut::{AccessMask, StageMask};
 use crate::tape::format::{
-    BufferCopy, BufferRange, BufferRef, BufferTexels, ColorAttachment, DrawArgs, IndirectBatch,
-    RenderPassDesc, StoreAction, TextureCopy, TextureRegion,
+    BufferCopy, BufferRange, BufferRef, BufferTexels, ColorAttachment, DRAW_ARGS_BYTES, DrawArgs,
+    IndirectBatch, RenderPassDesc, StoreAction, TextureCopy, TextureRegion,
 };
 use crate::tape::kept::KeptTape;
 use crate::tape::kept::tests::resubmit;
@@ -34,11 +34,13 @@ use crate::tape::recorder::{DeclaredAccess, PassHeader, PassRegion};
 const DEADLINE: Duration = Duration::from_millis(60);
 /// Fixed (test): the main native queue of the reference.
 const MAIN: NativeQueue = NativeQueue(0);
+/// Fixed (format): the step between two records of the arguments of a draw, packed.
+const DRAW_ARGS_STRIDE: u32 = t3dd_base::saturated_u32_of(DRAW_ARGS_BYTES);
 /// The header of a pass of these tests, on the main queue, region 0 of the upload ring.
 const HEADER: PassHeader<'static> = PassHeader::main(3, PassRegion::image(0));
 
 /// A batch of a generation past, given back after its case was taken again, leaves the case
-/// to its new holder ((c2)): what two batches naming one
+/// to its new holder (`010-carte-graphique/amendements/050-les-cases-de-lots-de-la-reference-reprises-dans-l-ordre.md` (c2)): what two batches naming one
 /// case in one submission meet when a worker takes the case between their two give backs. A
 /// batch opens a case and gives it back; a second takes it again, the case given back last;
 /// the first is given back once more: the case stays filled at the generation of the second,
@@ -465,7 +467,7 @@ fn indirect_batch_count_from_gpu() {
                 args: whole(args, 64),
                 count: whole(count, 4),
                 max_count: 2,
-                stride: 16,
+                stride: DRAW_ARGS_STRIDE,
             });
             recorder.finish()
         })
@@ -492,7 +494,7 @@ fn indirect_batch_count_from_gpu() {
                 args: whole(args, 64),
                 count: whole(count, 4),
                 max_count: 5,
-                stride: 16,
+                stride: DRAW_ARGS_STRIDE,
             });
             recorder.finish()
         })
@@ -502,8 +504,8 @@ fn indirect_batch_count_from_gpu() {
     assert_eq!(reference(&device).indirect_draws(), 3);
 }
 
-/// `one_indirect_draw_reads_its_arguments` on the reference:
-/// one draw whose four words the card wrote in the same batch, read at its execution;
+/// `one_indirect_draw_reads_its_arguments` on the reference (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md`
+/// line 8 (b)): one draw whose four words the card wrote in the same batch, read at its execution;
 /// a draw of no vertex draws nothing; a range off its word, a range shorter than four words and a
 /// buffer without the use `INDIRECT` are skipped and counted at the encoding, nothing drawn. Fault
 /// seen failing: the vertices read from the second word, the draw of no vertex is counted.
@@ -578,7 +580,7 @@ fn a_draw_without_a_pipeline_is_skipped() {
             args: whole(args, 32),
             count: whole(count, 4),
             max_count: 2,
-            stride: 16,
+            stride: DRAW_ARGS_STRIDE,
         });
         recorder.draw_one_indirect(whole(args, 16));
     };
@@ -637,7 +639,7 @@ fn a_batch_of_draws_without_a_pipeline_is_refused_by_its_pipeline_first() {
                 },
                 count: whole(count, 4),
                 max_count: 1,
-                stride: 16,
+                stride: DRAW_ARGS_STRIDE,
             });
             recorder.finish()
         })
@@ -650,19 +652,18 @@ fn a_batch_of_draws_without_a_pipeline_is_refused_by_its_pipeline_first() {
     );
 }
 
-/// `a_cut_inside_a_render_pass_that_holds_back_its_draws_is_skipped` (spec
-/// `331-carte-graphique-metal-dessin-et-calcul` point 20): no realization writes yet a cut inside
-/// a render pass that holds back the draws left in it; the reference skips it as Metal does
-/// (`gpu.path_blocked`, `cut_inside_render_pass`), counted. A cut from the colour to the copies
-/// passes. Fault seen failing: the reference took every cut.
+/// `a_cut_inside_a_render_pass_is_encoded` (spec `331-carte-graphique-metal-dessin-et-calcul`
+/// point 20): the reference executes the draws in their order; a cut inside a render pass, whether
+/// it holds back the draws left in it or the passes after, is encoded, as Metal does. Fault seen
+/// failing: the cut that holds back the draws skipped by its path.
 #[test]
-fn a_cut_inside_a_render_pass_that_holds_back_its_draws_is_skipped() {
+fn a_cut_inside_a_render_pass_is_encoded() {
     use crate::tape::cut::SyncCut;
     let device = device(&DeviceOptions::default());
     let colors = discarded_target(&device);
     let pass = render_pass(&colors);
-    let with_cut = |after: StageMask| {
-        device
+    for after in [StageMask::COPY, StageMask::FRAGMENT] {
+        let with_cut = device
             .begin_render(&pass, &HEADER)
             .and_then(|mut recorder| {
                 recorder.cuts(&[SyncCut::Stages {
@@ -673,23 +674,95 @@ fn a_cut_inside_a_render_pass_that_holds_back_its_draws_is_skipped() {
                 }]);
                 recorder.finish()
             })
-            .unwrap_or_else(|error| panic!("a render pass: {error}"))
+            .unwrap_or_else(|error| panic!("a render pass: {error}"));
+        let report = run(&device, &[&with_cut]);
+        assert_eq!(
+            (report.commands, report.skipped),
+            (2, [0; SkipReason::COUNT]),
+            "{report:?}"
+        );
+    }
+}
+
+/// `a_draw_of_nothing_begins_no_draw_of_its_pass` (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 20): a draw of no vertex, then a cut, then a
+/// draw: the cut still orders the whole pass, its clears included, as the strict verifier reads its
+/// border, and no draw splits the pass. Fault seen failing: the draw of nothing counted as the first
+/// draw, the pass split and its clears left unordered.
+#[test]
+fn a_draw_of_nothing_begins_no_draw_of_its_pass() {
+    use crate::tape::cut::{PassKinds, SyncCut};
+    let device = device(&DeviceOptions::default());
+    let colors = discarded_target(&device);
+    let nothing = DrawArgs {
+        vertex_count: 0,
+        instance_count: 1,
+        first_vertex: 0,
+        first_instance: 0,
     };
-    let report = run(&device, &[&with_cut(StageMask::COPY)]);
-    assert_eq!(
-        (report.commands, report.skipped),
-        (2, [0; SkipReason::COUNT]),
-        "{report:?}"
-    );
-    let report = run(&device, &[&with_cut(StageMask::FRAGMENT)]);
-    assert_eq!(
-        (
+    let tape = device
+        .begin_render(&render_pass(&colors), &HEADER)
+        .and_then(|mut recorder| {
+            recorder.draw(&nothing);
+            recorder.cuts(&[SyncCut::Stages {
+                before: StageMask::COPY,
+                after: StageMask::COLOR_OUTPUT,
+                before_access: AccessMask::COPY_WRITE,
+                after_access: AccessMask::COLOR_WRITE,
+            }]);
+            recorder.draw(&DrawArgs {
+                vertex_count: 3,
+                ..nothing
+            });
+            recorder.finish()
+        })
+        .unwrap_or_else(|error| panic!("a render pass: {error}"));
+    let cuts = tape.cuts_inside();
+    assert_eq!((cuts.entry(), cuts.splits()), (PassKinds::COPY, 0));
+}
+
+/// `a_cut_left_to_the_next_tape_of_a_pass_is_said` (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 20): a cut recorded after the last draw of a
+/// tape that suspends its render pass holds back draws of the next tape, which no realization
+/// orders: it is said by its path and counted, never lost in silence; without the suspension, nothing
+/// is skipped. Fault seen failing: the cut encoded, its order lost unsaid.
+#[test]
+fn a_cut_left_to_the_next_tape_of_a_pass_is_said() {
+    use crate::tape::cut::SyncCut;
+    let device = device(&DeviceOptions::default());
+    let colors = discarded_target(&device);
+    for suspends in [false, true] {
+        let tape = device
+            .begin_render(
+                &RenderPassDesc {
+                    suspends,
+                    ..render_pass(&colors)
+                },
+                &HEADER,
+            )
+            .and_then(|mut recorder| {
+                recorder.draw(&DrawArgs {
+                    vertex_count: 3,
+                    instance_count: 1,
+                    first_vertex: 0,
+                    first_instance: 0,
+                });
+                recorder.cuts(&[SyncCut::Stages {
+                    before: StageMask::COLOR_OUTPUT,
+                    after: StageMask::FRAGMENT,
+                    before_access: AccessMask::COLOR_WRITE,
+                    after_access: AccessMask::SHADER_READ,
+                }]);
+                recorder.finish()
+            })
+            .unwrap_or_else(|error| panic!("a render pass: {error}"));
+        let report = run(&device, &[&tape]);
+        assert_eq!(
             report.skipped[SkipReason::PathBlocked.rank()],
-            report.first_skip
-        ),
-        (1, Some(crate::SKIPPED_CUT_INSIDE_RENDER_PASS.1)),
-        "{report:?}"
-    );
+            u32::from(suspends),
+            "{report:?}"
+        );
+    }
 }
 
 /// `pushed_data_takes_its_slice_as_on_a_realization` (spec
@@ -1512,7 +1585,7 @@ fn every_ring_has_its_native_object_once_the_tables_of_the_layer_are_full() {
     let device = device(&options);
     let reference = reference(&device);
     let objects = &device.objects;
-    // The native objects of the pipelines are slots of the same table.
+    // The native objects of the pipelines are slots of the same table (`010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md` line 2).
     let room = [
         (objects.buffers.capacity(), objects.buffers.held_count()),
         (objects.textures.capacity(), objects.textures.held_count()),
@@ -2415,7 +2488,7 @@ fn indirect_draws(device: &GpuDevice, args: BufferId, count: BufferId) -> Comman
                 args: whole(args, 16),
                 count: whole(count, 4),
                 max_count: 1,
-                stride: 16,
+                stride: DRAW_ARGS_STRIDE,
             });
             recorder.finish()
         })
@@ -2423,7 +2496,7 @@ fn indirect_draws(device: &GpuDevice, args: BufferId, count: BufferId) -> Comman
 }
 
 /// Fixed (test): the steps of the copies between a buffer and a texture under Metal, the offset
-/// from a texture, the offset to a texture, the rows.
+/// from a texture, the offset to a texture, the rows (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 2).
 const METAL_TEXEL_STEPS: [u32; 3] = [16, 1, 1];
 /// Fixed (test): the bytes of the buffer of rows of these copies, past every step.
 const STEPPED_ROWS_BYTES: u64 = 2048;
@@ -2435,7 +2508,7 @@ fn texel_copy_fault(device: &GpuDevice, copy: TextureCopy) -> Option<GpuError> {
     run(device, &[&copied]).first_skip
 }
 
-/// `the_reference_refuses_what_its_profile_refuses`:
+/// `the_reference_refuses_what_its_profile_refuses` (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 2):
 /// the reference opened at the steps of Metal, then at those of Direct3D 12 without unrestricted
 /// pitches: a copy from a texture to a buffer at an offset of one texel, a copy from a buffer to
 /// a texture at the same offset, a copy whose rows are a texel past a row, each refused by the
@@ -2503,7 +2576,7 @@ fn the_reference_refuses_what_its_profile_refuses() {
     }
 }
 
-/// `readback_slots_start_on_the_texture_copy_step`:
+/// `readback_slots_start_on_the_texture_copy_step` (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 2):
 /// on the reference at its own profile, at the steps of Metal and at those of Direct3D 12
 /// without unrestricted pitches, every case of a ring of cases of four bytes starts on a
 /// multiple of the step of the offset of a copy from a texture. Fault seen failing: the step of
@@ -2532,7 +2605,7 @@ fn readback_slots_start_on_the_texture_copy_step() {
     }
 }
 
-/// `a_read_back_row_follows_the_row_pitch`: on the
+/// `a_read_back_row_follows_the_row_pitch` (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 2): on the
 /// reference at the steps of Direct3D 12 without unrestricted pitches, a reading of 3 × 2 texels
 /// of `rgba8_unorm` takes rows of 256 bytes, and its second row arrives a row further. Fault seen
 /// failing: the step of the rows on the copy step alone, rows of 16 bytes.
@@ -2673,7 +2746,7 @@ fn a_command_at_fault_is_refused_by_its_own_fault_first() {
 }
 
 /// `undeclared_direct_access_is_skipped` (`docs/design/gpu.md` §3.9, "Ce que l'encodage vérifie
-/// en plus", and §12 (9) (b)), on the reference first: a pass that declares
+/// en plus", and §12; `010-carte-graphique/amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md` line 222 (9) (b)), on the reference first: a pass that declares
 /// a source read and a target written encodes its copy between them; a copy into a buffer it did
 /// not declare, and a fill of the source it declared read alone, are skipped and said
 /// (`gpu.access_undeclared`, naming the resource), nothing written to them. A pass that declares
@@ -2767,7 +2840,7 @@ fn undeclared_direct_access_is_skipped() {
 }
 
 /// `a_declaration_past_the_place_of_its_list_skips_its_pass` (spec
-/// `331-carte-graphique-metal-dessin-et-calcul` point 10): while
+/// `331-carte-graphique-metal-dessin-et-calcul` point 10; `010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` line 8): while
 /// `gpu.validate.declared_accesses` is on, the passes of a list share the place of its accesses,
 /// `gpu.tape.tapes_per_image` times `gpu.validate.declared_per_pass`. A pass that declares more
 /// live buffers and textures than `gpu.validate.declared_per_pass`, but no more than the place, is

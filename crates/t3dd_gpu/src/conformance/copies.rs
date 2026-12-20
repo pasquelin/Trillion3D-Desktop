@@ -127,7 +127,8 @@ pub(super) fn buffer_copy(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFail
         pass.cuts(&[AFTER_COPY]);
         Ok(())
     })?;
-    // A reading of zero bytes: a reading of nothing, written empty (`docs/design/gpu.md`).
+    // A reading of zero bytes: a reading of nothing, written empty (`docs/design/gpu.md`
+    // `010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 3).
     let empty = ReadSource::Buffer(whole(second, 0));
     let (read, empty_read) = run_with_empty_read(stage, &tape, ticket, empty, BUFFER_BYTES)?;
     holds(
@@ -568,7 +569,8 @@ pub(super) fn empty_texel_copies(stage: &mut Stage<'_>) -> Result<CaseOutcome, C
         pass.cuts(&[AFTER_COPY]);
         Ok(())
     })?;
-    // A reading of a region with no texel: a reading of nothing, written empty.
+    // A reading of a region with no texel: a reading of nothing, written empty
+    // (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 3).
     let empty = ReadSource::Texture {
         from: TextureRegion::corner(from),
         extent: [width, 0],
@@ -633,7 +635,7 @@ fn rows_at(bytes: &[u8], offset: u64, (row, pitch): (u64, u64)) -> Vec<u8> {
     tight_rows(held, pitch, row)
 }
 
-/// The limits of the device read: a copy from a
+/// The limits of the device read (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 2): a copy from a
 /// texture to a buffer at an offset of one texel, refused `gpu.out_of_bounds` when the step of
 /// the device does not divide it, else arrived whole; then at the least common multiple of the
 /// step and of the texel, arrived whole everywhere. The same for a copy from a buffer to a
@@ -992,7 +994,7 @@ pub(super) fn upload_slices(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFa
 
 /// A ring of the case's own, switched to (`Opened`), the first slice of it at its start; then
 /// the ring in use switched to while a slice of it is taken: refused by its name
-/// (`gpu.usage_mismatch`), the region left open at its
+/// (`gpu.usage_mismatch`, `010-carte-graphique/amendements/025-ce-que-le-second-temps-de-metal-l1-a-trouve-empreinte.md` line 3), the region left open at its
 /// position, so that the slice after the refusal lies past the one before it, both counted and
 /// both arriving. The layer makes the ring of the case as a growth makes one
 /// (`GpuDevice::renew_upload_buffer`), so that it names the buffer the realization serves; a

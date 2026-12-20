@@ -59,7 +59,8 @@ pub use commands::{
     TaskSpinRatioSettings, TaskSpinSettings, TaskStackSettings, TaskStealSettings,
     TaskTestSettings, TaskThreadsSettings, TaskThrottleSettings, TaskTimerSettings,
     TaskTopologySettings, ThrottleEvents, UNTHROTTLED, WORKER_PANIC_FAMILY, WORKER_PANIC_HEAD,
-    WORKER_PANIC_ORIGIN, WORKER_PANIC_PLACE, declare_sets, service_class_rule, task_codes,
+    WORKER_PANIC_ORIGIN, WORKER_PANIC_PLACE, declare_sets, machine_of_levels, service_class_rule,
+    task_codes,
 };
 pub use counters::Counter;
 pub use diagnostics::{
@@ -106,10 +107,10 @@ pub use queue::Band;
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub use sleep::WAKE_CALIBRATION_THREADS;
 // The aids the tests of the crates that run work on a scheduler share. Exception (1) of the rule
-// of the aids of tests (docs/regles/07-conventions-rust.md
+// of the aids of tests (docs/regles/07-conventions-rust.md; `005-ordonnanceur-de-taches/amendements/040-l-audit-du-code-de-t3dd-tasks-et-de-t3dd-topology.md` point
 // 1): declared under the option `test-support` alone, for `SchedulerConfig::for_tests`, which the
 // tests of `t3dd_gpu_metal` call under the profile `bridge-alloc`, without the debug
-// assertions, as they build the graph of the images themselves;
+// assertions, as they build the graph of the images themselves (`010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md` line 4);
 // every other item of the module carries the two barriers.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

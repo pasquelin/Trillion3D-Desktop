@@ -134,7 +134,7 @@ pub struct KeptEntry {
 pub struct BatchList {
     batches: Vec<NativeBatch>,
     kept: Vec<KeptEntry>,
-    /// What its passes declare (`docs/design/gpu.md` §3.9): it
+    /// What its passes declare (`docs/design/gpu.md` §3.9, `010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` lines 1 and 2): it
     /// follows the list through every exchange.
     declared: DeclaredEntry,
 }
@@ -188,7 +188,7 @@ impl DeclaredWait {
     pub const SAME_QUEUE: u64 = u64::MAX;
 
     /// The wait of `on` for `of` at `value`: `SAME_QUEUE` when both are folded on one native
-    /// queue.
+    /// queue (`010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` line 4).
     pub(crate) fn between(queues: &QueueMap, on: QueueRole, of: QueueRole, value: u64) -> Self {
         let value = if queues.native(on) == queues.native(of) {
             Self::SAME_QUEUE
@@ -598,30 +598,18 @@ pub const DRAW_WITHOUT_PIPELINE: GpuError = GpuError::InvalidDescription {
     reason: "a draw without a render pipeline posed in its render pass",
 };
 
-/// The skip of a cut recorded inside a render pass that holds back the draws left in it
-/// ([`cut_holds_draws`]): no realization writes such a cut inside its pass yet, so each skips it
-/// by its path, the same way (spec `331-carte-graphique-metal-dessin-et-calcul` point 20).
-pub const SKIPPED_CUT_INSIDE_RENDER_PASS: SkippedCommand = (
+/// The skip of a cut recorded after the last draw of a tape that suspends its render pass, and that
+/// holds back the draws of the next tape ([`crate::RenderCuts::left_to_next_tape`]): the two tapes are
+/// one render pass, which a card by tiles cannot cut, and which neither tape can split alone. Said
+/// and counted the same way on every realization (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 20).
+pub const SKIPPED_CUT_BEFORE_NEXT_TAPE: SkippedCommand = (
     SkipReason::PathBlocked,
     GpuError::PathBlocked {
-        capability: "cut_inside_render_pass",
-        reason: "a cut inside a render pass that holds back its draws is carried by no realization yet",
+        capability: "cut_between_tapes_of_a_render_pass",
+        reason: "a cut that holds back the draws of the next tape of its render pass: record it before a draw of that tape",
     },
 );
-
-/// Whether `cut`, recorded inside a render pass, holds back the draws left in it: a cut of stages
-/// whose side before names a sort of pass and whose side after names the render passes. A cut of
-/// another sort, or with a side of no sort, orders nothing a render pass draws.
-#[inline]
-pub fn cut_holds_draws(cut: &SyncCut) -> bool {
-    match cut {
-        SyncCut::Stages { before, after, .. } => {
-            !PassKinds::of_stages(*before).is_empty()
-                && PassKinds::of_stages(*after).contains(PassKinds::RENDER)
-        }
-        _ => false,
-    }
-}
 
 /// The table a pass declares its accesses in, which `gpu.table_full` names past the place of the
 /// accesses of a list (`gpu.tape.tapes_per_image` times `gpu.validate.declared_per_pass`, the
@@ -992,8 +980,8 @@ const HEAD_CUT_PLACES: usize = QueueRole::COUNT + 1;
 /// The ranks, in a block passed to `SubmitBackend::encode`, of the tapes that begin with a cut
 /// (§3.9), each with the sorts its cut holds back: before the first command of each, the
 /// realization writes a cut that orders all that was encoded before it on its native queue, from
-/// every stage to the stages of the sorts of its `after`,
-/// then encodes the tape as usual. The layer poses them where a wait between two logical
+/// every stage to the stages of the sorts of its `after` (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md`
+/// line 1), then encodes the tape as usual. The layer poses them where a wait between two logical
 /// queues folded on one native queue was dropped (every sort), and at the first tape of a batch
 /// when a cut is owed to its native queue (the sorts owed). Two marks of one rank are joined, their
 /// sorts together. At most `QueueRole::COUNT` + 1 ranks: never full (an invariant of structure).
@@ -1356,7 +1344,7 @@ mod tests {
 
     /// The refusals both realizations give, each pinned to the variant and the words, to the
     /// character, that the reference and Metal wrote each on its own before they were written
-    /// once: a change of their text is seen here.
+    /// once (`010-carte-graphique/amendements/055-la-commande-sautee-a-l-encodage-un-seul-type.md` line 2): a change of their text is seen here.
     #[test]
     fn the_shared_refusals_keep_their_words() {
         let pinned = [

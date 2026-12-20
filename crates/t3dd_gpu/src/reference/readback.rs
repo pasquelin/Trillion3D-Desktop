@@ -206,7 +206,7 @@ impl ReferenceReadback {
 
     /// Makes a ring of `slots` cases of `slot_bytes` bytes, its native object made by
     /// `objects`: each case starts on a multiple of `step`, the step of the offset of a copy from
-    /// a texture to a buffer of the profile, so that a
+    /// a texture to a buffer of the profile (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 2), so that a
     /// reading of a texture into a case has no offset to check.
     pub(super) fn create(
         &self,

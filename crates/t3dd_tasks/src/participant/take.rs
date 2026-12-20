@@ -14,7 +14,7 @@
 //! Their takes, the release of a place of that cap, and the sleep of a waited worker follow the
 //! order of point 5 (h) of that amendment, written here once.
 //!
-//! The shelf of the indivisible steps (amendment 70) is taken by the
+//! The shelf of the indivisible steps (amendment 70, `001-socle-du-moteur-et-reglages/amendements/086-les-choix-du-lot-core-travail-de-fond-une-etagere-reservee.md`) is taken by the
 //! workers of service at any time and never by a frame worker; without a worker of service, by
 //! an attached participant while no run of a frame band is open (`indivisible_open`); by a thread
 //! that waits on the service (`find_serving_service`), which takes every band of the service,
@@ -39,7 +39,7 @@ pub(crate) struct Found {
     /// Whether it holds a place of the cap of the blocking tasks, to give back once it ran.
     pub(crate) blocking: bool,
     /// A step of preparation, and who took it: its place under the bound of memory, given back
-    /// once it ran.
+    /// once it ran (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 6 (c)).
     pub(crate) preparation: Option<crate::preparation::Taker>,
 }
 
@@ -121,7 +121,7 @@ impl Seeker {
             Occupant::AttachedMain => Band::ALL.iter().find_map(|band| self.inbox(shared, *band)),
             // A waited worker never searches here: it takes the shelf of the waited steps, and the
             // steps a person waits for on the shelf of preparation, by `take_as_waited`
-            // (amendment 42 point 5 (b)); a helper of
+            // (amendment 42 point 5 (b), `005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md` point 2); a helper of
             // preparation the shelf of preparation alone (amendment 72 point 4 (a)).
             Occupant::WaitedWorker | Occupant::Free | Occupant::PreparationHelper => None,
         }
@@ -438,8 +438,8 @@ pub(crate) fn take_as_waited(shared: &Shared) -> Option<Found> {
         &shared.stopping,
     );
     // T3. The place taken for a token another took first is given back by the rule of (R). Then
-    // the steps a person waits for on the shelf of preparation, while they go there:
-    //the helpers add width, never in its place.
+    // the steps a person waits for on the shelf of preparation, while they go there
+    // (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md` point 2): the helpers add width, never in its place.
     let Some(found) = take_waited_token(shared, Some(Releaser::Waited))
         .or_else(|| crate::preparation::take_for_waited(shared))
     else {
@@ -663,7 +663,7 @@ fn preparation_step(shared: &Shared) -> Option<Found> {
 /// Whether an attached participant takes the shelf of the indivisible steps now: no worker of
 /// service exists — one takes it at any time —, and no run of a frame band is open: the reading
 /// `runs_open == 0` of `between_runs`, without the flag `task.frame_helps_background`, which rules
-/// the frame workers alone (amendment 70 point 1).
+/// the frame workers alone (amendment 70 point 1, `001-socle-du-moteur-et-reglages/amendements/086-les-choix-du-lot-core-travail-de-fond-une-etagere-reservee.md` point 1).
 #[inline]
 pub(crate) fn indivisible_open(shared: &Shared) -> bool {
     shared.family_size(Family::Service) == 0 && no_run_open(shared)

@@ -1,6 +1,6 @@
 //! The encoding of the passes of drawing and of compute from the tapes
 //! (`005-gpu-files-compteurs-coupures-de-sync.md` §3.9 "Ce que l'encodage vérifie en plus";
-//! `009-gpu-lectures-gpu-vers-processeur-ex.md` §3.15
+//! `009-gpu-lectures-gpu-vers-processeur-ex.md` §3.15; `010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8
 //! (a) and (b); spec `331-carte-graphique-metal-dessin-et-calcul` points 7 to 10): the render pass
 //! with its targets and its depth, the pose of a pipeline and of its state of depth, the pushed
 //! data, the draw, the indirect draw of one draw, the dispatch, direct and indirect; and the test
@@ -15,7 +15,10 @@
 //! pass opens at its first command; a pass of compute at its first command that needs one, and
 //! again after a copy, which ends it at the boundary, with the pipeline and the pushed data the
 //! tape posed; either ends with its tape. A copy inside a render pass, and a pipeline in a pass not
-//! of its sort, are skipped, as on the reference. A cut inside a render pass is kept for its end. The
+//! of its sort, are skipped, as on the reference. A card by tiles takes no cut between the draws of a
+//! render pass: a cut recorded before the first draw is written before the pass; a cut that holds a
+//! later draw back ends the pass, is written, and the pass opens again on what it stored; each is
+//! also kept for the end of the pass, for the passes after. The
 //! pushed data of a command is a slice of the upload ring, taken as every upload is, in the region
 //! of the tape: its bytes written once, never copied again on the processor, its address posed by
 //! the boundary in the table of its pass. Nothing here waits, locks or allocates.
@@ -26,20 +29,33 @@ use t3dd_base::RawHandle;
 use t3dd_gpu::{
     ARGUMENTS_OFF_THEIR_WORD, ARGUMENTS_WITHOUT_INDIRECT, ATTACHMENT_WITHOUT_TARGET_USE, BufferId,
     BufferUsage, CHANNELS, COMPUTE_PIPELINE_OUTSIDE_ITS_PASS, CommandTape, CommandWords,
-    DECLARED_ACCESSES_TABLE, DRAW_ARGS_BYTES, DRAW_WITHOUT_PIPELINE, DeviceObject, EXTENT_AXES,
-    GROUP_AXES, GpuError, GpuValidateSettings, HandleKind, HandleTable, HandleWord, INDIRECT_ALIGN,
-    LoadAction, Opcode, PIPELINE_ON_ANOTHER_OBJECT, PLACE_FIELDS, PassKind, PassRegion,
-    RENDER_PIPELINE_OUTSIDE_ITS_PASS, RenderCounts, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason,
-    SkippedCommand, TextureId, TextureUsage, UploadBytes, check_inside, faulty_command,
-    misused_command,
+    DECLARED_ACCESSES_TABLE, DRAW_ARGS_BYTES, DRAW_WITHOUT_PIPELINE, DeviceObject, DrawStart,
+    EXTENT_AXES, GROUP_AXES, GpuError, GpuValidateSettings, HandleKind, HandleTable, HandleWord,
+    INDIRECT_ALIGN, LoadAction, Opcode, PIPELINE_ON_ANOTHER_OBJECT, PLACE_FIELDS, PassKind,
+    PassKinds, PassRegion, RENDER_PIPELINE_OUTSIDE_ITS_PASS, RenderCounts, RenderCuts,
+    SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand, SyncCut, TextureId, TextureUsage,
+    UploadBytes, check_inside, faulty_command, misused_command,
 };
 use t3dd_metal_bridge as bridge;
 
-use crate::device::{MetalDevice, blocked};
-use crate::encode_base::{later, skip};
+use crate::device::MetalDevice;
+use crate::encode_base::{encoded_kinds, later, skip};
 use crate::memory::NO_RING;
-use crate::pipeline::PipelinePose;
+use crate::pipeline::{PipelinePose, RenderPose};
 use crate::table::{Native, widen};
+
+// For the tests, by the encodings of this thread: the cut given to the boundary at each split of a
+// render pass; the one given before each render pass a tape opens, none when nothing holds it back;
+// and whether the next pass opened again is refused, once.
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static SPLITS: core::cell::RefCell<Vec<bridge::Cut>> =
+        const { core::cell::RefCell::new(Vec::new()) };
+    pub(crate) static ENTRIES: core::cell::RefCell<Vec<Option<bridge::Cut>>> =
+        const { core::cell::RefCell::new(Vec::new()) };
+    pub(crate) static REFUSE_REOPENING: core::cell::Cell<bool> =
+        const { core::cell::Cell::new(false) };
+}
 
 /// Fixed (structure): the bit of the second word of a render pass that says it goes on from the
 /// tape before, as the recorder writes it.
@@ -50,10 +66,6 @@ const SUSPENDS: u32 = 1 << 1;
 /// Fixed (format): the bytes of the arguments of a dispatch, a count of groups per axis, one word
 /// each.
 const DISPATCH_BYTES: u64 = GROUP_AXES as u64 * INDIRECT_ALIGN;
-
-/// Fixed (structure): the capability named by a render pass suspended or resumed under Metal 3,
-/// which only Metal 4 carries.
-const SUSPENSION: &str = "render_pass_suspension";
 
 /// Fixed (format): the nearest and the farthest depths of the viewport a pipeline is posed with.
 const DEPTH_RANGE: [f32; 2] = [0.0, 1.0];
@@ -92,11 +104,16 @@ pub(crate) enum Wanted {
     Write,
 }
 
-/// What a tape of compute posed, posed again in its pass of compute opened again after a copy.
+/// What a tape posed, posed again in its pass opened again: a pass of compute after a copy, a
+/// render pass after the cut that split it.
 #[derive(Debug, Clone, Copy, Default)]
-struct ComputePosed {
+struct Posed {
     /// The pipeline of compute posed last.
-    pipeline: Option<bridge::NativeSlot>,
+    compute: Option<bridge::NativeSlot>,
+    /// The render pipeline posed last in the render pass, and how. Each draw is refused without it
+    /// before the boundary, as on the reference (spec
+    /// `331-carte-graphique-metal-dessin-et-calcul` point 12).
+    render: Option<(bridge::NativeSlot, RenderPose)>,
     /// The block of pushed data bound last.
     push: Option<bridge::PushData>,
 }
@@ -119,17 +136,19 @@ pub(crate) struct TapeEncoding<'r> {
     /// Why the rest of the tape is skipped: its declaration past its room, or refused by the
     /// boundary as its pass opened. No command after runs unchecked.
     refused: Option<SkippedCommand>,
-    /// What a tape of compute posed.
-    posed: ComputePosed,
-    /// Whether a draw may be encoded: a render pipeline posed in its open render pass. Each draw
-    /// is refused without it before the boundary, as on the reference (spec
-    /// `331-carte-graphique-metal-dessin-et-calcul` point 12).
-    drawable: bool,
+    /// What it posed.
+    posed: Posed,
     /// The cuts recorded inside its open render pass, joined, written once the pass ends.
     held_cut: Option<bridge::Cut>,
+    /// What its recorder counted of the cuts inside its render pass, then the same rule followed
+    /// again, command by command, once the pass is open.
+    recorded_cuts: RenderCuts,
+    cuts: RenderCuts,
+    /// The words of its `BeginRender`, read again when a cut splits its render pass.
+    begin: Option<CommandWords<'r>>,
 }
 
-impl TapeEncoding<'_> {
+impl<'r> TapeEncoding<'r> {
     /// Why the commands left of the tape are skipped, if they are.
     pub(crate) const fn refused(&self) -> Option<SkippedCommand> {
         self.refused
@@ -146,7 +165,7 @@ impl TapeEncoding<'_> {
     /// `Ok` when a draw may be encoded: a render pipeline posed in its open render pass; the draw
     /// skipped otherwise (`gpu.invalid_description`), as on the reference.
     fn posed_for_draw(&self) -> Result<(), SkippedCommand> {
-        if self.drawable {
+        if self.posed.render.is_some() {
             Ok(())
         } else {
             Err(faulty_command(DRAW_WITHOUT_PIPELINE))
@@ -158,9 +177,23 @@ impl TapeEncoding<'_> {
         matches!(self.pass, OpenPass::Render { .. })
     }
 
+    /// Notes `cut`, recorded inside the open render pass, for the draws left in it.
+    pub(crate) fn note_cut(&mut self, cut: &SyncCut) {
+        self.cuts.cut(cut);
+    }
+
+    /// The cut kept no longer holds back the render passes: what it orders for them is written.
+    fn draws_released(&mut self) {
+        self.held_cut = self.held_cut.and_then(|held| {
+            let after = held.after.without(PassKinds::RENDER);
+            (!after.is_empty()).then_some(bridge::Cut { after, ..held })
+        });
+    }
+
     /// Keeps `cut`, recorded inside the open render pass, for the end of the pass: the boundary
-    /// writes no cut inside a render pass. Its stages before and after are widened to the whole
-    /// pass, which orders more, never less, for the passes that follow.
+    /// writes no cut inside a render pass. Its stages, before and after, are already widened to
+    /// their sorts of pass, which orders more, never less; it waits for the render passes only if it
+    /// was recorded so: a split adds them, its next part alone needs them.
     pub(crate) fn hold_cut(&mut self, cut: bridge::Cut) {
         self.held_cut = Some(match self.held_cut {
             Some(held) => bridge::Cut {
@@ -242,6 +275,28 @@ fn side_as_float(side: u32) -> f32 {
     side as f32
 }
 
+/// A part of a render pass, split by its cuts or recorded in several tapes: whether a part comes
+/// before it, and after it.
+#[derive(Debug, Clone, Copy)]
+struct RenderPart {
+    again: bool,
+    goes_on: bool,
+}
+
+impl RenderPart {
+    /// The actions of the boundary on a target recorded `load` and `stored`: every part but the
+    /// first loads what the one before stored; every part but the last stores the target, whatever
+    /// the pass says, for the next one to load.
+    const fn actions(self, load: LoadAction, stored: bool) -> (bridge::LoadOp, bridge::StoreOp) {
+        let load = if self.again {
+            bridge::LoadOp::Load
+        } else {
+            load_op(load)
+        };
+        (load, store_op(stored || self.goes_on))
+    }
+}
+
 /// The action of the boundary at the start of a pass for `load`.
 const fn load_op(load: LoadAction) -> bridge::LoadOp {
     match load {
@@ -272,7 +327,7 @@ impl MetalDevice {
     /// Begins the encoding of `tape`: its declaration read into `room`, each resource gone left out
     /// (a command that names it is skipped by its handle first); given to the boundary just before
     /// its pass of drawing or of compute opens. The room holds the accesses of the declared entry
-    /// of a list, the place the passes of a list share: one pass
+    /// of a list (`010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` line 8), the place the passes of a list share: one pass
     /// may take it whole. It never grows: a live resource found past it refuses the whole tape
     /// (`gpu.table_full`, naming `gpu.validate.declared_per_pass`), each command skipped and
     /// counted, no access left out of the test, as the reference refuses it (spec
@@ -280,7 +335,7 @@ impl MetalDevice {
     /// is empty when the boundary does not check the declared accesses: nothing is tested then.
     pub(crate) fn begin_tape<'r>(
         &self,
-        tape: &CommandTape,
+        tape: &'r CommandTape,
         handles: &HandleTable<'_>,
         room: &'r mut Vec<bridge::AccessEntry>,
     ) -> TapeEncoding<'r> {
@@ -323,9 +378,11 @@ impl MetalDevice {
             declared: room,
             tested,
             refused,
-            posed: ComputePosed::default(),
-            drawable: false,
+            posed: Posed::default(),
             held_cut: None,
+            recorded_cuts: tape.cuts_inside(),
+            cuts: RenderCuts::opened(false, false),
+            begin: None,
         }
     }
 
@@ -367,16 +424,26 @@ impl MetalDevice {
     }
 
     /// Encodes one command of drawing or of compute into `batch`.
-    pub(crate) fn encode_drawing(
+    pub(crate) fn encode_drawing<'r>(
         &self,
         handles: &HandleTable<'_>,
         opcode: Opcode,
-        mut words: CommandWords<'_>,
+        mut words: CommandWords<'r>,
         batch: &mut bridge::NativeBatch,
-        state: &mut TapeEncoding<'_>,
+        state: &mut TapeEncoding<'r>,
     ) -> Result<(), SkippedCommand> {
+        if state.in_render_pass() && t3dd_gpu::draws(opcode, words) {
+            match state.cuts.draw() {
+                DrawStart::Goes => {}
+                DrawStart::First => state.draws_released(),
+                DrawStart::Splits => self.split_render_pass(handles, batch, state)?,
+            }
+        }
         match opcode {
-            Opcode::BeginRender => self.begin_render(handles, words, batch, state),
+            Opcode::BeginRender => {
+                state.begin = Some(words);
+                self.begin_render(handles, words, batch, state)
+            }
             Opcode::SetPipeline => {
                 let word = words.handle().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 self.set_pipeline(handles, word, batch, state)
@@ -413,9 +480,9 @@ impl MetalDevice {
             }
             // The ranges of timing are carried by the tape since `gpu-L7`; their native encoding
             // is `metal-L2`'s: until then they are passed, counted, and the image has no time of
-            // the card.
+            // the card (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (e)).
             Opcode::BeginTiming | Opcode::EndTiming => Ok(()),
-            // The draws this lot does not encode:
+            // The draws this lot does not encode (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 9):
             // their pipeline first, as the reference checks it, then their path.
             Opcode::DrawIndirect | Opcode::DrawMesh | Opcode::DrawMeshIndirect => {
                 state.posed_for_draw()?;
@@ -449,8 +516,68 @@ impl MetalDevice {
         Ok((word, buffer, offset))
     }
 
+    /// Ends the open render pass, writes the cut that holds its next draw back from those before,
+    /// and opens the pass again on what it stored, what the tape posed posed again. Whatever the cut
+    /// recorded waits for, the next part waits for the render passes too: it loads the targets the
+    /// part before stores. Refused, the rest of the tape is skipped by the refusal: no draw runs
+    /// unordered, or on targets lost.
+    #[cold]
+    fn split_render_pass(
+        &self,
+        handles: &HandleTable<'_>,
+        batch: &mut bridge::NativeBatch,
+        state: &mut TapeEncoding<'_>,
+    ) -> Result<(), SkippedCommand> {
+        let split = self.reopen_render_pass(handles, batch, state);
+        if let Err(refused) = split {
+            state.refused = Some(refused);
+        }
+        split
+    }
+
+    /// [`Self::split_render_pass`], its refusal left to its caller.
+    fn reopen_render_pass(
+        &self,
+        handles: &HandleTable<'_>,
+        batch: &mut bridge::NativeBatch,
+        state: &mut TapeEncoding<'_>,
+    ) -> Result<(), SkippedCommand> {
+        batch.end_render();
+        state.pass = OpenPass::None;
+        let recorded = state.held_cut.map_or(PassKinds::NONE, |held| held.before);
+        let cut = bridge::Cut {
+            before: recorded.with(PassKinds::RENDER),
+            after: PassKinds::RENDER,
+        };
+        #[cfg(test)]
+        SPLITS.with_borrow_mut(|splits| splits.push(cut));
+        batch.cut(self.bridge(), &cut).map_err(skip)?;
+        state.draws_released();
+        #[cfg(test)]
+        if REFUSE_REOPENING.take() {
+            return Err(skip(bridge::BridgeError::PathBlocked));
+        }
+        // Kept at the opening of the pass: absent only with it.
+        let words = state.begin.ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
+        self.begin_render(handles, words, batch, state)?;
+        let Posed { render, push, .. } = state.posed;
+        if let (Some((pipeline, pose)), OpenPass::Render { extent }) = (render, state.pass) {
+            self.pose_render(batch, pipeline, &pose, extent)?;
+        }
+        if push.is_some() {
+            batch
+                .bind(self.bridge(), &bridge::BindAddresses { push })
+                .map_err(skip)?;
+        }
+        Ok(())
+    }
+
     /// Opens the render pass the words of a `BeginRender` describe: each target resolved and
-    /// checked, in the order of the reference, before the boundary opens the pass.
+    /// checked, in the order of the reference, before the boundary opens the pass. The cuts
+    /// recorded before its first draw are written first, so that its clears and its loads wait
+    /// too; a tape that resumes its pass waits for the render passes besides. Split by its cuts or
+    /// recorded in several tapes, the pass stores every target until its last part, which alone
+    /// stores as recorded; each part but the first loads what the one before stored.
     fn begin_render(
         &self,
         handles: &HandleTable<'_>,
@@ -460,6 +587,15 @@ impl MetalDevice {
     ) -> Result<(), SkippedCommand> {
         let counts = RenderCounts::from_word(words.word());
         let flags = words.word();
+        let resumes = flags & RESUMES != 0;
+        let suspends = flags & SUSPENDS != 0;
+        let reopened = state.cuts.splits() > 0;
+        // The tapes of one pass may share a command buffer, where Metal 4 takes no pass suspended
+        // beside another: each is a part that stores its targets for the next one to load.
+        let part = RenderPart {
+            again: resumes || reopened,
+            goes_on: suspends || state.cuts.splits() < state.recorded_cuts.splits(),
+        };
         let count = widen(counts.colors());
         if count > bridge::APPLE_COLOR_TARGETS_PER_PASS || counts.depth() > 1 {
             return Err(faulty_command(GpuError::OutOfBounds {
@@ -473,10 +609,11 @@ impl MetalDevice {
         let mut extent = None;
         for index in 0..count {
             let target = self.target(handles, &mut words, false)?;
+            let (load, store) = part.actions(target.load, target.stored);
             let color = bridge::ColorAttachmentDesc {
                 texture: target.slot,
-                load: load_op(target.load),
-                store: store_op(target.stored),
+                load,
+                store,
                 clear: clear_of(target.load).map(f64::from),
             };
             if let Some(place) = colors
@@ -491,10 +628,11 @@ impl MetalDevice {
             let target = self.target(handles, &mut words, true)?;
             extent.get_or_insert(target.extent);
             let [clear_depth, ..] = clear_of(target.load);
+            let (load, store) = part.actions(target.load, target.stored);
             Some(bridge::DepthAttachmentDesc {
                 texture: target.slot,
-                load: load_op(target.load),
-                store: store_op(target.stored),
+                load,
+                store,
                 clear_depth,
                 clear_stencil: 0,
             })
@@ -507,16 +645,27 @@ impl MetalDevice {
                 .and_then(|colors| colors.get(..count))
                 .unwrap_or(&[]),
             depth,
-            resumes: flags & RESUMES != 0,
-            suspends: flags & SUSPENDS != 0,
+            resumes: false,
+            suspends: false,
         };
+        if !reopened {
+            state.cuts = RenderCuts::opened(resumes, suspends);
+            let mut before = encoded_kinds(state.recorded_cuts.entry());
+            if resumes {
+                before = before.with(PassKinds::RENDER);
+            }
+            let cut = (!before.is_empty()).then_some(bridge::Cut {
+                before,
+                after: PassKinds::RENDER,
+            });
+            #[cfg(test)]
+            ENTRIES.with_borrow_mut(|entries| entries.push(cut));
+            if let Some(cut) = cut {
+                batch.cut(self.bridge(), &cut).map_err(skip)?;
+            }
+        }
         self.arm(batch, state)?;
-        batch
-            .begin_render(self.bridge(), &targets)
-            .map_err(|error| match error {
-                bridge::BridgeError::PathBlocked => (SkipReason::PathBlocked, blocked(SUSPENSION)),
-                other => skip(other),
-            })?;
+        batch.begin_render(self.bridge(), &targets).map_err(skip)?;
         state.pass = OpenPass::Render {
             extent: extent.unwrap_or_default(),
         };
@@ -574,8 +723,8 @@ impl MetalDevice {
         self.arm(batch, state)?;
         batch.begin_compute(self.bridge()).map_err(skip)?;
         state.pass = OpenPass::Compute;
-        let ComputePosed { pipeline, push } = state.posed;
-        if let Some(pipeline) = pipeline {
+        let Posed { compute, push, .. } = state.posed;
+        if let Some(pipeline) = compute {
             batch
                 .set_compute_pipeline(self.bridge(), pipeline)
                 .map_err(skip)?;
@@ -603,39 +752,14 @@ impl MetalDevice {
             _ => return Err(misused_command(PIPELINE_ON_ANOTHER_OBJECT)),
         };
         match pose {
-            PipelinePose::Render {
-                depth,
-                cull,
-                front,
-                bias,
-            } => {
+            PipelinePose::Render(pose) => {
                 let OpenPass::Render { extent } = state.pass else {
                     return Err(misused_command(RENDER_PIPELINE_OUTSIDE_ITS_PASS));
                 };
-                batch
-                    .set_render_pipeline(self.bridge(), native, depth)
-                    .map_err(skip)?;
-                let [width, height] = extent;
-                let [near, far] = DEPTH_RANGE;
-                let posed = batch
-                    .set_raster(&bridge::RasterState {
-                        cull,
-                        front,
-                        viewport: [
-                            0.0,
-                            0.0,
-                            side_as_float(width),
-                            side_as_float(height),
-                            near,
-                            far,
-                        ],
-                        scissor: [0, 0, width, height],
-                        depth_bias: bias,
-                    })
-                    .map_err(skip);
                 // A pipeline whose pose is skipped leaves the one posed before.
-                state.drawable |= posed.is_ok();
-                posed
+                self.pose_render(batch, native, &pose, extent)?;
+                state.posed.render = Some((native, pose));
+                Ok(())
             }
             PipelinePose::Compute => {
                 if state.kind != PassKind::Compute {
@@ -645,10 +769,41 @@ impl MetalDevice {
                 batch
                     .set_compute_pipeline(self.bridge(), native)
                     .map_err(skip)?;
-                state.posed.pipeline = Some(native);
+                state.posed.compute = Some(native);
                 Ok(())
             }
         }
+    }
+
+    /// Poses the render pipeline `native` as `pose` says in the open render pass, over the whole of
+    /// its targets of `extent` texels.
+    fn pose_render(
+        &self,
+        batch: &mut bridge::NativeBatch,
+        native: bridge::NativeSlot,
+        pose: &RenderPose,
+        [width, height]: [u32; EXTENT_AXES],
+    ) -> Result<(), SkippedCommand> {
+        batch
+            .set_render_pipeline(self.bridge(), native, pose.depth)
+            .map_err(skip)?;
+        let [near, far] = DEPTH_RANGE;
+        batch
+            .set_raster(&bridge::RasterState {
+                cull: pose.cull,
+                front: pose.front,
+                viewport: [
+                    0.0,
+                    0.0,
+                    side_as_float(width),
+                    side_as_float(height),
+                    near,
+                    far,
+                ],
+                scissor: [0, 0, width, height],
+                depth_bias: pose.bias,
+            })
+            .map_err(skip)
     }
 
     /// Binds the block of pushed data the words of a `PushData` carry: a slice of the upload ring
@@ -710,4 +865,28 @@ pub(crate) const fn is_drawing(opcode: Opcode) -> bool {
             | Opcode::BeginTiming
             | Opcode::EndTiming
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `a_part_of_a_split_pass_hands_its_targets_to_the_next` (spec
+    /// `331-carte-graphique-metal-dessin-et-calcul` point 20): a target cleared and not stored is
+    /// stored by every part but the last, and loaded by every part but the first; a pass in one
+    /// part does as recorded. Fault seen failing: each part storing as the pass says.
+    #[test]
+    fn a_part_of_a_split_pass_hands_its_targets_to_the_next() {
+        use bridge::{LoadOp, StoreOp};
+        let clear = LoadAction::Clear([0.0; CHANNELS]);
+        for (again, goes_on, expected) in [
+            (false, false, (LoadOp::Clear, StoreOp::DontCare)),
+            (false, true, (LoadOp::Clear, StoreOp::Store)),
+            (true, true, (LoadOp::Load, StoreOp::Store)),
+            (true, false, (LoadOp::Load, StoreOp::DontCare)),
+        ] {
+            let part = RenderPart { again, goes_on };
+            assert_eq!(part.actions(clear, false), expected, "{part:?}");
+        }
+    }
 }

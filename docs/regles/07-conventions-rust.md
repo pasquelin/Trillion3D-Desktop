@@ -167,7 +167,7 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
 - Les bancs vivent dans `bench/`, chacun avec sa fiche (`docs/regles/gabarits/banc.md`).
 - Un correctif de bug arrive avec le test qui l'aurait attrapé.
 - **Les aides d'essai partagées entre crates** (décision du conducteur du 2026-12-06, versée par
-  `commandes.md` [`010-commandes-api-publique.md` §4](../specs/P1-coeur-du-moteur/007-commandes-et-pilotage/010-commandes-api-publique.md), `001-socle-du-moteur-et-reglages/208-reglages-decision-029-validation.md` et
+  `commandes.md` [`010-commandes-api-publique.md` §4](../specs/P1-coeur-du-moteur/007-commandes-et-pilotage/010-commandes-api-publique.md), `ordonnanceur.md` amendement [`040-l-audit-du-code-de-t3dd-tasks-et-de-t3dd-topology`](../specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/amendements/040-l-audit-du-code-de-t3dd-tasks-et-de-t3dd-topology.md), `001-socle-du-moteur-et-reglages/208-reglages-decision-029-validation.md` et
   `workspace.md` amendement [`032-audit-des-macros-et-des-aides-d-outillage`](../specs/P1-coeur-du-moteur/008-modules-et-compilation/amendements/032-audit-des-macros-et-des-aides-d-outillage.md)). Une aide d'essai qu'emploient les essais d'autres crates (ce qui
   fabrique, règle ou compte pour un essai : un constructeur, une doublure, une machine d'essai, un
   levier, un crochet, un compteur) vit une seule fois, dans la crate qui possède
@@ -185,23 +185,23 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
   design et dans un commentaire au-dessus de l'aide : (1) `SchedulerConfig::for_tests`,
   `CpuTopology::given_levels`, `CpuTopology::given_one_level` et
   `t3dd_topology::test_support::one_level_machine`, avec `t3dd_topology::test_support::levels_machine`
-  qu'elle appelle (validé, et amendement 45 point 6), sous
+  qu'elle appelle (`ordonnanceur.md` amendement [`041-la-machine-d-une-rangee-donnee-aux-essais-qui-ne-portent`](../specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/amendements/041-la-machine-d-une-rangee-donnee-aux-essais-qui-ne-portent.md), validé, et amendement 45 point 6), sous
   `cfg(any(test, feature = "test-support"))`, parce que les essais de `t3dd_gpu_metal` les
   appellent sous le profil `bridge-alloc`, qui éteint les assertions de débogage pour compter les
   allocations ; (2) l'option `table-measure` de `t3dd_metal_bridge`, qui doit tourner dans une
-  mesure sans assertions ; (3) l'option `conformance` de
+  mesure sans assertions (`gpu.md` amendement [`033-les-tables-plates-de-metal-mesurees-et-le-retrait-de-gpu`](../specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/033-les-tables-plates-de-metal-mesurees-et-le-retrait-de-gpu.md) ligne 6 (b)) ; (3) l'option `conformance` de
   `t3dd_gpu` (la suite de conformité et ses aides), que les essais des réalisations jouent aussi
   sous le profil `bridge-alloc`, sans assertions ; (4) `t3dd_gpu::test_images::TestImages`, sous
   `cfg(any(test, feature = "test-support"))`, que les essais de `t3dd_gpu_metal` construisent sous
-  le même profil (validé), et avec lui `GpuDevice::watcher_looping` et
-  son champ, qu'attend `TestImages::new` ((f), validé) ; (5) une aide de
+  le même profil (`gpu.md` amendement [`039-le-graphe-des-images-des-essais-ecrit-une-fois`](../specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/039-le-graphe-des-images-des-essais-ecrit-une-fois.md), validé), et avec lui `GpuDevice::watcher_looping` et
+  son champ, qu'attend `TestImages::new` (`gpu.md` amendement [`050-les-cases-de-lots-de-la-reference-reprises-dans-l-ordre`](../specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/050-les-cases-de-lots-de-la-reference-reprises-dans-l-ordre.md) (f), validé) ; (5) une aide de
   `t3dd_base::test_support`, sous `cfg(any(test, feature = "test-support"))` : la borne d'une
   attente des essais (`TEST_WAIT_LIMIT`, une constante), parce que le profil `bridge-alloc`, qui
   éteint les assertions de débogage pour compter les allocations, construit les essais de
   `t3dd_gpu_metal`, qui y prennent la borne d'une attente (`TEST_WAIT_LIMIT`) ; les essais en
   version optimisée se jouent par le profil `test-optimized`, qui garde les assertions ; jamais
   dans le livré, l'option n'étant demandée que par une déclaration de `[dev-dependencies]`
-  (décision du mainteneur du 2026-12-12, par questionnaire : « Oui, comme l'app de référence »  ; décision du mainteneur du 2026-12-12, par questionnaire : « Resserrer à
+  (décision du mainteneur du 2026-12-12, par questionnaire : « Oui, comme l'app de référence » ; `001-socle-du-moteur-et-reglages/amendements/067-les-aides-d-essai-du-socle-de-la-facade-et-de-l-hote.md` point 7 ; décision du mainteneur du 2026-12-12, par questionnaire : « Resserrer à
   la seule durée » et « Corriger la phrase ») ; (6) l'option `self-test` de `t3dd_editor` et celle de
   `t3dd_controls` qu'elle allume (l'auto-essai de l'éditeur, ses modules `selftest` et
   `self_test_loop`, et les aides des composants qu'il lit), sous `cfg(feature = "self-test")` sans

@@ -235,6 +235,7 @@ dépend des modules qu'il choisit, et qui les passe à la façade.**
    l'inverse).
 4. **La façade** prend ces deux données :
    `EngineBuilder::new(host, profile).modules(engine_modules::PRESENT, engine_modules::DIRECTORY, engine_modules::MARK)`.
+   `.allocator(engine_modules::ENGINE_ALLOCATOR)` lui dit l'allocateur que la liste installe.
    Elle ne dépend que du socle ; elle passe l'annuaire au registre de commandes. Un module
    que le jeu ne nomme pas n'est dans aucun graphe de compilation du jeu : il n'est ni
    compilé, ni lié, ni chargé.

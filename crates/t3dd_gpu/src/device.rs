@@ -75,6 +75,8 @@ pub struct GpuDevice {
     pub(crate) background: BackgroundWork,
     /// The strict verifier, which judges each list as it leaves (`gpu-L5`).
     pub(crate) verify: crate::verify::replay::Verifier,
+    /// The accesses the passes of a list may declare together; `None` when nothing reads them.
+    declared_place: Option<u32>,
     /// Its watcher, which calls the realization from its thread: stopped, and waited for, as
     /// it drops, so that the realization drops after its last call, here.
     pub(crate) watch: DeviceWatch,
@@ -142,12 +144,13 @@ impl GpuDevice {
         let natives = objects.queues.native_count();
         let objects_main = objects.queues.native(QueueRole::Main);
         let in_flight = options.objects.flight.images_in_flight_capacity;
+        let entry = crate::verify::entry::declared_entry_places(options)?;
         let background = BackgroundWork::new(
             natives,
             options.tapes.max_per_queue()?.get(),
             (
                 options.tapes.kept_tapes()?,
-                crate::verify::entry::declared_entry_places(options)?,
+                entry,
                 crate::verify::entry::background_entry_places(options)?,
             ),
             in_flight,
@@ -170,6 +173,10 @@ impl GpuDevice {
             image: ImageWork::new(options, natives)?,
             background,
             verify,
+            declared_place: options
+                .validate
+                .declares()
+                .then(|| t3dd_base::saturated_u32(entry.uses)),
             watch: DeviceWatch::new(
                 natives,
                 wakes,
@@ -258,21 +265,21 @@ impl GpuDevice {
 
     /// The fiche of the adapter it was opened on, as the listing gave it then: its identity, its
     /// kind, its memory, the displays the listing read, its verdict and its profile. A borrow,
-    /// no allocation.
+    /// no allocation (`010-carte-graphique/amendements/049-le-crochet-d-essai-d-un-appareil-sans-veilleur.md`).
     pub fn adapter_info(&self) -> &GpuAdapterInfo {
         &self.info
     }
 
     /// The images in flight its rings were reserved for as it opened
     /// (`gpu.images_in_flight_capacity`): a caller keeps at most one fewer in flight, the one
-    /// left being the image recorded ((h); `presentation.md`
+    /// left being the image recorded (`010-carte-graphique/amendements/049-le-crochet-d-essai-d-un-appareil-sans-veilleur.md` (h); `presentation.md`
     /// §9, `present.images_in_flight`).
     pub fn images_in_flight_capacity(&self) -> u32 {
         self.in_flight_capacity
     }
 
     /// Whether its adapter drives the display `display`, by the identifier the system gives the
-    /// display (`presentation.md` §3.8): asked
+    /// display (`010-carte-graphique/amendements/049-le-crochet-d-essai-d-un-appareil-sans-veilleur.md`; `presentation.md` §3.8, `010-carte-graphique/amendements/024-ce-que-le-conducteur-a-tranche-pendant-gpu-metal-accords.md`): asked
     /// of the realization where its API answers display by display (Metal), else read in the
     /// displays the listing gave; `None` when neither says. Off the image: when a surface is
     /// made, a call to the system under Metal.
@@ -285,6 +292,14 @@ impl GpuDevice {
     /// Its capabilities: a value of this device, chosen once at its opening.
     pub fn capabilities(&self) -> &GpuCapabilities {
         &self.capabilities
+    }
+
+    /// The buffers and textures the passes of a list may declare together
+    /// (`gpu.tape.tapes_per_image` times `gpu.validate.declared_per_pass`), chosen once at its
+    /// opening; `None` when nothing checks what they declare. A pass alone past it is skipped at
+    /// each of its encodings: whoever assembles passes refuses it ahead.
+    pub fn declared_place(&self) -> Option<u32> {
+        self.declared_place
     }
 
     /// The step a slice of its upload ring is aligned on, `GpuLimits::upload_align_bytes` of its

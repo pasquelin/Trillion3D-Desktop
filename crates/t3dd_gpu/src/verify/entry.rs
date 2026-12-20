@@ -1,5 +1,5 @@
-//! The filling of the declared entry of a list from a tape (`docs/design/gpu.md` §3.9):
-//!one writing, for the image and the background.
+//! The filling of the declared entry of a list from a tape (`docs/design/gpu.md` §3.9,
+//! `010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` lines 3 and 5): one writing, for the image and the background.
 
 use t3dd_journal::journal;
 
@@ -46,8 +46,8 @@ pub fn declared_entry_places(options: &DeviceOptions) -> Result<EntryPlaces, Gpu
     ))
 }
 
-/// The places of the declared entry of a case of ticket of a device opened with `options`:
-///none when nothing reads it; else
+/// The places of the declared entry of a case of ticket of a device opened with `options`
+/// (`010-carte-graphique/amendements/078-le-verificateur-strict-fin-de-gpu-l5-depot-de-fond-faits.md` line 2): none when nothing reads it; else
 /// `gpu.validate.background_passes` passes, `gpu.validate.declared_per_pass` accesses per pass,
 /// and a cut per access plus one per pass.
 ///
@@ -78,7 +78,7 @@ fn places(passes: u32, uses: u32) -> EntryPlaces {
 }
 
 /// The declared entry of the pass of `tape` alone, sized to it: what a kept form keeps, made
-/// once at the service point. Its accesses and
+/// once at the service point (`010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` line 5 (b)). Its accesses and
 /// the cuts of its border, without a cut at its head: a mark of the plan on a kept tape moves on
 /// to the next tape encoded, as its encoding does.
 pub(crate) fn declared_entry_of(tape: &CommandTape, device: &GpuDevice) -> DeclaredEntry {
@@ -139,14 +139,28 @@ pub(crate) fn fits(
 }
 
 /// The cuts of the border of `tape`: those it holds before its first command that serves a
-/// sort of pass.
+/// sort of pass. The opening of a render pass is passed even when it clears: the cuts recorded
+/// between it and the first draw order the whole pass, its clears included ([`RenderCuts`]); one
+/// that holds back no render pass is there for the passes after, not for its border.
+///
+/// [`RenderCuts`]: crate::tape::cut::RenderCuts
 fn border_cuts(tape: &CommandTape) -> impl Iterator<Item = SyncCut> + '_ {
     tape.read()
-        .take_while(|&(opcode, words)| {
-            opcode == Opcode::Cuts || command_kinds(opcode, words).0 == PassKinds::NONE
+        .scan(false, |inside, (opcode, words)| {
+            *inside |= opcode == Opcode::BeginRender;
+            (matches!(opcode, Opcode::Cuts | Opcode::BeginRender)
+                || command_kinds(opcode, words).0 == PassKinds::NONE)
+                .then_some((*inside, opcode, words))
         })
-        .filter(|&(opcode, _)| opcode == Opcode::Cuts)
-        .flat_map(|(_, words)| read_cuts(words))
+        .filter(|&(_, opcode, _)| opcode == Opcode::Cuts)
+        .flat_map(|(inside, _, words)| {
+            read_cuts(words).filter(move |cut| match cut {
+                SyncCut::Stages { after, .. } => {
+                    !inside || PassKinds::of_stages(*after).contains(PassKinds::RENDER)
+                }
+                _ => true,
+            })
+        })
 }
 
 /// The stages a cut at the head of a tape holds back, by the bits of the sorts of its mark: the

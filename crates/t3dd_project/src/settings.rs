@@ -1,5 +1,5 @@
-//! The settings `project.*` this crate reads (docs/design/core.md §9
-//! to 15): declared in `t3dd_project_settings`, which a host that is not the tool
+//! The settings `project.*` this crate reads (docs/design/core.md §9, `001-socle-du-moteur-et-reglages/amendements/023-l-audit-tout-est-reglable-du-socle-et-du-projet.md` points 13
+//! to 15, `001-socle-du-moteur-et-reglages/amendements/071-les-reglages-project-declares-dans-une-crate-qu-un-hote-lie.md`): declared in `t3dd_project_settings`, which a host that is not the tool
 //! links too, and read here by their paths of this crate. The `t3dd` tool inscribes them all
 //! ([`crate::SETTING_SETS`]) and hands their values to this crate; code without a registry
 //! hands them to [`crate::Project::new`] and [`crate::NewProject::create`], which refuse a

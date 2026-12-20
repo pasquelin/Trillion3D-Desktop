@@ -66,6 +66,10 @@ impl<S: StorageSpy> StorageBackend for Spied<S> {
         self.inner.holds_root(root)
     }
 
+    fn link_out_of_project(&self, path: &StoragePath) -> Result<Option<String>, StorageError> {
+        self.inner.link_out_of_project(path)
+    }
+
     fn try_lock(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError> {
         self.spy.lock(LockAsked::Try(path))?;
         self.inner.try_lock(path)
