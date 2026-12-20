@@ -294,7 +294,7 @@ mod tests {
         let scheduler = threadless_on(&config, &one_level_machine(2));
         let mut me = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
-        let place = me.id().map_or(usize::MAX, |id| id.0);
+        let place = me.id().map_or(usize::MAX, |id| id.place);
         // The global queue of each band of a frame filled: what the thread posts outside a
         // task goes there (amendment 25 point 16).
         for band in [Band::Urgent, Band::Frame] {

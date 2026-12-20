@@ -30,7 +30,7 @@ pub enum Source {
     Declared,
     /// The file of the person for all the projects on this computer (shown « Global »), kept
     /// outside every project, read by a host of development only (`docs/design/reglages.md`,
-    /// amendment 26).
+    /// `001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`).
     AllProjects,
     /// `settings/project.toml` of the project.
     Project,
@@ -69,7 +69,7 @@ impl Source {
     }
 
     /// Whether a host of `profile` has this source: the file for all the projects is read by a
-    /// host of development alone (`docs/design/reglages.md`, amendment 26, point 5); every other
+    /// host of development alone (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, point 5); every other
     /// source, by any host. The one place of that rule: the start, the freeze, the swap and the
     /// commands ask it here.
     pub const fn read_by(self, profile: HostProfile) -> bool {
@@ -304,7 +304,7 @@ pub struct SettingDecl {
     /// The full name, `domain.path`: the grammar of the commands, 64 bytes at most.
     pub name: &'static str,
     /// The ranks of the reflection from the set down to the field: one rank, a field of the
-    /// set (a structure nested in a set is refused, `docs/design/reglages.md`, amendment 19,
+    /// set (a structure nested in a set is refused, `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`,
     /// point 45 (a)).
     pub path: &'static [u32],
     /// How the default is made.
@@ -362,7 +362,7 @@ pub struct BoundTexts {
 
 /// What the declaration of one setting writes, as text: the expressions of its default and of
 /// its bounds, so that a check reads which constant a declaration names
-/// (`docs/design/reglages.md`, amendment 19, points 15 and 16). The derivation writes them,
+/// (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 15 and 16). The derivation writes them,
 /// in the order of `SettingSetDecl::settings`, one space between two words (a name or a
 /// literal) and none elsewhere: `t3dd_journal::RING_RECORDS`, `Some(2)`, `1.0/8.0`,
 /// `MOST as u32`.
@@ -433,7 +433,7 @@ pub struct SettingSetDecl {
     /// A pure check of a combination of fields, on the set as it would be after a write.
     pub check: Option<SetCheck>,
     /// Which field of the set outweighs the value of another: a floor that lifts it, a ceiling
-    /// that lowers it (REG-14, `docs/design/reglages.md`, amendment 45).
+    /// that lowers it (REG-14, `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`).
     pub outweighs: Option<SetOutweighs>,
 }
 
@@ -443,12 +443,12 @@ pub type SetCheck = fn(&dyn SettingSetValue) -> Result<(), CombinationError>;
 /// The field of a set whose value outweighs the value of `field` in the set as it is — a floor
 /// that lifts it, a ceiling that lowers it —; `None` when the value of `field` is the one that
 /// acts. Pure, like a [`SetCheck`]: the rule stays written once, by the consumer that applies
-/// it (`docs/design/reglages.md`, amendment 45).
+/// it (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`).
 pub type SetOutweighs = fn(&dyn SettingSetValue, FieldIndex) -> Option<FieldIndex>;
 
 /// Whether a rule [`SetOutweighs`] of `set` may say that `by` outweighs `field`: two settings of
 /// the set, of one scope, neither per key — the value of one then stands beside the value of the
-/// other in every world, output or profile (`docs/design/reglages.md`, amendment 45).
+/// other in every world, output or profile (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`).
 pub(crate) fn outweighs_admitted(set: &SettingSetDecl, field: FieldIndex, by: FieldIndex) -> bool {
     match (
         set.settings.get(field.index()),

@@ -1,5 +1,5 @@
 //! The judgment of a set with a check, on its resolved structure (`docs/design/reglages.md`
-//! §3.8, step 7; amendment 19, points 35, 38 and 40): the lines of a file judged together in
+//! §3.8, step 7; `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 35, 38 and 40): the lines of a file judged together in
 //! the context of the file, a line the session masks judging nothing, the line that leaves
 //! chosen among the settings the refusal names, the source that arrives first, then the
 //! strongest, the last written in it; and every change that touches such a set judged: a
@@ -1139,7 +1139,7 @@ fn a_birth_gives_the_lines_its_file_refuses_at_its_reading() {
 fn a_source_that_goes_or_a_selector_that_changes_is_judged() {
     // The session holds the slowdown at 4, the project a release of 3 under it; the session
     // cleared, the release of the project leaves, said in the answer of the clear with its
-    // file and its place (`docs/design/reglages.md`, amendment 19, point 47 (c)).
+    // file and its place (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 47 (c)).
     let mut registry = freeze(rule_builder());
     run(
         &mut registry,
@@ -1548,7 +1548,7 @@ fn a_dry_run_of_a_common_value_is_judged_in_each_world() {
     // The scene of `main` holds a high bound of 1.5; a common low bound of 1.8 passes the
     // common pair (under 2) but not that of `main`. The series judges it in each world that
     // holds a copy of the pair, and refuses it; its dry run answers the same, outside the task
-    // and inside a pass (`docs/design/reglages.md`, amendment 19, point 58 (b)).
+    // and inside a pass (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 58 (b)).
     let mut registry = freeze(judged_builder());
     let probe = registry.decl_index().clone();
     let main = TrackId::MAIN;
@@ -1576,4 +1576,73 @@ fn a_dry_run_of_a_common_value_is_judged_in_each_world() {
         0,
     );
     crate::assert_judged(&replies);
+}
+
+#[test]
+fn an_argument_aimed_at_a_world_not_born_is_judged_in_that_world() {
+    // A low bound of 4 for the world `preview`: above the common high bound of 2, but under
+    // the high bound of 5 its scene brings. The freeze holds it; the birth judges it there.
+    let mut start = judged_builder();
+    start.add_command_line(&[t3dd_settings::CommandLineSetting {
+        target: Box::from("lane.low@preview"),
+        value: t3dd_settings::EntryValue::Value(SettingValue::Float(4.0)),
+        argument: 1,
+    }]);
+    let mut registry = freeze(start);
+    let probe = registry.decl_index().clone();
+    let preview = TrackId::from_raw(3);
+    let born = scene(&probe, preview, &[("lane.high", SettingValue::Float(5.0))]);
+    registry.track_born(preview, Some(name_key("preview")), Some(*prepared(born)));
+    assert_eq!(
+        in_world(&registry, "lane.low", "preview"),
+        SettingValue::Float(4.0)
+    );
+    assert_eq!(value(&registry, "lane.low"), SettingValue::Float(1.0));
+}
+
+/// A check that stops on a fault of its module past a value of 10.
+fn faulty_check(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    let value = set.read(FieldIndex(0)).as_float().unwrap_or_default();
+    assert!(value <= 10.0, "a fault of the module");
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct FaultySettings {
+    pub low: f64,
+    pub high: f64,
+}
+
+static FAULTY_SET: SettingSetDecl = SettingSetDecl {
+    domain: "faulty",
+    type_name: "faulty.settings",
+    group: GroupName::None,
+    settings: &[base("faulty.low", &[0]), base("faulty.high", &[1])],
+    new_default: |_| Box::new(FaultySettings::default()),
+    check: Some(faulty_check),
+    outweighs: None,
+};
+
+settings_set!(FaultySettings, FAULTY_SET, "faulty.settings", PAIR_FIELDS, [
+    0 => low,
+    1 => high,
+]);
+
+#[test]
+fn a_check_that_stops_on_a_fault_refuses_and_leaves_the_running_values() {
+    let mut start = builder(HostProfile::Development);
+    if let Err(error) = start.add_set(ModuleName("faulty"), &FAULTY_SET) {
+        panic!("the set is declared: {error}");
+    }
+    let mut registry = freeze(start);
+    assert!(
+        crate::write(&mut registry, "faulty.low", SettingValue::Float(20.0)).is_err(),
+        "a check that stops refuses"
+    );
+    // The value tried is not left in the reference: the running one stays.
+    let Some(current) = registry.current(&FAULTY_SET, None) else {
+        panic!("the set");
+    };
+    assert_eq!(current.read(FieldIndex(0)), SettingValue::Float(0.0));
+    assert_eq!(value(&registry, "faulty.low"), SettingValue::Float(0.0));
 }

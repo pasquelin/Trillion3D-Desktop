@@ -10,7 +10,7 @@
 //!   the close). Platform, scene and level of quality show on a line only when they give its value.
 //! - **The target** chosen is placed on each line by what the line admits (`x-t3dd-sources` of its
 //!   schema): never another level in silence, the nearest admitted one, said on the line
-//!   ([`place`]). Global shows only where the host has its source (`reglages.md` amendment 26):
+//!   ([`place`]). Global shows only where the host has its source (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`):
 //!   until then a preference of the editor goes to the player's file of this project, and its line
 //!   says so; nothing here changes when the source comes (the schema says which lines admit it).
 //! - **The gesture** ([`LineGesture`]): one call in flight per line, the last value waiting in its
@@ -45,7 +45,7 @@ pub(crate) enum Level {
 }
 
 // The levels the window writes at (`Level::ALL`), from the weakest, in the order of the sources
-// of the registry (`reglages.md` §3.4, amendment 26): what « the nearest level » walks.
+// of the registry (`reglages.md` §3.4, `001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`): what « the nearest level » walks.
 t3dd_base::define_choice_table!(pub(crate) Level { AllProjects, Project, Player, Trial });
 
 // Every level is a bit of the byte of `Admits`.

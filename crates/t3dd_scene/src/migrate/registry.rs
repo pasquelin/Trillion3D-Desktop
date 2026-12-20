@@ -37,7 +37,7 @@ impl MigrationRegistry {
 
     /// The number of its present steps, drawn from a counter at its creation and at each
     /// `declare` that succeeds: two registries, or one before and after a change, never share
-    /// it. What a cache that depends on the steps knows them by (scene.md amendment 16
+    /// it. What a cache that depends on the steps knows them by (`006-scenes-et-sauvegarde` A16
     /// point 1).
     pub fn stamp(&self) -> u64 {
         self.stamp
@@ -148,32 +148,38 @@ impl MigrationRegistry {
     /// into `out`.
     pub fn check_fixtures(&self, out: &mut Vec<FixtureFailure>) {
         let mut check = FixtureCheck::default();
-        for &step in &self.steps {
+        let ends = self.replay_ends();
+        for (&step, &end) in self.steps.iter().zip(&ends) {
             if let Err(problem) = check.step(step) {
                 out.push(FixtureFailure { step, problem });
                 continue;
             }
-            let end = self.replay_end(step);
             if let Err(problem) = check.chain(self, step, end) {
                 out.push(FixtureFailure { step, problem });
             }
         }
     }
 
-    /// Where the replay of the chain from the example of `step` ends: the version of the next
-    /// step of an object of its type, or the most recent version its steps reach.
-    fn replay_end(&self, step: &MigrationStep) -> u32 {
-        let mut end = step.to;
-        for later in &self.steps {
-            if later.type_name != step.type_name || later.from < step.to {
-                continue;
-            }
-            if matches!(later.action, StepAction::Object(_)) {
-                return end;
-            }
-            end = end.max(later.to);
+    /// Where the replay of the chain from the example of each step ends: the version of the
+    /// next step of an object of its type, or the most recent version its steps reach. One
+    /// walk from the last step: the steps of a type follow each other by version.
+    fn replay_ends(&self) -> Vec<u32> {
+        let mut ends = vec![0; self.steps.len()];
+        let mut after: Option<(&MigrationStep, u32)> = None;
+        for (step, end) in self.steps.iter().zip(ends.iter_mut()).rev() {
+            *end = match after {
+                Some((later, later_end)) if later.type_name == step.type_name => {
+                    if matches!(later.action, StepAction::Object(_)) {
+                        step.to
+                    } else {
+                        step.to.max(later_end)
+                    }
+                }
+                _ => step.to,
+            };
+            after = Some((step, *end));
         }
-        end
+        ends
     }
 }
 

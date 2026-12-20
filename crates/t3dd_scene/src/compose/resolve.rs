@@ -7,6 +7,7 @@
 
 use core::cmp::Reverse;
 use core::fmt::Write as _;
+use core::ops::Range;
 
 use t3dd_base::{ErrorCode, StableId};
 use t3dd_collections::{FastMap, FastSet};
@@ -28,7 +29,7 @@ use crate::compose::resolution::{
 use crate::document::{Document, DocumentKey, ObjectSlot, OverrideTable};
 use crate::format::syntax::read::{VERSION_SEPARATOR, component_key};
 use crate::format::syntax::{DocumentClass, DocumentFormat, LoadMode};
-use crate::format::{ReadContext, ReadReport, RecordReader, SourceSpot};
+use crate::format::{ReadContext, ReadReport, RecordReader, SceneError, SourceSpot};
 use crate::index::codes as index_codes;
 use crate::migrate::MigrationRegistry;
 use crate::settings::{SceneCompositionSettings, SceneDocumentSettings, SettingOutOfRange};
@@ -571,7 +572,7 @@ impl Resolver {
             out.forget_decoded_types();
             out.decoded.made_with = Some(made_with);
         }
-        out.decoded.epoch = out.decoded.epoch.wrapping_add(1);
+        out.decoded.next_epoch();
 
         // First the texts are looked for and counted; then, compacted if need be, their
         // values given: no override keeps the row of a value moved since.
@@ -609,112 +610,26 @@ impl Resolver {
             }
         }
         self.give_decoded(out);
-        let mut read_whole = true;
         if !self.misses.is_empty() {
             out.decoded.reads += u64::try_from(self.misses.len()).unwrap_or(u64::MAX);
-            self.text.clear();
-            self.text.push_str("format = \"");
-            DocumentFormat::current(DocumentClass::Scene).write_text(&mut self.text);
-            self.text.push_str("\"\nobject = [\n");
-            for &rank in &self.misses {
-                let Some(entry) = out.overrides.get(rank as usize) else {
-                    continue;
-                };
-                // A field through a tuple: written as the format writes it — a tuple of one
-                // field as that field, one of several whole, its other ranks at their
-                // default (amendment 16 points 13 and 14).
-                let mut component = out.text(entry.component);
-                let mut field = out.text(entry.field);
-                let mut value = out.text(entry.value);
-                let found = component_key(component).and_then(|(name, version)| {
-                    let key = context.types.type_by_name(name).ok()?;
-                    Some((context.types.decl(key).ok()?.desc, version))
-                });
-                if entry.kind == OverrideKind::Field
-                    && let Some((desc, version)) = found
-                {
-                    if desc.version == version {
-                        if let Some(first) = self.tuple.make(desc, field, value) {
-                            field = first;
-                            value = &self.tuple.value;
-                        } else if written_field(desc, field, &mut self.written) {
-                            field = &self.written;
-                        }
-                    } else if version < desc.version
-                        && migrated_field(
-                            context.migrations,
-                            desc.stable_name,
-                            (version, desc.version),
-                            (field, value),
-                            &mut self.probe,
-                            &mut self.field,
-                        ) == Followed::Found
-                    {
-                        // Through a tuple of several fields, written at an older version: the
-                        // steps give its name and value at the version of the build, where
-                        // it is written whole (amendment 16 point 15).
-                        self.probe.write_found(&mut self.found);
-                        // A tuple of one field the same: as that field alone.
-                        let current =
-                            if let Some(first) = self.tuple.make(desc, &self.field, &self.found) {
-                                field = first;
-                                value = &self.tuple.value;
-                                true
-                            } else if written_field(desc, &self.field, &mut self.written) {
-                                field = &self.written;
-                                value = &self.found;
-                                true
-                            } else {
-                                false
-                            };
-                        if current {
-                            self.current.clear();
-                            self.current.push_str(desc.stable_name);
-                            self.current.push(VERSION_SEPARATOR);
-                            push_decimal(desc.version as usize, &mut self.current);
-                            component = &self.current;
-                        }
+            let count = self.misses.len();
+            let before = out.decoded_room();
+            if !self.read_misses(context, out, 0..count) && count > 1 {
+                // One text breaks the reading of all of them: each is read alone, so that only
+                // the one at fault is unreadable, and every one is kept, never read again. What
+                // the first reading decoded goes: no override would name it.
+                out.rewind_decoded(&before);
+                for rank in 0..count {
+                    let Some(&at) = self.misses.get(rank) else {
+                        continue;
+                    };
+                    if let Some(entry) = out.overrides.get_mut(at as usize) {
+                        entry.key = None;
+                        entry.state = OverrideState::Applied;
                     }
+                    self.read_misses(context, out, rank..rank + 1);
                 }
-                write_decode_item(
-                    rank as usize,
-                    entry.kind,
-                    component,
-                    field,
-                    value,
-                    &mut self.text,
-                );
             }
-            self.text.push_str("]\n");
-            let Resolution {
-                overrides,
-                values,
-                value_refs,
-                value_ref_numbers,
-                ..
-            } = out;
-            let mut refs = NumberedIds {
-                ids: value_refs,
-                numbers: value_ref_numbers,
-            };
-            let mut read = ReadContext {
-                types: context.types,
-                migrations: context.migrations,
-                entities: &mut refs,
-            };
-            let mut sink = DecodeSink {
-                overrides,
-                values,
-                types: context.types,
-                current: None,
-            };
-            self.report.clear();
-            // A text that cannot be read at all leaves every value undecoded, said below,
-            // and nothing kept: it is read again next time.
-            read_whole = self
-                .reader
-                .read(&self.text, &mut read, &mut sink, &mut self.report)
-                .is_ok();
         }
         // The texts decoded now: their paths, then kept.
         for rank in 0..self.misses.len() {
@@ -730,7 +645,7 @@ impl Resolver {
                 .binary_search_by_key(&at, |&(rank, _)| rank)
                 .is_ok();
             out.key_decoded(&entry, waiting);
-            if !read_whole || out.decoded.find().is_some() {
+            if out.decoded.find().is_some() {
                 // The same text twice in this resolution: kept once.
                 continue;
             }
@@ -744,7 +659,7 @@ impl Resolver {
             });
         }
         // The overrides not applied, decoded for a plan: their states given back, their
-        // values kept only when read whole.
+        // values kept.
         for &(at, state) in &self.unapplied {
             if let Some(found) = out.overrides.get_mut(at as usize) {
                 if found.state != OverrideState::Applied {
@@ -771,6 +686,124 @@ impl Resolver {
                 }
             }
         }
+    }
+
+    /// Reads the values of the overrides `misses` holds at `ranks` through the reader of the
+    /// format, in one text; whether the reader read it whole. A text that cannot be read at all
+    /// leaves its values undecoded, said by `settle_decoded`.
+    fn read_misses(
+        &mut self,
+        context: &ResolveContext<'_>,
+        out: &mut Resolution,
+        ranks: Range<usize>,
+    ) -> bool {
+        self.text.clear();
+        self.text.push_str("format = \"");
+        DocumentFormat::current(DocumentClass::Scene).write_text(&mut self.text);
+        self.text.push_str("\"\nobject = [\n");
+        for rank in ranks {
+            if let Some(&at) = self.misses.get(rank) {
+                self.write_miss(context, out, at);
+            }
+        }
+        self.text.push_str("]\n");
+        let Resolution {
+            overrides,
+            values,
+            value_refs,
+            value_ref_numbers,
+            ..
+        } = out;
+        let mut refs = NumberedIds {
+            ids: value_refs,
+            numbers: value_ref_numbers,
+        };
+        let mut read = ReadContext {
+            types: context.types,
+            migrations: context.migrations,
+            entities: &mut refs,
+        };
+        let mut sink = DecodeSink {
+            overrides,
+            values,
+            types: context.types,
+            current: None,
+        };
+        self.report.clear();
+        self.reader
+            .read(&self.text, &mut read, &mut sink, &mut self.report)
+            .is_ok()
+    }
+
+    /// Writes into `text` the item of the override at `rank`, in the version of its type the
+    /// build has.
+    fn write_miss(&mut self, context: &ResolveContext<'_>, out: &Resolution, rank: u32) {
+        let Some(entry) = out.overrides.get(rank as usize) else {
+            return;
+        };
+        // A field through a tuple: written as the format writes it — a tuple of one
+        // field as that field, one of several whole, its other ranks at their
+        // default (amendment 16 points 13 and 14).
+        let mut component = out.text(entry.component);
+        let mut field = out.text(entry.field);
+        let mut value = out.text(entry.value);
+        let found = component_key(component).and_then(|(name, version)| {
+            let key = context.types.type_by_name(name).ok()?;
+            Some((context.types.decl(key).ok()?.desc, version))
+        });
+        if entry.kind == OverrideKind::Field
+            && let Some((desc, version)) = found
+        {
+            if desc.version == version {
+                if let Some(first) = self.tuple.make(desc, field, value) {
+                    field = first;
+                    value = &self.tuple.value;
+                } else if written_field(desc, field, &mut self.written) {
+                    field = &self.written;
+                }
+            } else if version < desc.version
+                && migrated_field(
+                    context.migrations,
+                    desc.stable_name,
+                    (version, desc.version),
+                    (field, value),
+                    &mut self.probe,
+                    &mut self.field,
+                ) == Followed::Found
+            {
+                // Through a tuple of several fields, written at an older version: the
+                // steps give its name and value at the version of the build, where
+                // it is written whole (amendment 16 point 15).
+                self.probe.write_found(&mut self.found);
+                // A tuple of one field the same: as that field alone.
+                let current = if let Some(first) = self.tuple.make(desc, &self.field, &self.found) {
+                    field = first;
+                    value = &self.tuple.value;
+                    true
+                } else if written_field(desc, &self.field, &mut self.written) {
+                    field = &self.written;
+                    value = &self.found;
+                    true
+                } else {
+                    false
+                };
+                if current {
+                    self.current.clear();
+                    self.current.push_str(desc.stable_name);
+                    self.current.push(VERSION_SEPARATOR);
+                    push_decimal(desc.version as usize, &mut self.current);
+                    component = &self.current;
+                }
+            }
+        }
+        write_decode_item(
+            rank as usize,
+            entry.kind,
+            component,
+            field,
+            value,
+            &mut self.text,
+        );
     }
 
     /// Gives the overrides that apply the decoded values kept for their texts; those not
@@ -2393,7 +2426,8 @@ impl<'a> Walk<'_, 'a> {
                         .find(|&(found, _)| found == key)
                         .and_then(|(_, hint)| hint)
                 })
-                .map(|hint| self.out.store(hint));
+                .map(|hint| self.out.store(hint))
+                .transpose()?;
             self.out.missing.push(MissingEntry {
                 kind: LinkKind::Include,
                 document: key,
@@ -2458,7 +2492,7 @@ impl<'a> Walk<'_, 'a> {
             source_missing: found.is_none(),
         };
         for (index, table) in document.overrides(slot).enumerate() {
-            self.add_override(table, to_index(index), place);
+            self.add_override(table, to_index(index), place)?;
         }
         match (found, source_index) {
             (Some(found), Some(source_index)) => {
@@ -2471,7 +2505,7 @@ impl<'a> Walk<'_, 'a> {
                                 ..place
                             };
                             for (index, table) in tables.enumerate() {
-                                self.add_override(table, to_index(index), place);
+                                self.add_override(table, to_index(index), place)?;
                             }
                         }
                         None => {
@@ -2495,7 +2529,7 @@ impl<'a> Walk<'_, 'a> {
                 });
             }
             _ => {
-                let hint = link.hint.map(|hint| self.out.store(hint));
+                let hint = link.hint.map(|hint| self.out.store(hint)).transpose()?;
                 let instance = self.out.objects.get(object as usize).map(|entry| entry.id);
                 self.out.missing.push(MissingEntry {
                     kind: LinkKind::Instance,
@@ -2511,7 +2545,12 @@ impl<'a> Walk<'_, 'a> {
 
     /// Records the override `table`, at `place`: aimed at its target, or kept as it cannot
     /// apply.
-    fn add_override(&mut self, table: OverrideTable<'_>, index: u32, place: OverridePlace) {
+    fn add_override(
+        &mut self,
+        table: OverrideTable<'_>,
+        index: u32,
+        place: OverridePlace,
+    ) -> Result<(), ComposeError> {
         let OverridePlace {
             owner,
             document,
@@ -2551,10 +2590,10 @@ impl<'a> Walk<'_, 'a> {
             level: chain.1 - chain.0,
             variant,
             target_id,
-            target: self.store_option(texts.target),
-            component: self.store_option(texts.component),
-            field: self.store_option(texts.field),
-            value: self.store_option(texts.value),
+            target: self.store_option(texts.target)?,
+            component: self.store_option(texts.component)?,
+            field: self.store_option(texts.field)?,
+            value: self.store_option(texts.value)?,
             kind: texts.kind.unwrap_or(OverrideKind::Field),
             state,
             key: None,
@@ -2565,10 +2604,11 @@ impl<'a> Walk<'_, 'a> {
             parent,
         };
         self.out.overrides.push(entry);
+        Ok(())
     }
 
-    fn store_option(&mut self, text: Option<&str>) -> Span {
-        text.map_or(Span::default(), |text| self.out.store(text))
+    fn store_option(&mut self, text: Option<&str>) -> Result<Span, SceneError> {
+        text.map_or(Ok(Span::default()), |text| self.out.store(text))
     }
 
     fn push_scope(&mut self, scope: Scope) {

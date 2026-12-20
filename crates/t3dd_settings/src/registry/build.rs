@@ -55,6 +55,10 @@ pub enum SettingsError {
     TypeNotAdmitted(&'static str),
     /// A setting whose path does not lead to a field of its set.
     BadPath(&'static str),
+    /// A setting whose declared bounds hold no value (a least value or length above the
+    /// greatest, or a bound that is not a number), or a setting per key that bounds a length:
+    /// each key holds one value, whose length the bound of the whole list would judge.
+    BadBounds(&'static str),
     /// A fixed default without `machine = none` (DEC-105).
     MachineUnstated(&'static str),
     /// A setting with no source but its default: a constant, not a setting.
@@ -75,7 +79,7 @@ pub enum SettingsError {
     /// A setting per key whose set of keys no one declared.
     UnknownKeySet(&'static str),
     /// A rule `outweighs` of a set that links two settings of different scopes, or a setting
-    /// per key, named by the setting outweighed (`docs/design/reglages.md`, amendment 45).
+    /// per key, named by the setting outweighed (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`).
     OutweighsAcrossScopes(&'static str),
     /// A value of the command line refused, with the rank of its argument.
     CommandLine {
@@ -114,17 +118,17 @@ pub enum SettingsError {
     /// A setting of the simulation, of the registry itself (`setting.*`) or of the tooling
     /// (`dev.*`) that takes the source for all the projects, which none of them ever does: the
     /// rule of the derivation, held for a declaration written by hand (`docs/design/reglages.md`,
-    /// amendments 26 point 7 and 49).
+    /// `001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md` point 7 and 49).
     AllProjectsNotAdmitted(&'static str),
     /// A setting whose one source is the file for all the projects, which a shipped game, the CI
-    /// and a server never read: a constant for them (`docs/design/reglages.md`, amendment 49).
+    /// and a server never read: a constant for them (`001-socle-du-moteur-et-reglages/227-reglages-decision-049-la-source-global-telle-que-le-lot-lecrit.md`).
     AllProjectsAlone(&'static str),
     /// A file for all the projects given to a host of another profile than development, which
-    /// never reads one (`docs/design/reglages.md`, amendment 26, point 5): nothing of it posed.
+    /// never reads one (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, point 5): nothing of it posed.
     AllProjectsAbsent(HostProfile),
 }
 
-/// The rule a set of keys breaks (`docs/design/reglages.md`, amendment 20).
+/// The rule a set of keys breaks (`001-socle-du-moteur-et-reglages/198-reglages-decision-020-validation.md`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeySetFault {
     /// A key given twice, with the modules that give the defaults of the two, when they do.
@@ -230,6 +234,10 @@ impl fmt::Display for SettingsError {
             Self::OutsideDomain(name) => write!(f, "`{name}` is outside the domain of its set"),
             Self::TypeNotAdmitted(name) => write!(f, "`{name}` is of a type a setting cannot have"),
             Self::BadPath(name) => write!(f, "the path of `{name}` leads to no field of its set"),
+            Self::BadBounds(name) => write!(
+                f,
+                "the bounds of `{name}` are refused: the least is above the greatest, one is not a number, or a setting per key bounds a length"
+            ),
             Self::MachineUnstated(name) => write!(
                 f,
                 "`{name}` has a fixed default without `machine = none`: say it does not depend on the machine, or derive it (DEC-105)"
@@ -447,7 +455,7 @@ impl SettingsBuilder {
     }
 
     /// The rule `outweighs` of `set` links only settings of one scope, none per key
-    /// (`docs/design/reglages.md`, amendment 45): judged on the default of the set for this
+    /// (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`): judged on the default of the set for this
     /// host, each field asked once; a pair the default does not show is set aside when the
     /// registry reads it (`SettingsRegistry::outweighing`).
     fn check_outweighs(&self, set: &'static SettingSetDecl) -> Result<(), SettingsError> {
@@ -558,7 +566,7 @@ impl SettingsBuilder {
         }
         // The file for all the projects, given to a host without that source
         // (`Source::read_by`), is refused whole, never posed (`docs/design/reglages.md`,
-        // amendment 26).
+        // `001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`).
         if !Source::AllProjects.read_by(self.profile)
             && self
                 .files
@@ -744,6 +752,18 @@ fn check_declaration(
     }
 }
 
+/// Whether the declared bounds hold at least one value, so that a clamp to them never panics.
+fn range_holds(range: Option<t3dd_reflect::NumericRange>) -> bool {
+    use t3dd_reflect::NumericRange;
+    match range {
+        None => true,
+        Some(NumericRange::Signed { min, max }) => min <= max,
+        Some(NumericRange::Unsigned { min, max }) => min <= max,
+        // `<=` is false when either bound is not a number.
+        Some(NumericRange::Float { min, max }) => min <= max,
+    }
+}
+
 /// The field at `path` from the type `desc`, and its path.
 fn leaf_of(desc: &'static TypeDesc, path: &[u32]) -> Option<(&'static FieldDesc, FieldPath)> {
     let mut fields = desc.fields;
@@ -848,6 +868,13 @@ impl SettingsRegistry {
                 leaf_of(type_desc, setting.path).ok_or(SettingsError::BadPath(setting.name))?;
             let kind =
                 kind_of(setting, leaf).ok_or(SettingsError::TypeNotAdmitted(setting.name))?;
+            let length_holds = match leaf.length {
+                Some(length) => setting.keys.is_none() && length.min <= length.max,
+                None => true,
+            };
+            if !range_holds(leaf.range) || !length_holds {
+                return Err(SettingsError::BadBounds(setting.name));
+            }
             // A setting per key: its list takes its size once, at its first key, so that the
             // check of a default of a key and the values of the freeze write in place.
             if key_slot == Some(0)
@@ -916,7 +943,7 @@ impl SettingsRegistry {
     /// key, where the resolution reads it: a read, a write and a return to the default cost
     /// nothing more. Each default passes the check of a value (its kind, its width, its
     /// choices, its bounds); a set of keys that gives defaults serves one setting, whose
-    /// default is not a rule (`docs/design/reglages.md`, amendment 20).
+    /// default is not a rule (`001-socle-du-moteur-et-reglages/198-reglages-decision-020-validation.md`).
     fn take_key_defaults(&mut self) -> Result<(), SettingsError> {
         // Each set of keys that gives defaults, with the one setting it serves.
         let mut served: Vec<(&'static str, &'static str)> = Vec::new();
@@ -1225,6 +1252,26 @@ impl SettingsRegistry {
                 .cmp(&(layer_rank(b.origin.layer), &b.origin.path))
         });
         for file in files {
+            // One file per layer that holds one: the first in the order of the paths holds, a
+            // second is set aside with a note, as a second file of one platform is.
+            let taken = match file.origin.layer {
+                FileLayer::AllProjects => self.all_projects.origin.is_some(),
+                FileLayer::Project => self.project.origin.is_some(),
+                FileLayer::User => self.user_origin.is_some(),
+                _ => false,
+            };
+            if taken {
+                report.notes.push(Note {
+                    code: codes::FILE_INVALID,
+                    key: None,
+                    message: format!(
+                        "`{}` is a second file of its layer: set aside, the first one holds",
+                        file.origin.path
+                    )
+                    .into_boxed_str(),
+                });
+                continue;
+            }
             let mut prepared = prepare_source(&SourceSnapshot::default(), file);
             let read_errors = prepared.errors.len();
             self.validate_snapshot(prepared.layer, &mut prepared.snapshot, &mut prepared.errors);
@@ -1380,7 +1427,7 @@ impl SettingsRegistry {
             refuse_in_snapshot(index, (layer, snapshot), cap, refused, leaving);
         }
         // The file for all the projects: its refusals are said on its row too, kept with the
-        // faults of its reading (`docs/design/reglages.md`, amendment 49).
+        // faults of its reading (`001-socle-du-moteur-et-reglages/227-reglages-decision-049-la-source-global-telle-que-le-lot-lecrit.md`).
         let all_projects = refused.len();
         refuse_in_snapshot(
             index,
@@ -1590,22 +1637,23 @@ impl SettingsRegistry {
         for at in 0..self.session.len() {
             if let Some(key) = crate::registry::key_at(at) {
                 let entry = self.session[at].clone();
-                self.check_argument(key, entry)?;
+                self.check_argument(key, entry, true)?;
             }
         }
         // The arguments aimed at a world, an output or a user profile not born yet: checked
-        // the same, against the limits of the device and the check of their set.
+        // the same against the limits of the device; the check of their set waits for the
+        // context, whose birth judges its own lines on its own structure.
         for at in 0..self.deferred.len() {
             let (_, key, entry) = &self.deferred[at];
             let (key, entry) = (*key, entry.clone());
-            self.check_argument(key, Some(entry))?;
+            self.check_argument(key, Some(entry), false)?;
         }
         Ok(())
     }
 
     /// Opens the judgment of the sets with a check, fixed for the life of the registry, and
     /// judges each on its resolved structure, every source in place (`docs/design/reglages.md`
-    /// §3.8, step 7; amendment 19, point 40): the judgment that runs at each change after the
+    /// §3.8, step 7; `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 40): the judgment that runs at each change after the
     /// freeze. Here nothing arrives: a refused combination loses the line of its strongest
     /// source, the last written in it, and the registry resolves again; each refusal is an
     /// error at its place in its file. A set its defaults alone break is a fault of its
@@ -1613,7 +1661,7 @@ impl SettingsRegistry {
     fn judge_at_freeze(&mut self, report: &mut FreezeReport) {
         self.judging.on = self.sets.iter().any(|state| state.decl.check.is_some());
         self.note_all_judged(Ctx::Common, None);
-        // The path of a pass (`docs/design/reglages.md`, amendment 19, point 47 (d), (e)): a
+        // The path of a pass (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 47 (d), (e)): a
         // line that leaves is marked, what it reaches alone is resolved again, and each set
         // that a new value reaches is judged again.
         while let Some(removed) = self.judge_step() {
@@ -1638,11 +1686,13 @@ impl SettingsRegistry {
         }
     }
 
-    /// Checks the value of `entry` for `key` when it comes from the command line.
+    /// Checks the value of `entry` for `key` when it comes from the command line; with
+    /// `common`, the check of its set too, on the common structure.
     fn check_argument(
         &mut self,
         key: SettingKey,
         entry: Option<SourceEntry>,
+        common: bool,
     ) -> Result<(), SettingsError> {
         let Some(SourceEntry {
             value: EntryValue::Value(mut value),
@@ -1651,12 +1701,16 @@ impl SettingsRegistry {
         else {
             return Ok(());
         };
-        self.check_value(key, &mut value, true)
-            .map_err(|refusal| SettingsError::CommandLine {
-                argument,
-                refusal,
-                suggested: Vec::new(),
-            })
+        let checked = if common {
+            self.check_value(key, &mut value, true)
+        } else {
+            self.check_written(key, crate::registry::Ctx::Common, &mut value)
+        };
+        checked.map_err(|refusal| SettingsError::CommandLine {
+            argument,
+            refusal,
+            suggested: Vec::new(),
+        })
     }
 
     /// Ranks the settings of each scope in the order of the dependencies, once: a context is
@@ -2097,22 +2151,65 @@ mod tests {
 
     /// The beginnings of the names the derivation keeps from the file for all the projects, read
     /// from its source: `t3dd_settings_macros` exports macros only, so the two lists are one by
-    /// this comparison (`docs/design/reglages.md`, amendment 49, point 15).
+    /// this comparison (`001-socle-du-moteur-et-reglages/227-reglages-decision-049-la-source-global-telle-que-le-lot-lecrit.md`, point 15).
     #[test]
     fn the_derivation_and_the_freeze_keep_the_same_settings_from_all_projects() {
         const EXPAND: &str = include_str!("../../../t3dd_settings_macros/src/expand.rs");
         let start = EXPAND
             .find("const NEVER_ALL_PROJECTS")
             .unwrap_or_else(|| panic!("the list of the derivation"));
-        let list = &EXPAND[start..];
-        let list = &list[..list.find("];").unwrap_or(list.len())];
-        // Each item is `("<beginning>", "<why>")`: the first text after each `(`.
-        let written: Vec<&str> = list
-            .split('(')
-            .skip(1)
-            .filter_map(|item| item.split('"').nth(1))
-            .collect();
-        assert_eq!(written, NEVER_ALL_PROJECTS);
+        assert_eq!(first_texts_of_items(&EXPAND[start..]), NEVER_ALL_PROJECTS);
+    }
+
+    /// The first string of each item `( … )` of the list `[ … ]` the constant `code` begins
+    /// with is given, after its `=` (its type holds brackets too): its strings (with their
+    /// escapes) and its line comments skipped, so that a bracket, a parenthesis or a `];`
+    /// written inside one is no part of the list.
+    fn first_texts_of_items(code: &str) -> Vec<String> {
+        let mut texts = Vec::new();
+        let mut depth = 0_usize;
+        let mut wanted = false;
+        let value = code.split_once('=').map_or("", |(_, value)| value);
+        let mut chars = value.chars().peekable();
+        while let Some(character) = chars.next() {
+            match character {
+                '/' if chars.peek() == Some(&'/') => {
+                    chars.by_ref().find(|&next| next == '\n');
+                }
+                '"' => {
+                    let mut text = String::new();
+                    while let Some(next) = chars.next() {
+                        match next {
+                            '\\' => text.extend(chars.next()),
+                            '"' => break,
+                            other => text.push(other),
+                        }
+                    }
+                    if wanted {
+                        texts.push(text);
+                        wanted = false;
+                    }
+                }
+                '[' | '(' => {
+                    depth += 1;
+                    wanted = character == '(' && depth == 2;
+                }
+                ']' | ')' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 && character == ']' {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        texts
+    }
+
+    #[test]
+    fn the_items_of_a_list_are_read_through_strings_and_comments() {
+        let code = "const X: &[(&str, &str)] = &[\n    // a (comment] with ];\n    (\"a.\", \"why (one]\"),\n    (\"b\\\"c.\", \"];\"),\n];\nconst Y: &[&str] = &[\"z\"];";
+        assert_eq!(first_texts_of_items(code), ["a.", "b\"c."]);
     }
 
     #[test]

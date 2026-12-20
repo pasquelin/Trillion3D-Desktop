@@ -74,7 +74,7 @@ pub(crate) mod key {
     pub const METADATA: &str = "metadata";
     pub const PROJECT_TABLE: &str = "t3dd";
     /// Only in the module table of a game: the path, in the game's crate, of the `static`
-    /// that implements `ModuleDefinition` (docs/design/core.md, amendment 49, point 4).
+    /// that implements `ModuleDefinition` (`001-socle-du-moteur-et-reglages/amendements/047-ce-que-la-facade-doit-aux-commandes-du-monde-le-module.md`, point 4).
     pub const DEFINITION: &str = "definition";
 }
 
@@ -736,7 +736,7 @@ fn read_module(fields: &dyn Fields, identity: Identity) -> Result<CatalogModule,
 }
 
 /// Reads the module a game declares in its own manifest at `manifest`, from its module table
-/// `table`, by the reader of the modules of the engine (docs/design/core.md, amendment 49,
+/// `table`, by the reader of the modules of the engine (`001-socle-du-moteur-et-reglages/amendements/047-ce-que-la-facade-doit-aux-commandes-du-monde-le-module.md`,
 /// point 4); gives it with its definition, the path of its `static` in the game's crate. A
 /// refusal is one of the manifest of the game, which the author mends there.
 pub(crate) fn read_game_module(

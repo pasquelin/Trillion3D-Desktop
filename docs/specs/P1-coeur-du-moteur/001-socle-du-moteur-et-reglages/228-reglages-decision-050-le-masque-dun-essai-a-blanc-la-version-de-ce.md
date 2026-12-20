@@ -1,7 +1,7 @@
 # reglages — amendement 50
 Index : [reglages.md](163-reglages-sommaire-et-validation.md) · [amendements](../../P1/001-core/README.md)
 
-**Amendement 50, « Le masque d'un essai à blanc, la version de ce qui se relit, l'enregistrement conditionné »** — **brouillon, à valider par l'agent qui conduit (DEC-233)** (2026-12-12 ; écrit par l'implémenteur de `lot/reglages-cible`, lot L2 d'`editeur-reglages.md`, partie de `develop` à `c49de8f4f` ; numéro vérifié libre le 2026-12-12 sur les branches locales : 49, de `lot/reglages-source-global`, est le dernier sur `develop` depuis sa fusion ; c'est la demande K d'`editeur-reglages.md`, amendement 4, §13.5 ; **ajoute** des champs et une option à des commandes qui existent ; aucune promesse retirée (DEC-264) ; aucun réglage, aucun code d'erreur, aucune crate ni dépendance neufs ; aucun `unsafe`). Le statut et le bloc « Validation » ne changent pas.
+**Amendement 50, « Le masque d'un essai à blanc, la version de ce qui se relit, l'enregistrement conditionné »** — **brouillon, à valider par l'agent qui conduit (DEC-233)** (2026-12-12 ; écrit par l'implémenteur de `lot/reglages-cible`, lot L2 d'`editeur-reglages.md`, partie de `develop` à `c49de8f4f` ; numéro vérifié libre le 2026-12-12 sur les branches locales : 49, de `lot/reglages-source-global`, est le dernier sur `develop` depuis sa fusion ; c'est la demande K d'`009-editeur`, §13.5 ; **ajoute** des champs et une option à des commandes qui existent ; aucune promesse retirée (DEC-264) ; aucun réglage, aucun code d'erreur, aucune crate ni dépendance neufs ; aucun `unsafe`). Le statut et le bloc « Validation » ne changent pas.
 
 | # | Point | Pourquoi |
 |---|-------|----------|

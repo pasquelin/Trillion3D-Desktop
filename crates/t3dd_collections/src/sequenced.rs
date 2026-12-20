@@ -85,18 +85,62 @@ use crate::atomics::Word64;
 /// let ring = SequencedRing::<Short>::new(NonZeroUsize::MIN);
 /// # let _ = ring;
 /// ```
+///
+/// Nor does a buffer that is no array of words, whose view could hold another count of words
+/// than its size:
+///
+/// ```compile_fail
+/// use t3dd_collections::FixedRecord;
+///
+/// #[derive(Clone, Copy)]
+/// struct Pair([u64; 2]);
+///
+/// impl AsMut<[u64]> for Pair {
+///     fn as_mut(&mut self) -> &mut [u64] {
+///         &mut self.0[..1]
+///     }
+/// }
+///
+/// #[derive(Clone, Copy)]
+/// struct Wrong(u64, u64);
+///
+/// impl FixedRecord for Wrong {
+///     const WORDS: usize = 2;
+///     type Words = Pair;
+///     const EMPTY_WORDS: Self::Words = Pair([0; 2]);
+///
+///     fn to_words(&self, out: &mut [u64]) {
+///         out[0] = self.0;
+///         out[1] = self.1;
+///     }
+///
+///     fn from_words(words: &[u64]) -> Self {
+///         Self(words[0], words[1])
+///     }
+/// }
+/// ```
 pub trait FixedRecord: Copy {
     /// The words of the record.
     const WORDS: usize;
-    /// The buffer of the words of a record: `[u64; Self::WORDS]`. A ring refuses, when it
-    /// is compiled, a buffer of another size.
-    type Words: Copy + AsMut<[u64]>;
+    /// The buffer of the words of a record: `[u64; Self::WORDS]`, an array of words and
+    /// nothing else, so that its view holds all its words. A ring refuses, when it is
+    /// compiled, an array of another size.
+    type Words: Copy + AsMut<[u64]> + words::ArrayOfWords;
     /// The buffer with every word zero: `[0; Self::WORDS]`.
     const EMPTY_WORDS: Self::Words;
     /// Writes the record into exactly `WORDS` words.
     fn to_words(&self, out: &mut [u64]);
     /// Reads a record back from exactly `WORDS` words, written whole by `to_words`.
     fn from_words(words: &[u64]) -> Self;
+}
+
+/// What a buffer of the words of a record may be: an array of words, the only type that has
+/// it, so that a view of a buffer always holds every word of the buffer.
+mod words {
+    /// An array of words. Out of reach of the other crates: no other type takes it.
+    pub trait ArrayOfWords {}
+
+    impl<const N: usize> ArrayOfWords for [u64; N] {}
 }
 
 /// The writing end of the ring, held by its one writer; `reader` gives the reading ends.

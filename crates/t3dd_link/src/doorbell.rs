@@ -130,7 +130,7 @@ impl LinkDoorbell {
 
     /// Holds the home of the loop, for the tests that see what a life does before its loop
     /// comes home: a life that gives it back waits until the guard drops.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn hold_home(&self) -> std::sync::MutexGuard<'_, Option<Poll>> {
         self.home.poll.locked()
     }

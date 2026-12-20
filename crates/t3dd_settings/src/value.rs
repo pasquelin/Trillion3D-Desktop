@@ -43,7 +43,7 @@ pub enum SettingValue {
     /// (`named:<key>`). Its text is made only when a command reads it.
     Key(PackedKey),
     /// A name key of the foundation (`NameKey`), kept in place the same way: what names a
-    /// stage or an output (`docs/design/reglages.md`, amendment 19, point 45 (b)).
+    /// stage or an output (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 45 (b)).
     NameKey(PackedKey),
     /// A text.
     Text(Box<str>),
@@ -61,6 +61,19 @@ pub(crate) const VECTOR_LANES: usize = t3dd_math::VEC4_AXES;
 pub(crate) const SETTING_VALUE_BYTES: usize = 24;
 
 const _: () = assert!(core::mem::size_of::<SettingValue>() <= SETTING_VALUE_BYTES);
+
+impl SettingValue {
+    /// The bytes the value holds beyond its own size: those of its text or of its items.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        match self {
+            Self::Text(text) => text.len(),
+            Self::List(items) => {
+                size_of_val::<[Self]>(items) + items.iter().map(Self::heap_bytes).sum::<usize>()
+            }
+            _ => 0,
+        }
+    }
+}
 
 impl PartialEq for SettingValue {
     /// Exact: two floats are equal when their bits are, so that `0.0` and `-0.0`, whose
@@ -238,13 +251,82 @@ impl std::error::Error for KindMismatch {}
 
 /// A type a field of a set of settings may have: the closed list of `docs/design/reglages.md`
 /// §3.3. The derivation writes a field through it; no other type is admitted, a structure of
-/// settings nested in a set neither (amendment 19, points 45 (a), 55 (e)).
+/// settings nested in a set neither (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 45 (a), 55 (e)).
+///
+/// A type that changes behind a shared reference is refused where the set is declared, even
+/// when its implementations, written by hand, hide it: a read of a setting is a plain load of a
+/// field.
+///
+/// The limit of that refusal: the compiler tells a cell held in the value itself, not one behind a
+/// pointer (`Box`, `Arc`…), as its own `Freeze` trait does, "not through an indirection". An
+/// implementation written by hand must hold none there.
+///
+/// ```compile_fail,E0492
+/// use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+/// use t3dd_reflect::{Reflect, ReflectError, Reflected, TypeDesc, ValueKind, ValueVisitor};
+/// use t3dd_settings::{KindMismatch, SettingType, SettingValue, Settings};
+///
+/// #[derive(Debug)]
+/// pub struct Hidden(AtomicBool);
+/// impl Clone for Hidden {
+///     fn clone(&self) -> Self {
+///         Self(AtomicBool::new(self.0.load(Relaxed)))
+///     }
+/// }
+/// impl PartialEq for Hidden {
+///     fn eq(&self, other: &Self) -> bool {
+///         self.0.load(Relaxed) == other.0.load(Relaxed)
+///     }
+/// }
+/// impl Reflected for Hidden {
+///     const VALUE_KIND: ValueKind = ValueKind::Bool;
+///     const TYPE_DESC: &'static TypeDesc = <bool as Reflected>::TYPE_DESC;
+/// }
+/// impl Reflect for Hidden {
+///     fn type_desc(&self) -> &'static TypeDesc {
+///         Self::TYPE_DESC
+///     }
+///     fn field(&self, _: usize) -> Option<&dyn Reflect> {
+///         None
+///     }
+///     fn field_mut(&mut self, _: usize) -> Option<&mut dyn Reflect> {
+///         None
+///     }
+///     fn set_from(&mut self, _: &dyn Reflect) -> Result<(), ReflectError> {
+///         Err(ReflectError::TypeMismatch)
+///     }
+///     fn visit(&self, visitor: &mut dyn ValueVisitor) {
+///         self.0.load(Relaxed).visit(visitor);
+///     }
+/// }
+/// impl SettingType for Hidden {
+///     fn to_value(&self) -> SettingValue {
+///         SettingValue::Bool(self.0.load(Relaxed))
+///     }
+///     fn from_value(value: &SettingValue) -> Result<Self, KindMismatch> {
+///         bool::from_value(value).map(|flag| Self(AtomicBool::new(flag)))
+///     }
+/// }
+///
+/// /// A set that holds it.
+/// #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+/// #[reflect(name = "hidden.settings", version = 1, default)]
+/// #[settings(domain = "hidden", group = none)]
+/// pub struct HiddenSettings {
+///     /// The value that changes.
+///     #[setting(default = Hidden(AtomicBool::new(true)), machine = none,
+///               origin = "reasoning: a test", sources = "project", writer = author)]
+///     pub value: Hidden,
+/// }
+/// ```
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a type a setting may have",
     label = "a field of a set of settings",
     note = "a setting is a number, a boolean, a text, a name, a choice, a list, a vector, a rate, \
             or one of these that may be empty; a group of settings of its own is a set apart, \
-            with its own `#[derive(Settings)]`, gathered with the others in an ordinary structure"
+            with its own `#[derive(Settings)]`, gathered with the others in an ordinary structure",
+    note = "a type whose value changes behind a shared reference (a cell, a lock, an atomic) is \
+            none of them: a read of a setting is a plain load of a field"
 )]
 pub trait SettingType {
     /// The value of the field.

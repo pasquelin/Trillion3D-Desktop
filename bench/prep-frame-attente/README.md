@@ -88,7 +88,7 @@ W2 et W4 ne reviennent jamais en avance d'après leur source ; elles passent par
 | B1F | `std::thread::park()` sur un drapeau : échange le drapeau à faux juste avant de se garer et à chaque retour, ne compte un réveil que drapeau levé | écrit un `AtomicBool` (`SeqCst`), puis `Thread::unpark` |
 | B1F-store | comme B1F | écrit le drapeau seul, chronométré ; puis, hors de la mesure, `Thread::unpark` quand le conducteur dort, pour que la série finisse |
 
-B1F est l'attente du conducteur du moteur sur son drapeau (`frame.md` amendement 32 point 3),
+B1F est l'attente du conducteur du moteur sur son drapeau (`002-boucle-d-image` A32.3),
 ligne pour ligne : un retour de `park` sans le drapeau (un jeton laissé par un autre réveil, ou
 un retour du système) est compté (`spurious_returns`) et suivi d'un nouveau `park`.
 B1F-store ne mesure que le coût de l'écriture neuve côté réveilleur : sa latence n'est pas lue
@@ -562,7 +562,7 @@ Comment le banc lit chaque règle :
   avant au premier niveau de Q-W3 (`figures`, `missing`, `latency_p99_at_most_50_us`,
   `cost_asleep_at_most_1_us`, `cost_awake_at_most_50_ns`) ; un résultat versé avant ce
   rangement les y garde. Le `holds` du premier niveau reste la réponse de Q-W3.
-  **Le réveil à drapeau** (`frame.md` amendement 32 point 3) : quand B1F a tourné dans le
+  **Le réveil à drapeau** (`002-boucle-d-image` A32.3) : quand B1F a tourné dans le
   lancement, ses portes sont lues de même (`b1f`), et Q-W3 est dit tenu ou non par ses
   chiffres (`holds`, `holds_read_on` à `B1F` ; à `B1` sinon) ; les portes de B1 restent
   publiées sous `b1`. Ses trois arrêts sont lus dans le même lancement (`flag_stops`,
@@ -645,7 +645,7 @@ dans le résultat (`environment`), les valeurs effectives aussi (`bench_settings
 | `T3DD_PREP_FRAME_A_GRID_SECONDS` | `60` | durée d'une grille | la demande (60 s) |
 | `T3DD_PREP_FRAME_A_WARMUP_WAITS` | `10` | attentes d'échauffement par forme avant chaque série | défaut de l'auteur du banc |
 | `T3DD_PREP_FRAME_A_SETTLE_MS` | `2000` | pause après le départ des threads de charge | défaut de l'auteur du banc |
-| `T3DD_PREP_FRAME_B_WAKES_COMPARED` | `B1,B2,B3,B1F,B1F-store` | réveils comparés | les trois réveils de la demande, et les deux séries du réveil à drapeau (`frame.md` amendement 32 point 3), mesurées dans les mêmes lancements que B1 |
+| `T3DD_PREP_FRAME_B_WAKES_COMPARED` | `B1,B2,B3,B1F,B1F-store` | réveils comparés | les trois réveils de la demande, et les deux séries du réveil à drapeau (`002-boucle-d-image` A32.3), mesurées dans les mêmes lancements que B1 |
 | `T3DD_PREP_FRAME_B_WAKER_STATES` | `idle,computing` | états du réveilleur entre deux réveils | la demande (réveilleur chargé et non chargé, lus « occupé » et « inoccupé ») |
 | `T3DD_PREP_FRAME_B_CONDUCTOR_STATES` | `asleep,awake` | états du conducteur quand le réveil arrive | la demande (conducteur endormi et éveillé) |
 | `T3DD_PREP_FRAME_B_WAKES` | `100000` | réveils gardés par série ; au moins 1 000 hors essai | la demande (10⁵ réveils par série) |
@@ -784,7 +784,7 @@ réglage du système n'est à changer.
 | `missed_deadlines`, `drift` (A, grille) | nombre, ns | échéances dont le retard atteint ou dépasse un pas ; premier et dernier dixièmes (médiane, écart interquartile, verdict), pente en ns par seconde |
 | `position_at_this_rate`, `thermal_pressure_level_before`, `_after` (A, grille) | rang, niveau | place de la forme dans l'ordre de sa cadence ; pression thermique avant et après sa grille (0 : nominale) |
 | `latency_ns` (B, endormi) | ns | reprise du conducteur − heure écrite par le réveilleur avant l'appel ; d'une série vide, chaque chiffre `null` (non mesuré), seul `count` à 0 |
-| `latency_p99_per_round` (B, endormi) | ns | la p99 de chaque tour de la série (un tour fait `T3DD_PREP_FRAME_B_ROUND_WAKES` réveils, d'où une p99 lue sur une centaine de valeurs au défaut), publiées dans l'ordre des tours (`p99s`), puis leur médiane et leur écart interquartile (`median`, `iqr`, `rounds`) : l'entrée de l'arrêt (2) du réveil à drapeau, lu par Q-W3 (`frame.md` amendement 32 point 3) ; `null` pour B1F-store et un conducteur éveillé |
+| `latency_p99_per_round` (B, endormi) | ns | la p99 de chaque tour de la série (un tour fait `T3DD_PREP_FRAME_B_ROUND_WAKES` réveils, d'où une p99 lue sur une centaine de valeurs au défaut), publiées dans l'ordre des tours (`p99s`), puis leur médiane et leur écart interquartile (`median`, `iqr`, `rounds`) : l'entrée de l'arrêt (2) du réveil à drapeau, lu par Q-W3 (`002-boucle-d-image` A32.3) ; `null` pour B1F-store et un conducteur éveillé |
 | `waker_cost_ns`, `clock_pair_ns`, `waker_cost_mean_less_clock_ns` (B) | ns | durée de l'appel de réveil vue par le réveilleur ; paire vide de lectures d'horloge ; moyenne de tous les appels moins celle de toutes les paires, publiée à côté, lue par aucune règle ; `null` si l'une des deux séries est vide (pour `waker_cost_ns` et `clock_pair_ns` : chaque chiffre `null`, seul `count` à 0) |
 | `waker_cost_lowest_mean_less_clock_ns`, `kept_percent` (B) | ns, % | moyenne des `kept_percent` % d'appels les moins chers moins celle des `kept_percent` % de paires vides les moins chères : le coût corrigé que lisent Q-W3 et Q-W4 (à zéro ou en dessous : sous la résolution de l'horloge, `below_the_clock_resolution` dans Q-W3 ; `null` si l'une des deux séries est vide : les règles Q-W3 et Q-W4 le lisent « non mesuré », jamais « sous la résolution de l'horloge » ; l'essai `an_empty_series_writes_a_null_cost_that_no_rule_reads_as_under_the_clock`) |
 | `clock_tick_ns` (A, B, D) | ns | le pas de l'horloge, un réel, lu au début du lancement par la fonction commune de `bench/shared` (`clock_step_ns` : la moyenne des changements d'un seul pas sur `T3DD_PREP_FRAME_TICK_CHANGES` changements) |

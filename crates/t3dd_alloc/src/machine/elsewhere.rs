@@ -16,6 +16,9 @@ pub(super) fn read_cache_line_bytes() -> Result<u32, &'static str> {
     Err(NOT_READ_HERE)
 }
 
+/// The physical memory has no reading here.
+pub(super) const READS_TOTAL: bool = false;
+
 pub(super) fn read_total_bytes() -> Result<u64, &'static str> {
     Err(NOT_READ_HERE)
 }
@@ -23,7 +26,7 @@ pub(super) fn read_total_bytes() -> Result<u64, &'static str> {
 pub(super) fn read_allowed_bytes(total_bytes: u64) -> (u64, FactOrigin) {
     (
         total_bytes,
-        FactOrigin::Fallback {
+        FactOrigin::NoReading {
             reason: NOT_READ_HERE,
         },
     )

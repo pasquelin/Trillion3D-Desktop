@@ -7,8 +7,8 @@
 //! profiles); the round trip through the terminal, MCP and UTCP and `setting.describe` come
 //! with the commands.
 //!
-//! The rule lives in one place, the result of `setting.coverage.check` (amendment 17, point 9;
-//! amendment 19, point 18): this test freezes a registry per profile of host and per synthetic
+//! The rule lives in one place, the result of `setting.coverage.check` (`001-socle-du-moteur-et-reglages/192-reglages-decision-017-validation.md`, point 9;
+//! `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 18): this test freezes a registry per profile of host and per synthetic
 //! machine, and reads in that result what each setting lacks, the defaults still to measure,
 //! the `machine = none` that come from a measure and the constants the declarations name; it
 //! computes none of them itself.

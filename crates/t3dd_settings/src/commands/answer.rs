@@ -1,4 +1,4 @@
-//! What the commands `setting.*` share (`docs/design/reglages.md` §9, amendment 16): the
+//! What the commands `setting.*` share (`docs/design/reglages.md` §9, `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`): the
 //! service they reach at S2, the catalogue they read anywhere, a refusal of the registry said
 //! as an error of the command, a value read from the text a call gives and written back as the
 //! player's file writes it, the texts of a position, a target and a kind.
@@ -213,7 +213,7 @@ pub(crate) fn author_files_absent() -> CommandError {
 }
 
 /// The refusal of a command aimed at the source for all the projects where this host has none
-/// (`docs/design/reglages.md`, amendment 26, point 8): its profile named.
+/// (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, point 8): its profile named.
 pub(crate) fn all_projects_absent(registry: &SettingsRegistry) -> CommandError {
     failure(
         codes::ALL_PROJECTS_ABSENT,

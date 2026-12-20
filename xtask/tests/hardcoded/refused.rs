@@ -33,7 +33,7 @@ fn filled() -> [u8; 8] { // refused: literal-array-length
 }
 
 fn shifted(value: u32) -> u32 {
-    // A width written in decimal is structure (reglages.md, amendment 19, point 1); the value
+    // A width written in decimal is structure (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 1); the value
     // shifted is not.
     (value >> 3) + (5 << value) // refused: literal-in-expression
 }

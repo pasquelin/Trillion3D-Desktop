@@ -1,5 +1,5 @@
-//! The values that wait for a new graph of steps (`docs/design/ecs.md` amendments 55 and 57,
-//! closing the gap of amendment 53 point 3; `docs/design/core.md` amendments 51 and 54): a
+//! The values that wait for a new graph of steps (`004-monde-entites-et-composants` 55.1 and `004-monde-entites-et-composants` 57.1,
+//! closing the gap of `001-socle-du-moteur-et-reglages/amendements/051-l-arret-sur-un-signal-du-systeme.md` point 3; `001-socle-du-moteur-et-reglages/amendements/049-le-nud-s3-et-la-facade-pour-les-valeurs-qui-attendent.md` and `001-socle-du-moteur-et-reglages/amendements/052-un-seul-circuit-de-recette-de-compilation-d-installation.md`): a
 //! setting read when that graph is compiled takes effect at its reload (`STEP_GRAPH_RELOAD`), so
 //! its new value changes no running value and no set, and node S3 learns of it from the waits
 //! the settings service says (`pending_reloads` for the worlds, `pending_common_reloads` for the
@@ -115,7 +115,7 @@ impl ModuleHost {
     /// for every world, the mode of authority the recipe was built for is the one it runs, and,
     /// when they are the graphs of the recipe that holds its waits for a new graph of steps,
     /// their `Reloaded` is owed and node S3 woken to say it, once no world holds a common value
-    /// open. What the facade calls, the recipe known (`docs/design/core.md` amendments 51 and
+    /// open. What the facade calls, the recipe known (`001-socle-du-moteur-et-reglages/amendements/049-le-nud-s3-et-la-facade-pour-les-valeurs-qui-attendent.md` and
     /// 54); `graphs_in_force` alone owes nothing.
     pub fn recipe_in_force(&mut self, generation: u64, recipe: RecipeId) {
         if recipe.1.is_none() {
@@ -150,7 +150,7 @@ impl ModuleHost {
     /// force, or at it without renewing the graphs in force,
     /// `GraphRecipe::renews_graphs_in_force`), or behind newer graphs of the same world. It is in
     /// flight no more; when it held the waits of its world, a recipe is due again, which holds
-    /// them (`docs/design/core.md` amendment 51). `RecipeId::default()` names no recipe (a
+    /// them (`001-socle-du-moteur-et-reglages/amendements/049-le-nud-s3-et-la-facade-pour-les-valeurs-qui-attendent.md`). `RecipeId::default()` names no recipe (a
     /// compilation that found none to take): nothing.
     pub fn recipe_dropped(&mut self, recipe: RecipeId) {
         if recipe.1.is_none() {

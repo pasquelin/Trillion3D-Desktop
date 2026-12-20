@@ -1,4 +1,4 @@
-//! The strict verifier (`docs/design/gpu.md` §3.9, amendment 77 line 6): each list is judged as
+//! The strict verifier (`docs/design/gpu.md` §3.9, `010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` line 6): each list is judged as
 //! it leaves on its native queue, against the state of every resource its passes declare, the
 //! state reserved at the opening, one writer at a time, never a lock nor an allocation.
 
@@ -95,7 +95,7 @@ struct Seen {
 
 /// The state of every resource the passes declared, reserved at the opening. A node is the
 /// rank of a buffer, or the count of buffers plus the rank of a texture. What the opening writes
-/// follows nothing of the capacity (`docs/design/gpu.md` amendment 79 line 15): the places
+/// follows nothing of the capacity (`010-carte-graphique/amendements/078-le-verificateur-strict-fin-de-gpu-l5-depot-de-fond-faits.md` line 15): the places
 /// of the nodes are asked of the allocator at zero, and what is held of a node is pushed at its
 /// first sight, in room reserved untouched, so that a page is given once a node of it is seen.
 #[derive(Debug)]
@@ -606,7 +606,7 @@ impl Verifier {
         say_at_opening(validate.declared_accesses, validate.api, api_active);
         let tracking = validate.tracking;
         // The largest entry a list judged carries: that of an image, or of a background
-        // submission (`docs/design/gpu.md` amendment 79 line 6).
+        // submission (`010-carte-graphique/amendements/078-le-verificateur-strict-fin-de-gpu-l5-depot-de-fond-faits.md` line 6).
         let (image, background) = (
             declared_entry_places(options)?,
             background_entry_places(options)?,
@@ -942,7 +942,7 @@ impl Verifier {
 
     /// Writes the facts of `object`, just made by the calling thread (`create_buffer`,
     /// `create_texture`): what the verifier reads at its first sight of it, without the lock of
-    /// the table of the objects (`docs/design/gpu.md` amendment 79 line 3). Nothing when it does
+    /// the table of the objects (`010-carte-graphique/amendements/078-le-verificateur-strict-fin-de-gpu-l5-depot-de-fond-faits.md` line 3). Nothing when it does
     /// not track, `facts` not read.
     pub(crate) fn born(&self, object: DeviceObject, facts: impl FnOnce() -> Facts) {
         self.births.write(object, facts);
@@ -1413,7 +1413,7 @@ impl Judged<'_> {
             None => None,
         };
         // Read once per generation of its slot, from the facts its creation wrote, without a
-        // lock (amendment 79 line 3); an object gone is not tracked.
+        // lock (`010-carte-graphique/amendements/078-le-verificateur-strict-fin-de-gpu-l5-depot-de-fond-faits.md` line 3); an object gone is not tracked.
         let facts = self.verifier.births.read(object)?;
         let place = match known {
             Some((place, first, class, placed)) => {
@@ -1539,7 +1539,7 @@ impl Judged<'_> {
     }
 
     /// Another object of the heap of `tracked`, `object`, that overlaps its range and took its
-    /// memory after its last access (amendment 79 line 4). The list of the heap is kept in the
+    /// memory after its last access (`010-carte-graphique/amendements/078-le-verificateur-strict-fin-de-gpu-l5-depot-de-fond-faits.md` line 4). The list of the heap is kept in the
     /// order of the offsets: the walk stops at the first object that begins past the end of the
     /// range. `None` for an object not placed, or alone.
     fn alias_live(&self, object: DeviceObject, tracked: &Tracked) -> Option<DeviceObject> {

@@ -18,15 +18,15 @@ use t3dd_reflect::{
 };
 
 use crate::document::Document;
-use crate::document::compact::{WithTexts, moved};
+use crate::document::compact::{WithTexts, each_text, moved, texts_of};
 use crate::document::error::DocumentError;
 use crate::document::referrers::refer_in;
 use crate::document::scratch::copy_over;
 use crate::document::snapshot::RemovedRows;
 use crate::document::store::{
     AS_READ, CommentEntry, DocumentKey, KeptEntry, Link, NO, NONE, ObjectAux, ObjectRecord,
-    ObjectSlot, References, TextRange, UNKNOWN, UnknownEntry, Work, YES, append, flag, id_text,
-    slice, slot_of, text_in,
+    ObjectSlot, References, TextRange, UNKNOWN, UnknownEntry, Waste, Work, YES, append, empty_map,
+    flag, id_text, slice, slot_of, text_in,
 };
 use crate::document::syntax_copy::copy_object;
 use crate::document::walk::{each_handle_at, renumber_held};
@@ -224,18 +224,22 @@ impl Document {
         };
         let place = self.anchor(parent_at, after)?;
         self.fits(place, order, id)?;
-        let name = name.map(|name| self.store_text(name));
-        let order = self.store_text(order);
+        self.texts_fit(name.map_or(0, str::len).saturating_add(order.len()))?;
+        let name = name.map(|name| self.store_text(name)).transpose()?;
+        let order = self.store_text(order)?;
         self.insert_record(id, parent_at, name, order, place.0)
     }
 
     /// Names `slot` `name` (`None`: no name).
     pub fn set_name(&mut self, slot: ObjectSlot, name: Option<&str>) -> Result<(), DocumentError> {
         let at = self.writable(slot)?;
-        let range = self.store_text(name.unwrap_or_default());
+        let name_text = name.unwrap_or_default();
+        self.texts_fit(name_text.len())?;
+        let range = self.store_text(name_text)?;
         if let Some(record) = self.records.get_mut(at as usize) {
-            if record.has(flag::NAMED) && !record.has(flag::SHARED_NAME) {
-                self.waste.texts += record.name.len as usize;
+            if record.has(flag::NAMED) {
+                self.waste
+                    .let_go(record.has(flag::SHARED_NAME), record.name);
             }
             record.name = range;
             // A name of its own from now on.
@@ -265,7 +269,8 @@ impl Document {
             order,
             id,
         )?;
-        self.put_order(at, order);
+        self.texts_fit(order.len())?;
+        self.put_order(at, order)?;
         self.compact_if_wasteful();
         Ok(true)
     }
@@ -285,7 +290,8 @@ impl Document {
         let place = self.anchor_for_move(at, parent_at, after)?;
         let id = self.sort_key(at).1;
         self.fits(place, order, id)?;
-        self.put_order(at, order);
+        self.texts_fit(order.len())?;
+        self.put_order(at, order)?;
         self.relink(at, parent_at, place.0);
         self.compact_if_wasteful();
         Ok(())
@@ -573,7 +579,7 @@ impl Document {
     ) -> Result<(), DocumentError> {
         match self.row_of(at, key) {
             // Over a value of the type, written in place: no value made, a text or a list
-            // keeping its room (docs/design/ecs.md amendment 80); the references it names are
+            // keeping its room (`004-monde-entites-et-composants` 80.1); the references it names are
             // read again.
             Some(old)
                 if self
@@ -704,10 +710,12 @@ impl Document {
         for &(slot, _) in &keys.keys {
             self.writable(slot)?;
         }
+        // Every key given back holds in the texts, checked once: none is refused half way.
+        self.texts_fit(keys.text.len())?;
         for &(slot, range) in keys.keys.iter().rev() {
             // Checked above: nothing between gives an object back nor takes one.
             if let Ok(at) = self.writable(slot) {
-                self.put_order(at, text_in(&keys.text, range));
+                self.put_order(at, text_in(&keys.text, range))?;
             }
         }
         self.compact_if_wasteful();
@@ -849,18 +857,19 @@ impl Document {
         self.add_descendants(parent_at, size);
     }
 
-    /// Gives the record `at` the order key `order`, its old key dead.
-    fn put_order(&mut self, at: u32, order: &str) {
-        let range = self.store_text(order);
+    /// Gives the record `at` the order key `order`, its old key dead. Refused (`TextsFull`)
+    /// when the texts have no room for it: nothing changed.
+    fn put_order(&mut self, at: u32, order: &str) -> Result<(), DocumentError> {
+        let range = self.store_text(order)?;
         if let Some(record) = self.records.get_mut(at as usize) {
-            if !record.has(flag::SHARED_ORDER) {
-                self.waste.texts += record.order.len as usize;
-            }
+            self.waste
+                .let_go(record.has(flag::SHARED_ORDER), record.order);
             record.order = range;
             // A key of its own from now on.
             record.flags &= !flag::SHARED_ORDER;
         }
         self.touch(at);
+        Ok(())
     }
 
     /// Gives new keys to the children of `parent_at` around the place right after `after_at`
@@ -940,14 +949,19 @@ impl Document {
             };
             let upper = (next != NONE).then(|| self.sort_key(next).0);
             let new_keys = sorted.len() + 1;
-            if spread(
-                lower,
-                upper,
-                new_keys,
-                (&mut text, &mut keys),
-                &mut spans,
-                &mut key,
-            ) {
+            // No key between the bounds, and the spread would fail at its first key: the next
+            // group joins at the cost of its keys, never of a spread of the whole run.
+            let room = order_key_between(lower, upper, &mut key) == OrderPlacement::Between;
+            if room
+                && spread(
+                    lower,
+                    upper,
+                    new_keys,
+                    (&mut text, &mut keys),
+                    &mut spans,
+                    &mut key,
+                )
+            {
                 break true;
             }
             if next != NONE {
@@ -968,33 +982,8 @@ impl Document {
         let outcome = if read_only {
             Err(DocumentError::ReadOnly)
         } else if fits {
-            // The new key takes the rank `place`; each sibling of the run keeps its rank.
-            for rank in 0..=sorted.len() {
-                let range = keys.get(rank + 1).copied().unwrap_or_default();
-                let new = text
-                    .get(range.0 as usize..range.1 as usize)
-                    .unwrap_or_default();
-                if rank == place {
-                    out.clear();
-                    out.push_str(new);
-                    continue;
-                }
-                let sibling = if rank > place { rank - 1 } else { rank };
-                let Some(&at) = sorted.get(sibling) else {
-                    continue;
-                };
-                if let Some(record) = self.records.get(at as usize).copied() {
-                    let start = to_u32(self.work.renewed_text.len());
-                    // The texts and the work buffers are apart: no copy of the key between.
-                    self.work
-                        .renewed_text
-                        .push_str(text_in(&self.texts, record.order));
-                    let end = to_u32(self.work.renewed_text.len());
-                    self.work.renewed.push((at, record.generation, start, end));
-                }
-                self.put_order(at, new);
-            }
-            Ok(true)
+            self.put_spread(&sorted, place, (&text, &keys), out)
+                .map(|()| true)
         } else {
             Ok(false)
         };
@@ -1004,6 +993,48 @@ impl Document {
         self.work.spans = spans;
         self.work.spread_key = key;
         outcome
+    }
+
+    /// Gives each record of the run `sorted` its new key among those `keys` cuts in `text`, the
+    /// old one recorded for `renewed_order_keys`; the key of the rank `place`, a new child's,
+    /// written into `out`. Refused (`TextsFull`) before any change when the texts have no room
+    /// for the new keys.
+    fn put_spread(
+        &mut self,
+        sorted: &[u32],
+        place: usize,
+        (text, keys): (&str, &[(u32, u32)]),
+        out: &mut String,
+    ) -> Result<(), DocumentError> {
+        // Every new key holds in the texts, checked once: none is refused half way.
+        self.texts_fit(text.len())?;
+        // The new key takes the rank `place`; each sibling of the run keeps its rank.
+        for rank in 0..=sorted.len() {
+            let range = keys.get(rank + 1).copied().unwrap_or_default();
+            let new = text
+                .get(range.0 as usize..range.1 as usize)
+                .unwrap_or_default();
+            if rank == place {
+                out.clear();
+                out.push_str(new);
+                continue;
+            }
+            let sibling = if rank > place { rank - 1 } else { rank };
+            let Some(&at) = sorted.get(sibling) else {
+                continue;
+            };
+            if let Some(record) = self.records.get(at as usize).copied() {
+                let start = to_u32(self.work.renewed_text.len());
+                // The texts and the work buffers are apart: no copy of the key between.
+                self.work
+                    .renewed_text
+                    .push_str(text_in(&self.texts, record.order));
+                let end = to_u32(self.work.renewed_text.len());
+                self.work.renewed.push((at, record.generation, start, end));
+            }
+            self.put_order(at, new)?;
+        }
+        Ok(())
     }
 
     /// Whether `count` more objects fit in the table: the free slots, and the indices never
@@ -1259,13 +1290,14 @@ impl Document {
     /// Takes off the record `at` the blocks kept of the stable type name `name`, into
     /// `replaced`.
     pub(crate) fn drop_kept(&mut self, at: u32, name: &str, replaced: &mut Replaced) {
-        self.drop_entries(
+        let dropped = self.drop_entries(
             at,
             |texts, entry: &KeptEntry| text_in(texts, entry.type_name) == name,
-            |doc| (&mut doc.kept, doc.texts.as_str(), &mut doc.waste.kept),
+            |doc| (&mut doc.kept, doc.texts.as_str(), &mut doc.waste),
             (&mut replaced.kept, &mut replaced.texts),
             |aux| &mut aux.kept,
         );
+        self.waste.kept += dropped;
     }
 
     /// Takes off the record `at` the unknown fields of `key` — those inside its value, or
@@ -1277,65 +1309,58 @@ impl Document {
         within: Within,
         replaced: &mut Replaced,
     ) {
-        self.drop_entries(
+        let dropped = self.drop_entries(
             at,
             |_, entry: &UnknownEntry| {
                 entry.key == key && (within == Within::Block || !entry.path.is_empty())
             },
-            |doc| (&mut doc.unknown, doc.texts.as_str(), &mut doc.waste.unknown),
+            |doc| (&mut doc.unknown, doc.texts.as_str(), &mut doc.waste),
             (&mut replaced.unknown, &mut replaced.texts),
             |aux| &mut aux.unknown,
         );
+        self.waste.unknown += dropped;
     }
 
     /// Takes off the record `at` the comments of the block of `key`, into `replaced`.
     fn drop_comments(&mut self, at: u32, key: ComponentKey, replaced: &mut Replaced) {
-        self.drop_entries(
+        let dropped = self.drop_entries(
             at,
             |_, entry: &CommentEntry| entry.key == key,
-            |doc| {
-                (
-                    &mut doc.comments,
-                    doc.texts.as_str(),
-                    &mut doc.waste.comments,
-                )
-            },
+            |doc| (&mut doc.comments, doc.texts.as_str(), &mut doc.waste),
             (&mut replaced.comments, &mut replaced.texts),
             |aux| &mut aux.comments,
         );
+        self.waste.comments += dropped;
     }
 
     /// Takes off a list of the record `at` the entries `take` chooses (given the texts of the
-    /// document), into `out`: the list, the texts and its waste `list` gives, its range in the
-    /// record `range` gives.
+    /// document), into `out`: the list, the texts and the waste `list` gives, its range in the
+    /// record `range` gives. The count of entries taken off, dead room of that list.
     fn drop_entries<T: WithTexts>(
         &mut self,
         at: u32,
         take: impl Fn(&str, &T) -> bool,
-        list: impl FnOnce(&mut Self) -> (&mut Vec<T>, &str, &mut usize),
+        list: impl FnOnce(&mut Self) -> (&mut Vec<T>, &str, &mut Waste),
         out: (&mut Vec<T>, &mut String),
         range: fn(&mut ObjectAux) -> &mut (u32, u32),
-    ) {
+    ) -> usize {
         let shared = self.shares_texts(at);
         let aux_at = self.records.get(at as usize).map_or(NONE, |r| r.aux);
         let Some(held) = self.aux.get_mut(aux_at as usize).map(|aux| *range(aux)) else {
-            return;
+            return 0;
         };
         let (entries, texts, waste) = list(self);
-        let (end, taken) = take_entries((entries, held), texts, |entry| take(texts, entry), out);
-        *waste += (held.1 - end) as usize;
-        self.dead_texts(shared, taken);
+        let end = take_entries(
+            (entries, held),
+            texts,
+            |entry| take(texts, entry),
+            out,
+            |range| waste.let_go(shared, range),
+        );
         if let Some(aux) = self.aux.get_mut(aux_at as usize) {
             range(aux).1 = end;
         }
-    }
-
-    /// Counts `length` bytes of texts taken away dead, unless they are shared with a copy, or
-    /// with the source of one: then they still live.
-    fn dead_texts(&mut self, shared: bool, length: usize) {
-        if !shared {
-            self.waste.texts += length;
-        }
+        (held.1 - end) as usize
     }
 
     /// Frees the record `at`: its identity forgotten, its room dead, its slot given again with
@@ -1376,40 +1401,27 @@ impl Document {
         let Some(record) = self.records.get(at as usize).copied() else {
             return;
         };
-        // A name or an order key still shared with a copy, or with its source, still lives.
-        if !record.has(flag::SHARED_NAME) {
-            self.waste.texts += record.name.len as usize;
-        }
-        if !record.has(flag::SHARED_ORDER) {
-            self.waste.texts += record.order.len as usize;
-        }
+        // A name or an order key shared with a copy, or with its source, dies with the last of
+        // its holders.
+        self.waste
+            .let_go(record.has(flag::SHARED_NAME), record.name);
+        self.waste
+            .let_go(record.has(flag::SHARED_ORDER), record.order);
         if let Some(aux) = self.aux.get(record.aux as usize).copied() {
             self.waste.aux += 1;
             self.waste.syntax += usize::from(aux.syntax != NONE);
             self.waste.texts += aux.source_key.map_or(0, |key| key.len as usize);
             // Its kept blocks, unknown fields and comments die with it, and their texts.
-            let range = |(start, end): (u32, u32)| start as usize..end as usize;
-            let kept = self.kept.get(range(aux.kept)).unwrap_or_default();
-            let unknown = self.unknown.get(range(aux.unknown)).unwrap_or_default();
-            let comments = self.comments.get(range(aux.comments)).unwrap_or_default();
+            let shared = record.has(flag::SHARED_TEXTS);
+            let kept = slice(&self.kept, aux.kept);
+            let unknown = slice(&self.unknown, aux.unknown);
+            let comments = slice(&self.comments, aux.comments);
             self.waste.kept += kept.len();
             self.waste.unknown += unknown.len();
             self.waste.comments += comments.len();
-            let shared = record.has(flag::SHARED_TEXTS);
-            let texts = kept
-                .iter()
-                .map(|entry| entry.type_name.len + entry.text.len)
-                .chain(unknown.iter().map(|entry| entry.name.len + entry.text.len))
-                .chain(
-                    comments
-                        .iter()
-                        .map(|entry| entry.field.map_or(0, |field| field.len) + entry.text.len),
-                )
-                .map(|len| len as usize)
-                .sum::<usize>();
-            if !shared {
-                self.waste.texts += texts;
-            }
+            each_text(kept, |range| self.waste.let_go(shared, range));
+            each_text(unknown, |range| self.waste.let_go(shared, range));
+            each_text(comments, |range| self.waste.let_go(shared, range));
             // The entry is emptied: a compaction walks the entries, and skips a dead one.
             if let Some(entry) = self.aux.get_mut(record.aux as usize) {
                 *entry = ObjectAux::EMPTY;
@@ -1437,7 +1449,7 @@ impl Document {
         /// the two marks.
         const TOP: u8 = 2;
         // Only the sources have a mark: the other records of the document are not touched.
-        work.marks.clear();
+        empty_map(&mut work.marks);
         for &source in sources {
             let at = self.at(source).ok_or(DocumentError::Stale)?;
             work.marks.insert(at, SOURCE);
@@ -1507,7 +1519,16 @@ impl Document {
         if !self.has_room(work.subtree.len()) {
             return Err(DocumentError::Ecs(EcsError::Full));
         }
-        work.new_ids.clear();
+        // The keys of the copies of the sources hold in the texts, checked once, and so do the
+        // texts each copy shares, once it has its own: else no save could write them.
+        let shared: usize = work
+            .subtree
+            .iter()
+            .filter_map(|&at| self.records.get(at as usize))
+            .map(|record| self.texts_to_copy(record))
+            .sum();
+        self.texts_fit(work.spread_text.len().saturating_add(shared))?;
+        empty_map(&mut work.new_ids);
         for &at in &work.subtree {
             let Some(record) = self.records.get(at as usize) else {
                 continue;
@@ -1518,7 +1539,7 @@ impl Document {
             }
             work.new_ids.insert(record.id, new);
         }
-        work.placed.clear();
+        empty_map(&mut work.placed);
         let mut top_rank = 0_usize;
         let mut after_top = place.0;
         for index in 0..work.subtree.len() {
@@ -1548,7 +1569,7 @@ impl Document {
                     .spread_text
                     .get(start as usize..end as usize)
                     .unwrap_or_default();
-                (self.store_text(key), after_top)
+                (self.store_text(key)?, after_top)
             } else {
                 // After the copies of its elder siblings: last, as `restore_objects` puts them.
                 // The subtree lists siblings in their order, and their copies keep their keys
@@ -1581,18 +1602,61 @@ impl Document {
                 marks |= flag::SHARED_ORDER;
             }
             if marks != 0 {
-                self.waste.shared = true;
                 for shared in [at, copy_at] {
                     if let Some(record) = self.records.get_mut(shared as usize) {
                         record.flags |= marks;
                     }
                 }
+                self.hold_shared(copy_at, marks);
             }
             if is_top {
                 out.push(copy);
             }
         }
         Ok(())
+    }
+
+    /// The bytes of the texts a copy of `record` shares with it: its name, its order key, the
+    /// texts of its kept blocks, unknown fields and comments.
+    fn texts_to_copy(&self, record: &ObjectRecord) -> usize {
+        let named = if record.has(flag::NAMED) {
+            record.name.len as usize
+        } else {
+            0
+        };
+        let aux = self.aux_of(record).map_or(0, |aux| {
+            texts_of(slice(&self.kept, aux.kept))
+                + texts_of(slice(&self.unknown, aux.unknown))
+                + texts_of(slice(&self.comments, aux.comments))
+        });
+        named + record.order.len as usize + aux
+    }
+
+    /// Notes one more holder of each text the copy at `copy_at` shares, by its `marks`: its
+    /// name, its order key, the texts of its kept blocks, unknown fields and comments.
+    fn hold_shared(&mut self, copy_at: u32, marks: u32) {
+        let Some(record) = self.records.get(copy_at as usize).copied() else {
+            return;
+        };
+        if marks & flag::SHARED_NAME != 0 {
+            self.waste.hold(record.name);
+        }
+        if marks & flag::SHARED_ORDER != 0 {
+            self.waste.hold(record.order);
+        }
+        if marks & flag::SHARED_TEXTS == 0 {
+            return;
+        }
+        let Some(aux) = self.aux.get(record.aux as usize).copied() else {
+            return;
+        };
+        each_text(slice(&self.kept, aux.kept), |range| self.waste.hold(range));
+        each_text(slice(&self.unknown, aux.unknown), |range| {
+            self.waste.hold(range);
+        });
+        each_text(slice(&self.comments, aux.comments), |range| {
+            self.waste.hold(range);
+        });
     }
 
     /// Refused when the values of the type of `link` do not copy: tried once per type.
@@ -1838,16 +1902,16 @@ fn take_entries<T: WithTexts>(
     texts: &str,
     take: impl Fn(&T) -> bool,
     (out, out_texts): (&mut Vec<T>, &mut String),
-) -> (u32, usize) {
+    mut taken: impl FnMut(TextRange),
+) -> u32 {
     let mut left = start;
-    let mut taken = 0;
     for index in start..end {
         let Some(entry) = entries.get(index as usize).copied() else {
             continue;
         };
         if take(&entry) {
             out.push(entry.with_texts(|range| {
-                taken += range.len as usize;
+                taken(range);
                 moved(texts, range, out_texts)
             }));
         } else {
@@ -1857,7 +1921,7 @@ fn take_entries<T: WithTexts>(
             left += 1;
         }
     }
-    (left, taken)
+    left
 }
 
 /// Appends a copy of the entries `range` of `list` to it; the range of the copy.
@@ -2006,6 +2070,256 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_source_and_its_copy_removed_let_their_shared_name_die() -> Outcome {
+        let types = things()?;
+        let (mut document, mut ids, roots) = named_roots(1, 57, Some("Kept"))?;
+        let kept = roots.first().copied();
+        let long = "n".repeat(1024);
+        let mut copies = Vec::new();
+        for _ in 0..64 {
+            let source = document.insert_object(ids.next(), None, kept, Some(&long), "")?;
+            copies.clear();
+            document.copy_subtrees(&[source], None, Some(source), &types, &mut ids, &mut copies)?;
+            let copy = *copies.first().ok_or("a copy")?;
+            let mut removed = crate::document::Removed::default();
+            document.remove_subtree(copy, &types, &mut removed)?;
+            document.remove_subtree(source, &types, &mut removed)?;
+            // Their name, shared, dies with the last of them: never one name per cycle.
+            assert!(
+                document.texts.len() < 4 * long.len(),
+                "{}",
+                document.texts.len()
+            );
+        }
+        Ok(())
+    }
+
+    /// One type each: the first key names another type in each.
+    static THING_ALONE: ComponentSet = ComponentSet {
+        module: "test",
+        components: &[Thing::DECL],
+    };
+    static POINTER_ALONE: ComponentSet = ComponentSet {
+        module: "test",
+        components: &[Pointer::DECL],
+    };
+
+    #[test]
+    fn a_removal_kept_from_types_of_before_takes_the_types_of_now() -> Outcome {
+        let mut removed = crate::document::Removed::default();
+        for (types, pointer) in [
+            (types_of(&[&THING_ALONE])?, false),
+            (types_of(&[&POINTER_ALONE])?, true),
+        ] {
+            let mut document = Document::create(DocumentKey(StableId::from_parts(1, 1)));
+            let slot = document.insert_object(StableId::from_parts(1, 2), None, None, None, "")?;
+            let mut replaced = Replaced::default();
+            if pointer {
+                document.set_component(slot, &types, &Pointer { target: None }, &mut replaced)?;
+            } else {
+                document.set_component(slot, &types, &Thing { level: 1 }, &mut replaced)?;
+            }
+            document.remove_subtree(slot, &types, &mut removed)?;
+            let names: Vec<&str> = removed
+                .values()
+                .map(|value| value.type_desc().stable_name)
+                .collect();
+            let expected = if pointer {
+                "test.pointer"
+            } else {
+                "test.thing"
+            };
+            assert_eq!(names, [expected]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_compaction_moves_a_shared_text_once() -> Outcome {
+        let (mut document, types, copy) = copied()?;
+        let apart = document.texts_apart();
+        // A long name taken then let go: the dead room that has the texts built again.
+        document.set_compact_dead_factor(4)?;
+        for name in ["a name let go", "n"] {
+            document.set_name(copy, Some(name))?;
+        }
+        let dead = document.waste.texts;
+        let (held, live) = (document.waste.holders.len(), document.texts.len() - dead);
+        assert!(dead > 0 && held > 0, "{dead} {held}");
+        let mut before = String::new();
+        crate::document::DocumentWriter::new().write_text(&document, &mut before)?;
+        // Twice: the second one finds the texts where the first put them.
+        for name in ["o", "n"] {
+            document.compact();
+            assert_eq!(document.texts.len(), live, "no text written twice");
+            assert_eq!(document.waste.holders.len(), held);
+            assert_eq!(
+                document.texts.len() + document.waste.repeated,
+                document.texts_apart()
+            );
+            assert!(document.texts_apart() > live && apart > live);
+            let mut after = String::new();
+            crate::document::DocumentWriter::new().write_text(&document, &mut after)?;
+            assert_eq!(after, before);
+            document.set_name(copy, Some(name))?;
+            document.set_name(copy, Some("n"))?;
+        }
+        // The shared texts still die with their last holder.
+        let source = document
+            .find(StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 1))
+            .ok_or("the object")?;
+        let mut removed = crate::document::Removed::default();
+        document.remove_subtree(source, &types, &mut removed)?;
+        assert_eq!(document.waste.repeated, 0, "the copy holds them alone");
+        document.remove_subtree(copy, &types, &mut removed)?;
+        document.compact();
+        assert_eq!(document.texts, "");
+        Ok(())
+    }
+
+    #[test]
+    fn the_texts_hold_once_told_apart_or_the_change_is_refused() -> Outcome {
+        let (mut document, types, copy) = copied()?;
+        let (shared, apart) = (document.texts.len(), document.texts_apart());
+        assert_eq!(
+            shared - document.waste.texts + document.waste.repeated,
+            apart,
+            "counted as the copy shares"
+        );
+        assert!(
+            matches!(
+                document.texts_fit_in(1, shared + 1),
+                Err(DocumentError::TextsFull)
+            ),
+            "a save gives each object its own texts"
+        );
+        assert_eq!(document.texts.len(), shared, "nothing changed");
+        assert!(document.texts_fit_in(1, apart + 1).is_ok());
+        document.remove_subtree(copy, &types, &mut crate::document::Removed::default())?;
+        assert_eq!(document.waste.repeated, 0, "no text shared any more");
+        Ok(())
+    }
+
+    #[test]
+    fn the_dead_room_of_the_texts_goes_before_a_refusal() -> Outcome {
+        let mut document = Document::create(DocumentKey(StableId::from_parts(1, 1)));
+        let slot = document.insert_object(
+            StableId::from_parts(1, 2),
+            None,
+            None,
+            Some("the first name"),
+            "",
+        )?;
+        // Kept up to four times the content: the former name stays as dead room.
+        document.set_compact_dead_factor(4)?;
+        document.set_name(slot, Some("other"))?;
+        assert!(document.waste.texts > 0, "dead room kept");
+        assert!(document.texts_fit_in(3, "other".len() + 3).is_ok());
+        assert_eq!(document.texts, "other");
+        assert_eq!(document.name(slot), Some("other"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_text_that_would_end_past_4_gib_is_refused() {
+        use crate::document::store::range_after;
+        let last = u32::MAX as usize;
+        let held = range_after(last - 1, 1);
+        assert_eq!(
+            held.map(|range| (range.start, range.len)),
+            Some((u32::MAX - 1, 1))
+        );
+        assert!(range_after(last, 1).is_none(), "one byte past");
+        assert!(range_after(1, last).is_none(), "a long text past");
+        assert!(range_after(usize::MAX, 1).is_none(), "no overflow");
+        assert_eq!(
+            t3dd_base::HasErrorCode::code(&DocumentError::TextsFull),
+            crate::format::codes::FILE_TOO_LARGE
+        );
+    }
+
+    #[test]
+    fn what_a_change_took_given_back_twice_is_held_once() -> Outcome {
+        let (mut document, types, copy) = copied()?;
+        let mut replaced = Replaced::default();
+        document.set_component(copy, &types, &Thing { level: 1 }, &mut replaced)?;
+        assert_eq!(replaced.blocks().count(), 1, "the kept block taken away");
+        document.restore_component(copy, &replaced)?;
+        document.restore_component(copy, &replaced)?;
+        let at = document.at(copy).ok_or("the copy")?;
+        let aux = document
+            .records
+            .get(at as usize)
+            .and_then(|record| document.aux_of(record))
+            .copied()
+            .ok_or("its room")?;
+        assert_eq!(aux.kept.1 - aux.kept.0, 1, "the block once");
+        Ok(())
+    }
+
+    /// How many kept blocks `slot` holds.
+    fn kept_of(document: &Document, slot: ObjectSlot) -> Outcome<u32> {
+        let at = document.at(slot).ok_or("the object")?;
+        let aux = document
+            .records
+            .get(at as usize)
+            .and_then(|record| document.aux_of(record))
+            .ok_or("its room")?;
+        Ok(aux.kept.1 - aux.kept.0)
+    }
+
+    #[test]
+    fn an_entry_found_alike_never_loses_the_others_given_back() -> Outcome {
+        let (mut document, types, copy) = copied()?;
+        let mut replaced = Replaced::default();
+        document.set_component(copy, &types, &Thing { level: 1 }, &mut replaced)?;
+        // Another block taken away with it, its text its own.
+        let mut other = *replaced.kept.first().ok_or("the block taken")?;
+        other.text = TextRange {
+            start: to_u32(replaced.texts.len()),
+            len: 5,
+        };
+        replaced.texts.push_str("other");
+        document.restore_component(copy, &replaced)?;
+        replaced.kept.push(other);
+        document.restore_component(copy, &replaced)?;
+        let mut written = String::new();
+        crate::document::DocumentWriter::new().write_text(&document, &mut written)?;
+        assert!(written.contains("other"), "the other block is there");
+        assert_eq!(
+            kept_of(&document, copy)?,
+            2,
+            "the one held is not there twice"
+        );
+        // Two alike given back, one held: the second is added.
+        replaced.kept.push(other);
+        document.restore_component(copy, &replaced)?;
+        assert_eq!(kept_of(&document, copy)?, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn what_an_object_holds_already_needs_no_room_to_be_given_back() -> Outcome {
+        let (mut document, types, copy) = copied()?;
+        let mut replaced = Replaced::default();
+        document.set_component(copy, &types, &Thing { level: 1 }, &mut replaced)?;
+        assert!(
+            document
+                .replaced_fits_in((copy, &replaced), document.texts_apart())
+                .is_err(),
+            "no room for the block taken away"
+        );
+        document.restore_component(copy, &replaced)?;
+        let held = document.texts_apart();
+        assert!(
+            document.replaced_fits_in((copy, &replaced), held).is_ok(),
+            "held already: nothing is added"
+        );
+        assert_eq!(kept_of(&document, copy)?, 1);
+        Ok(())
+    }
+
+    #[test]
     fn a_thousand_renames_keep_the_texts_bounded() -> Result<(), DocumentError> {
         let mut document = Document::create(DocumentKey(StableId::from_parts(1, 1)));
         let slot =
@@ -2115,6 +2429,25 @@ pub(crate) mod tests {
             "{}",
             document.texts.len()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_small_copy_after_a_large_one_empties_small_maps() -> Outcome {
+        let types = things()?;
+        let (mut document, mut ids, roots) = rooted(4_096, 43)?;
+        let last = roots.last().copied();
+        let mut copies = Vec::new();
+        document.copy_subtrees(&roots, None, last, &types, &mut ids, &mut copies)?;
+        let large = document.work.placed.capacity();
+        let one = *roots.first().ok_or("a root")?;
+        for _ in 0..2 {
+            let end = document.children(None).last();
+            copies.clear();
+            document.copy_subtrees(&[one], None, end, &types, &mut ids, &mut copies)?;
+        }
+        assert!(document.work.placed.capacity() * 64 < large, "{large}");
+        assert!(document.work.new_ids.capacity() * 64 < large);
         Ok(())
     }
 
@@ -2482,7 +2815,7 @@ pub(crate) mod tests {
 
     /// A column keeps, from the freeze, whether a value of its type can hold a reference: yes
     /// for a type that holds a handle, no for a type of numbers; and a copy of a subtree, which
-    /// reads it in the column, points the reference to the copy (amendment 23 point 2).
+    /// reads it in the column, points the reference to the copy (`004-monde-entites-et-composants` 23.2).
     #[test]
     fn a_column_knows_from_the_freeze_whether_it_holds_references() -> Outcome {
         let types = things()?;
@@ -2529,7 +2862,7 @@ pub(crate) mod tests {
 
     /// A field that holds the handle of an entity is a reference as a `RawHandle` is: its
     /// value enters the index of who refers to whom, and a retargeting finds and changes it
-    /// (amendment 25 point 6).
+    /// (`004-monde-entites-et-composants` 25.6).
     #[test]
     fn an_entity_handle_field_is_seen_by_the_referrers() -> Outcome {
         let types = types_of(&[&HOLDERS])?;
@@ -2582,7 +2915,7 @@ pub(crate) mod tests {
     const STRAND_SAMPLES: u16 = 1_000;
 
     /// A copy of a subtree renumbers the handle of a value that holds a thousand numbers
-    /// beside it, through the judged walk, and leaves the numbers as they were (amendment 23
+    /// beside it, through the judged walk, and leaves the numbers as they were (`004-monde-entites-et-composants` 23.1
     /// point 3).
     #[test]
     fn a_subtree_copy_renumbers_a_handle_beside_a_list_of_numbers() -> Outcome {
@@ -2648,7 +2981,7 @@ pub(crate) mod tests {
     }
 
     /// A value whose reference lies deeper than a path can name is refused whole by
-    /// `set_component`, before anything changes (`ecs.md` amendment 34 point 13): 16 values
+    /// `set_component`, before anything changes (`004-monde-entites-et-composants` 34.13): 16 values
     /// down, 33 bytes, refused, the object without the component; 15 values down, 31 bytes,
     /// taken, and its reference counted in the index.
     #[test]
@@ -2683,7 +3016,7 @@ pub(crate) mod tests {
     }
 
     /// A retargeting reads every value it would change before it writes one (`ecs.md`
-    /// amendment 34 point 13, the promise of `retarget_references`): a value whose reference
+    /// `004-monde-entites-et-composants` 34.13, the promise of `retarget_references`): a value whose reference
     /// lies deeper than a path can name, put in the document past `set_component` between two
     /// values that name the same target (so that one of them comes first, in whatever order
     /// the index gives them), refuses the whole retargeting, and both still name the target.

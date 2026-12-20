@@ -1,6 +1,6 @@
 //! The work of the commands that make or read a file of settings without the registry: what
 //! `setting.schema.generate`, `setting.file.merge` and `setting.file.migrate` do in their
-//! background jobs (`docs/design/reglages.md` §3.11, §9; amendment 16, point 15). Ordinary
+//! background jobs (`docs/design/reglages.md` §3.11, §9; `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`, point 15). Ordinary
 //! functions over the storage of `t3dd_command`, never the registry of commands: the jobs of
 //! the commands write what they give through `PersistCtx::replace_files`, the one way a
 //! command writes a file.
@@ -51,8 +51,6 @@ pub struct FileMerge {
     /// The conflicts: name, base, ours, theirs.
     #[cfg(feature = "author-files")]
     pub conflicts: Vec<MergeConflict>,
-    /// The hash of our version as read: what the write checks it still is.
-    pub ours_content: ContentHash,
 }
 
 /// Fixed (structure): the versions of a merge of three: the base, ours and theirs.
@@ -75,7 +73,6 @@ pub fn merge_files(
         Ok(FileMerge {
             text: merged.text,
             conflicts: merged.conflicts,
-            ours_content: ours.content,
         })
     }
     #[cfg(not(feature = "author-files"))]

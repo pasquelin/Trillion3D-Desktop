@@ -45,7 +45,7 @@ default = ["engine"]
 # reflection, the projection, the commands. On by default. Without it only `format::syntax`,
 # `merge` and `diff::tree` compile, with their own dependencies: the `t3dd` tool links the
 # crate so, for its merge driver, on a machine where no game is built.
-engine = ["dep:t3dd_reflect", "dep:t3dd_ecs", "dep:t3dd_command", "dep:ryu", "dep:t3dd_settings", "dep:t3dd_math", "dep:t3dd_journal", "dep:t3dd_tasks", "dep:t3dd_frame", "dep:t3dd_profiling"]
+engine = ["dep:unicode-normalization", "dep:t3dd_reflect", "dep:t3dd_ecs", "dep:t3dd_command", "dep:ryu", "dep:t3dd_settings", "dep:t3dd_math", "dep:t3dd_journal", "dep:t3dd_tasks", "dep:t3dd_frame", "dep:t3dd_profiling"]
 # The aids the tests of this crate share (`test_support`; the head of `src/test_support.rs` lists
 # them). Asked only by a `[dev-dependencies]`; what it opens is under
 # `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds
@@ -60,17 +60,18 @@ toml_writer = { workspace = true }
 memchr = { workspace = true }
 zmij = { workspace = true }
 ryu = { workspace = true, optional = true }
+unicode-normalization = { workspace = true, optional = true }
 t3dd_reflect = { path = "../t3dd_reflect", optional = true }
 t3dd_ecs = { path = "../t3dd_ecs", optional = true }
 t3dd_command = { path = "../t3dd_command", optional = true }
 # Lot levee-scene (DEC-234, DEC-236): the settings the merged lots read, declared by the
-# derivation of t3dd_settings (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md amendment 19 point 1).
+# derivation of t3dd_settings (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md `004-monde-entites-et-composants` 19.1).
 t3dd_settings = { path = "../t3dd_settings", optional = true }
 # Lot levee-scene (DEC-234): the dimensions of the maths, which the arrays of the values read
 # (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md amendment 19 point 8 (f)); the tests of the engine side read its
 # positions of the world, a kind of field they write and read.
 t3dd_math = { path = "../t3dd_math", optional = true }
-# Lot ecs-verdicts-par-type (ecs.md amendment 42 point (d)): a refusal of a walk of the
+# Lot ecs-verdicts-par-type (`004-monde-entites-et-composants` point (d)): a refusal of a walk of the
 # references that the document says cannot come, written to the journal as an internal fault.
 t3dd_journal = { path = "../t3dd_journal", optional = true }
 # Lot scene-L4 (DEC-234): the jobs in steps of the loading and of the filling of a batch, and the

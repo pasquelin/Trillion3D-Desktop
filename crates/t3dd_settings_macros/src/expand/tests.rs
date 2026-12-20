@@ -197,7 +197,7 @@ fn constants_and_texts_of_defaults_and_bounds_are_written() -> Result<(), String
 #[test]
 fn a_bound_written_with_the_suffix_of_its_type_is_a_number() -> Result<(), String> {
     // `0u64`, `0.5f64`, `-4i64`: numbers, as the reflection reads them, written in the type
-    // of their field (`docs/design/reglages.md`, amendment 19, point 55 (c)).
+    // of their field (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 55 (c)).
     let input: DeriveInput = parse_quote! {
         #[settings(domain = "kit", group = none)]
         struct KitSettings {
@@ -242,7 +242,7 @@ fn a_bound_written_with_the_suffix_of_its_type_is_a_number() -> Result<(), Strin
 #[test]
 fn a_bound_without_a_suffix_is_written_as_it_is() -> Result<(), String> {
     // `_`, a base, a negative bound, a float: copied byte for byte, as before the bounds with
-    // a suffix were read (`docs/design/reglages.md`, amendment 19, point 55 (c)).
+    // a suffix were read (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 55 (c)).
     let input: DeriveInput = parse_quote! {
         #[settings(domain = "kit", group = none)]
         struct KitSettings {
@@ -711,7 +711,7 @@ fn editor_settings_refuse_project_source() -> Result<(), String> {
 }
 
 /// The file for all the projects written on a setting of the simulation, of the registry or of
-/// the tooling: refused, each with its reason (`docs/design/reglages.md`, amendment 26,
+/// the tooling: refused, each with its reason (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`,
 /// point 7). Elsewhere, written by hand: accepted.
 #[test]
 fn all_projects_refused_on_simulation_registry_and_tooling() -> Result<(), String> {
@@ -780,7 +780,7 @@ fn all_projects_refused_on_simulation_registry_and_tooling() -> Result<(), Strin
 /// The rule of the derivation, by the whole name: the file for all the projects is added to a
 /// setting that admits `project`, and to the preferences of the editor (`editor.*`,
 /// `controls.look.*`) without it; never to a setting of the simulation, of the registry or of
-/// the tooling, nor to one that admits neither (`docs/design/reglages.md`, amendment 26,
+/// the tooling, nor to one that admits neither (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`,
 /// point 7).
 #[test]
 fn the_rule_adds_all_projects_by_the_whole_name() -> Result<(), String> {
@@ -880,6 +880,12 @@ fn interior_mutability_refused() -> Result<(), String> {
         (parse_quote!(std::sync::atomic::AtomicU32), "AtomicU32"),
         (parse_quote!(Option<std::sync::Mutex<u32>>), "Mutex"),
         (parse_quote!(SettingList<OnceLock<u32>>), "OnceLock"),
+        (parse_quote!(Atomic<u32>), "Atomic"),
+        (
+            parse_quote!(crossbeam_utils::atomic::AtomicCell<u32>),
+            "AtomicCell",
+        ),
+        (parse_quote!(std::sync::atomic::AtomicU128), "AtomicU128"),
     ] {
         holds(
             &refused(&of_type(ty))?,
@@ -890,7 +896,69 @@ fn interior_mutability_refused() -> Result<(), String> {
         )?;
     }
     // A type of the author whose name only begins like an atomic passes.
-    written_by(derive, &of_type(parse_quote!(AtomicityMode))).map(drop)
+    written_by(derive, &of_type(parse_quote!(AtomicityMode)))?;
+    // So does a choice of the author named like a cell: the checks of its type judge it.
+    for ty in [parse_quote!(Cell), parse_quote!(crate::Mutex)] {
+        let written = written_by(derive, &of_type(ty))?;
+        holds(&written.to_string(), "MaybeUninit")?;
+    }
+    Ok(())
+}
+
+#[test]
+fn forms_the_derivation_cannot_read_are_refused_by_what_they_are() -> Result<(), String> {
+    let of = |default: syn::Expr| -> DeriveInput {
+        parse_quote! {
+            #[settings(domain = "kit", group = none)]
+            struct KitSettings {
+                /// A setting.
+                #[reflect(range(0..=9), unit = "none")]
+                #[setting(default = #default, machine = none, origin = "reasoning: a test",
+                          sources = "project", writer = author)]
+                value: u32,
+            }
+        }
+    };
+    holds(
+        &refused(&of(parse_quote!(derived(3))))?,
+        "`self::derived(…)`",
+    )?;
+    holds(
+        &refused(&of(parse_quote!(derived(three))))?,
+        "`self::derived(…)`",
+    )?;
+    holds(
+        &refused(&of(parse_quote!(by_host(3))))?,
+        "`self::by_host(…)`",
+    )?;
+    let by_macro: DeriveInput = parse_quote! {
+        #[settings(domain = "kit", group = none)]
+        struct KitSettings {
+            #[doc = include_str!("value.md")]
+            #[setting(default = true, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            value: bool,
+        }
+    };
+    holds(
+        &refused(&by_macro)?,
+        "the description of the setting `kit.value` is given by a macro",
+    )?;
+    let by_case: DeriveInput = parse_quote! {
+        #[settings(domain = "kit", group = none)]
+        struct KitSettings {
+            /// A setting.
+            #[setting(default = true, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            flag: bool,
+            /// The same name, by its case.
+            #[reflect(rename = "other")]
+            #[setting(default = true, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            Flag: bool,
+        }
+    };
+    holds(&refused(&by_case)?, "`KitSettings::FLAG` would hold both")
 }
 
 #[test]
@@ -918,7 +986,7 @@ fn containers_outside_the_closed_list_refused() -> Result<(), String> {
             &format!("the setting `kit.value`: {refusal}"),
         )?;
     }
-    // A setting per key holds one scalar per key, never a container (amendment 12).
+    // A setting per key holds one scalar per key, never a container (`001-socle-du-moteur-et-reglages/187-reglages-decision-012-validation.md`).
     for ty in [
         parse_quote!(KeyedSetting<Option<u8>>),
         parse_quote!(KeyedSetting<SettingList<u8>>),
@@ -1396,7 +1464,7 @@ fn a_set_checks_its_combinations_and_selects() -> Result<(), String> {
 }
 
 /// A set that says which of its settings outweighs another gives the rule to its declaration
-/// (`docs/design/reglages.md`, amendment 45).
+/// (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`).
 #[test]
 fn a_set_gives_its_rule_of_outweighing() -> Result<(), String> {
     let input: DeriveInput = parse_quote! {
@@ -1578,7 +1646,7 @@ fn choice_shapes_refused() -> Result<(), String> {
 #[test]
 fn keyed_former_name_holds_its_key_once() -> Result<(), String> {
     // Without its `*`, every key would read the same former name, and the freeze would refuse
-    // the set for a name given twice (amendment 11, point 9).
+    // the set for a name given twice (`001-socle-du-moteur-et-reglages/186-reglages-decision-011-validation.md`, point 9).
     let keyed = |renamed: &str, replaced_by: &str| -> DeriveInput {
         parse_quote! {
             #[settings(domain = "kit", group = none)]
@@ -1630,7 +1698,7 @@ fn former_name_with_a_key_only_per_key() -> Result<(), String> {
 #[test]
 fn one_segment_names_are_checked_whole() -> Result<(), String> {
     // A group, a set of keys, a rebuilt part, a selected profile, a reloaded resource: one
-    // segment each, a dot refused (amendment 11, point 10).
+    // segment each, a dot refused (`001-socle-du-moteur-et-reglages/186-reglages-decision-011-validation.md`, point 10).
     let input: DeriveInput = parse_quote! {
         #[settings(domain = "shadow", group = "shadow.budget")]
         struct ShadowSettings {
@@ -1699,5 +1767,23 @@ fn setting_of_the_build_with_a_source_is_refused() -> Result<(), String> {
         &refused(&input)?,
         "the setting `shadow.cascades` is fixed by the build: no file sets it, it declares no \
          source",
+    )
+}
+
+#[test]
+fn a_length_on_a_setting_per_key_is_refused() -> Result<(), String> {
+    let input: DeriveInput = parse_quote! {
+        #[settings(domain = "kit", group = none)]
+        struct KitSettings {
+            /// A setting per key that bounds a length.
+            #[reflect(length(1..=4), unit = "none")]
+            #[setting(default = 6, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author, keys = "kit_channels")]
+            level: KeyedSetting<u32>,
+        }
+    };
+    holds(
+        &refused(&input)?,
+        "the setting per key `kit.level.*` bounds a length",
     )
 }

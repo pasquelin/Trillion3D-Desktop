@@ -303,7 +303,7 @@ pub(crate) const PROJECT_VALUE: (&str, t3dd_settings::SettingValue) = (
 /// that no test reads or writes the person's own; removed with it. Not
 /// `t3dd_base::test_support::TestFolder`, which it does more than: a lock held beside it while
 /// its program lives, so that the folder of a host that lives until the end of its process is
-/// cleaned by the next program of tests once that lock is free (core.md amendment 71).
+/// cleaned by the next program of tests once that lock is free (`001-socle-du-moteur-et-reglages/amendements/069-les-aides-d-essai-restantes-ecrites-une-fois-nom-de-la-piste.md`).
 pub(crate) struct HostTestFolder {
     root: std::path::PathBuf,
     /// The lock of the folder, held while it lives.
@@ -325,14 +325,7 @@ impl HostTestFolder {
         // (Windows refuses it), and no moment where the folder is seen without its lock held, so
         // no race with the cleaning of another program.
         let lock = lock_of(&name);
-        let held = std::fs::File::create(&lock).and_then(|held| {
-            held.try_lock().map_err(std::io::Error::other)?;
-            Ok(held)
-        });
-        let held = match held {
-            Ok(held) => held,
-            Err(error) => panic!("the folder of a test is held: {error}"),
-        };
+        let held = hold_lock(&lock);
         let root = std::env::temp_dir().join(format!("{FOLDER_PREFIX}{name}"));
         // A folder of an earlier program under the same number of process, left: its lock is ours.
         let _stale = std::fs::remove_dir_all(&root);
@@ -426,6 +419,63 @@ impl HostTestFolder {
     }
 }
 
+/// The lock at `lock`, made and held ([`crate::child::take_lock`]). The cleaning of another
+/// program ([`remove_leftovers`]) may hold it a moment, or remove it while it holds it, between its
+/// making and its taking: the lock is then made and taken again.
+fn hold_lock(lock: &std::path::Path) -> std::fs::File {
+    let mut held = None;
+    // Taken or not by the bound of a wait, what was taken last says.
+    let _taken = until(|| {
+        held = crate::child::take_lock(lock);
+        held.is_some()
+    });
+    match held {
+        Some(held) => held,
+        None => panic!("the folder of a test is held: {}", lock.display()),
+    }
+}
+
+/// The lock of a folder of a test, held a moment by the cleaning of another program, is waited for;
+/// cleanings that remove it without cease never take one that is held. The faults: the test
+/// stopped at the first lock it found held, or held a lock its path named no more.
+#[test]
+fn the_lock_of_a_folder_is_held_whatever_a_cleaning_does() {
+    let folder = t3dd_base::test_support::TestFolder::new("lock-of-a-test");
+    let lock = folder.path().join("held");
+    let cleaning = crate::child::take_lock(&lock);
+    assert!(cleaning.is_some());
+    let waited = std::thread::spawn(move || {
+        std::thread::sleep(4 * t3dd_base::test_support::TEST_PAUSE);
+        drop(cleaning);
+    });
+    drop(hold_lock(&lock));
+    assert!(waited.join().is_ok());
+    let over = std::sync::atomic::AtomicBool::new(false);
+    let began = std::time::Instant::now();
+    let kept = std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                // Bounded, so that a failure of the taking never leaves them running.
+                while !over.load(std::sync::atomic::Ordering::Relaxed)
+                    && began.elapsed() < TEST_WAIT_LIMIT
+                {
+                    crate::child::remove_if_free(&lock, &lock);
+                }
+            });
+        }
+        // Read before any assertion: the cleanings end whatever came.
+        let kept = (0..200).all(|_| {
+            let held = hold_lock(&lock);
+            let named = lock.exists();
+            drop(held);
+            named
+        });
+        over.store(true, std::sync::atomic::Ordering::Relaxed);
+        kept
+    });
+    assert!(kept, "a lock held is removed");
+}
+
 /// Removes the folders of the tests of earlier programs left in the folder of the temporary files:
 /// the host of a program of tests lives until the process ends, and its folder with it.
 fn remove_leftovers() {
@@ -453,16 +503,18 @@ fn remove_leftovers() {
         }
         // A program of tests still alive holds the lock of each of its folders: never removed. A
         // folder without its lock is no live program's (the lock is held before the folder is
-        // made). The lock taken is let go before anything goes (Windows removes no open file).
-        let free = match std::fs::File::open(&lock) {
-            Ok(held) => held.try_lock().is_ok(),
-            Err(_) => true,
-        };
-        if free {
-            if entry.path() != lock {
+        // made).
+        if lock != entry.path() && lock.starts_with(entry.path()) {
+            // A folder of the former form, its lock inside: let go before the folder goes
+            // (Windows removes no folder holding an open file). No program makes that form now.
+            let free = std::fs::File::open(&lock)
+                .ok()
+                .is_none_or(|held| held.try_lock().is_ok());
+            if free {
                 let _removed = std::fs::remove_dir_all(entry.path());
             }
-            let _unlocked = std::fs::remove_file(&lock);
+        } else {
+            crate::child::remove_if_free(&entry.path(), &lock);
         }
     }
 }
@@ -602,7 +654,7 @@ pub(crate) fn text_of(path: &std::path::Path) -> String {
 }
 
 /// The rate of the steps of the world of the tests, a screen at 120 images a second.
-const TEST_RATE_HZ: u32 = 120;
+pub(crate) const TEST_RATE_HZ: u32 = 120;
 
 /// Waits for `done`, looking every `TEST_PAUSE`, so that no core turns while it waits, at most
 /// `TEST_WAIT_LIMIT`; whether it came.
@@ -630,4 +682,41 @@ pub(crate) fn thread_work_ms(work: impl FnOnce()) -> f64 {
     let began = worked();
     work();
     (worked() - began).as_secs_f64() * crate::readout::MILLI
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The cleaning of another program holds a lock a moment as a test makes it: the test takes
+    /// it once let go. Fault caught: the test panicked at once, « the folder of a test is held ».
+    #[test]
+    fn a_lock_held_a_moment_by_a_cleaning_is_taken_once_let_go() {
+        let lock = lock_of(&format!("{}-held-a-moment", std::process::id()));
+        let cleaning = match std::fs::File::create(&lock) {
+            Ok(cleaning) => cleaning,
+            Err(error) => panic!("the lock of the test is made: {error}"),
+        };
+        assert!(cleaning.try_lock().is_ok(), "the cleaning holds the lock");
+        let (taking, taken) = std::sync::mpsc::sync_channel(1);
+        let path = lock.clone();
+        let test = std::thread::spawn(move || {
+            let held = hold_lock(&path);
+            let _ = taking.send(());
+            held
+        });
+        // Not taken while the cleaning holds it.
+        std::thread::sleep(t3dd_base::test_support::TEST_PAUSE * 10);
+        assert!(
+            taken.try_recv().is_err(),
+            "taken while the cleaning held it"
+        );
+        drop(cleaning);
+        let Ok(held) = test.join() else {
+            panic!("the test panicked on a lock held a moment");
+        };
+        assert!(lock.exists(), "the lock taken is the one the path names");
+        drop(held);
+        let _removed = std::fs::remove_file(&lock);
+    }
 }

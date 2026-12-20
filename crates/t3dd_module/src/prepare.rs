@@ -512,7 +512,7 @@ impl<'a> PrepareContext<'a> {
     /// The values of the module's set `set`, read as `T`, the type that declares it; the defaults
     /// of `T` for a set it was not given, and for a set given under another type than `T`.
     /// Generic for the type of the set, which only the module knows: an exception to the
-    /// containers of §4 (docs/design/core.md amendment 39 point 2, draft).
+    /// containers of §4 (`001-socle-du-moteur-et-reglages/amendements/038-les-aides-d-essai-de-l-hote-des-modules-et-la-copie-d-un-jeu.md` point 2, draft).
     pub fn settings_or_default<T: SettingSetValue + Clone + Default>(
         &self,
         set: &'static SettingSetDecl,

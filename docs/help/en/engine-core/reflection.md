@@ -53,8 +53,8 @@ Beside `name`, `version` and `alias(…)`, the type takes:
 
 | Attribute | Effect |
 |-----------|--------|
-| `range(a..=b)` | bounds of a number (or of the numbers of a list or a position), both included, checked against the width of the field; on a type that wraps one number, in the kind of that number, and within its own bounds |
-| `length(a..=b)` | bounds of the length of a text, a list or an optional text; not on a wrapper |
+| `range(a..=b)` | bounds of a number (or of the numbers of a list or a position), both included, checked against the width of the field; on a type that wraps one number, or a list or an optional value of one, in the kind of that number, and within its own bounds; on a 32-bit float, refused when both bounds lie past what it holds |
+| `length(a..=b)` | bounds of the length of a text or a list, optional or not; not on a wrapper |
 | `pattern = "…"` | a pattern a text (or each text of a list) must match, a documented subset of JSON Schema patterns; not on a wrapper |
 | `unit = "…"` | a unit of the closed list (`m`, `m/s`, `kg`, `lm`, `dB`, `samples`…); a count is `count(<noun>)`, for example `count(workers)` |
 | `color_space = "…"` | the space a color is written in (`srgb`, `linear_srgb`, `acescg`…, or a space your project names, `named:studio_log`); required on a field shown as a color |
@@ -81,6 +81,17 @@ A float field without a `range` reads `inf` and `-inf` from a scene and keeps th
 world; a `range`, whose bounds are always finite, refuses them; `nan` is always refused, and
 so is an infinity in a position in the world. A command, which speaks JSON, can neither give
 nor return an infinity.
+
+A value of a document that is refused leaves its field as it was. An array (`[T; N]`) with one
+refused item is refused whole and keeps the values it had; a list leaves out the refused item
+and keeps the others. A tuple given too few or too many values is refused whole too, as is the
+tuple of an enumeration variant: it never mixes new values with old ones. An enumeration given as
+a table of more than one key, in any order, is refused whole, whatever the other keys are. A
+refused field of a structure, or of a tuple given the right number of values, does not refuse the
+structure or the tuple. A document that stops before its end is refused, and a list item, an
+array, a tuple or an enumeration it leaves open is refused too. A tuple or an enumeration whose
+own type has no default value cannot be copied, so it cannot be put back: give it a default
+value.
 
 The `editor(…)` attributes, like the documentation, belong to the level "texts": a build
 without the `descriptions` option of `t3dd_reflect` keeps none of them, and its exported

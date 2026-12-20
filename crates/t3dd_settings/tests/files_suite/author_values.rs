@@ -1,4 +1,4 @@
-//! Several values of a file of the author in one text (`docs/design/reglages.md`, amendment 52,
+//! Several values of a file of the author in one text (`001-socle-du-moteur-et-reglages/230-reglages-decision-052-validation.md`,
 //! point 6): written in place in the order of the call, the comments, the spaces and the order of
 //! the author kept; a new file made as a command makes it; an absent platform file refused.
 
@@ -225,7 +225,7 @@ fn an_absent_platform_file_is_refused_and_a_project_file_is_made() {
 /// The faults of the reading of a file that its freeze says are counted as a swap counts them:
 /// those of the preparation of its source with them, the setting given twice under its name and
 /// under a former one; what a tool reads back to tell them from the entries the registry
-/// refused (`docs/design/workspace.md`, amendment 45, point 3 (4)).
+/// refused (`008-modules-et-compilation/amendements/044-reglages-de-l-outillage-liste-lecture-et-ecriture.md`, point 3 (4)).
 #[test]
 fn the_freeze_counts_the_faults_of_the_reading_as_a_swap_counts_them() {
     let twice = "format = \"t3dd.settings.v1\"\n\n[values]\n\"shadow.cascades\" = 3\n\"shadow.cascade_count\" = 5\n";

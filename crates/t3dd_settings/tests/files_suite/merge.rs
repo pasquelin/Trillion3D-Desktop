@@ -1,5 +1,5 @@
 //! The merge of three versions of a file of the author (`docs/design/reglages.md` §3.11;
-//! amendments 14 and 15): by name of setting and by section, in either form of a section, one
+//! `001-socle-du-moteur-et-reglages/189-reglages-decision-014-validation.md` and `001-socle-du-moteur-et-reglages/190-reglages-decision-015-validation.md`): by name of setting and by section, in either form of a section, one
 //! conflict per entry kept in the file, nothing lost without a conflict.
 
 use t3dd_settings::codes;
@@ -258,4 +258,35 @@ fn an_entry_they_add_into_a_section_we_removed_is_a_conflict() {
     assert_eq!(merged.conflicts[0].ours, None);
     // The section stays removed: never back with their entry alone.
     assert!(!merged.text.contains("[profiles"), "{}", merged.text);
+}
+
+#[test]
+fn a_conflict_kept_keeps_its_comments_and_an_inline_list_is_read() {
+    // Ours keeps a commented conflict on `shadow.cascades`; both sides change
+    // `shadow.softness`: a second conflict is added, the first keeps its comment.
+    let with = |softness: &str, note: &str| {
+        format!(
+            "format = \"t3dd.settings.v1\"\n\n[values]\n\"shadow.cascades\" = 4\n\"shadow.softness\" = {softness}\n\n[[merge_conflict]]\n{note}section = \"values\"\nname = \"shadow.cascades\"\nbase = \"3\"\nours = \"4\"\ntheirs = \"6\"\n"
+        )
+    };
+    let base = with("0.25", "");
+    let ours = with("0.5", "# asked to the lead\n");
+    let theirs = with("0.75", "");
+    let merged = merged_files(&base, &ours, &theirs);
+    assert!(
+        merged.text.contains("# asked to the lead"),
+        "{}",
+        merged.text
+    );
+    let Ok(kept) = merge_conflicts(&merged.text) else {
+        panic!("the conflicts are listed");
+    };
+    assert_eq!(kept.len(), 2, "{}", merged.text);
+    // The same conflicts written by hand as an inline list: read, never lost.
+    let inline = "format = \"t3dd.settings.v1\"\nmerge_conflict = [{ section = \"values\", name = \"shadow.cascades\", base = \"3\", ours = \"4\", theirs = \"6\" }]\n\n[values]\n\"shadow.cascades\" = 4\n";
+    let Ok(read) = merge_conflicts(inline) else {
+        panic!("the conflicts are listed");
+    };
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0].theirs.as_deref(), Some("6"));
 }

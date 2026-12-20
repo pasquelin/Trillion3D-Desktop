@@ -1,4 +1,4 @@
-//! What the two tests of the cost of an opening share (`docs/design/gpu.md` amendment 26 line 4,
+//! What the two tests of the cost of an opening share (`010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md` line 4,
 //! the criterion in four series): the opening and the closing of the layer's device under Metal
 //! (the layer, the realization and the boundary together), timed, each in a fresh process when the
 //! series asks it. The test relaunches its own binary, on its own name, with the series in the
@@ -6,7 +6,8 @@
 //! left exported in a terminal makes no child): the child opens and closes once and says on its
 //! output its time, and the time the places of the boundary's table of the native objects took
 //! inside it to be written and closed (`t3dd_metal_bridge::take_table_time`, under the option
-//! `table-measure` of the dev-dependency): the allowance of `docs/design/gpu.md` amendment 33
+//! `table-measure` of the dev-dependency): the allowance of
+//! `010-carte-graphique/amendements/033-les-tables-plates-de-metal-mesurees-et-le-retrait-de-gpu.md`
 //! line 6 (DEC-306), measured in the opening it is counted against, and bounded to the one part of
 //! the table that follows the capacity and is written; the rest of the table is not excused.
 
@@ -19,7 +20,7 @@ use t3dd_gpu::{
     AdapterId, DeviceOptions, GpuError, GpuHandleSettings, GpuSystem, GpuTableSettings,
 };
 
-/// The openings of each series (the median of twenty, `docs/design/gpu.md` amendment 26 line 4).
+/// The openings of each series (the median of twenty, `010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md` line 4).
 pub const OPENINGS: usize = 20;
 /// The variable that makes a run of the test a child: the series it opens once.
 const CHILD: &str = "T3DD_OPENING_SERIES";

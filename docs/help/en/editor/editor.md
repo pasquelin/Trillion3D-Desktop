@@ -219,9 +219,10 @@ of the host (see « From a terminal » below).
 | `editor.folder_branch.set` | the chevrons of the collections and of the project in the column of folders of the file browser, Right and Left on them |
 | `editor.swarm.add`, `.remove`, `editor.world.pause`, `.resume` | `+`, `-`, P |
 | `editor.fullscreen.set` | no control of the window: the full screen is the system's (the green button of the window); the command is in the registry for the terminal to come |
-| `editor.app.close` | Quit of the menu of the system; Cmd+Q; the red button of the window. Refused while the scene has changes not saved (`editor.unsaved`), unless `discard` is given: the window asks first (see « The file of a scene ») |
+| `editor.app.close` | Quit of the menu of the system; Cmd+Q; the red button of the window. Refused while the scene has changes not saved (`editor.unsaved`), unless `discard` is given: the window asks first (see « The file of a scene »). A saving not finished is waited for: if the disk refuses it, the editor stays open and the log says why; `unwaited` closes without waiting for it (`discard` too when the scene has changes not saved), and the saving may then be lost |
+| `editor.app.cancel_close` | Cancel of the question asked while the close waits for the disk: the close is given up, the saving goes on |
 | `editor.scene.open` | a double click on a scene in the file browser; `--scene` at the launch: the file of a scene, in the folder of the project unless its path is absolute. Refused while the scene shown has changes not saved (`editor.unsaved`) unless `discard` forgets them, for a file that is no scene (`editor.not_a_scene`), when no file is named (`editor.no_name`), and for a file out of the folder of the project (`editor.outside_project`, `..` and links resolved) |
-| `editor.scene.save` | File › Save, Cmd+S: the scene into its file; refused for the scene of example, which has none yet (`editor.no_file`): the window then asks for one |
+| `editor.scene.save` | File › Save, Cmd+S: the scene into its file; refused for the scene of example, which has none yet (`editor.no_file`): the window then asks for one. Asked while the editor closes, it answers once the file is written, or why it is not (`editor.not_written`) |
 | `editor.scene.save_as` | File › Save the scene as…, Shift+Cmd+S: the system's box, open on the folder of the project, names the file; refused for a file out of the folder of the project (`editor.outside_project`, `..` and links resolved): nothing is written |
 | `editor.scene.get` | nothing of the window: its file, its name, whether it has changes not saved, its entities, the savings not yet written |
 
@@ -298,8 +299,12 @@ measure and are never saved.
   module, a comment, an object without a place) is written back as it was read.
 - **Before closing**: closing the tab of a scene with changes not saved, opening another scene, or
   quitting asks Save, Don't Save or Cancel (`editor.scene_file.ask_on_close`; off, it is saved without asking, then closes, as macOS does). Don't Save forgets the changes: the file is read again.
+- **While closing**: the editor waits for the savings not finished, unless you close without waiting, and can still be used. After
+  `editor.scene_file.close_notice_ms` (2 seconds by default), or when you quit again, it says that
+  it waits for the disk, and asks Wait, Close Without Waiting or Cancel. A change made while it
+  waits is never forgotten: the editor asks again before it closes.
 
-The settings: `editor.scene_file.durable`, `.ask_on_close`, `.most_listed`, `.most_walked` (the
+The settings: `editor.scene_file.durable`, `.ask_on_close`, `.close_notice_ms`, `.most_listed`, `.most_walked` (the
 entries the walk of a project visits at most; each folder it reaches is read whole and sorted
 first, so that the cut is the same on every machine, and no folder is read past it), `.most_bytes` (a larger
 file is refused, never read) and `.open_at_start`, on the page « General » of the window of
@@ -426,7 +431,12 @@ position that has a value, from the strongest, where each was posed (a line of a
 the masked ones said, the value that would come back, the limit of this device, what the rule of
 a default that follows the machine reads. A value that waits for a reload says both values and
 what it waits for (« 4 now · 8 at the next launch of the editor »); for a module, its button
-« Reload the module » plays `module.disable` then `module.enable`, shown only for a module its
+« Reload the module » turns the module off with the modules that require it (`module.disable` with
+`cascade`, after a dry run that names them), then turns each on again, in the reverse order
+(`module.enable`), without one waiting for another; a module that does not come back on, or that
+waits for something missing, is said on the line and in the log. The editor reads what came of each switch
+(`module.get_switch_outcome`) every `editor.engine_host.switch_poll_ms` (100 ms by default) until
+it ends. The button is shown only for a module its
 description (`module.describe`) says may be reloaded. A line of a module that is off
 says so, with its button « Turn on » (`module.enable`). A value a limit of the device brought
 within it says the value asked, the value taken and the limit. A setting the build fixes is greyed;
@@ -440,7 +450,9 @@ type in the field and the value is kept exactly as typed. The arrows move it one
 between two steps to the next one that way. A drag let go where it began, a field left as it was,
 change nothing. A drag of a slider or of the box of a number goes on when the pointer leaves its
 line or the view, and the wheel does not scroll the page meanwhile; switching to another application
-or changing the language of the editor ends it, and the value dragged waits for Apply. The field is as wide as the widest value with its unit; the symbols of the
+or changing the language of the editor ends it, and the value dragged waits for Apply. A whole number of 64 bits whose
+bounds go past 2^53 is typed in a text field, none of its digits lost; a text that is no such number
+is refused. The field is as wide as the widest value with its unit; the symbols of the
 International System are the same in every language, the units that are words are translated.
 The sliders of the lines of example have a readout only, with no field. The lines of example of the window, which wait for their setting, are written by
 `editor.sample.set` and `editor.sample.clear`. When the editor closes, the host stops in its

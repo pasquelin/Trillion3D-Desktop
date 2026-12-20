@@ -236,7 +236,7 @@ script de build** (DEC-094). **Deux gardes, rangés selon ce qu'ils exigent** :
   généré retouché à la main, le font tomber, sur toutes les machines et dans la CI, sans compilateur
   (le parcours des imports lit les lignes `import` du texte, sans compiler) ;
 - **avec `slangc`, sous le garde existant** (`workspace.md` amendement [`048-le-sceau-des-shaders-d-essai-dev-test-shaders-seal-la-cle`](../../P1-coeur-du-moteur/008-modules-et-compilation/amendements/048-le-sceau-des-shaders-d-essai-dev-test-shaders-seal-la-cle.md) point 6, amendement 50
-  point 16) : `shared_structs_match_their_slang_source` (le nom que `renderer.md` amendement 1 point 12
+  point 16) : `shared_structs_match_their_slang_source` (le nom que `014-rendu-de-la-scene`
   réserve) régénère chaque fichier depuis la réflexion de `slangc` et le compare octet pour octet, et
   `bindings_out_of_date_fail_the_check` vérifie que `shader_build.check` échoue sur un fichier en
   retard ; tous deux vivent dans le module `sealed_tests` de `t3dd_shader_build`, ignorés par défaut
@@ -250,7 +250,7 @@ chargement** (`shader.layout_mismatch`, avec le nom de la structure), jamais au 
 
 **Le fichier fait à la main de `t3dd_geometry`** (M9). `crates/t3dd_geometry/src/shaders/generated.rs`
 (`MeshletHeader`, miroir de `shaders/meshlet.slang`) est écrit à la main en attendant ce design
-(`renderer.md` amendement 1 point 12). `shader-build-L1` le **régénère** par
+(`014-rendu-de-la-scene`). `shader-build-L1` le **régénère** par
 `shader_build.bindings.generate` (avec `LAYOUT_HASH`, `SOURCE_HASH` et `GENERATED_HASH`), et ajoute la déclaration de la
 structure au manifeste de la crate (`crates/t3dd_geometry/shaders/manifest.toml`, neuf) : deux fichiers
 de `t3dd_geometry`, nommés **par exception** dans sa ligne du §14. **L'essai

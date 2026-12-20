@@ -135,7 +135,7 @@ const ABSOLUTE_ZERO: i64 = -273_150;
 const PASSIVE: &str = "passive";
 
 /// The thermal level of the Linux zones (§3.23 point 5), on the rule of the benches
-/// (`workspace.md` amendments 11 and 12): a trip point at 0 or under is disabled, and never
+/// (`008-modules-et-compilation/amendements/010-pression-thermique-sous-linux-quel-point-compte.md` and `008-modules-et-compilation/amendements/011-pression-thermique-sous-linux-quelle-zone-quel-seuil.md`): a trip point at 0 or under is disabled, and never
 /// reached (the package zone of Intel writes such passive points); a zone counts for `hot`
 /// only when the system cools it, a cooling device being bound to one of its passive points
 /// at least, and it is then compared to its lowest passive point, bound or not (the passive

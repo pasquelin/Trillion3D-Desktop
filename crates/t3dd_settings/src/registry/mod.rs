@@ -291,7 +291,7 @@ pub struct SettingsRegistry {
     /// session.
     pub(crate) session_list_files: Vec<(SettingKey, Box<str>)>,
     /// The file of the person for all the projects (shown « Global »): empty on a host that
-    /// is not of development, or without the file (`docs/design/reglages.md`, amendment 26).
+    /// is not of development, or without the file (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`).
     pub(crate) all_projects: SourceSnapshot,
     /// The faults of the last reading of the file for all the projects, which never stop a
     /// start: `setting.file.list` says them on its row.
@@ -409,6 +409,9 @@ impl SettingsRegistry {
 
     /// The running values of `set`: the common ones, or those of `track` for a set that has
     /// fields per world. What a module receives at its start, and what a command reads.
+    /// `None` for the copy of a world while a pass is open and holds common values of the set
+    /// that copy has not taken yet: never values the pass has replaced; read it once the pass
+    /// is closed.
     pub fn current(
         &self,
         set: &'static SettingSetDecl,
@@ -422,7 +425,14 @@ impl SettingsRegistry {
                 .find(|context| matches!(context.name, ContextName::Track(id, _) if id == track))
             && let Some((_, reference)) = context.references.iter().find(|(held, _)| *held == rank)
         {
-            return Some(&**reference);
+            let behind = self
+                .touched
+                .get(context.caught..)
+                .unwrap_or_default()
+                .iter()
+                .flatten()
+                .any(|(key, _)| self.info(*key).is_some_and(|info| info.set == rank));
+            return (!behind).then_some(&**reference);
         }
         self.sets.get(rank).map(|state| &*state.reference)
     }
@@ -901,7 +911,7 @@ impl SettingsRegistry {
             return None;
         };
         // A profile the file for all the projects chooses gives no value to a setting that does
-        // not take that source (`docs/design/reglages.md`, amendment 49, point 15).
+        // not take that source (`001-socle-du-moteur-et-reglages/227-reglages-decision-049-la-source-global-telle-que-le-lot-lecrit.md`, point 15).
         let source = state.position.source();
         if source == Source::AllProjects && !info.decl.sources.contains(Source::AllProjects) {
             return None;
@@ -979,17 +989,51 @@ impl SettingsRegistry {
         lookup: &dyn SettingLookup,
         released: &mut Vec<SettingValue>,
     ) -> (SettingValue, bool) {
+        self.derive_on(key, (&self.facts, lookup), released)
+    }
+
+    /// What `auto` of `key` would give on `facts`, the settings read at their common values,
+    /// as the resolution gives it: the kind, the bounds and the limit of the device applied.
+    /// None for a setting whose default is not derived.
+    pub(crate) fn auto_on_facts(&self, key: SettingKey, facts: &FactSet) -> Option<SettingValue> {
+        let info = self.info(key)?;
+        if !matches!(info.decl.default, DefaultRule::Derived { .. }) {
+            return None;
+        }
+        let lookup = LookupAt {
+            registry: self,
+            ctx: Ctx::Common,
+        };
+        // A command's own call, off the path of a frame: what it lets go is dropped here.
+        let mut released = Vec::new();
+        let (value, _) = self.derive_on(key, (facts, &lookup), &mut released);
+        Some(match self.limit_of(key) {
+            Some(limit) => clamp_to_limit(value, limit).0,
+            None => value,
+        })
+    }
+
+    /// [`Self::derive_through`] on the facts given.
+    fn derive_on(
+        &self,
+        key: SettingKey,
+        (facts, lookup): (&FactSet, &dyn SettingLookup),
+        released: &mut Vec<SettingValue>,
+    ) -> (SettingValue, bool) {
         let Some(info) = self.info(key) else {
             return (SettingValue::Empty, false);
         };
         let DefaultRule::Derived { rule, reads } = info.decl.default else {
             return (info.declared.clone(), false);
         };
-        let value = rule(&FactView::with_settings(&self.facts, reads, lookup));
+        let mut value = rule(&FactView::with_settings(facts, reads, lookup));
         if info.kind.check(&value).is_err() {
             release_into(value, released);
             return (info.declared.clone(), true);
         }
+        // The form the field gives back, so that the value compares and clamps as a written one
+        // does: a rule may give an integer for a float, or items of a list in another form.
+        info.kind.canonicalize(&mut value);
         match info.leaf.range {
             Some(range) => clamp_to_range(value, range),
             None => (value, false),

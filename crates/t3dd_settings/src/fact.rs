@@ -26,7 +26,7 @@ pub struct CpuLevel {
     pub cores_per_l2: u32,
     /// The workers of the frame family the scheduler placed on this level; 0: none, or not
     /// said. Pushed by the facade from the plan of workers applied, never supposed of a machine
-    /// (docs/design/reglages.md amendment 38 point 1); no rule of `task.*` reads it, so a fact
+    /// (`001-socle-du-moteur-et-reglages/217-reglages-decision-038-les-workers-de-frame-de-chaque-niveau-de-curs.md` point 1); no rule of `task.*` reads it, so a fact
     /// pushed again where only this changes changes no value of theirs.
     pub frame_workers: u32,
 }
@@ -439,7 +439,7 @@ pub mod fact_names {
 /// The modules that give facts, as the table of the known facts names them
 /// (`KnownFact::provider`): the settings are under these modules and do not see the constant that
 /// declares each name, so the name is held here once, and the module checks it against its own
-/// declaration (`t3dd_base::named_below!`, `docs/design/reglages.md` amendment 61).
+/// declaration (`t3dd_base::named_below!`, `001-socle-du-moteur-et-reglages/241-reglages-decision-061-zero-doublon-tout-verifier-sans-exception.md`).
 pub mod fact_providers {
     /// The module `window`, which gives the facts of the displays; checked by `t3dd_platform`.
     pub const WINDOW: &str = "window";
@@ -849,7 +849,7 @@ impl<'f> FactView<'f> {
     }
 
     /// The setting `name` as a whole number; `None` when the rule does not declare it, or when
-    /// it is not one (docs/design/reglages.md amendment 69).
+    /// it is not one (`001-socle-du-moteur-et-reglages/249-reglages-decision-069-un-reglage-lu-par-une-regle-comme-nombre-enti.md`).
     pub fn setting_unsigned(&self, name: &str) -> Option<u64> {
         self.setting(name).and_then(SettingValue::as_unsigned)
     }

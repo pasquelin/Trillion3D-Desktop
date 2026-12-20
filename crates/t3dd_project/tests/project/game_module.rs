@@ -1,4 +1,4 @@
-//! The module a game declares in its own manifest (docs/design/core.md, amendment 49,
+//! The module a game declares in its own manifest (`001-socle-du-moteur-et-reglages/amendements/047-ce-que-la-facade-doit-aux-commandes-du-monde-le-module.md`,
 //! point 4): listed in start order after the modules it requires, pointed to at the path its
 //! manifest gives, counted by the build mark and proved on a binary built; refused when it
 //! takes the name of a module of the engine or requires one that no build links; and seen by

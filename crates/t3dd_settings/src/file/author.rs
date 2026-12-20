@@ -86,7 +86,7 @@ fn sections_of(layer: FileLayer) -> &'static [&'static str] {
 
 /// Why a section of the file for all the projects is refused: the profiles and the platforms are
 /// the project's, and a file of the person that defined them would change what the choices of the
-/// project mean (`docs/design/reglages.md`, amendment 26, point 4).
+/// project mean (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, point 4).
 const ALL_PROJECTS_SECTIONS: &str =
     "the all-projects file holds values and choices of profiles only";
 
@@ -264,7 +264,7 @@ struct AuthorReading<'t, 'i> {
     lines: LineIndex<'t>,
     values: ValueReader<'i>,
     own: &'t RegistrySettings,
-    /// The source the file feeds: what each entry is checked against (amendment 15, point 2).
+    /// The source the file feeds: what each entry is checked against (`001-socle-du-moteur-et-reglages/190-reglages-decision-015-validation.md`, point 2).
     source: Source,
     max_depth: usize,
     errors: Vec<FileError>,
@@ -783,7 +783,7 @@ pub fn parse_settings_file(
             return parsed;
         }
     };
-    let values = ValueReader::new(index);
+    let values = ValueReader::of_many(index, own);
     let max_depth = index.max_value_depth() + LIMIT_DEPTH;
     let mut reading = AuthorReading {
         lines,
@@ -883,7 +883,7 @@ impl SelectorsByGroup {
 
 /// The selector the key of a table `[profiles.<key>]` names: a setting that selects, by its
 /// name (or a former one), or by the group or the free profile it selects. The reader and the
-/// edit resolve it alike (`docs/design/reglages.md`, amendment 48).
+/// edit resolve it alike (`001-socle-du-moteur-et-reglages/226-reglages-decision-048-une-edition-ecrit-dans-la-table-que-le-fichie.md`).
 fn selector_of_table(
     index: &DeclIndex,
     by_group: &SelectorsByGroup,
@@ -918,7 +918,7 @@ fn key_place(table: &dyn TableLike, name: &str, fallback: TextSpan) -> TextSpan 
 /// The place a writing of a profile counts from: the key of the profile in its table of
 /// profiles, a header, a dotted key or an inline entry alike, else its value. The reader ranks
 /// the writings of one profile by it, and the edit finds the one kept by it
-/// (`docs/design/reglages.md`, amendment 48).
+/// (`001-socle-du-moteur-et-reglages/226-reglages-decision-048-une-edition-ecrit-dans-la-table-que-le-fichie.md`).
 fn profile_place(profiles: &dyn TableLike, name: &str, profile: Node<'_>) -> TextSpan {
     key_place(profiles, name, profile.span())
 }
@@ -948,7 +948,7 @@ fn names_selector(
 
 /// The key a new table of the profiles of `selector` is written under: the name of its group
 /// (or free profile), the form the design shows, when it names `selector` back; the name of the
-/// setting otherwise, which always does (`docs/design/reglages.md`, amendment 48).
+/// setting otherwise, which always does (`001-socle-du-moteur-et-reglages/226-reglages-decision-048-une-edition-ecrit-dans-la-table-que-le-fichie.md`).
 fn new_table_key<'i>(
     index: &'i DeclIndex,
     by_group: &SelectorsByGroup,
@@ -992,7 +992,7 @@ fn kept_writing(
 }
 
 /// The tables the profiles an edit writes in are held in, found once for the whole edit on the
-/// text as read (`docs/design/reglages.md`, amendment 48): never one search per value written.
+/// text as read (`001-socle-du-moteur-et-reglages/226-reglages-decision-048-une-edition-ecrit-dans-la-table-que-le-fichie.md`): never one search per value written.
 struct ProfileTables {
     /// The key of the table of the writing the reader keeps, for each profile the text holds;
     /// a profile it does not hold gets a new table ([`new_table_key`]).
@@ -1009,12 +1009,14 @@ impl ProfileTables {
         root: &Table,
         edits: &[FileEdit],
         index: &DeclIndex,
+        lines: &LineIndex<'_>,
     ) -> Result<Self, SettingsFileError> {
         let mut tables = Self {
             kept: Vec::new(),
             by_group: SelectorsByGroup::of(index),
         };
-        let mut seen: Vec<(SettingKey, NameKey)> = Vec::new();
+        let mut seen: t3dd_collections::FastSet<(SettingKey, NameKey)> =
+            t3dd_collections::FastSet::default();
         for edit in edits {
             let (selector, name) = match edit {
                 FileEdit::Set {
@@ -1029,14 +1031,13 @@ impl ProfileTables {
                 _ => continue,
             };
             // Once per profile, whatever the count of its changes.
-            if seen.contains(&(selector, name)) {
+            if !seen.insert((selector, name)) {
                 continue;
             }
-            seen.push((selector, name));
             if let Some(key) = kept_writing(root, (index, &tables.by_group), selector, name) {
                 tables.kept.push((selector, name, key));
             }
-            refuse_inline(root, &tables.path(index, selector, &name))?;
+            refuse_inline(root, &tables.path(index, selector, &name), lines)?;
         }
         Ok(tables)
     }
@@ -1069,7 +1070,7 @@ pub enum FileSection {
     /// `[select]`.
     Select,
     /// `[profiles.<selector>.<name>]`: the table the file holds the profile in, under either
-    /// name of its selector, or a new one under the name of its group (amendment 48).
+    /// name of its selector, or a new one under the name of its group (`001-socle-du-moteur-et-reglages/226-reglages-decision-048-une-edition-ecrit-dans-la-table-que-le-fichie.md`).
     Profile {
         /// The selector.
         selector: SettingKey,
@@ -1079,7 +1080,7 @@ pub enum FileSection {
 }
 
 /// Whether `key` chooses a profile: its value lives in `[select]`, any other in `[values]`. The
-/// one rule of the section of a value (`docs/design/reglages.md`, amendment 52, point 6).
+/// one rule of the section of a value (`001-socle-du-moteur-et-reglages/230-reglages-decision-052-validation.md`, point 6).
 fn selects(index: &DeclIndex, key: SettingKey) -> bool {
     index.decl(key).is_some_and(|decl| decl.selects.is_some())
 }
@@ -1274,20 +1275,15 @@ fn remove_held(table: &mut Table, index: &DeclIndex, key: SettingKey) -> Vec<Str
     former
 }
 
-/// The table of the section `path`, created when `create`. A section written as an inline
-/// table (`values = { … }`) is refused by name: it reads, but an edit keeps a table.
-fn section_table<'d, S: Borrow<str>>(
-    document: &'d mut DocumentMut,
-    path: &[S],
-    create: bool,
-) -> Result<Option<&'d mut Table>, SettingsFileError> {
-    refuse_inline(document.as_table(), path)?;
-    Ok(table_at(document.as_table_mut(), path, create))
-}
-
 /// Refuses a section `path` of `root` written inline (`values = { … }`), or under a table
 /// written inline: it reads, but an edit keeps a table.
-fn refuse_inline<S: Borrow<str>>(root: &Table, path: &[S]) -> Result<(), SettingsFileError> {
+/// `root` is the text as read, its places kept: the refusal says where the section is, in
+/// `lines`.
+fn refuse_inline<S: Borrow<str>>(
+    root: &Table,
+    path: &[S],
+    lines: &LineIndex<'_>,
+) -> Result<(), SettingsFileError> {
     let mut at = root;
     for (rank, part) in path.iter().enumerate() {
         let part = part.borrow();
@@ -1296,15 +1292,21 @@ fn refuse_inline<S: Borrow<str>>(root: &Table, path: &[S]) -> Result<(), Setting
             Some(Item::Table(inner)) => at = inner,
             Some(item) => {
                 let section = path[..=rank].join(".");
-                return Err(match item {
-                    Item::ArrayOfTables(_) => SettingsFileError::Invalid(FileError::unplaced(
-                        codes::FILE_INVALID,
-                        format!(
-                            "the section `{section}` is written as an array of tables ([[{section}]]): write it as one table [{section}] to edit it"
-                        ),
-                    )),
-                    _ => written_inline(&section, part),
-                });
+                let message = match item {
+                    Item::ArrayOfTables(_) => format!(
+                        "the section `{section}` is written as an array of tables ([[{section}]]): write it as one table [{section}] to edit it"
+                    ),
+                    Item::Value(Value::InlineTable(_)) => inline_text(&section, part),
+                    // A value where a table is due (`values = 3`): no section at all.
+                    _ => format!(
+                        "`{part}` is written as a value where the section `{section}` is due: write it as a table [{section}]"
+                    ),
+                };
+                return Err(SettingsFileError::Invalid(lines.error(
+                    codes::FILE_INVALID,
+                    key_place(at, part, span_of(item.span())),
+                    message,
+                )));
             }
         }
     }
@@ -1316,10 +1318,15 @@ fn refuse_inline<S: Borrow<str>>(root: &Table, path: &[S]) -> Result<(), Setting
 pub(crate) fn written_inline(section: &str, part: &str) -> SettingsFileError {
     SettingsFileError::Invalid(FileError::unplaced(
         codes::FILE_INVALID,
-        format!(
-            "the section `{section}` is written inline (`{part} = {{ … }}`): write it as a table [{section}] to edit it"
-        ),
+        inline_text(section, part),
     ))
+}
+
+/// What the refusal of a section written inline says.
+fn inline_text(section: &str, part: &str) -> String {
+    format!(
+        "the section `{section}` is written inline (`{part} = {{ … }}`): write it as a table [{section}] to edit it"
+    )
 }
 
 /// Puts `value` under `name` in `table`, keeping the place, the spaces and the comment of the
@@ -1367,7 +1374,8 @@ fn set_entry<S: Borrow<str>>(
     path: &[S],
     value: Value,
 ) -> Result<(), SettingsFileError> {
-    let table = section_table(document, path, true)?.ok_or_else(|| value_error(index, key))?;
+    let table =
+        table_at(document.as_table_mut(), path, true).ok_or_else(|| value_error(index, key))?;
     let name = held_name(table, index, key).unwrap_or_else(|| String::from(index.name(key)));
     put_value(table, &name, value);
     settle_conflicts(
@@ -1386,7 +1394,7 @@ fn remove_entry<S: Borrow<str>>(
     key: SettingKey,
     path: &[S],
 ) -> Result<(), SettingsFileError> {
-    let former = match section_table(document, path, false)? {
+    let former = match table_at(document.as_table_mut(), path, false) {
         Some(table) => remove_held(table, index, key),
         None => Vec::new(),
     };
@@ -1417,8 +1425,36 @@ fn edit_value<S: Borrow<str>>(
     }
 }
 
-/// Applies `edit` to `document`, and settles the conflicts kept on what it writes
-/// (amendment 14, point 3).
+/// Refuses `edit` when the section it writes in is no table of `root`, the text as read
+/// ([`refuse_inline`]). The removal of a profile takes any form away.
+fn refuse_section(
+    root: &Table,
+    edit: &FileEdit,
+    (tables, index): (&ProfileTables, &DeclIndex),
+    lines: &LineIndex<'_>,
+) -> Result<(), SettingsFileError> {
+    match edit {
+        FileEdit::Set { section, .. } | FileEdit::Remove { section, .. } => section
+            .with_path((Some(tables), index), |path| {
+                refuse_inline(root, path, lines)
+            }),
+        FileEdit::SetLimit { .. } | FileEdit::RemoveLimit { .. } => {
+            refuse_inline(root, &[LIMITS], lines)
+        }
+        FileEdit::SetCondition { .. } | FileEdit::RemoveCondition { .. } => {
+            refuse_inline(root, &[MATCH], lines)
+        }
+        FileEdit::SetOrder { .. } => refuse_inline(root, &[PLATFORMS], lines),
+        FileEdit::SetProfileLinks { selector, name, .. } => {
+            refuse_inline(root, &tables.path(index, *selector, name), lines)
+        }
+        FileEdit::RemoveProfile { .. } => Ok(()),
+    }
+}
+
+/// Applies `edit` to `document`, its section checked ([`refuse_section`]), and settles the
+/// conflicts kept on what it writes
+/// (`001-socle-du-moteur-et-reglages/189-reglages-decision-014-validation.md`, point 3).
 fn apply(
     document: &mut DocumentMut,
     edit: &FileEdit,
@@ -1468,20 +1504,20 @@ fn apply(
                     Value::InlineTable(bounds)
                 }
             };
-            let table = section_table(document, &[MATCH], true)?
+            let table = table_at(document.as_table_mut(), &[MATCH], true)
                 .ok_or_else(|| SettingsFileError::Value { name: fact.clone() })?;
             put_value(table, fact, value);
             settle_conflicts(document, MATCH, Some(&[fact]));
         }
         FileEdit::RemoveCondition { fact } => {
-            if let Some(table) = section_table(document, &[MATCH], false)? {
+            if let Some(table) = table_at(document.as_table_mut(), &[MATCH], false) {
                 table.remove(fact);
             }
             settle_conflicts(document, MATCH, Some(&[fact]));
         }
         FileEdit::SetOrder { order } => {
             let list: toml_edit::Array = order.iter().map(|name| name.as_str()).collect();
-            let table = section_table(document, &[PLATFORMS], true)?.ok_or_else(|| {
+            let table = table_at(document.as_table_mut(), &[PLATFORMS], true).ok_or_else(|| {
                 SettingsFileError::Value {
                     name: Box::from(PLATFORMS),
                 }
@@ -1496,10 +1532,11 @@ fn apply(
             after,
         } => {
             let path = tables.path(index, *selector, name);
-            let table =
-                section_table(document, &path, true)?.ok_or_else(|| SettingsFileError::Value {
+            let table = table_at(document.as_table_mut(), &path, true).ok_or_else(|| {
+                SettingsFileError::Value {
                     name: Box::from(index.name(*selector)),
-                })?;
+                }
+            })?;
             match extends {
                 Some(parent) => put_value(table, EXTENDS, Value::from(parent.as_str())),
                 None => {
@@ -1597,7 +1634,11 @@ pub fn edit_settings_file(
     index: &DeclIndex,
 ) -> Result<String, SettingsFileError> {
     let read = parsed(text)?;
-    let tables = ProfileTables::resolve(read.as_table(), edits, index)?;
+    let lines = LineIndex::new(text);
+    let tables = ProfileTables::resolve(read.as_table(), edits, index, &lines)?;
+    for edit in edits {
+        refuse_section(read.as_table(), edit, (&tables, index), &lines)?;
+    }
     let mut document = read.into_mut();
     let mut values = ValueReader::new(index);
     for edit in edits {
@@ -1617,7 +1658,7 @@ pub fn new_settings_file(
     let mut document = new_document(directive);
     let mut sorted: Vec<&FileEdit> = edits.iter().collect();
     sorted.sort_by(|a, b| sort_name(index, a).cmp(sort_name(index, b)));
-    let tables = ProfileTables::resolve(document.as_table(), edits, index)?;
+    let tables = ProfileTables::resolve(document.as_table(), edits, index, &LineIndex::new(""))?;
     let mut values = ValueReader::new(index);
     for edit in sorted {
         apply(&mut document, edit, &mut values, &tables)?;
@@ -1649,7 +1690,7 @@ fn new_file_text(document: &DocumentMut) -> String {
     text
 }
 
-/// One value of a file of the author a call writes (`docs/design/reglages.md`, amendment 52,
+/// One value of a file of the author a call writes (`001-socle-du-moteur-et-reglages/230-reglages-decision-052-validation.md`,
 /// point 6): a setting and the value posed, or `None` for its entry removed.
 #[derive(Clone, PartialEq, Debug)]
 pub struct AuthorValue {
@@ -1676,7 +1717,7 @@ pub enum NewAuthorFile<'a> {
 }
 
 /// The text of a file of the author once `values` are written to it, in the order of the call
-/// (`docs/design/reglages.md`, amendment 52, point 6). The file `read`: each value posed in place
+/// (`001-socle-du-moteur-et-reglages/230-reglages-decision-052-validation.md`, point 6). The file `read`: each value posed in place
 /// under the name the file holds it by (its name or a former one), its place, its spaces and the
 /// comment at the end of its line kept, a new one at the end of its section, a removal under every
 /// one of its names; the conflicts a merge kept on what is written settled. An absent file is
@@ -1701,7 +1742,14 @@ pub fn author_values_text(
     };
     match (read, new_file) {
         (Some(read), _) => {
-            let mut document = parsed(read)?.into_mut();
+            let document = parsed(read)?;
+            let lines = LineIndex::new(read);
+            for value in values {
+                FileSection::of_value(index, value.key).with_path((None, index), |path| {
+                    refuse_inline(document.as_table(), path, &lines)
+                })?;
+            }
+            let mut document = document.into_mut();
             for value in values {
                 edit(&mut document, &mut reader, value)?;
             }
@@ -1748,11 +1796,7 @@ pub fn schema_directive(file: &str, schema: &str) -> String {
 /// The conflicts a merge kept in the file `text`: `setting.file.check` lists them, the CI
 /// (`setting.strict_files`) refuses a file that keeps one.
 pub fn merge_conflicts(text: &str) -> Result<Vec<MergeConflict>, SettingsFileError> {
-    let document = editable(text)?;
-    let Some(Item::ArrayOfTables(conflicts)) = document.get(MERGE_CONFLICT) else {
-        return Ok(Vec::new());
-    };
-    Ok(conflicts.iter().map(MergeConflict::of_table).collect())
+    Ok(crate::file::merge::conflicts_of(&editable(text)?))
 }
 
 /// Migrates the file of the author `text`, in place: each entry under a former name renamed
@@ -1780,7 +1824,11 @@ pub fn migrate_settings_file(
         for (key, _) in &others {
             root.remove(key.get());
         }
-        root.remove(FORMAT_KEY);
+        // A `format` that is no value (a table `[format]`) gives way to the format: what it
+        // held is in the report, never dropped in silence.
+        if let Some(former) = root.remove(FORMAT_KEY) {
+            report.drop_entry(FORMAT_KEY, former.to_string().trim());
+        }
         root.insert(FORMAT_KEY, toml_edit::value(FORMAT));
         for (key, item) in others {
             root.entry_format(&key).or_insert(item);
@@ -1823,7 +1871,7 @@ fn migrate_table(
         })
         .collect();
     table.clear();
-    let mut seen = Vec::new();
+    let mut seen = t3dd_collections::FastSet::default();
     for (key, item) in entries {
         let name = key.get();
         if skip.contains(&name) {
@@ -1854,7 +1902,7 @@ fn migrate_table(
 }
 
 /// Renames, at their place, the tables `[profiles."<former name>"]` of a selector renamed
-/// (amendment 14, point 5). A table whose current name the file holds already, or another
+/// (`001-socle-du-moteur-et-reglages/189-reglages-decision-014-validation.md`, point 5). A table whose current name the file holds already, or another
 /// table renamed before it, keeps its former name, said in the report: both read, nothing is
 /// lost, whatever the order of the file.
 fn rename_selectors(

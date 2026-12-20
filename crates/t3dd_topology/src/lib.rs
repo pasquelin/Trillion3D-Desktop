@@ -30,7 +30,7 @@ mod probe;
 mod rule;
 mod system;
 // The machines the tests of other crates are given. Exception (1) of the rule of the aids of
-// tests (docs/regles/07-conventions-rust.md; ordonnanceur.md amendment 40 point 1): under the
+// tests (docs/regles/07-conventions-rust.md; `005-ordonnanceur-de-taches/amendements/040-l-audit-du-code-de-t3dd-tasks-et-de-t3dd-topology.md` point 1): under the
 // option `test-support` alone, without the debug assertions, because the tests of
 // `t3dd_gpu_metal` call them under the profile `bridge-alloc`, which turns those off.
 #[cfg(any(test, feature = "test-support"))]
@@ -64,7 +64,7 @@ pub use probe::{
 };
 pub use rule::{SystemKind, WorkerPlan, WorkerRules, placement_rule, plan_workers};
 // The placement of the frame workers is held by the foundation, which the reflection and the
-// settings see without the detection of the processor (core.md amendment 78).
+// settings see without the detection of the processor (`001-socle-du-moteur-et-reglages/amendements/076-les-choix-fermes-d-une-crate-basse-tenus-par-leur-crate.md`).
 pub use t3dd_base::Placement;
 pub use topology::{
     CacheDomain, CoreLevel, CpuTopology, Reread, TopologyReader, TopologySource, read_topology,

@@ -132,19 +132,6 @@ impl Document {
         }
     }
 
-    /// Puts the record `at`, its parent `parent` already set, in its place among the children
-    /// of `parent`, found by a walk from the last child: for the reading alone, which breaks a
-    /// cycle of parents so. An edition always gives the place (`anchor`).
-    pub(crate) fn link_by_walk(&mut self, parent: u32, at: u32) {
-        let key = self.sort_key(at);
-        let mut after = self.last_child_of(parent);
-        while after != NONE && key < self.sort_key(after) {
-            self.step();
-            after = self.previous_sibling(after);
-        }
-        self.link_after(parent, after, at);
-    }
-
     /// The place right after `after` (`None`: first) among the children of `parent_at`: the
     /// record of `after` (`NONE` for first) and of the sibling after it. Refused when `after`
     /// is gone (`scene.object_stale`), or is not a child of that parent

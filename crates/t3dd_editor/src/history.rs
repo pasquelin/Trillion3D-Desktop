@@ -65,12 +65,12 @@ impl Edit {
     }
 }
 
-/// A state of the scene, as its history names it (docs/design/editeur.md, amendment 27 point 6):
+/// A state of the scene, as its history names it (`009-editeur`):
 /// the state after the edit of a stamp at the top of the pile (stamps are never given twice), or
 /// the pile empty in an epoch. What an empty pile stands for changes each time edits are forgotten
 /// (the oldest past the room, the pile cleared, a world made again, a new document): each such
 /// forgetting starts another epoch, so that an empty pile of before is never taken for one of now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Point {
     Edit(u64),
     Empty(u64),
@@ -111,8 +111,9 @@ pub(crate) struct History {
     trimmed: bool,
     /// The stamp the next edit made is given.
     next_stamp: u64,
-    /// The stamp of the edit undo or redo took off its pile, until it is played back.
-    in_hand: Option<u64>,
+    /// The stamp of the edit undo or redo took off its pile, and that pile, until it is played
+    /// back.
+    in_hand: Option<(u64, Pile)>,
     /// The epoch of an empty pile ([`Point::Empty`]).
     epoch: u64,
     /// The state of the scene its file holds.
@@ -299,7 +300,7 @@ impl History {
     /// The newest edit of `pile`, if any, taken off it and held until it is played back.
     fn take(&mut self, pile: Pile) -> Option<Edit> {
         let (stamp, edit) = self.pile(pile).pop_back()?;
-        self.in_hand = Some(stamp);
+        self.in_hand = Some((stamp, pile));
         Some(edit)
     }
 
@@ -326,10 +327,21 @@ impl History {
     }
 
     /// The edit taken off its pile by undo or redo could never be played back (its entity is
-    /// gone): it is forgotten. The states after it can no longer be reached as they were.
+    /// gone): it is forgotten. Taken to undo, an edit done is forgotten: the states after it can
+    /// no longer be reached as they were. Taken to redo, the scene stands where it stood, and a
+    /// file that holds this state still holds it; only the states that edit led to, its own and
+    /// those of the edits to redo after it, can no longer be reached.
     pub(crate) fn forget_in_hand(&mut self) {
-        if self.in_hand.take().is_some() {
-            self.lose_states_after();
+        match self.in_hand.take() {
+            Some((_, Pile::Done)) => self.lose_states_after(),
+            Some((stamp, Pile::Undone)) => {
+                if let Saved::At(Point::Edit(saved)) = self.saved
+                    && (saved == stamp || self.undone.iter().any(|(known, _)| *known == saved))
+                {
+                    self.saved = Saved::Lost;
+                }
+            }
+            None => {}
         }
     }
 
@@ -344,7 +356,7 @@ impl History {
     /// The stamp of the edit taken off its pile; a new one if none was taken.
     fn take_in_hand(&mut self) -> u64 {
         match self.in_hand.take() {
-            Some(stamp) => stamp,
+            Some((stamp, _)) => stamp,
             None => self.new_stamp(),
         }
     }
@@ -586,6 +598,47 @@ mod tests {
             Some(edit(1)),
             "the next one undone in its turn"
         );
+    }
+
+    /// An edit to redo that can never be played (its entity gone) leaves the scene where it
+    /// stands: a scene saved there stays saved; one saved at a state that edit led to is no
+    /// longer. Fault caught: the redo forgotten made the scene not saved, its file unchanged.
+    #[test]
+    fn a_redo_that_never_plays_keeps_the_scene_saved_where_it_stands() {
+        let mut history = History::new(DEPTH);
+        history.record(edit(1));
+        history.record(edit(2));
+        undo_played(&mut history);
+        let point = history.point();
+        history.mark_saved(point);
+        assert!(history.redo().is_some());
+        history.forget_in_hand();
+        assert_eq!(history.depths(), (1, 0), "forgotten, not put back");
+        assert!(!history.unsaved(), "the scene where its file holds it");
+        assert!(!history.trimmed(), "nothing done was forgotten");
+        // Saved at the state an edit to redo led to: that state is gone with it.
+        let mut history = History::new(DEPTH);
+        history.record(edit(1));
+        history.record(edit(2));
+        let point = history.point();
+        history.mark_saved(point);
+        undo_played(&mut history);
+        undo_played(&mut history);
+        assert!(history.redo().is_some());
+        history.forget_in_hand();
+        assert!(
+            history.unsaved(),
+            "the state saved can no longer be reached"
+        );
+        // Saved with nothing done: the empty pile of now still stands for it.
+        let mut history = History::new(DEPTH);
+        history.record(edit(1));
+        undo_played(&mut history);
+        let point = history.point();
+        history.mark_saved(point);
+        assert!(history.redo().is_some());
+        history.forget_in_hand();
+        assert!(!history.unsaved(), "the empty pile saved");
     }
 
     #[test]

@@ -1,6 +1,6 @@
-//! What the commands that run at once read (`docs/design/reglages.md` §9, amendment 16, point
+//! What the commands that run at once read (`docs/design/reglages.md` §9, `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`, point
 //! 6): `setting.search` and `setting.get_schema`; and the coverage of the declarations, which
-//! `setting.coverage.check` computes at node S2 from the state of the service (amendment 19,
+//! `setting.coverage.check` computes at node S2 from the state of the service (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`,
 //! point 48 (a)). Nothing live in what is frozen: the
 //! catalogue (`SettingsCatalog`) and the search (`SettingsSearch`), both made once at the
 //! freeze, on the thread of the facade, and published with the registry of commands; read
@@ -50,7 +50,7 @@ pub struct SettingsSearch {
 }
 
 /// Every key of a registry in the order of its names, made once (`docs/design/reglages.md`,
-/// amendment 52, point 1): at the freeze of the search, in the job of a preview, or once per call
+/// `001-socle-du-moteur-et-reglages/230-reglages-decision-052-validation.md`, point 1): at the freeze of the search, in the job of a preview, or once per call
 /// of a tool. Made only by [`NameOrder::of`], so that an order a page walks is always sorted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NameOrder {
@@ -184,7 +184,7 @@ impl SettingsSearch {
     }
 
     /// The report of the coverage of the declarations of `registry`, computed now, from its
-    /// state (`docs/design/reglages.md`, amendment 19, point 48 (a)): what
+    /// state (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 48 (a)): what
     /// `setting.coverage.check` answers at each call, and what the check of the coverage reads
     /// on each host and each machine. No host computes it at its start.
     pub fn coverage_of(registry: &SettingsRegistry) -> CoverageResult {
@@ -198,7 +198,7 @@ impl SettingsSearch {
 /// defaults still to measure; the `machine = none` whose origin is a measure on the machine
 /// of measure, to read again (DEC-105); the constants the declarations name for a default or a
 /// bound, which only the join of `dev.settings_coverage.check` to the listing of the code
-/// verifies (`docs/design/reglages.md`, amendment 19, points 16, 18 and 41 (c)); the checks of
+/// verifies (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 16, 18 and 41 (c)); the checks of
 /// a set that named a setting it does not hold (point 43 (b)). One line per declaration: the
 /// settings per key of one field share theirs, read at the first key. Computed at each call
 /// of `setting.coverage.check`, at node S2, and by `SettingsSearch::coverage_of`, which the
@@ -215,7 +215,7 @@ fn coverage(registry: &SettingsRegistry) -> CoverageResult {
     let mut copies: Vec<Option<Box<dyn SettingSetValue>>> = Vec::new();
     for key in (0..index.len()).filter_map(crate::registry::key_at) {
         // A key whose module gives its default names the constant of that default, under the
-        // full name of the key (`docs/design/reglages.md`, amendment 20).
+        // full name of the key (`001-socle-du-moteur-et-reglages/198-reglages-decision-020-validation.md`).
         // A default the manifest of its module gives names no constant.
         if let Some(default) = index.key_default(key)
             && !super::catalog::given_by_manifest(default.text)
@@ -277,7 +277,7 @@ fn coverage(registry: &SettingsRegistry) -> CoverageResult {
 }
 
 /// What a set lacks whose check names a setting it does not hold (`docs/design/reglages.md`,
-/// amendment 19, point 43 (b)).
+/// `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 43 (b)).
 const MISNAMED_CHECK: &str = "a check that names the settings of its set by their full names";
 
 /// The line of `named_constants` that says `constant` gives the `kind` of `name`:
@@ -297,7 +297,7 @@ const BOUND_KIND: &str = "bound";
 /// `bound` for a bound of its range or of its length. A constant is a path whose last segment
 /// is written in capitals, alone or anywhere in an expression: under a sign, a conversion, an
 /// operator or a constructor (`Some(t3dd_kit::MOST)`, `MOST_BIAS as i16`, `-OFFSET`,
-/// `RING_RECORDS * 2`; amendment 19, points 41 (c) and 42 (c)).
+/// `RING_RECORDS * 2`; `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 41 (c) and 42 (c)).
 fn named_constants(texts: &SettingTexts) -> impl Iterator<Item = (&'static str, &'static str)> {
     let bounds = [texts.range, texts.length]
         .into_iter()
@@ -313,7 +313,7 @@ fn named_constants(texts: &SettingTexts) -> impl Iterator<Item = (&'static str, 
 
 /// The constants named in `text`: each path of names joined by `::` whose last segment is in
 /// capitals, with a letter in it, out of a text or a character between quotes
-/// (`String::from("RGB")` names none; `docs/design/reglages.md`, amendment 19, point 48 (e)).
+/// (`String::from("RGB")` names none; `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 48 (e)).
 fn constants_in(text: &'static str) -> impl Iterator<Item = &'static str> {
     unquoted(text).into_iter().flat_map(|part| {
         part.split(|letter: char| {
@@ -375,7 +375,7 @@ const DERIVED_WITHIN: &str = "a derived default within its bounds on this machin
 
 /// What the default of `key`, on the machine and for the host of `registry`, lacks: to be one
 /// the reflection admits, within its bounds, its length and its pattern, by the one check of
-/// the reflection (`t3dd_reflect::check_bounds`, amendment 19, point 41 (c)), on a copy of its
+/// the reflection (`t3dd_reflect::check_bounds`, `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 41 (c)), on a copy of its
 /// set kept in `copies`; a derived default, not to be brought within its bounds. A fixed
 /// default is read where the registry holds it, never copied.
 fn default_lacks(
@@ -449,7 +449,7 @@ fn default_lacks(
 /// group of one segment or `group = none`, a source besides its default (none for a setting
 /// fixed by the build), the reason of its moment of effect, `machine = none` or a derived
 /// default. The one rule of the declarations: `setting.coverage.check` and the test
-/// `settings_coverage` both read it (`docs/design/reglages.md`, amendment 17, point 9); what
+/// `settings_coverage` both read it (`001-socle-du-moteur-et-reglages/192-reglages-decision-017-validation.md`, point 9); what
 /// only shows while running (a default within its bounds on each machine) is checked there.
 /// Without the texts of the reflection in this build, a description cannot be read and is not
 /// asked.

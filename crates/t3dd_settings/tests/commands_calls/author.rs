@@ -1,8 +1,9 @@
 //! The files of the author as the first review of L4b settled them (`docs/design/reglages.md`,
-//! amendment 18): each file checked or compared read as the source it feeds, a save to the
+//! `001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`): each file checked or compared read as the source it feeds, a save to the
 //! project that leaves a newer value of the session, the profiles and platforms checked before
 //! anything is written, a file read again unchanged that swaps nothing.
 
+use serde_json::json;
 use t3dd_base::test_support::Outcome;
 use t3dd_command::{Envelope, Status, StoragePath, StorageRoot};
 use t3dd_settings::codes;
@@ -68,7 +69,7 @@ fn top_over_ultra() -> Host {
 /// A value and its floor, written by the project.
 const FLOORED: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"floor.wanted\" = 4\n";
 
-/// The warnings of a write to the project, as the two of amendment 45: `setting.masked`,
+/// The warnings of a write to the project, as the two of `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`: `setting.masked`,
 /// `setting.outweighs`.
 fn project_set(host: &mut Host, name: &str, value: &str) -> (bool, bool) {
     let written = host.run(
@@ -88,7 +89,7 @@ fn project_plan(host: &mut Host, name: &str, value: &str) -> Vec<String> {
 }
 
 /// A write to the file of the project says what masks it or what it outweighs
-/// (`docs/design/reglages.md` §3.8, amendment 45): under its floor, `setting.masked`, which
+/// (`docs/design/reglages.md` §3.8, `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`): under its floor, `setting.masked`, which
 /// its plan says first; a floor the session holds over the one written, `setting.masked` and
 /// no `setting.outweighs` — the floor that acts is the session's, not the one written; a value
 /// the session holds over the one written, `setting.masked`, and its plan says the session
@@ -122,7 +123,7 @@ fn a_file_write_says_what_masks_or_outweighs_it() -> Outcome {
     Ok(())
 }
 
-/// The warnings of a call, as the two of amendment 45: `setting.masked`, `setting.outweighs`.
+/// The warnings of a call, as the two of `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`: `setting.masked`, `setting.outweighs`.
 fn warned(host: &mut Host, name: &str, args: &str) -> (bool, bool) {
     let answer = host.run(name, args);
     assert_eq!(answer.status, Status::Done, "{name}: {answer:?}");
@@ -137,7 +138,7 @@ fn warned(host: &mut Host, name: &str, args: &str) -> (bool, bool) {
 const TIERED: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.quality\" = 3\n\n[profiles.\"calls.tier\".high]\n\"calls.quality\" = 6\n";
 
 /// A write of a profile is judged at the place it fills, the profile its selector chooses
-/// (`docs/design/reglages.md`, amendment 45, point 15 (a), review round 2): a value of the profile the
+/// (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`, point 15 (a), review round 2): a value of the profile the
 /// session chooses wins over the value of the project, and says nothing; a direct value of the
 /// session over that profile masks it, `setting.masked`. Faults seen failing: the profile said
 /// masked by the source of its selector; the direct value of the session over it said nothing.
@@ -168,7 +169,7 @@ fn a_profile_write_is_judged_at_its_place() -> Outcome {
 const LINEAGE: &str = "format = \"t3dd.settings.v1\"\n\n[profiles.\"calls.tier\".high]\n\"calls.quality\" = 6\n\n[profiles.\"calls.tier\".ultra]\nextends = \"high\"\n\"calls.detail\" = 5\n\n[profiles.\"calls.tier\".low]\n\"calls.quality\" = 1\n";
 
 /// A profile is placed where a source chooses it, or a profile that extends it
-/// (`docs/design/reglages.md`, amendment 45, point 16, review round 3): (a) the session
+/// (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`, point 16, review round 3): (a) the session
 /// chooses `ultra`, which extends `high`, and holds a direct value over it: a write of `high`
 /// is masked; (b) the project chooses `high`, the session `low`: a write of `high` is masked by
 /// the choice of the session. Faults seen failing: `high` placed only when it is the profile
@@ -209,7 +210,7 @@ fn a_profile_reached_by_extends_or_by_another_choice_is_masked() -> Outcome {
     Ok(())
 }
 
-/// A write to a platform is judged at its own place (`docs/design/reglages.md`, amendment 45,
+/// A write to a platform is judged at its own place (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`,
 /// point 15 (a), review round 2): a platform whose conditions do not hold says nothing, never what the
 /// value of another source does; of two platforms that hold, the one the order puts under the
 /// other is masked by it, `setting.masked`, and outweighs nothing. Faults seen failing: the
@@ -873,7 +874,7 @@ fn a_schema_path_of_another_form_is_refused() -> Outcome {
     // A line break, which would write a second line under `#:schema`; a path that climbs out
     // of the project; an absolute path; every text the path of the engine would read
     // otherwise: refused by the check of the set, each saying the rule it breaks
-    // (`docs/design/reglages.md`, amendment 19, point 48 (c)).
+    // (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 48 (c)).
     for (wrong, rule) in [
         ("a\n\"calls.count\" = 99", "no control character"),
         ("../x.json", "names no folder `.` or `..`"),
@@ -934,7 +935,7 @@ fn the_session_given_up_after_a_save_to_the_project_says_its_refusals() -> Outco
     // The player gives a low bound of 3; the session masks it with 1 and lowers the high bound
     // to 2. Saving the low bound to the project gives the session up: the player's 3 comes back
     // over a high bound of 2, a line leaves, and the answer of the save says it
-    // (`docs/design/reglages.md`, amendment 19, point 51 (c)).
+    // (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 51 (c)).
     let mut host = Host::new(Start {
         project: Some(SHAPED),
         files: FILES,
@@ -975,7 +976,7 @@ fn a_project_value_the_session_masks_is_written() -> Outcome {
     // The session holds the low bound; the project is given one over the default high bound,
     // which the session masks: checked as its dry run checks it, the value posed in the
     // project, it is no wrong combination, and the file is written (`docs/design/reglages.md`,
-    // amendment 19, point 56 (b)).
+    // `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 56 (b)).
     let mut host = Host::new(Start::default());
     let set = host.run(SetCommand::NAME, r#"{"name":"duo.low","value":"2"}"#);
     assert_eq!(set.status, Status::Done, "{set:?}");
@@ -1048,7 +1049,7 @@ fn a_platform_value_the_session_masks_is_written() -> Outcome {
     // The platform the program runs on is given a low bound over the default high bound,
     // which the session masks: checked as its dry run checks it, posed at the place of that
     // platform, it is no wrong combination, and its file is written (`docs/design/reglages.md`,
-    // amendment 19, points 56 (b) and 57 (c)).
+    // `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 56 (b) and 57 (c)).
     let mut host = two_platforms();
     let set = host.run(SetCommand::NAME, r#"{"name":"duo.low","value":"2"}"#);
     assert_eq!(set.status, Status::Done, "{set:?}");
@@ -1088,7 +1089,7 @@ fn a_value_for_another_platform_is_judged_alone() -> Outcome {
     // A high bound of 0 for a platform the program does not run on would break the pair here;
     // there it takes no part in the structure resolved: the value is checked alone, its kind
     // and its bounds, and the set is judged where the file is read (`docs/design/reglages.md`,
-    // amendment 19, point 57 (c)).
+    // `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 57 (c)).
     let mut host = two_platforms();
     let written = host.run(
         PlatformSetCommand::NAME,
@@ -1119,7 +1120,7 @@ const RISEN: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"rise.base\" = 
 fn a_project_auto_whose_rule_breaks_its_set_is_refused_before_the_file() -> Outcome {
     // The project holds a base of 4 and the session a step of 6: `auto` for the base of the
     // project would give it 12, over the top of 10. Judged by the value its rule gives, it is
-    // refused before the file is written (`docs/design/reglages.md`, amendment 19, point 58
+    // refused before the file is written (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 58
     // (a)).
     let mut host = project_host(RISEN);
     let set = host.run(SetCommand::NAME, r#"{"name":"rise.step","value":"6"}"#);
@@ -1133,7 +1134,7 @@ fn a_project_value_wrong_in_a_world_is_refused_before_the_file() -> Outcome {
     // The main world holds a high bound of 3 of its own; a low bound of 5 for the project is
     // right in common (under 8) but not in that world. Judged in the common context and in
     // each world that holds a copy of the pair, it is refused before the file is written
-    // (`docs/design/reglages.md`, amendment 19, point 58 (b)).
+    // (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 58 (b)).
     let mut host = Host::new(Start::default());
     host.main_world_born();
     let set = host.run(SetCommand::NAME, r#"{"name":"ridge.high@0","value":"3"}"#);
@@ -1148,7 +1149,7 @@ fn a_project_value_common_to_every_world_is_judged_in_each_world() -> Outcome {
     // common to every world, is right in common (over the high bound of 8) but not in that
     // world: judged there with its own high bound, it is refused before the file is written,
     // the cap named. A cap of 12 is right in both, and written (`docs/design/reglages.md`,
-    // amendment 19, points 57 (a) and 58 (b)).
+    // `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 57 (a) and 58 (b)).
     let mut host = Host::new(Start::default());
     host.main_world_born();
     let set = host.run(SetCommand::NAME, r#"{"name":"ridge.high@0","value":"12"}"#);
@@ -1176,7 +1177,7 @@ fn a_project_value_common_to_every_world_is_judged_in_each_world() -> Outcome {
 fn a_save_to_a_platform_of_a_wrong_name_says_the_name() -> Outcome {
     // A platform name that is no name, for a value of the session that a platform file takes:
     // the wrong name is said, by its text, once the setting is admitted for such a file
-    // (`docs/design/reglages.md`, amendment 19, point 58 (e)).
+    // (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 58 (e)).
     let mut host = two_platforms();
     let set = host.run(SetCommand::NAME, r#"{"name":"duo.low","value":"2"}"#);
     assert_eq!(set.status, Status::Done, "{set:?}");
@@ -1196,7 +1197,7 @@ fn a_save_to_a_platform_of_a_wrong_name_says_the_name() -> Outcome {
 #[test]
 fn a_save_to_a_platform_says_an_unknown_setting_before_the_platform() -> Outcome {
     // A setting no module declares, and no platform named: the settings named are said before
-    // the platform name (`docs/design/reglages.md`, amendment 19, point 58 (e)).
+    // the platform name (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 58 (e)).
     let mut host = two_platforms();
     let refused = host.run(
         SaveCommand::NAME,
@@ -1210,7 +1211,7 @@ fn a_save_to_a_platform_says_an_unknown_setting_before_the_platform() -> Outcome
 fn a_save_to_a_platform_says_a_source_refused_before_the_platform() -> Outcome {
     // A setting of the session that no platform file takes, and no platform named: what the
     // settings named admit, their source, is said before the platform name; only the judgment
-    // of the values comes after it (`docs/design/reglages.md`, amendment 19, point 58 (e)).
+    // of the values comes after it (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 58 (e)).
     let mut host = two_platforms();
     let set = host.run(
         SetCommand::NAME,
@@ -1268,7 +1269,7 @@ fn a_text_that_cannot_be_read_is_found_at_its_place_its_message_alone() -> Outco
 }
 
 /// A write to a profile that the chosen one extends, when the chosen one gives the value
-/// itself, is masked by it (`docs/design/reglages.md`, amendment 45, point 17, conformity):
+/// itself, is masked by it (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`, point 17, conformity):
 /// the session chooses `ultra`, which extends `high` and gives `calls.detail` itself. Fault seen
 /// failing: the chain followed without its values, the write said acting.
 #[test]
@@ -1293,7 +1294,7 @@ fn a_profile_under_a_closer_one_that_gives_the_value_is_masked() -> Outcome {
 }
 
 /// A clear of the file of the project says what it removed, and only that
-/// (`docs/design/reglages.md`, amendment 45, points 14 (d) and 16 (b)): a name the file does not
+/// (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`, points 14 (d) and 16 (b)): a name the file does not
 /// hold says nothing, though its value outweighs another; the floor of the project cleared
 /// brings back its default over the value it bounds, `setting.outweighs`. Faults seen failing:
 /// every name judged, held or not; the clear of the project judged nowhere.
@@ -1319,7 +1320,7 @@ fn a_file_clear_says_what_it_removed() -> Outcome {
 }
 
 /// A clear of a platform whose conditions do not hold says nothing (`docs/design/reglages.md`,
-/// amendment 45, point 16 (a)), though the value that shows outweighs another. Fault seen
+/// `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`, point 16 (a)), though the value that shows outweighs another. Fault seen
 /// failing: the platform judged at its source, the floor of the project said outweighing.
 #[test]
 fn a_clear_of_a_platform_that_does_not_hold_says_nothing() -> Outcome {
@@ -1348,4 +1349,292 @@ fn a_clear_of_a_platform_that_does_not_hold_says_nothing() -> Outcome {
         (false, false)
     );
     Ok(())
+}
+
+/// A write of a platform is placed as its platform stands when the write ends, never as it
+/// stood when it was called: a platform that comes to apply meanwhile is judged at its rank.
+/// Fault seen failing: the platform, not applying at the call, placed nothing, and the value
+/// written, masked by the platform above it, was said to be nothing.
+#[test]
+fn a_platform_write_is_placed_as_its_platform_stands_when_it_ends() -> Outcome {
+    let mut host = Host::new(Start {
+        project: Some(FLOORED),
+        floored: true,
+        ..Start::default()
+    });
+    // `nearer` holds on any machine.
+    for (platform, conditions) in [
+        ("near", r#"[{"fact":"os","equals":"haiku"}]"#),
+        ("nearer", "[]"),
+    ] {
+        let created = host.run(
+            PlatformCreateCommand::NAME,
+            &format!(r#"{{"platform":"{platform}","conditions":{conditions}}}"#),
+        );
+        assert_eq!(created.status, Status::Done, "{created:?}");
+    }
+    let order = host.run(OrderSetCommand::NAME, r#"{"order":["near","nearer"]}"#);
+    assert_eq!(order.status, Status::Done, "{order:?}");
+    let simulated = host.run(
+        FactSimulateCommand::NAME,
+        r#"{"facts":[{"name":"os","value":"macos"}]}"#,
+    );
+    assert_eq!(simulated.status, Status::Done, "{simulated:?}");
+    let set = host.run(
+        PlatformSetCommand::NAME,
+        r#"{"platform":"nearer","name":"floor.least","value":"6"}"#,
+    );
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    // `near` applies on no machine of this kind when the write is called, and on this one
+    // when it ends: both apply then, `nearer` above it.
+    let write = host.call(
+        PlatformSetCommand::NAME,
+        r#"{"platform":"near","name":"floor.least","value":"7"}"#,
+    );
+    let both = host.call(
+        FactSimulateCommand::NAME,
+        r#"{"facts":[{"name":"os","value":"haiku"}]}"#,
+    );
+    let written = host.settled(write);
+    let simulated = host.settled(both);
+    assert_eq!(simulated.status, Status::Done, "{simulated:?}");
+    assert_eq!(written.status, Status::Done, "{written:?}");
+    assert!(
+        written.warnings.codes().contains(&codes::warnings::MASKED),
+        "{written:?}"
+    );
+    Ok(())
+}
+
+/// The answer of `setting.get_schema`, its full form.
+fn schema_read(host: &mut Host) -> Outcome<(String, serde_json::Value)> {
+    let answer = host.run("setting.get_schema", r#"{"format":"full"}"#);
+    let read = answer
+        .result_as::<t3dd_settings::commands::forms::SchemaResult>()
+        .ok_or("the schema")?;
+    Ok((
+        read.fingerprint.clone(),
+        serde_json::from_str(&read.schema)?,
+    ))
+}
+
+/// The schema holds no live value: it admits every text the cap can be raised to, and names the
+/// setting of the cap; the registry refuses what is past the cap in force, and says it. A cap
+/// raised makes no schema again: the value it now admits was valid already. Fault seen failing:
+/// the schema bounded by the cap of the freeze refused a value the registry admits.
+#[test]
+fn the_schema_admits_what_a_raised_cap_admits() -> Outcome {
+    use t3dd_settings::RegistrySettings;
+    use t3dd_settings::commands::SettingsCatalog;
+
+    let mut host = project_host(
+        "format = \"t3dd.settings.v1\"\n\n[values]\n\"setting.max_text_bytes\" = 16\n",
+    );
+    let (first, schema) = schema_read(&mut host)?;
+    let validator = jsonschema::validator_for(&schema)?;
+    let long = "a title longer than sixteen bytes";
+    let file = json!({"format": "t3dd.settings.v1", "values": {"calls.title": long}});
+    assert!(validator.is_valid(&file));
+    let definition = &schema["$defs"]["calls.title"];
+    let cap = RegistrySettings::MAX_TEXT_BYTES_NAME;
+    assert_eq!(definition["x-t3dd-capped-by"], cap, "{definition}");
+    // Past the cap in force: refused by the registry, which names the cap and its setting.
+    let set = json!({"name": "calls.title", "value": long}).to_string();
+    let refused = host.run(SetCommand::NAME, &set);
+    let error = refused.error.as_ref().ok_or("a refusal")?;
+    assert_eq!(error.code(), codes::TEXT_TOO_LONG, "{error:?}");
+    let said = format!("{error:?}");
+    assert!(
+        said.contains("past 16 bytes") && said.contains(cap),
+        "{said}"
+    );
+    // The cap raised: the same value is admitted, the schema is the same, made once.
+    project_set(&mut host, cap, "4096");
+    let admitted = host.run(SetCommand::NAME, &set);
+    assert_eq!(admitted.status, Status::Done, "{admitted:?}");
+    assert_eq!(schema_read(&mut host)?, (first, schema.clone()));
+    let builds = t3dd_command::published::<SettingsCatalog>(&host.commands)
+        .map(SettingsCatalog::schema_builds);
+    assert_eq!(builds, Some(1));
+    // The description of a setting says its schema as the whole does.
+    for name in ["calls.title", "calls.quality", cap] {
+        let described = host.run("setting.describe", &format!(r#"{{"name":"{name}"}}"#));
+        let described = described
+            .result_as::<t3dd_settings::commands::forms::Description>()
+            .ok_or("the description")?;
+        let described: serde_json::Value = serde_json::from_str(&described.schema)?;
+        assert_eq!(described, schema["$defs"][name], "{name}");
+    }
+    Ok(())
+}
+
+/// What an edit of the profile `high` of the project does, refused, and what an edit of another
+/// file of the shape brings in after it.
+fn refused_then_another(refuse: impl FnOnce(&mut Host) -> t3dd_command::Envelope) -> Outcome {
+    let mut host = shaped();
+    let chosen = host.run(SetCommand::NAME, r#"{"name":"calls.tier","value":"high"}"#);
+    assert_eq!(chosen.status, Status::Done, "{chosen:?}");
+    let before = value(&mut host, "calls.quality")?;
+    let refused = refuse(&mut host);
+    assert_ne!(refused.status, Status::Done, "{refused:?}");
+    assert_eq!(value(&mut host, "calls.quality")?, before);
+    // A limit is of the shape of the files: its edit compiles the profiles of every file again.
+    let other = host.run(
+        PlatformSetCommand::NAME,
+        r#"{"platform":"small","name":"calls.count","limit":{"max":"9"}}"#,
+    );
+    assert_eq!(other.status, Status::Done, "{other:?}");
+    assert_eq!(
+        value(&mut host, "calls.quality")?,
+        before,
+        "a text refused came in"
+    );
+    Ok(())
+}
+
+/// The edit refused by [`refused_then_another`].
+const QUALITY_EDIT: &str =
+    r#"{"selector":"calls.tier","profile":"high","values":[{"name":"calls.quality","value":"2"}]}"#;
+
+/// A text refused by a conflict never comes in by the edit of another file. Fault seen failing:
+/// the compiler of the profiles had taken the text in before it was written, and the next edit
+/// of a file brought its values into the registry.
+#[test]
+fn a_text_refused_by_a_conflict_never_comes_in_with_another_file() -> Outcome {
+    let path = project_path(PROJECT_FILE);
+    let mut conflicts = 0;
+    for rounds in 0.. {
+        // The last moment a text written by hand is seen: the copy not kept yet.
+        let mut probe = shaped();
+        let copies = probe.kept_copies();
+        let answer = overtaken(&mut probe, rounds, &path)?;
+        if probe.kept_copies() > copies && answer.is_none() {
+            break;
+        }
+        if answer.is_some_and(|answer| answer.status != Status::Done) {
+            conflicts += 1;
+            refused_then_another(|host| match overtaken(host, rounds, &path) {
+                Ok(Some(answer)) => answer,
+                other => panic!("the same moment, the same answer: {other:?}"),
+            })?;
+        }
+    }
+    assert!(conflicts > 0);
+    Ok(())
+}
+
+/// Edits the profile `high`, `path` being written by another program after `rounds` rounds of the
+/// storage; none when the copy of the write was kept before.
+fn overtaken(
+    host: &mut Host,
+    rounds: usize,
+    path: &t3dd_command::StoragePath,
+) -> Outcome<Option<t3dd_command::Envelope>> {
+    let copies = host.kept_copies();
+    host.storage.answer_later(true);
+    let t3dd_command::CallTicket::Queued(invocation) =
+        host.call(ProfileSetCommand::NAME, QUALITY_EDIT)
+    else {
+        return Err("a write of a file is never answered at once".into());
+    };
+    for _ in 0..rounds {
+        host.lot();
+        host.storage.release();
+        host.commands.service_storage();
+        host.run_jobs();
+    }
+    let seen = host.kept_copies() == copies;
+    if seen {
+        host.put(path, &format!("{SHAPED}# by hand\n"));
+    }
+    host.settle();
+    host.storage.answer_later(false);
+    let answer = host.answer(invocation);
+    Ok(seen.then_some(answer))
+}
+
+/// The same with a disk that fails: the text refused never comes in later.
+#[test]
+fn a_text_the_disk_refused_never_comes_in_with_another_file() -> Outcome {
+    refused_then_another(|host| {
+        let path = project_path(PROJECT_FILE);
+        host.storage.fail_writes_after(1);
+        // The one write left: a file of no interest.
+        host.put(&project_path("settings/notes.txt"), "notes");
+        let answer = host.run(ProfileSetCommand::NAME, QUALITY_EDIT);
+        host.storage.fail_writes_after(0);
+        assert_eq!(host.file(&path).as_deref(), Some(SHAPED));
+        answer
+    })
+}
+
+/// The disk refuses the removal of the file of a platform: the file of the project, written
+/// before by the same call, goes back too, and still lists the platform. Fault seen failing: the
+/// platform was out of the order, its file still there.
+#[test]
+fn a_removal_the_disk_refuses_leaves_the_project_as_it_was() {
+    let path = project_path(crate::host::settings_file!(platform "small"));
+    let mut host = shaped();
+    let project = host.file(&project_path(PROJECT_FILE));
+    host.storage.fail_removes_ending(Some(path.file_name()));
+    let answer = host.run(
+        t3dd_settings::commands::commands::PlatformRemoveCommand::NAME,
+        r#"{"platform":"small"}"#,
+    );
+    host.storage.fail_removes_ending(None);
+    assert_eq!(answer.status, Status::Failed, "{answer:?}");
+    assert_eq!(host.file(&path).as_deref(), Some(SMALL));
+    assert_eq!(host.file(&project_path(PROJECT_FILE)), project);
+}
+
+/// Another program writes the file of a platform while it is removed: its text stays, with the
+/// order that lists the platform, under `command.conflict`; or it was read, and goes with its
+/// copy kept. Fault seen failing: the text was removed, and the answer was `Done`.
+#[test]
+fn a_platform_file_written_meanwhile_is_not_removed() {
+    let path = project_path(crate::host::settings_file!(platform "small"));
+    let by_hand = format!("{SMALL}# by hand\n");
+    let mut refused = 0;
+    for rounds in 0.. {
+        let mut host = shaped();
+        let project = host.file(&project_path(PROJECT_FILE));
+        let copies = host.kept_copies();
+        host.storage.answer_later(true);
+        let t3dd_command::CallTicket::Queued(invocation) = host.call(
+            t3dd_settings::commands::commands::PlatformRemoveCommand::NAME,
+            r#"{"platform":"small"}"#,
+        ) else {
+            panic!("a removal of a file is never answered at once");
+        };
+        for _ in 0..rounds {
+            host.lot();
+            host.storage.release();
+            host.commands.service_storage();
+            host.run_jobs();
+        }
+        // The copy of the file of the project, then that of the platform.
+        if host.kept_copies() > copies + 1 {
+            break;
+        }
+        host.put(&path, &by_hand);
+        host.settle();
+        let answer = host.answer(invocation);
+        if answer.status == Status::Done {
+            assert_eq!(host.file(&path), None, "{rounds}");
+            continue;
+        }
+        refused += 1;
+        assert_eq!(
+            answer.error.as_ref().map(|error| error.code()),
+            Some(t3dd_command::codes::CONFLICT),
+            "{rounds}: {answer:?}"
+        );
+        assert_eq!(
+            host.file(&path).as_deref(),
+            Some(by_hand.as_str()),
+            "{rounds}"
+        );
+        assert_eq!(host.file(&project_path(PROJECT_FILE)), project, "{rounds}");
+    }
+    assert!(refused > 0);
 }

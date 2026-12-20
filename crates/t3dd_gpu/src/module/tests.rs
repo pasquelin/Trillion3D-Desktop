@@ -1828,7 +1828,7 @@ fn scheduler_with(
     )?)
 }
 
-/// `the_device_opens_on_its_thread_at_its_class` (amendment 52 of gpu.md): on a machine of one
+/// `the_device_opens_on_its_thread_at_its_class` (`010-carte-graphique/amendements/051-l-appareil-s-ouvre-sur-un-fil-a-lui-a-la-classe.md` of gpu.md): on a machine of one
 /// level and without a waited worker, on purpose (the scheduler of the tests has none), the
 /// preparation is played by a worker of service, as when no waited worker is free; the device opens on the thread `t3dd-gpu-open`, at the higher
 /// of `task.waited_class` and the class of that worker, where the class reads back: a worker at
@@ -1870,7 +1870,7 @@ fn the_device_opens_on_its_thread_at_its_class() -> Outcome {
 /// watcher opened before that place is given back would be seen.
 const OPENINGS: usize = 64;
 
-/// `the_thread_that_opens_gives_its_place_back_before_the_watcher` (amendment 52 of gpu.md):
+/// `the_thread_that_opens_gives_its_place_back_before_the_watcher` (`010-carte-graphique/amendements/051-l-appareil-s-ouvre-sur-un-fil-a-lui-a-la-classe.md` of gpu.md):
 /// one dedicated thread allowed, each preparation opens the device on its thread, then starts
 /// the watcher of the device: the watcher always finds the place given back. The window it
 /// guards is a few instructions: without the wait for the end, it was not seen failing in three
@@ -1901,7 +1901,7 @@ fn the_thread_that_opens_gives_its_place_back_before_the_watcher() -> Outcome {
     Ok(())
 }
 
-/// `a_panic_while_the_device_opens_interrupts_the_preparation` (amendment 52 of gpu.md): the
+/// `a_panic_while_the_device_opens_interrupts_the_preparation` (`010-carte-graphique/amendements/051-l-appareil-s-ouvre-sur-un-fil-a-lui-a-la-classe.md` of gpu.md): the
 /// making of the realization panics on the thread that opens the device; the preparation gives
 /// « interrupted », as a panic on its own thread does, and the start fails naming it.
 #[test]
@@ -2082,7 +2082,7 @@ mod objects_served {
     }
 
     /// A display of another rate read while the module runs, through the registry of the
-    /// settings: `gpu.timing.history_images` follows its rule and runs at once (amendment 75
+    /// settings: `gpu.timing.history_images` follows its rule and runs at once (`010-carte-graphique/amendements/074-le-temps-de-la-carte-contrat-etalonnage-appariement.md`
     /// line 3); the module carries it and asks its own service point, which resizes the history
     /// of the ranges to `gpu.timing.history_ms` back at the new rate, with nothing else to do.
     /// Faults seen failing: the value held waiting for a reload of the surfaces no one says, and,
@@ -2168,7 +2168,7 @@ mod objects_served {
     /// `gpu.timing.history_images` changed through the registry of the settings while the
     /// module runs, on the reference device: a surface made before keeps the size of its
     /// history of the times of presentation, after a `recreate` too; a surface made after takes
-    /// the new one (§9; amendment 75 lines 12 and 17). Fault seen failing: a value that waits
+    /// the new one (§9; `010-carte-graphique/amendements/074-le-temps-de-la-carte-contrat-etalonnage-appariement.md` lines 12 and 17). Fault seen failing: a value that waits
     /// for a reload no one says, so that the surface made after kept the size before.
     #[test]
     fn a_surface_keeps_the_size_of_its_history_and_a_new_one_takes_the_new() -> Outcome {
@@ -2982,7 +2982,7 @@ mod objects_served {
         in_flight(&device, Instant::now() + within)?;
         let weak = Arc::downgrade(&device);
         drop(device);
-        // The host dropped without a stop: the device goes to its watcher (`gpu.md` amendment 47
+        // The host dropped without a stop: the device goes to its watcher (`010-carte-graphique/amendements/046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image.md`
         // line 3 (d)), whose wait the drop cuts; the drop never waits, and the device closes on
         // the watcher well before the deadline of the hang.
         let dropped = Instant::now();
@@ -3113,7 +3113,7 @@ mod objects_served {
     }
 
     /// What the ends `log` notes say, the device of `weak` given to its watcher at an end of its
-    /// module (`gpu.md` amendment 47 line 3 (d)): both noted on one thread, never the one that
+    /// module (`010-carte-graphique/amendements/046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image.md` line 3 (d)): both noted on one thread, never the one that
     /// ended the module, and the device closed.
     fn ends_on_the_watcher(log: &EndLog, weak: &Weak<GpuDevice>) -> Vec<&'static str> {
         let ends = ends_in_time(log, 2);
@@ -3517,7 +3517,7 @@ mod objects_served {
         };
         let every = |answer| vec![answer; DEVICE_COMMANDS.len()];
         // Off: no state. The gate says it off, as the host lowered its flag at the launch
-        // (`core.md` amendment 25 point 282), and advises to switch it on.
+        // (`001-socle-du-moteur-et-reglages/amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md` point 282), and advises to switch it on.
         let off = Start {
             on: false,
             ..Start::on(Vec::new())
@@ -3564,7 +3564,7 @@ mod objects_served {
         assert_eq!(refusal_of(&planned), unsupported);
         host.stop_all(&mut ctx, ChangeCause::HostStop);
         // The host dropped without a stop: the state left in the world reaches a device closed,
-        // which its watcher closed (`gpu.md` amendment 47 line 3 (d)).
+        // which its watcher closed (`010-carte-graphique/amendements/046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image.md` line 3 (d)).
         let (mut host, registry) =
             host_with_commands(&P_COMMANDS_ENDING, &on, &scheduler, Capabilities::GPU)?;
         let mut world = new_world(&host)?;

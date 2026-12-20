@@ -1,12 +1,12 @@
 //! The two containers a set of settings may hold (`docs/design/reglages.md` §3.3,
-//! amendment 3): a list held in the very form the registry publishes, so that step 1c moves
+//! `001-socle-du-moteur-et-reglages/178-reglages-decision-003-validation.md`): a list held in the very form the registry publishes, so that step 1c moves
 //! it without conversion nor allocation; and a setting per key of a set known at the freeze.
 
 use core::marker::PhantomData;
 
 use t3dd_reflect::{
     FieldDesc, Reflect, ReflectError, Reflected, TypeDesc, ValueKind, ValueVisitor, boxed_default,
-    value_as,
+    heap_bytes_of, value_as,
 };
 
 use crate::value::{KindMismatch, SettingType, SettingValue};
@@ -217,6 +217,16 @@ impl<T: SettingType + Reflected> Reflect for SettingList<T> {
         Ok(())
     }
 
+    /// The room of the items, and their texts and lists.
+    fn heap_bytes(&self) -> usize {
+        self.items.capacity() * size_of::<SettingValue>()
+            + self
+                .items
+                .iter()
+                .map(SettingValue::heap_bytes)
+                .sum::<usize>()
+    }
+
     /// Walks each item as its type: off the frame (a check, a file), never at step 1c.
     fn visit(&self, visitor: &mut dyn ValueVisitor) {
         visitor.begin_list(self.items.len());
@@ -254,7 +264,7 @@ impl<T: SettingType + Reflected> Reflect for SettingList<T> {
 /// (`"module.*.initial_state"` gives `("module.", ".initial_state")`): the name of the setting
 /// of one key is the first part, the key, then the second. Constant, so that a caller builds the
 /// name of a key from the `<FIELD>_NAME` of the declaration, never from a copy of its text
-/// (`docs/design/reglages.md` amendment 61).
+/// (`001-socle-du-moteur-et-reglages/241-reglages-decision-061-zero-doublon-tout-verifier-sans-exception.md`).
 ///
 /// # Panics
 ///
@@ -367,6 +377,11 @@ impl<T: Reflected + Clone> Reflect for KeyedSetting<T> {
         Ok(())
     }
 
+    /// Those of the values, and of the default.
+    fn heap_bytes(&self) -> usize {
+        self.values.heap_bytes() + heap_bytes_of(&self.default)
+    }
+
     fn visit(&self, visitor: &mut dyn ValueVisitor) {
         self.values.visit(visitor);
     }
@@ -400,6 +415,22 @@ mod tests {
         assert_eq!(
             key_template_parts("journal.level.*"),
             ("journal.level.", "")
+        );
+    }
+
+    #[test]
+    fn a_container_counts_the_memory_it_holds() {
+        let item = size_of::<SettingValue>();
+        let texts = SettingList::of(&[String::from("abc"), String::from("de")]);
+        assert_eq!(heap_bytes_of(&texts), 2 * item + 5);
+        assert_eq!(heap_bytes_of(&SettingList::<u32>::new()), 0);
+        let mut keyed = KeyedSetting::new(SettingList::of(&[7_u32]));
+        assert_eq!(heap_bytes_of(&keyed), item);
+        assert_eq!(keyed.resize_items(1), Ok(()));
+        // The list of the key, its header in the room of the values, and that of the default.
+        assert_eq!(
+            heap_bytes_of(&keyed),
+            2 * item + keyed.values.capacity() * size_of::<SettingList<u32>>()
         );
     }
 

@@ -235,14 +235,20 @@ impl Ray {
     /// A ray from its origin, its direction and its length, in units of `direction`;
     /// `f32::INFINITY` for a ray without end. The direction must be finite; a zero axis is
     /// allowed and means the ray runs parallel to that axis.
+    ///
+    /// A ray that cannot be followed (an origin or a length not a number, a direction not
+    /// finite) holds no point: its length is `f32::NEG_INFINITY`, and it meets no box.
     #[inline]
     #[must_use]
     pub fn new(origin: Vec3, direction: Vec3, length: f32) -> Self {
+        let followed = !origin.to_array().iter().any(|axis| axis.is_nan())
+            && direction.is_finite()
+            && !length.is_nan();
         Self {
             origin,
             direction,
             inverse_direction: Vec3::new(1.0 / direction.x, 1.0 / direction.y, 1.0 / direction.z),
-            length,
+            length: if followed { length } else { f32::NEG_INFINITY },
         }
     }
 
@@ -333,6 +339,31 @@ mod tests {
             Plane::new(Vec3::Z, half),
             Plane::new(-Vec3::Z, half),
         ])
+    }
+
+    #[test]
+    fn a_ray_that_cannot_be_followed_meets_no_box() -> Result<(), crate::lanes::SeriesLengthError> {
+        let boxes = [
+            UNIT_BOX,
+            Aabb::new(Vec3::splat(-1.0e30), Vec3::splat(1.0e30)),
+        ];
+        let nan = f32::NAN;
+        for ray in [
+            Ray::new(Vec3::new(nan, 0.0, 0.0), Vec3::X, f32::INFINITY),
+            Ray::new(Vec3::ZERO, Vec3::new(nan, 1.0, 0.0), f32::INFINITY),
+            Ray::new(
+                Vec3::ZERO,
+                Vec3::new(f32::INFINITY, 0.0, 0.0),
+                f32::INFINITY,
+            ),
+            Ray::new(Vec3::ZERO, Vec3::X, nan),
+        ] {
+            assert!(boxes.iter().all(|aabb| !ray.hits_aabb(aabb)), "{ray:?}");
+            let mut hits = [true; 2];
+            crate::lanes::ray_hits_boxes(&ray, &boxes, &mut hits)?;
+            assert_eq!(hits, [false; 2], "{ray:?}");
+        }
+        Ok(())
     }
 
     #[test]

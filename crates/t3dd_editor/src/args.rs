@@ -50,7 +50,7 @@ pub(crate) struct CadenceRules {
 /// The help the editor prints for `--help`, up to the options of a build of the self-test, joined
 /// at compile time: each setting it names is taken from the constant of its name, each default and
 /// bound it says from the constant of its declaration, so that the help follows a default changed
-/// (docs/design/reglages.md, amendment 58, point 11 (d)). The share of `--least-presented` alone is
+/// (`001-socle-du-moteur-et-reglages/236-reglages-decision-058-le-nom-de-chaque-reglage-une-constante-une-le.md`, point 11 (d)). The share of `--least-presented` alone is
 /// written: a fraction has no writing at compile time; a test holds it to its default (point 5 (k)).
 const USAGE: &str = t3dd_base::joined_text!(
     "t3dd-editor: a window that shows the world of the engine in 3D, drawn on the processor (the engine
@@ -403,7 +403,7 @@ impl Options {
     }
 
     /// The folder of the project the host of the engine starts on: the one the command line gives,
-    /// else the sample (docs/design/editeur-reglages.md, amendment 1 point 6).
+    /// else the sample (`009-editeur`).
     pub(crate) fn launch_project(&self) -> PathBuf {
         self.given_paths
             .0
@@ -832,7 +832,7 @@ mod tests {
     #[test]
     fn the_help_joined_from_the_declarations_is_the_help_written_before() {
         // The bytes of the help as written, the build of the self-test naming it, the editor
-        // shipped not (docs/design/editeur.md, amendment 21): its length and their hash, so that
+        // shipped not (`009-editeur`): its length and their hash, so that
         // the text is not written twice. A default changed changes the help, and this test with it.
         #[cfg(not(feature = "self-test"))]
         const LEN_BEFORE: usize = 10_494;

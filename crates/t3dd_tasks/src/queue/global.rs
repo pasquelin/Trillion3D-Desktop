@@ -10,7 +10,7 @@
 //! `interactive` and of the jobs of the engine of priority `Interactive`, the tasks posted
 //! `TaskTraits::waited` —, taken first by the waited workers of the service family (amendment 42),
 //! on two shelves (amendment 51): the blocking work, which holds a place of that cap, and the rest,
-//! which holds none; and the indivisible steps (amendment 70, `core.md` amendment 88), taken by
+//! which holds none; and the indivisible steps (amendment 70, `001-socle-du-moteur-et-reglages/amendements/086-les-choix-du-lot-core-travail-de-fond-une-etagere-reservee.md`), taken by
 //! the workers of service, or, without any, by an attached participant while no run is open. A
 //! worker that may not take a task never pops it, so nothing is ever put back.
 
@@ -48,11 +48,11 @@ pub(crate) enum Shelf {
     /// The steps of the jobs declared « preparation » (`JobTraits::preparation`: indivisible, not
     /// blocking — a creation of a pipeline): taken as the indivisible steps are, and, while a
     /// window of preparation is open, by the helpers of preparation; every taker within the bound
-    /// of memory (`ordonnanceur.md` amendment 72).
+    /// of memory (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md`).
     Preparation,
     /// The steps of preparation a person waits for (`Interactive`) while helpers may take them:
     /// taken first by the waited workers, then as the shelf of preparation, every taker within
-    /// the bound of memory (`ordonnanceur.md` amendment 76 point 2) — the helpers add width, they
+    /// the bound of memory (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md` point 2) — the helpers add width, they
     /// take nothing from the waited workers.
     PreparationWaited,
 }

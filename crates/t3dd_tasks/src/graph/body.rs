@@ -16,6 +16,7 @@ use super::spec::{
     AccessSet, Determinism, ExclusiveTask, FrameTask, GpuVariantId, ModulePresence, WorkPlan,
 };
 use crate::atomics::{AtomicWord, Atomics, CountingWord, Hardware};
+use crate::participant::AttachedId;
 use crate::queue::{Band, HALF_WORD, START_SHIFT};
 
 /// What a node runs.
@@ -33,8 +34,8 @@ pub(crate) struct NodeBody {
     pub(crate) name: &'static str,
     pub(crate) module: ModuleName,
     pub(crate) band: Band,
-    /// The place of the attached thread it is bound to.
-    pub(crate) affinity: Option<usize>,
+    /// The attached thread it is bound to: its place and the number of its attachment.
+    pub(crate) affinity: Option<AttachedId>,
     pub(crate) access: AccessSet,
     pub(crate) task: NodeTask,
     pub(crate) presence: Option<ModulePresence>,

@@ -167,7 +167,7 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
 - Les bancs vivent dans `bench/`, chacun avec sa fiche (`docs/regles/gabarits/banc.md`).
 - Un correctif de bug arrive avec le test qui l'aurait attrapé.
 - **Les aides d'essai partagées entre crates** (décision du conducteur du 2026-12-06, versée par
-  `commandes.md` [`010-commandes-api-publique.md` §4](../specs/P1-coeur-du-moteur/007-commandes-et-pilotage/010-commandes-api-publique.md), `ordonnanceur.md` amendement [`040-l-audit-du-code-de-t3dd-tasks-et-de-t3dd-topology`](../specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/amendements/040-l-audit-du-code-de-t3dd-tasks-et-de-t3dd-topology.md), `reglages.md` amendement 29 et
+  `commandes.md` [`010-commandes-api-publique.md` §4](../specs/P1-coeur-du-moteur/007-commandes-et-pilotage/010-commandes-api-publique.md), `ordonnanceur.md` amendement [`040-l-audit-du-code-de-t3dd-tasks-et-de-t3dd-topology`](../specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/amendements/040-l-audit-du-code-de-t3dd-tasks-et-de-t3dd-topology.md), `001-socle-du-moteur-et-reglages/208-reglages-decision-029-validation.md` et
   `workspace.md` amendement [`032-audit-des-macros-et-des-aides-d-outillage`](../specs/P1-coeur-du-moteur/008-modules-et-compilation/amendements/032-audit-des-macros-et-des-aides-d-outillage.md)). Une aide d'essai qu'emploient les essais d'autres crates (ce qui
   fabrique, règle ou compte pour un essai : un constructeur, une doublure, une machine d'essai, un
   levier, un crochet, un compteur) vit une seule fois, dans la crate qui possède
@@ -201,15 +201,13 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
   `t3dd_gpu_metal`, qui y prennent la borne d'une attente (`TEST_WAIT_LIMIT`) ; les essais en
   version optimisée se jouent par le profil `test-optimized`, qui garde les assertions ; jamais
   dans le livré, l'option n'étant demandée que par une déclaration de `[dev-dependencies]`
-  (décision du mainteneur du 2026-12-12, par questionnaire : « Oui, comme l'app de référence » ; `core.md`
-  amendement 69 point 7 ; décision du mainteneur du 2026-12-12, par questionnaire : « Resserrer à
+  (décision du mainteneur du 2026-12-12, par questionnaire : « Oui, comme l'app de référence » ; `001-socle-du-moteur-et-reglages/amendements/067-les-aides-d-essai-du-socle-de-la-facade-et-de-l-hote.md` point 7 ; décision du mainteneur du 2026-12-12, par questionnaire : « Resserrer à
   la seule durée » et « Corriger la phrase ») ; (6) l'option `self-test` de `t3dd_editor` et celle de
   `t3dd_controls` qu'elle allume (l'auto-essai de l'éditeur, ses modules `selftest` et
   `self_test_loop`, et les aides des composants qu'il lit), sous `cfg(feature = "self-test")` sans
   `debug_assertions`, parce que l'auto-essai se joue sur une construction `--release` en plein écran,
   comme la personne voit l'éditeur ; jamais dans le livré, l'option n'étant allumée que par la ligne de
-  commande de qui le lance, et la liste `tools/hors-livre.tsv` les nommant (`editeur.md`
-  amendement 21, validé par l'agent qui conduit le 2026-12-14). Toute autre exception se demande par un amendement qui dit pourquoi les
+  commande de qui le lance, et la liste `tools/hors-livre.tsv` les nommant (`009-editeur`, validé par l'agent qui conduit le 2026-12-14). Toute autre exception se demande par un amendement qui dit pourquoi les
   deux barrières ne peuvent pas tenir.
 
 ## Lints et format

@@ -92,13 +92,18 @@ pub(crate) enum PerfHintMessage {
 pub(crate) struct PerfHintSession {
     /// The sink.
     pub(crate) sink: Box<dyn PerfHintSink>,
+    /// The threads a session opens for, refilled at each opening: reserved at the start for
+    /// every worker place, so that an opening served by the attached participant at its wait,
+    /// during an image, allocates nothing.
+    threads: Vec<OsThreadId>,
 }
 
 impl PerfHintSession {
-    /// The empty session.
-    pub(crate) fn empty() -> Self {
+    /// The empty session, with room for the threads of `worker_places` places.
+    pub(crate) fn empty(worker_places: usize) -> Self {
         Self {
             sink: Box::new(NoPerfHint),
+            threads: Vec::with_capacity(worker_places),
         }
     }
 }
@@ -191,12 +196,14 @@ fn serve_session(shared: &Shared, session: &mut PerfHintSession) {
             // A session opens with its target: while the period is unknown (amendment 26
             // point 16 (h)), none; the first `set_target_frame_period` asks again.
             if period != 0 {
-                let threads: Vec<OsThreadId> = shared.slots[..shared.worker_places]
-                    .iter()
-                    .filter(|slot| slot.occupant() == Occupant::FrameWorker)
-                    .map(|slot| OsThreadId(slot.state.os_id.load(Ordering::Acquire)))
-                    .collect();
-                state = session.sink.open(&threads, period);
+                session.threads.clear();
+                session.threads.extend(
+                    shared.slots[..shared.worker_places]
+                        .iter()
+                        .filter(|slot| slot.occupant() == Occupant::FrameWorker)
+                        .map(|slot| OsThreadId(slot.state.os_id.load(Ordering::Acquire))),
+                );
+                state = session.sink.open(&session.threads, period);
             }
         } else if !wanted && state == PerfHintState::Active {
             // Said absent before the sink is called, as the setting asks: a panic of its
@@ -205,7 +212,12 @@ fn serve_session(shared: &Shared, session: &mut PerfHintSession) {
             shared
                 .perf_hint_state
                 .store(state.byte(), Ordering::Release);
-            session.sink.close();
+            // Out of its place while it closes: should its `close` panic, it falls, as an old
+            // sink replaced does, and the setting turned on again never opens a sink left in a
+            // state nobody knows. The empty sink holds no memory: nothing is allocated.
+            let mut closing = core::mem::replace(&mut session.sink, Box::new(NoPerfHint));
+            closing.close();
+            session.sink = closing;
         }
         shared
             .perf_hint_state

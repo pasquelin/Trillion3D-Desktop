@@ -49,7 +49,7 @@ struct Planned {
 }
 
 /// One key of a set of keys (`SettingsBuilder::declare_keys`), with the default its module
-/// gives it, if any (`docs/design/reglages.md`, amendment 20).
+/// gives it, if any (`001-socle-du-moteur-et-reglages/198-reglages-decision-020-validation.md`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeclaredKey {
     /// The key.
@@ -168,10 +168,10 @@ pub struct DeclIndex {
     directory: &'static [KnownModule],
     present: Vec<ModuleName>,
     /// The host the registry is built for: the defaults a value read from a text starts from
-    /// (`docs/design/reglages.md`, amendment 14, point 10).
+    /// (`001-socle-du-moteur-et-reglages/189-reglages-decision-014-validation.md`, point 10).
     host: Option<DefaultContext>,
     /// The deepest value a declared setting holds, in nested tables and lists: computed once,
-    /// as each set is declared, for the readers of the files (amendment 14, point 8).
+    /// as each set is declared, for the readers of the files (`001-socle-du-moteur-et-reglages/189-reglages-decision-014-validation.md`, point 8).
     value_depth: usize,
     /// The sets of keys, each with its keys in order and the defaults its modules give them:
     /// kept after the freeze, for the commands that describe and for a registry made again.
@@ -291,7 +291,12 @@ impl DeclIndex {
             let refused = IndexRefusal::BadName(setting.name);
             let field = FieldIndex(u16::try_from(rank).map_err(|_| refused)?);
             let Some(set_of_keys) = setting.keys else {
-                if !is_setting_name(setting.name) {
+                if !is_setting_name(setting.name)
+                    || !setting
+                        .renamed_from
+                        .iter()
+                        .all(|name| is_setting_name(name))
+                {
                     return Err(refused);
                 }
                 planned.push(Planned {
@@ -306,12 +311,17 @@ impl DeclIndex {
                 });
                 continue;
             };
-            let stars = setting
-                .name
-                .split('.')
-                .filter(|segment| *segment == "*")
-                .count();
-            if stars != 1 || !is_setting_name(&setting.name.replace('*', "key")) {
+            // The name and each former name of a setting per key: one `*`, a whole segment,
+            // which each key fills.
+            let per_key = |template: &str| {
+                template
+                    .split('.')
+                    .filter(|segment| *segment == "*")
+                    .count()
+                    == 1
+                    && is_setting_name(&template.replace('*', "key"))
+            };
+            if !per_key(setting.name) || !setting.renamed_from.iter().all(|name| per_key(name)) {
                 return Err(refused);
             }
             for (slot, declared) in self

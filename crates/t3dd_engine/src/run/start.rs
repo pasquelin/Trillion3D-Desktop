@@ -394,6 +394,9 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
     let wait_out = Arc::new(WaitOut::new());
     let journal_file = Arc::new(AtomicBool::new(socle.holds_journal_file()));
     let post_retry = Arc::new(AtomicU64::new(post_retry_ns(service.registry())));
+    let stop_limit = Arc::new(AtomicU64::new(
+        crate::stop::user_files_budget(service.registry()).0,
+    ));
     // The panics of the workers the facade reads, counted from here, before the waker of the
     // host is given: a panic from now on — a task of the measure of the propagation below
     // included — is read at the first cycle of the conductor.
@@ -423,6 +426,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         journal_file: Arc::clone(&journal_file),
         pressure: Arc::clone(pressure.out()),
         post_retry: Arc::clone(&post_retry),
+        stop_limit: Arc::clone(&stop_limit),
         energy,
         upkeep: Arc::clone(&upkeep),
         wait: WaitFollow::new(
@@ -586,6 +590,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         }),
         main,
         journal_file,
+        stop_limit,
         journal_closed_by: None,
         cause: ExitCause::Asked,
         run_said_a_panic: false,

@@ -27,6 +27,10 @@ impl Marks {
     /// Fixed (format): the bit above it that says the record is a gap: the records a ring
     /// lost, by level, in its five values.
     const GAP: u32 = 1 << 4;
+    /// Fixed (structure): the bit above it, in the ring of a writer only, that says the record is
+    /// the first its thread wrote after it went from one of its two rings to the other: it comes
+    /// after a record of the other of the same instant.
+    const CHANGES_RING: u32 = 1 << 5;
 
     /// The marks of a record of `level`.
     pub(crate) const fn of(level: JournalLevel) -> Self {
@@ -41,6 +45,21 @@ impl Marks {
     /// The same marks, saying the record is a gap.
     pub(crate) const fn as_gap(self) -> Self {
         Self(self.0 | Self::GAP)
+    }
+
+    /// The same marks, saying the thread of the record went to its other ring to write it.
+    pub(crate) const fn changing_ring(self) -> Self {
+        Self(self.0 | Self::CHANGES_RING)
+    }
+
+    /// Whether the thread of the record went to its other ring to write it.
+    pub(crate) const fn changes_ring(self) -> bool {
+        self.0 & Self::CHANGES_RING != 0
+    }
+
+    /// The marks the history keeps: without those that only order the rings.
+    pub(crate) const fn for_the_history(self) -> Self {
+        Self(self.0 & !Self::CHANGES_RING)
     }
 
     /// The level of the record.

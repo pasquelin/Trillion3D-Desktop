@@ -8,9 +8,9 @@
 //! A refusal of the expansion has no error code, so an example that does not compile proves
 //! its refusal only beside a twin that compiles: `twins_compile` holds, in a module named
 //! after each refused example, the same text with its one defect removed. A refusal at
-//! compile time by a constant is `E0080`; a type that is not `Copy`, `E0277`; a capability
-//! that does not exist, `E0599`: those have their twin too. The texts of the refusals are
-//! proven by the tests of `t3dd_command_macros` (`src/set/tests.rs`).
+//! compile time by a constant is `E0080`; a type that is not `Copy`, or not the one asked,
+//! `E0277`; a capability that does not exist, `E0599`: those have their twin too. The texts of
+//! the refusals are proven by the tests of `t3dd_command_macros` (`src/set/tests.rs`).
 
 /// The twins of the examples refused below, each in a module named after it: the same text,
 /// its one defect removed. They compile.
@@ -358,6 +358,39 @@
 ///         /// What `demo.count.set` would change.
 ///         #[plan]
 ///         fn count_plan(_args: CountArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+///             Ok(Plan::default())
+///         }
+///     }
+/// }
+///
+/// mod plan_arguments_of_another_type_refused {
+///     #[t3dd_command::command_set(module = "demo")]
+///     pub mod demo {
+///         use t3dd_command::{CommandError, ControlCtx, NoResult, ObserveCtx, Plan};
+///
+///         #[t3dd_command::command_args]
+///         #[reflect(name = "demo.count_args", default)]
+///         #[derive(Clone, Default)]
+///         pub struct CountArgs {
+///             pub count: u32,
+///         }
+///
+///         #[t3dd_command::command_args]
+///         #[reflect(name = "demo.other_args", default)]
+///         #[derive(Clone, Default)]
+///         pub struct OtherArgs {
+///             pub other: u32,
+///         }
+///
+///         /// Count in the demo.
+///         #[command(name = "demo.count.set", effect = control, example(args = "{}"))]
+///         fn count(_args: &CountArgs, _ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+///             Ok(NoResult::default())
+///         }
+///
+///         /// What `demo.count.set` would change.
+///         #[plan]
+///         fn count_plan(_args: &CountArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
 ///             Ok(Plan::default())
 ///         }
 ///     }
@@ -1667,6 +1700,43 @@ mod plan_arguments_by_value_not_copy_refused {
     //!     /// What `demo.count.set` would change.
     //!     #[plan]
     //!     fn count_plan(_args: CountArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+    //!         Ok(Plan::default())
+    //!     }
+    //! }
+    //! ```
+}
+
+mod plan_arguments_of_another_type_refused {
+    //! A plan whose arguments are another type than those of its command:
+    //!
+    //! ```compile_fail,E0277
+    //! #[t3dd_command::command_set(module = "demo")]
+    //! pub mod demo {
+    //!     use t3dd_command::{CommandError, ControlCtx, NoResult, ObserveCtx, Plan};
+    //!
+    //!     #[t3dd_command::command_args]
+    //!     #[reflect(name = "demo.count_args", default)]
+    //!     #[derive(Clone, Default)]
+    //!     pub struct CountArgs {
+    //!         pub count: u32,
+    //!     }
+    //!
+    //!     #[t3dd_command::command_args]
+    //!     #[reflect(name = "demo.other_args", default)]
+    //!     #[derive(Clone, Default)]
+    //!     pub struct OtherArgs {
+    //!         pub other: u32,
+    //!     }
+    //!
+    //!     /// Count in the demo.
+    //!     #[command(name = "demo.count.set", effect = control, example(args = "{}"))]
+    //!     fn count(_args: &CountArgs, _ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    //!         Ok(NoResult::default())
+    //!     }
+    //!
+    //!     /// What `demo.count.set` would change.
+    //!     #[plan]
+    //!     fn count_plan(_args: &OtherArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
     //!         Ok(Plan::default())
     //!     }
     //! }

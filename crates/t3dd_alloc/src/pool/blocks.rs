@@ -204,7 +204,9 @@ impl<T> BlockStore<T> {
     }
 
     /// Makes room for one more value: takes a given-back block again, or appends a new one
-    /// under the ceiling. Says whether it made room. Allocates, and is counted by the pool.
+    /// under the ceiling. Says whether it made room. Allocates, and is counted by the pool. A
+    /// block on the stack of the blocks given back always has room: one of retired slots
+    /// only is never put there.
     pub(super) fn grow(&mut self, max_blocks: u32, account: MemoryAccount) -> bool {
         while let Some(index) = self.given_back.pop() {
             if self.take_back(index, account) {
@@ -219,7 +221,8 @@ impl<T> BlockStore<T> {
     }
 
     /// Takes the given-back block `index` again, its slots rebuilt from their
-    /// generations; says whether it has room (a block of retired slots only has none).
+    /// generations; says whether it did. It has room: a block of retired slots only is never
+    /// on the stack.
     fn take_back(&mut self, index: u32, account: MemoryAccount) -> bool {
         let at = usize::try_from(index).unwrap_or(usize::MAX);
         let (generations_bytes, block_bytes) = (self.generations_bytes(), self.block_bytes());
@@ -229,16 +232,12 @@ impl<T> BlockStore<T> {
         let Block::GivenBack { generations } = entry else {
             return false;
         };
-        let held = Self::held_from(generations);
-        let has_room = matches!(held, Block::Held { free, .. } if free > 0);
-        *entry = held;
+        *entry = Self::held_from(generations);
         self.held += 1;
         account.block_resized(generations_bytes, block_bytes);
-        if has_room {
-            // Room is reserved for every block: this push never allocates.
-            self.with_room.push(index);
-        }
-        has_room
+        // Room is reserved for every block: this push never allocates.
+        self.with_room.push(index);
+        true
     }
 
     /// A held block rebuilt from the generations of its slots, in one pass: each free slot
@@ -274,7 +273,10 @@ impl<T> BlockStore<T> {
         u64::from(self.held) * u64::from(self.slots_per_block)
     }
 
-    /// Gives back every held block with no value; returns the bytes given back.
+    /// Gives back every held block with no value; returns the bytes given back. A block whose
+    /// slots are all retired never serves again: it is given back for good, never on the stack
+    /// of the blocks to take again, so that no growth nor `take_back_all` makes it again for
+    /// nothing.
     pub(super) fn release_free_blocks(&mut self, account: MemoryAccount) -> usize {
         let mut given = 0;
         let slots_per_block = self.slots_per_block;
@@ -292,10 +294,11 @@ impl<T> BlockStore<T> {
             if *free + *retired != slots_per_block {
                 continue;
             }
+            let spent = *retired == slots_per_block;
             let generations: Box<[u32]> = slots.iter().map(Slot::generation).collect();
             *block = Block::GivenBack { generations };
             self.held -= 1;
-            if let Ok(index) = u32::try_from(at) {
+            if !spent && let Ok(index) = u32::try_from(at) {
                 self.given_back.push(index);
             }
             given += 1;

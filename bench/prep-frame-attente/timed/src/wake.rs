@@ -32,7 +32,7 @@ enum Mechanism {
     Channel,
     /// B3: a `Mutex<bool>` and a `Condvar`, waited on with no deadline.
     Condvar,
-    /// B1F: B1 on a flag (`frame.md` amendment 32 point 3): the waker sets an `AtomicBool`
+    /// B1F: B1 on a flag (`002-boucle-d-image` A32.3): the waker sets an `AtomicBool`
     /// (`SeqCst`) then calls `Thread::unpark`; the conductor takes the flag just before it parks
     /// and at each return of `park`, and counts a wake only with the flag up — a return without
     /// it counted in `spurious_returns` and followed by a new `park`.
@@ -472,7 +472,7 @@ fn latencies_read(mechanism: Mechanism, awake: bool) -> bool {
 /// The quantile read of each round's latencies: its p99.
 const ROUND_QUANTILE: f64 = bench_runner::P99;
 
-/// The p99 of the latencies of each round (`frame.md` amendment 32 point 3, the entry of the
+/// The p99 of the latencies of each round (`002-boucle-d-image` A32.3, the entry of the
 /// rule of the latency of B1F against B1): each round's latencies sorted apart, its p99 decided by
 /// the hundred or so highest of its 10^4 at the default; published in the order of the rounds, so
 /// that a drift from one to the next shows; then their median and interquartile range, the two

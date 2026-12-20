@@ -598,7 +598,7 @@ fn every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
     let manifest = text_of(&manifest);
     let takes_federation = asks_federation_of_the_facade(&manifest);
-    // The same for the option `rollback` of the world (docs/design/ecs.md amendment 82).
+    // The same for the option `rollback` of the world (`004-monde-entites-et-composants` 82.1).
     let takes_rollback = asks_rollback_of_the_world(&manifest);
     for (left, why) in crate::engine_settings::LEFT_OUT {
         let still = declared.iter().any(|(_, set)| set.as_deref() == Some(left));
@@ -760,7 +760,7 @@ const TEST_MODULES: [&str; 2] = ["#[cfg(test)]\nmod ", "#[cfg(all(test"];
 
 /// The texts that go to the terminal or to the journal of the events by a name a function gives
 /// them, never to the window, each with where it goes.
-const TEXTS_NOT_SHOWN: [(&str, &str); 20] = [
+const TEXTS_NOT_SHOWN: [(&str, &str); 21] = [
     (
         "trillion3d-editor-recent-projects 1",
         "a file: the first line of the file of the projects opened, what it is and its version",
@@ -834,6 +834,10 @@ const TEXTS_NOT_SHOWN: [(&str, &str); 20] = [
     (
         "Metal 4",
         "the terminal: the path of Metal of the last line of a measured run",
+    ),
+    (
+        "closed without waiting for it",
+        "the terminal and the journal: a saving not written as the editor closes",
     ),
 ];
 

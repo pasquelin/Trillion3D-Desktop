@@ -8,7 +8,7 @@
 //! walk is a loop over an explicit stack, never a recursion: a value nested without end
 //! cannot exhaust the stack of a thread.
 
-use crate::format::error::ParseProblem;
+use crate::format::error::{ParseProblem, SceneError};
 use crate::format::syntax::events::{KeyPath, Piece, PieceSink, SyntaxEvent};
 use crate::format::syntax::scalars::{
     write_bool, write_date_time, write_f64, write_i64, write_key, write_text,
@@ -128,8 +128,9 @@ pub(crate) struct ValueTree {
     pub(crate) text: String,
     /// The ranges of the comments, in the buffer.
     pub(crate) comments: Vec<(u32, u32)>,
-    /// Whether each comment came inside a value: it lies before the end of that value.
-    comment_inner: Vec<bool>,
+    /// Where each comment that came inside a value starts in the file: it lies before the end of
+    /// that value. `NONE` for any other.
+    inner_starts: Vec<u32>,
     /// Whether a step made, or renamed, a field to the name of a field set aside: refused,
     /// the step fails.
     #[cfg(feature = "engine")]
@@ -142,7 +143,25 @@ pub(crate) struct ValueTree {
     /// The pairs of nodes a copy of a value walks, kept from one copy to the next.
     #[cfg(feature = "engine")]
     copies: Vec<(u32, u32)>,
+    /// What the steps of an object changed, given back when one fails.
+    #[cfg(feature = "engine")]
+    saved: SavedNodes,
     build: Build,
+}
+
+/// The tree before the steps of an object, as what they changed since: an object costs its own
+/// nodes, never those of the objects beside it. Its room is kept from one to the next.
+#[cfg(feature = "engine")]
+#[derive(Debug, Default)]
+struct SavedNodes {
+    /// Whether the changes are noted.
+    noting: bool,
+    /// The counts of nodes and of comments before.
+    nodes: usize,
+    comments: usize,
+    /// Each node of before about to change, as it was: the first note of a node is the one of
+    /// before.
+    changed: Vec<(u32, Node)>,
 }
 
 /// The state of the builder.
@@ -159,6 +178,9 @@ struct Build {
     /// The comments that wait for the next node, by their index in the list of comments: on
     /// their own lines, or ending a line whose element already has one.
     pending: Vec<u32>,
+    /// How many of them, the first ones, came inside the last value or at the end of its line:
+    /// they go to the next field, or stay to that of the value when its table has none after.
+    pending_held: usize,
     /// Where the first of those comments outside any value starts: where the next node
     /// starts. A comment inside a value never moves it before the end of that value.
     pending_start: Option<u32>,
@@ -184,10 +206,11 @@ impl ValueTree {
         self.nodes.clear();
         self.text.clear();
         self.comments.clear();
-        self.comment_inner.clear();
+        self.inner_starts.clear();
         #[cfg(feature = "engine")]
         {
             self.aside_name_taken = false;
+            self.forget_saved();
         }
         self.nodes.push(Node::new(NodeKind::Table, (0, 0)));
         if let Some(root) = self.nodes.first_mut() {
@@ -198,6 +221,7 @@ impl ValueTree {
         self.build.stack.clear();
         self.build.entry = NONE;
         self.build.pending.clear();
+        self.build.pending_held = 0;
         self.build.pending_start = None;
         self.build.reopen = false;
         self.build.last_done = NONE;
@@ -210,7 +234,12 @@ impl ValueTree {
     }
 
     fn node_mut(&mut self, id: u32) -> Option<&mut Node> {
-        self.nodes.get_mut(id as usize)
+        let node = self.nodes.get_mut(id as usize)?;
+        #[cfg(feature = "engine")]
+        if self.saved.noting && (id as usize) < self.saved.nodes {
+            self.saved.changed.push((id, *node));
+        }
+        Some(node)
     }
 
     /// The kind of `id`; `Unset` for no node.
@@ -256,13 +285,41 @@ impl ValueTree {
         &self.build.pending
     }
 
-    /// Whether the comment at `index` came inside a value.
-    #[cfg(feature = "engine")]
-    pub(crate) fn comment_is_inner(&self, index: u32) -> bool {
-        self.comment_inner
+    /// Gives `visit` the node `id`, then, in the order of the file, each node of the tables a header
+    /// line or a dotted key opened under it: those whose comments lie outside any value, and go to
+    /// `id` once it is written as one value. `nodes`: the buffer of the walk.
+    pub(crate) fn each_opened(&self, id: u32, nodes: &mut Vec<u32>, visit: &mut dyn FnMut(u32)) {
+        nodes.clear();
+        let mut next = Some(id);
+        while let Some(id) = next {
+            visit(id);
+            // A table a header line or a dotted key opened, a list of `[[…]]` tables.
+            let opened = self.node(id).is_some_and(|found| match found.kind {
+                NodeKind::Table => {
+                    found.flags & flag::INLINE == 0 || found.flags & flag::DOTTED != 0
+                }
+                NodeKind::List => found.flags & flag::TABLE_ARRAY != 0,
+                _ => false,
+            });
+            if opened {
+                // In the order of the table: pushed, then turned.
+                let from = nodes.len();
+                nodes.extend(self.children(id));
+                if let Some(added) = nodes.get_mut(from..) {
+                    added.reverse();
+                }
+            }
+            next = nodes.pop();
+        }
+    }
+
+    /// Where the comment at `index` starts in the file when it came inside a value; `NONE`
+    /// otherwise.
+    pub(crate) fn inner_start(&self, index: u32) -> u32 {
+        self.inner_starts
             .get(index as usize)
             .copied()
-            .unwrap_or(false)
+            .unwrap_or(NONE)
     }
 
     /// The text of the comment at `index` of the list.
@@ -293,6 +350,41 @@ impl ValueTree {
                 node.flags & flag::SET_ASIDE == 0 && self.range(node.key) == key
             })
         })
+    }
+
+    /// Keeps the nodes as they are, before steps that may change any of them: `restore`
+    /// gives them back, `forget_saved` lets the steps stand. The text only grows, so the ranges
+    /// they hold stay valid.
+    #[cfg(feature = "engine")]
+    pub(crate) fn save(&mut self) {
+        self.saved.changed.clear();
+        self.saved.nodes = self.nodes.len();
+        self.saved.comments = self.comments.len();
+        self.saved.noting = true;
+    }
+
+    /// Lets what changed since `save` stand.
+    #[cfg(feature = "engine")]
+    pub(crate) fn forget_saved(&mut self) {
+        self.saved.changed.clear();
+        self.saved.noting = false;
+    }
+
+    /// Gives back the nodes `save` kept: what the steps since changed, added or moved is
+    /// undone.
+    #[cfg(feature = "engine")]
+    pub(crate) fn restore(&mut self) {
+        self.nodes.truncate(self.saved.nodes);
+        // The last change first: the oldest note of a node, the one of before, stays.
+        for (id, before) in self.saved.changed.drain(..).rev() {
+            if let Some(node) = self.nodes.get_mut(id as usize) {
+                *node = before;
+            }
+        }
+        self.saved.noting = false;
+        self.comments.truncate(self.saved.comments);
+        self.inner_starts.truncate(self.saved.comments);
+        self.aside_name_taken = false;
     }
 
     /// Whether `id` is a field a migration set aside.
@@ -364,11 +456,9 @@ impl ValueTree {
     pub(crate) fn rescue_aside(&mut self, id: u32, root: u32, leaving: u32) {
         let mut pairs = core::mem::take(&mut self.copies);
         pairs.clear();
-        let mut child = self.node(id).map_or(NONE, |node| node.first);
-        while child != NONE {
-            pairs.push((id, child));
-            child = self.node(child).map_or(NONE, |node| node.next);
-        }
+        self.push_children_reversed(id, &mut pairs);
+        // Depth first, each table's children in their order: the fields moved keep the order
+        // they are read in.
         while let Some((parent, node)) = pairs.pop() {
             if self.is_set_aside(node) {
                 // A name the block already holds, as a field or set aside: two fields would
@@ -384,13 +474,24 @@ impl ValueTree {
                 self.append(root, node);
                 continue;
             }
-            let mut child = self.node(node).map_or(NONE, |found| found.first);
-            while child != NONE {
-                pairs.push((node, child));
-                child = self.node(child).map_or(NONE, |found| found.next);
-            }
+            self.push_children_reversed(node, &mut pairs);
         }
         self.copies = pairs;
+    }
+
+    /// Pushes onto `pairs` each child of `parent` with it, the last first: popped, they come
+    /// in their order.
+    #[cfg(feature = "engine")]
+    fn push_children_reversed(&self, parent: u32, pairs: &mut Vec<(u32, u32)>) {
+        let from = pairs.len();
+        let mut child = self.node(parent).map_or(NONE, |node| node.first);
+        while child != NONE {
+            pairs.push((parent, child));
+            child = self.node(child).map_or(NONE, |node| node.next);
+        }
+        if let Some(pushed) = pairs.get_mut(from..) {
+            pushed.reverse();
+        }
     }
 
     /// Links the node `id`, out of any table, at the end of `parent`.
@@ -465,9 +566,11 @@ impl ValueTree {
         }
     }
 
-    /// Copies the value of `source` into `target`, which takes its kind and a copy of its
-    /// children; a loop over a stack of pairs, never a recursion. A text is shared, not
-    /// copied: the buffer only grows until the tree is cleared, so its range stays valid.
+    /// Copies the value of `source` into `target`, which takes its kind, the marks of its
+    /// form (inline, opened by a header, a list of `[[…]]` tables) and a copy of its children;
+    /// a loop over a stack of pairs, never a recursion. A text is shared, not copied: the
+    /// buffer only grows until the tree is cleared, so its range stays valid. The copy lies
+    /// beside its source, under the same table: the same form holds there.
     #[cfg(feature = "engine")]
     pub(crate) fn copy_into(&mut self, source: u32, target: u32) {
         let mut pairs = core::mem::take(&mut self.copies);
@@ -475,9 +578,10 @@ impl ValueTree {
         pairs.push((source, target));
         while let Some((from, to)) = pairs.pop() {
             let kind = self.kind(from);
+            let form = self.node(from).map_or(0, |node| node.flags) & !flag::SET_ASIDE;
             if let Some(node) = self.node_mut(to) {
                 node.kind = kind;
-                node.flags = flag::DEFINED;
+                node.flags = form | flag::DEFINED;
             }
             let mut child = self.node(from).map_or(NONE, |node| node.first);
             while child != NONE {
@@ -529,6 +633,7 @@ impl ValueTree {
         self.build.slot = None;
         self.build.stack.clear();
         self.build.pending.clear();
+        self.build.pending_held = 0;
         self.build.pending_start = None;
         self.build.reopen = false;
         self.build.last_done = table;
@@ -569,51 +674,82 @@ impl ValueTree {
     }
 
     /// Gives the comments waiting to `id`, which starts at `start`, or at the first of them
-    /// outside a value. Their indices made one range: copied to the end of the list when a
-    /// comment given elsewhere lies between them (the texts stay where they are).
+    /// outside a value.
     fn attach_pending(&mut self, id: u32, start: usize) {
-        let mut node_start = to_u32(start);
-        let mut leading = (0, 0);
-        if let (Some(&first), Some(&last)) = (self.build.pending.first(), self.build.pending.last())
-        {
-            let count = to_u32(self.build.pending.len());
-            if last - first + 1 == count {
-                leading = (first, last + 1);
-            } else {
-                let at = to_u32(self.comments.len());
-                for index in 0..self.build.pending.len() {
-                    let range = self
-                        .build
-                        .pending
-                        .get(index)
-                        .and_then(|&comment| self.comments.get(comment as usize))
-                        .copied()
-                        .unwrap_or_default();
-                    let inner = self
-                        .build
-                        .pending
-                        .get(index)
-                        .and_then(|&comment| self.comment_inner.get(comment as usize))
-                        .copied()
-                        .unwrap_or(false);
-                    self.comments.push(range);
-                    self.comment_inner.push(inner);
-                }
-                leading = (at, at + count);
-            }
-            node_start = self.build.pending_start.unwrap_or(node_start);
-        }
-        self.build.pending.clear();
+        let mut pending = core::mem::take(&mut self.build.pending);
+        let leading = self.one_range((0, 0), &pending);
+        let start = self.build.pending_start.unwrap_or(to_u32(start));
+        pending.clear();
+        self.build.pending = pending;
+        self.build.pending_held = 0;
         self.build.pending_start = None;
         if let Some(node) = self.node_mut(id) {
-            node.start = node_start;
+            node.start = start;
             node.leading = leading;
         }
+    }
+
+    /// The table being read ends, with the text or at a header: the comments inside its last
+    /// value stay to the field of that value, on the lines before it.
+    pub(crate) fn end_table(&mut self) {
+        let held = core::mem::take(&mut self.build.pending_held);
+        if held == 0 {
+            return;
+        }
+        let mut pending = core::mem::take(&mut self.build.pending);
+        if self.lead_with(
+            self.build.last_done,
+            pending.get(..held).unwrap_or_default(),
+        ) {
+            pending.drain(..held);
+        }
+        self.build.pending = pending;
+    }
+
+    /// Adds the comments `added` to those on the lines before `id`; whether there is such a node.
+    fn lead_with(&mut self, id: u32, added: &[u32]) -> bool {
+        let Some(before) = self.node(id).map(|node| node.leading) else {
+            return false;
+        };
+        let leading = self.one_range(before, added);
+        if let Some(node) = self.node_mut(id) {
+            node.leading = leading;
+        }
+        true
+    }
+
+    /// The comments of the range `before` then those `added`, as one range of the list: copied
+    /// to its end when others lie between them (the texts stay where they are).
+    fn one_range(&mut self, before: (u32, u32), added: &[u32]) -> (u32, u32) {
+        let (Some(&first), Some(&last)) = (added.first(), added.last()) else {
+            return before;
+        };
+        let alone = before.0 == before.1;
+        if to_u32(added.len()) == last - first + 1 && (alone || before.1 == first) {
+            return (if alone { first } else { before.0 }, last + 1);
+        }
+        let start = to_u32(self.comments.len());
+        for index in before.0..before.1 {
+            self.copy_comment(index);
+        }
+        for &index in added {
+            self.copy_comment(index);
+        }
+        (start, to_u32(self.comments.len()))
+    }
+
+    /// Adds the comment `index` again at the end of the list.
+    fn copy_comment(&mut self, index: u32) {
+        let range = self.comments.get(index as usize).copied();
+        let inner = self.inner_starts.get(index as usize).copied();
+        self.comments.push(range.unwrap_or_default());
+        self.inner_starts.push(inner.unwrap_or(NONE));
     }
 
     fn header(&mut self, path: KeyPath<'_>, array: bool, start: usize, end: usize) {
         self.build.stack.clear();
         self.build.slot = None;
+        self.end_table();
         let Some(last_index) = path.len().checked_sub(1) else {
             self.fail(start, ParseProblem::Syntax);
             return;
@@ -817,30 +953,41 @@ impl ValueTree {
     }
 
     /// A comment: at the end of a line, to the element of that line — inside a value, the
-    /// field being read — when it has none yet; on its own line, or the second of an element,
-    /// to the next node, on the lines before it.
+    /// field being read — when it has none yet; the one after a value takes the place of one
+    /// inside it, which goes on the lines before the field. On its own line, or the second inside
+    /// a value, to the next node, on the lines before it; but one inside the last value of a
+    /// table stays to the field of that value (`end_table`).
     fn on_comment(&mut self, text: &str, start: usize, own_line: bool) {
         let range = self.store(text);
         let index = to_u32(self.comments.len());
         self.comments.push(range);
         let in_value = !self.build.stack.is_empty();
-        self.comment_inner.push(in_value);
+        self.inner_starts
+            .push(if in_value { to_u32(start) } else { NONE });
         let owner = if in_value {
             self.build.entry
         } else {
             self.build.last_done
         };
+        let before = self.node(owner).map(|node| node.trailing);
         if !own_line
-            && let Some(node) = self.node_mut(owner)
-            && node.trailing == NONE
+            && let Some(before) = before
+            && (before == NONE || !in_value && self.inner_start(before) != NONE)
         {
-            node.trailing = index;
+            if before != NONE {
+                self.lead_with(owner, &[before]);
+            }
+            if let Some(node) = self.node_mut(owner) {
+                node.trailing = index;
+            }
             return;
         }
-        if !in_value && self.build.pending_start.is_none() {
+        self.build.pending.push(index);
+        if in_value {
+            self.build.pending_held = self.build.pending.len();
+        } else if self.build.pending_start.is_none() {
             self.build.pending_start = Some(to_u32(start));
         }
-        self.build.pending.push(index);
     }
 
     // ---- canonical text ----
@@ -1060,8 +1207,17 @@ pub(crate) fn stored(buffer: &mut String, text: &str) -> (u32, u32) {
     (start, to_u32(buffer.len()))
 }
 
+/// Refuses a text of `length` bytes when its offsets do not hold on 32 bits: 4 GiB or more
+/// (`scene.file_too_large`). Each entry that reads a text calls it first.
+pub(crate) fn check_text_length(length: usize) -> Result<(), SceneError> {
+    match u32::try_from(length) {
+        Ok(_) => Ok(()),
+        Err(_) => Err(SceneError::FileTooLarge),
+    }
+}
+
 /// An offset or a count of the tree as 32 bits: the reader refuses a text of 4 GiB or more
-/// before building (`scene.file_too_large`), so nothing here reaches it.
+/// before building (`scene.file_too_large`, `check_text_length`), so nothing here reaches it.
 pub(crate) fn to_u32(value: usize) -> u32 {
     t3dd_base::saturated_u32(value)
 }
@@ -1070,4 +1226,83 @@ pub(crate) fn to_u32(value: usize) -> u32 {
 #[cfg(feature = "engine")]
 pub(crate) fn slice<T>(list: &[T], (start, end): (u32, u32)) -> &[T] {
     list.get(start as usize..end as usize).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(feature = "engine")]
+    #[test]
+    fn the_steps_undone_cost_what_they_changed() {
+        let mut tree = ValueTree::new();
+        let mut last = ROOT;
+        for rank in 0..1000 {
+            last = tree.add_keyed(ROOT, &format!("table{rank}"), NodeKind::Table);
+        }
+        tree.add_keyed(last, "field", NodeKind::Table);
+        let before = format!("{:?}", tree.nodes);
+        tree.save();
+        tree.add_keyed(last, "added", NodeKind::Table);
+        tree.set_key(last, (0, 0));
+        let notes = tree.saved.changed.len();
+        assert!(notes < 10, "{notes} notes");
+        tree.restore();
+        assert_eq!(format!("{:?}", tree.nodes), before);
+        tree.set_key(ROOT, (0, 0));
+        assert!(tree.saved.changed.is_empty(), "nothing noted once undone");
+        // The steps stand: nothing is noted any more.
+        tree.save();
+        tree.set_key(last, (0, 0));
+        tree.forget_saved();
+        tree.set_key(last, (0, 0));
+        assert!(tree.saved.changed.is_empty());
+        assert_ne!(format!("{:?}", tree.nodes), before);
+    }
+
+    #[cfg(feature = "engine")]
+    #[test]
+    fn fields_set_aside_and_rescued_keep_their_order() {
+        let mut tree = ValueTree::new();
+        let table = tree.add_keyed(ROOT, "info", NodeKind::Table);
+        for name in ["first", "second", "third"] {
+            let field = tree.add_keyed(table, name, NodeKind::Unset);
+            tree.set_field_aside(field);
+        }
+        tree.rescue_aside(table, ROOT, NONE);
+        let names: Vec<&str> = tree
+            .children(ROOT)
+            .filter(|&child| tree.is_set_aside(child))
+            .map(|child| tree.key(child))
+            .collect();
+        assert_eq!(names, ["first", "second", "third"]);
+    }
+
+    #[cfg(feature = "engine")]
+    #[test]
+    fn a_copy_keeps_the_form_of_its_source() {
+        let mut tree = ValueTree::new();
+        let inline = tree.add_keyed(ROOT, "shape", NodeKind::Table);
+        let list = tree.add_keyed(ROOT, "parts", NodeKind::List);
+        for (id, form) in [(inline, flag::INLINE), (list, flag::TABLE_ARRAY)] {
+            if let Some(node) = tree.node_mut(id) {
+                node.flags = flag::DEFINED | form;
+            }
+            let copy = tree.add_keyed(ROOT, "copy", NodeKind::Unset);
+            tree.copy_into(id, copy);
+            let flags = tree.node(copy).map_or(0, |node| node.flags);
+            assert_eq!(flags, flag::DEFINED | form, "the form of its source");
+        }
+    }
+
+    #[test]
+    fn a_text_whose_offsets_pass_32_bits_is_refused() {
+        assert!(check_text_length(u32::MAX as usize).is_ok());
+        if let Ok(past) = usize::try_from(u64::from(u32::MAX) + 1) {
+            assert!(matches!(
+                check_text_length(past),
+                Err(SceneError::FileTooLarge)
+            ));
+        }
+    }
 }

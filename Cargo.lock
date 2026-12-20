@@ -4049,6 +4049,7 @@ dependencies = [
  "t3dd_topology",
  "toml_parser",
  "toml_writer",
+ "unicode-normalization",
  "zmij",
 ]
 

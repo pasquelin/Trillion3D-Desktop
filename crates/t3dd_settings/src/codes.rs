@@ -103,10 +103,10 @@ pub mod warnings {
 
     t3dd_base::error_codes! {
         /// The value is posed, but a stronger position wins, or another setting of its set
-        /// whose value acts in its place (`docs/design/reglages.md`, amendment 45).
+        /// whose value acts in its place (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`).
         pub MASKED = "setting.masked";
         /// The value written acts in place of the value of another setting of its set, which
-        /// keeps its value but no longer acts (`docs/design/reglages.md`, amendment 45).
+        /// keeps its value but no longer acts (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`).
         pub OUTWEIGHS = "setting.outweighs";
         /// The value was brought within a limit of the device.
         pub CLAMPED = "setting.clamped";
@@ -155,7 +155,7 @@ pub const OUT_OF_BOUNDS_HINT: &str = "give each setting a value within its bound
 
 /// What a host without the source for all the projects says of it, with
 /// [`ALL_PROJECTS_ABSENT`], wherever a command, a swap or the freeze refuses it: the one reason
-/// that holds, its profile named when it is that (`docs/design/reglages.md`, amendment 26,
+/// that holds, its profile named when it is that (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`,
 /// point 8). A host of a profile that reads the file has no such source only when
 /// `setting.all_projects_file` is empty, its one other value refused by its check.
 pub(crate) fn all_projects_absent_text(profile: t3dd_base::HostProfile) -> String {

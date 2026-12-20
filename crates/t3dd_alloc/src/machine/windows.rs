@@ -2,12 +2,13 @@
 //! cache line through the identification instruction on x86-64. Designed, not measured:
 //! the CI runs them.
 //!
-//! Two facts have no safe reading: the limit of a job object holding the process (read
-//! only through calls that are `unsafe`), so the allowed memory is the physical memory and
-//! the facts say so; and the cache line on ARM, which is then absent, its reason said.
+//! Two facts have no safe reading: the limits of a job object holding the process, on its memory
+//! and on its processor time (read only through calls that are `unsafe`), so the allowed memory
+//! is the physical memory, no quota is known, and the facts say so; and the cache line on ARM,
+//! which is then absent, its reason said.
 
 use super::common_reads::SystemMemory;
-pub(super) use super::common_reads::{read_page_bytes, read_total_bytes};
+pub(super) use super::common_reads::{READS_TOTAL, read_page_bytes, read_total_bytes};
 use super::{FactOrigin, ProbeReading};
 use crate::pressure::PressureThresholds;
 
@@ -21,12 +22,13 @@ pub(super) fn read_cache_line_bytes() -> Result<u32, &'static str> {
     Err("no safe reading of the cache line on this processor under Windows")
 }
 
-/// The physical memory: the limit of a job object cannot be read without `unsafe`.
+/// The physical memory: the limits of a job object cannot be read without `unsafe`. The reason
+/// names the limit of the processor time too, so that one record of the journal says both.
 pub(super) fn read_allowed_bytes(total_bytes: u64) -> (u64, FactOrigin) {
     (
         total_bytes,
-        FactOrigin::Fallback {
-            reason: "the limit of a job object has no safe reading: the physical memory is taken",
+        FactOrigin::NoReading {
+            reason: "no safe reading of the memory and processor limits of a job object: the whole machine is taken",
         },
     )
 }

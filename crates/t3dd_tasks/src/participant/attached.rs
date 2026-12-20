@@ -49,15 +49,22 @@ pub enum AttachedRole {
     Participant(&'static str),
 }
 
-/// The place of an attached thread that runs tasks: the affinity of a node or of a task of
-/// fixed payload bound to it.
+/// The place of an attached thread that runs tasks, and the number of its attachment: the
+/// affinity of a node or of a task of fixed payload bound to it. A thread attached later to the
+/// same place has another number: what is bound to the one that left never reaches it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct AttachedId(pub(crate) usize);
+pub struct AttachedId {
+    /// Its place among the participants.
+    pub(crate) place: usize,
+    /// The number of its attachment (`Shared::attachments`), never 0: an `Option` of it takes
+    /// no more room.
+    pub(crate) attachment: NonZeroU64,
+}
 
 impl AttachedId {
     /// Its place among the participants.
     pub fn participant(self) -> ParticipantIndex {
-        ParticipantIndex(self.0)
+        ParticipantIndex(self.place)
     }
 }
 
@@ -94,6 +101,8 @@ pub struct AttachedThread {
     role: AttachedRole,
     /// Its place of participant (`Main`, `Participant`).
     place: Option<usize>,
+    /// The number of its attachment to that place (`Shared::attachments`); 0 without a place.
+    attachment: u64,
     /// Its place in the list of threads.
     thread_place: usize,
     /// Its listing is given back when it is dropped: all but the thread of the timekeeper, which
@@ -145,7 +154,7 @@ pub(crate) fn attach(
 
 /// Attaches the calling thread, the main thread of the process, in the role `Main` at the class
 /// `class`, posed and read back (`TaskOpener::attach_main`): the loop of the system's events of
-/// the module `window` (`presentation.md` amendment 22), whose class is its own setting.
+/// the module `window` (`011-affichage-a-l-ecran-et-latence/amendements/022-ce-que-le-code-de-fenetre-l1-a-demande-et-que-le-design.md`), whose class is its own setting.
 pub(crate) fn attach_main(
     shared: &Arc<Shared>,
     class: ThreadClass,
@@ -270,7 +279,7 @@ enum ClassAtAttach {
 
 /// Gives the thread of the timekeeper, already listed at `thread_place` with its class, the
 /// place of participant kept for it, out of the count of `task.attached_participants_max`, its
-/// arena and its inbox, so that it runs what is due itself (`ordonnanceur.md` amendment 38).
+/// arena and its inbox, so that it runs what is due itself (`005-ordonnanceur-de-taches/amendements/038-le-gardien-du-temps-sur-un-fil-a-lui.md`).
 /// Its listing stays its own: given back by the thread as it ends, a place refused included.
 /// Refused `task.stopping` once the stop is written: its place taken, a barrier, then the stop
 /// read — the stop writes the stop, a barrier, then waits for the thread — so a stop never
@@ -339,6 +348,7 @@ fn attach_enlisted(
         shared: Arc::clone(shared),
         role,
         place: None,
+        attachment: 0,
         thread_place,
         owns_listing,
         arena: None,
@@ -381,6 +391,10 @@ fn attach_enlisted(
         .ok()
         .and_then(NonZeroUsize::new)
         .unwrap_or(NonZeroUsize::MIN);
+    // Its number before its inbox: a poster that finds the inbox reads the number of the thread
+    // the inbox belongs to.
+    let attachment = shared.attachments.fetch_add(1, Ordering::AcqRel) + 1;
+    slot.attachment.store(attachment, Ordering::Release);
     // Both are written whatever a stale waker or poster reads at the same moment: the
     // write waits out its borrow, it is never skipped.
     put_cell(
@@ -409,6 +423,7 @@ fn attach_enlisted(
     // Its panics are captured by the switch of this scheduler (amendment 25 point 13).
     crate::diagnostics::capture_for_this_thread(Some(&shared.graphs.tunables.capture_backtrace));
     attached.place = Some(place);
+    attached.attachment = attachment;
     // A task it runs is told to a wait of another attachment of this thread.
     super::caller::note_attached(attached.spins_name, shared, place);
     // Its arena follows the policy of the scheduler, as a worker's does (amendment 26 point
@@ -485,7 +500,7 @@ impl AttachedThread {
 
     /// The turns of the timekeeper at participant `place`, until the stop, its class `class`: at
     /// each wake, `task.timekeeper_class` read again (one atomic read, one comparison), and a
-    /// class changed posed, read back and listed (`ordonnanceur.md` amendment 38 point 6 (a));
+    /// class changed posed, read back and listed (`005-ordonnanceur-de-taches/amendements/038-le-gardien-du-temps-sur-un-fil-a-lui.md` point 6 (a));
     /// a class the system refused is posed again at a change of the frame, service or waited
     /// class (`class_epoch`, amendment 55), as at a change of its own.
     fn keep_time_turns(&mut self, shared: &Shared, place: usize, class: &mut super::PosedClass) {
@@ -555,7 +570,9 @@ impl AttachedThread {
 
     /// Its place of participant, when it runs tasks.
     pub fn id(&self) -> Option<AttachedId> {
-        self.place.map(AttachedId)
+        self.place
+            .zip(NonZeroU64::new(self.attachment))
+            .map(|(place, attachment)| AttachedId { place, attachment })
     }
 
     /// Takes the turns of spinning of its scheduler again when they moved since it took them
@@ -640,7 +657,7 @@ impl AttachedThread {
     /// its preparations), so that its wait never hangs on a worker of the
     /// service the system keeps off the cores for its class. Off every image. The shelf of the
     /// indivisible steps is one of those bands, taken only while no run of a frame band is open
-    /// (`ordonnanceur.md` amendment 71, `core.md` amendment 88 point 1).
+    /// (`005-ordonnanceur-de-taches/amendements/071-une-etagere-reservee-aux-pas-indivisibles.md`, `001-socle-du-moteur-et-reglages/amendements/086-les-choix-du-lot-core-travail-de-fond-une-etagere-reservee.md` point 1).
     ///
     /// # Errors
     ///

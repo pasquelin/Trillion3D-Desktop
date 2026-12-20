@@ -48,6 +48,16 @@ pub(crate) fn one_level(
     let units = t3dd_base::processing_units_seen()
         .and_then(|units| u16::try_from(units).ok())
         .unwrap_or(1);
+    one_level_of(units, line_bytes, page_bytes, reason)
+}
+
+/// A machine of one level of `units` units. `reason` says why the levels were not read.
+fn one_level_of(
+    units: u16,
+    line_bytes: u32,
+    page_bytes: u32,
+    reason: &'static str,
+) -> TopologyDescription {
     let mut description = TopologyDescription::of_levels(
         vec![LevelDescription::cores(ONE_LEVEL, units)],
         line_bytes,
@@ -70,7 +80,7 @@ pub(crate) fn one_level(
 // --- The topology ------------------------------------------------------------------------
 
 /// Adds to `domains` the domains of one last cache of `bytes` over `units`, cut by memory
-/// node (amendment 3, point 15), `node_of` the node of a unit: a cache over two nodes (a
+/// node (`005-ordonnanceur-de-taches/amendements/003-ce-que-le-lot-l1-a-trouve.md`, point 15), `node_of` the node of a unit: a cache over two nodes (a
 /// processor whose memory is split in clusters) is two domains, each taking the size of the
 /// cache in proportion to its units; a share that rounds to nothing is not given.
 #[cfg(any(
@@ -108,7 +118,7 @@ pub(crate) fn push_cut_by_node(
 #[derive(Debug)]
 pub(crate) enum SystemReading<K> {
     /// Nothing the topology is built from changed since the last reading: the kept topology
-    /// stands, nothing is rebuilt (amendment 3, point 15). Only given with a kept topology.
+    /// stands, nothing is rebuilt (`005-ordonnanceur-de-taches/amendements/003-ce-que-le-lot-l1-a-trouve.md`, point 15). Only given with a kept topology.
     Unchanged(K),
     /// A description to build, and the topology kept until now, when there was one.
     Read {
@@ -119,7 +129,7 @@ pub(crate) enum SystemReading<K> {
     },
 }
 
-/// What a reader keeps from one reading to the next (amendment 3, point 15): under Linux
+/// What a reader keeps from one reading to the next (`005-ordonnanceur-de-taches/amendements/003-ce-que-le-lot-l1-a-trouve.md`, point 15): under Linux
 /// and Android, the structure read from the kernel and what the last topology was built
 /// from, so that a rereading (every two seconds, §3.15) reads the structure again only when
 /// the online list or the turbo changes, and rebuilds nothing when the mask and the quota did
@@ -152,7 +162,7 @@ fn unless_unchanged<K>(
 
 /// The topology of the machine, read again with what `cache` kept: under Linux and Android,
 /// the files of the kernel (§3.23 points 1 and 2), the mask of the main thread crossed with
-/// the cpuset (amendment 3, point 13) and the quota of the control groups.
+/// the cpuset (`005-ordonnanceur-de-taches/amendements/003-ce-que-le-lot-l1-a-trouve.md`, point 13) and the quota of the control groups.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn read_description<K>(
     cache: &mut ReaderCache,

@@ -39,7 +39,7 @@ pub use spec::{
 pub use table::{GraphSlot, PortId};
 
 pub(crate) use api::{NodeOfTask, spawn_child};
-pub(crate) use body::{mark_as_range, mark_of_range};
+pub(crate) use body::{NodeState, mark_as_range, mark_of_range};
 pub(crate) use run::{
     RunStart, orphaned, run_closed, run_done, run_failed, run_task, start, start_after,
     wait_for_run,

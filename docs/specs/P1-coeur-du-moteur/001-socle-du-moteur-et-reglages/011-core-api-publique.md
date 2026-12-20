@@ -62,7 +62,7 @@ impl WallTime { pub fn utc(self) -> Option<UtcTime>; }
 pub enum ColorSpace { Srgb, LinearSrgb, DisplayP3, LinearDisplayP3, Rec2020Linear, Rec2100Pq, Rec2100Hlg, AcesCg, Aces20651, CieXyzD65, Named(NameKey) } // labels, no math
 // third pass (DEC-209, §3.16 point 7): editor extensions
 pub struct ExtensionApiVersion { pub major: u16, pub minor: u16 }
-pub struct ExtensionApiRange { pub min: ExtensionApiVersion, pub max_exclusive: ExtensionApiVersion }   // text: `1.4..2.0`
+pub struct ExtensionApiRange { /* privé : bâtie par new ou parse, jamais vide */ }   // avec min() et max_exclusive() ; text: `1.4..2.0`
 pub enum ExtensionTrust { TrustedRust, IsolatedWasm }                  // rights of an isolated one: commandes.md access levels per effect class
 pub struct AssetId(u128);  impl AssetId { pub fn write_text(self, out: &mut [u8; 32]); pub fn parse(text: &str) -> Result<Self, BaseError>; }   // re-exported by t3dd_ecs::identity
 pub enum PhotometricUnit { LuminousFlux /* lm */, LuminousIntensity /* cd */, Illuminance /* lx */, Luminance /* nit */, Exposure /* ev100 */ }
@@ -97,7 +97,7 @@ impl ArgWriter<'_> {
 }
 pub trait EncodeArg {                                                  // implemented by each crate for its own types
     fn encode(&self, out: &mut ArgWriter<'_>);                         // exactly one value per call (amendment 4)
-    fn slots(&self) -> usize { 1 }                                     // amendment 5: 2 for a value written by `wide` or `stable_id`; a type that writes one must say so
+    fn slots(&self) -> usize { … }                                     // Par défaut, la valeur est encodée à part et ses places sont comptées. Un type qui enveloppe un identifiant n'a rien à dire.
 }
 pub struct ArgsView<'a> { /* kinds + slots, read-only, no reference inside */ }
 pub enum ArgValue<'a> { Unsigned(u64), Signed(i64), Float(f64), Bool(bool), Handle(RawHandle), Name(u32), Wide(u128),
@@ -163,7 +163,7 @@ pub mod draw {
 }
 pub struct Aabb { pub min: Vec3, pub max: Vec3 }  pub struct Sphere;  pub struct Ray;  pub struct Plane;  pub struct Frustum;
 pub mod lanes { pub fn transform_points(m: &Affine, points: &[Vec3], out: &mut [Vec3]); /* one entry per hot loop family */ }
-pub mod projection { pub fn perspective_infinite_reverse(fov_y: f32, aspect: f32, near: f32) -> Mat4; }   // right-handed, y up, looking to -z, depth 1 (near) to 0 (infinity), §3.11.2
+pub mod projection { pub fn perspective_infinite_reverse(fov_y: f32, aspect: f32, near: f32) -> Mat4; }   // right-handed, y up, looking to -z, depth 1 (near) to 0 (infinity), §3.11.2. Hors de son domaine, la matrice est nulle.
 pub mod color {                                                         // amendment 2: the name is t3dd_base's
     pub use t3dd_base::TransferCurve;
     pub trait TransferMath { fn encode(self, linear: f32) -> f32; fn decode(self, encoded: f32) -> f32; }   // implemented for TransferCurve
@@ -242,7 +242,7 @@ pub fn find_name(text: &str) -> Option<NameId>;                       // lookup 
 pub struct BoundedQueue<T> { /* crossbeam ArrayQueue */ }
 pub struct SpscRing<T> { /* rtrb: the pushing end */ }               // amendment 10: SpscRing::new(capacity) -> (SpscRing<T>, SpscConsumer<T>)
 pub struct SpscConsumer<T> { /* rtrb: the receiving end */ }        // each end goes to its own thread, no unsafe
-pub trait FixedRecord: Copy { const WORDS: usize; type Words: Copy + AsMut<[u64]>; const EMPTY_WORDS: Self::Words; fn to_words(&self, out: &mut [u64]); fn from_words(words: &[u64]) -> Self; }   // amendment 24 points 32 and 36: a record carries its buffer; SequencedRing::new refuses at compile time a buffer that has not WORDS words
+pub trait FixedRecord: Copy { const WORDS: usize; type Words; const EMPTY_WORDS: Self::Words; fn to_words(&self, out: &mut [u64]); fn from_words(words: &[u64]) -> Self; }   // amendment 24 points 32 and 36: a record carries its buffer; SequencedRing::new refuses at compile time a buffer that has not WORDS words. `type Words` : un tableau `[u64; N]`, et rien d'autre.
 pub struct SequencedRing<R: FixedRecord> { /* one writer, lock-free numbered reads */ }
 impl<R: FixedRecord> SequencedRing<R> {
     pub fn push(&mut self, record: R) -> u64;                         // returns its sequence number

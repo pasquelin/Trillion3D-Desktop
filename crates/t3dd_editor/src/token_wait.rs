@@ -1,12 +1,13 @@
 //! The wait of the threads of presentation for the submission token of the queue they share
-//! (`docs/design/editeur.md`, amendment 6).
+//! (`009-editeur`).
 //!
 //! Every window of the editor submits through one queue, whose token only one submission holds at
 //! a time; another is refused at once by `gpu.queue_busy` (`docs/design/gpu.md` §10, invariant 6).
 //! A thread refused does not turn in place: it waits on a word, the count of the submissions
 //! accepted, parked, and the thread whose submission was accepted, the token given back, raises
-//! the word and wakes **one** thread that waits: the token serves one at a time, and waking them
-//! all would have all but one refused again, as many sendings as the square of the windows. A
+//! the word and wakes **one** thread that waits, each in turn: the token serves one at a time,
+//! and waking them all would have all but one refused again, as many sendings as the square of
+//! the windows. A
 //! wait that ends on the token given back or at its bound is always followed by a sending, which
 //! serves any wake the thread took; a thread woken that gives way instead passes the wake on.
 //! Each wait is bounded (`editor.present.busy_wait_most_us`, and the deadline of the image): a wake
@@ -46,6 +47,9 @@ pub(crate) struct TokenWait {
     given_back: AtomicU64,
     /// The threads that wait now: the giver reads the list only when one does.
     waiting: AtomicUsize,
+    /// Where the next wake starts its search in the list: past the thread woken last, so that the
+    /// threads that wait are served in turn, none left to its bound while the others are woken.
+    next: AtomicUsize,
     /// Every thread of presentation of the queue.
     threads: ArcSwap<Vec<Arc<Waiter>>>,
     /// The longest one wait lasts before the thread sends again without a wake
@@ -96,6 +100,7 @@ impl TokenWait {
         Self {
             given_back: AtomicU64::new(0),
             waiting: AtomicUsize::new(0),
+            next: AtomicUsize::new(0),
             threads: ArcSwap::from_pointee(Vec::new()),
             most,
             #[cfg(test)]
@@ -153,32 +158,51 @@ impl TokenWait {
     /// waits woken ([`Self::pass_on`]).
     ///
     /// Cost: one atomic addition and one read; when a thread waits, the list read without a lock
-    /// up to the first that waits, and one `unpark`. No allocation.
+    /// from where the last wake stopped up to the first that waits, and one `unpark`. No
+    /// allocation.
     pub(crate) fn give_back(&self) {
         self.given_back.fetch_add(1, Ordering::SeqCst);
         self.pass_on();
     }
 
-    /// Wakes the first thread that waits, if one does: after a token given back, or by a thread
-    /// reserved that gave way without sending, so that the wake goes on to the next. The thread
-    /// is reserved first (its flag taken down), so that two wakes never go to one thread while
-    /// another sleeps on; a thread woken whose word has not moved raises its flag again and parks
-    /// again.
+    /// Wakes one thread that waits, if one does: after a token given back, or by a thread
+    /// reserved that gave way without sending, so that the wake goes on to the next. The search
+    /// starts past the thread woken last and wraps around the list: the threads that wait are
+    /// served in turn, never the first ones of the list alone while a later one waits out its
+    /// bound. The thread is reserved first (its flag taken down), so that two wakes never go to
+    /// one thread while another sleeps on; a thread woken whose word has not moved raises its flag
+    /// again and parks again.
     ///
-    /// Cost: one atomic read; when a thread waits, the list read without a lock up to the first
-    /// that waits, one atomic read per thread tried, one compare-and-swap for each found waiting,
-    /// and one `unpark`. No allocation.
+    /// Cost: one atomic read; when a thread waits, the list read without a lock from where the
+    /// last wake stopped up to the first that waits, one atomic read per thread tried, one
+    /// compare-and-swap for each found waiting, one atomic write and one `unpark`. No allocation.
     pub(crate) fn pass_on(&self) {
         if self.waiting.load(Ordering::SeqCst) == 0 {
             return;
         }
-        if let Some(waiter) = self.threads.load().iter().find(|waiter| {
-            waiter.waits.load(Ordering::SeqCst)
-                && waiter
-                    .waits
-                    .compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst)
-                    .is_ok()
-        }) {
+        let threads = self.threads.load();
+        let count = threads.len();
+        if count == 0 {
+            return;
+        }
+        let start = self.next.load(Ordering::Relaxed) % count;
+        let found = threads
+            .iter()
+            .enumerate()
+            .cycle()
+            .skip(start)
+            .take(count)
+            .find(|(_, waiter)| {
+                waiter.waits.load(Ordering::SeqCst)
+                    && waiter
+                        .waits
+                        .compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+            });
+        if let Some((rank, waiter)) = found {
+            // Only where the next search starts: a race between two givers costs a turn, never
+            // a wake.
+            self.next.store(rank + 1, Ordering::Relaxed);
             #[cfg(test)]
             self.woken.fetch_add(1, Ordering::SeqCst);
             waiter.thread.unpark();
@@ -488,6 +512,32 @@ mod tests {
         for thread in threads {
             assert!(matches!(thread.join(), Ok((Waited::GivenBack, _))));
         }
+    }
+
+    /// Three threads in continuous contention, each back to wait as soon as it is served: the
+    /// wakes go to each in turn. Fault caught: every wake went to the first thread of the list
+    /// that waited, the last one served only at the bound of its wait, an image late.
+    #[test]
+    fn the_threads_that_wait_are_woken_in_turn() {
+        /// Fixed (count): the threads that wait.
+        const THREADS: usize = 3;
+        let wait = Arc::new(TokenWait::new(TEST_WAIT_LIMIT));
+        // Joined from this thread: the wakes are read off the flags, not off the threads.
+        let joined: Vec<Joined> = (0..THREADS).map(|_| wait.join()).collect();
+        wait.waiting.fetch_add(THREADS, Ordering::SeqCst);
+        for waiter in &joined {
+            waiter.waiter.waits.store(true, Ordering::SeqCst);
+        }
+        for served in 0..THREADS * 2 {
+            wait.give_back();
+            let rank = served % THREADS;
+            let mut expected = [true; THREADS];
+            expected[rank] = false;
+            assert_eq!(wait.raised(), expected, "wake {served}");
+            // Served, it sends, then comes back to wait at once.
+            joined[rank].waiter.waits.store(true, Ordering::SeqCst);
+        }
+        wait.waiting.fetch_sub(THREADS, Ordering::SeqCst);
     }
 
     /// The token given back, a thread waiting, and a wait to its bound: no allocation.

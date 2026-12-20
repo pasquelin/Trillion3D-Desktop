@@ -35,7 +35,7 @@
 //! | `ShadowSettings::CASCADES_DEFAULT` | the default of a field, of its type (of its item for a setting per key), when it is one value a constant holds: literals, paths, operators, casts, indexing, a field, a tuple, an array, a constructor whose name starts with a capital (`Some(4)`); none for a call of a function or a macro, a default by host or a derived one, nor for a default that holds an operator when the field is no number nor boolean (`Vec3::Y * 9.81`: the operators of a vector are no constant functions); the `Default` of the set reads it, so the default is written once |
 //! | `ShadowSettings::CASCADES_RANGE` | the bounds of `range(…)`, both included, a `RangeInclusive` of the field's type (of its item for an optional value, a list or a setting per key), for every number type of the language; a bound is a number or the path of a constant, the two forms the reflection reads (it refuses an expression such as `1 << 30`: name it by a constant); an integer bound of a float is written as a float, a named bound is cast to the type, which the reflection has checked it fits; a written bound the type does not hold (`-1` for a `u32`, `300` for a `u8`) gives no constant, so that the refusal of the reflection is said. None for a field of another type: a `Rate` has no declared range (the reflection refuses one) and no `_RANGE`, its bounds live in the check of its set |
 //! | `ShadowSettings::SPLITS_LENGTH` | the bounds of `length(…)` of a text (its bytes) or a list (its items), both included, a `RangeInclusive<u32>`: a whole number or the path of a constant `u32` |
-//! | `ShadowSettings::DECL_TEXTS` | one `SettingTexts` per field, in their order: the expressions of its default, of its `range(…)` and of its `length(…)`, as written, for a check that reads which constant a declaration names (`docs/design/reglages.md`, amendment 19, points 15 and 16); `SettingSetValue::texts` gives them |
+//! | `ShadowSettings::DECL_TEXTS` | one `SettingTexts` per field, in their order: the expressions of its default, of its `range(…)` and of its `length(…)`, as written, for a check that reads which constant a declaration names (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 15 and 16); `SettingSetValue::texts` gives them |
 //! | `impl Default` | the defaults, each written once, there: the reflection takes it by `#[reflect(default)]`; a host of development's values for `by_host` |
 //! | `impl SettingSetValue` | read, write and swap by rank; `read_keyed` and `write_keyed` for the settings per key |
 //!
@@ -95,7 +95,9 @@
 //! setting `editor.*` with the sources `project`, `platform` or `scene`
 //! (`setting.source_not_allowed`); the source `all_projects` written on a setting `simulation`,
 //! `setting.*` or `dev.*`; a reload or a build without its reason; a type with
-//! interior mutability (`Cell`, `RefCell`, an atomic, a lock…); `Option<Option<T>>`,
+//! interior mutability (`Cell`, `RefCell`, an atomic, a lock…) held in the value itself, not
+//! behind a pointer (`Box`, `Arc`): the compiler only tells the first apart, so a type written
+//! by hand must not hide one there; `Option<Option<T>>`,
 //! `Option<SettingList<T>>`, a container in a list or per key, a text per key; a setting per
 //! key without its `keys`, or `keys` on another field; a `name` on a setting without key, or
 //! one that holds no `*`, more than one, or a `*` inside a segment, that does not start with

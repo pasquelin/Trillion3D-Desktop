@@ -14,7 +14,7 @@
 //! of the fields are seen outside. Their names are long, so that an expression of `default =
 //! …` written by the author, which sees the names of its own module, never meets one.
 
-use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Group, Span, TokenStream, TokenTree};
 use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
@@ -24,7 +24,7 @@ use t3dd_macro_support::{Refusals, TextOrPath, check_at, local, optional};
 use crate::attrs::{
     BoundExprs, DefaultAttr, GroupAttr, OnlyInWord, OriginKind, ReflectFieldAttrs,
     ReloadTargetAttr, ScopeWord, SelectsAttr, SetAttrs, SettingAttrs, SourceWord, TakesEffectAttr,
-    WriterWord, has_description,
+    WriterWord, description_by_macro, has_description,
 };
 
 /// The family whose settings never change the simulation (DEC-144): a setting of debugging
@@ -36,7 +36,7 @@ const EDITOR_FAMILY: &str = "editor";
 const EDITOR_REFUSED_SOURCES: &[SourceWord] =
     &[SourceWord::Project, SourceWord::Platform, SourceWord::Scene];
 /// The beginnings of the names of the settings that never come from the file for all the
-/// projects (`docs/design/reglages.md`, amendment 26, point 7), each with why: the settings of the
+/// projects (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, point 7), each with why: the settings of the
 /// registry itself say how the files are read, and those of the tooling run on hosts that never
 /// read that file.
 const NEVER_ALL_PROJECTS: &[(&str, &str)] = &[
@@ -58,7 +58,7 @@ const SIMULATION_NOT_ALL_PROJECTS: &str = "a simulation setting never comes from
 /// The beginnings of the names of the settings that take the file for all the projects without
 /// the project: the preferences of the editor, its first use, and the looks of the controls, the
 /// light and the compact ones too, the same preferences of appearance
-/// (`docs/design/reglages.md`, amendments 26 point 7 and 49).
+/// (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md` point 7 and 49).
 const ALL_PROJECTS_WITHOUT_PROJECT: &[&str] = &[
     "editor.",
     "controls.look.",
@@ -125,11 +125,13 @@ const BOOL_TYPE: &str = "bool";
 /// Fixed (standard): the floating-point types of the Rust language, whose bounds are written
 /// as floats.
 const FLOAT_TYPES: &[&str] = &["f32", "f64"];
-/// The types whose value changes behind a shared reference: a read of a setting is a plain
-/// load of a field, which they would make something else (§3.9). Matched on each segment of
-/// a path, by its exact name, so that a type of the author named `AtomicityMode` passes. The
-/// raw cell of the standard library is not listed: it is not shared between threads, which
-/// `Reflect` asks of every set.
+/// The containers whose value changes behind a shared reference: a read of a setting is a
+/// plain load of a field, which they would make something else (§3.9). Refused by name when
+/// written with their argument, which no closed choice takes: a choice of the author named
+/// `Cell` passes. Any other such type (an atomic written alone, a type that hides one) is
+/// refused by the checks of its type (`compile_checks`), which read no name. The raw cell of
+/// the standard library is not listed: it is not shared between threads, which `Reflect` asks
+/// of every set.
 const INTERIOR_MUTABILITY: &[&str] = &[
     "Cell",
     "RefCell",
@@ -140,19 +142,14 @@ const INTERIOR_MUTABILITY: &[&str] = &[
     "Mutex",
     "RwLock",
     "ReentrantLock",
-    "AtomicBool",
-    "AtomicI8",
-    "AtomicI16",
-    "AtomicI32",
-    "AtomicI64",
-    "AtomicIsize",
-    "AtomicU8",
-    "AtomicU16",
-    "AtomicU32",
-    "AtomicU64",
-    "AtomicUsize",
+    "Atomic",
+    "AtomicCell",
     "AtomicPtr",
 ];
+/// What the names of the atomics of the standard library begin with.
+const ATOMIC: &str = "Atomic";
+/// The crates of the standard library, the first segment of a path to one of its types.
+const STANDARD_CRATES: &[&str] = &["std", "core"];
 /// The container of an optional value.
 const OPTION: &str = "Option";
 /// The container of a list of settings.
@@ -232,7 +229,16 @@ fn interior_mutability(ty: &Type) -> Option<&Ident> {
         Type::Path(path) => path.path.segments.iter().find_map(|segment| {
             // One text per segment: comparing the name to each word would write it each time.
             let name = segment.ident.to_string();
-            if INTERIOR_MUTABILITY.contains(&name.as_str()) {
+            let of_standard = || {
+                let first = path.path.segments.first();
+                path.path.segments.len() > 1
+                    && first
+                        .is_some_and(|first| STANDARD_CRATES.iter().any(|one| first.ident == one))
+            };
+            let with_argument = !segment.arguments.is_empty();
+            if with_argument && INTERIOR_MUTABILITY.contains(&name.as_str())
+                || name.starts_with(ATOMIC) && of_standard()
+            {
                 return Some(&segment.ident);
             }
             match &segment.arguments {
@@ -453,7 +459,16 @@ fn check_field(
             ),
         );
     }
-    if !has_description(attrs) {
+    let described = has_description(attrs);
+    if !described && let Some(at) = description_by_macro(attrs) {
+        refusals.at(
+            at,
+            format!(
+                "the description of the setting `{name}` is given by a macro, which the \
+                 derivation cannot read: write it in a `///` comment"
+            ),
+        );
+    } else if !described {
         refusals.at(
             span,
             format!(
@@ -715,6 +730,15 @@ fn check_field(
         ),
         _ => {}
     }
+    if let (Holder::Keyed, Some(length)) = (field.holder, &field.length) {
+        refusals.at(
+            length.least.span(),
+            format!(
+                "the setting per key `{name}` bounds a length: each key holds one value, and the \
+                 number of keys comes from its set of keys; bound each value with `range(…)`"
+            ),
+        );
+    }
 }
 
 /// Checks the type of a setting: the closed list of `reglages.md` §3.3, as far as the tokens
@@ -827,7 +851,7 @@ fn cut_name(text: &str) -> NameCut<'_> {
 /// The full name of the setting `field_name` of the set `owner` in `domain`, and the segments
 /// it writes between the domain and the field: `domain.field` and `domain.field.*` per key
 /// write none; the name `written` by `name = "…"`, which places the key of a setting per key
-/// elsewhere (`docs/design/reglages.md`, amendment 20, point 4), may. A written name that
+/// elsewhere (`001-socle-du-moteur-et-reglages/198-reglages-decision-020-validation.md`, point 4), may. A written name that
 /// breaks its rule is refused, and the setting keeps the name it has without it, which its
 /// other refusals say.
 fn setting_name(
@@ -991,7 +1015,7 @@ fn segments_condition<S: ToTokens>(segments: impl IntoIterator<Item = S>) -> Opt
 }
 
 /// The check that `text`, a name of one segment, follows the grammar of a name whole: a dot
-/// in it is refused (amendment 11, point 10).
+/// in it is refused (`001-socle-du-moteur-et-reglages/186-reglages-decision-011-validation.md`, point 10).
 fn segment_check(text: &LitStr, refusal: &str) -> TokenStream {
     let r = reflect_crate();
     check_at(
@@ -1060,7 +1084,7 @@ fn default_type<'a>(field: &SettingField<'a>) -> &'a Type {
 
 /// Whether `expr` holds an operator anywhere: what a constant computes for a number or a
 /// boolean only, the operators of the other types admitted (a vector of the maths) being no
-/// constant functions (`docs/design/reglages.md`, amendment 19, point 42 (c)). An index or a
+/// constant functions (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 42 (c)). An index or a
 /// field of a constant is no operator: a constant reads it for any type
 /// (`ColorSpace::KNOWN[0]`).
 fn has_operator(expr: &Expr) -> bool {
@@ -1081,7 +1105,7 @@ fn has_operator(expr: &Expr) -> bool {
 /// Whether `ty` is a number of the language a setting admits, or a boolean.
 fn number_or_bool(ty: &Type) -> bool {
     // An optional one too: `Some(-4)` holds in a constant of an `Option<i16>`
-    // (`docs/design/reglages.md`, amendment 19, point 48 (b)).
+    // (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 48 (b)).
     if let Some((ident, Some(inner))) = last_segment(ty)
         && ident == OPTION
     {
@@ -1127,7 +1151,7 @@ fn range_bound(expr: &Expr, ty: &Type, number: &str) -> Option<TokenStream> {
     let float = FLOAT_TYPES.contains(&number);
     match expr {
         // A written integer the type does not hold gives no constant: the refusal of the
-        // reflection is said first (amendment 19, point 42 (c)).
+        // reflection is said first (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 42 (c)).
         Expr::Lit(syn::ExprLit {
             lit: syn::Lit::Int(int),
             ..
@@ -1186,7 +1210,7 @@ fn range_bound(expr: &Expr, ty: &Type, number: &str) -> Option<TokenStream> {
 
 /// The written integer `int` without the suffix of its type (`8u64` is `8`): a number, as the
 /// reflection reads it, which the constant writes in the type of its field
-/// (`docs/design/reglages.md`, amendment 19, point 55 (c)). Without a suffix, it stays as it
+/// (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 55 (c)). Without a suffix, it stays as it
 /// is written, `_` and base included.
 fn unsuffixed_int(int: &syn::LitInt) -> syn::LitInt {
     if int.suffix().is_empty() {
@@ -1546,6 +1570,26 @@ fn setting_decl(field: &SettingField) -> TokenStream {
     }
 }
 
+/// `tokens` with `Self` written as `owner`: the starting values are written in a function of
+/// their own, outside every `impl`, where `Self` names nothing.
+fn naming_the_set(tokens: TokenStream, owner: &Ident) -> TokenStream {
+    tokens
+        .into_iter()
+        .map(|token| match token {
+            TokenTree::Ident(word) if word == "Self" => {
+                TokenTree::Ident(Ident::new(&owner.to_string(), word.span()))
+            }
+            TokenTree::Group(group) => {
+                let mut named =
+                    Group::new(group.delimiter(), naming_the_set(group.stream(), owner));
+                named.set_span(group.span());
+                TokenTree::Group(named)
+            }
+            other => other,
+        })
+        .collect()
+}
+
 /// The value a field of the set `owner` starts with: its default, written here and nowhere
 /// else, or read from its constant `<FIELD>_DEFAULT`, which holds it. `shipped` is the local
 /// that says whether the host is a shipped game; `derived` the function that runs a rule on an
@@ -1563,12 +1607,15 @@ fn starting_value(
             // written there once.
             DefaultAttr::Value(expr) => match default_constant(field) {
                 Some((constant, _, _)) => quote!(#owner::#constant),
-                None => quote!(#expr),
+                None => naming_the_set(quote!(#expr), owner),
             },
             DefaultAttr::ByHost {
                 development,
                 shipped: shipped_value,
-            } => quote!(if #shipped { #shipped_value } else { #development }),
+            } => naming_the_set(
+                quote!(if #shipped { #shipped_value } else { #development }),
+                owner,
+            ),
             DefaultAttr::Derived { .. } => {
                 let rank = usize::from(field.rank);
                 quote_spanned!(default.span => #derived(#rank))
@@ -1940,6 +1987,15 @@ fn compile_checks(
                 const fn admitted<T: #s::SettingType>() {}
                 admitted::<#admitted_type>
             };
+        });
+        // A constant refuses a reference to a value that changes behind it, whatever hides it: a
+        // type whose `SettingType` is written by hand too. No value of the type is made.
+        checks.extend(quote_spanned! {span =>
+            {
+                const HELD: &::core::mem::MaybeUninit<#ty> =
+                    &::core::mem::MaybeUninit::<#ty>::uninit();
+                let _ = HELD;
+            }
         });
         let field_desc = quote!(#desc.fields[#rank]);
         checks.extend(check_at(

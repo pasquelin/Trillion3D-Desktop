@@ -153,7 +153,7 @@ La confiance d'un texte (`untrusted`, `trusted`) et le genre « chemin » d'un a
 - `SystemSendable` n'est écrit que pour ce que `run_sent` joue : une commande `control` de portée `track` et une action de jeu. Une commande `control` qui tourne en fond ne l'est pas.
 - Une action de jeu écrit `alloc_free`. Un chemin dans ses arguments est refusé à la compilation sur les champs et variantes du premier niveau, plus profond par le registre à l'inscription.
 - `untrusted` et `trusted` sont refusés sur des arguments.
-- `#[cfg(…)]` est refusé sur une commande, un plan ou un sujet. `#[cfg_attr(…)]` n'est refusé que s'il pose un `cfg` sur un élément marqué ou une marque de l'ensemble.
+- `#[cfg(…)]` est refusé sur une commande, un plan ou un sujet. `#[cfg_attr(…)]` n'est refusé que s'il pose un `cfg` sur un élément marqué ou une marque de l'ensemble. Sur un type, `command(…)` ou `plan(…)` écrit sans chemin n'est pas une marque quand un `derive(…)` du type est présent sous les mêmes conditions : c'est l'attribut de cette dérivation.
 - Une durée de vie nommée dans la signature d'une commande ou d'un plan est refusée ; le message dit d'écrire `'_`.
 - `#[command_set]` sans `module` est réservé au socle et à l'outil.
 - L'argument `phase` d'une commande « geste » est un choix dont les variantes sont exactement `begin`, `update`, `end`, dans cet ordre. Une `const fn` de `grammar` le vérifie ; `check_decl` la refait à l'inscription. Le nom du champ est écrit une fois, dans `grammar`.
@@ -221,7 +221,8 @@ ici et plus bas, avec `full` ; avec `none`, rien ne l'est.
    **réserve de copies** — par un **lien dur** quand la réserve est sur le même système de
    fichiers et que celui-ci les admet (aucun octet copié, même pour un gros fichier : l'ancien
    contenu reste sous le lien quand le renommage remplacera le nom), par une copie sinon, la
-   copie étant synchronisée ; jamais zéro copie gardée ;
+   copie étant synchronisée ; jamais zéro copie gardée. Un fichier qui est un lien symbolique est
+   toujours copié : le lien dur garderait le lien, pas le texte ;
 3. **fiche de reprise** : dans le sous-dossier `pending/` de la réserve, un fichier par lot :
    pour chaque fichier, son chemin, son temporaire, sa copie gardée, l'empreinte de
    l'ancienne version (ou « absent ») et celle de la nouvelle, et si les temporaires ont été
@@ -388,8 +389,7 @@ redémarrage, dans la borne de `persist.backups_kept`. L'aller-retour est vérif
 `no_way_back`, que l'essai à blanc et le résultat affichent (« ne peut pas être annulée ») et que
 `check_decl` exige ; l'accord d'une personne d'abord, qu'une IA ne donne jamais, pour ce qui fait
 perdre le travail d'une personne (`loses_work`) ; un retour donné quand il coûte peu (le
-rembobinage d'une partie de test garde ce qu'il abandonne et le rejoue, `frame.md` amendement
-24). **Le recensement** des commandes sans retour par nature est le tableau ci-dessous ; chaque design écrit le retour des autres dans sa colonne « Destructrice ? ». `history.clear` garde ce qu'il
+rembobinage d'une partie de test garde ce qu'il abandonne et le rejoue, `002-boucle-d-image` A24). **Le recensement** des commandes sans retour par nature est le tableau ci-dessous ; chaque design écrit le retour des autres dans sa colonne « Destructrice ? ». `history.clear` garde ce qu'il
 retire (§3.8.2, sujet `history.changed`), `journal.clear` ne fait que poser une marque de
 lecture (§9.2, `core.md`). Le chemin de confirmation est éprouvé par une commande `destroy`
 qui n'existe que dans l'hôte de test (`destroy_from_mcp_needs_confirmation`, §12).

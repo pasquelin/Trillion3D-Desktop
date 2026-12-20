@@ -10,7 +10,7 @@
 
 use std::fmt::Write as _;
 use std::process::ExitCode;
-use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
+use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::{Duration, Instant};
 
 use t3dd_metal_bridge::{ApiPath, LayerExtent, MainThreadMarker, main_thread};
@@ -29,6 +29,7 @@ use t3dd_math::Vec3;
 
 use crate::args::{self, Options, Parsed};
 use crate::asks::{self, Pending, Question};
+use crate::closing::{self, CallAnswer, CloseNext, CloseStep, Leaves, Leaving, Sent, of_saving};
 use crate::command::{self, Action, Log, LogLevel, LogTopic, Source, control_key, mods_of};
 use crate::config::{Config, ConfigIntent};
 use crate::densities::Densities;
@@ -45,6 +46,7 @@ use crate::panes::{Pane, PaneKind, Place};
 use crate::picker::{PickerOwner, PickerWindow};
 use crate::presenter::{self, Changed, Gpu, Presenter, ScreenOf, screen_period_ms};
 use crate::readout::{self, Readout};
+use crate::scene_thread::{ClosingFiles, NotGiven};
 #[cfg(feature = "self-test")]
 use crate::selftest::SelfTest;
 use crate::session::{Host, PanelId, PanelZone, SCROLL_PLACES, Session, WindowKind};
@@ -185,51 +187,28 @@ fn answered<T, U>(slot: &mut Option<(Pending<T>, U)>) -> Option<(T, U)> {
     slot.take().map(|(_, held)| (answer, held))
 }
 
-/// What `slot` holds for the saving `id`, taken out of it; nothing, and `slot` left as it is,
-/// when it holds another saving's.
-fn of_saving<T>(slot: &mut Option<(u64, T)>, id: u64) -> Option<T> {
-    if slot.as_ref().is_some_and(|(known, _)| *known == id) {
-        return slot.take().map(|(_, held)| held);
+/// Why `came` failed, when it is not what `failing` already holds: what is tried at every image is
+/// said once, until it succeeds.
+fn newly_failed(failing: &mut Option<String>, came: Result<(), String>) -> Option<String> {
+    let why = came.err();
+    if *failing == why {
+        return None;
     }
-    None
+    failing.clone_from(&why);
+    why
 }
 
-/// What closing the scene does first: close it at once (nothing to lose), ask the person, or save
-/// it then close it (`editor.scene_file.ask_on_close` off, as macOS does with « Ask to keep changes
-/// when closing documents » off).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Closing {
-    Close,
-    Ask,
-    SaveThenClose,
-}
-
-/// What closing a scene does first, `unsaved` whether it has changes not saved, `ask`
-/// `editor.scene_file.ask_on_close`: the one rule of it.
-fn closing_of(unsaved: bool, ask: bool) -> Closing {
-    match (unsaved, ask) {
-        (false, _) => Closing::Close,
-        (true, true) => Closing::Ask,
-        (true, false) => Closing::SaveThenClose,
+/// `after`, what closes the scene once saved, given to the saving that held `held` for it
+/// ([`Leaving::over`]).
+fn closes_after(held: &mut Option<Leaving>, after: Option<Leaving>) {
+    if let Some(after) = after {
+        *held = Some(after.over(held.take()));
     }
 }
 
-/// What closes a scene with changes not saved, held while the person is asked (and, once she
-/// asked to save, until the saving is written): the editor quits, a tab closes, another scene
-/// opens (docs/design/editeur.md, amendment 27 point 7).
-enum Leaving {
-    Quit,
-    CloseScene,
-    Open(String),
-}
-
-/// The thread that reads the folder of a project asked, and where it answers: the folder and
-/// the project read, or why it is refused.
-type ProjectReading = (
-    std::thread::JoinHandle<()>,
-    std::sync::mpsc::Receiver<ProjectRead>,
-    bool,
-);
+/// Where the thread that reads the folder of a project asked answers, and whether it is the project
+/// of the launch.
+type ProjectReading = (Receiver<ProjectRead>, bool);
 
 /// What the thread that reads the folder of a project answers: the folder, the project read or
 /// why not, and whether the folder is no longer there at all.
@@ -266,23 +245,6 @@ fn settings_asked(
             ..command::SettingsOpenArgs::default()
         }),
         _ => None,
-    }
-}
-
-/// Fixed (structure): the height a press let go out of the window is let go at, above its top,
-/// where no control lies ([`release_point`]).
-const RELEASED_OUTSIDE_Y: f32 = -1.0;
-
-/// Where a press of the main button let go is given to the control that took it: where the
-/// pointer is over the window; let go out of it, across where it was last over the window (`last`:
-/// what a drag along a line reads, a number, a slider, so that it keeps what it gave) and above
-/// the window, where no control lies (a click, a tab closed or a row chosen, is given up, as a
-/// desktop application gives it up). None, the pointer never over the window.
-fn release_point(cursor: Option<(f64, f64)>, last: Option<(f64, f64)>) -> Option<(f32, f32)> {
-    match (cursor, last) {
-        (Some(at), _) => Some(point_of(at)),
-        (None, Some(at)) => Some((at.0 as f32, RELEASED_OUTSIDE_Y)),
-        (None, None) => None,
     }
 }
 
@@ -377,6 +339,9 @@ fn tile_points(side: i64, scale: f64, look: &LookValues) -> f64 {
 /// Fixed (structure): the name of the thread that reads the folder of a project asked.
 const PROJECT_READER: &str = "project-reader";
 
+/// Fixed (structure): the name of the thread that makes a world.
+const WORLD_MAKER: &str = "world-maker";
+
 /// Fixed (structure): the setting of the folder of the project the host of the engine starts on.
 const PROJECT_SETTING: &str = "editor.project.path";
 
@@ -411,7 +376,7 @@ pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
     };
     // The host of the engine, started first, on its thread: it reads the machine and the files of
     // the project while the loop, the journal and the window open; joined before the first image
-    // (docs/design/editeur-reglages.md, amendment 1 point 5). The command line is one of the
+    // (`009-editeur`). The command line is one of the
     // sources of its settings (`--set`).
     let wake = crate::engine_host::HostWake::new();
     // The self-test never reads nor writes the files of the person: the folders of the person given
@@ -930,13 +895,9 @@ fn shown_of(session: &mut Session) -> PanelsShown {
     }
 }
 
-/// A world being made on a thread of its own: its boxes, the handles of the entities it
-/// carries over, and where it comes.
-type Making = (
-    u64,
-    Vec<EntityHandle>,
-    Receiver<Result<(Swarm, Vec<EntityHandle>), String>>,
-);
+/// A world being made on a thread of its own: where it comes, and the handles of the entities it
+/// carries over.
+type Making = (Receiver<crate::world_swap::WorldMade>, Vec<EntityHandle>);
 
 /// The texts of the frame, written in their rooms when what they say changes.
 struct Texts {
@@ -1139,6 +1100,8 @@ impl BarsLit {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct GestureMoves {
     to: Option<(f64, f64)>,
+    /// How many moves came since the last point played.
+    moves: u32,
 }
 
 impl GestureMoves {
@@ -1147,17 +1110,20 @@ impl GestureMoves {
     /// move waiting undone).
     fn moved(&mut self, at: (f64, f64), played: Option<(f64, f64)>) -> bool {
         self.to = Some(at);
+        self.moves = self.moves.saturating_add(1);
         played != Some(at)
     }
 
-    /// The point to play now, if the pointer moved since the last one played.
-    fn take(&mut self) -> Option<(f64, f64)> {
-        self.to.take()
+    /// The point to play now, if the pointer moved since the last one played, and how many moves
+    /// it folds.
+    fn take(&mut self) -> Option<((f64, f64), u32)> {
+        let moves = std::mem::take(&mut self.moves);
+        Some((self.to.take()?, moves))
     }
 
     /// A gesture of its own begins: no move of one before is played for it.
     fn start(&mut self) {
-        self.to = None;
+        *self = Self::default();
     }
 }
 
@@ -1213,19 +1179,13 @@ struct Running {
     project_seen: u64,
     project_reading: Option<ProjectReading>,
     /// The thread that reads and writes the files of the scenes, started at the first file asked
-    /// (docs/design/editeur.md, amendment 27).
-    scene_files: Option<crate::scene_file::SceneFiles>,
-    /// What closes the scene once the saving of this number is written: the person asked to save
-    /// before.
-    after_save: Option<(u64, Leaving)>,
-    /// What closes the scene once the saving the window asked by its call of this invocation is
-    /// written: tied to the number of that saving when the call answers it, kept while the call
-    /// waits (put off by its boundary), dropped if the call is refused.
-    save_call: Option<(t3dd_command::InvocationId, Leaving)>,
-    /// The question to ask before a scene with changes not saved closes, and what closes it,
-    /// until it is shown; then the question shown.
-    scene_asked: Option<(asks::SaveQuestion, Leaving)>,
-    scene_ask: Option<(Pending<asks::Keep>, Leaving)>,
+    /// (`009-editeur`), and what is followed of one gone.
+    scenes: crate::scene_thread::SceneThread,
+    /// What is held for a close: the calls sent for it, the saving it waits for, the questions
+    /// asked first.
+    leaves: Leaves,
+    /// The question of a close shown.
+    scene_ask: Option<Pending<asks::Keep>>,
     /// The box of the system that names the file a scene is saved to asked, until it is shown
     /// (with what closes the scene once written, if anything); then the box shown.
     save_box_due: Option<Option<Leaving>>,
@@ -1442,10 +1402,10 @@ struct Running {
     /// asked only to write it again is not one), whether it shows a rate, the memory last read,
     /// where it is written over each image, and the machine whose memory it reads.
     readout: Readout,
-    cursor: Option<(f64, f64)>,
-    /// Where the pointer was last over the window while the main button is down, none else: what
-    /// a press let go out of the window reads ([`release_point`]).
-    cursor_last: Option<(f64, f64)>,
+    /// Why the last image drew no view or played no step, none when it did: said once.
+    view_failed: Option<String>,
+    /// Where the pointer is over the window, and what a press let go out of it reads.
+    pointer: crate::pointer::Pointer,
     /// Whether the run closes by itself: a window asked to the front then never takes the hand
     /// from the application the person works in.
     quiet: bool,
@@ -1547,7 +1507,8 @@ impl Running {
     fn trade_places(&mut self, index: usize) {
         if let Some(detached) = self.detached.get_mut(index) {
             std::mem::swap(&mut self.ui, &mut detached.ui);
-            std::mem::swap(&mut self.cursor, &mut detached.pane.cursor);
+            self.pointer
+                .trade(&mut detached.pane.cursor, &mut detached.cursor_last);
             let main = (
                 &mut self.text,
                 &mut self.inputs.look,
@@ -1822,7 +1783,7 @@ impl Running {
     /// Calls the command of `action`, played by `source`, a step of a gesture or not (`step`).
     fn play(&mut self, action: Action, source: Source, step: bool) {
         let action = action.now(&self.session.editor);
-        if self.asks_before_leaving(action) {
+        if self.leaves_scene(action, source) {
             return;
         }
         if action.asks_world(&self.session) {
@@ -1932,7 +1893,7 @@ impl Running {
                 self.call_step(Action::ScrollPanel(number, lines), Source::Mouse);
             }
         }
-        let Some(at) = self.gesture_to.take() else {
+        let Some((at, moves)) = self.gesture_to.take() else {
             return;
         };
         match self.drag {
@@ -1942,9 +1903,11 @@ impl Running {
                 }
                 self.drag = Some(Drag::Camera(button, gesture, at));
                 let sizes = (self.scale(), self.zones.view.h as f64);
-                let action = camera_step(gesture, (from, at), sizes, &self.session);
+                let (step, times) = camera_step(gesture, (from, at, moves), sizes, &self.session);
                 self.camera_moved = true;
-                self.call_step(action, Source::Mouse);
+                for _ in 0..times {
+                    self.call_step(step, Source::Mouse);
+                }
             }
             Some(Drag::Axis {
                 entity,
@@ -2123,10 +2086,13 @@ impl Running {
         let bounds = self.bounds();
         if held.carried
             && held.aim.is_none()
-            && !self.cursor.is_some_and(|at| bounds.contains_exact(at))
+            && !self
+                .pointer
+                .at()
+                .is_some_and(|at| bounds.contains_exact(at))
         {
             let mut frame = self.detach_frame(panel);
-            if let (Some(at), Ok(inner)) = (self.cursor, self.window.inner_position()) {
+            if let (Some(at), Ok(inner)) = (self.pointer.at(), self.window.inner_position()) {
                 let scale = self.window.scale_factor();
                 let inner = inner.to_logical::<f64>(scale);
                 (frame.left, frame.top) = (inner.x + at.0 / scale, inner.y + at.1 / scale);
@@ -2381,7 +2347,7 @@ impl Running {
         };
         // Its field out of view: beside the pointer.
         let anchor = anchor.unwrap_or_else(|| {
-            let (x, y) = self.cursor.unwrap_or_default();
+            let (x, y) = self.pointer.at().unwrap_or_default();
             Rect::new(x as i64, y as i64, 0, 0)
         });
         let title = colour_field(
@@ -2534,8 +2500,8 @@ impl Running {
     }
 
     /// The boundary of the image: the calls waiting are applied on the session; their answers
-    /// are written in the log; what the commands asked of the window is done. How many calls were
-    /// applied or answered.
+    /// are written in the log; what the commands asked of the window is done, but a close, settled
+    /// next by its caller ([`closing::settle`]). How many calls were applied or answered.
     fn boundary(&mut self, event_loop: &ActiveEventLoop) -> u32 {
         // An end that moved since (a content shrunk or grown): the places follow it.
         let ends_moved = self.session.editor.scroll_ends != self.inputs.scroll_ends;
@@ -2618,7 +2584,7 @@ impl Running {
         }
         // The commands may have moved the entity chosen or the camera under a pointer that stays:
         // the handle lit is the one under it now.
-        self.light_axis(self.cursor);
+        self.light_axis(self.pointer.at());
         // A panel that had the hand closed or hidden for the view: the view has it.
         let editor = &self.session.editor;
         self.hand = self
@@ -2631,9 +2597,6 @@ impl Running {
         let after = self.shown_by_panels();
         self.repaint_shown(&ShownChange::of(&before, &after));
         let editor = &mut self.session.editor;
-        if editor.closing {
-            event_loop.exit();
-        }
         // Only what the command asked: the window may fill the screen by its own button too. The
         // exit goes by the message of the system's menu, with the animation of the system, kept
         // during an entry and sent again while the system does not take it (16.17 (d), (n)); an
@@ -2681,7 +2644,7 @@ impl Running {
         let mut answered = 0_u32;
         while let Some(envelope) = self.host.answer() {
             answered = answered.saturating_add(1);
-            self.follow_save_call(&envelope);
+            self.follow_window_call(&envelope);
             let name = read_answer(
                 (&mut self.host, &mut self.log, &mut self.events),
                 envelope,
@@ -3543,43 +3506,41 @@ impl Running {
     /// which wakes the loop when it answers; `launch`, the project of the launch, shown once read
     /// and nothing more.
     fn read_project(&mut self, folder: String, launch: bool) {
-        let (answer, answered) = std::sync::mpsc::channel();
         let proxy = self.proxy.clone();
         let walk = scene_walk(&self.session);
-        let read = std::thread::Builder::new()
-            .name(PROJECT_READER.to_owned())
-            .spawn(move || {
-                let path = std::path::Path::new(&folder);
-                let found = panels::project_found(path, walk);
-                // Read off the images too: whether the folder is gone, not only unreadable.
-                let gone = found.is_err() && !path.exists();
-                if answer.send((folder, found, gone)).is_ok() {
-                    let _ = proxy.send_event(Wake::ProjectRead);
-                }
-            });
+        let wake = move || {
+            let _ = proxy.send_event(Wake::ProjectRead);
+        };
+        let read = crate::answering::start(PROJECT_READER, wake, move || {
+            let path = std::path::Path::new(&folder);
+            let found = panels::project_found(path, walk);
+            // Read off the images too: whether the folder is gone, not only unreadable.
+            let gone = found.is_err() && !path.exists();
+            (folder, found, gone)
+        });
         match read {
-            Ok(thread) => self.project_reading = Some((thread, answered, launch)),
+            Ok(answered) => self.project_reading = Some((answered, launch)),
             Err(error) => self.log_project_refused(&error.to_string()),
         }
     }
 
     /// What the thread that reads the folder of a project answered, if it did: the file browser
     /// shows the project, and `editor.project.path` is written for it (the host starts on it at
-    /// the next opening, docs/design/editeur-reglages.md amendment 2 point 13); or the log says
+    /// the next opening, `009-editeur`); or the log says
     /// why it is refused; a folder no longer there leaves the projects opened, by its command, as
-    /// the menus « Open Recent » of the systems forget it. The thread, ended, is joined.
+    /// the menus « Open Recent » of the systems forget it. A thread that ended without an answer (a
+    /// panic) is refused in the log, and the next ask is read.
     fn take_project_read(&mut self) {
-        let Some((_, answered, _)) = self.project_reading.as_ref() else {
+        let Some((answer, launch)) = crate::answering::taken(&mut self.project_reading) else {
             return;
         };
-        let Ok((folder, found, gone)) = answered.try_recv() else {
+        let Ok((folder, found, gone)) = answer else {
+            eprintln!("t3dd-editor: the reader of the project stopped");
+            self.log_project_refused("");
+            self.woken = true;
+            self.follow_project();
             return;
         };
-        let mut launch = false;
-        if let Some((thread, _, at_launch)) = self.project_reading.take() {
-            let _ = thread.join();
-            launch = at_launch;
-        }
         match found {
             Ok(project) if launch => {
                 // The project of the launch: the browser shows its folders and scenes.
@@ -3707,9 +3668,10 @@ impl Running {
         }
     }
 
-    /// Whether `action` closes the scene with changes not saved (the editor quits, the tab of
-    /// the scene closes) and was taken here, to ask first ([`Self::ask_before_closing`]).
-    fn asks_before_leaving(&mut self, action: Action) -> bool {
+    /// Whether `action`, played by `source`, closes the scene (the editor quits, the tab of the
+    /// scene closes) and was taken here: the person asked first when it has changes not saved
+    /// ([`Self::ask_before_closing`]), else closed.
+    fn leaves_scene(&mut self, action: Action, source: Source) -> bool {
         let leaving = match action {
             Action::Quit => Leaving::Quit,
             Action::DocumentClose(tab)
@@ -3719,7 +3681,28 @@ impl Running {
             }
             _ => return false,
         };
-        self.ask_before_closing(leaving).is_none()
+        if let Some(leaving) = self.ask_before_closing(leaving) {
+            self.leave_now(leaving, false, source);
+        }
+        true
+    }
+
+    /// What the window knows of the scene now, for a close.
+    fn close_now(&self) -> crate::closing::Now {
+        let editor = &self.session.editor;
+        crate::closing::Now {
+            unsaved: editor.history.unsaved(),
+            ask: self
+                .session
+                .settings
+                .followed()
+                .scene_file
+                .now()
+                .ask_on_close,
+            writing: editor.scene.writing(),
+            closing: editor.close.is_some(),
+            last_save: editor.scene.last_save.as_ref().map(|(id, _)| *id),
+        }
     }
 
     /// The scene is to close for `leaving`: when it has changes not saved, the person is asked
@@ -3728,97 +3711,125 @@ impl Running {
     /// scene without a file asks the system's box for one first). `leaving` given back when it was
     /// not taken here (the scene has no change not saved: the caller closes it).
     fn ask_before_closing(&mut self, leaving: Leaving) -> Option<Leaving> {
-        let ask = self
-            .session
-            .settings
-            .followed()
-            .scene_file
-            .now()
-            .ask_on_close;
-        match closing_of(self.session.editor.history.unsaved(), ask) {
-            Closing::Close => return Some(leaving),
-            Closing::SaveThenClose => {
-                self.save_scene(Some(leaving));
-                return None;
+        match self.leaves.leave(leaving, &self.close_now()) {
+            CloseNext::Leave(leaving, _) => Some(leaving),
+            next => {
+                self.do_next(next);
+                None
             }
-            Closing::Ask => {}
         }
-        // One question at a time: another asked meanwhile is not asked twice.
-        if self.scene_ask.is_some() || self.scene_asked.is_some() {
-            return None;
-        }
-        let language = self.language;
-        let mut title = String::new();
-        labels::fill(
-            &mut title,
-            Label::SceneAskTitle.text(language),
-            &[&self.session.editor.scene.name],
-        );
-        let question = asks::SaveQuestion {
-            title,
-            message: Label::SceneAskMessage.text(language),
-            save: Label::Save.text(language),
-            discard: Label::SceneDontSave.text(language),
-            stay: Label::SetCancel.text(language),
-        };
-        self.scene_asked = Some((question, leaving));
-        self.woken = true;
-        None
     }
 
-    /// Shows the question asked before the scene closes, once no other box or question of the
-    /// system is open: never waited for.
-    fn follow_scene_ask(&mut self) {
-        if self.system_box_open() {
-            return;
+    /// Does what was decided of a close ([`closing`]); the loop turns for it.
+    fn do_next(&mut self, next: CloseNext) {
+        self.woken = true;
+        match next {
+            CloseNext::Nothing => {}
+            CloseNext::Leave(leaving, discard) => self.leave_now(leaving, discard, Source::Window),
+            CloseNext::Save(after) => self.save_scene(after),
+            CloseNext::GiveUp => self.send(
+                command::commands::AppCancelCloseCommand::REF.name,
+                &t3dd_command::NoArgs::default(),
+                Source::Window,
+            ),
+            CloseNext::Show(waits) => self.show_scene_ask(waits),
         }
-        if let Some((question, leaving)) = self.scene_asked.take() {
-            self.scene_ask = Some((asks::save_alert(&question, &self.window), leaving));
-        }
+    }
+
+    /// Shows the question of a close that waits for the disk (`waits`: to wait on, to close
+    /// without waiting, or to stay open), or the one of the changes not saved. Never waited for.
+    fn show_scene_ask(&mut self, waits: bool) {
+        let words = if waits {
+            [
+                Label::SceneWaitTitle,
+                Label::SceneWaitMessage,
+                Label::SceneWait,
+                Label::SceneCloseUnwaited,
+            ]
+        } else {
+            [
+                Label::SceneAskTitle,
+                Label::SceneAskMessage,
+                Label::Save,
+                Label::SceneDontSave,
+            ]
+        };
+        let [named, message, save, discard] = words.map(|label| label.text(self.language));
+        let mut title = String::new();
+        labels::fill(&mut title, named, &[&self.session.editor.scene.name]);
+        let question = asks::SaveQuestion {
+            title,
+            message,
+            save,
+            discard,
+            stay: Label::SetCancel.text(self.language),
+        };
+        self.scene_ask = Some(asks::save_alert(&question, &self.window));
     }
 
     /// Closes the scene for `leaving` by its command, its changes forgotten when `discard`: the
-    /// tab of the scene, wherever it stands now (closed already, nothing).
+    /// tab of the scene, wherever it stands now (closed already, nothing). Refused for a change
+    /// made before it is played, the person is asked ([`Leaves::call_answered`]).
     fn leave_now(&mut self, leaving: Leaving, discard: bool, source: Source) {
-        match leaving {
-            Leaving::Quit => self.send(
-                command::commands::AppCloseCommand::REF.name,
-                &command::CloseArgs { discard },
+        use command::commands as calls;
+        let sent = match &leaving {
+            Leaving::Quit | Leaving::QuitUnwaited => self.send_leave(
+                calls::AppCloseCommand::REF.name,
+                &command::CloseArgs {
+                    discard,
+                    unwaited: leaving == Leaving::QuitUnwaited,
+                },
                 source,
             ),
             Leaving::CloseScene => {
                 let documents = &self.session.editor.kept().documents;
-                let tab = (0..documents.count())
-                    .find(|tab| documents.document(*tab) == Some(crate::documents::SCENE));
-                if let Some(tab) = tab {
-                    let tab = t3dd_base::saturated_u32(tab);
-                    self.send(
-                        command::commands::DocumentCloseCommand::REF.name,
-                        &command::TabCloseArgs { tab, discard },
-                        source,
-                    );
-                }
+                let Some(tab) = (0..documents.count())
+                    .find(|tab| documents.document(*tab) == Some(crate::documents::SCENE))
+                else {
+                    return;
+                };
+                let tab = t3dd_base::saturated_u32(tab);
+                self.send_leave(
+                    calls::DocumentCloseCommand::REF.name,
+                    &command::TabCloseArgs { tab, discard },
+                    source,
+                )
             }
-            Leaving::Open(path) => self.send(
-                command::commands::SceneOpenCommand::REF.name,
-                &command::SceneOpenArgs { path, discard },
-                source,
-            ),
+            Leaving::Open(path) => {
+                let path = path.clone();
+                self.send_leave(
+                    calls::SceneOpenCommand::REF.name,
+                    &command::SceneOpenArgs { path, discard },
+                    source,
+                )
+            }
+        };
+        if let Some(invocation) = sent {
+            self.leaves.sent(invocation, Sent::Close(leaving));
         }
     }
 
-    /// Reads the answer to the question asked before the scene closes, if the system gave it:
-    /// saved first, closed forgetting its changes, or left open.
-    fn read_scene_ask(&mut self) {
-        let Some((answer, leaving)) = answered(&mut self.scene_ask) else {
-            return;
+    /// Sends the command `name` with `args`, which closes the scene, called by `source`: its
+    /// invocation, none when it is refused at once.
+    fn send_leave(
+        &mut self,
+        name: &str,
+        args: &dyn t3dd_reflect::Reflect,
+        source: Source,
+    ) -> Option<t3dd_command::InvocationId> {
+        let (sent, refused) = match self.host.lend_queued(name, args) {
+            Ok(invocation) => (Some(invocation), None),
+            Err(envelope) => (None, Some(envelope)),
         };
+        note_queued(&mut self.events, (name, source), refused.as_deref());
+        note_sent(
+            (&mut self.host, &mut self.log),
+            (name, source, false),
+            refused,
+            self.language,
+        );
         self.woken = true;
-        match answer {
-            asks::Keep::Save => self.save_scene(Some(leaving)),
-            asks::Keep::Discard => self.leave_now(leaving, true, Source::Window),
-            asks::Keep::Stay => {}
-        }
+        sent
     }
 
     /// Saves the scene into its file by its command, then closes it for `after` once that saving
@@ -3836,12 +3847,23 @@ impl Running {
     }
 
     /// Asks for the system's box that names the file the scene is saved to (shown once no other
-    /// box or question of the system is open), then closes the scene for `after` once written.
+    /// box or question of the system is open), then closes the scene for `after` once written. One
+    /// box at a time: asked or shown already, it closes the scene for `after` too.
     fn ask_save_box(&mut self, after: Option<Leaving>) {
-        if self.save_box.is_none() && self.save_box_due.is_none() {
-            self.save_box_due = Some(after);
-            self.woken = true;
+        match self.save_box_after() {
+            Some(held) => closes_after(held, after),
+            None => {
+                self.save_box_due = Some(after);
+                self.woken = true;
+            }
         }
+    }
+
+    /// What closes the scene once it is saved into the file the system's box names, the box asked
+    /// or shown; none without a box.
+    fn save_box_after(&mut self) -> Option<&mut Option<Leaving>> {
+        let shown = self.save_box.as_mut().map(|(_, after)| after);
+        shown.or(self.save_box_due.as_mut())
     }
 
     /// Shows the system's box that names the file the scene is saved to, if one is asked and no
@@ -3894,12 +3916,12 @@ impl Running {
 
     /// Calls the command of a saving `name` with `args`, and keeps `after`, what closes the scene
     /// once that saving is written, by the invocation of the call: tied to its saving when the
-    /// call answers ([`Self::follow_save_call`]).
+    /// call answers ([`Self::follow_window_call`]).
     fn send_save(&mut self, name: &str, args: &dyn t3dd_reflect::Reflect, after: Option<Leaving>) {
         let refused = match self.host.lend_queued(name, args) {
             Ok(invocation) => {
                 if let Some(leaving) = after {
-                    self.save_call = Some((invocation, leaving));
+                    self.leaves.sent(invocation, Sent::Save(leaving));
                 }
                 None
             }
@@ -3915,56 +3937,51 @@ impl Running {
         }
     }
 
-    /// The answer `envelope` of a call applied: when it answers the call of a saving the window
-    /// made to close the scene once written, what closes is tied to the number of that saving;
-    /// the call refused, nothing closes.
-    fn follow_save_call(&mut self, envelope: &t3dd_command::Envelope) {
-        let Some((_, leaving)) = self
-            .save_call
-            .take_if(|(invocation, _)| *invocation == envelope.invocation)
-        else {
+    /// The answer `envelope` of a call applied: one the window sent for a close is followed
+    /// ([`Leaves::call_answered`]).
+    fn follow_window_call(&mut self, envelope: &t3dd_command::Envelope) {
+        if !self.leaves.follows(envelope.invocation) {
             return;
+        }
+        let saving = || {
+            let result = envelope.result.as_deref()?;
+            t3dd_reflect::value_as::<command::SceneSaving>(result)
         };
-        let saving = envelope
-            .result
-            .as_deref()
-            .and_then(t3dd_reflect::value_as::<command::SceneSaving>);
-        if envelope.error.is_none()
-            && let Some(saving) = saving
-        {
-            self.after_save = Some((saving.save, leaving));
+        let answer = match envelope.error_code() {
+            Some(code) if code == command::codes::UNSAVED => CallAnswer::Unsaved,
+            Some(_) => CallAnswer::Over,
+            None => saving().map_or(CallAnswer::Over, |saving| CallAnswer::Saving(saving.save)),
+        };
+        let now = self.close_now();
+        let editor = &mut self.session.editor;
+        let next = self.leaves.call_answered(
+            (envelope.invocation, answer),
+            &mut editor.close,
+            editor.close_given_up,
+            &now,
+        );
+        if next != CloseNext::Nothing {
+            self.do_next(next);
         }
     }
 
     /// Gives the thread of the files of the scenes what the commands asked: the savings first,
     /// in their order, then the opening (none: the scene of example again). While a scene opens,
     /// its edits are refused, as while a world is made. What closes the scene once saved is tied
-    /// to its saving by the answer of its call ([`Self::follow_save_call`]).
+    /// to its saving by the answer of its call ([`Self::follow_window_call`]).
     fn follow_scene(&mut self) {
         let scene = &self.session.editor.scene;
         if scene.open_asked.is_none() && scene.save_asked.is_empty() {
             return;
         }
-        let files = self.session.settings.followed().scene_file.now();
-        let (durable, most_bytes) = (files.durable, files.most_bytes);
-        let opened_from = scene.file.clone().map(|file| (file, most_bytes));
         let saves = std::mem::take(&mut self.session.editor.scene.save_asked);
         for ask in saves {
             let id = ask.id;
-            let job = crate::scene_file::Job::Save {
-                id,
-                path: ask.path,
-                values: ask.values,
-                given: ask.given,
-                point: ask.point,
-                durable,
-                key: self.session.ids.next(),
-                opened_from: opened_from.clone(),
-                project: self.session.editor.scene.in_a_project(),
-            };
+            let job = self.scenes.save_job(&mut self.session, ask);
             if self.give_scene_job(job, Label::Save) {
                 self.session.editor.scene.saving += 1;
             } else {
+                self.session.editor.save_refused();
                 self.save_ended(id);
             }
         }
@@ -4003,63 +4020,92 @@ impl Running {
         given
     }
 
-    /// Gives `job` to the thread of the files of the scenes; whether it took it (a thread gone is
-    /// said in the log, under `heading`, what the job does).
+    /// Gives `job` to the thread of the files of the scenes; whether it took it. A thread found
+    /// gone (a panic) is forgotten with what it held ([`Self::scene_files_gone`]), its answers not
+    /// read yet kept for [`Self::take_scene_answers`], and the job is given to a new one: a job is
+    /// refused, under `heading` in the log, only when no thread can take it.
     fn give_scene_job(&mut self, job: crate::scene_file::Job, heading: Label) -> bool {
-        if self.scene_files.is_none() {
-            let proxy = self.proxy.clone();
-            match crate::scene_file::SceneFiles::start(move || {
-                let _ = proxy.send_event(Wake::SceneFile);
-            }) {
-                Ok(files) => self.scene_files = Some(files),
-                Err(error) => {
-                    self.log_scene_refused(heading, &error.to_string());
-                    return false;
-                }
+        let mut job = match self.give_to_scene_files(job) {
+            Ok(()) => return true,
+            Err(NotGiven::NoThread(why)) => {
+                self.log_scene_refused(heading, &why);
+                return false;
             }
-        }
-        let given = self
-            .scene_files
-            .as_ref()
-            .is_some_and(|files| files.give(job));
-        if !given {
-            // The thread gone, with what it was given: nothing it held is waited for any more.
-            self.scene_files = None;
-            let scene = &mut self.session.editor.scene;
-            scene.saving = 0;
-            scene.last_save = None;
-            self.after_save = None;
+            Err(NotGiven::Gone(job)) => *job,
+        };
+        self.scene_files_gone();
+        job.reads_first(self.scenes.read_first(&self.session));
+        let why = match self.give_to_scene_files(job) {
+            Ok(()) => return true,
+            Err(NotGiven::NoThread(why)) => why,
+            Err(NotGiven::Gone(_)) => {
+                self.scene_files_gone();
+                String::new()
+            }
+        };
+        self.log_scene_refused(heading, &why);
+        false
+    }
+
+    /// Gives `job` to the thread of the files of the scenes, started first when there is none.
+    fn give_to_scene_files(&mut self, job: crate::scene_file::Job) -> Result<(), NotGiven> {
+        let proxy = &self.proxy;
+        self.scenes.give(job, || {
+            let proxy = proxy.clone();
+            crate::scene_file::SceneFiles::start(move || {
+                let _ = proxy.send_event(Wake::SceneFile);
+            })
+        })
+    }
+
+    /// The thread of the files of the scenes is gone, with what it held: nothing it held is
+    /// waited for any more ([`crate::scene_thread::SceneThread::forget_lost`]); an opening it held
+    /// no longer greys the edits, unless a world is being made on its own thread, which keeps them
+    /// greyed until it is made.
+    fn scene_files_gone(&mut self) {
+        let scene = &mut self.session.editor.scene;
+        let unwritten = self.scenes.forget_lost(
+            &mut scene.saving,
+            &mut scene.last_save,
+            &mut self.leaves.after_save,
+        );
+        if self.making.is_none() {
             self.session.editor.making = None;
-            self.moved_outside = true;
-            eprintln!("t3dd-editor: the thread of the files of the scenes stopped");
-            self.log_scene_refused(heading, "");
         }
-        given
+        self.moved_outside = true;
+        eprintln!("t3dd-editor: the thread of the files of the scenes stopped");
+        // A saving it held is never written: the log says it, as of a saving refused.
+        if unwritten {
+            self.session.editor.save_refused();
+            self.log_scene_refused(Label::Save, "");
+        }
     }
 
     /// The saving `id` will not be written: what waited for it closes nothing, and the scene's
     /// next saving no longer aims at its file.
     fn save_ended(&mut self, id: u64) {
-        of_saving(&mut self.after_save, id);
+        of_saving(&mut self.leaves.after_save, id);
         of_saving(&mut self.session.editor.scene.last_save, id);
     }
 
     /// Takes what the thread of the files of the scenes answered, after the boundary: a scene
     /// opened takes the place of the world shown, a saving written makes the scene saved; and
     /// the system is told whether the document has changes not saved (the mark of its window).
-    fn take_scene_answers(&mut self) -> Result<(), String> {
-        while let Some(answer) = self
-            .scene_files
-            .as_ref()
-            .and_then(crate::scene_file::SceneFiles::take)
-        {
+    fn take_scene_answers(&mut self) {
+        while let Some(answer) = self.scenes.take() {
+            // The thread ended on a panic, every answer it gave read: what it held is forgotten,
+            // and the next job starts a new one. The opening it held, if any, is read next.
+            let Ok(answer) = answer else {
+                self.scene_files_gone();
+                continue;
+            };
             match answer {
                 crate::scene_file::Answer::Opened {
                     path,
                     forgetting,
                     opened,
                 } => {
-                    self.scene_opened(path, forgetting, opened)?;
+                    self.scene_opened(path, forgetting, opened);
                 }
                 crate::scene_file::Answer::Saved {
                     id,
@@ -4076,68 +4122,63 @@ impl Running {
             self.edited_said = edited;
             self.window.set_document_edited(edited);
         }
-        Ok(())
     }
 
     /// The scene of `path` (none: the example) read: its world takes the place of the one shown,
     /// which ends on a thread of its own; its history empty, nothing chosen, the boxes made by a
-    /// command numbered past those it holds. Not read: the log says why, and the world shown stays;
-    /// but when the opening was to forget the changes of the scene (`forgetting`), the scene of
-    /// example takes its place, without a file, so that no change asked to be forgotten stays.
+    /// command numbered past those it holds. Not read, or its world refused: the log says why, and
+    /// the world shown stays; but when the opening was to forget the changes of the scene
+    /// (`forgetting`), the scene of example takes its place, without a file, so that no change
+    /// asked to be forgotten stays.
     fn scene_opened(
         &mut self,
         path: Option<std::path::PathBuf>,
         forgetting: bool,
         opened: Result<Box<crate::scene_file::Opened>, String>,
-    ) -> Result<(), String> {
+    ) {
         self.session.editor.making = None;
         self.moved_outside = true;
         self.layer_stale = true;
         self.woken = true;
-        let opened = match opened {
-            Ok(opened) => *opened,
+        let rate_hz = self.host.rate_hz();
+        let taken = opened.and_then(|opened| {
+            let remarks = opened.remarks;
+            let (session, scenes) = (&mut self.session, &mut self.scenes);
+            crate::world_swap::scene_opened(session, scenes, path.clone(), *opened, rate_hz)
+                .map(|before| (before, remarks))
+        });
+        let (before, remarks) = match taken {
+            Ok(taken) => taken,
             Err(why) => {
                 self.log_scene_refused(Label::SceneOpenLog, &why);
                 if forgetting && path.is_some() {
                     self.open_scene(None, false);
                 }
-                return Ok(());
+                return;
             }
         };
-        let mut made = opened.swarm;
-        if self.session.swarm.paused() {
-            made.toggle_pause();
-        }
-        made.follow_rate(self.host.rate_hz())?;
-        let editor = &mut self.session.editor;
-        editor.history.reset();
-        editor.carry_chosen(|_| None);
-        editor.scene.shows(path);
-        editor.made = opened.made;
         self.scene_named();
-        self.session.names = opened.names;
-        let before = std::mem::replace(&mut self.session.swarm, made);
         self.view_kept.forget();
         end_world(before);
         self.texts.scene_tip.clear();
         let file = self.session.editor.scene.file_words.clone();
         let language = self.language;
-        let said = if opened.remarks == 0 {
+        let said = if remarks == 0 {
             String::new()
         } else {
-            opened.remarks.to_string()
+            remarks.to_string()
         };
         self.log.noted(
             [Label::SceneOpenLog.text(language), &file, &said],
             (LogLevel::Info, LogTopic::Document),
         );
-        Ok(())
     }
 
     /// The saving `id` written at `path`, as the scene stood at `point`. The last saving asked
     /// alone makes the scene saved and `path` its file (a saving under another name too), and
     /// lists it in the file browser when it lies in the project; then what waited for that
-    /// saving closes the scene. Not written: the log says why, the scene keeps its changes, and
+    /// saving closes the scene, the person asked again when it changed meanwhile. Not written: the
+    /// log says why, the scene keeps its changes, and
     /// what waited for it closes nothing.
     fn scene_saved(
         &mut self,
@@ -4150,17 +4191,14 @@ impl Running {
         self.layer_stale = true;
         self.woken = true;
         if let Err(why) = written {
+            self.session.editor.save_refused();
             self.save_ended(id);
             self.log_scene_refused(Label::Save, &why);
             return;
         }
-        if of_saving(&mut self.session.editor.scene.last_save, id).is_some() {
-            self.session.editor.history.mark_saved(point);
-            if self.session.editor.scene.file.as_deref() != Some(path.as_path()) {
-                self.session.editor.scene.shows(Some(path.clone()));
-                self.texts.scene_tip.clear();
-                self.scene_named();
-            }
+        if self.session.editor.saved(id, &path, point) {
+            self.texts.scene_tip.clear();
+            self.scene_named();
         }
         if self
             .project
@@ -4174,9 +4212,16 @@ impl Running {
             [Label::SceneSavedLog.text(language), &file, ""],
             (LogLevel::Info, LogTopic::Document),
         );
-        if let Some(leaving) = of_saving(&mut self.after_save, id) {
-            self.leave_now(leaving, false, Source::Window);
-        }
+        let next = self.leaves.saved(id, &self.close_now());
+        self.do_next(next);
+    }
+
+    /// Whether the commands applied without an image left something of a close to do: a question
+    /// or a box to show, a wait of the disk to follow, a call to play.
+    fn close_turns_again(&self) -> bool {
+        let free = !self.system_box_open();
+        self.leaves.turns_again(&self.close_now(), free, self.woken)
+            || free && self.save_box_due.is_some()
     }
 
     /// The scene is named otherwise: the windows that say its name say the new one.
@@ -4195,6 +4240,19 @@ impl Running {
             (LogLevel::Error, LogTopic::Document),
         );
         self.woken = true;
+    }
+
+    /// What came of the step of the world and of the drawing of the view: a failure is said in the
+    /// log, once until an image succeeds, and the editor goes on, so that the changes not saved can
+    /// be; a world whose step failed stands paused ([`Swarm::step_and_draw`]).
+    fn view_refused(&mut self, shown: Result<(), String>) {
+        let Some(why) = newly_failed(&mut self.view_failed, shown) else {
+            return;
+        };
+        eprintln!("t3dd-editor: {why}");
+        self.log_scene_refused(Label::SectionWorld, &why);
+        self.view_kept.forget();
+        self.moved_outside = true;
     }
 
     /// The band of the tabs and the welcome show the documents kept, after the commands of the
@@ -5931,7 +5989,7 @@ impl Running {
                         .documents
                         .recent_tip((&self.text, &self.inputs.look), (tiles, side))
                 }),
-            categories: categories_under(&self.ui, &self.inputs.look, self.cursor),
+            categories: categories_under(&self.ui, &self.inputs.look, self.pointer.at()),
             waiting: self.waiting_thing(),
         }
     }
@@ -5958,7 +6016,7 @@ impl Running {
     /// its bar: none over its button that clears nor over its other parts, which have their own
     /// words.
     fn bar_tip(&self) -> Option<(Rect, u8)> {
-        let at = self.cursor?;
+        let at = self.pointer.at()?;
         let Some(Hit::Bar(place)) = self.ui.at(at) else {
             return None;
         };
@@ -5974,7 +6032,7 @@ impl Running {
 
     /// The button of a filter of the journal under the pointer, and what it writes.
     fn log_tip(&self) -> Option<(Rect, &str)> {
-        let at = self.cursor?;
+        let at = self.pointer.at()?;
         if self.ui.at(at) != Some(Hit::LogBar) {
             return None;
         }
@@ -6107,6 +6165,7 @@ impl Running {
                                 screen: None,
                                 frame,
                                 items: String::new(),
+                                cursor_last: None,
                             });
                         }
                         Err(message) => {
@@ -6756,13 +6815,14 @@ impl Running {
         }
     }
 
-    /// A page of the settings refused `busy` asked again once its delay has passed at `now`, and
-    /// what came read then (no event of the host wakes the loop for it): nothing before.
+    /// A page of the settings refused `busy` asked again once its delay has passed at `now`, the
+    /// outcome of a module turned on or off too, and what came read then (no event of the host
+    /// wakes the loop for it): nothing before.
     fn ask_settings_when_due(&mut self, now: Instant) {
         if self
             .session
             .settings
-            .page_due()
+            .wake_due()
             .is_some_and(|due| due <= now)
         {
             self.read_host();
@@ -6892,27 +6952,28 @@ impl Running {
             Ok(still) => still,
             Err(message) => {
                 eprintln!("t3dd-editor: {message}");
+                self.log_scene_refused(Label::SectionWorld, &message);
                 return;
             }
         };
         let (given, taken) = sync_channel::<Vec<EntityValues>>(1);
-        let (sender, receiver) = sync_channel(1);
         let rate_hz = Some(self.host.rate_hz());
         let proxy = self.proxy.clone();
-        let started = std::thread::Builder::new()
-            .name("world-maker".to_owned())
-            .spawn(move || {
-                // Nothing given: the world was not started after all.
-                let Ok(values) = taken.recv() else {
-                    return;
-                };
-                let _ = sender.send(Swarm::carrying(&values, boxes, rate_hz));
-                let _ = proxy.send_event(Wake::WorldMade);
-            });
-        if let Err(error) = started {
-            eprintln!("t3dd-editor: a world of {boxes} boxes: {error}");
-            return;
-        }
+        let wake = move || {
+            let _ = proxy.send_event(Wake::WorldMade);
+        };
+        let started = crate::answering::start(WORLD_MAKER, wake, move || {
+            let values = taken.recv().map_err(|gone| gone.to_string())?;
+            Swarm::carrying(&values, boxes, rate_hz)
+        });
+        let receiver = match started {
+            Ok(receiver) => receiver,
+            Err(error) => {
+                eprintln!("t3dd-editor: a world of {boxes} boxes: {error}");
+                self.log_scene_refused(Label::SectionWorld, &error.to_string());
+                return;
+            }
+        };
         let put_back = self.give_up_edits();
         for entity in put_back.into_iter().flatten() {
             let read = self.session.swarm.read(entity);
@@ -6925,55 +6986,41 @@ impl Running {
         // The thread gone since gives no world: its end is read as a world not made.
         let _ = given.send(values);
         self.session.editor.making = Some(boxes);
-        self.making = Some((boxes, handles, receiver));
+        self.making = Some((receiver, handles));
     }
 
     /// Takes the world made, if it is ready, in place of this one, which ends on a thread of its
     /// own. The entities carried over keep their edits and the choice, under their new handles;
-    /// the edits of the others are forgotten, and the log says how many.
-    fn take_made_world(&mut self) -> Result<(), String> {
-        let Some((_, _, receiver)) = &self.making else {
-            return Ok(());
+    /// the edits of the others are forgotten, and the output says how many. Not made: the log says
+    /// why, and the world shown stays, its changes not saved with it.
+    fn take_made_world(&mut self) {
+        let Some((made, old)) = crate::answering::taken(&mut self.making) else {
+            return;
         };
-        let made = match receiver.try_recv() {
-            Err(TryRecvError::Empty) => return Ok(()),
-            Err(TryRecvError::Disconnected) => Err("the maker of a world stopped".to_owned()),
-            Ok(made) => made,
-        };
-        let Some((_, old, _)) = self.making.take() else {
-            return Ok(());
-        };
-        self.session.editor.making = None;
         // Made or not, what was greyed while it was made follows at the next boundary, which no
         // command may reach: the rows of the menus, the hand and the choice.
         self.moved_outside = true;
         self.layer_stale = true;
         self.woken = true;
-        let (mut made, new) = made?;
-        if self.session.swarm.paused() {
-            made.toggle_pause();
-        }
-        // A rate written while it was made: its steps take it.
-        made.follow_rate(self.host.rate_hz())?;
-        let renamed = |entity: EntityHandle| {
-            old.iter()
-                .position(|known| *known == entity)
-                .and_then(|place| new.get(place).copied())
-        };
+        let rate_hz = self.host.rate_hz();
+        let (before, forgotten) =
+            match crate::world_swap::world_made(&mut self.session, made, &old, rate_hz) {
+                Ok(taken) => taken,
+                Err(why) => {
+                    eprintln!("t3dd-editor: {why}");
+                    self.log_scene_refused(Label::SectionWorld, &why);
+                    return;
+                }
+            };
         #[cfg(feature = "self-test")]
         {
             self.world_made = true;
         }
-        let editor = &mut self.session.editor;
-        let forgotten = editor.history.carry_over(renamed);
-        editor.carry_chosen(renamed);
         if forgotten > 0 {
             eprintln!("t3dd-editor: {forgotten} edits of boxes no longer there forgotten");
         }
-        let before = std::mem::replace(&mut self.session.swarm, made);
         self.view_kept.forget();
         end_world(before);
-        Ok(())
     }
 
     /// The entity whose box is under `point` of the view, the nearer of those met, if any.
@@ -7995,7 +8042,7 @@ impl Running {
     /// The mouse is at `cursor`: the piece under it is lit; the layer is painted again if that
     /// changed.
     fn hover(&mut self) {
-        let under = self.cursor.and_then(|at| self.ui.at(at));
+        let under = self.pointer.at().and_then(|at| self.ui.at(at));
         self.hover_under(under);
     }
 
@@ -8097,7 +8144,7 @@ impl Running {
         if let Some(Drag::Edge(edge)) = self.drag {
             return self.edge_cursor(edge);
         }
-        let Some(hit) = self.cursor.and_then(|at| self.ui.at(at)) else {
+        let Some(hit) = self.pointer.at().and_then(|at| self.ui.at(at)) else {
             return Cursor::Default;
         };
         let piece = self.ui.rect_of(hit).unwrap_or_default();
@@ -8116,7 +8163,7 @@ impl Running {
         let inputs = &self.inputs;
         // Where the piece lies and the point over it, for the pieces that say it point by point.
         let rect = self.ui.rect_of(hit).unwrap_or_default();
-        let point = self.cursor.map_or(NOWHERE, point_of);
+        let point = self.pointer.at().map_or(NOWHERE, point_of);
         let setup = (&self.text, &inputs.look);
         match hit {
             Hit::Shelves => inputs
@@ -8705,7 +8752,7 @@ impl Running {
         if let (Some(_), Some(zone)) = (carried, self.arrival) {
             widgets::RailDrag::draw_zone(paint.canvas, &look, zone);
         }
-        if let (Some(carried), Some(at)) = (carried, self.cursor) {
+        if let (Some(carried), Some(at)) = (carried, self.pointer.at()) {
             shell::carried_icon(&mut paint, carried.panel, at);
         }
         self.texts = Texts { items, ..texts };
@@ -8731,19 +8778,20 @@ fn travel_most(session: &Session) -> f64 {
 }
 
 /// The step of the camera a drag `gesture` plays as the pointer goes `from` a point `at` another,
-/// the scale of the screen and the height of the view `sizes`, for `session` as it stands: its
-/// distances cut to [`travel_most`] ([`Action::within_travel`]).
+/// the scale of the screen and the height of the view `sizes`, for `session` as it stands, and how
+/// many times it is played: more than once when its distances are past [`travel_most`], for the
+/// `moves` it folds ([`Action::in_steps`]).
 fn camera_step(
     gesture: CameraGesture,
-    (from, at): ((f64, f64), (f64, f64)),
+    (from, at, moves): ((f64, f64), (f64, f64), u32),
     sizes: (f64, f64),
     session: &Session,
-) -> Action {
+) -> (Action, u32) {
     let moved = (at.0 - from.0, at.1 - from.1);
     let rules = session.settings.followed().navigation.now();
     gesture
         .action(moved, sizes, &session.editor.camera, rules)
-        .within_travel(travel_most(session))
+        .in_steps(travel_most(session), moves)
 }
 
 /// Sends the command of `action` through `host` (`paused`, as [`Action::with_args`] reads it), called by
@@ -8758,15 +8806,25 @@ fn send_action(
     language: Language,
 ) -> (&'static str, bool) {
     let (name, refused) = host.play(action, paused);
-    match &refused {
+    note_queued(events, (name, source), refused.as_deref());
+    let waits = note_sent((host, log), (name, source, step), refused, language);
+    (name, waits)
+}
+
+/// The journal of the events told that the call of `name` by `source` is queued, or `refused` at
+/// once.
+fn note_queued(
+    events: &mut EventsLog,
+    (name, source): (&str, Source),
+    refused: Option<&t3dd_command::Envelope>,
+) {
+    match refused {
         Some(envelope) => events.fact(format_args!(
             "command {name} from {source:?}: refused at once, {:?}",
             envelope.status
         )),
         None => events.fact(format_args!("command {name} from {source:?}: queued")),
     }
-    let waits = note_sent((host, log), (name, source, step), refused, language);
-    (name, waits)
 }
 
 /// The log of the commands told that the call of `name` by `source`, a step of a gesture or not
@@ -8905,6 +8963,9 @@ struct Detached {
     screen: Option<f64>,
     frame: t3dd_math::Rect,
     items: String,
+    /// Where the pointer was last over it while the main button is down: what a press let go
+    /// out of it reads, as the main window's ([`Running::pointer`]).
+    cursor_last: Option<(f64, f64)>,
 }
 
 /// The frame of a window of the system, in points of the screens: the left and the top of its
@@ -9032,7 +9093,7 @@ impl App {
         // The window of the system and the device, opened hidden while the host of the engine
         // starts, at the size the command line gives (else the declared one); its size, its state
         // and its title as the host gives them are put once it is joined, before it shows: nothing
-        // moves on the screen (docs/design/editeur-reglages.md, amendment 2 point 4).
+        // moves on the screen (`009-editeur`).
         let attributes = opening_size(Window::default_attributes(), &self.options)
             .with_title(TITLE.text(self.options.language.unwrap_or_else(Language::of_system)))
             .with_resizable(true)
@@ -9376,10 +9437,8 @@ impl App {
             files_tile_sent: false,
             project_seen: 0,
             project_reading: None,
-            scene_files: None,
-            after_save: None,
-            save_call: None,
-            scene_asked: None,
+            scenes: crate::scene_thread::SceneThread::default(),
+            leaves: Leaves::default(),
             scene_ask: None,
             save_box_due: None,
             save_box: None,
@@ -9481,8 +9540,8 @@ impl App {
             readout: Readout::new(Duration::from_secs_f64(
                 self.options.readout_period_ms / crate::readout::MILLI,
             )),
-            cursor: None,
-            cursor_last: None,
+            view_failed: None,
+            pointer: crate::pointer::Pointer::default(),
             pointer_shape: widgets::Cursor::Default,
             modifiers: ModifiersState::empty(),
             occluded: false,
@@ -9554,9 +9613,7 @@ impl App {
         let began = Instant::now();
         // The moves of a gesture since the last image, played as one call (§6).
         running.play_gesture_moves();
-        running.boundary(event_loop);
-        running.take_made_world()?;
-        running.take_scene_answers()?;
+        closing::boundary(&mut running.closing_turn(event_loop));
         let on_screen = running.showing();
         // While the self-test runs, an image is composed even while the window is covered: the
         // test checks the image composed, not what the screen shows.
@@ -9665,13 +9722,14 @@ impl App {
         // The world steps whatever the document shown; the view draws it only under the scene.
         if moving || draws_view {
             let _zone = t3dd_profiling::cpu_zone!("editor.image.view");
-            running.session.swarm.step_and_draw(|swarm| {
+            let shown = running.session.swarm.step_and_draw(|swarm| {
                 if draws_view {
                     space.draw(frame, view, scale, swarm, &shot)
                 } else {
                     Ok(())
                 }
-            })?;
+            });
+            running.view_refused(shown);
         }
         // The bars over the view and the mark of the axes: drawn again with the view, or when
         // what they show changed; else the image holds them over the view it holds, untouched.
@@ -9955,10 +10013,7 @@ impl App {
         let Some(running) = self.running.as_mut() else {
             return;
         };
-        running.cursor = cursor;
-        running.cursor_last = cursor
-            .or(running.cursor_last)
-            .filter(|_| running.button_down);
+        running.pointer.moved(cursor, running.button_down);
         // The clock first: a menu the pointer leaves closes from now.
         running.clock_menus();
         match (running.drag, cursor) {
@@ -10115,7 +10170,7 @@ impl App {
         let Some(running) = self.running.as_mut() else {
             return;
         };
-        let Some(cursor) = running.cursor else {
+        let Some(cursor) = running.pointer.at() else {
             return;
         };
         let lines = lines_moved(delta, (running.screen(), running.wheel_points()));
@@ -10218,11 +10273,10 @@ impl App {
         let away = |at: (f64, f64)| anchor.is_some_and(|anchor| !anchor.contains_exact(at));
         match state {
             ElementState::Pressed => {
-                let Some(at) = running.cursor else {
+                let Some(at) = running.pointer.pressed() else {
                     return;
                 };
                 running.button_down = true;
-                running.cursor_last = Some(at);
                 // A press away closes the menu of a panel.
                 if running.inputs.panel_menu.is_open() {
                     let _ = running.inputs.panel_menu.close();
@@ -10318,9 +10372,12 @@ impl App {
             }
             ElementState::Released => {
                 running.button_down = false;
-                // Let go over the window, or out of it ([`release_point`]): a drag keeps what it
-                // gave, a click is given up. Read once, for every control that took the press.
-                let up = release_point(running.cursor, running.cursor_last.take())
+                // Let go over the window, or out of it ([`crate::pointer::Pointer::released`]): a
+                // drag keeps what it gave, a click is given up. Read once, for every control that
+                // took the press.
+                let up = running
+                    .pointer
+                    .released()
                     .map(|at| widgets::Event::Up(at, mods_of(running.modifiers)));
                 if let (Some(_), Some(up)) = (running.focus, up) {
                     running.give_focused(running.tick());
@@ -10367,7 +10424,8 @@ impl App {
                     // Where the mouse leaves the entity: the moves of the gesture are applied at
                     // the next boundary, the world does not hold them yet.
                     let to = running
-                        .cursor
+                        .pointer
+                        .at()
                         .filter(|_| !running.axis_held(entity, axis))
                         .and_then(|at| running.axis_point((axis, from, grab), at));
                     if let Some(to) = to.filter(|to| *to != from) {
@@ -10379,7 +10437,7 @@ impl App {
                 // A click chooses; not one during which the camera moved (a walk there and back,
                 // a flight on the keys), which moved the view (charte §5.1).
                 let camera_moved = std::mem::take(&mut running.camera_moved);
-                if let (Some(from), Some(to)) = (running.pressed_at.take(), running.cursor)
+                if let (Some(from), Some(to)) = (running.pressed_at.take(), running.pointer.at())
                     && within_click(from, to, running.click_slop())
                     && !camera_moved
                 {
@@ -10403,7 +10461,7 @@ impl App {
         let Some(running) = self.running.as_mut() else {
             return;
         };
-        let Some(at) = running.cursor else {
+        let Some(at) = running.pointer.at() else {
             return;
         };
         running.woken = true;
@@ -10462,7 +10520,7 @@ impl App {
         running.woken = true;
         match state {
             ElementState::Pressed => {
-                let Some(at) = running.cursor else {
+                let Some(at) = running.pointer.at() else {
                     return;
                 };
                 running.take_hand(at);
@@ -11407,7 +11465,18 @@ impl App {
         // and it ends on its own.
         running.project_reading = None;
         running.events.fact(format_args!("the editor closes"));
-        // The last boundaries of the main track first (core.md amendment 68, point 6 (iv)): the calls
+        // From here a saving is written before its call is answered: no window is left to say that
+        // it was refused.
+        let proxy = running.proxy.clone();
+        let start = move || {
+            let proxy = proxy.clone();
+            crate::scene_file::SceneFiles::start(move || {
+                let _ = proxy.send_event(Wake::SceneFile);
+            })
+        };
+        let files = std::mem::take(&mut running.scenes);
+        ClosingFiles::begin(&mut running.session, files, start);
+        // The last boundaries of the main track first (`001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md`, point 6 (iv)): the calls
         // of a terminal or an agent still waiting are played on the session, a panel opened among
         // them, before the layout and the preferences are written; what still waits past the bound
         // is answered by the closing of the track.
@@ -11423,6 +11492,15 @@ impl App {
                 "calls or reads still waited on the main track after {turns} boundaries at the \
                  close: answered by its closing"
             ));
+        }
+        // Every saving asked is written or refused before the window goes, those given before the
+        // close too; an opening is read by nobody. A refusal is said, whatever closed the editor.
+        for refused in ClosingFiles::finish(&mut running.session) {
+            let (path, why) = (refused.path.display(), &refused.why);
+            eprintln!("t3dd-editor: the scene is not written as the editor closes: {path} {why}");
+            running
+                .events
+                .fact(format_args!("the scene is not written: {path} {why}"));
         }
         // The layout and the shortcuts kept for the next session, where the person's preferences
         // lie.
@@ -11443,7 +11521,7 @@ impl App {
         }
         // The host of the engine stopped in its order: what the files of the person wait for is
         // written before it returns (`engine.stop.user_files_budget_ms`). The main track the
-        // session holds is let go first (core.md amendment 68, point 6 (iv)): played on no world
+        // session holds is let go first (`001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md`, point 6 (iv)): played on no world
         // while the window waits, what it asked of the host crosses it (docs/design/editeur.md,
         // step 3); then it is closed, before the host is told to stop.
         let host_wait = self.options.host_wait();
@@ -12385,7 +12463,10 @@ impl ApplicationHandler<Wake> for App {
         }
         match event {
             WindowEvent::CloseRequested => match self.running.as_mut() {
-                Some(running) if running.session.editor.history.unsaved() => {
+                Some(running)
+                    if running.session.editor.history.unsaved()
+                        || running.session.editor.scene.writing() =>
+                {
                     running.call(Action::Quit, Source::Window);
                 }
                 _ => event_loop.exit(),
@@ -12421,7 +12502,7 @@ impl ApplicationHandler<Wake> for App {
                 }
                 match (pass, self.running.as_mut()) {
                     (Pass::Play, _) => self.cursor_moved(Some(at)),
-                    (_, Some(running)) => running.cursor = Some(at),
+                    (_, Some(running)) => running.pointer.passes(at),
                     (_, None) => {}
                 }
             }
@@ -12474,13 +12555,14 @@ impl ApplicationHandler<Wake> for App {
         // The calls that reached the main track from another thread (a terminal, an agent, the
         // service, whose call woke the loop) or that the window deposited outside of an image:
         // played at once, without waiting for an image nor asking one; an image is asked only when
-        // a call was applied or answered, for what it changed to show (core.md amendment 68,
+        // a call was applied or answered, for what it changed to show (`001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md`,
         // point 6 (iii)). One atomic read when none waits.
         if let Some(running) = self.running.as_mut()
             && !running.woken
             && running.host.calls_waiting()
             && running.boundary(event_loop) > 0
         {
+            closing::settle(&mut running.closing_turn(event_loop));
             running.woken = true;
         }
 
@@ -12488,11 +12570,11 @@ impl ApplicationHandler<Wake> for App {
         let wake = self.self_test_turn(event_loop, now);
         #[cfg(not(feature = "self-test"))]
         let wake = None;
-        // A page of the settings refused `busy` is asked again once its delay has passed; the loop
-        // wakes for it.
+        // A page of the settings refused `busy` is asked again once its delay has passed, and the
+        // outcome of a module turned on or off; the loop wakes for them.
         let settings_due = self.running.as_mut().and_then(|running| {
             running.ask_settings_when_due(now);
-            running.session.settings.page_due()
+            running.session.settings.wake_due()
         });
         // The bars shown by a scroll hide when due; the loop wakes for it.
         let bars = self.running.as_mut().and_then(|running| {
@@ -12567,7 +12649,16 @@ impl ApplicationHandler<Wake> for App {
         }
         // The question asked is shown by the system; its answer is read when it comes. While the
         // self-test runs, none is shown: the test answers it.
+        let mut closing = None;
         if let Some(running) = self.running.as_mut() {
+            let files = running.session.settings.followed().scene_file.now();
+            let notice = Duration::from_millis(files.close_notice_ms.into());
+            let mut turn = running.closing_turn(event_loop);
+            #[cfg(feature = "self-test")]
+            {
+                turn.testing = testing;
+            }
+            closing = closing::questions(&mut turn, now, notice);
             #[cfg(feature = "self-test")]
             if testing {
                 running.asks_to_the_test();
@@ -12578,8 +12669,6 @@ impl ApplicationHandler<Wake> for App {
             running.read_files();
             running.follow_project_box();
             running.read_project_box();
-            running.follow_scene_ask();
-            running.read_scene_ask();
             running.follow_save_box();
             running.read_save_box();
         }
@@ -12631,7 +12720,7 @@ impl ApplicationHandler<Wake> for App {
             .readout
             .wake_at()
             .filter(|_| running.composes(testing));
-        let wake = [wake, running.tip_due(), readout_due]
+        let wake = [wake, running.tip_due(), readout_due, closing]
             .into_iter()
             .flatten()
             .min();
@@ -12677,15 +12766,14 @@ impl ApplicationHandler<Wake> for App {
                 && let Some(running) = self.running.as_mut()
             {
                 running.woken = false;
-                running.boundary(event_loop);
+                closing::boundary(&mut running.closing_turn(event_loop));
                 running.events.fact(format_args!(
                     "main: commands applied without an image: the window shows nothing"
                 ));
-                if let Err(message) = running
-                    .take_made_world()
-                    .and_then(|()| running.take_scene_answers())
-                {
-                    self.fail(event_loop, message);
+                // What it left to do is done at a turn of its own: the loop does not sleep on it.
+                if running.close_turns_again() {
+                    event_loop.set_control_flow(ControlFlow::Poll);
+                    return;
                 }
             }
             // An image owed to the presenter waits for its thread, which wakes the loop once it
@@ -13621,6 +13709,9 @@ fn api_name(api: ApiPath) -> &'static str {
 #[cfg(feature = "self-test")]
 mod self_test_loop;
 
+// What a turn of the loop plays of a close on the window.
+mod closing_turn;
+
 // The steps of a continuous gesture, which allocate nothing once warm.
 #[cfg(test)]
 mod gesture_tests;
@@ -13657,16 +13748,23 @@ mod tests {
         assert!(window.shown, "the status bar says the link open");
     }
 
-    /// Closing a scene with changes not saved asks first; with `editor.scene_file.ask_on_close`
-    /// off, it saves then closes, as macOS does, and never forgets the changes; with nothing to
-    /// lose, it closes at once.
-    /// Fault caught: off, the changes were forgotten without a word.
+    /// A failure met at every image is said once, then again only after a success. Fault caught: the
+    /// log filled at each image, or a second failure kept silent.
     #[test]
-    fn closing_a_changed_scene_without_asking_saves_it() {
-        assert_eq!(closing_of(true, true), Closing::Ask);
-        assert_eq!(closing_of(true, false), Closing::SaveThenClose);
-        assert_eq!(closing_of(false, true), Closing::Close);
-        assert_eq!(closing_of(false, false), Closing::Close);
+    fn a_failure_of_every_image_is_said_once() {
+        let mut failing = None;
+        let failed = || Err("a step".to_owned());
+        assert_eq!(newly_failed(&mut failing, Ok(())), None);
+        assert_eq!(
+            newly_failed(&mut failing, failed()).as_deref(),
+            Some("a step")
+        );
+        assert_eq!(newly_failed(&mut failing, failed()), None);
+        assert_eq!(newly_failed(&mut failing, Ok(())), None);
+        assert_eq!(
+            newly_failed(&mut failing, failed()).as_deref(),
+            Some("a step")
+        );
     }
 
     /// A press on the button that closes a tab, let go after the pointer left the window, closes
@@ -13689,7 +13787,11 @@ mod tests {
         let mods = widgets::Mods::default();
         let mut let_go = |cursor| {
             documents.event_band(widgets::Event::Down(at, mods), setup, band);
-            let Some(point) = release_point(cursor, Some(over)) else {
+            let mut pointer = crate::pointer::Pointer::default();
+            pointer.moved(Some(over), false);
+            let _pressed = pointer.pressed();
+            pointer.moved(cursor, true);
+            let Some(point) = pointer.released() else {
                 panic!("a point to let go at");
             };
             documents.event_band(widgets::Event::Up(point, mods), setup, band)
@@ -15077,13 +15179,13 @@ mod tests {
         }
         assert_eq!(
             moves.take(),
-            Some((5.0, 1.0)),
-            "one call, to the last point"
+            Some(((5.0, 1.0), 5)),
+            "one call, to the last point, its moves counted"
         );
         assert_eq!(moves.take(), None, "nothing more until the pointer moves");
         // Back where it was played: no image asked, the point kept to undo the one waiting.
         assert!(!moves.moved(played, Some(played)));
-        assert_eq!(moves.take(), Some(played));
+        assert_eq!(moves.take(), Some((played, 1)));
         // A gesture of its own: the point of the one before is not played for it.
         moves.moved((9.0, 9.0), None);
         moves.start();

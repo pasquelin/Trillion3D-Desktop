@@ -845,6 +845,20 @@ mod tests {
         format!("{SHELL_PROGRAM}{}", std::env::consts::EXE_SUFFIX)
     }
 
+    /// A file of `tree` at `relative` that the system may run, as every program of a `PATH` is, and
+    /// that starts nothing: the program its first line names does not exist.
+    fn dead_program(tree: &crate::test_support::TemporaryDirectory, relative: &str) -> Result<()> {
+        tree.write(relative, "#!/nowhere/shell\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let file = tree.path().join(relative);
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))
+                .map_err(Error::io(crate::words::action::WRITE, &file))?;
+        }
+        Ok(())
+    }
+
     /// The shell found by default is the first `bash` of the `PATH`, by its whole path, the
     /// folders before it that hold none skipped; a name without a folder is looked for the
     /// same way; a path is taken as it is; an empty value is refused as an argument.
@@ -852,8 +866,8 @@ mod tests {
     fn finds_the_first_bash_of_the_path() -> Result<()> {
         let tree = crate::test_support::TemporaryDirectory::create("check-shell");
         let name = bash_name();
-        tree.write(&format!("tools/{name}"), "");
-        tree.write(&format!("later/{name}"), "");
+        dead_program(&tree, &format!("tools/{name}"))?;
+        dead_program(&tree, &format!("later/{name}"))?;
         tree.write("empty/.keep", "");
         let path = path_of(&[
             tree.path().join("empty"),
@@ -882,8 +896,8 @@ mod tests {
     fn skips_the_launcher_of_the_linux_subsystem() -> Result<()> {
         let tree = crate::test_support::TemporaryDirectory::create("check-wsl");
         let name = bash_name();
-        tree.write(&format!("Windows/System32/{name}"), "");
-        tree.write(&format!("Git/bin/{name}"), "");
+        dead_program(&tree, &format!("Windows/System32/{name}"))?;
+        dead_program(&tree, &format!("Git/bin/{name}"))?;
         let system = tree.path().join("Windows").join("System32");
         let git = tree.path().join("Git").join("bin").join(&name);
         let path = path_of(&[system.clone(), tree.path().join("Git").join("bin")])?;
@@ -971,7 +985,7 @@ mod tests {
     fn a_shell_that_does_not_start_is_missing() -> Result<()> {
         let tree = crate::test_support::TemporaryDirectory::create("check-dead-shell");
         tree.write(CHECK_SCRIPT, "printf '== fmt\\n== fmt: passed\\n'\n");
-        tree.write(&format!("tools-of-path/{}", bash_name()), "");
+        dead_program(&tree, &format!("tools-of-path/{}", bash_name()))?;
         let nowhere = tree.path().join("nowhere").join(bash_name());
         let found = script_shell(
             SHELL_AUTO,
@@ -1015,9 +1029,9 @@ mod tests {
         }
         let tree = crate::test_support::TemporaryDirectory::create("check-wsl-folders");
         let name = bash_name();
-        tree.write(&format!("Sysnative/{name}"), "");
-        tree.write(&format!("WindowsApps/{name}"), "");
-        tree.write(&format!("Git/bin/{name}"), "");
+        dead_program(&tree, &format!("Sysnative/{name}"))?;
+        dead_program(&tree, &format!("WindowsApps/{name}"))?;
+        dead_program(&tree, &format!("Git/bin/{name}"))?;
         let path = path_of(&[
             tree.path().join("Sysnative"),
             tree.path().join("WindowsApps"),

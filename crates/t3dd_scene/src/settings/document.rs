@@ -1,5 +1,5 @@
 //! The settings of the documents that the merged lots read (docs/design/scene.md §9,
-//! amendment 19 points 1 to 4 and 8): the catalog, the composition, the keys of source, the
+//! `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md` points 1 to 4 and 8): the catalog, the composition, the keys of source, the
 //! index, the comparison, the compaction, and the window of ancestors of a lookup, a build
 //! setting. Each is declared once, here, its default and its bounds in its attributes:
 //! `CatalogLimits`, `ResolveLimits`, `DocumentLimits` and `DiffWindow` are made from these
@@ -165,7 +165,7 @@ pub struct SceneQuerySettings {
 }
 
 /// A value of a setting of the scene given out of its range to a constructor open to the code
-/// without the registry (amendment 19 points 8 (f) and 10 (d); `reglages.md` amendment 19
+/// without the registry (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md` points 8 (f) and 10 (d); `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`
 /// point 14): refused with the range its declaration gives, never taken in silence.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct SettingOutOfRange {

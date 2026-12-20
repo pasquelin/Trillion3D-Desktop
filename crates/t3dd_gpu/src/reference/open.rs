@@ -81,7 +81,7 @@ pub struct ReferenceDevice {
     pub(super) levers: ReferenceLevers,
 }
 
-/// For the tests of the programs of the crate (`docs/design/gpu.md` amendment 34 line 5): two
+/// For the tests of the programs of the crate (`010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md` line 5): two
 /// paths no realization takes on purpose, a `retire` refused and a service point asked from
 /// inside the service of the realization, set from the outside as `ReferenceTrial` sets the
 /// others. Under the two barriers of the rule of the test aids
@@ -275,7 +275,7 @@ impl ReferenceDevice {
     /// For the tests: its surfaces announce, from their next making or read of their
     /// capabilities (`GpuSurface::reread_capabilities`), a chain without 8-bit BGRA, as some
     /// systems give (`on`), or every format of the reference again: a system that changes what
-    /// a surface carries (`docs/design/gpu.md` amendment 50 (h)).
+    /// a surface carries (`010-carte-graphique/amendements/049-le-crochet-d-essai-d-un-appareil-sans-veilleur.md` (h)).
     pub fn announce_rgba_only(&self, on: bool) {
         // Relaxed: read by the next making or read, which the thread of the test orders after it.
         self.levers.rgba_only.store(on, Ordering::Relaxed);
@@ -330,7 +330,7 @@ impl DeviceBackend for ReferenceDevice {
 
     fn makes_stencil_and_samples(&self) -> bool {
         // As the realization of each column does today: Metal's makes neither until its lot
-        // (`metal-gabarit-echantillons`, amendment 65 lines 7 and 18).
+        // (`metal-gabarit-echantillons`, `010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md` lines 7 and 18).
         self.capabilities.profile().column != crate::model::identity::ApiFamily::Metal
     }
 

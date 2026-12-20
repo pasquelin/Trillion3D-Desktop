@@ -82,12 +82,24 @@ struct ReadingSet {
 }
 
 impl<'i> ValueReader<'i> {
+    /// A reader that keeps no memory of its readings: what writes values, or reads a few.
     pub(crate) fn new(index: &'i DeclIndex) -> Self {
+        Self::keeping_at_most(index, 0)
+    }
+
+    /// The reader of a file or of a command line: keeps from one value to the next the memory
+    /// `own` admits (`setting.reader_kept_bytes`).
+    pub(crate) fn of_many(index: &'i DeclIndex, own: &RegistrySettings) -> Self {
+        let most = usize::try_from(own.reader_kept_bytes).unwrap_or(usize::MAX);
+        Self::keeping_at_most(index, most)
+    }
+
+    fn keeping_at_most(index: &'i DeclIndex, most_kept_bytes: usize) -> Self {
         Self {
             index,
             sets: FastMap::default(),
             sorts: Vec::new(),
-            stacks: ReaderStacks::new(),
+            stacks: ReaderStacks::keeping_at_most(most_kept_bytes),
             text: String::new(),
         }
     }
@@ -187,7 +199,7 @@ impl<'i> ValueReader<'i> {
     }
 
     /// Puts the field of `key` back to the default of the host: a value read starts from
-    /// it, never from another host nor from the value read before (amendment 14, point 10).
+    /// it, never from another host nor from the value read before (`001-socle-du-moteur-et-reglages/189-reglages-decision-014-validation.md`, point 10).
     fn start_from_default(
         &mut self,
         set: &'static SettingSetDecl,
@@ -224,7 +236,7 @@ impl<'i> ValueReader<'i> {
     ) -> Option<EntryValue> {
         let mut sorts = core::mem::take(&mut self.sorts);
         sorts.clear();
-        let mut stacks = core::mem::take(&mut self.stacks);
+        let mut stacks = core::mem::replace(&mut self.stacks, ReaderStacks::keeping_at_most(0));
         let mut text = core::mem::take(&mut self.text);
         let faults = Faults {
             before: errors.len(),
@@ -335,7 +347,7 @@ impl<'i> ValueReader<'i> {
         }
         if faults.any() {
             // `auto` refused for an optional setting: what it may have meant, the empty value,
-            // and how it is written (amendment 19, point 45 (c)).
+            // and how it is written (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 45 (c)).
             // Not for a text, where `auto` is a text like another (point 48 (d)).
             if syntax.is_auto
                 && kind.is_some_and(|kind| {
@@ -651,7 +663,7 @@ fn value_error(
     {
         let _ = write!(text, "; {}", ListCapText { max: cap });
     }
-    // A text that is no key says the form of a key (amendment 19, point 45 (b)).
+    // A text that is no key says the form of a key (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 45 (b)).
     if code == codes::WRONG_TYPE && kind.is_some_and(|kind| kind.scalar == ScalarKind::NameKey) {
         let _ = write!(
             text,
@@ -734,7 +746,7 @@ mod tests {
         // Within the bounds of the setting, then under them.
         let admitted = syntax(&|out| out(ValueEvent::Int(100), TextSpan::NONE));
         let refused = syntax(&|out| out(ValueEvent::Int(1), TextSpan::NONE));
-        let mut reader = ValueReader::new(index);
+        let mut reader = ValueReader::of_many(index, &RegistrySettings::default());
         // One table of the lines for the four readings: it is made at the first place asked.
         let lines = LineIndex::new("100\n1");
         let mut errors = Vec::with_capacity(1);
@@ -773,6 +785,32 @@ mod tests {
             "allocations and bytes of a value refused: {}",
             error.message
         );
+    }
+
+    #[test]
+    fn the_memory_kept_between_values_is_that_of_the_setting() {
+        let builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::ShippedGame);
+        let index = builder.decl_index();
+        let key = text_limit_key(index);
+        let syntax = ValueSyntax {
+            span: TextSpan::NONE,
+            is_auto: false,
+            is_empty_table: false,
+            emit: &|out| out(ValueEvent::Int(100), TextSpan::NONE),
+        };
+        let lines = LineIndex::new("100");
+        let mut errors = Vec::new();
+        let default = RegistrySettings::default();
+        let none = RegistrySettings {
+            reader_kept_bytes: 0,
+            ..RegistrySettings::default()
+        };
+        for (own, keeps) in [(&default, true), (&none, false)] {
+            let mut reader = ValueReader::of_many(index, own);
+            let read = reader.read(key, &syntax, (&mut errors, &lines), own.max_list_items);
+            assert_eq!(read, Some(EntryValue::Value(SettingValue::Unsigned(100))));
+            assert_eq!(reader.stacks.kept_bytes() > 0, keeps);
+        }
     }
 
     #[test]

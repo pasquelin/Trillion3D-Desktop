@@ -70,7 +70,7 @@ impl MemoryAccount {
     pub fn block_given_back(self, bytes: usize) {
         if let Some(counters) = self.counters() {
             counters.shrink(widen(bytes));
-            counters.blocks.fetch_sub(1, Ordering::Relaxed);
+            take_off(&counters.blocks, 1);
             counters.events.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -116,6 +116,15 @@ fn widen(bytes: usize) -> u64 {
     u64::try_from(bytes).unwrap_or(u64::MAX)
 }
 
+/// Takes `amount` off `counter`, held at zero: an owner that gives back more than it took
+/// leaves its tag at zero, never wrapped to a count near 2⁶⁴ that every reader of the memory
+/// would take for real. One exchange per block event, never per value.
+fn take_off(counter: &AtomicU64, amount: u64) {
+    let _before = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+        Some(count.saturating_sub(amount))
+    });
+}
+
 /// The counters of one tag, alone on their cache line.
 #[derive(Default)]
 struct TagCounters {
@@ -138,7 +147,7 @@ impl TagCounters {
 
     /// Takes `bytes` off the reserved bytes; the high-water mark stays.
     fn shrink(&self, bytes: u64) {
-        self.reserved_bytes.fetch_sub(bytes, Ordering::Relaxed);
+        take_off(&self.reserved_bytes, bytes);
     }
 
     /// Its name, once declared.
@@ -280,6 +289,21 @@ mod tests {
             (stats.reserved_bytes, stats.blocks, stats.events),
             (0, 0, 4)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn an_owner_that_gives_back_too_much_leaves_its_tag_at_zero() -> Result<(), AccountsFull> {
+        let account = declare_account("test.account.too_much_back")?;
+        account.block_taken(1024);
+        account.block_given_back(4096);
+        account.block_given_back(0);
+        let stats = account.stats();
+        assert_eq!((stats.reserved_bytes, stats.blocks), (0, 0));
+        account.block_taken(8);
+        account.block_resized(8, 0);
+        account.block_resized(16, 0);
+        assert_eq!(account.stats().reserved_bytes, 0);
         Ok(())
     }
 

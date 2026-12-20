@@ -73,7 +73,7 @@ pub const MODULE_NAME: ModuleName = ModuleName("gpu");
 pub const GPU_CHANNEL: &str = "gpu";
 
 // The settings, under this module, name it as the provider of its facts without seeing this
-// declaration: the two names held equal (docs/design/reglages.md, amendment 61).
+// declaration: the two names held equal (`001-socle-du-moteur-et-reglages/241-reglages-decision-061-zero-doublon-tout-verifier-sans-exception.md`).
 t3dd_base::named_below! {
     MODULE_NAME.0 => t3dd_settings::fact_providers::GPU,
 }
@@ -125,7 +125,7 @@ const SETTING_SETS: &[&SettingSetDecl] = &[
     GpuValidateSettings::DECL,
 ];
 
-/// Fixed (format): the name of the thread that opens a device (amendment 52).
+/// Fixed (format): the name of the thread that opens a device (`010-carte-graphique/amendements/051-l-appareil-s-ouvre-sur-un-fil-a-lui-a-la-classe.md`).
 const OPEN_THREAD: &str = "t3dd-gpu-open";
 
 /// The module `gpu`: the realizations the binary holds for its platform, and the reference
@@ -332,9 +332,9 @@ impl GpuModule {
 }
 
 /// Opens the device `order` asks, with what `kept` holds, on the dedicated thread
-/// `t3dd-gpu-open` (amendment 52), opened by `opener` under the module and its life, and waits
+/// `t3dd-gpu-open` (`010-carte-graphique/amendements/051-l-appareil-s-ouvre-sur-un-fil-a-lui-a-la-classe.md`), opened by `opener` under the module and its life, and waits
 /// for it, asleep in the system. The thread works for a person who waits (`DedicatedSpec::waited`,
-/// amendment 57 of the scheduler): the scheduler gives it, at its birth, the highest of
+/// `010-carte-graphique/amendements/056-les-usages-les-etapes-les-acces-et-les-sortes-de-passes.md` of the scheduler): the scheduler gives it, at its birth, the highest of
 /// `task.waited_class` and of the class of the calling thread, that one at `critical` at most;
 /// the services of the system the opening calls serve it at that class whatever thread plays the
 /// preparation, and a launch the conductor helps never opens lower than the conductor. Once its
@@ -1097,7 +1097,7 @@ impl RunningModule for Running {
 
 #[cfg(test)]
 pub(crate) mod tests;
-// The tests of the gate of the image through the module (`docs/design/gpu.md` amendment 47).
+// The tests of the gate of the image through the module (`010-carte-graphique/amendements/046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image.md`).
 #[cfg(test)]
 mod tests_gate;
 // The tests of the window of loading through the module (core decision 090, row 5 (c)).

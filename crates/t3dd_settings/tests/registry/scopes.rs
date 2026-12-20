@@ -539,6 +539,29 @@ fn a_world_reads_the_new_common_value_of_its_set() {
 }
 
 #[test]
+fn a_world_copy_is_never_read_stale_in_an_open_pass() {
+    let mut registry = freeze(builder(HostProfile::Development));
+    registry.track_born(TrackId::MAIN, None, None);
+    let mut out = t3dd_settings::VersionOut::new();
+    registry.open_pass(t3dd_base::Nanos(1), false, &mut out);
+    let _ = registry.apply_entry(
+        1,
+        crate::set("shadow.softness", SettingValue::Float(0.75)),
+        &mut out,
+    );
+    // The copy of the world has not taken the common value yet: not given.
+    assert!(registry.current(&SHADOW_SET, Some(TrackId::MAIN)).is_none());
+    let _ = registry.close_pass(&mut out);
+    let Some(current) = registry.current(&SHADOW_SET, Some(TrackId::MAIN)) else {
+        panic!("the shadows of the world");
+    };
+    assert_eq!(
+        current.read(t3dd_settings::FieldIndex(2)),
+        SettingValue::Float(0.75)
+    );
+}
+
+#[test]
 fn a_profile_file_poses_only_settings_per_user() {
     let mut registry = freeze(builder(HostProfile::Development));
     let index = registry.decl_index().clone();
@@ -619,7 +642,7 @@ fn spread_outweighs(
 }
 
 /// A rule `outweighs` links settings of one scope only (`docs/design/reglages.md`,
-/// amendment 45): a floor common to every world over a value per world is refused when the
+/// `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`): a floor common to every world over a value per world is refused when the
 /// set comes in, named by the setting outweighed. Fault seen failing: the set taken in.
 #[test]
 fn a_rule_of_outweighing_across_scopes_is_refused() {

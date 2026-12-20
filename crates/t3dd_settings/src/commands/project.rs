@@ -1,8 +1,8 @@
 //! What each command that edits a file of the author validates and changes, at S2, before its
-//! job (`docs/design/reglages.md` §9, amendment 16, point 8): `setting.project.set` and
+//! job (`docs/design/reglages.md` §9, `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`, point 8): `setting.project.set` and
 //! `clear`, `setting.platform.*` that write, `setting.profile.*` that write, and
 //! `setting.save {to: project|platform|all_projects}`, `setting.all_projects.set` and `clear`
-//! (the file for all the projects, `docs/design/reglages.md`, amendment 26). Each gives the work
+//! (the file for all the projects, `001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`). Each gives the work
 //! its job carries out (`edit.rs`); a build without the files of the author has none of them.
 
 use t3dd_base::NameKey;
@@ -15,8 +15,8 @@ use crate::commands::edit::{
     AuthorTarget, AuthorWork, FileChange, FileWork, all_projects_place, name_key, storage_path,
 };
 use crate::commands::forms::{
-    ConditionArg, FactArg, MatchClearArgs, MatchSetArgs, NamedValue, NamesArgs, OrderArgs,
-    PlatformArgs, PlatformClearArgs, PlatformCreateArgs, PlatformSetArgs, ProfileArgs,
+    ConditionArg, FactArg, LimitArg, MatchClearArgs, MatchSetArgs, NamedValue, NamesArgs,
+    OrderArgs, PlatformArgs, PlatformClearArgs, PlatformCreateArgs, PlatformSetArgs, ProfileArgs,
     ProfileClearArgs, ProfileWriteArgs, ProjectSetArgs, SaveArgs, SaveTarget,
 };
 use crate::commands::observe::{Aim, key_named};
@@ -56,7 +56,7 @@ pub(crate) enum Posed {
     InProfile,
     /// A value of the file of the project, or of the platform named: checked as the dry run
     /// of a write checks it, the value posed in its source (`docs/design/reglages.md`,
-    /// amendment 19, point 56 (b)).
+    /// `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 56 (b)).
     InFile(Option<NameKey>),
 }
 
@@ -97,9 +97,9 @@ fn checked_given(
 
 /// The values `given` (each a name and its value as text) checked by the registry for a file of
 /// `source`, in the order given: each name (`writable_key`) and each value (its kind and its
-/// bounds), then one judgment of their sets together (`checked_entries`, amendment 19, point 57
+/// bounds), then one judgment of their sets together (`checked_entries`, `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 57
 /// (b)). The check of several values given by name for a file of the author
-/// (`author_values_to_set`, `docs/design/reglages.md`, amendment 52, point 5); one value is
+/// (`author_values_to_set`, `001-socle-du-moteur-et-reglages/230-reglages-decision-052-validation.md`, point 5); one value is
 /// `checked_value`, by the same `checked_given`.
 fn checked_values<'a>(
     registry: &mut SettingsRegistry,
@@ -133,7 +133,7 @@ fn author_values<'a>(
 }
 
 /// The values `values` for the file of the author `target`, checked by `registry` as the host
-/// checks them before it writes the file (`docs/design/reglages.md`, amendment 52, point 5): each
+/// checks them before it writes the file (`001-socle-du-moteur-et-reglages/230-reglages-decision-052-validation.md`, point 5): each
 /// name (`@` refused, a setting known, a source the setting admits, no setting of the build, no
 /// value of the author in a shipped game), each value by its kind and its bounds, then one
 /// judgment of their sets together; each posed, in the order given. A refusal is the error the
@@ -158,12 +158,12 @@ pub fn author_values_to_set(
 pub struct AuthorClear {
     /// Each setting named, its entry removed.
     pub values: Vec<AuthorValue>,
-    /// Those the file held a value of: the only ones the answer speaks of (amendment 45).
+    /// Those the file held a value of: the only ones the answer speaks of (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`).
     pub held: Vec<SettingKey>,
 }
 
 /// The values a clear `args` removes from the file of the author `target`, as `registry` holds
-/// it (`docs/design/reglages.md`, amendment 52, point 5): each name given (an unknown one
+/// it (`001-socle-du-moteur-et-reglages/230-reglages-decision-052-validation.md`, point 5): each name given (an unknown one
 /// refused, as the host refuses it), and each value the file holds under the prefix or all of
 /// them; and those the file held.
 pub fn author_values_to_clear(
@@ -192,7 +192,7 @@ pub fn author_values_to_clear(
 
 /// The values `entries` for the file of `source` checked by the registry as `posed` says, in
 /// their canonical form. A value of a file is checked as a dry run checks it
-/// (`docs/design/reglages.md`, amendment 19, points 56 (b), 57 and 58): its kind, its bounds,
+/// (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 56 (b), 57 and 58): its kind, its bounds,
 /// the limits of the device, and the check of its set on the structure the values would give
 /// together, an `auto` by the value its rule gives, each set once, in the common context and in
 /// each context that holds a copy of it, so that a value the session masks is not refused. A
@@ -346,7 +346,7 @@ fn keys_in(
 }
 
 /// The keys of `keys` that `snapshot` holds a value of: what a clear of its file removes, and
-/// the only ones its answer speaks of (`docs/design/reglages.md`, amendment 45).
+/// the only ones its answer speaks of (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`).
 fn held_in(snapshot: &SourceSnapshot, keys: &[SettingKey]) -> Vec<SettingKey> {
     keys.iter()
         .copied()
@@ -386,7 +386,7 @@ pub(crate) fn project_clear(
 }
 
 /// `setting.all_projects.set`: a value of the file for all the projects, or the choice of a
-/// profile (`docs/design/reglages.md`, amendment 26, point 8). Where this host has no such
+/// profile (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, point 8). Where this host has no such
 /// source, refused before the value is read.
 pub(crate) fn all_projects_set(
     service: &mut SettingsService,
@@ -435,12 +435,31 @@ fn limit_value(
         name,
         text,
     )? {
-        EntryValue::Value(value) if value.as_float().is_some() => Ok(Some(value)),
+        // Any number, an integer past 2⁵³ too: the limits compare exactly.
+        EntryValue::Value(
+            value @ (SettingValue::Float(_) | SettingValue::Signed(_) | SettingValue::Unsigned(_)),
+        ) => Ok(Some(value)),
         _ => Err(failure(
             codes::WRONG_TYPE,
             format!("{name}: a limit is a number, never `auto`"),
         )),
     }
+}
+
+/// The two ends of the limit `limit` of `name`, refused when they cross.
+fn limit_values(
+    registry: &SettingsRegistry,
+    name: &str,
+    limit: &LimitArg,
+) -> Result<(Option<SettingValue>, Option<SettingValue>), CommandError> {
+    let min = limit_value(registry, name, limit.min.as_deref())?;
+    let max = limit_value(registry, name, limit.max.as_deref())?;
+    if let (Some(least), Some(greatest)) = (&min, &max)
+        && least.compare_number(greatest) == Some(core::cmp::Ordering::Greater)
+    {
+        return Err(crossed_bounds(name, "a limit"));
+    }
+    Ok((min, max))
 }
 
 /// `setting.platform.set`: a value, or a limit of the device, of a platform file.
@@ -472,15 +491,7 @@ pub(crate) fn platform_set(
         // The checks of a value first: the source of a platform admits it, the build does
         // not fix it, the game is not shipped for a setting of the author.
         let key = writable_key(registry, &args.name, Source::Platform)?;
-        let min = limit_value(registry, &args.name, limit.min.as_deref())?;
-        let max = limit_value(registry, &args.name, limit.max.as_deref())?;
-        if let (Some(least), Some(greatest)) = (
-            min.as_ref().and_then(SettingValue::as_float),
-            max.as_ref().and_then(SettingValue::as_float),
-        ) && least > greatest
-        {
-            return Err(crossed_bounds(&args.name, "a limit"));
-        }
+        let (min, max) = limit_values(registry, &args.name, limit)?;
         change.push(FileEdit::SetLimit { key, min, max });
     }
     if change.is_empty() {
@@ -490,11 +501,8 @@ pub(crate) fn platform_set(
         ));
     }
     let file = platform_file(registry, platform, edits(change, false))?;
-    // A platform whose conditions do not hold on this machine fills no place: nothing to say.
-    let aim = registry
-        .posed_in(Source::Platform, Some(platform))
-        .map_or(Aim::Unplaced, Aim::Direct);
-    Ok(AuthorWork::new(service, vec![file]).writes(written, aim))
+    // Placed when the write ends: a platform whose conditions do not hold then fills no place.
+    Ok(AuthorWork::new(service, vec![file]).writes(written, Aim::Platform(platform)))
 }
 
 /// `setting.platform.clear`: values and limits removed from a platform file.
@@ -525,11 +533,8 @@ pub(crate) fn platform_clear(
     change.extend(limits.into_iter().map(|key| FileEdit::RemoveLimit { key }));
     let held = held_in(snapshot, &keys);
     let file = platform_file(registry, platform, edits(change, false))?;
-    // A platform whose conditions do not hold on this machine fills no place: nothing to say.
-    let aim = registry
-        .posed_in(Source::Platform, Some(platform))
-        .map_or(Aim::Unplaced, Aim::Cleared);
-    Ok(AuthorWork::new(service, vec![file]).writes(held, aim))
+    // Placed when the write ends: a platform whose conditions do not hold then fills no place.
+    Ok(AuthorWork::new(service, vec![file]).writes(held, Aim::PlatformCleared(platform)))
 }
 
 /// A condition on a fact, as a call gives it: the fact must be known.
@@ -782,7 +787,7 @@ pub(crate) fn order_set(
 
 /// A profile definition, and the file and layer that hold it: of every writing of the profile,
 /// the first by `written_rank`, the one the reader keeps (`docs/design/reglages.md`,
-/// amendment 48).
+/// `001-socle-du-moteur-et-reglages/226-reglages-decision-048-une-edition-ecrit-dans-la-table-que-le-fichie.md`).
 pub(crate) fn profile_def(
     registry: &SettingsRegistry,
     selector: SettingKey,
@@ -870,7 +875,7 @@ fn profile_file<'r>(
 }
 
 /// The lines of the plan of a write of a profile that name its tables (`docs/design/reglages.md`,
-/// amendment 48), as `used` says: the file and the line of each table, or the new table a write
+/// `001-socle-du-moteur-et-reglages/226-reglages-decision-048-une-edition-ecrit-dans-la-table-que-le-fichie.md`), as `used` says: the file and the line of each table, or the new table a write
 /// makes, under the name of the group of its selector, in `file` or the default file of
 /// profiles. None when the call is refused, by the checks of the call (a profile unknown, one
 /// created that exists, one in use, a writing kept inline): its answer says why.
@@ -1170,7 +1175,7 @@ fn written_path(snapshot: &SourceSnapshot) -> Result<t3dd_command::StoragePath, 
 
 /// Refuses an edit of a profile whose writing the reader keeps is written inline: it reads, but
 /// an edit keeps a table. The call and its dry run refuse it alike, before any file is read
-/// (`docs/design/reglages.md`, amendment 48).
+/// (`001-socle-du-moteur-et-reglages/226-reglages-decision-048-une-edition-ecrit-dans-la-table-que-le-fichie.md`).
 fn editable_in_place(def: &ProfileDef) -> Result<(), CommandError> {
     match &def.inline {
         Some(inline) => Err(crate::commands::answer::settings_file_error(
@@ -1376,7 +1381,7 @@ pub(crate) fn save_to_file(
     }
     // The platform named, for a platform file: the settings named and what they admit are said
     // before the platform name, and a name it cannot be is refused before any value is judged
-    // (`docs/design/reglages.md`, amendment 19, point 58 (e)).
+    // (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 58 (e)).
     let platform = match args.to {
         SaveTarget::Platform => {
             let platform = args.platform.as_deref().ok_or_else(|| {
@@ -1393,7 +1398,7 @@ pub(crate) fn save_to_file(
     // The values written are those the session holds: in force, judged when the session took
     // them. While the session holds them, the check of their sets before the file finds them
     // masked and adds nothing; what the session gives up after the save is judged by the
-    // series that removes it (`docs/design/reglages.md`, amendment 19, point 57 (e)). Each set
+    // series that removes it (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 57 (e)). Each set
     // is judged once, whatever the count of its settings saved (point 57 (b)).
     checked_entries(service.registry_mut(), source, &mut entries, posed)?;
     let registry = service.registry();
@@ -1409,10 +1414,109 @@ pub(crate) fn save_to_file(
         (None, Some(place)) => all_projects_file(registry, place, change),
         (None, None) => project_file(registry, values(change, true))?,
     };
-    let aim = registry
-        .posed_in(source, platform)
-        .map_or(Aim::Unplaced, Aim::Direct);
+    let aim = match platform {
+        Some(platform) => Aim::Platform(platform),
+        None => registry
+            .posed_in(source, None)
+            .map_or(Aim::Unplaced, Aim::Direct),
+    };
     Ok(AuthorWork::new(service, vec![file])
         .writes(keys, aim)
         .then_clear_session(moved))
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::HostKind;
+    use t3dd_reflect::Reflect;
+
+    use super::limit_values;
+    use crate::commands::forms::LimitArg;
+    use crate::test_support::frozen_sets;
+    use crate::{SettingValue, Settings};
+
+    /// A number that takes every integer of 64 bits.
+    #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+    #[reflect(name = "wide.settings", version = 1, default)]
+    #[settings(domain = "wide", group = none)]
+    struct WideSettings {
+        /// The number.
+        #[reflect(range(0..=18_446_744_073_709_551_615), unit = "none")]
+        #[setting(default = 1, machine = none, origin = "reasoning: a test",
+                  sources = "project, platform", writer = author)]
+        size: u64,
+    }
+
+    /// Past 2⁵³ the two ends are compared exactly. Fault seen failing: read as floats, such an
+    /// end had no value, and was refused as no number.
+    #[test]
+    fn the_ends_of_a_limit_past_the_exact_floats_are_compared_exactly() {
+        let registry = frozen_sets(HostKind::Game, &[("wide", WideSettings::DECL)]);
+        let limit = |min: u64, max: u64| LimitArg {
+            min: Some(min.to_string()),
+            max: Some(max.to_string()),
+        };
+        let (low, high) = ((1_u64 << 53) + 1, (1_u64 << 53) + 2);
+        assert_eq!(
+            limit_values(&registry, "wide.size", &limit(low, high)),
+            Ok((
+                Some(SettingValue::Unsigned(low)),
+                Some(SettingValue::Unsigned(high))
+            ))
+        );
+        assert!(limit_values(&registry, "wide.size", &limit(high, low)).is_err());
+    }
+
+    /// Every integer of 64 bits comes back exactly from a file of the player, written by the
+    /// engine or as a number by hand.
+    #[test]
+    fn an_integer_past_the_exact_floats_comes_back_from_a_file_of_the_player() {
+        use crate::file::{FileLimits, KeptEntries, write_player_file};
+        use crate::source::{EntryValue, FileLayer, FileOrigin, SourceEntry, SourceSnapshot};
+
+        let registry = frozen_sets(HostKind::Game, &[("wide", WideSettings::DECL)]);
+        let index = registry.decl_index();
+        let key = crate::test_support::setting_key(index, "wide.size");
+        let edge = 1_u64 << 53;
+        for value in [edge - 1, edge, edge + 1, i64::MAX.unsigned_abs(), u64::MAX] {
+            let origin = || FileOrigin {
+                layer: FileLayer::Project,
+                path: Box::from("project:settings.json"),
+                content: t3dd_collections::ContentHash::of(b""),
+            };
+            let read = |text: &str| {
+                let (file, _) = crate::file::parse_player_file(
+                    text,
+                    origin(),
+                    index,
+                    registry.registry_settings(),
+                    &FileLimits::default(),
+                );
+                assert!(file.errors.is_empty(), "{text}: {:?}", file.errors);
+                file.values
+                    .into_iter()
+                    .map(|entry| entry.value)
+                    .collect::<Vec<_>>()
+            };
+            let held = vec![EntryValue::Value(SettingValue::Unsigned(value))];
+            let snapshot = SourceSnapshot {
+                values: vec![(
+                    key,
+                    SourceEntry {
+                        value: held[0].clone(),
+                        origin: crate::source::ValueOrigin::Code,
+                    },
+                )],
+                ..SourceSnapshot::default()
+            };
+            let mut text = String::new();
+            let written =
+                write_player_file(index, &snapshot, &KeptEntries::default(), "", &mut text);
+            assert!(written.is_ok(), "{written:?}");
+            assert_eq!(read(&text), held, "{text}");
+            let by_hand =
+                format!("{{\"format\":\"t3dd.settings.v1\",\"values\":{{\"wide.size\":{value}}}}}");
+            assert_eq!(read(&by_hand), held, "{by_hand}");
+        }
+    }
 }

@@ -216,6 +216,9 @@ toml_writer = "=1.2.0"
 ryu = "1.0.23"
 # `memmem` cuts a scene file into blocks; also pulled by the `simd` option of `toml_parser`.
 memchr = "2.8.3"
+# One form of the paths the index of the scenes compares (NFC): systems write an accented letter
+# in two ways. Also pulled by `rmcp`.
+unicode-normalization = { version = "0.1.26", default-features = false }
 # Platform and GPU (P2)
 # The windows and the loop of events of the system (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md §10): default
 # features off, so that no decorations drawn by the client (`wayland-csd-adwaita`) and their stack

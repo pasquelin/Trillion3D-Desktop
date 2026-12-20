@@ -467,6 +467,10 @@ impl ValueVisitor for Visitor<'_, '_, '_> {
     }
 
     fn stable_id(&mut self, value: StableId) {
+        // A field skipped writes no text (`skipping` changes nothing when it answers no).
+        if self.skipping(false, false) {
+            return;
+        }
         let mut text = [0_u8; STABLE_ID_TEXT_BYTES];
         value.write_text(&mut text);
         self.quoted(&text);
@@ -474,7 +478,7 @@ impl ValueVisitor for Visitor<'_, '_, '_> {
 
     fn entity(&mut self, value: RawHandle) {
         // A field that is not saved is skipped before its reference is resolved: it costs no
-        // lookup (written by the lot scene-L8, docs/design/scene.md amendment 18 point 9).
+        // lookup (written by the lot scene-L8, `006-scenes-et-sauvegarde` A18.9).
         if self.skipping(false, false) {
             return;
         }
@@ -499,18 +503,27 @@ impl ValueVisitor for Visitor<'_, '_, '_> {
     }
 
     fn asset_ref(&mut self, value: AssetId) {
+        if self.skipping(false, false) {
+            return;
+        }
         let mut text = [0_u8; t3dd_base::ASSET_ID_TEXT_BYTES];
         value.write_text(&mut text);
         self.quoted(&text);
     }
 
     fn rate(&mut self, value: Rate) {
+        if self.skipping(false, false) {
+            return;
+        }
         let mut text = [0_u8; t3dd_base::RATE_TEXT_BYTES];
         let len = value.write_text(&mut text);
         self.quoted(text.get(..len).unwrap_or_default());
     }
 
     fn timecode(&mut self, value: Timecode, format: Option<TimecodeFormat>) {
+        if self.skipping(false, false) {
+            return;
+        }
         let mut text = [0_u8; TIMECODE_TEXT_BYTES];
         let drop_frame = format.is_some_and(|format| format.drop_frame);
         let len = value.write_text(drop_frame, &mut text);

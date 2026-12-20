@@ -18,7 +18,7 @@
 //!   point 2), with no text shared between objects.
 
 use t3dd_base::{IdSource, STABLE_ID_TEXT_BYTES, StableId};
-use t3dd_collections::{BitSet, FastMap};
+use t3dd_collections::{BitSet, FastMap, FastSet};
 use t3dd_command::Revision;
 use t3dd_ecs::{ComponentKey, DetachedColumn, FrozenTypes};
 
@@ -26,7 +26,7 @@ use crate::document::compact::{WithTexts, copied_entries, moved};
 use crate::document::error::DocumentError;
 use crate::document::store::{
     AS_READ, Document, DocumentKey, Link, NONE, ObjectAux, ObjectRecord, ObjectSlot, TextRange,
-    flag, fresh_generation, id_text, slice,
+    flag, fresh_generation, id_text, range_after, slice,
 };
 use crate::document::syntax_copy::{Replacement, copy_object, copy_table, copy_table_replacing};
 use crate::format::syntax::tree::Span32;
@@ -77,9 +77,10 @@ impl SaveSnapshot {
                 .with_texts(|range| moved(&document.texts, range, &mut copy.texts));
             copy.loose.push(block);
         }
-        for &comment in &document.tail {
-            let range = moved(&document.texts, comment, &mut copy.texts);
-            copy.tail.push(range);
+        for comment in &document.tail {
+            let mut comment = *comment;
+            comment.text = moved(&document.texts, comment.text, &mut copy.texts);
+            copy.tail.push(comment);
         }
         Self {
             revision: copy.revision(),
@@ -442,8 +443,11 @@ impl Document {
         for aux in &mut self.aux {
             aux.written_parent = aux.written_parent.map(map);
         }
+        let taken: FastSet<StableId> = renewed.values().copied().collect();
         for loose in &mut self.loose {
-            loose.after = loose.after.map(map);
+            if let Some(after) = loose.after {
+                loose.follow(renewed.get(&after).copied(), taken.contains(&after));
+            }
         }
         self.syntax.index.clear();
         for (at, object) in self.syntax.objects.iter_mut().enumerate() {
@@ -672,6 +676,7 @@ impl Document {
                 continue;
             }
             self.index.entry(record.id).or_insert(at);
+            self.hold_source_key(at);
             for index in record.links.0..record.links.1 {
                 if let Some(&link) = self.links.get(index as usize) {
                     self.refer(at, link.key, link.row);
@@ -1296,7 +1301,8 @@ fn copy_record(
     let Some(record) = copied_record(from, types, at, to, None)? else {
         return Ok(());
     };
-    if record.has(flag::LIVE) {
+    let live = record.has(flag::LIVE);
+    if live {
         to.index.entry(record.id).or_insert(at);
     }
     to.records.push(record);
@@ -1409,6 +1415,9 @@ fn copied_record(
             source_key,
         });
     }
+    // The copy shares no text between objects: it can hold more than the document it is of. Its
+    // texts are not compacted here: the record copied, not in it yet, holds ranges of them.
+    range_after(to.texts.len(), 0).ok_or(DocumentError::TextsFull)?;
     Ok(Some(copy))
 }
 

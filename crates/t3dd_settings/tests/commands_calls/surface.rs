@@ -41,7 +41,7 @@ const PROJECT_COUNT: &str = if cfg!(feature = "author-files") {
 };
 
 /// The commands of `docs/design/reglages.md` §9, `setting.user.save` included, and the two of the
-/// file for all the projects (amendment 26), in the order of their names.
+/// file for all the projects (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`), in the order of their names.
 const SECTION_9_COMMANDS: [&str; 52] = [
     "setting.all_projects.clear",
     "setting.all_projects.set",
@@ -292,7 +292,7 @@ fn text_marks() -> BTreeSet<(&'static str, &'static str, bool)> {
 /// wrote (a value, a path, an entry or a name read from a file, a platform, a user profile),
 /// `false` for what the code of the engine wrote (a name declared, a code, a kind, a moment).
 /// A field added to a result is added here, its mark chosen (`docs/design/reglages.md`,
-/// amendment 18, points 9 and 15).
+/// `001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`, points 9 and 15).
 const TEXT_MARKS: &[(&str, &str, bool)] = &[
     ("setting.candidate", "origin", false),
     ("setting.candidate", "position", true),
@@ -721,7 +721,7 @@ fn setting_order_kept_among_global_commands() -> Outcome {
     Ok(())
 }
 
-/// The warnings of an answer, as the two of `docs/design/reglages.md`, amendment 45:
+/// The warnings of an answer, as the two of `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`:
 /// `setting.masked`, `setting.outweighs`.
 pub fn outweighing_warned(envelope: &t3dd_command::Envelope) -> (bool, bool) {
     let codes = envelope.warnings.codes();
@@ -770,7 +770,7 @@ pub fn plan_changes(envelope: &t3dd_command::Envelope) -> Vec<String> {
 }
 
 /// A value another setting of its set acts in place of is never without effect in silence
-/// (REG-14, `docs/design/reglages.md`, amendment 45): written under its floor, it answers
+/// (REG-14, `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`): written under its floor, it answers
 /// `setting.masked` and names the floor and its value, in `masked_by` and in its state, which
 /// `setting.get` gives too; written at the floor or above, nothing; the floor written above it
 /// answers `setting.outweighs` and names it. Fault seen failing: the write answered `done`
@@ -818,7 +818,7 @@ fn a_value_under_its_floor_names_the_floor() -> Outcome {
 }
 
 /// The dry run of a write says in its plan what another setting of its set would do to the
-/// value (`docs/design/reglages.md`, amendment 45): outweighed by the floor under it; the floor
+/// value (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`): outweighed by the floor under it; the floor
 /// written over the value, outweighing it; a value masked by the session, only that. Nothing
 /// posed. Fault seen failing: the plan without the line.
 #[test]
@@ -853,7 +853,7 @@ fn the_plan_of_a_write_says_what_outweighs_it() -> Outcome {
     Ok(())
 }
 
-/// A clear says what the value that shows again does (`docs/design/reglages.md`, amendment 45):
+/// A clear says what the value that shows again does (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`):
 /// the floor of the session cleared brings back the default floor over a value under it,
 /// `setting.outweighs`; that value cleared then brings back its default, above the floor,
 /// nothing. Fault seen failing: the clear answered without a warning.
@@ -871,7 +871,7 @@ fn a_clear_says_what_shows_again() -> Outcome {
 }
 
 /// A save of the session to the user source says what the values saved do, as any write
-/// (`docs/design/reglages.md`, amendment 45, point 15 (d)): a value under its floor,
+/// (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`, point 15 (d)): a value under its floor,
 /// `setting.masked`; a floor saved over the value, `setting.outweighs`; a value the session
 /// keeps over the one saved, `setting.masked`. Fault seen failing: the save said nothing.
 #[test]
@@ -919,7 +919,7 @@ fn a_save_to_the_user_says_what_its_values_do() -> Outcome {
     Ok(())
 }
 
-/// A clear says what it removed, and only that (`docs/design/reglages.md`, amendment 45,
+/// A clear says what it removed, and only that (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`,
 /// point 15 (c), review round 2): a clear by a prefix, or of every entry, reads back each setting it
 /// removed; a clear of a value the source does not hold says nothing of the value it did not
 /// touch; a clear under a stronger source says nothing of the value of that source. Faults seen
@@ -928,7 +928,7 @@ fn a_save_to_the_user_says_what_its_values_do() -> Outcome {
 #[test]
 fn a_clear_names_once() -> Outcome {
     // A name given twice beside a prefix that reaches it reads back once, in the order of the
-    // names, then the keys the prefix alone reaches (`docs/design/reglages.md`, amendment 45,
+    // names, then the keys the prefix alone reaches (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`,
     // point 16 (e)). Fault seen failing: the name read back twice.
     let mut host = floored_host(false);
     set_floor_both(&mut host);
@@ -1073,6 +1073,56 @@ fn describe_reads_the_schema_of_each_setting() -> Outcome {
             !description.default_origin.is_empty(),
             "{name}: {description:?}"
         );
+    }
+    Ok(())
+}
+
+/// A clear by a prefix speaks of each place that held an entry, by its own address: an entry of
+/// the session held on one world alone is read back on the row of that world. Fault seen
+/// failing: the common row was read, and the world, whose value changed, was not.
+#[test]
+fn a_clear_by_a_prefix_reads_back_the_world_that_held_the_entry() -> Outcome {
+    let mut host = Host::new(Start::default());
+    host.main_world_born();
+    let set = host.run(SetCommand::NAME, r#"{"name":"ridge.high@0","value":"7"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let cleared = host.run(ClearCommand::NAME, r#"{"prefix":"ridge."}"#);
+    assert_eq!(cleared.status, Status::Done, "{cleared:?}");
+    let cleared = cleared
+        .result_as::<t3dd_settings::commands::forms::Cleared>()
+        .ok_or("the clear")?;
+    assert_eq!(cleared.removed, 1, "{cleared:?}");
+    let places: Vec<(&str, &str)> = cleared
+        .states
+        .iter()
+        .map(|state| (state.name.as_str(), state.target.as_str()))
+        .collect();
+    assert_eq!(places.len(), 1, "{places:?}");
+    assert_eq!(places[0].0, "ridge.high", "{places:?}");
+    assert!(!places[0].1.is_empty(), "{places:?}");
+    Ok(())
+}
+
+/// A prefix is every name that begins with the text, not a domain: `ridge` reaches `ridgeline`
+/// too, and a final full stop keeps to the one domain.
+#[test]
+fn a_prefix_is_a_text_and_a_final_full_stop_keeps_to_one_domain() -> Outcome {
+    for (prefix, line) in [("ridge", "3"), ("ridge.", "9")] {
+        let mut host = Host::new(Start {
+            ridgeline: true,
+            ..Start::default()
+        });
+        for (name, value) in [("ridge.cap", "20"), ("ridgeline.length", "9")] {
+            let set = host.run(
+                SetCommand::NAME,
+                &format!(r#"{{"name":"{name}","value":"{value}"}}"#),
+            );
+            assert_eq!(set.status, Status::Done, "{set:?}");
+        }
+        let cleared = host.run(ClearCommand::NAME, &format!(r#"{{"prefix":"{prefix}"}}"#));
+        assert_eq!(cleared.status, Status::Done, "{cleared:?}");
+        assert_eq!(value(&mut host, "ridge.cap")?, "16", "{prefix}");
+        assert_eq!(value(&mut host, "ridgeline.length")?, line, "{prefix}");
     }
     Ok(())
 }

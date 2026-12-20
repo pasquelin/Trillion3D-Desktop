@@ -1,5 +1,5 @@
 //! A list of choices, a list of known color spaces and a choice that may be absent, written by
-//! the commands by name (`docs/design/reglages.md` §3.3, amendment 25): `setting.set` writes
+//! the commands by name (`docs/design/reglages.md` §3.3, `001-socle-du-moteur-et-reglages/204-reglages-decision-025-ecs-reflect-no-default-grants-0.md`): `setting.set` writes
 //! them and reads them back, refuses a name that is no choice at its item, and an export of
 //! them imports back. A file of the project read again that raises the cap of every list keeps
 //! its long list.

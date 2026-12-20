@@ -234,6 +234,18 @@ pub struct RidgeSettings {
     pub cap: u32,
 }
 
+/// A domain whose name begins as that of the ridge.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "ridgeline.settings", version = 1, default)]
+#[settings(domain = "ridgeline", group = none)]
+pub struct RidgelineSettings {
+    /// The length.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 3, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub length: u32,
+}
+
 /// The low bound under the high one, and the high one at most the cap, in each world.
 fn ridge_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     match (
@@ -381,7 +393,7 @@ fn tilt_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 }
 
 /// A setting of the simulation, per world: what the file for all the projects never gives
-/// (`docs/design/reglages.md`, amendment 26, point 7).
+/// (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, point 7).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "sim.settings", version = 1, default)]
 #[settings(domain = "sim", group = none)]
@@ -397,7 +409,7 @@ pub const FLOOR_MODULE: ModuleName = ModuleName("floor");
 
 /// A value and the least value that acts, as `task.service_class` and its floor: a value under
 /// the floor is posed, and the floor acts in its place (`docs/design/reglages.md`,
-/// amendment 45).
+/// `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "floor.settings", version = 1, default)]
 #[settings(domain = "floor", group = none, outweighs = floor_outweighs)]
@@ -557,6 +569,9 @@ pub struct Start {
     pub choices: bool,
     /// Whether the host declares a value and its floor (`FloorSettings`).
     pub floored: bool,
+    /// Whether the host declares a domain whose name begins as another one
+    /// (`RidgelineSettings`).
+    pub ridgeline: bool,
     /// Whether the host declares a setting of the simulation (`SimSettings`).
     pub simulated: bool,
     /// Whether the host declares a pace imposed under a cap (`TiltSettings`).
@@ -635,6 +650,9 @@ impl Host {
         }
         if start.floored {
             builder.add_set(FLOOR_MODULE, FloorSettings::DECL)?;
+        }
+        if start.ridgeline {
+            builder.add_set(RIDGE_MODULE, RidgelineSettings::DECL)?;
         }
         if start.simulated {
             builder.add_set(SIM_MODULE, SimSettings::DECL)?;
@@ -1019,7 +1037,7 @@ pub use t3dd_command::test_support::queued;
 
 /// The copies of former versions `storage` keeps: the one count of the hosts and tools of these
 /// tests (`MemoryStorage::snapshot` is opened by the test option of `t3dd_command`, which this
-/// program has and the test option of this crate does not ask; reglages.md amendment 70).
+/// program has and the test option of this crate does not ask; `001-socle-du-moteur-et-reglages/250-reglages-decision-070-le-texte-dun-fichier-du-stockage-dun-essai-et.md`).
 pub fn backup_copies(storage: &MemoryStorage) -> usize {
     storage
         .snapshot()

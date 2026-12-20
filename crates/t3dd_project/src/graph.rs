@@ -381,7 +381,7 @@ impl ResolvedGraph {
     }
 
     /// Whether the explanations of the commands are in the build: the reflection is built
-    /// with its option of the texts (docs/design/core.md, amendment 24, point 16).
+    /// with its option of the texts (`001-socle-du-moteur-et-reglages/amendements/023-l-audit-tout-est-reglable-du-socle-et-du-projet.md`, point 16).
     pub fn descriptions_on(&self) -> bool {
         self.linked.iter().any(|package| {
             package.name == DESCRIPTIONS_CRATE

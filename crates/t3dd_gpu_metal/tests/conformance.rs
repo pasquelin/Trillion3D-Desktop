@@ -23,7 +23,7 @@ const SETTLE: Duration = Duration::from_millis(50);
 
 /// A device of Metal on the adapter `auto` chooses; `None`, said "skipped", on a machine without
 /// an adapter at the floor: the case is then skipped, never failed (`docs/design/gpu.md`
-/// amendment 22 line 2 (b)).
+/// `010-carte-graphique/amendements/022-ce-que-les-ajouts-du-premier-temps-de-metal-l1-ont-tranche.md` line 2 (b)).
 fn metal_device() -> Option<Result<GpuDevice, GpuError>> {
     match open_auto_device(&t3dd_gpu_metal::REALIZATION, &DeviceOptions::default()) {
         Ok(Some(device)) => Some(Ok(device)),
@@ -48,8 +48,8 @@ const fn refusal(outcome: CaseOutcome) -> Option<GpuError> {
 /// The cases admitted refused, each by the one capability it is refused for: the surfaces off
 /// screen, which Metal does not make (a layer lives in a view: refused by
 /// `gpu.surface.window_kind_unsupported`, the conductor's grant of the second part of `metal-L1`),
-/// and the indirect draws until `metal-L2` (`docs/design/gpu.md` amendment 20 line 10 (d),
-/// amendment 25 line 2).
+/// and the indirect draws until `metal-L2` (`010-carte-graphique/amendements/020-le-second-temps-de-metal-l1-reserves-d-image-copies-reveil.md` line 10 (d),
+/// `010-carte-graphique/amendements/025-ce-que-le-second-temps-de-metal-l1-a-trouve-empreinte.md` line 2).
 const REFUSED_BY_NAME: [(&str, Admitted); 6] = [
     (
         "indirect_batch_count_from_gpu",
@@ -135,7 +135,7 @@ fn no_case_gives_a_wrong_result() {
     assert!(wrong.is_empty(), "cases with a wrong result: {wrong:#?}");
 }
 
-/// `refused_by_name_admits_only_its_cases` (`docs/design/gpu.md` amendment 25 line 2), without a
+/// `refused_by_name_admits_only_its_cases` (`010-carte-graphique/amendements/025-ce-que-le-second-temps-de-metal-l1-a-trouve-empreinte.md` line 2), without a
 /// card: a case is admitted refused only by its own capability. Fault seen failing: the admission
 /// by the capability alone.
 #[test]

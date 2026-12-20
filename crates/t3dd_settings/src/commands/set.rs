@@ -1,6 +1,6 @@
-//! The commands `setting.*` (`docs/design/reglages.md` §9, amendment 16): generic, never one per
+//! The commands `setting.*` (`docs/design/reglages.md` §9, `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`): generic, never one per
 //! setting, declared once by the macro of `t3dd_command`, in the domain `setting` of the
-//! foundation. Each runs where amendments 16 and 17 place it:
+//! foundation. Each runs where `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md` and `001-socle-du-moteur-et-reglages/192-reglages-decision-017-validation.md` place it:
 //!
 //! | Where | Commands |
 //! |-------|----------|
@@ -31,7 +31,7 @@ pub static SETTING_COMMANDS: CommandSet = CommandSet {
 };
 
 /// What a call does with the tables of a profile, for the lines of its dry run
-/// (`docs/design/reglages.md`, amendment 48). A build without the files of the author names
+/// (`001-socle-du-moteur-et-reglages/226-reglages-decision-048-une-edition-ecrit-dans-la-table-que-le-fichie.md`). A build without the files of the author names
 /// none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProfileTableUse {
@@ -265,7 +265,7 @@ mod handlers {
     /// `user.create`, which are never called: the macro asks a handler of a `persist` command,
     /// but these commands pose their value at S2, in their preparation, which always answers
     /// and never starts a job; the file is written later by `setting.user.save`
-    /// (`docs/design/reglages.md`, amendment 17, point 11). Reached, it is a fault of ours.
+    /// (`001-socle-du-moteur-et-reglages/192-reglages-decision-017-validation.md`, point 11). Reached, it is a fault of ours.
     fn answered_at_preparation() -> CommandError {
         failure(
             t3dd_command::codes::INTERNAL,
@@ -340,7 +340,7 @@ mod handlers {
         result: &mut CoverageResult,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<Prepared, CommandError> {
-        // At node S2, from the state of the service (`docs/design/reglages.md`, amendment 19,
+        // At node S2, from the state of the service (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`,
         // point 48 (a)).
         *result = ctx
             .with_module_state::<SettingsService, _>(|service| {
@@ -374,7 +374,7 @@ mod handlers {
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
         // Without a path, the path of `setting.schema_path` the call will read, when the plan
-        // can read it (`docs/design/reglages.md`, amendment 19, point 41 (e)).
+        // can read it (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 41 (e)).
         let path = match args.path.as_deref() {
             Some(path) => Some(String::from(path)),
             None => read_service(ctx, |service| {
@@ -1445,7 +1445,7 @@ mod handlers {
 
     /// `plan`, with the tables of the profile a call goes to, read on the service the batch
     /// lends at S2 (a dry run); nothing more at the gate, where no service is lent
-    /// (`docs/design/reglages.md`, amendment 48).
+    /// (`001-socle-du-moteur-et-reglages/226-reglages-decision-048-une-edition-ecrit-dans-la-table-que-le-fichie.md`).
     #[cfg(feature = "author-files")]
     fn with_table_lines(
         mut plan: Plan,

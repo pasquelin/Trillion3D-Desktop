@@ -15,7 +15,7 @@ use crate::format::syntax::events::{DriveMode, Driver, Piece, PieceSink, SyntaxE
 use crate::format::syntax::position::{LineCursor, spot_at};
 use crate::format::syntax::read::{COMPONENT_PATH_KEYS, component_key, parse_failure};
 use crate::format::syntax::tree::Span32;
-use crate::format::syntax::value::to_u32;
+use crate::format::syntax::value::{check_text_length, to_u32};
 
 /// The component types a file names: each stable name once, with the oldest and the most
 /// recent version its blocks carry, sorted by name.
@@ -143,6 +143,7 @@ pub fn scan_types(file: &[u8]) -> Result<TypesUsed, SceneError> {
 
 /// The same, with `driver`.
 fn scan_with(file: &[u8], driver: &mut Driver) -> Result<TypesUsed, SceneError> {
+    check_text_length(file.len())?;
     let text = match core::str::from_utf8(file) {
         Ok(text) => text,
         Err(error) => {

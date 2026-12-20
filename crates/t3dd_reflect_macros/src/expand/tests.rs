@@ -296,7 +296,7 @@ fn refusals_of_the_syntax_name_what_is_refused() -> Result<(), String> {
 }
 
 /// A key without value written with one is refused by its name, in the words every macro of
-/// the engine gives that fault (docs/design/workspace.md amendment 33, point 4), rather than
+/// the engine gives that fault (`008-modules-et-compilation/amendements/032-audit-des-macros-et-des-aides-d-outillage.md`, point 4), rather than
 /// in the words of the parser.
 #[test]
 fn a_reflect_flag_with_a_value_names_its_key() -> Result<(), String> {
@@ -382,7 +382,7 @@ fn a_reflect_flag_with_a_value_names_its_key() -> Result<(), String> {
 
 #[test]
 fn the_reflection_is_named_by_the_path_the_type_gives() -> Result<(), String> {
-    // docs/design/ecs.md, amendment 18, point 6: a crate that re-exports the reflection
+    // `004-monde-entites-et-composants` 18.6: a crate that re-exports the reflection
     // derives through it, and the code written never names `t3dd_reflect`.
     let inputs: [DeriveInput; 2] = [
         parse_quote! {
@@ -694,7 +694,7 @@ fn bounds_named_by_constants_are_checked_at_compile_time() -> Result<(), String>
         // Read in the descriptor, inside the implementation: `Self::…` names the type.
         ",1u32,Self::TAG_MAX,\"theleastlengthofthefield`tag`of`Counter`isabovethegreatest\")",
         // The refusal of a range says every rule a named bound is checked against.
-        "integerboundswithinwhatitsintegerholds,finiteboundsforafloat,theleastfirst",
+        "integerboundswithinwhatitsintegerholds,finiteboundsforafloat,notbothpastwhatitholds,theleastfirst",
     ] {
         holds(&spaceless, part)?;
     }

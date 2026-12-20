@@ -111,7 +111,7 @@ pub(crate) enum WaitStep {
 /// Whether a value at `position` follows its rule, so the facts of the platform: its derived
 /// default, or `"auto"` from a source the person does not write (the project, a platform
 /// file). What the person or the session chose is theirs, never posed for them: the file for
-/// all the projects is the person's choice too (`docs/design/reglages.md`, amendment 49).
+/// all the projects is the person's choice too (`001-socle-du-moteur-et-reglages/227-reglages-decision-049-la-source-global-telle-que-le-lot-lecrit.md`).
 fn follows_rule(position: Position) -> bool {
     match position {
         Position::Default { derived } => derived,
@@ -170,7 +170,14 @@ impl SettingsRegistry {
         batch: &mut SettingsBatch,
         out: &mut VersionOut,
     ) -> Option<SettingsVersion> {
-        self.open_pass(batch.now, batch.subscribed, out);
+        if self.pass.open {
+            // A pass opened entry by entry takes the batch in: from now on at the instant of
+            // the batch, and with its subscriber, as a pass the batch opened would be.
+            self.pass.now = self.pass.now.max(batch.now);
+            self.pass.subscribed |= batch.subscribed;
+        } else {
+            self.open_pass(batch.now, batch.subscribed, out);
+        }
         self.recycle(batch, out);
         for (invocation, entry) in batch.entries.drain(..) {
             let outcome = self.apply_entry(invocation, entry, out);
@@ -486,7 +493,7 @@ impl SettingsRegistry {
     /// for a direct write, except the check of the set. The judgment that follows the series is its
     /// one judge, on the resolved structure, as for every source: a value a stronger source masks
     /// is not judged, a value that waits for a reload counts.
-    fn check_written(
+    pub(crate) fn check_written(
         &mut self,
         key: SettingKey,
         ctx: Ctx,
@@ -567,12 +574,13 @@ impl SettingsRegistry {
         for &member in &state.members {
             if let Some((posed, tried)) = tried.as_mut()
                 && let Some((_, after)) = tried.iter_mut().find(|(key, _)| *key == member)
+                && same_place(after.position, *posed)
             {
-                if same_place(after.position, *posed) {
-                    pose(member, DryValue::Tried(&mut after.value));
-                }
+                pose(member, DryValue::Tried(&mut after.value));
                 continue;
             }
+            // A setting tried that a stronger position masks keeps its resolved value, as any
+            // other member: one that waits for a reload is posed, as the series reads it.
             if derived.iter().any(|(key, _)| *key == member) {
                 continue;
             }
@@ -762,7 +770,7 @@ impl SettingsRegistry {
             release_into(value, leaving);
         }
         leaving.append(&mut released);
-        let refused = check(&*copy).err();
+        let refused = checked_by(check, &*copy).err();
         self.dry_verdict(set, (posed, tried), refused)
     }
 
@@ -1115,7 +1123,7 @@ impl SettingsRegistry {
         }
         let refused = self
             .reference(set, ctx)
-            .and_then(|reference| check(reference).err());
+            .and_then(|reference| checked_by(check, reference).err());
         // The reference takes its running values back, in the reverse order.
         for at in (0..posed_count).rev() {
             if let Some((key, value)) = held.get_mut(at) {
@@ -2047,7 +2055,7 @@ impl SettingsRegistry {
     }
 
     /// What the other settings of the set of `key` do to it in `ctx`, `value` being its
-    /// effective value (REG-14, `docs/design/reglages.md`, amendment 45): the setting whose
+    /// effective value (REG-14, `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`): the setting whose
     /// value outweighs it, and those whose value it outweighs, by the rule its set declares
     /// (`SettingSetDecl::outweighs`). Read on the reference of the set for `ctx`, what the
     /// consumers read, `value` posed in a copy of the set only when it differs from the value
@@ -2069,16 +2077,61 @@ impl SettingsRegistry {
         let Some(reference) = self.reference(info.set, ctx) else {
             return Outweighing::default();
         };
+        let derived = self.derived_after(state, ctx, &[(key, value)]);
+        let fields = core::iter::once((info.field, value)).chain(self.derived_fields(&derived));
         let mut copied = None;
-        let Some(set) = posed_set(reference, [(info.field, value)], &mut copied) else {
+        let Some(set) = posed_set(reference, fields, &mut copied) else {
             return Outweighing::default();
         };
         outweighing_on(info, state, rule, set)
     }
 
+    /// The derived defaults of `state` that the values `posed` move, each resolved again with
+    /// its rule reading them, as a dry run gives them (`dry_derived`): the pair a value takes
+    /// part in is read with the defaults the write would give, never the running ones. Empty,
+    /// allocating nothing, for a set without a derived default, almost every set.
+    fn derived_after(
+        &self,
+        state: &crate::registry::SetState,
+        ctx: Ctx,
+        posed: &[(SettingKey, &SettingValue)],
+    ) -> Vec<(SettingKey, SettingValue)> {
+        let mut derived = Vec::new();
+        if state.derived_members.is_empty() {
+            return derived;
+        }
+        // The values posed stand at one place of their own: none of them an `auto`.
+        let place = Position::direct(Source::Session, false);
+        let mut tried: Vec<(SettingKey, Resolved)> = posed
+            .iter()
+            .map(|&(key, value)| (key, Resolved::new(value.clone(), place)))
+            .collect();
+        // A read of the commands: what the rules let go is dropped here.
+        let mut released = Vec::new();
+        self.dry_derived(
+            state,
+            ctx,
+            (place, &mut tried),
+            (&mut derived, &mut released),
+        );
+        derived
+    }
+
+    /// The fields of the defaults `derived` recomputed, with their values; a setting per key
+    /// left out, as a pair never holds one.
+    fn derived_fields<'v>(
+        &'v self,
+        derived: &'v [(SettingKey, SettingValue)],
+    ) -> impl Iterator<Item = (FieldIndex, &'v SettingValue)> + Clone + 'v {
+        derived.iter().filter_map(|(key, value)| {
+            let info = self.info(*key).filter(|info| info.key_slot.is_none())?;
+            Some((info.field, value))
+        })
+    }
+
     /// What the other settings of its set do to each value of `posed` in `ctx`, in the order of
     /// `posed`, the values of one set standing together (a write of several values of a file of
-    /// the author, `docs/design/reglages.md`, amendment 52): the values are grouped by set once,
+    /// the author, `001-socle-du-moteur-et-reglages/230-reglages-decision-052-validation.md`): the values are grouped by set once,
     /// each set with a rule posed in one copy, and each value judged on it as
     /// [`Self::outweighing`] judges one. `posed` names each setting once.
     pub(crate) fn outweighing_together(
@@ -2101,15 +2154,23 @@ impl SettingsRegistry {
             .collect();
         ruled.sort_unstable_by_key(|&(set, at, _)| (set, at));
         for group in ruled.chunk_by(|a, b| a.0 == b.0) {
-            let Some(&(set_rank, _, _)) = group.first() else {
+            let Some(&(set_rank, _, (_, state, _))) = group.first() else {
                 continue;
             };
             let Some(reference) = self.reference(set_rank, ctx) else {
                 continue;
             };
-            let fields = group.iter().filter_map(|&(_, at, (info, _, _))| {
-                posed.get(at).map(|(_, value)| (info.field, *value))
-            });
+            let group_posed: Vec<(SettingKey, &SettingValue)> = group
+                .iter()
+                .filter_map(|&(_, at, _)| posed.get(at).copied())
+                .collect();
+            let derived = self.derived_after(state, ctx, &group_posed);
+            let fields = group
+                .iter()
+                .filter_map(|&(_, at, (info, _, _))| {
+                    posed.get(at).map(|(_, value)| (info.field, *value))
+                })
+                .chain(self.derived_fields(&derived));
             let mut copied = None;
             let Some(set) = posed_set(reference, fields, &mut copied) else {
                 continue;
@@ -2272,7 +2333,7 @@ impl SettingsRegistry {
 
     /// The settings `request` would remove an entry of, nothing removed, each with the address
     /// its states are read back at: its own for a name; the common one, which reads every
-    /// context, for a prefix or every entry (`docs/design/reglages.md`, amendment 45). A
+    /// context, for a prefix or every entry (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`). A
     /// command's read, before the clear: never on the path of a frame.
     pub(crate) fn cleared_keys(&self, request: &ClearRequest) -> Vec<(SettingKey, Address)> {
         match &request.what {
@@ -2285,12 +2346,28 @@ impl SettingsRegistry {
                 })
                 .into_iter()
                 .collect(),
+            // Each place that holds an entry, by its own address: an entry held on one track
+            // alone is judged on the row of that track, never on the common row.
             ClearWhat::Prefix(_) | ClearWhat::All => self
                 .keys_reached(&request.what)
-                .filter(|&key| self.contexts_holding(key, request.source).next().is_some())
-                .map(|key| (key, Address::Common))
+                .flat_map(|key| {
+                    self.contexts_holding(key, request.source)
+                        .filter_map(move |ctx| Some((key, self.address_of(ctx)?)))
+                })
                 .collect(),
         }
+    }
+
+    /// The address that names the place `ctx`; none for a context that is gone.
+    fn address_of(&self, ctx: Ctx) -> Option<Address> {
+        if ctx == Ctx::Common {
+            return Some(Address::Common);
+        }
+        Some(match self.context(ctx)?.name {
+            ContextName::Track(id, _) => Address::Track(crate::address::TrackName::Id(id)),
+            ContextName::Output(name) => Address::Output(name),
+            ContextName::User(id) => Address::User(id),
+        })
     }
 
     /// The settings a clear by a prefix, or of every entry, reaches; every setting for a name,
@@ -2837,7 +2914,7 @@ impl SettingsRegistry {
         );
         // The file for all the projects, on a host without that source (`Source::read_by`), is
         // never swapped in, so that no reading makes it enter (`docs/design/reglages.md`,
-        // amendment 26, point 5). Nothing of it is posed; the refusal is its one error.
+        // `001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, point 5). Nothing of it is posed; the refusal is its one error.
         if layer == FileLayer::AllProjects && !Source::AllProjects.read_by(self.profile) {
             out.released_prepared.push(prepared);
             let errors = vec![FileError::at_start(
@@ -4510,7 +4587,7 @@ impl SettingsRegistry {
     /// Makes a context, resolves its settings in the order of the dependencies, and gives
     /// its copies. `errors` are the lines its own file `own` lost at its reading and at its
     /// check (`validate_snapshot`). A reload of the same file answers them apart from what its
-    /// judgment refuses (`SwapOutcome::errors` and `SwapOutcome::refused`, amendment 19 point
+    /// judgment refuses (`SwapOutcome::errors` and `SwapOutcome::refused`, `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md` point
     /// 49 (c)); a birth has one list, `PublishedCopies::refused`, which holds both: these
     /// lines first, then those the judgment takes out.
     fn born(
@@ -4887,6 +4964,21 @@ struct ValuePlan {
     path: t3dd_base::FieldPath,
 }
 
+/// The check of a set, written by a module, run on `set`: a check that panics refuses the
+/// combination, never leaves a value tried in a reference (in a build that unwinds; one that
+/// aborts stops there).
+fn checked_by(
+    check: crate::decl::SetCheck,
+    set: &dyn crate::decl::SettingSetValue,
+) -> Result<(), CombinationError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check(set))).unwrap_or(Err(
+        CombinationError {
+            settings: &[],
+            reason: "the check of the set failed: it stopped on a fault of its module",
+        },
+    ))
+}
+
 /// The check of a set: the combination of its values.
 type SetCheckFn =
     fn(&dyn crate::decl::SettingSetValue) -> Result<(), crate::decl::CombinationError>;
@@ -4955,7 +5047,7 @@ fn check_on_reference(
             .and_then(|held| check_bounds(leaf, held));
         match (bounded, check) {
             (Ok(()), Some(check)) => {
-                check(reference).map_err(|error| Refusal::InvalidCombination { error })
+                checked_by(check, reference).map_err(|error| Refusal::InvalidCombination { error })
             }
             (Ok(()), None) => Ok(()),
             (Err(error), _) => Err(bounds_refusal(error, kind, leaf)),
@@ -4973,12 +5065,14 @@ fn check_on_reference(
         return (combined, None);
     }
     // A key of a setting per key holds a scalar: the former value is read, the value written,
-    // checked, and the former written back; the value is left as it came.
+    // checked, read back in the canonical form of its field (`Signed(5)` of an unsigned key is
+    // `Unsigned(5)`), and the former written back.
     let former = read_at(&*reference, plan.field, plan.key_slot);
     if write_at(&mut *reference, plan.field, plan.key_slot, value).is_err() {
         return (Err(wrong), Some(former));
     }
     let combined = checked(&*reference);
+    *value = read_at(&*reference, plan.field, plan.key_slot);
     if write_at(&mut *reference, plan.field, plan.key_slot, &former).is_err() {
         return (Err(wrong), Some(former));
     }
@@ -5710,7 +5804,10 @@ mod tests {
     use super::*;
     use crate::source::{ParsedSettingsFile, prepare_source};
     use crate::test_support::{freeze, frozen_sets};
-    use crate::{SettingList, Settings, SettingsBatch, SettingsBuilder, SettingsEntry, VersionOut};
+    use crate::{
+        FactView, SettingList, SettingSetValue, Settings, SettingsBatch, SettingsBuilder,
+        SettingsEntry, VersionOut,
+    };
 
     /// A pace per world, imposed by an authority, that every source of a world may give.
     #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -5770,6 +5867,83 @@ mod tests {
         #[setting(default = 1, machine = none, origin = "reasoning: a test",
                   sources = "project, session", writer = author)]
         deep: u32,
+    }
+
+    /// Two values that must differ, the high one read when the host starts: for the check of a
+    /// value a stronger source masks while its resolved value waits for a reload.
+    #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+    #[reflect(name = "ap.settings", version = 1, default)]
+    #[settings(domain = "ap", group = none, check = apart_valid)]
+    struct ApartSettings {
+        /// The low value.
+        #[reflect(range(0..=64), unit = "none")]
+        #[setting(default = 1, machine = none, origin = "reasoning: a test",
+                  sources = "project, session", writer = player)]
+        low: u32,
+        /// The high value, read when the host starts.
+        #[reflect(range(0..=64), unit = "none")]
+        #[setting(default = 2, machine = none, origin = "reasoning: a test",
+                  sources = "project, session", writer = player,
+                  takes_effect = reload(host, reason = "read when the host starts"))]
+        high: u32,
+    }
+
+    /// The check of the pair: its two values differ.
+    fn apart_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+        match (
+            set.read(ApartSettings::LOW.field).as_unsigned(),
+            set.read(ApartSettings::HIGH.field).as_unsigned(),
+        ) {
+            (Some(low), Some(high)) if low == high => Err(CombinationError {
+                settings: &["ap.low", "ap.high"],
+                reason: "the two values differ",
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    /// A value and the least value that acts in its place, the least one a rule on the value:
+    /// for what a write says of the pair once the rule is resolved again.
+    #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+    #[reflect(name = "fl.settings", version = 1, default)]
+    #[settings(domain = "fl", group = none, outweighs = floor_outweighs)]
+    struct FloorRuleSettings {
+        /// The value asked.
+        #[reflect(range(0..=64), unit = "none")]
+        #[setting(default = 8, machine = none, origin = "reasoning: a test",
+                  sources = "project, session", writer = player)]
+        wanted: u32,
+        /// The least value that acts: 5 under a value asked of 5, none (0) from 5 up.
+        #[reflect(range(0..=64), unit = "none")]
+        #[setting(default = derived(floor_of_wanted, reads = ["fl.wanted"]),
+                  origin = "reasoning: a test", sources = "project, session", writer = player)]
+        least: u32,
+    }
+
+    /// The least value of `fl.wanted`.
+    const FLOOR_OF_WANTED: u64 = 5;
+
+    /// `fl.least` acts in place of a `fl.wanted` under it.
+    fn floor_outweighs(set: &dyn SettingSetValue, field: FieldIndex) -> Option<FieldIndex> {
+        let (wanted, least) = (
+            FloorRuleSettings::WANTED.field,
+            FloorRuleSettings::LEAST.field,
+        );
+        let whole = |field| set.read(field).as_unsigned();
+        (field == wanted && whole(wanted)? < whole(least)?).then_some(least)
+    }
+
+    /// 5 under a value asked of 5, 0 from 5 up.
+    fn floor_of_wanted(view: &FactView<'_>) -> SettingValue {
+        let wanted = view
+            .setting("fl.wanted")
+            .and_then(SettingValue::as_unsigned)
+            .unwrap_or_default();
+        SettingValue::Unsigned(if wanted < FLOOR_OF_WANTED {
+            FLOOR_OF_WANTED
+        } else {
+            0
+        })
     }
 
     #[test]
@@ -5935,11 +6109,85 @@ mod tests {
         assert!(places.is_sorted(), "{places:?}");
     }
 
+    /// What a value written does to its pair is read with the derived default it moves: a
+    /// value asked of 2 brings the least value, a rule on it, from 0 to 5, which acts in its
+    /// place. Fault posed: the least value read at its running 0, nothing said.
+    #[test]
+    fn a_pair_is_read_with_the_derived_default_the_value_moves() {
+        let registry = frozen_sets(HostKind::Game, &[("fl", FloorRuleSettings::DECL)]);
+        let named = |name: &str| match registry.decl_index().lookup(name) {
+            Lookup::Found { key, .. } => key,
+            _ => panic!("{name} is declared"),
+        };
+        let (wanted, least) = (named("fl.wanted"), named("fl.least"));
+        let two = SettingValue::Unsigned(2);
+        let by = Some((least, SettingValue::Unsigned(5)));
+        assert_eq!(registry.outweighing(wanted, Ctx::Common, &two).by, by);
+        let together = registry.outweighing_together(Ctx::Common, &[(wanted, &two)]);
+        assert_eq!(together.first().and_then(|one| one.by.clone()), by);
+        // At its default, 8, nothing acts in its place.
+        let eight = SettingValue::Unsigned(8);
+        assert_eq!(registry.outweighing(wanted, Ctx::Common, &eight).by, None);
+    }
+
+    /// What `auto` would give on other facts, for the plan of a dry run, reads the settings its
+    /// rule reads, as the resolution does: `cx.half` is half of `cx.top`, 20 by default. Fault
+    /// posed: the rule read the facts alone, its setting absent, and gave 0.
+    #[test]
+    fn an_auto_on_other_facts_reads_the_settings_of_its_rule() {
+        let registry = frozen_sets(
+            HostKind::Game,
+            &[("cx", crate::test_support::ChainSettings::DECL)],
+        );
+        let Lookup::Found { key: half, .. } = registry.decl_index().lookup("cx.half") else {
+            panic!("cx.half is declared");
+        };
+        let Lookup::Found { key: top, .. } = registry.decl_index().lookup("cx.top") else {
+            panic!("cx.top is declared");
+        };
+        let facts = crate::FactSet::new();
+        assert_eq!(
+            registry.auto_on_facts(half, &facts),
+            Some(SettingValue::Unsigned(10))
+        );
+        assert_eq!(registry.auto_on_facts(top, &facts), None);
+    }
+
+    /// Values a file would write together, `ap.low` in force and `ap.high` masked by the
+    /// session, whose 3 waits for a reload (2 runs): the check sees the high value resolved, 3,
+    /// as the series reads it, and admits a low value of 2. Fault posed: the masked value left
+    /// out, the check read the running 2, equal to the low one, and refused.
+    #[cfg(feature = "author-files")]
+    #[test]
+    fn a_masked_value_tried_is_checked_at_its_resolved_value() {
+        let mut registry = frozen_sets(HostKind::Game, &[("ap", ApartSettings::DECL)]);
+        let named = |name: &str| match registry.decl_index().lookup(name) {
+            Lookup::Found { key, .. } => key,
+            _ => panic!("{name} is declared"),
+        };
+        let (low, high) = (named("ap.low"), named("ap.high"));
+        let mut batch = SettingsBatch::new();
+        let mut out = VersionOut::new();
+        batch.push(1, write("ap.high", Source::Session, 3));
+        registry.apply_batch(&mut batch, &mut out);
+        assert_eq!(
+            registry.running(high, Address::Common),
+            Some(&SettingValue::Unsigned(2)),
+            "the high value waits for its reload"
+        );
+        let posed = registry.posed_in(Source::Project, None);
+        let mut entries = vec![
+            (low, EntryValue::Value(SettingValue::Unsigned(2))),
+            (high, EntryValue::Value(SettingValue::Unsigned(7))),
+        ];
+        assert_eq!(registry.check_for_file(posed, &mut entries), Ok(()));
+    }
+
     /// Values a file would write together, `cx.top` lowered and `cx.half` given back to its
     /// rule (`auto`), checked before the file is written: the `auto` tried is computed on the
     /// other value tried (2, half of 4), and `cx.low`, which reads it, after it, in the order
     /// of the dependencies; the check sees 2 under 4 and admits them (`docs/design/reglages.md`,
-    /// amendment 46). Fault posed: the `auto` tried computed on the running `cx.top` (10, half
+    /// `001-socle-du-moteur-et-reglages/224-reglages-decision-046-lessai-a-blanc-recalcule-les-defauts-derives.md`). Fault posed: the `auto` tried computed on the running `cx.top` (10, half
     /// of 20) → `cx.low` at 10, not under 4, refused.
     #[cfg(feature = "author-files")]
     #[test]

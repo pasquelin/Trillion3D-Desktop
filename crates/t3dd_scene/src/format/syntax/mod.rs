@@ -19,9 +19,14 @@ mod write;
 
 pub use cell::{CellBase, CellFingerprint};
 pub use class::{DocumentClass, DocumentFormat};
-pub use cut::{Blocks, cut_blocks};
 #[cfg(feature = "engine")]
-pub(crate) use cut::{cut_header, last_block_start};
+pub(crate) use cut::OBJECT_LINE_TEXT;
+pub use cut::{Blocks, SceneText, cut_blocks, cut_scene_text};
+#[cfg(feature = "engine")]
+pub(crate) use cut::{
+    FILE_END_TABLE, comments_below, comments_under_blank, cut_header, file_end_lines,
+    first_content, last_block_start, leaves_text_open, opens_object, own_comments_end, stays_apart,
+};
 pub use events::SyntaxEvent;
 #[cfg(feature = "engine")]
 pub(crate) use read::SHARDS_KEY;

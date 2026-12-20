@@ -106,9 +106,14 @@ impl<T: Pod> DirectBuffer<T> {
                 DirectBufferError::ZeroSized,
             ));
         }
-        let bytes = len.checked_mul(value_bytes).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, DirectBufferError::TooLarge)
-        })?;
+        // No block of memory holds more than `isize::MAX` bytes: past it, refused here, never
+        // a panic of the global allocator.
+        let bytes = len
+            .checked_mul(value_bytes)
+            .filter(|bytes| *bytes <= isize::MAX.unsigned_abs())
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, DirectBufferError::TooLarge)
+            })?;
         let page = crate::rules::page_size_of(policy.page_bytes);
         let direct = bytes > 0
             && align_of::<T>() <= page

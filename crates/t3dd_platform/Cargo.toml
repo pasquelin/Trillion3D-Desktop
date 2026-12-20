@@ -88,7 +88,7 @@ winit = { workspace = true }
 # the counter of the allocations of one thread, for the test that proves the path of an event
 # allocates nothing.
 [dev-dependencies]
-# The context of the main track without a board (`ServiceContext::main`, frame.md amendment 60).
+# The context of the main track without a board (`ServiceContext::main`, `002-boucle-d-image` A60).
 t3dd_frame = { path = "../t3dd_frame", features = ["test-support"] }
 allocation-counter = { workspace = true }
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
@@ -107,7 +107,7 @@ libtest-mimic = { workspace = true }
 t3dd_platform = { path = ".", features = ["test-support"] }
 
 # The two tests of the loop that need the real loop of winit on the main thread, without the
-# harness (presentation.md amendment 22 point 9): built with the option of the tests only, and run
+# harness (`011-affichage-a-l-ecran-et-latence/amendements/022-ce-que-le-code-de-fenetre-l1-a-demande-et-que-le-design.md` point 9): built with the option of the tests only, and run
 # only when `T3DD_WINDOW_LOOP_TESTS=1` asks it, on a machine with a screen; otherwise said ignored.
 [[test]]
 name = "winit_wait"

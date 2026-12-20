@@ -1,5 +1,5 @@
 //! A work of the background a module posts in a box, and takes back at its service point
-//! (`docs/design/core.md` amendment 86): a calculation that owns its data — the compilation of a
+//! (`001-socle-du-moteur-et-reglages/amendements/084-un-module-pose-un-travail-de-fond-en-boite-sa-fin-redemande.md`): a calculation that owns its data — the compilation of a
 //! shape of the graph of the images, the building of a batch of meshes —, played by the scheduler
 //! off every image and off the service lot, whose end asks the service of its module again.
 //!
@@ -105,7 +105,7 @@ pub mod names {
     pub const BACKGROUND_PER_MODULE: &str = "module.background_per_module";
 }
 
-/// A work of the background of a module (`docs/design/core.md` amendment 86): each step does a
+/// A work of the background of a module (`001-socle-du-moteur-et-reglages/amendements/084-un-module-pose-un-travail-de-fond-en-boite-sa-fin-redemande.md`): each step does a
 /// piece and answers `Continue` or `Done`; a work that gives way reads `should_yield` often and
 /// resumes from a cursor in its own data at the next step; a work declared indivisible
 /// (`JobTraits::indivisible`) does everything in one step. It owns what it reads and writes — a
@@ -633,7 +633,7 @@ impl<K: ShelfKit> Shelf<K> {
     }
 
     /// Cancels the work of `ticket`, posted by the life `instance`, only while it is at rest —
-    /// no step of it ran nor runs (`docs/design/core.md` amendment 100 point 1) —: under the lock
+    /// no step of it ran nor runs (`001-socle-du-moteur-et-reglages/amendements/098-annuler-un-travail-de-fond-seulement-s-il-est-au-repos-lire.md` point 1) —: under the lock
     /// of its case, its gate closed from open by one compare-and-exchange, then its flag raised;
     /// the job to cancel in the scheduler. `None` when the case holds another post or none, or
     /// when a step passed the gate first — it runs or ran, and goes to its end.
@@ -666,7 +666,7 @@ impl<K: ShelfKit> Shelf<K> {
     /// The fall of the job of `ticket` without its end, `begun` when a step passed its gate. The
     /// gate passed first when no step did: a cancel at rest that comes after answers false; one
     /// that closed it before answered true, and the fall is cancelled without a look at the flag,
-    /// which that cancel may not have raised yet (`docs/design/core.md` amendment 100 point 1: a
+    /// which that cancel may not have raised yet (`001-socle-du-moteur-et-reglages/amendements/098-annuler-un-travail-de-fond-seulement-s-il-est-au-repos-lire.md` point 1: a
     /// true always ends `Cancelled` with the work). Then the post asked (`fell_in_post`), then the
     /// flag of the case read.
     pub(crate) fn fall(&self, ticket: BackgroundTicket, begun: bool) -> Fall {

@@ -1,12 +1,12 @@
-//! The native pipelines of a device (`docs/design/gpu.md` §3.14, amendment 67): the layer
+//! The native pipelines of a device (`docs/design/gpu.md` §3.14, `010-carte-graphique/amendements/066-ce-que-shaders-et-pipelines-md-demande-a-la-couche-gpu-g-s1.md`): the layer
 //! compiles no shader; it makes the native object from the sealed artifacts `shader` gives, in the
 //! background, and keeps it.
 //!
 //! - **`create_pipeline` gives a handle at once**, `Pending`; the creation runs off the image as
 //!   an **indivisible step** of a work of the background of the module `gpu` (`JobTraits {
-//!   indivisible: true, blocking: false }`, `ordonnanceur.md` amendment 70, `core.md` amendment
+//!   indivisible: true, blocking: false }`, `005-ordonnanceur-de-taches/amendements/070-un-travail-en-pas-indivisible-et-les-etats-d-un-travail.md`, `core.md` amendment
 //!   86): the workers of service take it, never a worker of an image. It ends `Ready` or `Failed
-//!   { error }`, never fatal. Every API takes the same road (amendment 67 line 7): Metal 4 and
+//!   { error }`, never fatal. Every API takes the same road (`010-carte-graphique/amendements/066-ce-que-shaders-et-pipelines-md-demande-a-la-couche-gpu-g-s1.md` line 7): Metal 4 and
 //!   Metal 3 too, until a measure keeps their asynchronous form (line 6 (c)), Vulkan after its
 //!   creation by trial (line 8), and the reference backend.
 //! - **The works that create** (`gpu.pipeline.creation_works` of them at most) each take one
@@ -21,8 +21,8 @@
 //! - **The counters of C-3** and `mark_loading_done`: a pipeline asked after the end of the
 //!   loading counts in `created_after_load`, and the module says it (`gpu.pipeline.created_after_load`).
 //! - **The end of a creation wakes who waits for it** (`watch_pipeline_ends`), a module by its
-//!   point of service (`watch_pipeline_ends_for`, amendment 78 line 1): never a polling.
-//! - **A pipeline is given back** by `release_pipeline` (amendment 78 line 2): its native object
+//!   point of service (`watch_pipeline_ends_for`, `010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md` line 1): never a polling.
+//! - **A pipeline is given back** by `release_pipeline` (`010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md` line 2): its native object
 //!   by the queue of the retirements, after the last submission that may bind it.
 //! - **The cache of the driver** is read at the opening, written at the end of the loading and at
 //!   the close, by one work that holds it alone while no creation runs (`cache.rs`).
@@ -725,7 +725,7 @@ impl PipelineShared {
             indivisible: true,
             // A creation is a step of preparation: during a window of preparation, the helpers
             // of preparation take it besides the workers of service (`ordonnanceur.md`
-            // amendment 72 point 4 (a), `gpu.md` amendment 69 line 1).
+            // `010-carte-graphique/amendements/071-le-sceau-des-shaders-le-mot-des-attaches-d-une-passe.md` point 4 (a), `010-carte-graphique/amendements/068-ce-que-gpu-l6-a-trouve-en-codant-les-pipelines-natifs.md` line 1).
             preparation: true,
         }
     }
@@ -1134,7 +1134,7 @@ impl GpuDevice {
 
     /// Whether the module `gpu`, at the first closing of the window of loading, said the
     /// loading ended (`mark_loading_done`, C-3): one acquire load, what
-    /// a module reads so that its end of the loading is the layer's (amendment 78 line 3).
+    /// a module reads so that its end of the loading is the layer's (`010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md` line 3).
     pub fn loading_done(&self) -> bool {
         self.pipelines
             .shared
@@ -1255,7 +1255,7 @@ impl GpuDevice {
     }
 
     /// The ends of the creations, from now on, for a module, whose point of service `requester`
-    /// asks at each end (amendment 78 line 1): the work that creates puts the pipeline in the
+    /// asks at each end (`010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md` line 1): the work that creates puts the pipeline in the
     /// ring of the watcher (`gpu.pipeline.ends_per_watcher` places), then asks the service, no
     /// lock and no allocation. The module reads the ring at its point of service
     /// (`PipelineEnds::take`); a ring full loses ends, said by `take`, and the module then reads

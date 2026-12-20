@@ -93,7 +93,7 @@ fn all_done(out: &VersionOut) -> bool {
 #[test]
 fn settings_task_allocates_nothing_in_steady_state() {
     // The project lists a platform and poses a slowdown of the throttle, a set with a check,
-    // which the judgment accepts each round (`docs/design/reglages.md`, amendment 19, point
+    // which the judgment accepts each round (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point
     // 40 (g)); the profiles of the shadow budget give the cascades.
     let probe = names();
     // The project of a round of `parity`: another span and another slowdown each round, the
@@ -239,7 +239,7 @@ fn settings_task_allocates_nothing_in_steady_state() {
             session_write(workers, Address::Common, SettingValue::Unsigned(3 + parity)),
         );
         // A dry run of a scalar in a set with a check, judged in place in the task
-        // (`docs/design/reglages.md`, amendment 19, point 57 (a)): under the slowdown, admitted.
+        // (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 57 (a)): under the slowdown, admitted.
         let SettingsEntry::Write(mut tried) = session_write(
             release,
             Address::Common,
@@ -531,7 +531,7 @@ fn a_dry_run_of_a_text_copies_only_what_it_resolves_and_frees_nothing_in_the_tas
     // own resolution there. Each copies only what it resolves: the value it would read back, and
     // the one of the world; the check takes the value tried and gives it back, never copies
     // it. Neither frees anything in the task: what they copy leaves with the values released,
-    // freed off the frame (`docs/design/reglages.md`, amendment 19, points 57 (a) and 58 (d)).
+    // freed off the frame (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 57 (a) and 58 (d)).
     let mut start = builder(HostProfile::Development);
     if let Err(error) = start.add_set(ModuleName("label"), LabelSettings::DECL) {
         panic!("the label is declared: {error}");

@@ -34,7 +34,7 @@ pub struct Resolved { pub pipeline: PipelineId, pub quality: PipelineQuality }
 pub struct RecipeDecl { /* generated from the manifest: name, entries per stage, axes, FixedState, TargetShape, shared structure hashes */ }
 
 impl ShaderSystem {
-    // posts a background work (core.md amendment 86, ModuleOpener::spawn_background; blocking: it reads a file)
+    // posts a background work (`001-socle-du-moteur-et-reglages/amendements/084-un-module-pose-un-travail-de-fond-en-boite-sa-fin-redemande.md`, ModuleOpener::spawn_background; blocking: it reads a file)
     // that reads and byte-checks the package; background_done hands PackageBytes back at a service point,
     // where gpu.verify_package runs and the recipes are declared
     pub fn begin_package_load(&mut self, opener: &ModuleOpener, path: PathBuf) -> Result<BackgroundTicket, ShaderError>;

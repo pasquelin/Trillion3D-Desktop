@@ -182,7 +182,7 @@ fn a_frame_task_elsewhere_reads_as_a_frame_task() {
 /// The conductor's thread that plays, as its player, a task of service while the service has no
 /// worker reads as a worker of service does, `Other`, which holds no image, so that a wait or a
 /// submission is granted to it as to a worker of service; a task of the image it plays still
-/// reads as the conductor (`frame.md` amendment 34). Its player takes the place kept for it, out
+/// reads as the conductor (`002-boucle-d-image` A34). Its player takes the place kept for it, out
 /// of the count of `task.attached_participants_max`, even when that count is zero.
 #[test]
 fn a_task_of_service_the_conductor_plays_reads_as_service() {

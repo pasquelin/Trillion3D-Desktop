@@ -351,7 +351,10 @@ impl App {
                     running.modifiers = held;
                 }
                 self.view_button(button, ElementState::Pressed);
-                let start = self.running.as_ref().and_then(|running| running.cursor);
+                let start = self
+                    .running
+                    .as_ref()
+                    .and_then(|running| running.pointer.at());
                 if let Some((x, y)) = start {
                     self.cursor_moved(Some((x + across, y + down)));
                 }
@@ -1111,10 +1114,6 @@ impl Running {
         }
         if self.project_box_due() {
             self.project_asked = false;
-        }
-        // The question before a scene closes: the test keeps the scene open, as Cancel does.
-        if let Some((_, leaving)) = self.scene_asked.take() {
-            self.scene_ask = Some((asks::answered_now(asks::Keep::Stay), leaving));
         }
         // The box that names the file of a scene: the test cancels it.
         if self.save_box_due.take().is_some() {

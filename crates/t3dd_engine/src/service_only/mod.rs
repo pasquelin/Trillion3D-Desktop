@@ -40,7 +40,7 @@ use std::task::Wake;
 use std::thread::Thread;
 use std::time::Duration;
 
-use t3dd_alloc::{PressureWatcher, pressure};
+use t3dd_alloc::pressure;
 use t3dd_base::{MonotonicClock, NanoDuration, Nanos, Rate, TickIndex, TrackId, US_PER_SECOND};
 use t3dd_collections::SequencedRing;
 use t3dd_command::{
@@ -56,6 +56,7 @@ use t3dd_tasks::{Band, Scheduler, SchedulerHandle, TaskContext, TaskError, TaskK
 pub use world::ServiceOnlyWorld;
 
 use crate::boot::MainTrackHolder;
+use crate::boot::limits::MemoryWatcher;
 use crate::engine_commands::StopAsk;
 use crate::events::{HostSorter, RestPass};
 use crate::host::{HostState, ProgramStep, rank_of};
@@ -145,7 +146,7 @@ impl LoopWaker {
     }
 
     /// Whether a wake came since the last look, and forgets it.
-    fn take(&self) -> bool {
+    pub(crate) fn take(&self) -> bool {
         self.woken.swap(false, Ordering::AcqRel)
     }
 }
@@ -350,7 +351,7 @@ pub struct ServiceOnlyLoop {
     /// The panics of the workers this loop read, at each lot.
     pub(crate) panics: crate::tasks::upkeep::WorkerPanicWatch,
     pub(crate) energy: EnergyFollower,
-    pub(crate) pressure: PressureWatcher,
+    pub(crate) pressure: MemoryWatcher,
     pub(crate) next_pressure: Option<Nanos>,
     pub(crate) socle: FoundationInForce,
     pub(crate) scheduler: Arc<Scheduler>,
@@ -531,7 +532,7 @@ impl ServiceOnlyLoop {
                     commands: &self.commands,
                     scheduler: &self.scheduler,
                     topology,
-                    pressure: &mut self.pressure,
+                    pressure: &mut self.pressure.watcher,
                     resolution_ns: self.resolution_ns,
                 },
                 parts,

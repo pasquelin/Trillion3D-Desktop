@@ -1,8 +1,8 @@
 //! `#[derive(Reflect)]`: the one static description of a type, for the commands, the
 //! settings, the scene, the network and the inspector of the editor.
 //!
-//! Work package P1, lots L2 and L2b. Design: `docs/design/ecs.md` (§3.14, §4, §14; amendments 2
-//! to 14 and 66, §15; the marks of trust and of paths, amendments 8 and 13).
+//! Work package P1, lots L2 and L2b. Design: `docs/design/ecs.md` (§3.14, §4, §14; `004-monde-entites-et-composants` 2.1
+//! to 14 and 66, §15; the marks of trust and of paths, `004-monde-entites-et-composants` 8.1 and `004-monde-entites-et-composants`).
 //!
 //! The derivation writes what a person would write by hand with the constructors of
 //! `t3dd_reflect` (`TypeDesc::structure`, `FieldDesc::of`, `with_*`), so that a derived
@@ -50,7 +50,7 @@
 //! constant (`range(0..=COUNT_MAX)`; for a length, a constant `u32`): a bound shared by
 //! several fields is written once. Two numbers are checked at the expansion; a named bound at
 //! compile time, where its value is known: finite, within the width of the field, the least
-//! first (docs/design/ecs.md, amendment 19).
+//! first (`004-monde-entites-et-composants` 19.1).
 //!
 //! `untrusted`, `trusted` and `path` set the flags `FieldFlags::UNTRUSTED`, `TRUSTED` and
 //! `PATH`, the very ones a descriptor written by hand sets: a text that comes from a
@@ -60,7 +60,7 @@
 //! holds for its items.
 //!
 //! `flatten` puts the fields of the field's type among those of its owner, by their own names
-//! and in their order, where the field stands (docs/design/ecs.md, amendment 66): the
+//! and in their order, where the field stands (`004-monde-entites-et-composants`): the
 //! descriptor of the owner lists them, its walk gives them, its reader reads them, as if the
 //! owner wrote each one itself. Its type is a structure of named fields; beside `flatten`, a
 //! field takes only `default`, and neither a field by rank nor a field of a variant is

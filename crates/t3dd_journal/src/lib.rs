@@ -81,7 +81,13 @@ pub use writer::{write_record, write_record_about};
 /// What `journal!` writes its values through, and joins the text of a record with its code or
 /// its name by (`domain.reason: text`, the separator of an error said as text, at compile time).
 #[doc(hidden)]
-pub use t3dd_base::{CODE_SEPARATOR, EncodeArg, RawHandle, TickIndex, joined_text};
+pub use t3dd_base::{
+    CODE_SEPARATOR, ENCODED_ARGS_SLOTS, EncodeArg, RawHandle, TickIndex, joined_text,
+};
+
+/// What `journal!` counts the values of a record about an object at a step with.
+#[doc(hidden)]
+pub use entry::SUBJECT_VALUES;
 
 /// Writes a record of the journal, from any thread:
 ///
@@ -129,6 +135,23 @@ pub use t3dd_base::{CODE_SEPARATOR, EncodeArg, RawHandle, TickIndex, joined_text
 /// ```compile_fail
 /// t3dd_journal::journal!(warn, "doc", subject = 7_u32, tick = t3dd_base::TickIndex(1), "lost");
 /// ```
+///
+/// Nor more values than the twelve places of a record hold, the subject and the step counted:
+///
+/// ```compile_fail
+/// t3dd_journal::journal!(
+///     info, "doc", "{}{}{}{}{}{}{}{}{}{}{}{}{}",
+///     1_u8, 2_u8, 3_u8, 4_u8, 5_u8, 6_u8, 7_u8, 8_u8, 9_u8, 10_u8, 11_u8, 12_u8, 13_u8
+/// );
+/// ```
+///
+/// ```compile_fail
+/// t3dd_journal::journal!(
+///     info, "doc", subject = t3dd_base::RawHandle::from_word(1 << 32).unwrap(),
+///     tick = t3dd_base::TickIndex(1), "{}{}{}{}{}{}{}{}{}{}{}",
+///     1_u8, 2_u8, 3_u8, 4_u8, 5_u8, 6_u8, 7_u8, 8_u8, 9_u8, 10_u8, 11_u8
+/// );
+/// ```
 #[macro_export]
 macro_rules! journal {
     ($level:ident, $channel:expr, code = $code:expr, $format:expr $(, $value:expr)* $(,)?) => {
@@ -144,7 +167,7 @@ macro_rules! journal {
     };
     ($level:ident, $channel:expr, subject = $subject:expr, tick = $tick:expr, $format:expr $(, $value:expr)* $(,)?) => {{
         let site: &'static $crate::JournalSite =
-            $crate::journal_site!($level, $channel, $format $(, $value)*);
+            $crate::journal_site!($level, $channel, leading = $crate::SUBJECT_VALUES, $format $(, $value)*);
         if site.is_enabled() {
             let subject: $crate::RawHandle = {
                 use $crate::SubjectHandle as _;
@@ -161,7 +184,7 @@ macro_rules! journal {
     }};
     ($level:ident, $channel:expr, $format:expr $(, $value:expr)* $(,)?) => {{
         let site: &'static $crate::JournalSite =
-            $crate::journal_site!($level, $channel, $format $(, $value)*);
+            $crate::journal_site!($level, $channel, leading = 0, $format $(, $value)*);
         if site.is_enabled() {
             $crate::write_record(site, &[$(&$value as &dyn $crate::EncodeArg),*]);
         }

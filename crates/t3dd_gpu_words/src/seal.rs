@@ -173,7 +173,7 @@ pub struct SealWritten<'a> {
 /// the one writing of its form. `Err` with the count or the length that does not fit a word of
 /// 32 bits, nothing more given after it. The writer does not judge the names: the readers do.
 /// Under the option `write`, which only the tooling and the tests of the readers turn on: a
-/// shipped game holds no writer (`docs/design/shaders-et-pipelines.md` amendment 2).
+/// shipped game holds no writer (`013-shaders-et-pipelines`).
 #[cfg(any(test, feature = "write"))]
 pub fn write_seal_table(
     entries: &[SealWritten<'_>],

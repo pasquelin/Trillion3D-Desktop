@@ -52,7 +52,7 @@ pub(crate) enum Row {
     /// click on one opens it again by `editor.project.open`.
     RecentProjects,
     /// Tools › Debug: a row whose rows hang to its right, the calibrator and every test scene of
-    /// the catalogue (`crate::calibrator::MENU`, docs/design/mires.md, amendment 1, A1.2 A).
+    /// the catalogue (`crate::calibrator::MENU`, `011-affichage-a-l-ecran-et-latence`, A1.2 A).
     Debug,
 }
 

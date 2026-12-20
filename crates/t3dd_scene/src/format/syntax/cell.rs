@@ -69,6 +69,7 @@ impl SourceTree {
                 line: 1,
                 column: 1,
                 object: None,
+                shard: None,
             };
             self.remarks.add(codes::CELL_DELTA_BASE_CHANGED, spot, read);
         }

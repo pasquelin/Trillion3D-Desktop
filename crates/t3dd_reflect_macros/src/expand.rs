@@ -390,13 +390,13 @@ fn field_code(
         });
         let refusal = panic_text(&format!(
             "the range of {label} is refused: a field of numbers or a wrapper of one number, \
-             integer bounds within what its integer holds, finite bounds for a float, the least \
-             first"
+             integer bounds within what its integer holds, finite bounds for a float, not both \
+             past what it holds, the least first"
         ));
         let r_at = reflect_crate_at(r, span);
         desc.extend(
             quote_spanned!(span => .with_range(#r_at::derive_support::checked_range(
-                #r::derive_support::number_kind(#item_kind, <#ty as #r::Reflected>::TYPE_DESC),
+                <#ty as #r::Reflected>::NUMBER_KIND,
                 #min,
                 #max,
                 #refusal
@@ -407,11 +407,10 @@ fn field_code(
         checks.extend(check_at(
             span,
             &quote!(#r::derive_support::takes_length(
-                <#ty as #r::Reflected>::VALUE_KIND,
-                #item_kind
+                <#ty as #r::Reflected>::HELD_KIND
             )),
             &format!(
-                "{label} takes no `length`: a text, a list or an optional text does, not a wrapper"
+                "{label} takes no `length`: a text or a list does, optional or not, not a wrapper"
             ),
         ));
         let named = [min, max]
@@ -1162,6 +1161,8 @@ fn derive_enum(
     let mut variant_descs = Vec::new();
     let mut field_arms = Vec::new();
     let mut rank_arms = Vec::new();
+    let mut skipped_arms = Vec::new();
+    let mut asks_skipped = false;
     let mut select_arms = Vec::new();
     let mut select_with_arms = Vec::new();
     let mut adopt_arms = Vec::new();
@@ -1245,6 +1246,15 @@ fn derive_enum(
             field_arms.push(quote!((#path { #member: #value, .. }, #field_rank) => #some(#value),));
         }
         rank_arms.push(quote!(#path { .. } => #variant_rank,));
+        // What `field_start` asks of a skipped field without a `default`.
+        let skipped: Vec<_> = fields
+            .iter()
+            .filter(|field| field.attrs.skip && field.attrs.default.is_none())
+            .map(|field| field.ty)
+            .collect();
+        asks_skipped |= !skipped.is_empty();
+        skipped_arms.push(quote!(#path { .. } =>
+            true #(&& #r::derive_support::DefaultProbe::<#skipped>::STARTING.is_some())*,));
         let built = build(&path, &fields, |field| {
             field_start(&r, field, Made::Fallible)
         });
@@ -1369,6 +1379,24 @@ fn derive_enum(
             }
         }
     };
+    let check_skipped = if asks_skipped {
+        quote! {
+            fn check_copy(
+                &self,
+                _: ::core::option::Option<&dyn #r::Reflect>,
+            ) -> ::core::result::Result<(), #r::ReflectError> {
+                if match self {
+                    #(#skipped_arms)*
+                } {
+                    #ok(())
+                } else {
+                    #err(#r::ReflectError::NoDefault)
+                }
+            }
+        }
+    } else {
+        TokenStream::new()
+    };
     let make = local("make");
     let methods = common_reflect_methods(&r, &index, &field_body, &field_body);
     let (chosen, made) = (local("chosen"), local("made"));
@@ -1428,6 +1456,7 @@ fn derive_enum(
                 }
                 #select_with
                 #adopt
+                #check_skipped
             }
             const _: () = {
                 #checks

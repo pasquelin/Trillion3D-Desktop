@@ -1,6 +1,6 @@
 //! The settings of the registry itself, `setting.*`, those its own code reads
 //! (`docs/design/reglages.md` §9, table « Réglages »). Declared by the derivation, as any
-//! crate declares its settings (amendment 19, point 17): defaults and bounds are written once,
+//! crate declares its settings (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 17): defaults and bounds are written once,
 //! in the attributes. The registry resolves them like any other set and reads their values
 //! from its own resolution.
 
@@ -70,6 +70,17 @@ pub struct RegistrySettings {
               origin = "reasoning: past a thousand items a list is data, not a setting",
               sources = "project", writer = author, admin)]
     pub max_list_items: u32,
+
+    /// The most memory a reader of values keeps from one value to the next, to read the next
+    /// one without asking the system for memory. Past it, the largest pieces are given back as
+    /// soon as the value is read. At 0, nothing is kept.
+    #[reflect(range(0..=1_073_741_824), unit = "bytes")]
+    #[setting(default = 1_048_576, machine = none,
+              origin = "reasoning: holds the longest list setting.max_list_items admits by \
+                        default, 1024 items, at 1024 bytes each; a larger value is rare, and \
+                        reading it costs far more than asking for its memory again",
+              sources = "project", writer = author)]
+    pub reader_kept_bytes: u32,
 
     /// The longest chain of parents of a profile.
     #[reflect(range(1..=64), unit = "count(profiles)")]

@@ -435,10 +435,16 @@ impl Throttle {
     /// Takes new settings (`Scheduler::apply`), and the factor they give. A probe turned on
     /// after the start is calibrated now, off the frame, on this thread — once the
     /// calibration of the spinning ended, and when no worker is asked the loop: one
-    /// calibration, never with the spinning.
+    /// calibration, never with the spinning —, and the ratio of the levels, never measured
+    /// while it was off, is asked a measure.
     pub(crate) fn configure(&self, shared: &Shared, config: ThrottleConfig) {
         *self.settings.locked() = config;
+        let was_on = self.on.load(Ordering::Relaxed);
         self.set_rhythm(&config);
+        if !was_on && self.measured().is_none() {
+            // Asked only when the machine needs one (`measure_needed`), the probe on.
+            self.ask_measure(shared);
+        }
         // Asked or taken, the loop is left to the worker that will take it or takes it. The word
         // is read first: a worker that settles it stored its reference before, so a settled word
         // read here shows that reference too, and the loop is never calibrated twice.
@@ -688,7 +694,7 @@ impl Throttle {
             payload: TaskPayload::default(),
         };
         // A full inbox drops this reread: the next probe posts another.
-        let _ = post_to_inbox(shared, place, task, Band::Service);
+        let _ = post_to_inbox(shared, place, None, task, Band::Service);
     }
 
     /// Takes what the class of the main thread says (at its attach, then at each reread).
@@ -1256,6 +1262,26 @@ mod measure_tests {
             .locked()
             .level_calibration = window;
         scheduler
+    }
+
+    /// A probe off at the start, turned on by an application, asks the measure of the ratio of
+    /// the levels it never had: never left unmeasured until the machine changes.
+    #[test]
+    fn a_probe_turned_on_after_the_start_asks_its_measure() -> Result<(), TaskError> {
+        let topology =
+            t3dd_topology::test_support::levels_machine(&[("Performance", 2), ("Efficiency", 2)]);
+        let mut config = SchedulerConfig::for_tests(0, 0);
+        config.throttle.probe = false;
+        let scheduler = crate::test_support::threadless_on(&config, &topology);
+        let throttle = &scheduler.shared.throttle;
+        assert!(!throttle.level.pending.load(Ordering::Acquire));
+        config.throttle.probe = true;
+        scheduler.apply(&config, &topology)?;
+        assert!(
+            throttle.level.pending.load(Ordering::Acquire),
+            "no measure asked for a probe turned on"
+        );
+        Ok(())
     }
 
     /// The scheduler of [`two_levels`], whose measure of `window` is launched for its two

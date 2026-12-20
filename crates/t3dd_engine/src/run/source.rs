@@ -1975,6 +1975,7 @@ mod tests {
             journal_file: Arc::new(AtomicBool::new(false)),
             pressure: Arc::clone(pressure.out()),
             post_retry: Arc::clone(&post_retry),
+            stop_limit: Arc::new(AtomicU64::new(0)),
             energy,
             upkeep: Arc::clone(&upkeep),
             wait: WaitFollow::new(

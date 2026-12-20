@@ -117,6 +117,26 @@ The interval of the reading grows while nothing changes: from `memory.pressure.p
 by `memory.pressure.idle_backoff_factor` up to `memory.pressure.idle_poll_max_ms`. A reading
 that cannot be made assumes `normal`, and says why.
 
+Under Linux, the limit, the counts and the stall shares of a control group are read only when the
+group is proven to be that of the process: its folder lists the process, or a mount the kernel
+lists names the folder. Without proof, no limit is read: `memory.status` says why, and the journal
+says it once at the start, for the memory (`memory.allowed_bytes`) and for the processor time
+(`cpu.quota`). While the engine runs, the journal says it again only when a limit known before is
+known no more, or when its cause changes.
+
+A limit file that is there and cannot be read, or the folder of a group that is gone, leaves the
+limit unknown for that reading; it is never taken for "no limit". A kernel without control groups
+puts no limit, and the journal says nothing. The limits of the groups above still bound the process.
+
+| System | Limit of the memory of the process | What the journal says |
+|--------|------------------------------------|-----------------------|
+| Linux, Android | read in the control groups | a warning when a reading fails |
+| macOS | none: the physical memory | nothing |
+| Windows, iOS, iPadOS, tvOS, visionOS, the web | no safe reading exists: the physical memory is taken, or `memory.unread_total_bytes` when it is not read either | an information, once, at the start |
+
+Under Windows, a job object may also limit the processor time of the process. The engine cannot
+read that limit either: it counts every processor, and the same information says so.
+
 ```
 memory.pressure.get {}
 ```

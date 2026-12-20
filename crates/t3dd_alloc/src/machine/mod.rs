@@ -48,6 +48,8 @@ mod system;
 mod common_reads;
 
 #[cfg(any(target_os = "linux", target_os = "android", test))]
+mod group_memory;
+#[cfg(any(target_os = "linux", target_os = "android", test))]
 pub(crate) mod psi;
 
 #[cfg(all(
@@ -92,6 +94,13 @@ pub enum FactOrigin {
     /// is absent (the cache line, the physical memory).
     Fallback {
         /// Why the fact was not read.
+        reason: &'static str,
+    },
+    /// No reading exists: the system gives a program none that safe code can make, or the engine
+    /// has none for this system. Not a failure: nothing was tried. The value is the one a
+    /// `Fallback` takes.
+    NoReading {
+        /// Why there is none.
         reason: &'static str,
     },
     /// Given (a test, a fact set by hand).
@@ -252,7 +261,8 @@ pub(crate) const UNREAD_TOTAL_TAKEN: &str = t3dd_base::joined_text!(
 /// How the allowed memory `allowed_bytes` is known, read against the physical memory
 /// `total_bytes` or, when it is absent, against `unread_total_bytes`: not read, with its
 /// reason, when the physical memory is absent and the limit read is not under the setting
-/// (the value is then the setting's, never a reading); else `origin`, as the system gave it.
+/// (the value is then the setting's, never a reading); else `origin`, as the system gave it. A
+/// physical memory the system has no reading for is no failure: `NoReading` stays so.
 fn allowance_origin(
     total_bytes: Option<u64>,
     unread_total_bytes: u64,
@@ -260,9 +270,15 @@ fn allowance_origin(
     origin: FactOrigin,
 ) -> FactOrigin {
     match total_bytes {
-        None if allowed_bytes >= unread_total_bytes => FactOrigin::Fallback {
-            reason: UNREAD_TOTAL_TAKEN,
-        },
+        None if allowed_bytes >= unread_total_bytes => {
+            let reason = UNREAD_TOTAL_TAKEN;
+            match origin {
+                FactOrigin::NoReading { .. } if !system::READS_TOTAL => {
+                    FactOrigin::NoReading { reason }
+                }
+                _ => FactOrigin::Fallback { reason },
+            }
+        }
         _ => origin,
     }
 }
@@ -340,7 +356,9 @@ mod tests {
         ] {
             match origin {
                 FactOrigin::Read | FactOrigin::Given => {}
-                FactOrigin::Fallback { reason } => assert!(!reason.is_empty()),
+                FactOrigin::Fallback { reason } | FactOrigin::NoReading { reason } => {
+                    assert!(!reason.is_empty());
+                }
             }
         }
         assert!(facts.page_bytes.is_power_of_two(), "{facts:?}");
@@ -407,13 +425,13 @@ mod tests {
             #[cfg(not(any(target_os = "linux", target_os = "android")))]
             assert_eq!(allowed, unread);
             if allowed >= unread {
-                assert_eq!(
-                    origin,
-                    FactOrigin::Fallback {
-                        reason: UNREAD_TOTAL_TAKEN
-                    },
-                    "{unread}"
-                );
+                let reason = UNREAD_TOTAL_TAKEN;
+                let said = if system::READS_TOTAL {
+                    FactOrigin::Fallback { reason }
+                } else {
+                    FactOrigin::NoReading { reason }
+                };
+                assert_eq!(origin, said, "{unread}");
             }
         }
         // A limit the system says read, equal to the setting, is the setting's value: said

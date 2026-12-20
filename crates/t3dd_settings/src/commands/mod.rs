@@ -43,7 +43,7 @@ pub use answer::settings_file_error;
 pub use catalog::{MANIFEST_ORIGIN_PREFIX, SchemaBytes, SettingsCatalog, settings_manual};
 // The answer of the schema, the defaults of the schema a new file names and the lists of the
 // codes the commands of the files declare, which a tool that serves the settings of its own
-// registry takes as the host's (`docs/design/reglages.md`, amendment 54).
+// registry takes as the host's (`001-socle-du-moteur-et-reglages/232-reglages-decision-054-la-reponse-du-schema-et-les-listes-de-codes-d.md`).
 pub use catalog::schema_answer;
 pub use declared::SCHEMA_DIRECTIVE_DEFAULT;
 pub use declared::SCHEMA_PATH_DEFAULT;
@@ -56,7 +56,7 @@ pub use declared::{
 pub use crate::registry::SETTING_MODULE;
 // The answers of the commands that read and write the files of the author, on a registry alone:
 // what the host answers and what a tool answers on a registry it froze (`docs/design/reglages.md`,
-// amendment 52).
+// `001-socle-du-moteur-et-reglages/230-reglages-decision-052-validation.md`).
 #[cfg(feature = "author-files")]
 pub use edit::{
     AuthorFile, AuthorValuesWritten, WrittenStates, write_author_values, written_states,

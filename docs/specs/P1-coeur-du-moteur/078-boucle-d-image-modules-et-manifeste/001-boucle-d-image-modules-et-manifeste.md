@@ -9,7 +9,7 @@
 Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `frame-L0`
-- **Contenu** : modules déclarés, fichiers vides (dont ceux de L9), manifeste (DEC-234 : métadonnées et options `paired-tracks` et `rollback`, vides ; chaque lot ajoute ses dépendances, `rustix` avec `frame-L2` ; `frame.md` amendement 2), naguère « manifeste complet » ; coquilles `src/pacing/`, `src/clock_source/` (à `frame-L2`), `src/family/` (à `frame-L3`)
+- **Contenu** : modules déclarés, fichiers vides (dont ceux de L9), manifeste (DEC-234 : métadonnées et options `paired-tracks` et `rollback`, vides ; chaque lot ajoute ses dépendances, `rustix` avec `frame-L2` ; `002-boucle-d-image` A2), naguère « manifeste complet » ; coquilles `src/pacing/`, `src/clock_source/` (à `frame-L2`), `src/family/` (à `frame-L3`)
 - **Fichiers possédés** : `crates/t3dd_frame/Cargo.toml`, `src/lib.rs`
 - **Dépend de** : `frame.md` validé ; `core-L0b` (seconde passe : `rustix`) ; `core-L1`, `L3`, `L4` ; `core-L5`
 - **Critère de fin** : `tools/check.sh`

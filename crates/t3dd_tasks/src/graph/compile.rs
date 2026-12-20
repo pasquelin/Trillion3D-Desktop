@@ -40,7 +40,8 @@ pub struct BindRefused {
     pub node: &'static str,
     /// Why.
     pub error: BindError,
-    /// The graph, unchanged but for the nodes bound before the refusal.
+    /// The graph, unchanged but for the nodes bound before the refusal: the next try binds
+    /// every node again, with the binding it is given.
     pub graph: CompiledGraph,
 }
 
@@ -365,8 +366,8 @@ fn build(
         let mut next: Vec<u32> = kept[node].iter().map(|next| as_rank(*next)).collect();
         next.sort_unstable();
         succs.extend(next);
-        let affinity = spec.affinity.map(|id| id.participant().0);
-        if let Some(place) = affinity {
+        let affinity = spec.affinity;
+        if let Some(place) = affinity.map(|id| id.place) {
             match bound
                 .iter_mut()
                 .find(|(at, band, _)| *at == place && *band == spec.band)

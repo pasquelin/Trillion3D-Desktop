@@ -59,8 +59,8 @@ mimalloc = { workspace = true }
 sysctl = { workspace = true }
 t3dd_apple_pressure_signal = { path = "../t3dd_apple_pressure_signal" }
 
-# ...Linux, Android and Windows read the page, the physical and available memory and the
-# control group limit through safe libraries...
+# ...Linux, Android and Windows read the page, the physical and available memory through safe
+# libraries (the control groups are files of the kernel, read by the standard library)...
 [target.'cfg(any(target_os = "linux", target_os = "android", target_os = "windows"))'.dependencies]
 page_size = { workspace = true }
 sysinfo = { workspace = true }

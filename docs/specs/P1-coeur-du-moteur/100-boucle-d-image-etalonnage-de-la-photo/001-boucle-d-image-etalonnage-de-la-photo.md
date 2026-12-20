@@ -8,7 +8,7 @@
 
 Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
-- **Id** : `frame-etalonnage-photo` (`frame.md` amendement 62 point 2, brouillon, 2026-12-16)
+- **Id** : `frame-etalonnage-photo` (`002-boucle-d-image` A62.2, brouillon, 2026-12-16)
 - **Contenu** : l'appel de l'étalonnage de la photo du monde (`t3dd_ecs::rollback`, écrit par `ecs-L10c`) au même endroit que `t3dd_ecs::spatial::calibrate_propagation`, hors de l'image, sur les workers de frame, sous `#[cfg(feature = "rollback")]` ; le résultat posé sur chaque monde qui prédit
 - **Fichiers possédés** : `crates/t3dd_frame/tests/photo_calibration.rs` (neuf) ; par exception, `crates/t3dd_frame/src/conductor/cycle.rs`
 - **Dépend de** : `ecs-L10c` ; `frame-L9` ; `frame-systemes`, `frame-mondes-pretes` et `frame-regel`, qui touchent `cycle.rs` et passent avant lui ; **jamais en même temps qu'eux**

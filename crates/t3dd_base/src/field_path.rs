@@ -7,7 +7,7 @@ use core::fmt;
 use crate::error::{ErrorCode, HasErrorCode, codes};
 
 /// Fixed (structure): the bytes of ranks a `FieldPath` holds: with its length byte, the
-/// path is 32 bytes (`core.md` amendment 2 point 1). A structural invariant (rule 4): the
+/// path is 32 bytes (`001-socle-du-moteur-et-reglages/amendements/001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible.md` point 1). A structural invariant (rule 4): the
 /// size of a type, carried by every error, every binding of the interface and every edit
 /// step of a scene; not a setting, not read on the machine.
 pub const FIELD_PATH_BYTES: usize = 31;
@@ -100,7 +100,7 @@ impl FieldPath {
 
     /// The bytes the step of rank `index`, a rank counted as an index, takes in a path:
     /// [`Self::step_bytes`] of that rank, past `u32::MAX` taken as `u32::MAX` (the most bytes).
-    /// The one writing of that reading (docs/design/core.md amendment 107).
+    /// The one writing of that reading (`001-socle-du-moteur-et-reglages/amendements/105-le-retrait-de-l-etat-d-un-module-le-pas-d-un-rang.md`).
     #[inline]
     pub const fn step_bytes_at(index: usize) -> usize {
         Self::step_bytes(crate::saturated_u32(index))
@@ -125,7 +125,9 @@ impl FieldPath {
         Ok(())
     }
 
-    /// Removes the last step and gives it back; `None` on the value as a whole.
+    /// Removes the last step and gives it back; `None` on the value as a whole. The path
+    /// left names a field above the cut, every step of it held: a mark of a cut goes with
+    /// the step. On the value as a whole, the path is left as it is.
     pub fn pop(&mut self) -> Option<u32> {
         let len = self.len();
         let mut last = None;
@@ -136,6 +138,7 @@ impl FieldPath {
         }
         let (start, rank) = last?;
         self.bytes[start..len].fill(0);
+        self.len_and_truncated &= LEN_MASK;
         self.set_len(start);
         Some(rank)
     }
@@ -313,6 +316,14 @@ mod tests {
         assert_eq!(cut.to_string(), "#2/0/5/…");
         assert_ne!(cut, direct);
         assert_eq!(cut.pop(), Some(5));
+        // The path left after a cut branch is held whole: equal to the same path built
+        // without a cut.
+        assert!(!cut.is_truncated());
+        assert_eq!(cut, {
+            let mut parent = direct;
+            parent.pop();
+            parent
+        });
         let mut whole = FieldPath::EMPTY;
         assert_eq!(whole.pop(), None);
         assert_eq!(FieldPath::default(), FieldPath::EMPTY);

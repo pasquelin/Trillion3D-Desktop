@@ -1,4 +1,4 @@
-//! The pipelines of the reference backend (`docs/design/gpu.md` amendment 67 line 9): made by the
+//! The pipelines of the reference backend (`010-carte-graphique/amendements/066-ce-que-shaders-et-pipelines-md-demande-a-la-couche-gpu-g-s1.md` line 9): made by the
 //! same road as on a card (a work of the background of the module, one indivisible step each),
 //! their artifacts compared with their sealed table first. The reference runs no shader: its
 //! native object of a pipeline is a slot of its table of native objects that keeps the bytes of

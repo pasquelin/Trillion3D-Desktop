@@ -130,8 +130,8 @@ fn every_refused_case_is_found_with_its_reason() -> Result<()> {
 
 /// The constants of a default or a bound of a setting are listed, each with its key and its
 /// path, for the coverage of the settings to join them to the declarations (reglages.md,
-/// amendment 19, points 7 and 16); one seen less far than its kind admits is not listed
-/// (amendment 20, point 8).
+/// `008-modules-et-compilation/amendements/018-conformite-finale-de-lt5.md`, points 7 and 16); one seen less far than its kind admits is not listed
+/// (`008-modules-et-compilation/amendements/019-lot-levee-tooling-refus-leves.md`, point 8).
 #[test]
 fn the_setting_constants_are_listed_with_their_path() -> Result<()> {
     let report = checked(&samples(), &["admitted.rs", "refused.rs"])?;
@@ -507,7 +507,7 @@ fn a_link_is_refused_by_its_name() -> Result<()> {
 }
 
 /// A path given by hand that names a package leaves out its tests, benches and examples, as
-/// the default path does (reglages.md §3.15; workspace.md, amendment 16, point 6 (b)); a
+/// the default path does (reglages.md §3.15; `008-modules-et-compilation/amendements/015-ce-que-le-code-de-lt5-valeurs-en-dur-couverture-des-reglages.md`, point 6 (b)); a
 /// folder of tests named itself is read.
 #[test]
 fn a_package_given_by_hand_leaves_its_tests_out() -> Result<()> {
@@ -722,7 +722,7 @@ fn an_excluded_folder_absent_or_with_a_wildcard_is_refused() -> Result<()> {
 const BENCHES: &str = "bench";
 
 /// The sixteen preparatory benches present in `bench/` on 2026-11-29, left out of the check as
-/// they are (DEC-254, docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 26). Closed: a bench is never added.
+/// they are (DEC-254, docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, `008-modules-et-compilation/amendements/025-nombres-en-dur-des-bancs-reponse-du-mainteneur.md`). Closed: a bench is never added.
 /// A copy of the default of `dev.hardcoded.excluded_paths` kept apart on purpose: a default
 /// lengthened by hand still fails here.
 const PREPARATORY_BENCHES: &[&str] = &[

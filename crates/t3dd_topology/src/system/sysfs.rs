@@ -11,9 +11,10 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use t3dd_alloc::own_groups::{GroupUnproven, OwnGroups};
 use t3dd_alloc::system_reads::{
-    CPUSET_CONTROLLER, GroupHierarchy, GroupMount, PROCESSOR_CONTROLLER, ProcessGroups,
-    group_folders,
+    CPUSET_CONTROLLER, GroupHierarchy, LIMIT_UNREAD, PROCESSOR_CONTROLLER, ProcessGroups,
+    read_limit_file,
 };
 use t3dd_base::noise::real;
 use t3dd_base::{KIB, MIB};
@@ -123,6 +124,21 @@ pub(crate) fn parse_list(text: &str) -> Option<Vec<u16>> {
         }
     }
     Some(units)
+}
+
+/// Fixed (format): the line of `/proc/<pid>/status` that lists the units its main thread may
+/// run on.
+const ALLOWED_LIST_KEY: &str = "Cpus_allowed_list:";
+
+/// The units the status of a process (`/proc/self/status`) lists as permitted to its main
+/// thread, at any count of processors: the reading when the mask of the system call, of a
+/// fixed size, cannot hold the processors of the machine. `None` when the line is missing or
+/// cannot be read.
+pub(crate) fn allowed_units_of_status(text: &str) -> Option<UnitSet> {
+    let list = text
+        .lines()
+        .find_map(|line| line.strip_prefix(ALLOWED_LIST_KEY))?;
+    Some(parse_list(list)?.into_iter().collect())
 }
 
 /// A size the kernel writes (`32768K`, `8M`, `512`), in bytes.
@@ -488,7 +504,7 @@ pub(crate) fn describe(
             reason: NO_CACHES,
         });
         // No shared cache told, several memory nodes: a domain of each node, as under
-        // Windows (amendment 4, point 6).
+        // Windows (`005-ordonnanceur-de-taches/amendements/004-ce-que-la-conformite-de-l1-a-trouve.md`, point 6).
         if !nodes.is_empty() {
             super::push_cut_by_node(&mut domains, &online_set, None, node_of);
         }
@@ -508,27 +524,54 @@ pub(crate) fn describe(
     Some(description)
 }
 
-/// The quota of a `cpu.max` file of version 2 (`250000 100000`); `None` for `max`.
-pub(crate) fn quota_of_v2(text: &str) -> Option<CpuQuota> {
+/// Fixed (format): the runtime of a `cpu.max` of version 2 that gives no limit.
+const NO_LIMIT_V2: &str = "max";
+/// Fixed (format): the `cpu.cfs_quota_us` of version 1 that gives no limit.
+const NO_LIMIT_V1: &str = "-1";
+
+/// The quota of `runtime` in every `period`, both in microseconds; `Err` when they are no quota.
+fn quota_of(runtime: &str, period: Option<&str>) -> Result<Option<CpuQuota>, &'static str> {
+    let positive = |text: &str| text.parse::<u64>().ok().filter(|&us| us > 0);
+    positive(runtime)
+        .zip(period.and_then(positive))
+        .map(|(runtime_us, period_us)| {
+            Some(CpuQuota {
+                runtime_us,
+                period_us,
+            })
+        })
+        .ok_or(LIMIT_UNREAD)
+}
+
+/// The quota of a `cpu.max` file of version 2 (`250000 100000`); `Ok(None)` for `max`.
+fn quota_of_v2(text: &str) -> Result<Option<CpuQuota>, &'static str> {
     let mut fields = text.split_whitespace();
-    let runtime_us = fields.next()?.parse().ok()?;
-    let period_us = fields.next()?.parse().ok()?;
-    (runtime_us > 0 && period_us > 0).then_some(CpuQuota {
-        runtime_us,
-        period_us,
-    })
+    match fields.next().unwrap_or_default() {
+        NO_LIMIT_V2 => Ok(None),
+        runtime => quota_of(runtime, fields.next()),
+    }
 }
 
 /// The quota of the two files of version 1 (`cpu.cfs_quota_us`, `cpu.cfs_period_us`);
-/// `None` for no limit (`-1`).
-pub(crate) fn quota_of_v1(quota: &str, period: &str) -> Option<CpuQuota> {
-    let runtime_us: i64 = quota.trim().parse().ok()?;
-    let period_us: u64 = period.trim().parse().ok()?;
-    let runtime_us = u64::try_from(runtime_us).ok().filter(|&r| r > 0)?;
-    (period_us > 0).then_some(CpuQuota {
-        runtime_us,
-        period_us,
-    })
+/// `Ok(None)` for no limit (`-1`).
+fn quota_of_v1(quota: &str, period: Option<&str>) -> Result<Option<CpuQuota>, &'static str> {
+    match quota.trim() {
+        NO_LIMIT_V1 => Ok(None),
+        runtime => quota_of(runtime, period.map(str::trim)),
+    }
+}
+
+/// The quota the group of version 2 of the folder `at` puts; `Ok(None)`: none.
+fn unified_quota_at(at: &Path) -> Result<Option<CpuQuota>, &'static str> {
+    read_limit_file(&at.join("cpu.max"))?.map_or(Ok(None), |text| quota_of_v2(&text))
+}
+
+/// The quota the group of version 1 of the folder `at` puts; `Ok(None)`: none.
+fn legacy_quota_at(at: &Path) -> Result<Option<CpuQuota>, &'static str> {
+    let Some(quota) = read_limit_file(&at.join("cpu.cfs_quota_us"))? else {
+        return Ok(None);
+    };
+    quota_of_v1(&quota, read_file(&at.join("cpu.cfs_period_us")).as_deref())
 }
 
 /// The smaller of two quotas.
@@ -563,54 +606,42 @@ pub(crate) struct GroupRoots<'a> {
 }
 
 /// Visits the folder of the process's group `group` in `hierarchy`, then every folder above it
-/// up to the mount it lies under: the first folder of `group_folders` whose mount exists,
-/// found through `mounts`, the same mounts the memory of `t3dd_alloc` searches. The memory
-/// takes the first candidate whose file reads; here the first whose mount exists, and the
-/// folders are visited even when the group's own is missing: a limit put on a group above it
-/// still holds. Nothing when no mount exists.
+/// up to the mount it lies under. Nothing, and why, when no folder is proven to be the
+/// process's (`OwnGroups::find`): a limit that may be another group's is never read.
 fn each_upwards(
-    mounts: &[GroupMount],
+    own: &mut OwnGroups,
     hierarchy: GroupHierarchy,
     group: &str,
     usual_root: &str,
-    mut visit: impl FnMut(&Path),
-) {
-    let Some(found) = group_folders(mounts, hierarchy, group, usual_root)
-        .into_iter()
-        .find(|found| found.mount.exists())
-    else {
-        return;
-    };
-    let mut folder = Some(found.folder.as_path());
-    while let Some(at) = folder {
-        if !at.starts_with(&found.mount) {
-            break;
-        }
-        visit(at);
-        folder = at.parent();
-    }
+    visit: impl FnMut(&Path),
+) -> Result<(), GroupUnproven> {
+    own.find(hierarchy, group, usual_root)?
+        .up_to_the_mount()
+        .for_each(visit);
+    Ok(())
 }
 
 /// The quota of the process's control groups `groups`: the tightest of its group and of
-/// those above it, under version 2 and under version 1, each folder found through the mounts
-/// of control groups `mounts` (`each_upwards`). `None`: no quota.
+/// those above it, under version 2 and under version 1, each folder proven the process's by
+/// `own`. `Ok(None)`: no quota; `Err`: a tighter quota may hold, because the file of a quota does
+/// not read, or because none is found and the group of the hierarchy that holds the processor
+/// controller is not proven.
 pub(crate) fn quota_under(
     groups: ProcessGroups<'_>,
-    mounts: &[GroupMount],
+    own: &mut OwnGroups,
     roots: GroupRoots<'_>,
-) -> Option<CpuQuota> {
+) -> Result<Option<CpuQuota>, QuotaUnread> {
     let mut quota = None;
+    let mut every_file_read = true;
+    let mut take = |found: Result<Option<CpuQuota>, &'static str>| match found {
+        Ok(found) => quota = tighter(quota, found),
+        Err(_) => every_file_read = false,
+    };
+    let mut proven = Ok(());
     if let Some(group) = groups.unified {
-        each_upwards(
-            mounts,
-            GroupHierarchy::Unified,
-            group,
-            roots.unified,
-            |at| {
-                let found = read_file(&at.join("cpu.max")).and_then(|t| quota_of_v2(&t));
-                quota = tighter(quota, found);
-            },
-        );
+        proven = each_upwards(own, GroupHierarchy::Unified, group, roots.unified, |at| {
+            take(unified_quota_at(at));
+        });
     }
     let usual = roots
         .processor
@@ -619,25 +650,26 @@ pub(crate) fn quota_under(
         .or(roots.processor.first());
     if let (Some(group), Some(usual)) = (groups.processor, usual) {
         let hierarchy = GroupHierarchy::Legacy(PROCESSOR_CONTROLLER);
-        each_upwards(mounts, hierarchy, group, usual, |at| {
-            let runtime = read_file(&at.join("cpu.cfs_quota_us"));
-            let period = read_file(&at.join("cpu.cfs_period_us"));
-            if let (Some(runtime), Some(period)) = (runtime, period) {
-                quota = tighter(quota, quota_of_v1(&runtime, &period));
-            }
+        proven = each_upwards(own, hierarchy, group, usual, |at| {
+            take(legacy_quota_at(at));
         });
     }
-    quota
+    match quota {
+        read if !every_file_read => Err(QuotaUnread::LimitFile { read }),
+        Some(quota) => Ok(Some(quota)),
+        None => proven.map(|()| None).map_err(QuotaUnread::Unproven),
+    }
 }
 
-/// The units the cpuset of the process's control groups `groups` gives it (amendment 3,
+/// The units the cpuset of the process's control groups `groups` gives it (`005-ordonnanceur-de-taches/amendements/003-ce-que-le-lot-l1-a-trouve.md`,
 /// point 13): `cpuset.cpus.effective` under version 2, `cpuset.effective_cpus` or else
 /// `cpuset.cpus` under version 1, the tightest of the group and of those above it (their
-/// intersection), each folder found through the mounts of control groups `mounts`
-/// (`each_upwards`). `None` when no group gives one.
+/// intersection), each folder proven the process's by `own`. `None` when no group gives one,
+/// or none is proven: the mask of the main thread, which the kernel keeps within the cpuset,
+/// bounds the units then.
 pub(crate) fn cpuset_under(
     groups: ProcessGroups<'_>,
-    mounts: &[GroupMount],
+    own: &mut OwnGroups,
     roots: GroupRoots<'_>,
 ) -> Option<UnitSet> {
     let mut units: Option<UnitSet> = None;
@@ -652,19 +684,13 @@ pub(crate) fn cpuset_under(
         });
     };
     if let Some(group) = groups.unified {
-        each_upwards(
-            mounts,
-            GroupHierarchy::Unified,
-            group,
-            roots.unified,
-            |at| {
-                narrow(read_file(&at.join("cpuset.cpus.effective")));
-            },
-        );
+        let _proven = each_upwards(own, GroupHierarchy::Unified, group, roots.unified, |at| {
+            narrow(read_file(&at.join("cpuset.cpus.effective")));
+        });
     }
     if let Some(group) = groups.cpuset {
         let hierarchy = GroupHierarchy::Legacy(CPUSET_CONTROLLER);
-        each_upwards(mounts, hierarchy, group, roots.cpuset, |at| {
+        let _proven = each_upwards(own, hierarchy, group, roots.cpuset, |at| {
             narrow(
                 read_file(&at.join("cpuset.effective_cpus"))
                     .or_else(|| read_file(&at.join("cpuset.cpus"))),
@@ -674,7 +700,7 @@ pub(crate) fn cpuset_under(
     units
 }
 
-/// The units the process may use (amendment 3, point 13): the mask of its main thread (no
+/// The units the process may use (`005-ordonnanceur-de-taches/amendements/003-ce-que-le-lot-l1-a-trouve.md`, point 13): the mask of its main thread (no
 /// mask holds for a whole process under Linux: a mask posed by `taskset` on one thread only
 /// is seen for that thread only) crossed with the cpuset of its control groups, which bounds
 /// the process for real; either alone when the other is missing, the mask alone when the two
@@ -683,7 +709,9 @@ pub(crate) fn permitted_mask(
     main_thread: Option<UnitSet>,
     cpuset: Option<UnitSet>,
 ) -> Option<UnitSet> {
-    match (main_thread, cpuset) {
+    // A process runs on one unit at least: an empty set says nothing.
+    let said = |units: Option<UnitSet>| units.filter(|units| !units.is_empty());
+    match (said(main_thread), said(cpuset)) {
         (Some(mask), Some(cpuset)) => {
             let both = mask.intersection(&cpuset);
             Some(if both.is_empty() { mask } else { both })
@@ -692,12 +720,12 @@ pub(crate) fn permitted_mask(
     }
 }
 
-/// The profile that says the low power mode (amendment 3, points 6 and 14).
+/// The profile that says the low power mode (`005-ordonnanceur-de-taches/amendements/003-ce-que-le-lot-l1-a-trouve.md`, points 6 and 14).
 #[cfg(any(target_os = "linux", test))]
 const LOW_POWER_PROFILE: &str = "low-power";
 
 /// The profiles that say the low power mode only on a machine that does not offer
-/// `low-power` (amendment 3, point 14): a laptop that offers only `quiet` or `cool` saves its
+/// `low-power` (`005-ordonnanceur-de-taches/amendements/003-ce-que-le-lot-l1-a-trouve.md`, point 14): a laptop that offers only `quiet` or `cool` saves its
 /// energy there; one that offers `low-power` too names by them a noise or a heat the user
 /// chose.
 #[cfg(any(target_os = "linux", test))]
@@ -722,7 +750,7 @@ pub(crate) fn low_power_of_profile(profile: &str, choices: Option<&str>) -> bool
 }
 
 /// The state of the turbo, as the files of the kernel give it, a file absent counting as a
-/// value: a change of the turbo changes the highest frequencies, so the levels (amendment 3,
+/// value: a change of the turbo changes the highest frequencies, so the levels (`005-ordonnanceur-de-taches/amendements/003-ce-que-le-lot-l1-a-trouve.md`,
 /// point 15).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TurboState {
@@ -866,16 +894,36 @@ pub(crate) trait KernelFiles {
     fn turbo(&self) -> TurboState;
     /// The structure of the processors of the list `online`.
     fn sample(&self, online: String) -> Option<SysfsSample>;
-    /// The units the process may use, and the quota of its control groups (`Err` when they
-    /// cannot be read): one reading of the control groups serves both.
-    fn bounds(&self) -> (Option<UnitSet>, Result<Option<CpuQuota>, ()>);
+    /// The units the process may use, and the quota of its control groups (`Err` when it
+    /// is not known): one reading of the control groups serves both, with the groups `own` found
+    /// before.
+    fn bounds(
+        &self,
+        own: &mut OwnGroups,
+    ) -> (Option<UnitSet>, Result<Option<CpuQuota>, QuotaUnread>);
+}
+
+/// Why the quota is not known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum QuotaUnread {
+    /// The control groups of the process do not read.
+    Groups,
+    /// No folder is proven to be the process's group.
+    Unproven(GroupUnproven),
+    /// The file of a limit of those groups is there and does not read, or the folder of one of
+    /// them is not there.
+    LimitFile {
+        /// The tightest quota of the other files: it bounds the process, a tighter one may.
+        read: Option<CpuQuota>,
+    },
 }
 
 /// What the structure was read for: the online list, the turbo, and the ratio that tells
 /// the levels apart (as its bits), so that a new ratio reads the structure again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct StructureKey {
-    online: String,
+    /// `None` when the list does not read: no structure is known then.
+    online: Option<String>,
     turbo: TurboState,
     same_level_ratio: u64,
 }
@@ -885,7 +933,7 @@ struct StructureKey {
 struct Inputs {
     structure: StructureKey,
     mask: Option<UnitSet>,
-    quota: Result<Option<CpuQuota>, ()>,
+    quota: Result<Option<CpuQuota>, QuotaUnread>,
     line_bytes: u32,
     page_bytes: u32,
 }
@@ -895,28 +943,32 @@ struct Inputs {
 #[derive(Debug, Default)]
 pub(crate) struct KernelCache {
     last: Option<(Inputs, TopologyDescription)>,
+    /// The control groups of the process found, so that their folders are walked once.
+    own: OwnGroups,
 }
 
 /// Why Linux gives no list of its processors.
 const NO_KERNEL_LIST: &str = "the kernel's list of online processors cannot be read: one level of every unit the process may use";
+/// Why the mask is absent when the kernel lists no processor either.
+const MASK_COUNTED: &str = "neither the mask of the main thread nor the cpuset of the control groups nor the online processors can be read: the standard library counts the units";
 /// Why the mask is absent.
-const MASK_UNREAD: &str = "neither the mask of the main thread nor the cpuset of the control groups can be read: the count of the standard library bounds the units";
+const MASK_UNREAD: &str = "neither the mask of the main thread nor the cpuset of the control groups can be read: every online unit counts as permitted";
 /// Why the quota is absent.
-const QUOTA_UNREAD: &str = "the control groups of the process cannot be read: the count of the standard library bounds the units";
+const QUOTA_UNREAD: &str =
+    "the control groups of the process cannot be read: the standard library counts the units";
 
-/// What a reading reads every time: the online list, the turbo, the mask and the quota;
-/// `None` when the online list does not read.
+/// What a reading reads every time: the online list, the turbo, the mask and the quota.
 fn read_inputs(
     files: &dyn KernelFiles,
+    own: &mut OwnGroups,
     line_bytes: u32,
     page_bytes: u32,
     same_level_ratio: f64,
-) -> Option<Inputs> {
-    let online = files.online()?;
-    let (mask, quota) = files.bounds();
-    Some(Inputs {
+) -> Inputs {
+    let (mask, quota) = files.bounds(own);
+    Inputs {
         structure: StructureKey {
-            online,
+            online: files.online(),
             turbo: files.turbo(),
             same_level_ratio: same_level_ratio.to_bits(),
         },
@@ -924,40 +976,96 @@ fn read_inputs(
         quota,
         line_bytes,
         page_bytes,
-    })
+    }
+}
+
+/// The structure of the processors of the list `inputs` read; `None` when it does not read.
+fn structure_of(files: &dyn KernelFiles, inputs: &Inputs) -> Option<TopologyDescription> {
+    let sample = files.sample(inputs.structure.online.clone()?)?;
+    let same_level_ratio = f64::from_bits(inputs.structure.same_level_ratio);
+    describe(
+        &sample,
+        inputs.line_bytes,
+        inputs.page_bytes,
+        same_level_ratio,
+    )
+}
+
+/// The machine whose processors the kernel does not list: one level of the units the process is
+/// known to use. These are the units of its mask; without a mask, those the standard library
+/// counts. That count may take a quota without a proof that it is the process's (`bounded`): it
+/// then gives too few units, never too many nor none, and nothing else counts them here.
+fn unlisted(inputs: &Inputs) -> TopologyDescription {
+    let (line_bytes, page_bytes) = (inputs.line_bytes, inputs.page_bytes);
+    let (description, mask_unread) = match &inputs.mask {
+        Some(mask) => {
+            let units: Vec<UnitDescription> = mask
+                .iter()
+                .map(|os_id| UnitDescription {
+                    os_id,
+                    level: 0,
+                    core: u32::from(os_id),
+                    memory_node: 0,
+                })
+                .collect();
+            let count = t3dd_base::saturated_u16(units.len());
+            let mut description =
+                super::one_level_of(count, line_bytes, page_bytes, NO_KERNEL_LIST);
+            description.units = units;
+            (description, MASK_UNREAD)
+        }
+        None => (
+            super::one_level(line_bytes, page_bytes, NO_KERNEL_LIST),
+            MASK_COUNTED,
+        ),
+    };
+    bounded(description, inputs, mask_unread)
 }
 
 /// The description of the structure `structure`, with the line, the page, the mask and the
-/// quota of `inputs`.
-fn bounded(mut description: TopologyDescription, inputs: &Inputs) -> TopologyDescription {
+/// quota of `inputs`; a mask not read is said absent for the reason `mask_unread`. The count of
+/// the standard library bounds the units only when the groups of the process do not read: it
+/// takes the quota of the folder that bears the name of the group, without a proof that the group
+/// is the process's, and finds none without that name.
+fn bounded(
+    mut description: TopologyDescription,
+    inputs: &Inputs,
+    mask_unread: &'static str,
+) -> TopologyDescription {
     description.line_bytes = inputs.line_bytes;
     description.page_bytes = inputs.page_bytes;
     match &inputs.mask {
         Some(mask) => description.allowed = Some(mask.clone()),
-        None => {
-            description.units_bound = t3dd_base::processing_units_seen();
-            description.absent.push(AbsentFact {
-                fact: TopologyFact::AllowedMask,
-                reason: MASK_UNREAD,
-            });
-        }
+        None => description.absent.push(AbsentFact {
+            fact: TopologyFact::AllowedMask,
+            reason: mask_unread,
+        }),
     }
     match inputs.quota {
         Ok(quota) => description.quota = quota,
-        Err(()) => {
-            description.units_bound = description
-                .units_bound
-                .or_else(t3dd_base::processing_units_seen);
+        Err(QuotaUnread::Groups) => {
+            description.units_bound = t3dd_base::processing_units_seen();
             description.absent.push(AbsentFact {
                 fact: TopologyFact::Quota,
                 reason: QUOTA_UNREAD,
+            });
+        }
+        Err(QuotaUnread::Unproven(unproven)) => description.absent.push(AbsentFact {
+            fact: TopologyFact::Quota,
+            reason: unproven.reason(),
+        }),
+        Err(QuotaUnread::LimitFile { read }) => {
+            description.quota = read;
+            description.absent.push(AbsentFact {
+                fact: TopologyFact::Quota,
+                reason: LIMIT_UNREAD,
             });
         }
     }
     description
 }
 
-/// Reads the topology from `files` (amendment 3, point 15): the online list, the turbo, the
+/// Reads the topology from `files` (`005-ordonnanceur-de-taches/amendements/003-ce-que-le-lot-l1-a-trouve.md`, point 15): the online list, the turbo, the
 /// mask and the quota every time; when they, the line and the page are those of the last
 /// topology and the reader `kept` it, `Unchanged`, nothing rebuilt; the structure read again
 /// only when the online list, the turbo or `same_level_ratio` changed.
@@ -969,13 +1077,13 @@ pub(crate) fn read_with<K>(
     same_level_ratio: f64,
     kept: Option<K>,
 ) -> super::SystemReading<K> {
-    let Some(inputs) = read_inputs(files, line_bytes, page_bytes, same_level_ratio) else {
-        cache.last = None;
-        return super::SystemReading::Read {
-            description: super::one_level(line_bytes, page_bytes, NO_KERNEL_LIST),
-            kept,
-        };
-    };
+    let inputs = read_inputs(
+        files,
+        &mut cache.own,
+        line_bytes,
+        page_bytes,
+        same_level_ratio,
+    );
     let kept = match kept {
         Some(kept) if cache.last.as_ref().is_some_and(|(seen, _)| *seen == inputs) => {
             return super::SystemReading::Unchanged(kept);
@@ -984,17 +1092,15 @@ pub(crate) fn read_with<K>(
     };
     let structure = match cache.last.take() {
         Some((seen, structure)) if seen.structure == inputs.structure => Some(structure),
-        _ => files
-            .sample(inputs.structure.online.clone())
-            .and_then(|sample| describe(&sample, line_bytes, page_bytes, same_level_ratio)),
+        _ => structure_of(files, &inputs),
     };
     let Some(structure) = structure else {
         return super::SystemReading::Read {
-            description: super::one_level(line_bytes, page_bytes, NO_KERNEL_LIST),
+            description: unlisted(&inputs),
             kept,
         };
     };
-    let description = bounded(structure.clone(), &inputs);
+    let description = bounded(structure.clone(), &inputs, MASK_UNREAD);
     cache.last = Some((inputs, structure));
     super::SystemReading::Read { description, kept }
 }
@@ -1006,14 +1112,17 @@ pub(crate) fn read_once(
     page_bytes: u32,
     same_level_ratio: f64,
 ) -> TopologyDescription {
-    let structure =
-        read_inputs(files, line_bytes, page_bytes, same_level_ratio).and_then(|inputs| {
-            let structure = files
-                .sample(inputs.structure.online.clone())
-                .and_then(|sample| describe(&sample, line_bytes, page_bytes, same_level_ratio))?;
-            Some(bounded(structure, &inputs))
-        });
-    structure.unwrap_or_else(|| super::one_level(line_bytes, page_bytes, NO_KERNEL_LIST))
+    let inputs = read_inputs(
+        files,
+        &mut OwnGroups::default(),
+        line_bytes,
+        page_bytes,
+        same_level_ratio,
+    );
+    structure_of(files, &inputs).map_or_else(
+        || unlisted(&inputs),
+        |structure| bounded(structure, &inputs, MASK_UNREAD),
+    )
 }
 
 /// The reading of the live files of the kernel.
@@ -1021,11 +1130,13 @@ pub(crate) fn read_once(
 pub(crate) mod live {
     use std::path::Path;
 
-    use t3dd_alloc::system_reads::{group_mounts, process_groups};
+    use t3dd_alloc::own_groups::OwnGroups;
+    use t3dd_alloc::system_reads::{process_groups, read_groups_file};
 
     use super::{
-        GroupRoots, KernelFiles, SysfsSample, TurboState, cpuset_under, online_under,
-        permitted_mask, quota_under, read_file, sample_under, turbo_under,
+        GroupRoots, KernelFiles, QuotaUnread, SysfsSample, TurboState, allowed_units_of_status,
+        cpuset_under, online_under, permitted_mask, quota_under, read_file, sample_under,
+        turbo_under,
     };
     use crate::description::CpuQuota;
     use crate::units::UnitSet;
@@ -1036,6 +1147,8 @@ pub(crate) mod live {
     const PROCESS_CGROUPS: &str = "/proc/self/cgroup";
     /// The mounts the process sees.
     const PROCESS_MOUNTS: &str = "/proc/self/mountinfo";
+    /// The status of the process, read for its main thread.
+    const PROCESS_STATUS: &str = "/proc/self/status";
     /// Fixed (format): where the control groups are usually mounted: the unified hierarchy;
     /// the processor controller of version 1 under either of its two names, the first that
     /// exists read; the cpuset controller of version 1.
@@ -1069,8 +1182,13 @@ pub(crate) mod live {
 
         /// The mask of the main thread (the thread whose number is the process's, which no
         /// placement of the engine touches) crossed with the cpuset of the control groups,
-        /// and the quota of those groups: `/proc/self/cgroup` and the mounts read once.
-        fn bounds(&self) -> (Option<UnitSet>, Result<Option<CpuQuota>, ()>) {
+        /// and the quota of those groups: `/proc/self/cgroup` and the mounts read once. The
+        /// mask of the system call holds `CpuSet::MAX_CPU` processors; a machine with more
+        /// refuses it, and the mask is read from the status of the process instead.
+        fn bounds(
+            &self,
+            own: &mut OwnGroups,
+        ) -> (Option<UnitSet>, Result<Option<CpuQuota>, QuotaUnread>) {
             let main_thread = rustix::thread::sched_getaffinity(Some(rustix::process::getpid()))
                 .ok()
                 .map(|mask| {
@@ -1078,17 +1196,21 @@ pub(crate) mod live {
                         .filter(|&unit| mask.is_set(unit))
                         .filter_map(|unit| u16::try_from(unit).ok())
                         .collect::<UnitSet>()
+                })
+                .or_else(|| {
+                    read_file(Path::new(PROCESS_STATUS))
+                        .and_then(|status| allowed_units_of_status(&status))
                 });
-            let Some(text) = read_file(Path::new(PROCESS_CGROUPS)) else {
-                return (main_thread, Err(()));
+            let Some(text) = read_groups_file(Path::new(PROCESS_CGROUPS)) else {
+                return (main_thread, Err(QuotaUnread::Groups));
             };
-            // The mounts read and parsed once, for the four searches of a group's folder.
-            let mounts = group_mounts(&read_file(Path::new(PROCESS_MOUNTS)).unwrap_or_default());
+            // The mounts read and parsed once, for the searches of a group's folder.
+            own.take_mounts(read_file(Path::new(PROCESS_MOUNTS)).as_deref());
             let groups = process_groups(&text);
-            let cpuset = cpuset_under(groups, &mounts, USUAL_ROOTS);
+            let cpuset = cpuset_under(groups, own, USUAL_ROOTS);
             (
                 permitted_mask(main_thread, cpuset),
-                Ok(quota_under(groups, &mounts, USUAL_ROOTS)),
+                quota_under(groups, own, USUAL_ROOTS),
             )
         }
     }
@@ -1105,7 +1227,19 @@ pub(crate) mod live {
 mod tests {
     use super::*;
     use crate::fixture::machine;
-    use t3dd_alloc::system_reads::{group_mounts, process_groups};
+    use t3dd_alloc::system_reads::{group_folders, group_mounts, process_groups};
+
+    #[test]
+    fn the_status_of_the_process_gives_its_mask_past_a_thousand_processors() {
+        let status = "Name:\tgame\nCpus_allowed:\tff\nCpus_allowed_list:\t0-1499,2000\nMems_allowed_list:\t0-3\n";
+        let allowed = allowed_units_of_status(status);
+        assert_eq!(
+            allowed,
+            Some((0..1500_u16).chain([2000]).collect::<UnitSet>())
+        );
+        assert_eq!(allowed_units_of_status("Name:\tgame\n"), None);
+        assert_eq!(allowed_units_of_status("Cpus_allowed_list:\t3-1\n"), None);
+    }
 
     /// The ratio of one level, the value of the tests (`fixture::values`).
     const SAME_LEVEL: f64 = crate::fixture::values::levels::SAME_LEVEL_RATIO;
@@ -1410,6 +1544,32 @@ mod tests {
         }
     }
 
+    /// The quota `quota_under` reads with the mounts of `mountinfo`, which bounds the process
+    /// even when a tighter one may hold; the reason left out.
+    fn quota_in(
+        groups: ProcessGroups<'_>,
+        mountinfo: &str,
+        roots: GroupRoots<'_>,
+    ) -> Option<CpuQuota> {
+        let mut own = OwnGroups::default();
+        own.take_mounts(Some(mountinfo));
+        match quota_under(groups, &mut own, roots) {
+            Ok(quota) | Err(QuotaUnread::LimitFile { read: quota }) => quota,
+            Err(_) => None,
+        }
+    }
+
+    /// The cpuset `cpuset_under` reads with the mounts of `mountinfo`.
+    fn cpuset_in(
+        groups: ProcessGroups<'_>,
+        mountinfo: &str,
+        roots: GroupRoots<'_>,
+    ) -> Option<UnitSet> {
+        let mut own = OwnGroups::default();
+        own.take_mounts(Some(mountinfo));
+        cpuset_under(groups, &mut own, roots)
+    }
+
     /// The text of a path of a tree of a test.
     fn text_of(path: &Path) -> &str {
         path.to_str().unwrap_or_default()
@@ -1426,6 +1586,7 @@ mod tests {
         );
         tree.write("unified/system.slice/game.scope/cpu.max", "250000 100000\n");
         tree.write("unified/system.slice/cpu.max", "max 100000\n");
+        tree.write("unified/system.slice/game.scope/cgroup.procs", &listed());
         let unified = tree.root().join("unified");
         let cpuset_mount = tree.root().join("cpuset");
         let first = tree.root().join("cpu,cpuacct");
@@ -1437,17 +1598,18 @@ mod tests {
             cpuset: text_of(&cpuset_mount),
         };
         let v2 = process_groups("0::/system.slice/game.scope\n");
-        let Some(cpuset) = cpuset_under(v2, &[], roots) else {
+        let Some(cpuset) = cpuset_in(v2, "", roots) else {
             panic!("the cpuset of version 2 is read");
         };
         assert_eq!(cpuset, UnitSet::range(0, 4));
-        let quota = quota_under(v2, &[], roots);
+        let quota = quota_in(v2, "", roots);
         assert_eq!(quota.map(CpuQuota::whole_processors), Some(3));
         // Version 1: `cpuset.effective_cpus`, else `cpuset.cpus`; the tightest of the line.
         tree.write("cpuset/games/cpuset.cpus", "2-5\n");
         tree.write("cpuset/games/game/cpuset.effective_cpus", "4-9\n");
+        tree.write("cpuset/games/game/cgroup.procs", &listed());
         let v1 = process_groups("5:cpuset:/games/game\n");
-        assert_eq!(cpuset_under(v1, &[], roots), Some(UnitSet::range(4, 2)));
+        assert_eq!(cpuset_in(v1, "", roots), Some(UnitSet::range(4, 2)));
         // The main thread's mask crossed with the cpuset; either alone; the mask when they
         // share nothing.
         let thread = UnitSet::range(0, 8);
@@ -1464,19 +1626,22 @@ mod tests {
             Some(thread)
         );
         assert_eq!(permitted_mask(None, None), None);
+        // An empty set (a cpuset of version 1 not set) says nothing: the process runs.
+        assert_eq!(permitted_mask(None, Some(UnitSet::default())), None);
         // No group, nothing read.
-        assert_eq!(cpuset_under(process_groups(""), &[], roots), None);
+        assert_eq!(cpuset_in(process_groups(""), "", roots), None);
         // Version 1 of the quota: the first mount that exists only.
         tree.write("cpu,cpuacct/games/cpu.cfs_quota_us", "50000\n");
         tree.write("cpu,cpuacct/games/cpu.cfs_period_us", "100000\n");
+        tree.write("cpu,cpuacct/games/cgroup.procs", &listed());
         let v1 = process_groups("3:cpu,cpuacct:/games\n");
-        let quota = quota_under(v1, &[], roots);
+        let quota = quota_in(v1, "", roots);
         assert_eq!(quota.map(CpuQuota::whole_processors), Some(1));
     }
 
     /// A limit put on a group above the process's still holds when the folder of the process's
     /// own group is missing (a group just made, a view of the folders that lags): the walk
-    /// starts where the group would be, under the first mount that exists, and goes up.
+    /// starts where the mount the kernel lists names the group, and goes up.
     #[test]
     fn a_limit_above_a_missing_group_still_holds() {
         let tree = crate::fixture::Tree::new("missing_group");
@@ -1489,9 +1654,106 @@ mod tests {
             cpuset: text_of(tree.root()),
         };
         let groups = process_groups("0::/system.slice/gone.scope\n");
-        let quota = quota_under(groups, &[], roots);
+        let mounts = format!(
+            "30 24 0:26 / {} rw - cgroup2 cgroup2 rw\n",
+            text_of(&unified)
+        );
+        let quota = quota_in(groups, &mounts, roots);
         assert_eq!(quota.map(CpuQuota::whole_processors), Some(1));
-        assert_eq!(cpuset_under(groups, &[], roots), Some(UnitSet::range(2, 2)));
+        // The limit of the missing group itself is not known, and said so.
+        let mut own = OwnGroups::default();
+        own.take_mounts(Some(&mounts));
+        assert_eq!(
+            quota_under(groups, &mut own, roots),
+            Err(QuotaUnread::LimitFile { read: quota })
+        );
+        assert_eq!(
+            cpuset_in(groups, &mounts, roots),
+            Some(UnitSet::range(2, 2))
+        );
+        // The same names guessed, no mount read: nothing proves they are the process's.
+        assert_eq!(quota_in(groups, "", roots), None);
+        assert_eq!(cpuset_in(groups, "", roots), None);
+        // A group out of the root the process sees: no folder of the mount is above it.
+        tree.write("unified/cpu.max", "100000 100000\n");
+        let outside = process_groups("0::/../other\n");
+        assert_eq!(quota_in(outside, &mounts, roots), None);
+    }
+
+    /// A container that reads the names of the host, its mounts unread, the process moved into a
+    /// group below the root of the container: the group that lists the process is read, with
+    /// the one above it; never the group that bears the name, whose limits are tighter. Not
+    /// listed anywhere, no limit is read.
+    #[test]
+    fn only_the_limits_of_a_group_proven_its_own_are_read() {
+        let tree = crate::fixture::Tree::new("proven_group");
+        tree.write("unified/cpu.max", "400000 100000\n");
+        tree.write("unified/cpuset.cpus.effective", "0-7\n");
+        tree.write("unified/cgroup.procs", "1\n");
+        tree.write("unified/docker/abc/cpu.max", "100000 100000\n");
+        tree.write("unified/docker/abc/cpuset.cpus.effective", "0\n");
+        tree.write("unified/docker/abc/cgroup.procs", "1\n");
+        tree.write("unified/init.scope/cpu.max", "300000 100000\n");
+        let unified = tree.root().join("unified");
+        let roots = GroupRoots {
+            unified: text_of(&unified),
+            processor: &[],
+            cpuset: text_of(tree.root()),
+        };
+        let groups = process_groups("0::/docker/abc\n");
+        assert_eq!(quota_in(groups, "", roots), None);
+        assert_eq!(cpuset_in(groups, "", roots), None);
+        tree.write("unified/init.scope/cgroup.procs", &listed());
+        let quota = quota_in(groups, "", roots);
+        assert_eq!(quota.map(CpuQuota::whole_processors), Some(3));
+        assert_eq!(cpuset_in(groups, "", roots), Some(UnitSet::range(0, 8)));
+    }
+
+    /// Checks a container that reads the names of the host's groups, its mounts unknown, its
+    /// own group the root of the mount, whose files `list` writes to list the process: a group
+    /// of the container named as a group of the host above the process's, with a tighter
+    /// limit, is not read.
+    #[track_caller]
+    fn the_root_alone_is_read(name: &str, list: impl FnOnce(&crate::fixture::Tree)) {
+        let tree = crate::fixture::Tree::new(name);
+        tree.write("unified/cpu.max", "400000 100000\n");
+        tree.write("unified/cpuset.cpus.effective", "0-7\n");
+        list(&tree);
+        // A group of the container that bears the name of the host's group above it.
+        tree.write("unified/docker/cpu.max", "100000 100000\n");
+        tree.write("unified/docker/cpuset.cpus.effective", "0\n");
+        let unified = tree.root().join("unified");
+        let roots = GroupRoots {
+            unified: text_of(&unified),
+            processor: &[],
+            cpuset: text_of(tree.root()),
+        };
+        let groups = process_groups("0::/docker/abc\n");
+        let quota = quota_in(groups, "", roots);
+        assert_eq!(quota.map(CpuQuota::whole_processors), Some(4));
+        assert_eq!(cpuset_in(groups, "", roots), Some(UnitSet::range(0, 8)));
+    }
+
+    /// The numbers a group lists: another, then this process's.
+    fn listed() -> String {
+        format!("1\n{}\n", std::process::id())
+    }
+
+    #[test]
+    fn a_group_of_the_container_named_as_one_of_the_host_is_not_read() {
+        the_root_alone_is_read("host_names", |tree| {
+            tree.write("unified/cgroup.procs", &listed());
+        });
+    }
+
+    /// The root of the container is a threaded group: the reading of its processes fails (here
+    /// a folder stands in the place of the file), its threads are listed.
+    #[test]
+    fn a_container_whose_root_is_a_threaded_group_reads_its_own_limits() {
+        the_root_alone_is_read("host_names_threaded", |tree| {
+            tree.write("unified/cgroup.procs/unreadable", "");
+            tree.write("unified/cgroup.threads", &listed());
+        });
     }
 
     /// A container of the first hierarchy whose own group is the root of its mounts: its quota
@@ -1520,7 +1782,7 @@ mod tests {
             processor: &processor,
             cpuset: text_of(tree.root()),
         };
-        let quota = quota_under(groups, &group_mounts(&mountinfo), roots);
+        let quota = quota_in(groups, &mountinfo, roots);
         assert_eq!(quota.map(CpuQuota::whole_processors), Some(2));
         // The memory finds the folder of its group by the same rule: the folder of the mount.
         let memory = group_folders(
@@ -1541,11 +1803,26 @@ mod tests {
         turbo: core::cell::RefCell<TurboState>,
         mask: core::cell::RefCell<Option<UnitSet>>,
         samples: core::cell::Cell<u32>,
+        online: Option<&'static str>,
+        quota: Result<Option<CpuQuota>, QuotaUnread>,
+    }
+
+    impl TestKernel {
+        /// A kernel that lists eight processors and gives the process the units of `mask`.
+        fn listing(mask: Option<UnitSet>) -> Self {
+            Self {
+                turbo: core::cell::RefCell::new(TurboState::default()),
+                mask: core::cell::RefCell::new(mask),
+                samples: core::cell::Cell::new(0),
+                online: Some("0-7\n"),
+                quota: Ok(None),
+            }
+        }
     }
 
     impl KernelFiles for TestKernel {
         fn online(&self) -> Option<String> {
-            Some("0-7\n".to_owned())
+            self.online.map(str::to_owned)
         }
 
         fn turbo(&self) -> TurboState {
@@ -1557,19 +1834,178 @@ mod tests {
             Some(hybrid(true, true, false))
         }
 
-        fn bounds(&self) -> (Option<UnitSet>, Result<Option<CpuQuota>, ()>) {
-            (self.mask.borrow().clone(), Ok(None))
+        fn bounds(
+            &self,
+            _own: &mut OwnGroups,
+        ) -> (Option<UnitSet>, Result<Option<CpuQuota>, QuotaUnread>) {
+            (self.mask.borrow().clone(), self.quota)
         }
+    }
+
+    /// The file of a quota that is there and does not read (a folder stands in its place) is a
+    /// quota not known, never none, under either version; the quota of the group above, read,
+    /// still bounds the process.
+    #[test]
+    fn a_quota_file_that_does_not_read_is_not_an_absent_quota() {
+        for (version, groups, file, above) in [
+            ("v2", "0::/games/game\n", "cpu.max", "200000 100000\n"),
+            (
+                "v1",
+                "3:cpu,cpuacct:/games/game\n",
+                "cpu.cfs_quota_us",
+                "200000\n",
+            ),
+        ] {
+            let tree = crate::fixture::Tree::new(&format!("unread_quota_{version}"));
+            let root = [text_of(tree.root())];
+            let roots = GroupRoots {
+                unified: root[0],
+                processor: &root,
+                cpuset: root[0],
+            };
+            let read = || quota_under(process_groups(groups), &mut OwnGroups::default(), roots);
+            tree.write("games/game/cgroup.procs", &listed());
+            assert_eq!(read(), Ok(None), "{version}");
+            tree.write(&format!("games/game/{file}/unreadable"), "");
+            let unread = Err(QuotaUnread::LimitFile { read: None });
+            assert_eq!(read(), unread, "{version}");
+            tree.write(&format!("games/{file}"), above);
+            tree.write("games/cpu.cfs_period_us", "100000\n");
+            let Err(QuotaUnread::LimitFile { read: Some(bound) }) = read() else {
+                panic!("the quota above bounds, the one below is not known: {version}");
+            };
+            assert_eq!(bound.whole_processors(), 2, "{version}");
+        }
+    }
+
+    /// A machine whose processors the kernel does not list holds the units of the mask, named as
+    /// the system names them; without a mask, those the standard library counts, whatever is known
+    /// of the quota: never one unit of a machine of many. It can always be built.
+    #[test]
+    fn processors_not_listed_are_those_of_the_mask_or_counted() {
+        let counted = t3dd_base::processing_units_seen().unwrap_or(1);
+        let quota = CpuQuota {
+            runtime_us: 200_000,
+            period_us: 100_000,
+        };
+        let unproven = QuotaUnread::Unproven(GroupUnproven::NotFound);
+        let limit_file = QuotaUnread::LimitFile { read: Some(quota) };
+        let mask = UnitSet::of([4, 6, 9]);
+        for (mask, quota, units, bound, quota_said) in [
+            (Some(mask.clone()), Ok(Some(quota)), 3, None, None),
+            (
+                Some(mask.clone()),
+                Err(unproven),
+                3,
+                None,
+                Some(GroupUnproven::NotFound.reason()),
+            ),
+            (
+                Some(mask),
+                Err(QuotaUnread::Groups),
+                3,
+                Some(counted),
+                Some(QUOTA_UNREAD),
+            ),
+            (None, Ok(None), counted, None, None),
+            (
+                None,
+                Err(unproven),
+                counted,
+                None,
+                Some(GroupUnproven::NotFound.reason()),
+            ),
+            (None, Err(limit_file), counted, None, Some(LIMIT_UNREAD)),
+            (
+                None,
+                Err(QuotaUnread::Groups),
+                counted,
+                Some(counted),
+                Some(QUOTA_UNREAD),
+            ),
+        ] {
+            let kernel = TestKernel {
+                online: None,
+                quota,
+                ..TestKernel::listing(mask.clone())
+            };
+            let once = read_once(&kernel, 64, 4096, SAME_LEVEL);
+            let mut cache = KernelCache::default();
+            let super::super::SystemReading::Read { description, .. } =
+                read_with::<()>(&kernel, &mut cache, 64, 4096, SAME_LEVEL, None)
+            else {
+                panic!("nothing kept: read");
+            };
+            assert_eq!(description, once);
+            assert_eq!(once.units_bound, bound);
+            let bounding = match quota {
+                Ok(quota) | Err(QuotaUnread::LimitFile { read: quota }) => quota,
+                Err(_) => None,
+            };
+            assert_eq!(once.quota, bounding);
+            let machine = crate::fixture::machine(&once, "a machine not listed is a machine");
+            assert_eq!(machine.permitted_units().len(), units, "{mask:?} {quota:?}");
+            if let Some(mask) = &mask {
+                assert_eq!(machine.permitted_units(), mask);
+            }
+            assert_eq!(machine.absent_reason(TopologyFact::Quota), quota_said);
+            assert_eq!(
+                machine.absent_reason(TopologyFact::AllowedMask).is_some(),
+                mask.is_none()
+            );
+            assert!(machine.absent_reason(TopologyFact::Levels).is_some());
+        }
+    }
+
+    /// A quota not known is an absent fact, with why. The count of the standard library, which
+    /// reads the quota by the name of the group alone, bounds the units only when no group reads,
+    /// whether the mask reads or not.
+    #[test]
+    fn a_quota_not_known_says_why() {
+        let described_under = |mask: Option<UnitSet>, quota| {
+            let inputs = Inputs {
+                structure: StructureKey {
+                    online: Some("0-7".to_owned()),
+                    turbo: TurboState::default(),
+                    same_level_ratio: 0,
+                },
+                mask,
+                quota,
+                line_bytes: 64,
+                page_bytes: 4096,
+            };
+            let levels = vec![LevelDescription::cores("one", 8)];
+            let described = bounded(
+                TopologyDescription::of_levels(levels, 64, 4096),
+                &inputs,
+                MASK_UNREAD,
+            );
+            let quota =
+                crate::description::absent_reason_in(&described.absent, TopologyFact::Quota);
+            (quota, described.units_bound)
+        };
+        let described = |quota| {
+            let read = described_under(Some(UnitSet::range(0, 8)), quota);
+            assert_eq!(described_under(None, quota), read);
+            read
+        };
+        assert_eq!(described(Ok(None)), (None, None));
+        for unproven in [GroupUnproven::NoMount, GroupUnproven::NotFound] {
+            assert_eq!(
+                described(Err(QuotaUnread::Unproven(unproven))),
+                (Some(unproven.reason()), None)
+            );
+        }
+        assert_eq!(
+            described(Err(QuotaUnread::Groups)),
+            (Some(QUOTA_UNREAD), t3dd_base::processing_units_seen())
+        );
     }
 
     #[test]
     fn a_rereading_rebuilds_only_what_changed() {
         use super::super::SystemReading;
-        let kernel = TestKernel {
-            turbo: core::cell::RefCell::new(TurboState::default()),
-            mask: core::cell::RefCell::new(Some(UnitSet::range(0, 8))),
-            samples: core::cell::Cell::new(0),
-        };
+        let kernel = TestKernel::listing(Some(UnitSet::range(0, 8)));
         let mut cache = KernelCache::default();
         let read = |cache: &mut KernelCache, kept: bool| {
             read_with(&kernel, cache, 64, 4096, SAME_LEVEL, kept.then_some(()))
@@ -1688,7 +2124,7 @@ mod tests {
 
     #[test]
     fn without_a_shared_cache_each_memory_node_is_a_domain() {
-        // No cache told, two memory nodes: a domain of each node (amendment 4, point 6).
+        // No cache told, two memory nodes: a domain of each node (`005-ordonnanceur-de-taches/amendements/004-ce-que-la-conformite-de-l1-a-trouve.md`, point 6).
         let tree = crate::fixture::Tree::new("no_caches");
         write_socket(&tree, &["0-3", "4-7"], false);
         let sample = sample_of(&tree, "0-7".to_owned());
@@ -1734,7 +2170,10 @@ mod tests {
             sample_under(self.tree.root(), online)
         }
 
-        fn bounds(&self) -> (Option<UnitSet>, Result<Option<CpuQuota>, ()>) {
+        fn bounds(
+            &self,
+            _own: &mut OwnGroups,
+        ) -> (Option<UnitSet>, Result<Option<CpuQuota>, QuotaUnread>) {
             (Some(UnitSet::range(0, 8)), Ok(None))
         }
     }
@@ -1808,11 +2247,19 @@ mod tests {
         assert_eq!(parse_size("8M"), Some(8 * MIB));
         assert_eq!(parse_size("512"), Some(512));
         assert_eq!(parse_size(""), None);
-        let quota = quota_of_v2("250000 100000\n");
+        let Ok(quota) = quota_of_v2("250000 100000\n") else {
+            panic!("a quota of version 2 is read");
+        };
         assert_eq!(quota.map(CpuQuota::whole_processors), Some(3));
-        assert_eq!(quota_of_v2("max 100000\n"), None);
-        assert_eq!(quota_of_v1("-1\n", "100000\n"), None);
-        let v1 = quota_of_v1("50000\n", "100000\n");
+        assert_eq!(quota_of_v2("max 100000\n"), Ok(None));
+        assert_eq!(quota_of_v1("-1\n", None), Ok(None));
+        for text in ["", "x 100000", "0 100000", "250000", "250000 0"] {
+            assert_eq!(quota_of_v2(text), Err(LIMIT_UNREAD), "{text}");
+        }
+        assert_eq!(quota_of_v1("50000\n", None), Err(LIMIT_UNREAD));
+        let Ok(v1) = quota_of_v1("50000\n", Some("100000\n")) else {
+            panic!("a quota of version 1 is read");
+        };
         assert_eq!(v1.map(CpuQuota::whole_processors), Some(1));
         assert_eq!(tighter(quota, v1), v1);
         assert_eq!(tighter(None, quota), quota);

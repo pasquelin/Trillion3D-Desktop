@@ -11,7 +11,7 @@ use crate::time::{
 };
 
 /// Fixed (format): the longest text a `Timecode` can write, its fields at their largest
-/// values, valid or not: `255:255:255;65535` (`core.md` amendment 4 point 4): hours,
+/// values, valid or not: `255:255:255;65535` (`001-socle-du-moteur-et-reglages/amendements/003-ce-que-la-relecture-complete-de-core-l1-a-corrige.md` point 4): hours,
 /// minutes and seconds of 8 bits, each with the separator after it, then images of 16 bits.
 pub const TIMECODE_TEXT_BYTES: usize =
     3 * (decimal_digits(u8::MAX as u64) + 1) + FRAME_FIELD_MAX_DIGITS;

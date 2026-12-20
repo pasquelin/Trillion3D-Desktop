@@ -598,7 +598,7 @@ fn placed(
 }
 
 /// The facts of a buffer are written by its creation and read by the verifier without the table
-/// of the objects (`docs/design/gpu.md` amendment 79 line 3): its heap and its range when
+/// of the objects (`010-carte-graphique/amendements/078-le-verificateur-strict-fin-de-gpu-l5-depot-de-fond-faits.md` line 3): its heap and its range when
 /// placed, none for an allocation of its own, nothing for a handle whose slot was taken again.
 /// Fault seen failing: the facts not written at the creation, none is read.
 #[test]

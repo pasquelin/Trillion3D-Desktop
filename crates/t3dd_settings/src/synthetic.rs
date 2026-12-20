@@ -2,7 +2,7 @@
 //! `docs/design/reglages.md` §3.6). Every setting of every crate resolves on each, within its
 //! bounds; the machine of measure is one example among them, never a target.
 //!
-//! The table is data, not code (amendment 19, points 28, 36 and 42):
+//! The table is data, not code (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 28, 36 and 42):
 //! `data/synthetic_machines.facts`, included at compile time and read once, by the one reader
 //! of a fact written as text (`--fact`). A design that adds a fact adds a line there. Read by
 //! the tests and by `setting.machine.check`, a check of the author: the table and its reading
@@ -30,7 +30,7 @@ pub struct SyntheticMachine {
 const TABLE: &str = include_str!("../data/synthetic_machines.facts");
 
 /// The machines of the table, read once, at the first call; or the line that does not read,
-/// kept to be said (`docs/design/reglages.md`, amendment 19, point 55 (d)).
+/// kept to be said (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 55 (d)).
 #[cfg(feature = "author-files")]
 static MACHINES: std::sync::LazyLock<Result<Vec<SyntheticMachine>, TableError>> =
     std::sync::LazyLock::new(|| read_machines(TABLE));
@@ -94,7 +94,7 @@ fn table_or_why(
 
 /// The machines of `text`, in the order of their blocks: each starts from the facts of the
 /// block `[*]`, then sets or replaces its own; `name=null` marks a fact absent, as `--fact`
-/// does, so that a machine posed over other facts takes it away. Strict (amendment 19, point
+/// does, so that a machine posed over other facts takes it away. Strict (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point
 /// 42 (b)): a name of a fact the engine does not know, a line of another form, a fact written
 /// twice in a block, a second block `[*]` or one after a machine are refused, with the line
 /// and the reason.

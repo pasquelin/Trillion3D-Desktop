@@ -1,5 +1,5 @@
 //! The noise of the lines of the floor, measured (docs/references/editeur-grille-sans-bruit.md
-//! §6; docs/design/editeur.md, amendment 26), from the cameras of the maintainer's images and the
+//! §6; `009-editeur`), from the cameras of the maintainer's images and the
 //! one at the start, in three bands of distance ahead of the eye: near, middle, and far towards the
 //! horizon, where the floor fades. The axes are left out: the grid alone is measured.
 //!

@@ -95,7 +95,7 @@ static VARIABLE_NOT_A_NAME: MessageTemplate = MessageTemplate::checked(
 
 /// The variables of the environment the engine reads to find the folders of the person, under
 /// Unix (`UNIX_FOLDER_VARIABLES`) and under Windows (`WINDOWS_FOLDER_VARIABLES`), published by the
-/// crate that reads them (`core.md` amendment 79): the configuration, the data, the cache
+/// crate that reads them (`001-socle-du-moteur-et-reglages/amendements/077-la-lecture-des-dossiers-de-la-personne-dans-une-petite-crate.md`): the configuration, the data, the cache
 /// (`reglages.md` §3.6, `os.user_*_dir`), and the private folder where the tool finds its hosts
 /// (`commandes.md` §3.9.1). The `cli` template passes on each: without them, `t3dd call` run by
 /// a client of UTCP would read other folders than the terminal does.
@@ -252,6 +252,9 @@ pub struct UtcpEndpoints {
     program: String,
     system: ClientSystem,
     inherited: Vec<String>,
+    /// Whether `inherited` is a list chosen by `with_inherited_variables`, which a later choice
+    /// of the system keeps.
+    inherited_chosen: bool,
 }
 
 /// The names `names`, owned.
@@ -270,6 +273,7 @@ impl UtcpEndpoints {
             program: PROGRAM.to_owned(),
             system,
             inherited: owned(system.inherited_variables()),
+            inherited_chosen: false,
         }
     }
 
@@ -280,11 +284,14 @@ impl UtcpEndpoints {
         self
     }
 
-    /// The same, for a client on `system`, with the variables of that system.
+    /// The same, for a client on `system`, with the variables of that system; a list chosen
+    /// by `with_inherited_variables`, before or after, is kept.
     #[must_use]
     pub fn with_system(mut self, system: ClientSystem) -> Self {
         self.system = system;
-        self.inherited = owned(system.inherited_variables());
+        if !self.inherited_chosen {
+            self.inherited = owned(system.inherited_variables());
+        }
         self
     }
 
@@ -306,6 +313,7 @@ impl UtcpEndpoints {
             ));
         }
         self.inherited = owned(variables);
+        self.inherited_chosen = true;
         Ok(self)
     }
 
@@ -513,6 +521,9 @@ mod tests {
         }
         let chosen = windows.with_inherited_variables(&["PATH", "T3DD_HOME"])?;
         assert_eq!(chosen.inherited_variables(), ["PATH", "T3DD_HOME"]);
+        // A system chosen after the list keeps the list.
+        let moved = chosen.clone().with_system(ClientSystem::Unix);
+        assert_eq!(moved.inherited_variables(), ["PATH", "T3DD_HOME"]);
         for refused in ["", "A B", "A=B", "$X"] {
             assert_eq!(
                 chosen

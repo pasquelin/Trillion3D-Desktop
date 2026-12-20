@@ -214,7 +214,10 @@ pub trait FrameTask: Send + Sync + 'static {
     /// Once per run that planned work, by the worker of its last batch, before the nodes
     /// after it are released.
     fn finish(&self) {}
-    /// Time 2 (§3.7): takes, once, what it reaches in `binding`; by default, nothing.
+    /// Time 2 (§3.7): takes, once per binding of its graph, what it reaches in `binding`; by
+    /// default, nothing. A graph refused by another node is bound again whole at its next try,
+    /// with the binding of that try: each call takes anew, in place of what an earlier one took,
+    /// and never refuses because an earlier call took already.
     ///
     /// # Errors
     ///
@@ -237,7 +240,10 @@ pub trait ExclusiveTask: Send + Sync + 'static {
         ctx: &TaskContext<'_>,
         input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault>;
-    /// Time 2 (§3.7): takes, once, what it reaches in `binding`; by default, nothing.
+    /// Time 2 (§3.7): takes, once per binding of its graph, what it reaches in `binding`; by
+    /// default, nothing. A graph refused by another node is bound again whole at its next try,
+    /// with the binding of that try: each call takes anew, in place of what an earlier one took,
+    /// and never refuses because an earlier call took already.
     ///
     /// # Errors
     ///

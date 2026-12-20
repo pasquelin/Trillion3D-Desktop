@@ -140,7 +140,7 @@ fn a_texture_export_writes_its_rows_tight() {
     assert_eq!(read[12..], pattern[12..], "the second row, right after it");
 }
 
-/// `a_texture_read_sizes_its_case_on_the_step_of_the_rows` (`docs/design/gpu.md` amendment 29
+/// `a_texture_read_sizes_its_case_on_the_step_of_the_rows` (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md`
 /// line 2 (c)): under a profile whose rows step past the slices of the upload ring (that of
 /// WebGPU, its slices on the step of a copy to a texture as every realization's), the case of
 /// the ring of a read holds the rows at the step the recording aligns them on, and the read of a
@@ -162,7 +162,7 @@ fn a_texture_read_sizes_its_case_on_the_step_of_the_rows() {
     assert_eq!(read.len(), 3 * 2 * 4, "its rows read tight");
 }
 
-/// `PassRecorder::upload_texels` (`docs/design/gpu.md` amendment 59 line 4): under a profile
+/// `PassRecorder::upload_texels` (`010-carte-graphique/amendements/058-les-dernieres-ecritures-d-une-sortie-la-surface-d-une-copie.md` line 4): under a profile
 /// whose rows of a copy step on 256 bytes (that of WebGPU, and of Direct3D 12 without
 /// unrestricted pitches), the packed rows are set apart on that step in the ring, and the texture
 /// holds them as given. Fault seen failing: the rows sent packed, the copy skipped off the pitch.
@@ -179,7 +179,7 @@ fn texels_sent_follow_the_step_of_the_rows() {
     assert_eq!(read, pattern, "the rows sent apart, read back as given");
 }
 
-/// `PassRecorder::upload_texels` (`docs/design/gpu.md` amendment 59 line 4): texels short of
+/// `PassRecorder::upload_texels` (`010-carte-graphique/amendements/058-les-dernieres-ecritures-d-une-sortie-la-surface-d-une-copie.md` line 4): texels short of
 /// their extent, past it, or an extent of no width or no height, are refused by
 /// `gpu.out_of_bounds` before anything is taken from the ring; the bytes the extent asks
 /// (`GpuDevice::texels_upload_bytes`) are those an upload of the right length takes.
@@ -222,7 +222,7 @@ fn texels_refused_take_nothing_from_the_ring() {
     assert_eq!(device.texels_upload_bytes([0, 2], format), None);
 }
 
-/// `PassRecorder::upload_texels` (`docs/design/gpu.md` amendment 59 line 4): texels sent in a
+/// `PassRecorder::upload_texels` (`010-carte-graphique/amendements/058-les-dernieres-ecritures-d-une-sortie-la-surface-d-une-copie.md` line 4): texels sent in a
 /// render pass are refused by `gpu.usage_mismatch` before anything is taken from the ring, as
 /// any copy a render pass does not hold.
 #[test]
@@ -391,7 +391,7 @@ fn a_read_waits_for_every_queue() {
     );
 }
 
-/// `a_read_waits_for_its_fresh_ring` (`docs/design/gpu.md` amendment 27 line 7): a realization
+/// `a_read_waits_for_its_fresh_ring` (`010-carte-graphique/amendements/027-la-surface-et-la-premiere-fenetre-de-metal-l1-coupure.md` line 7): a realization
 /// that says the ring of a read not ready twice, as one that makes it resident at a service
 /// point; the read waits for two service points, then reads whole. Fault seen failing: the wait
 /// taken off, the copy skipped at its encoding, the read says `gpu.stale_handle`.

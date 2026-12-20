@@ -184,7 +184,7 @@ struct Hosted {
     past_due_said: u32,
     /// Whether the end of a life left a case of its works of the background that a list or a
     /// cancel held: the ends of every life but the living one are tried again at the next pass
-    /// (`core.md` amendment 88 point 3).
+    /// (`001-socle-du-moteur-et-reglages/amendements/086-les-choix-du-lot-core-travail-de-fond-une-etagere-reservee.md` point 3).
     works_left: bool,
 }
 
@@ -240,7 +240,7 @@ pub struct ModuleHost {
     built_authority: Option<AuthorityCheck>,
     in_force_set: Vec<bool>,
     /// The identity of the last recipe built, beside its generation, set and mode: only its
-    /// graphs make them those in force (`docs/design/core.md` amendment 51).
+    /// graphs make them those in force (`001-socle-du-moteur-et-reglages/amendements/049-le-nud-s3-et-la-facade-pour-les-valeurs-qui-attendent.md`).
     built_id: RecipeId,
     in_flight: Option<RecipeId>,
     /// A `Reloaded` was said at the last pass of node S3 (`graph_reload`): the ends of the waits
@@ -325,7 +325,7 @@ pub struct ModuleHost {
     wait_look: Option<NanoDuration>,
     /// What the host keeps of the window of loading: its relay, the first window armed, the last
     /// window said open, the instant past which the window open is said late
-    /// (`docs/design/core.md` amendment 90).
+    /// (`007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md`).
     loading: HostLoading,
 }
 
@@ -621,7 +621,7 @@ impl ModuleHost {
 
     /// Gives the host the relay of the window of loading, `relay`, and arms the first window: it
     /// opens, of the kind `LoadingScreen`, at the first service point after which every module
-    /// asked on runs or failed (`docs/design/core.md` amendment 90 point 2 (a)): a module asked on
+    /// asked on runs or failed (`007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` point 2 (a)): a module asked on
     /// that waits blocked — a device missing — keeps it shut until it runs or fails; past the
     /// delay of the relay (`LoadingRelay::late_after`), the journal names each such module once
     /// (`engine.loading_first_waits`). The service point is asked. By the facade at its start.
@@ -1128,7 +1128,7 @@ fn check_names(modules: &[Hosted]) -> Result<(), EngineError> {
                 return Err(declared_twice_by("error code", code.as_str(), name));
             }
         }
-        // One taker per depot of loading (`docs/design/core.md` amendment 90 point 3 (b)).
+        // One taker per depot of loading (`007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` point 3 (b)).
         for depot in declared.depots_taken() {
             if note("taker of a depot of loading", depot, name)? {
                 return Err(declared_twice_by(
@@ -1156,7 +1156,7 @@ fn check_names(modules: &[Hosted]) -> Result<(), EngineError> {
 /// Refuses depots of loading that close a loop (`module.loading_depot_loop`): a module that
 /// posts in a depot it takes from, or modules each posting in a depot the next one takes from,
 /// back to the first. A taker says the window done after each of its posters
-/// (`docs/design/core.md` amendment 90 point 2 (c)): in a loop, each would wait for the other, and
+/// (`007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` point 2 (c)): in a loop, each would wait for the other, and
 /// the window would never close. The one order of a graph of the engine
 /// (`t3dd_collections::stable_order`) finds a module of the loop, the shortest way back to it
 /// names the others; at the launch only, after `check_names` (one taker per depot); nothing

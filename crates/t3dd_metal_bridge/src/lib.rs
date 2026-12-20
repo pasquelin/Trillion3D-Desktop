@@ -37,7 +37,7 @@
 //! submission; the seal of the artifacts of shaders, the pipelines of render and of compute made
 //! from them, the states of depth and stencil, the passes of drawing and of compute, their draws
 //! and dispatches, direct and indirect, and the check of the declared accesses of a submission
-//! (amendment 62); and the presentation layer of a window; under macOS, the place of the three buttons
+//! (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md`); and the presentation layer of a window; under macOS, the place of the three buttons
 //! of the system of that window, in a row of its own header (F35), and, in the full screen of the
 //! system, the head of that window held whole: the detached title bar hidden, three buttons made by
 //! AppKit on the row and their signs, the band of the menu bar read (F36).
@@ -305,7 +305,7 @@ pub enum BridgeError {
     },
     /// A stencil, or more than one sample per pixel, asked while the boundary makes no format of
     /// depth and stencil and no texture of several samples
-    /// (`gpu.stencil_or_samples_unsupported`, amendment 65 line 7): the lot
+    /// (`gpu.stencil_or_samples_unsupported`, `010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md` line 7): the lot
     /// `metal-gabarit-echantillons` makes them.
     StencilOrSamplesUnsupported,
 }

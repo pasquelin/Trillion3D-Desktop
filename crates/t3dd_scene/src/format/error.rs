@@ -9,7 +9,9 @@ use crate::format::syntax::SHARD_COUNT_REASON;
 
 /// Where something lies in a scene file: its line and its column, both from 1 (the column
 /// in characters), and the object whose block holds it when it is known. The file itself is
-/// named by the caller, which read it: the format reads bytes, never a path.
+/// named by the caller, which read it: the format reads bytes, never a path. In a document in
+/// shards, the line is the one of the shard file, named by its rank: `save::shard_path` gives its
+/// path.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct SourceSpot {
     /// The line, from 1.
@@ -18,6 +20,8 @@ pub struct SourceSpot {
     pub column: u32,
     /// The object whose block holds the spot.
     pub object: Option<StableId>,
+    /// The rank of the shard file it lies in, from 0; `None` for the file of the document.
+    pub shard: Option<u32>,
 }
 
 /// What made a text unreadable.
@@ -59,6 +63,14 @@ pub enum Unwritable {
     NotAStructure,
     /// A count of shards that is not a power of two within the bounds of the format.
     ShardCount,
+    /// Two blocks kept as they were read that would end one file, each with a text of several
+    /// lines left open: the second would end the text of the first, and be lost in it.
+    TextsLeftOpen {
+        /// Where the block whose text would be ended was read.
+        first: SourceSpot,
+        /// Where the one that would end it was read.
+        second: SourceSpot,
+    },
 }
 
 impl Unwritable {
@@ -71,6 +83,9 @@ impl Unwritable {
             }
             Self::NotAStructure => "a component written to a file must be a structure",
             Self::ShardCount => SHARD_COUNT_REASON,
+            Self::TextsLeftOpen { .. } => {
+                "two unreadable blocks each leave a text open, and cannot be written in one file: close the text of one of them, or keep the shards"
+            }
         }
     }
 }
@@ -126,6 +141,20 @@ impl HasErrorCode for SceneError {
 }
 
 impl SceneError {
+    /// The error, in the shard file `shard`.
+    #[cfg(feature = "engine")]
+    pub(crate) fn in_shard(mut self, shard: u32) -> Self {
+        match &mut self {
+            Self::FormatUnknown(spot)
+            | Self::ParseFailed(spot, _)
+            | Self::TypeVersionTooNew(spot)
+            | Self::MigrationMissing(spot)
+            | Self::SaveNewerThanGame { spot, .. } => spot.shard = Some(shard),
+            Self::FormatTooNew { .. } | Self::ValueUnwritable(_) | Self::FileTooLarge => {}
+        }
+        self
+    }
+
     /// Where the error lies, when it lies somewhere in a file.
     pub const fn spot(&self) -> Option<SourceSpot> {
         match self {
@@ -148,7 +177,7 @@ impl fmt::Display for SceneError {
                 "the file is of version {read} of its format, the engine reads up to version {engine}"
             )?,
             Self::FormatUnknown(_) => {
-                f.write_str("the `format` key names no format of the engine")?
+                f.write_str("the header has no `format` key that names a format of the engine")?
             }
             Self::ParseFailed(_, problem) => f.write_str(problem.reason())?,
             Self::TypeVersionTooNew(_) => f.write_str("the block is more recent than the code")?,
@@ -159,16 +188,31 @@ impl fmt::Display for SceneError {
                 f,
                 "the save is of version {file}, more recent than the game, of version {game}"
             )?,
-            Self::ValueUnwritable(what) => f.write_str(what.reason())?,
+            Self::ValueUnwritable(what) => {
+                f.write_str(what.reason())?;
+                if let Unwritable::TextsLeftOpen { first, second } = what {
+                    write_spot(f, *first)?;
+                    write_spot(f, *second)?;
+                }
+            }
             Self::FileTooLarge => {
                 f.write_str("the file is larger than 4 GiB: cut the scene into shards")?;
             }
         }
         if let Some(spot) = self.spot() {
-            write!(f, " (line {}, column {})", spot.line, spot.column)?;
+            write_spot(f, spot)?;
         }
         Ok(())
     }
+}
+
+/// Writes ` (shard <rank>, line <line>, column <column>)`, the shard when it lies in one.
+fn write_spot(f: &mut fmt::Formatter<'_>, spot: SourceSpot) -> fmt::Result {
+    f.write_str(" (")?;
+    if let Some(shard) = spot.shard {
+        write!(f, "shard {shard}, ")?;
+    }
+    write!(f, "line {}, column {})", spot.line, spot.column)
 }
 
 impl std::error::Error for SceneError {}

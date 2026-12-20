@@ -239,29 +239,37 @@ fn the_thread_of_the_files_opens_and_saves_off_the_images() {
         Ok(files) => files,
         Err(why) => panic!("{why}"),
     };
-    assert!(files.give(Job::Open {
-        path: None,
-        key: test_id(5),
-        most_bytes: u64::MAX,
-        boxes: 0,
-        rate_hz: 60,
-        forgetting: false,
-        project: None,
-    }));
-    assert!(files.give(Job::Save {
-        id: 7,
-        path: path.clone(),
-        values: EntityValues::example(),
-        given: Vec::new(),
-        point: Point::Edit(4),
-        durable: true,
-        key: KEY,
-        opened_from: None,
-        project: None,
-    }));
+    assert!(
+        files
+            .give(Job::Open {
+                path: None,
+                key: test_id(5),
+                most_bytes: u64::MAX,
+                boxes: 0,
+                rate_hz: 60,
+                forgetting: false,
+                project: None,
+            })
+            .is_ok()
+    );
+    assert!(
+        files
+            .give(Job::Save {
+                id: 7,
+                path: path.clone(),
+                values: EntityValues::example(),
+                given: Vec::new(),
+                point: Point::Edit(4),
+                durable: true,
+                key: KEY,
+                opened_from: None,
+                project: None,
+            })
+            .is_ok()
+    );
     let mut answers = Vec::new();
     assert!(crate::test_kit::until(|| {
-        answers.extend(files.take());
+        answers.extend(files.take().and_then(Result::ok));
         answers.len() == 2
     }));
     let Answer::Opened {
@@ -621,7 +629,7 @@ fn a_keeper_started_again_reads_the_scene_before_saving_it() {
             project: None,
         },
     );
-    let Answer::Saved { written, .. } = answer else {
+    let Some(Answer::Saved { written, .. }) = answer else {
         panic!("a saving answers a saving");
     };
     assert_eq!(written, Ok(()));
@@ -715,12 +723,115 @@ fn a_file_out_of_the_project_through_a_link_is_refused() {
             project: Some(project.clone()),
         },
     );
-    let Answer::Saved { written, .. } = answer else {
+    let Some(Answer::Saved { written, .. }) = answer else {
         panic!("a saving answers a saving");
     };
     assert!(written.is_err());
     assert!(
         !elsewhere.join("Away.scene.toml").exists(),
         "nothing written"
+    );
+}
+
+/// The fault: closing the editor while the thread of the files read a large scene waited for the
+/// end of the reading. An opening under way never holds the close; a saving still does. The
+/// reading here never ends by itself: a pipe of the system that nobody writes yet (`mkfifo`, a
+/// tool of Unix alone).
+#[cfg(unix)]
+#[test]
+fn closing_while_a_scene_is_read_does_not_wait_for_the_reading() {
+    let folder = crate::test_kit::HostTestFolder::new(None);
+    let pipe = folder.project().join("Large.scene.toml");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.is_ok_and(|made| made.success()), "the pipe is made");
+    let files = match SceneFiles::start(|| {}) {
+        Ok(files) => files,
+        Err(why) => panic!("{why}"),
+    };
+    assert!(
+        files
+            .give(Job::Open {
+                path: Some(pipe.clone()),
+                key: test_id(5),
+                most_bytes: u64::MAX,
+                boxes: 0,
+                rate_hz: 60,
+                forgetting: false,
+                project: None,
+            })
+            .is_ok()
+    );
+    // The writer of the pipe opens it once the thread reads it, then holds it until released.
+    let (reading, read) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let writer = {
+        let pipe = pipe.clone();
+        std::thread::spawn(move || {
+            let held = std::fs::OpenOptions::new().write(true).open(&pipe);
+            let _ = reading.send(());
+            let _ = released.recv();
+            drop(held);
+        })
+    };
+    let limit = t3dd_base::test_support::TEST_WAIT_LIMIT;
+    assert!(
+        read.recv_timeout(limit).is_ok(),
+        "the thread reads the pipe"
+    );
+    let (closed, close) = std::sync::mpsc::channel();
+    let closing = std::thread::spawn(move || {
+        drop(files);
+        let _ = closed.send(());
+    });
+    let done = close.recv_timeout(limit).is_ok();
+    // The reading ends, whatever came: nothing is left waiting.
+    let _ = release.send(());
+    assert!(writer.join().is_ok());
+    assert!(closing.join().is_ok());
+    assert!(done, "the close waited for the reading");
+}
+
+/// The fault: a thread of the files that ended on a panic was seen only at the next job given: a
+/// saving it held left the scene saving, and a close waiting on it, for ever. Its end is read once
+/// its answers are, and the loop is woken for it.
+#[test]
+fn the_end_of_the_thread_of_the_files_on_a_panic_is_read() {
+    let woken = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let count = std::sync::Arc::clone(&woken);
+    let files = match SceneFiles::start(move || {
+        // The first wake panics, as a fault of the thread would.
+        let before = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        assert!(before > 0, "the thread of the test panics");
+    }) {
+        Ok(files) => files,
+        Err(why) => panic!("{why}"),
+    };
+    assert!(
+        files
+            .give(Job::Open {
+                path: None,
+                key: test_id(5),
+                most_bytes: u64::MAX,
+                boxes: 0,
+                rate_hz: 60,
+                forgetting: false,
+                project: None,
+            })
+            .is_ok()
+    );
+    let (mut opened, mut ended) = (false, false);
+    assert!(crate::test_kit::until(|| {
+        match files.take() {
+            Some(Ok(_)) => opened = true,
+            Some(Err(())) => ended = true,
+            None => {}
+        }
+        ended
+    }));
+    assert!(opened, "the answer given before the panic is read first");
+    // The way of the answers is let go just before the wake.
+    assert!(
+        crate::test_kit::until(|| woken.load(std::sync::atomic::Ordering::SeqCst) == 2),
+        "the loop is woken by the panic"
     );
 }

@@ -108,7 +108,7 @@ impl ProfileBook {
     }
 
     /// The profile of `selector` named `name` (`None` for a free one), to take a value out of
-    /// it: a value the check of its set refuses (`docs/design/reglages.md`, amendment 19,
+    /// it: a value the check of its set refuses (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`,
     /// point 40 (c)).
     pub(crate) fn profile_mut(
         &mut self,
@@ -141,7 +141,7 @@ impl Written<'_> {
 }
 
 /// The rank of one writing of a profile among the writings of the same profile, the first
-/// kept (`docs/design/reglages.md`, amendment 48): a profile of the project before one of the
+/// kept (`001-socle-du-moteur-et-reglages/226-reglages-decision-048-une-edition-ecrit-dans-la-table-que-le-fichie.md`): a profile of the project before one of the
 /// engine, which it replaces; in a layer, `settings/project.toml` before the files of profiles,
 /// those by their path; then the line in the file. The reader keeps the first and says the
 /// others `setting.profile_exists`; the edit writes in the first. One rule, read by both.

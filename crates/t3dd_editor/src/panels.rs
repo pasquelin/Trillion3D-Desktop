@@ -64,7 +64,7 @@ impl LibraryChoice {
 /// The values the fields of the panels keep that carry no setting of the engine (data of example
 /// until the engine has them): the lists, the fields of a file, the model of the generation, the
 /// category of the palette, the libraries, the fields of the forms validated, the axes held by
-/// entity. What the editor keeps (docs/design/editeur.md, amendment 16, point 1, lines 9 to 14),
+/// entity. What the editor keeps (`009-editeur`, lines 9 to 14),
 /// written by `editor.field.set` alone; the panels show a copy.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct FieldValues {
@@ -3175,10 +3175,12 @@ pub(crate) struct TreeRows {
     walked: Option<TreeWalk>,
 }
 
-/// What a walk of the world for the words of a search read: the entities of the world (a world
-/// made again holds others), its edits and the names given then, and the rows of the tree in view.
+/// What a walk of the world for the words of a search read: which world it was (a world made
+/// again holds others, even as many under the same counts), its entities, its edits and the names
+/// given then, and the rows of the tree in view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct TreeWalk {
+    birth: u64,
     entities: u64,
     changes: u64,
     renames: u64,
@@ -3322,6 +3324,7 @@ fn read_tree(
     let walk = |swarm: &swarm::Swarm, count: usize| {
         let seen = tree.in_view(look, list, count);
         TreeWalk {
+            birth: swarm.birth(),
             entities: swarm.entities(),
             changes: swarm.changes(),
             renames: swarm.renames(),
@@ -3823,7 +3826,7 @@ const STILL_SCALE: [f64; 3] = [1.0; 3];
 const TEST_SCENE_SECTION: u8 = SCENE_SECTIONS.len() as u8;
 
 /// The details of the test scene `subject` of the view chosen in the calibrator
-/// (docs/design/mires.md, amendment 1, A1.3, time 0): its name, its family, what it waits for,
+/// (`011-affichage-a-l-ecran-et-latence`, A1.3, time 0): its name, its family, what it waits for,
 /// its two sentences and what it measures, then a line per domain of settings it judges and one
 /// for its own settings, each opening the window of settings on its page. Nothing allocated: the
 /// words are the catalogue's and the labels'.
@@ -4502,7 +4505,7 @@ impl Lines<'_> {
 
 /// The folders of the project the files show: its name, where it lies, the names of its folders,
 /// and its files of scenes (their paths in it, `/` between folders), read once at the opening from
-/// the disk (docs/design/editeur.md, amendment 27 point 3).
+/// the disk (`009-editeur`).
 pub(crate) struct Project {
     pub(crate) name: String,
     pub(crate) root: std::path::PathBuf,
@@ -6891,6 +6894,52 @@ mod tests {
         assert_eq!(folded.row(0).branch, Some(false));
     }
 
+    /// A world made again with as many entities, made in the same order, and neither edited nor
+    /// renamed: a search under way reads it again. Fault caught: the walk was known by the counts
+    /// of the world alone, and the rows of the world before stayed.
+    #[test]
+    fn a_world_made_again_with_as_many_entities_is_read_again_by_a_search() {
+        let (_host, mut session) = crate::test_kit::opened(crate::swarm::BASE_ENTITIES);
+        let look = crate::test_kit::look(1.0);
+        let list = Rect::new(0, 0, 444, 10 * look.control);
+        let tree = ScrolledTree::default();
+        let mut rows = TreeRows::new();
+        let boxes = session.swarm.swarm();
+        let world =
+            |values: &[swarm::EntityValues]| match swarm::Swarm::carrying(values, boxes, None) {
+                Ok((world, _)) => world,
+                Err(error) => panic!("a world: {error}"),
+            };
+        session
+            .editor
+            .kept_mut(crate::command::Writ::for_tests())
+            .filters[1]
+            .push_str("Box");
+        let mut values = swarm::EntityValues::example();
+        session.swarm = world(&values);
+        if let Err(error) = read_tree(&mut session, &mut rows, (&look, &tree), list) {
+            panic!("the tree: {error}");
+        }
+        let Some((_, entity)) = rows.read().next() else {
+            panic!("a row found");
+        };
+        let Some(before) = rows.shown(entity) else {
+            panic!("its row read");
+        };
+        for one in &mut values {
+            one.visibility.shown = !one.visibility.shown;
+        }
+        session.swarm = world(&values);
+        if let Err(error) = read_tree(&mut session, &mut rows, (&look, &tree), list) {
+            panic!("the tree: {error}");
+        }
+        assert_eq!(
+            rows.shown(entity),
+            Some(!before),
+            "the rows of the world before"
+        );
+    }
+
     #[test]
     fn the_root_of_the_tree_of_the_scene_folds_by_its_command_and_its_tree_starts_again_at_its_top()
     {
@@ -7982,7 +8031,7 @@ mod tests {
 
     /// A field that writes its unit after its value (`sample_data::measured`, a span, a line of
     /// example of a unit) has no unit in its name, in any language: the unit is said at one place,
-    /// the field (editeur.md amendment 18). A name that ends between brackets is refused, but for
+    /// the field (`009-editeur`). A name that ends between brackets is refused, but for
     /// the words that say what the line is about, not its unit (« Erreur à l’écran (LOD) »).
     /// Fault caught: « Walk (m/s) » beside a field that writes « m/s », « RAM Budget (MB) »
     /// beside one that writes « MiB ».

@@ -381,7 +381,7 @@ pub(crate) struct ProjectSettings {
 }
 
 /// The files of the scenes the editor opens and saves (`editor.scene_file.*`,
-/// docs/design/editeur.md, amendment 27 point 9).
+/// `009-editeur`).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(
     name = "editor.scene_file_settings",
@@ -408,6 +408,14 @@ pub(crate) struct SceneFileSettings {
               origin = "reasoning: the choice of the systems (macOS asks by default), and of the editor studied: no work lost without a word",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) ask_on_close: bool,
+
+    /// How long the editor asked to close waits for a saving under way before it says so, and
+    /// offers to wait on, to close without waiting, or to stay open.
+    #[reflect(range(0..=600_000), unit = "ms", editor(title = "Wait before telling a slow close", category = "general"))]
+    #[setting(default = 2000, machine = none,
+              origin = "reasoning: longer than a saving on a disk that answers, short enough that a close never seems ignored",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) close_notice_ms: u32,
 
     /// The most files of scenes the file browser lists in a project: the walk of its folders
     /// stops there.
@@ -530,6 +538,14 @@ pub(crate) struct EngineHostSettings {
               scope = global, sources = "user, session", writer = author)]
     pub(crate) close_boundaries: u32,
 
+    /// How often the window reads what came of a module it turns on or off, until the host
+    /// answers: a module that takes long to start is followed to its end, never waited for.
+    #[reflect(range(10..=10_000), unit = "ms", editor(title = "Follow a module turned on or off every", category = "general"))]
+    #[setting(default = 100, machine = none,
+              origin = "reasoning: a tenth of a second, the delay a person takes for at once; ten reads a second of one answer cost nothing",
+              scope = global, sources = "user, session", writer = author)]
+    pub(crate) switch_poll_ms: u32,
+
     /// The events of the topics the window of settings follows read at most at once: a burst
     /// longer is read in several reads of the same wake.
     #[reflect(range(1..=4_096), unit = "count(events)", editor(title = "Events read at once", category = "general"))]
@@ -623,7 +639,7 @@ pub(crate) struct PresentSettings {
     pub(crate) busy_wait_most_us: u64,
 
     /// The rectangles an image of a window sends to the GPU at most: past them, the pair whose
-    /// union adds the fewest pixels is joined (docs/design/editeur.md, amendment 11). Read when
+    /// union adds the fewest pixels is joined (`009-editeur`). Read when
     /// the presenter of a window is made.
     #[reflect(range(1..=64), unit = "count(rectangles)", editor(title = "Rectangles sent at most", category = "rendering"))]
     #[setting(default = 16, machine = none,

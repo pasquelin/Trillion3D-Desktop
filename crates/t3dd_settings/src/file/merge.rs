@@ -1,6 +1,6 @@
 //! The merge of three versions of a file of the author, by name of setting and by section
 //! (`docs/design/reglages.md` §3.11, « Fusionner un fichier de réglages par clé »; DEC-143,
-//! DEC-188; amendment 14, point 1): what changed on one side passes, as it was written; what
+//! DEC-188; `001-socle-du-moteur-et-reglages/189-reglages-decision-014-validation.md`, point 1): what changed on one side passes, as it was written; what
 //! changed on both sides to two values keeps ours, and the conflict is kept in a table
 //! `[[merge_conflict]]` of the same file, which stays valid TOML, one per entry. Values are
 //! compared in a canonical form: a space, a comment or another way of writing the same value
@@ -41,8 +41,9 @@ pub struct MergeConflict {
 }
 
 impl MergeConflict {
-    /// The conflict a table `[[merge_conflict]]` keeps.
-    pub(crate) fn of_table(table: &Table) -> Self {
+    /// The conflict a table `[[merge_conflict]]`, or an inline table of
+    /// `merge_conflict = [{ … }]`, keeps.
+    pub(crate) fn of_table(table: &dyn TableLike) -> Self {
         let field = |key| table.get(key).and_then(Item::as_str).map(Box::from);
         Self {
             section: field(CONFLICT_SECTION).unwrap_or_default(),
@@ -315,7 +316,7 @@ fn section_at<'d>(
 
 /// Puts their `item` under `name` in our section `table`, `inline` or not; whether its form
 /// holds it. An inline section holds values: a table with a header goes in inline, nothing
-/// lost; a list of tables stays one (amendment 14, point 1), so it does not go in.
+/// lost; a list of tables stays one (`001-socle-du-moteur-et-reglages/189-reglages-decision-014-validation.md`, point 1), so it does not go in.
 fn put_item(table: &mut dyn TableLike, inline: bool, name: &str, item: &Item) -> bool {
     match item {
         Item::Value(value) => put_value(table, name, value.clone()),
@@ -370,7 +371,7 @@ pub fn merge3(base: &str, ours: &str, theirs: &str) -> Result<MergeOutcome, Sett
         let (rank, name) = place;
         let section = sections.path(*rank);
         // Changed on their side only: theirs passes, as they wrote it, but into a section we
-        // removed (amendment 15, point 11). What our section cannot hold, by its form, is a
+        // removed (`001-socle-du-moteur-et-reglages/190-reglages-decision-015-validation.md`, point 11). What our section cannot hold, by its form, is a
         // conflict below: ours stays, theirs is kept there.
         if o == b && !removed_by(&our_leaves, &base_leaves, &sections, section) {
             let passed = match item_at(&theirs_document, section, name) {
@@ -444,10 +445,19 @@ pub fn merge3(base: &str, ours: &str, theirs: &str) -> Result<MergeOutcome, Sett
     })
 }
 
-/// The conflicts a merge kept in `document`.
-fn conflicts_of(document: &DocumentMut) -> Vec<MergeConflict> {
+/// The conflicts a merge kept in `document`: written as tables `[[merge_conflict]]`, or by hand
+/// as an inline array of inline tables.
+pub(crate) fn conflicts_of(document: &DocumentMut) -> Vec<MergeConflict> {
     match document.get(MERGE_CONFLICT) {
-        Some(Item::ArrayOfTables(tables)) => tables.iter().map(MergeConflict::of_table).collect(),
+        Some(Item::ArrayOfTables(tables)) => tables
+            .iter()
+            .map(|table| MergeConflict::of_table(table))
+            .collect(),
+        Some(Item::Value(Value::Array(items))) => items
+            .iter()
+            .filter_map(Value::as_inline_table)
+            .map(|table| MergeConflict::of_table(table))
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -488,9 +498,18 @@ fn keep_conflicts(
         merged.remove(MERGE_CONFLICT);
         return;
     }
+    // A conflict kept as it was keeps its table, comments included; a new one is written.
+    let written: Vec<Table> = match merged.get(MERGE_CONFLICT) {
+        Some(Item::ArrayOfTables(tables)) => tables.iter().cloned().collect(),
+        _ => Vec::new(),
+    };
     let mut tables = ArrayOfTables::new();
     for conflict in &kept {
-        tables.push(conflict.to_table());
+        let held = ours
+            .iter()
+            .position(|other| other == conflict)
+            .and_then(|at| written.get(at));
+        tables.push(held.cloned().unwrap_or_else(|| conflict.to_table()));
     }
     merged.insert(MERGE_CONFLICT, Item::ArrayOfTables(tables));
 }

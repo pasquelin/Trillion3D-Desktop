@@ -261,7 +261,7 @@ impl PublishedCopies {
     /// The lines of the file of the context born (its scene, the file of its user profile)
     /// that were refused, each with the path of its file and at its place: first those its
     /// reading and its check refused (a value out of its bounds, a setting of another scope),
-    /// then those the check of their set refused (`docs/design/reglages.md`, amendment 19,
+    /// then those the check of their set refused (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`,
     /// points 40 (d), 43 (a) and 47 (c)): what a reload of the same file answers. Empty in the
     /// common case, and then nothing is allocated.
     pub fn refused(&self) -> &[(Box<str>, crate::source::FileError)] {

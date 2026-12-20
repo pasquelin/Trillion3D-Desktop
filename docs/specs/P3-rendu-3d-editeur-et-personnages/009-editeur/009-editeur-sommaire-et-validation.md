@@ -97,7 +97,7 @@ que vous ne les renommez pas.
 - Ordonner ce qui reste, un pas à la fois, en tenant l'ordre du mainteneur (§14.2).
 - Nommer ce que les autres designs demandent à l'éditeur : le lot du service des boutons de fenêtre
   (`presentation.md` 16.16 (c), accord du 2026-12-03), la reprise de la part éditeur du calibreur
-  (`mires.md` amendement 1, temps 0 à 4), l'ouverture de ses commandes au terminal, à MCP et à UTCP
+  (`011-affichage-a-l-ecran-et-latence`, temps 0 à 4), l'ouverture de ses commandes au terminal, à MCP et à UTCP
   (règle 09), et le lot de sa mire `editor-cadence` (`mires.md` §3.5, §3.11).
 
 **Non-objectifs.** Le mode Jouer et son processus enfant (P8, `mode-play.md`) ; les éditeurs spécialisés

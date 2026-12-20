@@ -183,7 +183,7 @@ impl GpuPipelineCacheSettings {
     /// The ceiling of a cache **read**: the value set, checked; empty, the highest bound. The
     /// size read is the one its file holds past its header, checked before any buffer is asked (a
     /// header that announces more than its file is refused), and its content is guarded by its
-    /// BLAKE3 hash (gpu.md amendment 69 line 5 (e)).
+    /// BLAKE3 hash (`010-carte-graphique/amendements/068-ce-que-gpu-l6-a-trouve-en-codant-les-pipelines-natifs.md` line 5 (e)).
     ///
     /// # Errors
     ///
@@ -195,7 +195,7 @@ impl GpuPipelineCacheSettings {
     /// The largest cache **written** when the last one written held `last` bytes and the last
     /// writing refused `refused` bytes: the value set, checked; empty, the rule the design
     /// promises, twice the larger of the two, at least `gpu.pipeline_cache.first_bytes`, within
-    /// the bounds (gpu.md amendment 69 line 5 (e)): a cache at most doubles at each attempt, never
+    /// the bounds (`010-carte-graphique/amendements/068-ce-que-gpu-l6-a-trouve-en-codant-les-pipelines-natifs.md` line 5 (e)): a cache at most doubles at each attempt, never
     /// stuck and never swollen at once.
     ///
     /// # Errors

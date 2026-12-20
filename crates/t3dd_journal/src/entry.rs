@@ -11,8 +11,8 @@ use crate::record::HistoryRecord;
 use crate::site::JournalSite;
 
 /// Fixed (format): the values a subject takes at the front of a record: the handle, then the
-/// step.
-const SUBJECT_VALUES: usize = 2;
+/// step. `journal!` counts them at compile time.
+pub const SUBJECT_VALUES: usize = 2;
 
 /// What stands for the text of a record whose site the reader cannot find. Never expected:
 /// the service adds a site to its table before it stores the site's first record.

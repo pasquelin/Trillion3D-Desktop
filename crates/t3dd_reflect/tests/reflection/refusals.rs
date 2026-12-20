@@ -1,4 +1,4 @@
-//! A refused value leaves its field as it was (docs/design/ecs.md, amendment 3): variants,
+//! A refused value leaves its field as it was (`004-monde-entites-et-composants` 3.1): variants,
 //! optional values, items of lists, coordinates and time codes are written only once
 //! accepted. And what each field admits, through wrappers, optional values, lists and
 //! tuples; one error per wrong entry; a reading that goes on after an event out of place.
@@ -211,7 +211,7 @@ fn floats_keep_their_infinities_and_are_checked_at_their_width() -> Outcome {
         Err(ReflectError::OutOfRange)
     );
     // An infinity is kept at both widths: a scene keeps one and reads it back
-    // (docs/design/ecs.md, amendment 17).
+    // (`004-monde-entites-et-composants` 17.1).
     for infinity in [f64::INFINITY, f64::NEG_INFINITY] {
         let mut wide = 1.0f64;
         assert_eq!(read_into(&mut wide, &[E::Float(infinity)]), []);
@@ -259,13 +259,13 @@ fn floats_keep_their_infinities_and_are_checked_at_their_width() -> Outcome {
             Some(ReflectError::OutOfRange)
         );
         assert_eq!(spawn.origin, Spawn::default().origin);
-        // Written by path, it has no text in JSON: refused (amendment 3).
+        // Written by path, it has no text in JSON: refused (`004-monde-entites-et-composants` 3.1).
         assert_eq!(
             check_bounds(&TRACK_FIELDS[7], &infinity),
             Err(ReflectError::OutOfRange)
         );
         // Put into the world from a scene, it is kept, as by the reader: the same rule, the
-        // range of the field included (amendment 18, point 5).
+        // range of the field included (`004-monde-entites-et-composants` 18.5).
         let reach = FieldDesc::of::<f32>("reach");
         assert_eq!(check_bounds_keeping_infinities(&reach, &narrow), Ok(()));
         assert_eq!(check_bounds_keeping_infinities(&reach, &wide), Ok(()));
@@ -506,7 +506,7 @@ fn names_follow_the_rule_of_the_caller() -> Outcome {
 
 #[test]
 fn one_error_per_entry() -> Outcome {
-    // The fields of a tuple past its count: one error, however many.
+    // The fields of a tuple past its count: one error, however many, and the value stays.
     let mut shape = Shape::Empty;
     let events = [
         E::TableStart,
@@ -523,7 +523,7 @@ fn one_error_per_entry() -> Outcome {
     let errors = read_into(&mut shape, &events);
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert_eq!(errors[0].error, ReflectError::TooLong);
-    assert_eq!(shape, Shape::Segment(1.0, 2.0));
+    assert_eq!(shape, Shape::Empty);
     Ok(())
 }
 

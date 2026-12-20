@@ -1,5 +1,5 @@
 //! The program of the tests is the test binary itself, launched again with arguments that choose
-//! its role (docs/design/core.md, amendment 74, point 16): write lines, launch a grandchild, wait
+//! its role (`001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md`, point 16): write lines, launch a grandchild, wait
 //! for a file, freeze. No interpreter nor program of the system is supposed: the same everywhere.
 //!
 //! The transport launches `<this binary> <lead…> catalog`, or `<lead…> call dev.trial.run --args

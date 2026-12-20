@@ -17,7 +17,7 @@ use t3dd_tasks::{SteppedJob, TaskContext};
 
 use crate::compose::{Resolution, ResolveContext, ResolveLimits, Resolver};
 use crate::document::{Document, DocumentKey, DocumentLimits, DocumentRead, DocumentReading};
-use crate::format::syntax::{Blocks, DocumentFormat, cut_blocks};
+use crate::format::syntax::{Blocks, DocumentFormat, SceneText, cut_scene_text};
 use crate::format::{ReadReport, RecordReader, SceneError};
 use crate::load::estimate::{LoadAdmission, admit_loading};
 use crate::load::hosts::ModulesNotHosted;
@@ -34,9 +34,9 @@ pub struct LoadRequest {
     /// The track the document is projected into.
     pub track: TrackId,
     /// The text of the document, read before the job.
-    pub text: String,
+    pub text: SceneText,
     /// The texts of the documents its compositions read.
-    pub source_texts: Vec<String>,
+    pub source_texts: Vec<SceneText>,
     /// The types of the world it is projected into, frozen, shared with the world's scene.
     pub types: Arc<FrozenTypes>,
     /// The migration steps of the present modules.
@@ -167,11 +167,11 @@ impl LoadJob {
             migrations: &request.migrations,
             limits: request.document_limits,
         };
-        let text = request.text.as_str();
+        let text = &request.text;
         Ok(match self.stage {
             Stage::Head => {
                 // A text past 4 GiB is refused before it is cut, as the reading would.
-                if u32::try_from(text.len()).is_err() {
+                if u32::try_from(text.text.len()).is_err() {
                     return Err(SceneError::FileTooLarge.into());
                 }
                 // Its peak, estimated from the texts, holds in its margin before anything is
@@ -180,14 +180,16 @@ impl LoadJob {
                     let bytes = request
                         .source_texts
                         .iter()
-                        .fold(text.len(), |sum, source| sum.saturating_add(source.len()));
+                        .fold(text.text.len(), |sum, source| {
+                            sum.saturating_add(source.text.len())
+                        });
                     admit_loading(
                         u64::try_from(bytes).unwrap_or(u64::MAX),
                         admission.memory_left,
                         &admission.settings,
                     )?;
                 }
-                cut_blocks(text, &mut self.blocks);
+                cut_scene_text(text, &mut self.blocks);
                 let format = self.document.begin_reading(
                     (text, &self.blocks),
                     &mut self.reading,
@@ -211,7 +213,7 @@ impl LoadJob {
                 }
                 None => {
                     self.document
-                        .finish_reading(&mut self.reading, &context, &mut self.read);
+                        .finish_reading(&mut self.reading, &context, &mut self.read)?;
                     self.key = Some(self.document.key().ok_or(ProjectionError::Unidentified)?);
                     // A document played that fails is refused before its sources are read.
                     self.judge()?;
@@ -226,7 +228,8 @@ impl LoadJob {
                     // `scene.load.on_error`.
                     let mut document = Document::new();
                     let mut read = ReadReport::new();
-                    let outcome = document.read(source, &context, &mut self.reader, &mut read);
+                    let outcome =
+                        document.read_scene_text(source, &context, &mut self.reader, &mut read);
                     // What it met is kept before a fault goes up: the refusal reports it.
                     self.sources_read.push((
                         IssueDocument::Source {
@@ -247,7 +250,7 @@ impl LoadJob {
                 self.judge()?;
                 self.sources = self.building.take().map(Arc::new);
                 // The reading is over: its memory goes back before the resolution and the plan.
-                self.request.text = String::new();
+                self.request.text = SceneText::default();
                 self.request.source_texts = Vec::new();
                 self.blocks = Blocks::new();
                 self.reading = DocumentReading::new();

@@ -229,7 +229,7 @@ impl ModuleDeclarations {
     }
 
     /// The depot of loading `name` it posts values in (`ModuleOpener::loading_depot`,
-    /// `docs/design/core.md` amendment 90 point 3): several modules may post in one depot.
+    /// `007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` point 3): several modules may post in one depot.
     pub fn loading_depot_posts(&mut self, name: &'static str) {
         self.depots_posted.push(name);
     }

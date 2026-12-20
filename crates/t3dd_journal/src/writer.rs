@@ -29,6 +29,7 @@ use crate::channels::JOURNAL_CHANNEL;
 use crate::error::JournalError;
 use crate::level::{JournalLevel, LEVEL_COUNT};
 use crate::record::{Marks, RECORD_BYTES, RingSlot, WriterRecord};
+use crate::service;
 use crate::settings;
 use crate::site::JournalSite;
 
@@ -61,6 +62,9 @@ pub(crate) fn clock() -> &'static MonotonicClock {
 const PENDING: u8 = 1;
 /// The mark of an entry whose thread ended, the bit above `PENDING`.
 const ENDED: u8 = 1 << 1;
+/// The mark of an entry whose ring was cut down, and for which the service left the ring that
+/// makes it whole (`RingEntry::more`).
+const MORE: u8 = 1 << 2;
 
 /// Fixed (structure): the state of an entry of the list of rings that no thread holds.
 const ENTRY_FREE: u8 = 0;
@@ -80,7 +84,8 @@ pub(crate) struct RingEntry {
     /// by the end of the thread, cleared by the service before it drains, the one load per
     /// ring of the loop that asks whether a drain is worth it; `ENDED`, set with `PENDING` by
     /// the end of the thread, after its ring is let go, cleared only when the entry is given
-    /// back. Every change is a read-modify-write, so that each publishes after the last.
+    /// back; `MORE`, set by the service once the rest of a ring cut down waits for its
+    /// thread. Every change is a read-modify-write, so that each publishes after the last.
     marks: AtomicU8,
     /// The number of the thread.
     thread: AtomicU32,
@@ -88,6 +93,11 @@ pub(crate) struct RingEntry {
     lost: [AtomicU64; LEVEL_COUNT],
     /// The receiving end of the ring, from its registration to the drain that takes it.
     handoff: Mutex<Option<SpscConsumer<RingSlot>>>,
+    /// The records its ring was cut down by, 0 for a whole ring.
+    missing: AtomicU32,
+    /// The rest of a ring cut down, made by the service once the budget has room, until its
+    /// thread takes it, its first ring full, or ends.
+    more: Mutex<Option<WritingEnd>>,
 }
 
 impl RingEntry {
@@ -98,6 +108,8 @@ impl RingEntry {
             thread: AtomicU32::new(0),
             lost: [const { AtomicU64::new(0) }; LEVEL_COUNT],
             handoff: Mutex::new(None),
+            missing: AtomicU32::new(0),
+            more: Mutex::new(None),
         }
     }
 
@@ -113,6 +125,47 @@ impl RingEntry {
             .try_lock()
             .ok()
             .and_then(|mut handoff| handoff.take())
+    }
+
+    /// Whether the thread ended with every loss of its ring said. Acquire: an end read here comes
+    /// with the ring's last records and losses.
+    pub(crate) fn ended_without_loss(&self) -> bool {
+        self.marks.load(Ordering::Acquire) & ENDED != 0
+            && self
+                .lost
+                .iter()
+                .all(|count| count.load(Ordering::Relaxed) == 0)
+    }
+
+    /// The records its ring was cut down by, 0 for a whole ring.
+    pub(crate) fn missing(&self) -> u32 {
+        self.missing.load(Ordering::Relaxed)
+    }
+
+    /// Makes the ring of `missing` records that makes this ring, cut down at its birth, whole, if
+    /// the budget has room for all of it, and leaves it to the thread. Says whether it did. The
+    /// service alone calls it, in a drain: the thread makes nothing while it writes.
+    pub(crate) fn complete(&self, missing: u32) -> bool {
+        if !reserve_whole(missing, settings::rings_max_bytes()) {
+            return false;
+        }
+        let Some(more) = WritingEnd::of_bytes_reserved(missing, 0, self.thread()) else {
+            return false;
+        };
+        let mut place = self.more.locked();
+        // Read under the lock: a thread that ends marks its entry and empties the place in one
+        // hold of it, so that no ring is left to a thread that ended.
+        if self.marks.load(Ordering::Relaxed) & ENDED != 0 {
+            drop(place);
+            // Ended in its turn: the next drain gives it back.
+            drop(more);
+            return true;
+        }
+        *place = Some(more);
+        drop(place);
+        // After the lock is let go, so that the thread that reads the mark finds it free.
+        self.marks.fetch_or(MORE, Ordering::Release);
+        true
     }
 
     /// The number of the thread.
@@ -390,21 +443,17 @@ fn take_armed<P: IdleWakeParts>(parts: &P, mut word: u8) -> bool {
 }
 
 /// Wakes the loop as the writer that holds the waker (`take_wake` said so): takes the waker out
-/// of its place, wakes the loop, puts it back unless its hold was let go meanwhile, then gives
-/// the waker back by an exchange of the word. A `WAKE_MISSED` read by that exchange is a rest
-/// another writer found while the waker was out: it is cleared, and the loop woken once more.
+/// of its place, wakes the loop, puts it back unless its hold was let go meanwhile (`put_back`),
+/// then gives the waker back by an exchange of the word. A `WAKE_MISSED` read by that exchange
+/// is a rest another writer found while the waker was out: it is cleared, and the loop woken
+/// once more.
 /// Each turn answers a rest of its own: the loop is never woken more often than it rested, a
 /// writer wakes it at most twice in one rest, and no writer waits for another.
 pub(crate) fn wake_taken<P: IdleWakeParts>(parts: &P) {
     loop {
-        if let Some((generation, waker)) = parts.take_waker() {
-            waker.wake_by_ref();
-            // Acquire: pairs with the release of the generation when the hold is let go; a
-            // waker of a hold let go is dropped here, never put back. Full, the place holds the
-            // waker of a later hold: this one is dropped too.
-            if parts.generation(Ordering::Acquire) == generation {
-                let _kept_or_dropped = parts.put_waker((generation, waker));
-            }
+        if let Some(placed) = parts.take_waker() {
+            placed.1.wake_by_ref();
+            put_back(parts, placed);
         }
         // Relaxed: the first guess of the exchange.
         let mut word = parts.load_word(Ordering::Relaxed);
@@ -430,11 +479,42 @@ pub(crate) fn wake_taken<P: IdleWakeParts>(parts: &P) {
 
 /// Lets go of the hold whose waker is in `parts`: the generation moves on, then the waker
 /// leaves its place. A writer that holds it at that moment drops it instead of putting it
-/// back, or, past its look at the generation, puts it back: the next hold drops it then.
+/// back, or, past its first look at the generation, takes it out again (`put_back`).
 pub(crate) fn let_go<P: IdleWakeParts>(parts: &P) {
     // Release: a writer that reads the new generation (in acquire) drops the waker it holds.
     parts.advance_generation(Ordering::Release);
+    // A full barrier between the move and the take, as a writer has one between its put and
+    // its second look at the generation: a waker put back in the race is taken here, or taken
+    // out again by its writer.
+    parts.full_fence();
     drop(parts.take_waker());
+}
+
+/// Puts back in its place the waker a writer took out, unless its hold was let go: no waker of a
+/// hold let go stays there. After each put, a second look at the generation: moved on, the
+/// waker in the place is taken out again, and dropped, or put back by the same rule when it is of
+/// the hold of now, which may be let go in its turn. One more turn only for one more hold let go
+/// meanwhile.
+pub(crate) fn put_back<P: IdleWakeParts>(parts: &P, mut placed: PlacedWaker) {
+    loop {
+        let generation = placed.0;
+        // Acquire: pairs with the release of the generation when the hold is let go. Full, the
+        // place holds the waker of a later hold: this one is dropped too.
+        if parts.generation(Ordering::Acquire) != generation || parts.put_waker(placed).is_err() {
+            return;
+        }
+        // A full barrier between the put and the second look, as `let_go` has one between its
+        // move of the generation and its take: either its take finds this waker, or this look
+        // finds its generation.
+        parts.full_fence();
+        if parts.generation(Ordering::Acquire) == generation {
+            return;
+        }
+        match parts.take_waker() {
+            Some(found) => placed = found,
+            None => return,
+        }
+    }
 }
 
 /// Puts `waker`, of the hold of `generation`, in its place. A waker found there is of a hold let
@@ -628,12 +708,58 @@ static RING_CUT_DOWN: JournalSite = JournalSite::new(
     line!(),
 );
 
-/// What a thread that writes keeps in its local storage. Its fields drop in their order:
-/// the ring first, then the marks of the entry, which ask the next drain to give the ring
-/// back, even when the thread never wrote.
+/// What a thread that writes keeps in its local storage: its ring, and the rest of it when it was
+/// cut down and the budget has room since. Each is a ring in the order of its instants: the
+/// drain merges the two as it merges those of two threads. The thread writes into one until it is
+/// full, then goes to the other: the first record there says so (`Marks::changing_ring`), so that
+/// the drain keeps the order of two records of one instant, one in each ring.
 struct ThreadWriter {
+    /// The ring it writes into.
+    end: WritingEnd,
+    /// The other: the rest of a ring cut down, then whichever it left full.
+    more: Option<WritingEnd>,
+}
+
+/// The writing end of a ring and its entry. Its fields drop in their order: the ring first, then
+/// the marks of the entry, which ask the next drain to give the ring back, even when the
+/// thread never wrote.
+struct WritingEnd {
     ring: SpscRing<RingSlot>,
     entry: EndOfThread,
+}
+
+impl WritingEnd {
+    /// Makes a ring of `records` records, whose bytes are reserved, cut down by `missing`, and
+    /// its live entry, for the thread numbered `thread`. `None`, the bytes given back, when no
+    /// entry can be had.
+    fn of_bytes_reserved(records: u32, missing: u32, thread: u32) -> Option<Self> {
+        let capacity = NonZeroUsize::new(usize::try_from(records).unwrap_or(usize::MAX))
+            .unwrap_or(NonZeroUsize::MIN);
+        let (ring, consumer) = SpscRing::new(capacity);
+        let Some(entry) = claim_entry() else {
+            RINGS_BYTES.fetch_sub(ring_bytes(records), Ordering::Relaxed);
+            return None;
+        };
+        entry.thread.store(thread, Ordering::Relaxed);
+        entry.missing.store(missing, Ordering::Relaxed);
+        *entry.handoff.locked() = Some(consumer);
+        entry.state.store(ENTRY_LIVE, Ordering::Release);
+        Some(Self {
+            ring,
+            entry: EndOfThread(entry),
+        })
+    }
+
+    /// Marks the ring as holding the record just written. Says whether the idle loop is to be
+    /// woken.
+    #[inline]
+    fn mark_written(&self) -> bool {
+        // A read-modify-write, on a line the thread mostly holds alone: it reads the latest
+        // mark, never an old one. Marked already, the ring is the loop's to drain: nothing
+        // more. Unmarked, the record makes the ring, as the service left it, non-empty: the one
+        // branch that may wake the idle loop.
+        self.entry.0.marks.fetch_or(PENDING, Ordering::Release) & PENDING == 0 && take_idle_wake()
+    }
 }
 
 /// The entry of a thread's ring, marked when the thread ends.
@@ -644,10 +770,19 @@ impl Drop for EndOfThread {
     /// the other. The idle loop is not woken: an end says nothing to drain — the records the
     /// thread wrote woke the loop already, when they marked its ring —, and an empty journal
     /// wakes nothing at rest. The ring and its bytes come back at the next drain that finds the
-    /// ring empty, whatever wakes it (`core.md` amendment 35 point 13); a thread of a host
+    /// ring empty, whatever wakes it, or before, empty, at the birth of a ring they would cut
+    /// down (`001-socle-du-moteur-et-reglages/amendements/034-les-cinq-arrets-de-core-l7b-defaut-et-precision.md` point 13); a thread of a host
     /// stopped earlier, ending late, no longer wakes the host that runs now.
     fn drop(&mut self) {
-        self.0.marks.fetch_or(PENDING | ENDED, Ordering::Release);
+        let untaken = {
+            let mut place = self.0.more.locked();
+            // Under the lock, as the service looks at it there (`RingEntry::complete`); the lock
+            // is held for a move only, at the end of a thread.
+            self.0.marks.fetch_or(PENDING | ENDED, Ordering::Release);
+            place.take()
+        };
+        // The rest of its ring, never taken, ends with it.
+        drop(untaken);
     }
 }
 
@@ -663,7 +798,7 @@ pub(crate) fn current_ring_thread() -> Option<u32> {
         .try_with(|slot| {
             slot.try_borrow()
                 .ok()
-                .and_then(|slot| slot.as_ref().map(|writer| writer.entry.0.thread()))
+                .and_then(|slot| slot.as_ref().map(|writer| writer.end.entry.0.thread()))
         })
         .ok()
         .flatten()
@@ -683,25 +818,25 @@ impl ThreadWriter {
         };
         let least = settings::min_ring_records().min(wanted);
         let budget = settings::rings_max_bytes();
+        // Past the budget, the empty rings of ended threads come back first: their bytes cut no
+        // ring down for the life of its thread. Relaxed: a guess, the reservation counts.
+        if RINGS_BYTES
+            .load(Ordering::Relaxed)
+            .saturating_add(ring_bytes(wanted))
+            > budget
+        {
+            service::give_back_ended_rings();
+        }
         let (records, past_budget) = reserve_ring(wanted, least, budget);
-        let capacity = NonZeroUsize::new(usize::try_from(records).unwrap_or(usize::MAX))
-            .unwrap_or(NonZeroUsize::MIN);
-        let (ring, consumer) = SpscRing::new(capacity);
         let thread = NEXT_THREAD
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
                 Some(next.saturating_add(1))
             })
             .unwrap_or(u32::MAX);
-        let Some(entry) = claim_entry() else {
-            RINGS_BYTES.fetch_sub(ring_bytes(records), Ordering::Relaxed);
-            return None;
-        };
-        entry.thread.store(thread, Ordering::Relaxed);
-        *entry.handoff.locked() = Some(consumer);
-        entry.state.store(ENTRY_LIVE, Ordering::Release);
+        let missing = wanted.saturating_sub(records);
         let mut writer = Self {
-            ring,
-            entry: EndOfThread(entry),
+            end: WritingEnd::of_bytes_reserved(records, missing, thread)?,
+            more: None,
         };
         // A ring cut down says so; a ring past the budget without being cut down, its size
         // already the least, says so too. A new ring holds at least one record: the note is
@@ -724,7 +859,10 @@ impl ThreadWriter {
                 marks: Marks::of(site.level()),
                 args,
             }),
-            _ => false,
+            // Unsaid, its level turned off: the ring asks for a drain all the same, which gives
+            // back the rings of ended threads and makes this one whole.
+            Some(_) => writer.end.mark_written(),
+            None => false,
         };
         Some((writer, wake))
     }
@@ -733,24 +871,45 @@ impl ThreadWriter {
     /// loop is to be woken.
     #[inline]
     fn push(&mut self, record: WriterRecord) -> bool {
-        let entry = self.entry.0;
-        match self.ring.push(CacheAligned(record)) {
-            Ok(()) => {
-                // A read-modify-write, on a line the thread mostly holds alone: it reads the
-                // latest mark, never an old one. Marked already, the ring is the loop's to
-                // drain: nothing more. Unmarked, the record makes the ring, as the service left
-                // it, non-empty: the one branch that may wake the idle loop.
-                if entry.marks.fetch_or(PENDING, Ordering::Release) & PENDING != 0 {
-                    return false;
-                }
-                take_idle_wake()
-            }
-            Err(record) => {
-                entry.lost[record.site.level().rank()].fetch_add(1, Ordering::Relaxed);
-                false
-            }
+        match self.end.ring.push(CacheAligned(record)) {
+            Ok(()) => self.end.mark_written(),
+            Err(record) => self.push_past_full(record),
         }
     }
+
+    /// The ring full: goes to the other, when it was cut down and the service made its rest since,
+    /// and publishes `record` there, or counts it lost. Neither makes a ring nor waits. Says
+    /// whether the idle loop is to be woken.
+    #[cold]
+    fn push_past_full(&mut self, mut record: RingSlot) -> bool {
+        let entry = self.end.entry.0;
+        if self.more.is_none() && entry.marks.load(Ordering::Relaxed) & MORE != 0 {
+            self.more = entry.more.try_locked().and_then(|mut more| more.take());
+        }
+        if let Some(more) = &mut self.more {
+            record.marks = record.marks.changing_ring();
+            match more.ring.push(record) {
+                Ok(()) => {
+                    core::mem::swap(&mut self.end, more);
+                    return self.end.mark_written();
+                }
+                Err(back) => record = back,
+            }
+        }
+        entry.lost[record.site.level().rank()].fetch_add(1, Ordering::Relaxed);
+        false
+    }
+}
+
+/// Reserves the bytes of a ring of `records` records when the whole of it fits in `budget`. Says
+/// whether it did.
+fn reserve_whole(records: u32, budget: u64) -> bool {
+    RINGS_BYTES
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+            used.checked_add(ring_bytes(records))
+                .filter(|&total| total <= budget)
+        })
+        .is_ok()
 }
 
 /// Reserves the bytes of a ring of `wanted` records, cut down to what remains of `budget`,
@@ -891,3 +1050,71 @@ fn publish(record: WriterRecord) {
 
 #[cfg(test)]
 mod idle_wake_model;
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::test_support::TEST_WAIT_LIMIT;
+
+    use super::*;
+    use crate::test_support::{messages_after, settle};
+
+    /// Fixed (test): how far ahead the instant several records share is: a drain before it takes
+    /// none of them.
+    const AHEAD: t3dd_base::NanoDuration = t3dd_base::NanoDuration::from_millis(200);
+
+    static NUMBERED: JournalSite =
+        JournalSite::new(JournalLevel::Info, "test.two_rings", "{}", file!(), line!());
+
+    /// The two rings of one thread, two records each, hold records of one instant: they come out
+    /// in the order the thread wrote them, whichever entry each ring has, when it goes from the
+    /// first to the second and when the first has room again.
+    #[test]
+    fn records_of_one_instant_in_the_two_rings_of_a_thread_keep_their_order() {
+        let ring = |thread| {
+            RINGS_BYTES.fetch_add(ring_bytes(2), Ordering::Relaxed);
+            WritingEnd::of_bytes_reserved(2, 0, thread)
+        };
+        for rest_first in [true, false] {
+            let (one, other) = (ring(u32::MAX), ring(u32::MAX));
+            let (Some(one), Some(other)) = (one, other) else {
+                panic!("two entries are had");
+            };
+            let (end, more) = if rest_first {
+                (other, one)
+            } else {
+                (one, other)
+            };
+            let mut writer = ThreadWriter {
+                end,
+                more: Some(more),
+            };
+            let mut write = |number: u32, instant| {
+                let mut args = EncodedArgs::EMPTY;
+                args.writer().write_all(&[&number]);
+                writer.push(WriterRecord {
+                    site: &NUMBERED,
+                    instant,
+                    marks: Marks::of(JournalLevel::Info),
+                    args,
+                });
+            };
+            let before = crate::newest_sequence();
+            let now = clock().now();
+            let shared = now.saturating_add(AHEAD);
+            write(0, now);
+            write(1, shared);
+            write(2, shared);
+            // The first is taken: the ring it was in has room again.
+            settle();
+            write(3, shared);
+            let waited = std::time::Instant::now();
+            while clock().now() <= shared {
+                assert!(waited.elapsed() < TEST_WAIT_LIMIT);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            settle();
+            let (said, _) = messages_after(before, Some("test.two_rings"));
+            assert_eq!(said, ["0", "1", "2", "3"], "{rest_first}");
+        }
+    }
+}

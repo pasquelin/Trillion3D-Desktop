@@ -1,8 +1,9 @@
 //! The commands of the document of the scene, called as a terminal calls them
-//! (docs/design/editeur.md, amendment 27 point 10): open, save, save under a name, read its state,
+//! (`009-editeur`): open, save, save under a name, read its state,
 //! and the refusals of what would lose changes not saved.
 
 use super::codes;
+use crate::closing::CloseStep;
 use crate::scene_file::{SceneKeeper, SceneObject};
 use crate::session::{Host, Session};
 
@@ -225,7 +226,7 @@ fn what_would_lose_changes_not_saved_is_refused_unless_asked_to_forget_them() {
         code(&mut session, "editor.app.close", "{}"),
         Some(codes::UNSAVED)
     );
-    assert!(!session.editor.closing, "the editor stays");
+    assert!(session.editor.close.is_none(), "the editor stays");
     // Asked to forget them: done.
     assert_eq!(
         code(
@@ -265,7 +266,26 @@ fn what_would_lose_changes_not_saved_is_refused_unless_asked_to_forget_them() {
         code(&mut session, "editor.app.close", r#"{"discard": true}"#),
         None
     );
-    assert!(session.editor.closing);
+    assert!(session.editor.close.is_some());
+    // The other scene is read.
+    session.editor.scene.open_asked = None;
+    // A saving under way holds it: the close is given up, or asked again without waiting.
+    session.editor.scene.saving = 1;
+    assert_eq!(session.editor.close_step(), CloseStep::Stay);
+    assert_eq!(code(&mut session, "editor.app.cancel_close", "{}"), None);
+    assert!(session.editor.close.is_none() && session.editor.close_given_up);
+    assert_eq!(code(&mut session, "editor.entity.create", "{}"), None);
+    let unwaited = |discard: bool| format!(r#"{{"unwaited": true, "discard": {discard}}}"#);
+    assert_eq!(
+        code(&mut session, "editor.app.close", &unwaited(false)),
+        Some(codes::UNSAVED),
+        "no change is lost without a word"
+    );
+    assert_eq!(
+        code(&mut session, "editor.app.close", &unwaited(true)),
+        None
+    );
+    assert_eq!(session.editor.close_step(), CloseStep::Exit);
 }
 
 /// A dry run of each command of the document plans what its call refuses, and changes nothing.

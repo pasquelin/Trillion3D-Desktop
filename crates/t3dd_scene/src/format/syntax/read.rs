@@ -13,7 +13,9 @@ use crate::format::syntax::events::{DriveMode, Driver, Piece, PieceSink as _};
 use crate::format::syntax::position::{LineCursor, conflict_marker};
 use crate::format::syntax::scalars::write_key;
 use crate::format::syntax::tree::{LoadMode, Section, SourceTree, Span32, TableKind, ValueShape};
-use crate::format::syntax::value::{NONE, NodeKind, ROOT, ValueTree, WalkFrame, flag, to_u32};
+use crate::format::syntax::value::{
+    NONE, NodeKind, ROOT, ValueTree, WalkFrame, check_text_length, flag, to_u32,
+};
 use crate::format::syntax::write::{SHARD_COUNT_EXPECTED, is_shard_count};
 
 /// Fixed (format): the keys of the header the format reserves for a later use: kept and
@@ -88,9 +90,7 @@ impl SyntaxReader {
 
     /// Reads `text` into `out`.
     pub fn read(&mut self, text: &str, out: &mut SourceTree) -> Result<(), SceneError> {
-        if u32::try_from(text.len()).is_err() {
-            return Err(SceneError::FileTooLarge);
-        }
+        check_text_length(text.len())?;
         let mut blocks = core::mem::take(&mut self.blocks);
         cut_blocks(text, &mut blocks);
         let read = self
@@ -182,6 +182,7 @@ impl SyntaxReader {
         {
             return Err(parse_failure(text, &block, at, &mut self.lines));
         }
+        self.values.end_table();
         if let Some((at, problem)) = self.values.error() {
             return Err(SceneError::ParseFailed(
                 self.lines.spot(text, at as usize, None),
@@ -475,7 +476,7 @@ impl Flush<'_> {
     pub(crate) fn trailer(&mut self) -> Result<(), SceneError> {
         for child in self.values.children(ROOT) {
             let key = self.values.key(child);
-            if key == "merge_conflict" {
+            if key == crate::format::syntax::FILE_END_TABLE {
                 self.out.begin_trailer();
                 self.other_tables(child, key)?;
             }
@@ -579,14 +580,27 @@ impl Flush<'_> {
         self.copy_entry_comments(node);
     }
 
-    /// Copies the comments of the node `node` to the last entry of the tree.
+    /// Copies the comments of the node `node` to the last entry of the tree, with those of the
+    /// tables a dotted key or a header line opened under it: the entry is one value on one line,
+    /// which the first comment at the end of a line ends, the others going before it.
     fn copy_entry_comments(&mut self, node: u32) {
-        let Some(found) = self.values.node(node).copied() else {
-            return;
-        };
-        let leading = copy_comments(self.values, found.leading, self.out);
-        let trailing = copy_comment(self.values, found.trailing, self.out);
-        if let Some(entry) = self.out.entries.last_mut() {
+        let (values, out) = (self.values, &mut *self.out);
+        let first = to_u32(out.comments.len());
+        let mut ends_line = NONE;
+        values.each_opened(node, &mut Vec::new(), &mut |id| {
+            let Some(found) = values.node(id) else {
+                return;
+            };
+            copy_comments(values, found.leading, out);
+            if ends_line == NONE {
+                ends_line = found.trailing;
+            } else {
+                copy_comment(values, found.trailing, out);
+            }
+        });
+        let leading = (first, to_u32(out.comments.len()));
+        let trailing = copy_comment(values, ends_line, out);
+        if let Some(entry) = out.entries.last_mut() {
             entry.leading = leading;
             entry.trailing = trailing;
         }

@@ -1,11 +1,11 @@
 //! The writes of the session and of the user source, at node S2, in the pass of the service
-//! batch (`docs/design/reglages.md` §3.8, §9, amendment 16, points 5, 7 and 9): a write is
+//! batch (`docs/design/reglages.md` §3.8, §9, `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`, points 5, 7 and 9): a write is
 //! validated, posed and resolved, and answers at once with the state read back; the version
 //! goes out once, at the end of the pass. A dry run asks the registry the same question
 //! without posing anything (`try_write`, `try_clear`).
 //!
 //! A write of the user source marks the file of its profile to write, `setting.user_save_delay_ms`
-//! later; a replayed call marks nothing (`docs/design/frame.md`, amendment 7, point 7).
+//! later; a replayed call marks nothing (`002-boucle-d-image` A7.7).
 
 use std::collections::HashSet;
 
@@ -31,7 +31,7 @@ use crate::commands::observe::{
 use crate::commands::search::SettingsSearch;
 use crate::commands::service::SettingsService;
 use crate::decl::{DefaultRule, ReloadTarget, Source, TakesEffect};
-use crate::fact::{FactSet, FactView};
+use crate::fact::FactSet;
 use crate::file::read_command_line;
 use crate::index::{Lookup, SettingKey};
 use crate::registry::SettingsRegistry;
@@ -86,7 +86,7 @@ pub(crate) fn written(
         Some(DefaultRule::Derived { reads, .. }) => derived_reads_of(reads),
         _ => Vec::new(),
     };
-    // What the other settings of its set do to the value read back (amendment 45).
+    // What the other settings of its set do to the value read back (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`).
     let outweighing = ctx.map_or_else(Outweighing::default, |ctx| {
         registry.outweighing(key, ctx, &outcome.value)
     });
@@ -131,7 +131,7 @@ pub(crate) fn written(
 
 /// The typed warnings of a write (`docs/design/reglages.md` §3.8), `state` the state it reads
 /// back: masked by a stronger position or by another setting of its set, and acting in place
-/// of another (amendment 45).
+/// of another (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`).
 pub(crate) fn warnings_of(
     outcome: &WriteOutcome,
     state: &SettingState,
@@ -241,7 +241,7 @@ enum Left {
 }
 
 /// What the plan of a write of `given` in the file of the author `source` says of the values it
-/// leaves (`docs/design/reglages.md` §3.8, amendments 45 and 52), nothing posed, in the order of
+/// leaves (`docs/design/reglages.md` §3.8, `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md` and `001-socle-du-moteur-et-reglages/230-reglages-decision-052-validation.md`), nothing posed, in the order of
 /// the call: each masked by a stronger position than the file, or else outweighed by another
 /// setting of its set, or outweighing one, the values written judged together, each set posed
 /// once. A setting named twice is written once, with its last value: only that one is said.
@@ -527,7 +527,7 @@ pub(crate) fn mark_plan(
 
 /// What the plan of a write says of the settings marked `admin` it touches, `covered` (never
 /// empty), read on the catalogue, the search and, when one is given, the registry
-/// (`docs/design/reglages.md`, amendment 52, point 4): their names and what each decides, then,
+/// (`001-socle-du-moteur-et-reglages/230-reglages-decision-052-validation.md`, point 4): their names and what each decides, then,
 /// with the registry, the value of each before and after `change`. `facts`: those after a change
 /// of the facts.
 pub(crate) fn marked_plan(
@@ -714,7 +714,7 @@ fn written_in_file(
     }
     match entry {
         EntryValue::Value(value) => Some(value),
-        EntryValue::Auto => rule_value(registry, key, registry.facts()),
+        EntryValue::Auto => registry.auto_on_facts(key, registry.facts()),
     }
 }
 
@@ -745,19 +745,7 @@ fn ruled(
     ) {
         return None;
     }
-    rule_value(registry, key, facts?)
-}
-
-/// What the rule of the derived default of `key` gives on `facts`; none for another default.
-fn rule_value(
-    registry: &SettingsRegistry,
-    key: SettingKey,
-    facts: &FactSet,
-) -> Option<SettingValue> {
-    let DefaultRule::Derived { rule, reads } = registry.info(key)?.decl.default else {
-        return None;
-    };
-    Some(rule(&FactView::of_facts(facts, reads)))
+    registry.auto_on_facts(key, facts?)
 }
 
 /// The clears `args` asks of `source`, in order: one per name, or the prefix, or all. A name
@@ -846,7 +834,7 @@ pub(crate) fn clear_one(
 
 /// The clears of `args` in `source`, in the pass, and the values that show again: all or
 /// nothing, every clear checked by the registry before one is posed (`docs/design/reglages.md`,
-/// amendment 18, point 5).
+/// `001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`, point 5).
 pub(crate) fn clear(
     service: &mut SettingsService,
     call: InvocationId,
@@ -856,7 +844,7 @@ pub(crate) fn clear(
     let requests = clear_requests(service.registry(), args, source)?;
     try_clears(service.registry(), &requests, |_, _| {})?;
     // The settings the clear removes an entry of, read before it: what it says is said of them
-    // alone (`docs/design/reglages.md`, amendment 45). Each request names each key once; two
+    // alone (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`). Each request names each key once; two
     // requests may meet (a name and its former name), found by a set, never by a walk.
     let mut cleared: Vec<(SettingKey, crate::Address)> = Vec::new();
     let mut seen: HashSet<(SettingKey, crate::Address)> = HashSet::new();

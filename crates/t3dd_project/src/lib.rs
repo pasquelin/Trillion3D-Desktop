@@ -72,7 +72,7 @@ pub use vcs::{
 };
 pub use writer::ProjectWriter;
 // The settings `project.*`, declared once in the crate a host that is not the tool links too
-// (docs/design/core.md, amendment 73): their paths here do not change.
+// (`001-socle-du-moteur-et-reglages/amendements/071-les-reglages-project-declares-dans-une-crate-qu-un-hote-lie.md`): their paths here do not change.
 pub use t3dd_project_settings::{
     BuildMarkSettings, CargoSettings, CreateSettings, PresenceSettings, RustcSettings,
     SETTING_SETS, VcsSettings,

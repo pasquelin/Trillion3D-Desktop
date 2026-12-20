@@ -929,7 +929,7 @@ fn file_value_refused_by_its_set_check() {
 fn profile_value_refused_by_its_set_check() {
     // The free profile `bench` asks a release past the slowdown: off, it gives nothing and
     // nothing is judged; turned on by the session, the choice is the cause and is refused
-    // (`docs/design/reglages.md`, amendment 19, point 47 (a), (b)): the write answers the
+    // (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 47 (a), (b)): the write answers the
     // refusal, which names the selector, its profile, the settings in cause and why; the
     // selector stays off, and the value stays in its profile.
     let probe = names();
@@ -1422,4 +1422,69 @@ fn an_argument_for_an_output_beyond_the_device_fails_the_freeze() {
         matches!(refusal, t3dd_settings::Refusal::BeyondDeviceLimit { .. }),
         "{refusal:?}"
     );
+}
+
+#[test]
+fn a_second_file_of_the_project_is_set_aside_with_a_note() {
+    let probe = names();
+    let first = file(
+        &probe,
+        FileLayer::Project,
+        "settings/a.toml",
+        &[("shadow.softness", SettingValue::Float(0.25))],
+    );
+    let second = file(
+        &probe,
+        FileLayer::Project,
+        "settings/b.toml",
+        &[("shadow.softness", SettingValue::Float(0.75))],
+    );
+    let mut builder = builder(HostProfile::Development);
+    // Added in the reverse order: the order of the paths decides, not the order of the calls.
+    builder.add_source_file(second);
+    builder.add_source_file(first);
+    let (registry, report) = frozen(builder);
+    assert_eq!(
+        value(&registry, "shadow.softness"),
+        SettingValue::Float(0.25)
+    );
+    let set_aside: Vec<&Note> = report
+        .notes
+        .iter()
+        .filter(|note| note.code == codes::FILE_INVALID)
+        .collect();
+    assert_eq!(set_aside.len(), 1, "{:?}", report.notes);
+    assert!(set_aside[0].message.contains("settings/b.toml"));
+}
+
+#[test]
+fn a_limit_given_twice_in_one_file_is_an_error_and_the_first_holds() {
+    let probe = names();
+    let mut platform = ParsedSettingsFile::new(file_origin(
+        FileLayer::Platform(name_key("handheld")),
+        "settings/platforms/handheld.toml",
+    ));
+    let cascades = key(&probe, "shadow.cascades");
+    platform.limits = vec![
+        FileLimit {
+            key: cascades,
+            min: None,
+            max: Some(SettingValue::Unsigned(3)),
+            at: position(6),
+        },
+        FileLimit {
+            key: cascades,
+            min: None,
+            max: Some(SettingValue::Unsigned(1)),
+            at: position(7),
+        },
+    ];
+    let prepared = prepared(platform);
+    assert_eq!(prepared.snapshot.limits.len(), 1);
+    assert_eq!(
+        prepared.snapshot.limits[0].max,
+        Some(SettingValue::Unsigned(3))
+    );
+    assert_eq!(prepared.errors.len(), 1, "{:?}", prepared.errors);
+    assert_eq!(prepared.errors[0].code, codes::FILE_INVALID);
 }

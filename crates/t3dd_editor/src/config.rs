@@ -97,7 +97,7 @@ const FALLBACK: PageId = PageId::Debug;
 
 /// Fixed (format): the category the bounds of the caches of the text declare
 /// (`t3dd_controls::settings::TextValues`): their lines go to a section of their own, « Text
-/// memory », not among the sizes and the families (docs/design/editeur.md, amendment 2, point 2).
+/// memory », not among the sizes and the families (`009-editeur`).
 const TEXT_MEMORY: &str = "text_memory";
 
 /// Fixed (structure): the choices of a setting the engine does not have yet, each written with
@@ -141,7 +141,7 @@ fn named_page(domain: &str, category: Option<&str>) -> Option<PageId> {
 
 /// The page that ranges the settings of the domain `domain` of the engine (the first word of their
 /// names): the page a test scene of the calibrator opens on the settings it judges
-/// (docs/design/mires.md, amendment 1, A1.2 G); the fallback page for a domain no page names.
+/// (`011-affichage-a-l-ecran-et-latence`, A1.2 G); the fallback page for a domain no page names.
 pub(crate) fn domain_page(domain: &str) -> PageId {
     named_page(domain, None).unwrap_or(FALLBACK)
 }
@@ -530,8 +530,8 @@ pub(crate) enum SettingsAsk {
     /// The technical name of a line put on the clipboard of the system, for a terminal (§3.5):
     /// the editor's own, asked of no host.
     CopyName(String),
-    /// The module of a line switched: reloaded, for a value that waits for it (`module.disable`,
-    /// then `module.enable`), or turned on (`module.enable`).
+    /// The module of a line switched: reloaded with those that require it, for a value that waits
+    /// for it (`module.disable`, then `module.enable` of each), or turned on (`module.enable`).
     Module(String, StateAct),
     /// What a dry run foresaw of a value that waited for Apply, forgotten with it: of a line, or
     /// of every line (Cancel).
@@ -1427,7 +1427,7 @@ impl Config {
                     };
                     (Control::Number(NumberField::new(0.0), spec), false)
                 }
-                Some(LineKind::Text) => (
+                Some(LineKind::Text | LineKind::WideWhole { .. }) => (
                     Control::Text(TextField::new(FieldKind::Text, "", TEXT_BYTES)),
                     false,
                 ),
@@ -5382,7 +5382,7 @@ mod tests {
         let open = |page, session: &Session| window(session, (&text, &look), page);
         // Every page served by a host has the targets, under the bar of the window, at the end of
         // the line of the title of the page, which gives way to them; Global only once the host has
-        // its source (reglages.md amendment 26).
+        // its source (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`).
         let mut world = open(PageId::World, &session);
         let layout = world.layout;
         let Some(rects) = layout.targets else {
@@ -5562,7 +5562,7 @@ mod tests {
     }
 
     /// A line of example writes its unit in its field, and its button that puts the default back
-    /// says the default its line declares (editeur.md amendment 18): its explanation writes
+    /// says the default its line declares (`009-editeur`): its explanation writes
     /// neither. Fault caught: a default or a unit written by hand in the words of a line (« 0,02 m
     /// by default » where the line's default is 0,005), false as soon as its declaration moves.
     #[test]
@@ -6237,7 +6237,7 @@ mod tests {
     /// A setting the editor does not read (the GPU, the input, MCP: inscribed for their declarations
     /// alone) is greyed and says why, its button that puts the default back kept; the settings the
     /// editor reads (the text of the controls, the editor's) are not, nor do those of the link,
-    /// whose entry point the editor opens on them (`core.md` amendment 110), say they change nothing.
+    /// whose entry point the editor opens on them (`001-socle-du-moteur-et-reglages/amendements/108-le-programme-lit-et-suit-les-reglages-d-un-module.md`), say they change nothing.
     #[test]
     fn a_setting_the_editor_does_not_read_is_greyed_and_says_why() {
         let (_host, session, _on) = opened();
@@ -8068,7 +8068,7 @@ mod tests {
                 (Some(LineKind::Bool), Control::Toggle(..))
                 | (Some(LineKind::Choice), Control::Choice(..))
                 | (Some(LineKind::Whole { .. }), Control::Number(..) | Control::SliderField(..))
-                | (Some(LineKind::Text), Control::Text(_))
+                | (Some(LineKind::Text | LineKind::WideWhole { .. }), Control::Text(_))
                 | (Some(LineKind::Other), Control::Readout(_)) => true,
                 (Some(LineKind::Decimal), Control::SliderField(..)) => bounded,
                 (Some(LineKind::Decimal), Control::Number(..)) => !bounded,

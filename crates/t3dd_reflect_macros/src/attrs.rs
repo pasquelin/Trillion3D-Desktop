@@ -23,12 +23,12 @@ pub(crate) enum Bound {
     /// A finite float, its sign applied.
     Float(f64),
     /// The path of a constant of a number type, a minus sign before it or not: checked at
-    /// compile time, where its value is known (ecs.md amendment 19).
+    /// compile time, where its value is known (`004-monde-entites-et-composants` 19.1).
     Named { path: syn::Path, negative: bool },
 }
 
 /// A bound of `length(a..=b)`, as written: a whole number, or the path of a constant `u32`,
-/// checked at compile time (ecs.md amendment 19).
+/// checked at compile time (`004-monde-entites-et-composants` 19.1).
 #[derive(Clone)]
 pub(crate) enum LengthBound {
     /// A whole number.

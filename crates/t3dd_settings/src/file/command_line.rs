@@ -129,7 +129,7 @@ pub fn read_command_line(
     own: &RegistrySettings,
 ) -> CommandLineRead {
     let mut read = CommandLineRead::default();
-    let mut values = ValueReader::new(index);
+    let mut values = ValueReader::of_many(index, own);
     let mut at = 0;
     while at < arguments.len() {
         let rank = t3dd_base::saturated_u32(at);
@@ -351,7 +351,7 @@ pub(crate) fn read_fact(
 }
 
 /// The text of `value` that `read_fact` reads back to the same value, after `--fact name=`
-/// (`docs/design/reglages.md`, amendment 19, points 55 (b) and 56 (d)): `null` for a fact
+/// (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 55 (b) and 56 (d)): `null` for a fact
 /// absent, as it is read; a boolean, a count, a real that reads back as a real, a text quoted
 /// in JSON (a text that looks like a number stays a text); the levels of cores, an array of
 /// objects with every key of a level. A real that is no number (infinite, not a number) has
@@ -361,7 +361,11 @@ pub(crate) fn fact_text(value: &FactValue) -> String {
     match value {
         FactValue::Absent => json_value(&Plain::Null, &mut out),
         FactValue::Bool(value) => json_value(&Plain::Bool(*value), &mut out),
-        FactValue::Unsigned(value) => json_value(&Plain::Unsigned(*value), &mut out),
+        // Always a number, as `read_fact` reads a count: never the text a file of the player
+        // gives an integer past 2⁵³, which would read back as a text.
+        FactValue::Unsigned(value) => {
+            let _ = write!(out, "{value}");
+        }
         FactValue::Float(value) if value.is_finite() => {
             json_value(&Plain::Float(*value, FLOAT_64_BITS), &mut out);
         }
@@ -400,7 +404,7 @@ pub(crate) fn fact_text(value: &FactValue) -> String {
                     out.push_str(", ");
                     json_string(key, &mut out);
                     out.push_str(": ");
-                    json_value(&Plain::Unsigned(number), &mut out);
+                    let _ = write!(out, "{number}");
                 }
                 out.push('}');
             }
@@ -445,7 +449,7 @@ fn read_levels(text: &str) -> Result<FactValue, String> {
 /// array, not a slice: the reading of a level takes it apart, one name per key, so that a key
 /// added here is a key the reading reads (point 29). The last, `frame_workers`, the frame
 /// workers the scheduler puts on the level, is the one key that may be left out: it reads as 0
-/// (docs/design/reglages.md amendment 38 point 1, docs/design/ecs.md amendment 52 point 8), and
+/// (`001-socle-du-moteur-et-reglages/217-reglages-decision-038-les-workers-de-frame-de-chaque-niveau-de-curs.md` point 1, `004-monde-entites-et-composants` 52.8), and
 /// a fact written before it stays valid; written, it is at most `max`.
 const LEVEL_KEY_NAMES: [&str; 7] = [
     "name",
@@ -468,7 +472,7 @@ fn level_keys_text() -> String {
 }
 
 /// The level of the object at `index` of `document`, each key once, none other; the key and
-/// its fault otherwise (`docs/design/reglages.md`, amendment 19, point 42 (b)).
+/// its fault otherwise (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 42 (b)).
 fn read_level(document: &JsonDocument, index: usize) -> Result<CpuLevel, String> {
     if document.tokens.get(index).map(|token| token.kind) != Some(JsonKind::Object) {
         return Err(format!("a level is an object with {}", level_keys_text()));
@@ -775,5 +779,19 @@ mod tests {
                 "{given}"
             );
         }
+    }
+
+    /// A count past ±2⁵³, which no fact read holds, is written as the number it is, and refused
+    /// by name when it is given back. Fault seen failing: written quoted, as in a file of the
+    /// player, it read back as a text, without a word.
+    #[test]
+    fn a_count_past_the_exact_floats_is_refused_when_given_back() {
+        let written = fact_text(&FactValue::Unsigned(u64::MAX));
+        assert_eq!(written, u64::MAX.to_string());
+        let given = format!("{}={written}", fact_names::CPU_ALLOWED_UNITS);
+        assert!(
+            matches!(read_fact(&given, 0), Err(refused) if refused.code == codes::OUT_OF_RANGE),
+            "{given}"
+        );
     }
 }

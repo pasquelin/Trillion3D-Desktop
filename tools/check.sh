@@ -18,7 +18,7 @@
 #   - `profiler-capture` runs only when named, never in the CI: it needs the capture tools
 #     of Tracy, which the tooling does not install;
 #   - `frame-realtime` runs only when named, never in the CI: the tests of the conductor
-#     that bound a duration of real time, played on a machine at rest (frame.md amendment 9,
+#     that bound a duration of real time, played on a machine at rest (`002-boucle-d-image` A9,
 #     point 34); a loaded machine would fail them for no fault of the code;
 #   - `gpu-metal` runs only when named, never in the CI: the conformance suite and the tests on
 #     the card of the realization of Metal, under the validation of Metal (`MTL_DEBUG_LAYER=1`,
@@ -204,7 +204,7 @@ profiling_full() {
 
 # Lints, then tests, the settings as a shipped game builds them: without their default
 # features, so without the files of the author; then their graph without options holds neither
-# toml_edit nor toml_parser (reglages.md, amendment 19, point 25). The other steps build every crate with its
+# toml_edit nor toml_parser (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 25). The other steps build every crate with its
 # default features or with all of them: the code and the tests written for that build
 # (`#[cfg(not(feature = "author-files"))]`) would never be checked.
 settings_no_default() {
@@ -267,7 +267,7 @@ profiler_capture() {
 }
 
 # The tests of the conductor (lot frame-L2) that bound a duration of real time: the timing of
-# the steps and of the waits on a machine at rest (frame.md amendment 9, point 34). The logic
+# the steps and of the waits on a machine at rest (`002-boucle-d-image` A9.34). The logic
 # of the conductor is proven in simulated time by the ordinary tests (`l2_cases::simulated`);
 # the master leaving its newest slot when its images come back late (point 30) and the timing
 # of the waiters, only here.
@@ -585,7 +585,7 @@ step() {
         test-optimized)
             # The tests of every crate built in an optimised build with the debug assertions,
             # behind which the test aids sit (`[profile.test-optimized]` of Cargo.toml): the
-            # build `cargo test --profile test-optimized` runs (core.md amendment 69 point 9 (a)).
+            # build `cargo test --profile test-optimized` runs (`001-socle-du-moteur-et-reglages/amendements/067-les-aides-d-essai-du-socle-de-la-facade-et-de-l-hote.md` point 9 (a)).
             description="the tests of the workspace compile in the optimised profile with the debug assertions (test-optimized)"
             set -- cargo check --workspace --tests --profile test-optimized ;;
         build-time-tool)

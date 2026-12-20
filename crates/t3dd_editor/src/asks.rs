@@ -91,7 +91,7 @@ fn acts(answer: &MessageDialogResult, confirm: &str) -> bool {
 }
 
 /// What the person answers to the question asked before a scene with changes not saved closes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Keep {
     /// Save it, then close.
     Save,

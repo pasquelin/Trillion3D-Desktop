@@ -1585,6 +1585,168 @@ fn refused_set_says_only_its_refusals() -> Result<(), String> {
 }
 
 #[test]
+fn a_helper_of_a_derivation_is_no_mark() -> Result<(), String> {
+    // A parser of command lines derived on a type of the set reads its own `#[command(…)]`.
+    let code = written(
+        quote!(module = "demo"),
+        quote! {
+            mod commands {
+                #[derive(Parser)]
+                #[command(version, about)]
+                pub struct Cli {
+                    #[command(subcommand)]
+                    pub verb: Verb,
+                }
+            }
+        },
+    )?;
+    holds(&code, "# [command (version , about)] pub struct Cli")?;
+    // Posed by a condition, the same.
+    let code = written(
+        quote!(module = "demo"),
+        quote! {
+            mod commands {
+                #[derive(Parser)]
+                #[cfg_attr(feature = "cli", command(version))]
+                pub struct Cli;
+            }
+        },
+    )?;
+    holds(
+        &code,
+        "# [cfg_attr (feature = \"cli\" , command (version))]",
+    )?;
+    // Written with its path, it is a mark, on any type, and refused there.
+    let text = refused(
+        quote!(module = "demo"),
+        quote! {
+            mod commands {
+                #[derive(Parser)]
+                #[t3dd_command::command(name = "demo.sim.step")]
+                pub struct Cli;
+            }
+        },
+    )?;
+    holds(&text, "`#[command]` marks a function of the set")?;
+    Ok(())
+}
+
+#[test]
+fn a_helper_posed_with_its_derivation_is_no_mark() -> Result<(), String> {
+    // The derivation and its helper under one condition, in one attribute, in two, or nested.
+    for attributes in [
+        quote!(#[cfg_attr(feature = "cli", derive(Parser), command(version))]),
+        quote! {
+            #[cfg_attr(feature = "cli", derive(Parser))]
+            #[cfg_attr(feature = "cli", command(version))]
+        },
+        quote! {
+            #[cfg_attr(feature = "cli", derive(Parser), cfg_attr(unix, command(version)))]
+        },
+    ] {
+        written(
+            quote!(module = "demo"),
+            quote!(mod commands { #attributes pub struct Cli; }),
+        )?;
+    }
+    // Without the derivation wherever the helper stands, it is a mark, and refused.
+    for (item, rule) in [
+        (
+            quote!(
+                #[cfg_attr(feature = "cli", command(version))]
+                pub struct Cli;
+            ),
+            "is not posed by `#[cfg_attr(…)]`",
+        ),
+        (
+            quote! {
+                #[cfg_attr(feature = "cli", derive(Parser))]
+                #[cfg_attr(unix, command(version))]
+                pub struct Cli;
+            },
+            "is not posed by `#[cfg_attr(…)]`",
+        ),
+        (
+            quote! {
+                #[cfg_attr(feature = "cli", derive(Parser))]
+                #[command(version)]
+                pub struct Cli;
+            },
+            "`#[command]` marks a function of the set",
+        ),
+        (
+            quote! {
+                #[cfg_attr(feature = "cli", derive(Parser), t3dd_command::command(name = "demo.a.b"))]
+                pub struct Cli;
+            },
+            "is not posed by `#[cfg_attr(…)]`",
+        ),
+        (
+            quote! {
+                #[cfg_attr(feature = "cli", derive(Parser), command(version))]
+                pub trait Cli {}
+            },
+            "is not posed by `#[cfg_attr(…)]`",
+        ),
+    ] {
+        let text = refused(quote!(module = "demo"), quote!(mod commands { #item }))?;
+        holds(&text, rule)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_condition_that_poses_a_mark_after_a_condition_is_refused() -> Result<(), String> {
+    let text = refused(
+        quote!(module = "demo"),
+        quote! {
+            mod commands {
+                #[cfg_attr(test, cfg(test), command(name = "demo.sim.step"))]
+                fn step(args: &StepArgs, ctx: &mut ControlCtx<'_>) -> Result<StepDone, CommandError> {
+                    Ok(StepDone::default())
+                }
+            }
+        },
+    )?;
+    holds(&text, "is not posed by `#[cfg_attr(…)]`")?;
+    Ok(())
+}
+
+#[test]
+fn a_mark_on_any_item_of_a_set_names_the_rule_of_the_set() -> Result<(), String> {
+    for item in [
+        quote! {
+            #[command(name = "demo.sim.step")]
+            pub trait Step {}
+        },
+        quote! {
+            #[command(name = "demo.sim.step")]
+            pub trait Both = Step;
+        },
+        quote! {
+            #[command(name = "demo.sim.step")]
+            pub union Step { a: u32 }
+        },
+        quote! {
+            #[plan]
+            step_macro! {}
+        },
+        quote! {
+            #[command(name = "demo.sim.step")]
+            extern crate alloc;
+        },
+        quote! {
+            #[command(name = "demo.sim.step")]
+            extern "C" {}
+        },
+    ] {
+        let text = refused(quote!(module = "demo"), quote!(mod commands { #item }))?;
+        assert!(text.contains("marks a function of the set"), "{text}");
+    }
+    Ok(())
+}
+
+#[test]
 fn marks_stand_on_their_items() -> Result<(), String> {
     for (item, rule) in [
         (
@@ -1924,6 +2086,17 @@ fn command_types_pose_the_reflection_only() -> Result<(), String> {
                 }
             ),
             "the arguments of a command: a structure or an enumeration",
+        ),
+        (
+            Role::Args,
+            TokenStream::new(),
+            quote! {
+                #[reflect(crate = "::elsewhere", name = "demo.step_args", default)]
+                #[derive(Default)]
+                pub struct Elsewhere { pub a: u32 }
+            },
+            "`#[command_args]` names the reflection through `t3dd_command` itself, so that the \
+             crate of `Elsewhere` depends on it alone: remove `crate = …`",
         ),
         (
             Role::Args,
@@ -2548,4 +2721,60 @@ fn a_set_that_gathers_its_markers_without_a_command_is_refused() -> Result<(), S
             "a set with `markers` and no command is written: {code}"
         )),
     }
+}
+
+#[test]
+fn a_description_of_several_lines_in_one_attribute_has_its_paragraphs() -> Result<(), String> {
+    use crate::attrs::Description;
+    use syn::parse::Parser;
+    let cases = [
+        "/** Steps the simulation.\n *\n * Once per image. */",
+        "/**\n    Steps the simulation.\n\n    Once per image.\n*/",
+        "#[doc = \"Steps the simulation.\\n\\nOnce per image.\"]",
+        "/// Steps the simulation.\n///\n/// Once per image.",
+    ];
+    for written in cases {
+        let attrs = syn::Attribute::parse_outer
+            .parse_str(written)
+            .map_err(|error| format!("{written}: {error}"))?;
+        let description = Description::read(&attrs).ok_or(written)?;
+        assert_eq!(description.summary, "Steps the simulation.", "{written}");
+        assert_eq!(description.details, "Once per image.", "{written}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_plan_of_other_arguments_is_refused_in_words() -> Result<(), String> {
+    let code = written(
+        module(),
+        quote! {
+            mod commands {
+                /// Advance.
+                #[command(name = "demo.sim.step", effect = control, example(args = "{}"))]
+                fn step(args: &StepArgs, ctx: &mut ControlCtx<'_>) -> Result<StepDone, CommandError> {
+                    Ok(StepDone::default())
+                }
+
+                /// What it would change.
+                #[plan]
+                fn step_plan(args: &OtherArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+                    Ok(Plan::default())
+                }
+            }
+        },
+    )?;
+    // The compiler checks the rule: the plan's type against the command's, in words.
+    holds(
+        &code,
+        "the plan `step_plan` takes the arguments `{Self}`, its command `demo.sim.step` takes \
+         `{A}`: a plan reads the arguments of its command",
+    )?;
+    holds(
+        &code,
+        "__t3dd_same_arguments :: < OtherArgs , StepArgs > ()",
+    )?;
+    // The plan's arguments are downcast to its own type: no bare mismatch beside the rule.
+    holds(&code, "value_as :: < OtherArgs > (args) else")?;
+    Ok(())
 }

@@ -1,5 +1,5 @@
 //! The source for all the projects of the person (shown « Global », `all_projects`) in the
-//! registry (`docs/design/reglages.md`, amendment 26, points 2, 3, 5, 7 and 12): the seventh
+//! registry (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, points 2, 3, 5, 7 and 12): the seventh
 //! source, under the project and over the default, its values then the profiles it chooses;
 //! refused at the freeze and at a swap by a host that is not of development; never admitted by
 //! a setting of the simulation, of the registry or of the tooling.
@@ -407,7 +407,7 @@ fn the_default_rule_admits_all_projects_where_project_is() {
 
 /// The settings of the registry itself and those of the tooling never admit the file for all
 /// the projects, those that admit the project included: the cap of every list stays of the
-/// project alone (amendment 25), and the schema does not publish it for them. Fault seen
+/// project alone (`001-socle-du-moteur-et-reglages/204-reglages-decision-025-ecs-reflect-no-default-grants-0.md`), and the schema does not publish it for them. Fault seen
 /// failing: the rule of the derivation touching them.
 #[test]
 fn the_registry_and_tooling_settings_never_admit_all_projects() {

@@ -1,5 +1,5 @@
 //! A variant without fields named by a text is read whole (docs/design/ecs.md §3.14,
-//! amendment 33): made from its rank (`ChosenVariant`) in a list, a list that lends no item
+//! `004-monde-entites-et-composants` 33.1): made from its rank (`ChosenVariant`) in a list, a list that lends no item
 //! included, and in an empty optional value, without a starting value. A variant that cannot be
 //! selected is refused, the value left as it was. The enumerations here are derived, but the one
 //! that refuses its variants, written by hand like the list that lends nothing.
@@ -375,7 +375,7 @@ fn a_variant_that_cannot_be_selected_is_refused_and_the_value_stays() {
     // From a variant with data: the copy made to put it back, the change refused, is kept for
     // the next value of its type, which then makes none; the value stays as it was.
     let mut latch = Latch::Shut { bolt: 2.0 };
-    let mut stacks = ReaderStacks::new();
+    let mut stacks = ReaderStacks::keeping_at_most(usize::MAX);
     let mut refusals = Vec::new();
     let mut read_again = |latch: &mut Latch, refusals: &mut Vec<ReflectError>| {
         let mut reader =

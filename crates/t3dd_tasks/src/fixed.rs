@@ -65,8 +65,37 @@ pub(crate) enum PooledTask {
     Boxed(BoxedBody),
 }
 
-/// A generation that no task has: the mark of a slot nobody cancelled.
-const NOT_CANCELLED: u64 = u64::MAX;
+/// Fixed (structure): the mark of a slot nobody cancelled; a cancel writes the generation
+/// cancelled, plus one.
+const NOT_CANCELLED: u64 = 0;
+
+/// Fixed (structure): the bits of the mark of a waiter that hold the participant, plus one; the
+/// bits above hold the low bits of the generation waited for.
+const WAITER_PARTICIPANT_BITS: u32 = 32;
+
+/// The low bits of a mark of a waiter: its participant, plus one.
+const WAITER_PARTICIPANT_MASK: u64 = (1_u64 << WAITER_PARTICIPANT_BITS) - 1;
+
+/// The mark a participant writes to wait for the task of `generation`: its generation tells a
+/// mark left by a waiter of an older task of the slot from the mark of a true waiter.
+#[inline]
+fn waiter_mark(generation: u64, participant: usize) -> u64 {
+    let participant = u64::from(u32::try_from(participant).unwrap_or(u32::MAX - 1)) + 1;
+    (generation << WAITER_PARTICIPANT_BITS) | participant
+}
+
+/// Whether the mark `mark` waits for the task of `generation`.
+#[inline]
+fn waits_for(mark: u64, generation: u64) -> bool {
+    mark >> WAITER_PARTICIPANT_BITS == generation & WAITER_PARTICIPANT_MASK
+}
+
+/// The participant a mark names, if the mark names one.
+#[inline]
+fn waiter_participant(mark: u64) -> Option<usize> {
+    let participant = mark & WAITER_PARTICIPANT_MASK;
+    usize::try_from(participant.checked_sub(1)?).ok()
+}
 
 /// What a slot of fixed payload holds.
 type FixedTask = (&'static TaskKind, TaskPayload);
@@ -77,9 +106,10 @@ struct PoolSlot {
     fixed: AtomicRefCell<Option<FixedTask>>,
     /// Moved by each task that finishes: a handle of an older generation reads finished.
     generation: AtomicU64,
-    /// The generation of the task cancelled, `NOT_CANCELLED` otherwise.
+    /// The highest generation cancelled, plus one; `NOT_CANCELLED` when none. It only grows: a
+    /// stale handle never takes back the cancel of a later task of the slot.
     cancelled: AtomicU64,
-    /// The participant that waits for the task, plus one; 0 when none.
+    /// The mark of the participant that waits for the task (`waiter_mark`); 0 when none.
     waiter: AtomicU64,
     /// The generation of the last task of this slot that panicked, plus one; 0 when none. It
     /// only grows, written on the way of a panic only, before the generation moves; held in
@@ -195,11 +225,14 @@ impl TaskPool {
                 let Some(slot) = self.free_fixed.pop() else {
                     return Err(PooledTask::Fixed { kind, payload });
                 };
-                // A free slot is held by nobody: its cell is never borrowed.
-                if let Some(place) = self.place(slot)
-                    && let Ok(mut cell) = place.fixed.try_borrow_mut()
-                {
-                    *cell = Some((kind, payload));
+                // A free slot is held by nobody: its cell is never borrowed. Were it, the task
+                // would be lost: the slot goes back and the task with it.
+                match self.place(slot).map(|place| place.fixed.try_borrow_mut()) {
+                    Some(Ok(mut cell)) => *cell = Some((kind, payload)),
+                    _ => {
+                        let _ = self.free_fixed.push(slot);
+                        return Err(PooledTask::Fixed { kind, payload });
+                    }
                 }
                 slot
             }
@@ -238,7 +271,7 @@ impl TaskPool {
     #[inline]
     pub(crate) fn finish(&self, slot: u32) -> Option<usize> {
         let place = self.place(slot)?;
-        place.generation.fetch_add(1, Ordering::SeqCst);
+        let ended = place.generation.fetch_add(1, Ordering::SeqCst);
         let waiter = place.waiter.swap(0, Ordering::SeqCst);
         // The slot came out of its free list: there is room for it.
         let _ = if self.boxed(slot).is_some() {
@@ -246,7 +279,11 @@ impl TaskPool {
         } else {
             self.free_fixed.push(slot)
         };
-        usize::try_from(waiter.checked_sub(1)?).ok()
+        // A mark left by a waiter of an older task waits for nothing here.
+        if !waits_for(waiter, ended) {
+            return None;
+        }
+        waiter_participant(waiter)
     }
 
     /// The task of `slot`, running, panicked: its generation, plus one, is written before
@@ -284,10 +321,13 @@ impl TaskPool {
             .is_none_or(|place| place.generation.load(Ordering::SeqCst) != posted.generation)
     }
 
-    /// Marks `posted` cancelled: it reads so, if it has not finished.
+    /// Marks `posted` cancelled: it reads so, if it has not finished. The mark only grows: the
+    /// cancel of a stale handle never takes back that of a later task of the slot.
     pub(crate) fn cancel(&self, posted: Posted) {
         if let Some(place) = self.place(posted.slot) {
-            place.cancelled.store(posted.generation, Ordering::Relaxed);
+            place
+                .cancelled
+                .fetch_max(posted.generation.wrapping_add(1), Ordering::Relaxed);
         }
     }
 
@@ -295,7 +335,8 @@ impl TaskPool {
     #[inline]
     pub(crate) fn is_cancelled(&self, slot: u32) -> bool {
         self.place(slot).is_some_and(|place| {
-            place.cancelled.load(Ordering::Relaxed) == place.generation.load(Ordering::Relaxed)
+            place.cancelled.load(Ordering::Relaxed)
+                == place.generation.load(Ordering::Relaxed).wrapping_add(1)
         })
     }
 
@@ -308,19 +349,25 @@ impl TaskPool {
         if place.generation.load(Ordering::SeqCst) != posted.generation {
             return WaitFor::Finished;
         }
-        let mark = u64::try_from(participant).unwrap_or(u64::MAX - 1) + 1;
-        match place
-            .waiter
-            .compare_exchange(0, mark, Ordering::SeqCst, Ordering::SeqCst)
-        {
-            Ok(_) => {}
-            Err(other) if other == mark => {}
-            // Refused: the task finished meanwhile and its slot has another waiter, or
-            // another thread waits for this very task.
-            Err(_) if place.generation.load(Ordering::SeqCst) != posted.generation => {
-                return WaitFor::Finished;
+        let mark = waiter_mark(posted.generation, participant);
+        let mut seen = 0;
+        loop {
+            match place
+                .waiter
+                .compare_exchange(seen, mark, Ordering::SeqCst, Ordering::SeqCst)
+            {
+                Ok(_) => break,
+                Err(other) if other == mark => break,
+                // Refused: the task finished meanwhile and its slot has another waiter.
+                Err(_) if place.generation.load(Ordering::SeqCst) != posted.generation => {
+                    return WaitFor::Finished;
+                }
+                // Another thread waits for this very task.
+                Err(other) if waits_for(other, posted.generation) => return WaitFor::Taken,
+                // The mark of a waiter of an older task, put after that task finished: that
+                // waiter reads its task finished and leaves; the true waiter takes its place.
+                Err(other) => seen = other,
             }
-            Err(_) => return WaitFor::Taken,
         }
         // Finished while it registered: its mark is taken back, unless the finisher took it.
         if place.generation.load(Ordering::SeqCst) != posted.generation {
@@ -368,7 +415,9 @@ mod tests {
 
     use t3dd_alloc::CacheAligned;
 
-    use super::{PoolSlot, PooledTask, TaskPayload, TaskPool, WaitFor};
+    use core::sync::atomic::Ordering;
+
+    use super::{PoolSlot, PooledTask, TaskPayload, TaskPool, WaitFor, waiter_mark};
 
     /// The mark of a panic lives in the margin of the line of a slot: a slot is still one line.
     #[test]
@@ -448,5 +497,64 @@ mod tests {
         assert_eq!(woken, [3]);
         assert!(!pool.is_finished(fixed));
         assert_eq!(pool.in_use(), 1);
+    }
+
+    /// A fixed slot, its first task finished and the next one posted.
+    fn a_slot_reused() -> (TaskPool, super::Posted, super::Posted) {
+        let pool = TaskPool::new(NonZeroUsize::MIN, NonZeroUsize::MIN);
+        let fixed = || PooledTask::Fixed {
+            kind: &crate::test_support::DOES_NOTHING,
+            payload: TaskPayload([0; 4]),
+        };
+        let Ok(first) = pool.put(fixed()) else {
+            panic!("a fixed slot is free");
+        };
+        assert!(pool.take(first.slot).is_some());
+        assert_eq!(pool.finish(first.slot), None);
+        let Ok(next) = pool.put(fixed()) else {
+            panic!("the slot came back");
+        };
+        assert_eq!(next.slot, first.slot);
+        (pool, first, next)
+    }
+
+    /// The cancel of a stale handle never takes back the cancel of the next task of its slot.
+    #[test]
+    fn a_stale_cancel_keeps_the_cancel_of_the_next_task() {
+        let (pool, first, next) = a_slot_reused();
+        pool.cancel(next);
+        pool.cancel(first);
+        assert!(
+            pool.is_cancelled(next.slot),
+            "the stale cancel took it back"
+        );
+    }
+
+    /// A waiter of the older task, put on the slot after that task finished (it was preempted
+    /// between its reading and its mark), never steals the wait of the next task.
+    #[test]
+    fn a_stale_waiter_mark_leaves_the_true_waiter_its_place() {
+        let (pool, first, next) = a_slot_reused();
+        let Some(place) = pool.place(next.slot) else {
+            panic!("the slot exists");
+        };
+        place
+            .waiter
+            .store(waiter_mark(first.generation, 7), Ordering::SeqCst);
+        assert_eq!(pool.wait_for(next, 3), WaitFor::Wait);
+        assert!(pool.take(next.slot).is_some());
+        assert_eq!(pool.finish(next.slot), Some(3));
+        // A stale mark left alone wakes nobody when the task finishes.
+        let Ok(third) = pool.put(PooledTask::Fixed {
+            kind: &crate::test_support::DOES_NOTHING,
+            payload: TaskPayload([0; 4]),
+        }) else {
+            panic!("the slot came back");
+        };
+        place
+            .waiter
+            .store(waiter_mark(next.generation, 7), Ordering::SeqCst);
+        assert!(pool.take(third.slot).is_some());
+        assert_eq!(pool.finish(third.slot), None);
     }
 }

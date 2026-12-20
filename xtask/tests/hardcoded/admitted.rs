@@ -170,7 +170,7 @@ fn an_aid_of_a_named_exception() -> u32 {
 }
 
 /// Fixed (format): the kinds of a value, numbered as the format writes them; a variant
-/// inserted never moves the others (reglages.md, amendment 19, point 31).
+/// inserted never moves the others (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 31).
 #[repr(u8)]
 pub enum ValueKind {
     Unsigned = 1,

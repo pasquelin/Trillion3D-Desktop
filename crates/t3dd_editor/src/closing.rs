@@ -1,0 +1,457 @@
+//! What the window does of a close that the scene may hold back: the savings the close waits for,
+//! the questions asked first, and what each answer does. The decisions alone, with no window and no
+//! disk: the window tells what it knows ([`Now`]) and does what comes back ([`CloseNext`]). The order
+//! of a turn of the loop is here too ([`questions`], [`boundary`]), played by the window and by the
+//! tests alike, so that every order of the events is tried as the loop plays it.
+
+use std::time::{Duration, Instant};
+
+use t3dd_command::InvocationId;
+
+use crate::asks::Keep;
+use crate::history::Point;
+
+/// What closes a scene with changes not saved, held while the person is asked (and, once she
+/// asked to save, until the saving is written): the editor quits, a tab closes, another scene
+/// opens.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Leaving {
+    Quit,
+    CloseScene,
+    Open(String),
+    /// The editor quits without waiting for the saving under way.
+    QuitUnwaited,
+}
+
+impl Leaving {
+    /// Whether the editor quits by it.
+    pub(crate) fn quits(&self) -> bool {
+        matches!(self, Self::Quit | Self::QuitUnwaited)
+    }
+
+    /// What closes once the saving `held` waited for is written, this asked since: the last asked,
+    /// but an editor that quits quits still, it closes the scene too.
+    pub(crate) fn over(self, held: Option<Self>) -> Self {
+        held.filter(Self::quits).unwrap_or(self)
+    }
+}
+
+/// The call that asked the window to close: its invocation; the state of the scene whose changes
+/// not saved it forgets, if it does (never those made after it); whether it waits for no saving.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct CloseCall {
+    pub(crate) by: InvocationId,
+    pub(crate) forgets: Option<Point>,
+    pub(crate) unwaited: bool,
+}
+
+/// What the window asked to close does ([`close_step`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CloseStep {
+    /// It stays open for now: not asked to close, or a saving is not answered yet.
+    Stay,
+    /// It asks first what becomes of the changes not saved.
+    Ask,
+    /// It closes.
+    Exit,
+}
+
+/// What the window asked to close by `call` does now, a saving being written or not (`writing`),
+/// the scene at the point `unsaved` when it has changes not saved. It waits for the savings not
+/// answered, one of which may keep it open, unless its call waits for none. Changes made since the
+/// call are never forgotten without a word: the call ends and the person is asked.
+pub(crate) fn close_step(
+    call: &mut Option<CloseCall>,
+    writing: bool,
+    unsaved: Option<Point>,
+) -> CloseStep {
+    let Some(asked) = *call else {
+        return CloseStep::Stay;
+    };
+    if writing && !asked.unwaited {
+        return CloseStep::Stay;
+    }
+    if unsaved.is_some() && unsaved != asked.forgets {
+        *call = None;
+        return CloseStep::Ask;
+    }
+    CloseStep::Exit
+}
+
+/// What closing the scene does first: close it at once (nothing to lose), ask the person, or save
+/// it then close it (`editor.scene_file.ask_on_close` off, as macOS does with « Ask to keep changes
+/// when closing documents » off).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Closing {
+    Close,
+    Ask,
+    SaveThenClose,
+}
+
+/// What closing a scene does first, `unsaved` whether it has changes not saved, `ask`
+/// `editor.scene_file.ask_on_close`: the one rule of it.
+fn closing_of(unsaved: bool, ask: bool) -> Closing {
+    match (unsaved, ask) {
+        (false, _) => Closing::Close,
+        (true, true) => Closing::Ask,
+        (true, false) => Closing::SaveThenClose,
+    }
+}
+
+/// What `slot` holds for the saving `id`, taken out of it; nothing, and `slot` left as it is,
+/// when it holds another saving's.
+pub(crate) fn of_saving<T>(slot: &mut Option<(u64, T)>, id: u64) -> Option<T> {
+    if slot.as_ref().is_some_and(|(known, _)| *known == id) {
+        return slot.take().map(|(_, held)| held);
+    }
+    None
+}
+
+/// A call the window sent for a close, followed until it is answered.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Sent {
+    /// It closes the scene for this.
+    Close(Leaving),
+    /// It closes the editor, the close given up since it was sent.
+    GivenUp,
+    /// It saves the scene, which closes for this once written.
+    Save(Leaving),
+}
+
+/// What the answer to a call the window sent says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CallAnswer {
+    /// Done, or refused: nothing follows.
+    Over,
+    /// Refused for changes not saved, made since it was sent.
+    Unsaved,
+    /// The saving of this number is asked.
+    Saving(u64),
+}
+
+/// What the window knows of the scene as it decides.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Now {
+    /// Whether the scene has changes not saved.
+    pub(crate) unsaved: bool,
+    /// Whether the person is asked about them (`editor.scene_file.ask_on_close`).
+    pub(crate) ask: bool,
+    /// Whether a saving is asked or given, and not answered yet.
+    pub(crate) writing: bool,
+    /// Whether the window is asked to close.
+    pub(crate) closing: bool,
+    /// The last saving asked and not answered, by its number.
+    pub(crate) last_save: Option<u64>,
+}
+
+/// What the window does next.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CloseNext {
+    Nothing,
+    /// It closes the scene by the command of this, its changes forgotten or not.
+    Leave(Leaving, bool),
+    /// It saves the scene, then closes it for this, if anything.
+    Save(Option<Leaving>),
+    /// It gives up the close asked (`editor.app.cancel_close`).
+    GiveUp,
+    /// It shows the question: the one of a close that waits for the disk (`true`), or the one of
+    /// the changes not saved.
+    Show(bool),
+}
+
+/// The question shown.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Shown {
+    /// Whether it is the question of a close that waits for the disk.
+    waits: bool,
+    /// What it closes; none once the close is given up meanwhile.
+    leaving: Option<Leaving>,
+}
+
+/// What the window holds for a close: what closes once a saving is written, the questions to ask
+/// and the one shown, how long the close waits.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Leaves {
+    /// What closes the scene once the saving of this number is written: the person asked to save
+    /// before.
+    pub(crate) after_save: Option<(u64, Leaving)>,
+    /// The calls sent and not answered yet: one put off by its boundary is answered at a later one.
+    calls: Vec<(InvocationId, Sent)>,
+    /// The questions to ask, in their order, until they are shown.
+    asked: Vec<Leaving>,
+    shown: Option<Shown>,
+    /// When the wait of the close began, and whether the person is told of it.
+    since: Option<Instant>,
+    told: bool,
+}
+
+impl Leaves {
+    /// Whether the editor is to close once a saving under way is written: asked to close, or to
+    /// save then close.
+    pub(crate) fn waits(&self, now: &Now) -> bool {
+        let after = matches!(self.after_save, Some((_, Leaving::Quit)));
+        now.writing && (now.closing || after)
+    }
+
+    /// The scene is to close for `leaving`: at once when nothing is lost, else the person is asked
+    /// first, or it is saved first. The editor that waits for the disk already says so.
+    pub(crate) fn leave(&mut self, leaving: Leaving, now: &Now) -> CloseNext {
+        if leaving == Leaving::Quit && self.waits(now) {
+            self.ask(Leaving::QuitUnwaited);
+            return CloseNext::Nothing;
+        }
+        match closing_of(now.unsaved, now.ask) {
+            Closing::Close => CloseNext::Leave(leaving, false),
+            Closing::SaveThenClose => CloseNext::Save(Some(leaving)),
+            Closing::Ask => {
+                self.ask(leaving);
+                CloseNext::Nothing
+            }
+        }
+    }
+
+    /// `leaving` closes the scene once the saving `id` is written ([`Leaving::over`]).
+    fn after(&mut self, id: u64, leaving: Leaving) {
+        let held = self.after_save.take().map(|(_, held)| held);
+        self.after_save = Some((id, leaving.over(held)));
+    }
+
+    /// The window sent the call `call`, which does `sent`.
+    pub(crate) fn sent(&mut self, call: InvocationId, sent: Sent) {
+        self.calls.push((call, sent));
+    }
+
+    /// Whether `call` is one the window sent for a close and waits for.
+    pub(crate) fn follows(&self, call: InvocationId) -> bool {
+        self.calls.iter().any(|(known, _)| *known == call)
+    }
+
+    /// The call `call` is answered `answer`, the window asked to close by `close`, or its close
+    /// given up at the same boundary (`given_up`): a saving is tied to what closes once it is
+    /// written; a close refused for changes made since it was sent asks the person; one that quits
+    /// though given up closes nothing.
+    pub(crate) fn call_answered(
+        &mut self,
+        (call, answer): (InvocationId, CallAnswer),
+        close: &mut Option<CloseCall>,
+        given_up: bool,
+        now: &Now,
+    ) -> CloseNext {
+        let Some(at) = self.calls.iter().position(|(known, _)| *known == call) else {
+            return CloseNext::Nothing;
+        };
+        match (self.calls.swap_remove(at).1, answer) {
+            (Sent::Save(leaving), CallAnswer::Saving(id)) => self.after(id, leaving),
+            (Sent::GivenUp, _) => {
+                close.take_if(|close| close.by == call);
+            }
+            (Sent::Close(leaving), _) if given_up && leaving.quits() => {
+                close.take_if(|close| close.by == call);
+            }
+            (Sent::Close(leaving), CallAnswer::Unsaved) => return self.leave(leaving, now),
+            (Sent::Save(_) | Sent::Close(_), _) => {}
+        }
+        CloseNext::Nothing
+    }
+
+    /// Asks the question of `leaving` once the one shown is answered; the same one asked or shown
+    /// already is not asked twice, the last scene asked to open alone opens.
+    fn ask(&mut self, leaving: Leaving) {
+        let same =
+            |known: &Leaving| std::mem::discriminant(known) == std::mem::discriminant(&leaving);
+        let shown = self.shown.as_ref().and_then(|shown| shown.leaving.as_ref());
+        if shown.is_some_and(same) {
+            return;
+        }
+        match self.asked.iter().position(same) {
+            Some(at) => self.asked[at] = leaving,
+            None => self.asked.push(leaving),
+        }
+    }
+
+    /// The next question, no other question nor box of the system being open: shown if it still
+    /// stands; the disk no longer waited for, or nothing left to lose, nothing is asked.
+    pub(crate) fn show(&mut self, now: &Now) -> CloseNext {
+        while !self.asked.is_empty() {
+            let leaving = self.asked.remove(0);
+            let waits = leaving == Leaving::QuitUnwaited;
+            if waits && !self.waits(now) {
+                continue;
+            }
+            if !waits && !now.unsaved {
+                return CloseNext::Leave(leaving, false);
+            }
+            self.shown = Some(Shown {
+                waits,
+                leaving: Some(leaving),
+            });
+            return CloseNext::Show(waits);
+        }
+        CloseNext::Nothing
+    }
+
+    /// The question shown is answered.
+    pub(crate) fn answered(&mut self, answer: Keep, now: &Now) -> CloseNext {
+        let Some(shown) = self.shown.take() else {
+            return CloseNext::Nothing;
+        };
+        match (shown.waits, shown.leaving, answer) {
+            // The close given up meanwhile: no answer closes the editor; asked to save, it saves.
+            (false, None, Keep::Save) => CloseNext::Save(None),
+            (_, None, _) => CloseNext::Nothing,
+            // Left open: whatever else is held to close the editor is given up too.
+            (_, Some(leaving), Keep::Stay) => {
+                if leaving.quits() {
+                    // At once: no question held is shown before the command is played.
+                    self.given_up();
+                    CloseNext::GiveUp
+                } else {
+                    CloseNext::Nothing
+                }
+            }
+            // Answered by the disk meanwhile, and still open: what is not saved is asked about.
+            (true, Some(_), _) if !self.waits(now) => self.leave(Leaving::Quit, now),
+            (true, Some(_), Keep::Save) => CloseNext::Nothing,
+            (_, Some(leaving), Keep::Discard) => CloseNext::Leave(leaving, true),
+            (false, Some(leaving), Keep::Save) => CloseNext::Save(Some(leaving)),
+        }
+    }
+
+    /// The close of the editor is given up: nothing held for it closes it any more.
+    pub(crate) fn given_up(&mut self) {
+        self.after_save.take_if(|(_, leaving)| leaving.quits());
+        self.calls
+            .retain(|(_, sent)| !matches!(sent, Sent::Save(leaving) if leaving.quits()));
+        for (_, sent) in &mut self.calls {
+            if matches!(sent, Sent::Close(leaving) if leaving.quits()) {
+                *sent = Sent::GivenUp;
+            }
+        }
+        self.asked.retain(|leaving| !leaving.quits());
+        if let Some(shown) = self.shown.as_mut() {
+            shown.leaving.take_if(|leaving| leaving.quits());
+        }
+    }
+
+    /// The saving `id` is written: what waited for it closes the scene. Changed meanwhile, the
+    /// scene closes once a saving asked since is written, else the person is asked again.
+    pub(crate) fn saved(&mut self, id: u64, now: &Now) -> CloseNext {
+        let Some(leaving) = of_saving(&mut self.after_save, id) else {
+            return CloseNext::Nothing;
+        };
+        if now.unsaved
+            && let Some(last) = now.last_save
+        {
+            self.after(last, leaving);
+            return CloseNext::Nothing;
+        }
+        self.leave(leaving, now)
+    }
+
+    /// Follows the wait of the close at `at`: the person is told of it once, `notice` after it
+    /// began. When the loop wakes to tell her; none once it is told, or when nothing is waited for.
+    pub(crate) fn follow_wait(
+        &mut self,
+        now: &Now,
+        at: Instant,
+        notice: Duration,
+    ) -> Option<Instant> {
+        if !self.waits(now) {
+            (self.since, self.told) = (None, false);
+            return None;
+        }
+        let due = *self.since.get_or_insert(at) + notice;
+        if self.told {
+            return None;
+        }
+        if due > at {
+            return Some(due);
+        }
+        // Told once the question has its place among those to show, whatever is shown now.
+        self.ask(Leaving::QuitUnwaited);
+        self.told = true;
+        None
+    }
+
+    /// Whether the loop must not sleep yet: a question waits to be shown, none being open
+    /// (`free`), a wait began that it has not followed, or a call was just sent (`woken`).
+    pub(crate) fn turns_again(&self, now: &Now, free: bool, woken: bool) -> bool {
+        (free && !self.asked.is_empty())
+            || (self.since.is_none() && self.waits(now))
+            || (woken && !self.calls.is_empty())
+    }
+}
+
+/// What a turn of the loop plays a close on: the window, or the editor of the tests.
+pub(crate) trait CloseWindow {
+    fn leaves(&mut self) -> &mut Leaves;
+    fn now(&self) -> Now;
+    /// Whether no question nor box of the system is open.
+    fn free(&self) -> bool;
+    /// The answer to the question shown, once it came.
+    fn answer(&mut self) -> Option<Keep>;
+    /// Does what was decided.
+    fn does(&mut self, next: CloseNext);
+    /// Applies the calls waiting, and reads their answers ([`Leaves::call_answered`]).
+    fn play_calls(&mut self);
+    /// Reads what the disk answered ([`Leaves::saved`]).
+    fn read_disk(&mut self);
+    /// Whether the close was given up since it was last read; what is held out of [`Leaves`] for it
+    /// is forgotten.
+    fn take_given_up(&mut self) -> bool;
+    /// What it does of the close asked ([`close_step`]).
+    fn close_step(&mut self) -> CloseStep;
+    fn exit(&mut self);
+}
+
+/// The questions of a turn of the loop, before it draws or sleeps: the wait of the close followed
+/// at `at` first, so that the question it asks is shown at this turn; then the next question shown,
+/// and the answer read. When the loop wakes for the wait ([`Leaves::follow_wait`]).
+pub(crate) fn questions(
+    window: &mut impl CloseWindow,
+    at: Instant,
+    notice: Duration,
+) -> Option<Instant> {
+    let now = window.now();
+    let due = window.leaves().follow_wait(&now, at, notice);
+    if window.free() {
+        let next = window.leaves().show(&now);
+        // At rest, nothing wakes the loop.
+        if next != CloseNext::Nothing {
+            window.does(next);
+        }
+    }
+    if let Some(answer) = window.answer() {
+        let now = window.now();
+        let next = window.leaves().answered(answer, &now);
+        window.does(next);
+    }
+    due
+}
+
+/// The boundary of a turn of the loop: the calls, then the disk, then the close settled.
+pub(crate) fn boundary(window: &mut impl CloseWindow) {
+    window.play_calls();
+    window.read_disk();
+    settle(window);
+}
+
+/// The close settled once calls were applied or the disk read: one given up closes nothing; else
+/// the window closes, waits, or asks the person first.
+pub(crate) fn settle(window: &mut impl CloseWindow) {
+    if window.take_given_up() {
+        window.leaves().given_up();
+    }
+    match window.close_step() {
+        CloseStep::Stay => {}
+        CloseStep::Ask => {
+            let now = window.now();
+            let next = window.leaves().leave(Leaving::Quit, &now);
+            window.does(next);
+        }
+        CloseStep::Exit => window.exit(),
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -147,6 +147,9 @@ pub(crate) struct CoreSink {
     pub(crate) pressure: Arc<PressureOut>,
     /// `engine.post_retry_us`, in nanoseconds, for the facade, which reads it at each refusal.
     pub(crate) post_retry: Arc<AtomicU64>,
+    /// The limit of the waits of the stop, in nanoseconds (`stop::user_files_budget`), for the
+    /// end common to every host, which comes once the settings are let go.
+    pub(crate) stop_limit: Arc<AtomicU64>,
     /// The energy state passed to the scheduler last, followed on the facts.
     pub(crate) energy: crate::tasks::EnergyFollower,
     /// The passage of the pump, which passes a new energy state to the scheduler.
@@ -201,6 +204,12 @@ impl CoreSettingsSink for CoreSink {
         if parts.post_retry {
             self.post_retry
                 .store(post_retry_ns(registry), Ordering::Relaxed);
+        }
+        if parts.stop {
+            self.stop_limit.store(
+                crate::stop::user_files_budget(registry).0,
+                Ordering::Relaxed,
+            );
         }
         if !parts.foundation_changed() {
             return;

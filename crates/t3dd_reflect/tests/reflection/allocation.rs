@@ -1,6 +1,6 @@
 //! A write of a scalar through the reflection allocates nothing (docs/design/ecs.md §3.14
 //! and §12): by path, by the reader, and the checks and walks around it; and a reader whose
-//! stacks are lent from one value to the next allocates nothing of its own (amendment 17).
+//! stacks are lent from one value to the next allocates nothing of its own (`004-monde-entites-et-composants` 17.1).
 //! Counted on this thread only, so the other tests running meanwhile do not count.
 
 use core::fmt;
@@ -18,7 +18,8 @@ use t3dd_reflect::{
 use crate::Outcome;
 use crate::kinds::kinds_sample;
 use crate::reader::{path, spawn_events, spawn_expected};
-use crate::types::{Labelled, SPAWN_FIELDS, Shape, Spawn};
+use crate::refusals::{NTSC_EVENTS, one_field};
+use crate::types::{Cue, Labelled, SPAWN_FIELDS, Shape, Spawn};
 
 #[test]
 fn every_field_checked_allocates_nothing() {
@@ -503,12 +504,12 @@ const POINTS: [E<'static>; 8] = [
 
 #[test]
 fn a_reader_reused_from_value_to_value_allocates_nothing_of_its_own() {
-    // docs/design/ecs.md, amendment 17: the stacks are kept from one value to the next, and
+    // `004-monde-entites-et-composants` 17.1: the stacks are kept from one value to the next, and
     // a loading allocates nothing per component once they have grown. The values alternate
     // a sphere and a segment, so that a variant is copied before it changes each time; each
     // is followed by a value with a name, held until its end, by an outline that changes
-    // into its variant of one array and back, and by a recursive branch, which opens two
-    // copies of one type at once.
+    // into its variant of one array and back, by a recursive branch, which opens two copies
+    // of one type at once, and by two tuples read in place, one of them of a variant.
     const VALUES: usize = 100;
     let sphere = component_events();
     let segment = with_shape(&sphere, &SEGMENT);
@@ -516,8 +517,18 @@ fn a_reader_reused_from_value_to_value_allocates_nothing_of_its_own() {
     let mut labelled = Labelled::default();
     let mut outline = Outline::default();
     let mut branch = Branch::default();
+    let mut cue = Cue::default();
+    let mut stroke = Shape::Segment(0.0, 0.0);
     let dot = [E::Text("dot")];
-    let mut stacks = ReaderStacks::new();
+    let midnight = [
+        &[E::ListStart, E::Text("00:00:00;00")],
+        &NTSC_EVENTS[..],
+        &[E::ListEnd],
+    ];
+    let midnight = midnight.concat();
+    let ends = [E::ListStart, E::Float(3.0), E::Float(4.0), E::ListEnd];
+    let ends = one_field("segment", &ends);
+    let mut stacks = ReaderStacks::keeping_at_most(usize::MAX);
     // The spawn read from `events`, then each of the other values: the failures met.
     let mut read_all = |events: &[E<'static>]| {
         read_reusing(&mut spawn, events, &mut stacks, 1)
@@ -525,6 +536,8 @@ fn a_reader_reused_from_value_to_value_allocates_nothing_of_its_own() {
             + read_reusing(&mut outline, &POINTS, &mut stacks, 0)
             + read_reusing(&mut outline, &dot, &mut stacks, 0)
             + read_reusing(&mut branch, &BRANCHES, &mut stacks, 0)
+            + read_reusing(&mut cue, &midnight, &mut stacks, 0)
+            + read_reusing(&mut stroke, &ends, &mut stacks, 0)
     };
     let mut failures = 0;
     // The first values grow the stacks, make the copies of the array and of the shape, intern
@@ -549,6 +562,7 @@ fn a_reader_reused_from_value_to_value_allocates_nothing_of_its_own() {
     assert_eq!(labelled.count, 1);
     assert_eq!(labelled.name.map(|name| name.text()), Some("glow"));
     assert_eq!(outline, Outline::Dot);
+    assert_eq!(stroke, Shape::Segment(3.0, 4.0));
     assert_eq!(
         branch,
         Branch {
@@ -578,7 +592,7 @@ fn stacks_left_by_an_abandoned_value_serve_the_next() -> Outcome {
     // stacks starts from them emptied, and the copies those frames held to put their value
     // back are kept for the next value of their type, which then allocates nothing.
     let sphere = component_events();
-    let mut stacks = ReaderStacks::new();
+    let mut stacks = ReaderStacks::keeping_at_most(usize::MAX);
     let mut spawn = Spawn::default();
     assert_eq!(read_reusing(&mut spawn, &sphere, &mut stacks, 1), 0);
     // Abandoned while the sphere changes into a segment: the copy of the sphere is open.
@@ -634,6 +648,63 @@ fn stacks_left_by_an_abandoned_value_serve_the_next() -> Outcome {
     assert_eq!(read_reusing(&mut again, &spawn_events(), &mut stacks, 0), 0);
     assert_eq!(again, spawn_expected());
     Ok(())
+}
+
+#[test]
+fn the_memory_kept_between_two_values_is_bounded() {
+    const MOST: usize = 64 * 1024;
+    let events = component_events();
+    let mut stacks = ReaderStacks::keeping_at_most(MOST);
+    let mut spawn = Spawn::default();
+    // The second value finds a shape with data, and makes the copy that would put it back.
+    for _ in 0..2 {
+        assert_eq!(read_reusing(&mut spawn, &events, &mut stacks, 1), 0);
+    }
+    let usual = stacks.kept_bytes();
+    assert!(usual > 0 && usual <= MOST, "{usual} bytes kept");
+    // Under the limit, the next value allocates nothing and leaves as much.
+    let mut failures = 0;
+    let counted = allocations_of!(|| {
+        failures += read_reusing(&mut spawn, &events, &mut stacks, 1);
+    });
+    assert_eq!((counted, failures), (0, 0));
+    assert_eq!(stacks.kept_bytes(), usual);
+
+    // A huge value read over: the copy that would put it back holds its text, and goes as
+    // soon as the reading ends, whole or abandoned. The small memory of the others stays.
+    for ends in [true, false] {
+        let mut texts = vec!["n".repeat(4 * MOST)];
+        let mut reader = ReflectReader::reusing(
+            &mut texts,
+            UnknownFields::Refuse,
+            NameRule::Intern,
+            &mut stacks,
+        );
+        let events: &[E<'_>] = if ends {
+            &[E::ListStart, E::Text("a"), E::ListEnd]
+        } else {
+            &[E::ListStart, E::Text("a")]
+        };
+        for event in events {
+            assert!(reader.push(*event, TextSpan::NONE).is_ok());
+        }
+        if ends {
+            assert!(reader.finish().is_ok());
+        } else {
+            drop(reader);
+        }
+        let kept = stacks.kept_bytes();
+        assert!((usual..=MOST).contains(&kept), "{kept} bytes kept");
+    }
+    let counted = allocations_of!(|| {
+        failures += read_reusing(&mut spawn, &events, &mut stacks, 1);
+    });
+    assert_eq!((counted, failures), (0, 0));
+
+    // At zero, nothing stays, and a value is read all the same.
+    let mut none = ReaderStacks::keeping_at_most(0);
+    assert_eq!(read_reusing(&mut spawn, &events, &mut none, 1), 0);
+    assert_eq!(none.kept_bytes(), 0);
 }
 
 #[test]

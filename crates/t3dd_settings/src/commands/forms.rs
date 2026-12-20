@@ -13,7 +13,7 @@ use crate::decl::Source;
 use crate::registry::types::Note;
 
 // The bounds of the arguments below are limits of the protocol, written once each: what a call
-// may carry, not settings of behaviour (`docs/design/reglages.md`, amendment 18, point 15).
+// may carry, not settings of behaviour (`001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`, point 15).
 // `length` counts characters, as the `maxLength` of the schema counts them.
 
 /// Fixed (format): the characters of a name of profile or of platform at most: those of a
@@ -61,7 +61,7 @@ pub(crate) const TRACK_MAX: u32 = u16::MAX as u32;
 pub struct NamesArgs {
     /// The settings, by name, each with its address when it has one (`name@world`).
     pub names: Vec<String>,
-    /// Every setting whose name starts with this text.
+    /// Every setting whose name starts with this text; a final full stop keeps to one domain.
     #[reflect(length(1..=SETTING_NAME_CHARS))]
     pub prefix: Option<String>,
     /// Every setting.
@@ -83,7 +83,8 @@ pub struct NameArgs {
 #[reflect(name = "setting.list_args", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ListArgs {
-    /// Only the settings whose name starts with this text.
+    /// Only the settings whose name starts with this text; a final full stop keeps to one
+    /// domain.
     #[reflect(length(1..=SETTING_NAME_CHARS))]
     pub prefix: Option<String>,
     /// Only the settings of this module.
@@ -340,7 +341,7 @@ pub struct SchemaResult {
 pub struct GetArgs {
     /// The settings, each with its address when it has one (`name@world`).
     pub names: Vec<String>,
-    /// Every setting whose name starts with this text.
+    /// Every setting whose name starts with this text; a final full stop keeps to one domain.
     #[reflect(length(1..=SETTING_NAME_CHARS))]
     pub prefix: Option<String>,
     /// A preview on another device: these facts in place of the machine's, resolved in a job
@@ -736,7 +737,7 @@ pub enum SaveTarget {
     /// The file of a platform.
     Platform,
     /// The file for all the projects of the person, on this computer (shown « Global »): a host
-    /// of development alone (`docs/design/reglages.md`, amendment 26).
+    /// of development alone (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`).
     AllProjects,
 }
 
@@ -759,7 +760,8 @@ impl SaveTarget {
 pub struct SaveArgs {
     /// The settings of the session to save.
     pub names: Vec<String>,
-    /// Every setting of the session whose name starts with this text.
+    /// Every setting of the session whose name starts with this text; a final full stop keeps
+    /// to one domain.
     #[reflect(length(1..=SETTING_NAME_CHARS))]
     pub prefix: Option<String>,
     /// Every setting of the session.
@@ -1448,7 +1450,8 @@ pub struct DiffArgs {
 pub struct MachineCheckArgs {
     /// The synthetic machines, by name; every one when empty.
     pub machines: Vec<String>,
-    /// Only the settings whose name starts with this text.
+    /// Only the settings whose name starts with this text; a final full stop keeps to one
+    /// domain.
     #[reflect(length(1..=SETTING_NAME_CHARS))]
     pub prefix: Option<String>,
 }
@@ -1559,7 +1562,7 @@ pub struct CoverageResult {
     #[reflect(trusted)]
     pub measured_without_machine: Vec<String>,
     /// The constants the declarations name for a default or a bound, of any kind,
-    /// `<setting> (default) <- <path>` or `(bound)` (`docs/design/reglages.md`, amendment 19,
+    /// `<setting> (default) <- <path>` or `(bound)` (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`,
     /// point 38 (d)): the registry, which reads no code, only lists them; the join of
     /// `dev.settings_coverage.check` to the listing of the code says which of them are not
     /// verified.

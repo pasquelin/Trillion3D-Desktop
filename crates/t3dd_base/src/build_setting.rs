@@ -138,7 +138,7 @@ const BUILD_SETTING_MESSAGE_BYTES: usize = REFUSAL_OPENING.len()
 
 /// A numeric build setting, declared: its key, the name of its variable of the build, its
 /// default and its bounds, each the public constant that the declaration of the setting
-/// names (docs/design/reglages.md, amendment 19 point 34), and the value the build gave it,
+/// names (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md` point 34), and the value the build gave it,
 /// read once. Made in a constant by `build_setting!`, which reads the variable once and
 /// stops the compilation on any refusal.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -523,7 +523,7 @@ impl BuildSettingMessage {
 /// Any refusal of `BuildSetting::declare` stops the compilation, its message the refusal's:
 /// the caller need not read the value in a constant for the check to run.
 ///
-/// The one form of a crate (docs/design/reglages.md, amendment 19 point 34): the default
+/// The one form of a crate (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md` point 34): the default
 /// and each bound in a public constant of its own, named by the declaration of the
 /// setting; the macro reads them; the compiled value in a public constant apart, which
 /// `setting.get` gives.
