@@ -655,7 +655,10 @@ fn only_a_late_window_has_records_published_again() {
         let (late, gaps) = records_published(delay, true);
         println!("records published in {delay} steps: {in_time} in time, {late} late");
         assert!(gaps > 0);
-        assert!(late > in_time, "the late window has its changes said again: {late}");
+        assert!(
+            late > in_time,
+            "the late window has its changes said again: {late}"
+        );
         // At most the changes since the window last read, at each step.
         assert!(late <= 24 * 25 / 2 + 24, "{late}");
     });
