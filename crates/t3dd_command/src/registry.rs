@@ -3718,6 +3718,41 @@ mod tests {
         Ok(())
     }
 
+    /// A reload keeps the generation of the names it knew, whatever their rank, and gives its own
+    /// to the new ones: at every reload, not only the first.
+    #[test]
+    fn a_reload_gives_its_generation_to_the_new_names_alone() -> Outcome {
+        let of = |registry: &Registry, name: &str| {
+            registry
+                .commands
+                .iter()
+                .find(|command| command.decl.name == name)
+                .map(|command| command.generation)
+        };
+        let first = registry()?;
+        let reload = |before: &Registry| {
+            crate::tests::registry_with(
+                &crate::tests::settings(),
+                crate::tests::host(true),
+                |builder| builder.after(before).add_set(&NEAR_SET).map(|_| ()),
+            )
+        };
+        let second = reload(&first)?;
+        let third = reload(&second)?;
+        assert!(first.generation() < second.generation());
+        assert!(second.generation() < third.generation());
+        assert_eq!(of(&first, "demo.get_start"), None);
+        for after in [&second, &third] {
+            for command in &first.commands {
+                assert_eq!(of(after, command.decl.name), Some(command.generation));
+            }
+            for new in ["demo.get_start", "demo.get_status"] {
+                assert_eq!(of(after, new), Some(second.generation()), "{new}");
+            }
+        }
+        Ok(())
+    }
+
     /// The threads that take numbers at once.
     const TAKERS: usize = 8;
     /// The numbers each thread asks for.

@@ -579,10 +579,18 @@ fn play_log_replays_by_declaration_after_a_reload() -> Outcome {
     let mut builder = RegistryBuilder::new(DIRECTORY, &settings(), host(true));
     builder.add_set(&crate::commands::CORE_SET)?;
     let without = builder.freeze()?;
+    // Each registry is asked for the declaration once, not at each action it replays.
     for (registry, replayed) in [(&without, 0), (&after, 1)] {
+        let before = crate::probe::counted(crate::probe::Probe::DeclLookup);
         let report =
             crate::play_log::replay_logged_inputs(registry, &mut log, TickIndex(3), &mut world);
         assert_eq!(report.replayed, replayed);
+        for tick in [TickIndex(2), TickIndex(3)] {
+            let again = crate::play_log::replay_logged_inputs(registry, &mut log, tick, &mut world);
+            assert_eq!(again.replayed, replayed);
+        }
+        let looked = crate::probe::counted(crate::probe::Probe::DeclLookup) - before;
+        assert_eq!(looked, 1);
     }
     Ok(())
 }

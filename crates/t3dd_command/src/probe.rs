@@ -45,6 +45,8 @@ pub(crate) enum Probe {
     OverflowLock,
     /// A sync of the entries of a folder of the disk.
     FolderSync,
+    /// A pass that puts the numbers a source started again after its last ones.
+    RestartPass,
 }
 
 t3dd_base::define_choice_table!(pub(crate) Probe {
@@ -66,7 +68,8 @@ t3dd_base::define_choice_table!(pub(crate) Probe {
     RoomWordRead,
     DatedChangePop,
     OverflowLock,
-    FolderSync
+    FolderSync,
+    RestartPass
 });
 
 /// The number of probes.

@@ -2656,14 +2656,20 @@ fn apply_dated_changes(
         return 0;
     }
     if !tables.sorted {
+        let (mut least, mut most) = (u32::MAX, 0);
+        for change in &tables.changes {
+            (least, most) = (least.min(change.call.seq), most.max(change.call.seq));
+        }
         tables
             .changes
             .sort_unstable_by_key(|change| (change.at, change.call));
-        crate::play::put_restarted_after(
-            &mut tables.changes,
-            |first, second| (first.at, first.call.source) == (second.at, second.call.source),
-            |change| change.call.seq,
-        );
+        if crate::play::may_restart(least, most) {
+            crate::play::put_restarted_after(
+                &mut tables.changes,
+                |first, second| (first.at, first.call.source) == (second.at, second.call.source),
+                |change| change.call.seq,
+            );
+        }
         tables.sorted = true;
     }
     let due = tables.changes.partition_point(|change| change.at <= tick);

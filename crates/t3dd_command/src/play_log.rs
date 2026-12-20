@@ -190,6 +190,8 @@ pub fn replay_logged_inputs(
         let held = match lane.held_by {
             Some((number, held)) if number == registry.number => held,
             _ => {
+                #[cfg(test)]
+                crate::probe::count(crate::probe::Probe::DeclLookup);
                 let held = registry.find_decl(lane.decl).is_some();
                 lane.held_by = Some((registry.number, held));
                 held

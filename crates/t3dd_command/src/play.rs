@@ -437,6 +437,8 @@ pub(crate) fn put_restarted_after<T>(
     together: impl Fn(&T, &T) -> bool,
     seq: impl Fn(&T) -> u32,
 ) {
+    #[cfg(test)]
+    crate::probe::count(crate::probe::Probe::RestartPass);
     for stretch in sorted.chunk_by_mut(together) {
         let gap = stretch
             .array_windows()
