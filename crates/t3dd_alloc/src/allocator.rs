@@ -851,8 +851,8 @@ mod tests {
             .map(String::from)
             .collect();
         for opening in [
-            "(auto) => {\n        #[cfg(any(",
-            "install_engine_allocator!(system);\n        #[cfg(not(any(",
+            "(@choice Auto);\n        #[cfg(any(",
+            "install_engine_allocator!(@system);\n        #[cfg(not(any(",
         ] {
             let (systems, wasm) = systems_of_cfg(source, opening);
             assert_eq!(systems, listed, "{opening}");

@@ -336,6 +336,7 @@ pub struct EngineBuilder;
 impl EngineBuilder {
     pub fn new(host: HostKind, profile: HostProfile) -> Self;
     pub fn modules(self, present: &'static [&'static PresentModule], directory: &'static [KnownModule], mark: BuildMark) -> Self;
+    pub fn allocator(self, choice: AllocatorChoice) -> Self;          // ENGINE_ALLOCATOR, written by install_engine_allocator!; shown by memory.allocator
     pub fn session_seed(self, seed: SessionSeed) -> Self;              // tests, replays; else `id.session_seed`, else entropy
     pub fn start(self) -> Result<Engine, EngineError>;
 }
