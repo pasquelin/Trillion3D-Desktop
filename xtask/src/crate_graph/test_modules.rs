@@ -20,15 +20,13 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-use syn::ext::IdentExt;
 use syn::{Item, ItemMod};
 
 use crate::error::Result;
-use crate::hardcoded::reader::{
-    conditioned_only_with, feature_named, is_test_term, left_out_test_module, path_attribute,
-    test_only,
-};
-use crate::hardcoded::{MODULE_FILE, TestModule, crate_root, shown, walk_modules};
+use crate::hardcoded::crate_roots::CrateRoots;
+use crate::hardcoded::module_files::{InlineModule, Modules, names_a_path};
+use crate::hardcoded::reader::{conditioned_only_with, feature_named, is_test_term, test_only};
+use crate::hardcoded::{MODULE_FILE, shown, walk_modules};
 use crate::math_api::{SOURCE_FOLDER, rust_files_and_links, with_rust_file};
 
 use super::manifest::Package;
@@ -108,7 +106,8 @@ pub fn check(
         .enumerate()
         .map(|(at, file)| (file.as_path(), at))
         .collect();
-    let outcomes = walk_modules(&files, threads, &|file| {
+    let roots = CrateRoots::around(&files);
+    let outcomes = walk_modules(&files, &roots, threads, &|file| {
         let owner = places
             .get(file)
             .and_then(|&at| owner_of.get(at))
@@ -123,14 +122,14 @@ pub fn check(
         });
         with_rust_file(file, |parsed| {
             let mut found = Vec::new();
-            let mut tests = Vec::new();
+            let mut declared = Modules::default();
             match read {
                 Some((package, relative)) => {
                     let barrier = |feature: &str| {
                         list.is_test_option(package, feature)
                             && !list.has_exception(package, feature)
                     };
-                    if let Some(name) = own_name(file, relative)
+                    if let Some(name) = own_name(file, relative, &roots)
                         && behind_barrier(&parsed.attrs, &barrier)
                     {
                         found.push((name, Placement::OwnFile));
@@ -140,12 +139,18 @@ pub fn check(
                         &mut Vec::new(),
                         Some(&barrier),
                         &mut found,
-                        &mut tests,
+                        &mut declared,
                     );
                 }
-                None => modules_in(&parsed.items, &mut Vec::new(), None, &mut found, &mut tests),
+                None => modules_in(
+                    &parsed.items,
+                    &mut Vec::new(),
+                    None,
+                    &mut found,
+                    &mut declared,
+                ),
             }
-            (found, tests)
+            (found, declared)
         })
     })?;
     for ((file, found), &owner) in files.iter().zip(outcomes).zip(&owner_of) {
@@ -184,9 +189,9 @@ pub fn check(
 
 /// The name of the module the source `file`, at `relative` to the `src/` of its member, holds,
 /// which an inner attribute gates whole: its folder's for a `mod.rs`, its stem's otherwise;
-/// `None` for the root of a crate.
-fn own_name(file: &Path, relative: &Path) -> Option<String> {
-    if crate_root(file) {
+/// `None` for the root of a crate, one of `roots`.
+fn own_name(file: &Path, relative: &Path, roots: &CrateRoots) -> Option<String> {
+    if roots.holds(file) {
         return None;
     }
     let name = relative.file_name()?;
@@ -200,24 +205,22 @@ fn own_name(file: &Path, relative: &Path) -> Option<String> {
 
 /// Adds to `found` the modules among `items`, inside the inline modules `within`, under a barrier
 /// `barrier` tells (none when the file is not read for them), each with how it is written, and
-/// those under a barrier within a module written in the file that is not one; to `tests`, the
-/// modules of tests the walk leaves out ([`left_out_test_module`]). A module of tests written in
+/// those under a barrier within a module written in the file that is not one; to `declared`, the
+/// modules the walk follows ([`Modules`]). A module of tests written in
 /// the file is not read.
 fn modules_in(
     items: &[Item],
-    within: &mut Vec<String>,
+    within: &mut Vec<InlineModule>,
     barrier: Option<&dyn Fn(&str) -> bool>,
     found: &mut Vec<(String, Placement)>,
-    tests: &mut Vec<TestModule>,
+    declared: &mut Modules,
 ) {
     for item in items {
         let Item::Mod(module) = item else {
             continue;
         };
         let of_tests = test_only(&module.attrs);
-        if of_tests {
-            tests.extend(left_out_test_module(module, within));
-        }
+        declared.add(module, within, of_tests);
         let gated = barrier.is_some_and(|barrier| behind_barrier(&module.attrs, barrier));
         if gated {
             found.push((module.ident.to_string(), placement(module)));
@@ -226,8 +229,8 @@ fn modules_in(
             && !of_tests
         {
             // Within a module already told, its modules of tests only are read.
-            within.push(module.ident.unraw().to_string());
-            modules_in(inner, within, barrier.filter(|_| !gated), found, tests);
+            within.push(InlineModule::of(module));
+            modules_in(inner, within, barrier.filter(|_| !gated), found, declared);
             within.pop();
         }
     }
@@ -238,7 +241,7 @@ fn modules_in(
 fn placement(module: &ItemMod) -> Placement {
     if module.content.is_some() {
         Placement::Inline
-    } else if path_attribute(&module.attrs).is_some() {
+    } else if names_a_path(&module.attrs) {
         Placement::Path
     } else {
         Placement::OwnFile
@@ -264,20 +267,25 @@ mod tests {
         matches!(feature, "test-support" | "probe")
     }
 
-    /// The modules under a barrier of `text`, and the names of its modules of tests declared in
+    /// The modules under a barrier of `text`, and the paths of its modules of tests declared in
     /// another file.
     fn gated(text: &str) -> (Vec<(String, Placement)>, Vec<String>) {
         match with_rust_text(text, |parsed| {
             let mut found = Vec::new();
-            let mut tests = Vec::new();
+            let mut declared = Modules::default();
             modules_in(
                 &parsed.items,
                 &mut Vec::new(),
                 Some(&option),
                 &mut found,
-                &mut tests,
+                &mut declared,
             );
-            (found, tests.into_iter().map(|module| module.name).collect())
+            let tests = declared.tests.iter().map(|module| {
+                let around = module.within.iter().map(|inline| inline.name.as_str());
+                let parts: Vec<&str> = around.chain([module.name.as_str()]).collect();
+                parts.join("::")
+            });
+            (found, tests.collect())
         }) {
             Ok(found) => found,
             Err(error) => panic!("{error}"),
@@ -350,16 +358,16 @@ mod outer {
                 ("nested", Placement::OwnFile)
             ])
         );
-        // A module of tests written inline that declares one in another file is left out with
-        // its folder.
+        // A module of tests written inline gives the one it declares in another file, left out
+        // where it lies.
         assert_eq!(
             tests,
             [
-                "tests",
-                "unix_tests",
+                "tests::only_tested",
+                "unix_tests::only_tested_on_unix",
                 "unix_file_tests",
                 "test_kit",
-                "outer_tests"
+                "outer::outer_tests"
             ]
         );
     }
@@ -373,7 +381,7 @@ mod outer {
         assert!(matches!(gated_whole, Ok(true)));
         let own = |file: &str| {
             let sources = Path::new("/w/crates/a/src");
-            own_name(&sources.join(file), Path::new(file))
+            own_name(&sources.join(file), Path::new(file), &CrateRoots::default())
         };
         assert_eq!(own("aids/mod.rs").as_deref(), Some("aids"));
         assert_eq!(own("aids/kit.rs").as_deref(), Some("kit"));
@@ -491,6 +499,33 @@ mod outer {
                 },
             ]
         );
+        Ok(())
+    }
+
+    /// The modules of tests of a root the manifest names lie beside it, and are never opened.
+    #[test]
+    fn the_modules_of_a_root_the_manifest_names_are_followed() -> Result<()> {
+        let directory = crate::test_support::TemporaryDirectory::create("crate-graph-named-root");
+        directory.write(
+            "crates/owner/Cargo.toml",
+            "[package]\nname = \"owner\"\n[[bin]]\nname = \"o\"\npath = \"src/start.rs\"\n",
+        );
+        directory.write(
+            "crates/owner/src/start.rs",
+            "#![cfg(feature = \"probe\")]\n#[cfg(test)]\nmod tests;\n",
+        );
+        directory.write(
+            "crates/owner/src/tests.rs",
+            "this is not Rust, and it is never opened",
+        );
+        let list = TestOptionList::parse(
+            "option\t*/test-support\ta\noption\towner/probe\tb\n",
+            Path::new("tools/list.tsv"),
+        )?;
+        let mut violations = Vec::new();
+        let packages = [owner(&directory, "owner")];
+        check(directory.path(), &list, &packages, 0, &mut violations)?;
+        assert_eq!(violations, []);
         Ok(())
     }
 

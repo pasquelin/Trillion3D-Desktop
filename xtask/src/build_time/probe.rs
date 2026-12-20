@@ -14,6 +14,28 @@ use crate::workspace::{BINARY_KIND, Member, Workspace};
 /// Name of the function the incremental measure adds to the modified crate.
 const PROBE_FUNCTION: &str = "xtask_build_time_probe";
 
+/// The options of `cargo build` that compile what a development dependency serves: the tests,
+/// the benchmarks and the examples.
+const TEST_OPTIONS: &[&str] = &[
+    "--all-targets",
+    "--bench",
+    "--benches",
+    "--example",
+    "--examples",
+    "--test",
+    "--tests",
+];
+
+/// Whether the build given the arguments `arguments` compiles tests, benchmarks or examples.
+fn builds_tests(arguments: &[String]) -> bool {
+    arguments.iter().any(|argument| {
+        let option = argument
+            .split_once('=')
+            .map_or(argument.as_str(), |(option, _)| option);
+        TEST_OPTIONS.contains(&option)
+    })
+}
+
 /// Which crate the incremental measure modifies, and where.
 #[derive(Debug)]
 pub(super) struct Modification {
@@ -23,9 +45,9 @@ pub(super) struct Modification {
     pub(super) member: usize,
     /// The source file that receives the probe function, relative to the workspace root.
     pub(super) file: PathBuf,
-    /// The indices of the members that depend on the crate, directly or not, other than
-    /// for development, sorted; without arguments for the build, only those a plain build
-    /// compiles. Empty for a leaf crate.
+    /// The indices of the members that depend on the crate, directly or not, sorted: for
+    /// development only when the build compiles the tests ([`builds_tests`]); without arguments
+    /// for the build, only those a plain build compiles. Empty for a leaf crate.
     pub(super) dependents: Vec<usize>,
 }
 
@@ -46,7 +68,11 @@ impl Modification {
         if options.cargo_arguments.is_empty() && !workspace.is_default_member(&name) {
             return Err(Error::NotADefaultMember { name });
         }
-        let mut dependents = workspace.dependents_of(index);
+        let mut dependents = if builds_tests(&options.cargo_arguments) {
+            workspace.dependents_with_tests_of(index)
+        } else {
+            workspace.dependents_of(index)
+        };
         // Without arguments for the build, a dependent a plain build does not compile is
         // no dependent of the measure. With some, the build says which it compiles.
         if options.cargo_arguments.is_empty() {
@@ -238,6 +264,22 @@ mod tests {
             Path::new("tool/src/lib.rs")
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_build_of_the_tests_is_told_by_its_arguments() {
+        let given = |words: &[&str]| {
+            builds_tests(
+                &words
+                    .iter()
+                    .map(|&word| word.to_owned())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert!(given(&["--tests"]));
+        assert!(given(&["--package", "leaf", "--test=one"]));
+        assert!(!given(&["--package", "tests"]));
+        assert!(!given(&[]));
     }
 
     /// With no crate named, the measure reads the leaf of the graph: `app` and `leaf` depend

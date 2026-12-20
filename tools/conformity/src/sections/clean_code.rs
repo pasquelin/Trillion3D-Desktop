@@ -10,16 +10,19 @@
 //! variable of a thread would make them shareable again, and that is refused outside the tests.
 //!
 //! The list of the boundary crates is read before the pass. The pass gives the section each file
-//! of Rust outside them, each configuration of Cargo and each manifest; the files an `include!`
-//! brings in that the repository does not list are read once the pass is done.
+//! of Rust outside them, each configuration of Cargo and each manifest. The files these files of
+//! Rust bring in (`include!`, `#[path]`, `mod`) and the pass does not read, ignored by git or of a
+//! boundary crate, are read once it is done, with those they bring in themselves: they are
+//! compiled outside the boundary crates too. One that only a place outside the repository may hold
+//! is refused.
 
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
 use super::{CRATES, Found, in_bench_results, in_crate, is_manifest};
-use crate::layout::{LINE_COMMENT, RUST_EXTENSION};
+use crate::layout::{LINE_COMMENT, RUST_EXTENSION, RUST_FILE_SUFFIX};
 use crate::repository::{File, Repository};
-use crate::rust_source::{self, Unreadable};
+use crate::rust_source::{self, Brought, Unreadable, Way};
 use crate::text::{is_blank_or_comment, numbered_lines};
 use crate::toml_document::{Document, Value};
 use crate::words::is_identifier_char;
@@ -61,17 +64,16 @@ pub struct Setup {
     boundaries: BTreeSet<String>,
 }
 
-/// What the pass gives the section: the files an `include!` brings in that the repository does
-/// not list, by path.
+/// What the pass gives the section: the files brought in that it does not read, by path.
 #[derive(Default)]
 pub struct Gathered {
-    included: BTreeSet<String>,
+    brought: BTreeSet<String>,
 }
 
 impl Gathered {
     /// Adds what a later run of files gave.
     pub fn merge(&mut self, later: Gathered) {
-        self.included.extend(later.included);
+        self.brought.extend(later.brought);
     }
 }
 
@@ -116,8 +118,8 @@ impl Setup {
         self.is_rust(file) || is_cargo_configuration(&file.path) || is_checked_manifest(file)
     }
 
-    /// Refuses what `text`, the text of `file` (`None`: unread), holds; notes the files its
-    /// `include!` brings in that the repository does not list.
+    /// Refuses what `text`, the text of `file` (`None`: unread), holds; notes the files it
+    /// brings in that the pass does not read.
     pub fn file(
         &self,
         repository: &Repository,
@@ -127,30 +129,9 @@ impl Setup {
         gathered: &mut Gathered,
     ) {
         if self.is_rust(file) {
-            let reading = text.map_or_else(
-                || {
-                    Err(Unreadable {
-                        line: 0,
-                        why: "the file does not read".to_owned(),
-                    })
-                },
-                rust_source::read,
-            );
-            report(&file.path, &reading, found);
-            if let Some(text) = text
-                && !file.path.contains(TESTS_FOLDER)
-            {
-                shared_handles(&file.path, text, found);
-            }
-            if let Ok(reading) = reading {
-                for target in &reading.included {
-                    if let Some(target) = beside(&file.path, target)
-                        && repository.place(&target).is_none()
-                    {
-                        gathered.included.insert(target);
-                    }
-                }
-            }
+            gathered
+                .brought
+                .extend(self.rust(repository, &file.path, text, found));
         }
         let Some(text) = text else {
             return;
@@ -163,14 +144,71 @@ impl Setup {
             manifest(file, text, checked_lints, found);
         }
     }
+
+    /// Refuses what `text`, the text of the file of Rust at `path` (`None`: unread), holds: the
+    /// paths of the files it brings in that the pass does not read.
+    fn rust(
+        &self,
+        repository: &Repository,
+        path: &str,
+        text: Option<&str>,
+        found: &mut Found,
+    ) -> Vec<String> {
+        let reading = text.map_or_else(
+            || {
+                Err(Unreadable {
+                    line: 0,
+                    why: "the file does not read".to_owned(),
+                })
+            },
+            rust_source::read,
+        );
+        report(path, &reading, found);
+        if let Some(text) = text
+            && !path.contains(TESTS_FOLDER)
+        {
+            shared_handles(path, text, found);
+        }
+        let mut unread = Vec::new();
+        for brought in reading.iter().flat_map(|reading| &reading.brought) {
+            let places = places_of(path, brought);
+            let inside: Vec<&String> = places.iter().flatten().collect();
+            let is_file = |place: &str| repository.root.join(place).is_file();
+            if inside.len() < places.len() && !inside.iter().any(|place| is_file(place)) {
+                found.error(
+                    "rust-outside-repository",
+                    path,
+                    brought.line,
+                    format!(
+                        "`{}`, a file outside the repository, is brought in: the check cannot \
+                         clear it",
+                        brought.target
+                    ),
+                );
+            }
+            unread.extend(places.into_iter().flatten().filter(|place| {
+                let read_by_the_pass = repository
+                    .place(place)
+                    .and_then(|at| repository.files.get(at))
+                    .is_some_and(|file| self.is_rust(file));
+                !read_by_the_pass && is_file(place)
+            }));
+        }
+        unread
+    }
 }
 
-/// Reads, once the pass is done, the files an `include!` brings in that the repository does not
-/// list: they are code too, wherever they lie.
-pub fn conclude(repository: &Repository, gathered: &Gathered, found: &mut Found) {
-    for path in &gathered.included {
-        if let Ok(text) = std::fs::read_to_string(repository.root.join(path)) {
-            report(path, &rust_source::read(&text), found);
+/// Reads, once the pass is done, the files brought in that it did not read, then those they bring
+/// in: they are code too, wherever they lie.
+pub fn conclude(setup: &Setup, repository: &Repository, gathered: &Gathered, found: &mut Found) {
+    let mut seen = gathered.brought.clone();
+    let mut pending: Vec<String> = gathered.brought.iter().rev().cloned().collect();
+    while let Some(path) = pending.pop() {
+        let text = std::fs::read_to_string(repository.root.join(&path)).ok();
+        for brought in setup.rust(repository, &path, text.as_deref(), found) {
+            if seen.insert(brought.clone()) {
+                pending.push(brought);
+            }
         }
     }
 }
@@ -235,7 +273,48 @@ fn shares_a_handle(line: &str) -> bool {
         && SHAREABLE.iter().any(|shareable| code.contains(shareable))
 }
 
-/// The path, relative to the root, of `target` written in the file at `path`.
+/// The places, relative to the root, where the compiler may look for what the file at `path`
+/// brings in as `brought`, `None` for one outside the repository. A module, and a path written
+/// inside modules of the file, start from its folder when the file is the root of a crate, a
+/// `mod.rs` or itself reached by a `#[path]`, from the folder of its own name otherwise: which it
+/// is, the file does not say, so both are looked at.
+fn places_of(path: &str, brought: &Brought) -> Vec<Option<String>> {
+    let names = match brought.way {
+        Way::Include | Way::Path => vec![brought.target.clone()],
+        Way::Module => vec![
+            format!("{}{RUST_FILE_SUFFIX}", brought.target),
+            format!("{}/mod{RUST_FILE_SUFFIX}", brought.target),
+        ],
+    };
+    let beside_the_file = match brought.way {
+        Way::Include => true,
+        Way::Path => brought.inside.is_empty(),
+        Way::Module => false,
+    };
+    if beside_the_file {
+        return names.iter().map(|name| beside(path, name)).collect();
+    }
+    let own_name = path.strip_suffix(RUST_FILE_SUFFIX).unwrap_or(path);
+    let own_name = own_name.rsplit('/').next().unwrap_or(own_name);
+    let inside: String = brought
+        .inside
+        .iter()
+        .map(|module| format!("{module}/"))
+        .collect();
+    names
+        .iter()
+        .flat_map(|name| {
+            [
+                format!("{inside}{name}"),
+                format!("{own_name}/{inside}{name}"),
+            ]
+        })
+        .map(|target| beside(path, &target))
+        .collect()
+}
+
+/// The path, relative to the root, of `target` written in the file at `path`; none outside the
+/// repository.
 fn beside(path: &str, target: &str) -> Option<String> {
     let folder = Path::new(path).parent().unwrap_or(Path::new(""));
     let mut plain = PathBuf::new();

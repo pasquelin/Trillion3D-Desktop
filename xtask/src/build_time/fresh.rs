@@ -18,7 +18,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::builder::{Builder, Unit};
+use super::builder::{Builder, Built, Unit};
 use super::layout::remove_if_present;
 use super::result::{Compiled, Trial, Trials};
 use super::{Progress, TRIAL_STEP, announce, announce_trial, trial_name, unexpected};
@@ -32,15 +32,6 @@ const SEED_NONE: &str = "none";
 const SEED_CLONE_PREFIX: &str = "clone:";
 /// The name of the seed of a compiler wrapper with a cache.
 const SEED_WRAPPER: &str = "wrapper";
-
-/// The key of the configuration of Cargo that names a compiler wrapper, as `--config` or a
-/// configuration file writes it.
-const WRAPPER_KEY: &str = "rustc-wrapper";
-/// The variables through which a compiler wrapper is given to Cargo.
-const WRAPPER_VARIABLES: &[&str] = &["RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"];
-
-/// What starts the line Cargo writes for a package it compiles.
-const COMPILING: &str = "Compiling";
 
 /// What prepares each tree of the measure `fresh-tree`, untimed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,14 +78,9 @@ impl Seed {
     /// Refuses, before anything is built, a seed that cannot prepare a tree: a directory to
     /// clone that is not one, or that holds a directory of the measure or lies in one
     /// (`measure_directories`, resolved: what a run deletes when it starts, and where its
-    /// trees go, which a copy would copy into itself); a wrapper that neither the arguments
-    /// of Cargo nor its variables give (`is_set` says whether a variable is set).
-    pub(super) fn check(
-        &self,
-        cargo_arguments: &[String],
-        is_set: &dyn Fn(&str) -> bool,
-        measure_directories: &[PathBuf],
-    ) -> Result<()> {
+    /// trees go, which a copy would copy into itself); a wrapper that Cargo is not given
+    /// (`wrapped` says whether it runs the compiler through one, [`super::conditions`]).
+    pub(super) fn check(&self, wrapped: bool, measure_directories: &[PathBuf]) -> Result<()> {
         match self {
             Self::None => Ok(()),
             Self::Clone(directory) => {
@@ -124,17 +110,12 @@ impl Seed {
                 }
             }
             Self::Wrapper => {
-                let given = cargo_arguments
-                    .iter()
-                    .any(|argument| argument.contains(WRAPPER_KEY))
-                    || WRAPPER_VARIABLES.iter().any(|variable| is_set(variable));
-                if given {
+                if wrapped {
                     Ok(())
                 } else {
                     Err(Error::Usage(format!(
-                        "the seed `{SEED_WRAPPER}` needs a compiler wrapper: give it to Cargo \
-                         (`-- --config build.{WRAPPER_KEY}=<program>`, or {})",
-                        WRAPPER_VARIABLES.join(" or ")
+                        "the seed `{SEED_WRAPPER}` needs a compiler wrapper: give it to Cargo ({})",
+                        super::conditions::WRAPPER_PLACES
                     )))
                 }
             }
@@ -172,10 +153,11 @@ pub(super) fn trials(
                 ),
             )?;
         }
-        let duration = builder.timed_build(index, &tree)?;
-        let log = builder.trial_log(index);
-        let compiled =
-            compiled_packages(&fs::read_to_string(&log).map_err(Error::io(action::READ, &log))?);
+        let Built {
+            duration,
+            compiled,
+            waited,
+        } = builder.timed_build(index, &tree)?;
         if options.seed == Seed::None {
             let missing: Vec<&str> = packages
                 .iter()
@@ -196,47 +178,13 @@ pub(super) fn trials(
         if !options.keep_build_directory {
             remove_if_present(&directory)?;
         }
-        announce_trial(progress, index, count, duration)?;
+        announce_trial(progress, index, count, duration, waited.as_deref())?;
         Ok(Trial {
             duration,
             compiled: Compiled::Packages(compiled.into_iter().collect()),
+            waited_for_cargo: waited.is_some(),
         })
     })
-}
-
-/// The packages a build compiled, as its log names them (`Compiling <name> v<version>`), the
-/// colors of a terminal left out.
-fn compiled_packages(log: &str) -> BTreeSet<String> {
-    // Only the lines that may name a package are cleaned of their colors.
-    log.lines()
-        .filter(|line| line.contains(COMPILING))
-        .map(without_colors)
-        .filter_map(|line| {
-            let mut words = line.split_whitespace();
-            (words.next() == Some(COMPILING))
-                .then(|| words.next().map(str::to_owned))
-                .flatten()
-        })
-        .collect()
-}
-
-/// `line` without the sequences that color it in a terminal (`ESC [ … m`).
-fn without_colors(line: &str) -> String {
-    let mut plain = String::with_capacity(line.len());
-    let mut characters = line.chars();
-    while let Some(character) = characters.next() {
-        if character == '\u{1b}' {
-            // The sequence ends with its first letter.
-            for inside in characters.by_ref() {
-                if inside.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-        } else {
-            plain.push(character);
-        }
-    }
-    plain
 }
 
 /// Copies the directory `source` and everything under it to `destination`, which must not
@@ -338,8 +286,7 @@ mod tests {
             resolved.join(&measure),
             resolved.join(format!("{measure}.deleting")),
         ];
-        let unset = |_: &str| false;
-        let check = |seed: Seed| seed.check(&[], &unset, &measures);
+        let check = |seed: Seed| seed.check(false, &measures);
         assert!(check(Seed::None).is_ok());
         assert!(check(Seed::Clone(directory.path().join("elsewhere/built"))).is_ok());
         assert!(matches!(
@@ -365,29 +312,8 @@ mod tests {
             );
         }
         assert!(matches!(check(Seed::Wrapper), Err(Error::Usage(_))));
-        let wrapper = [
-            "--config".to_owned(),
-            "build.rustc-wrapper=sccache".to_owned(),
-        ];
-        assert!(Seed::Wrapper.check(&wrapper, &unset, &measures).is_ok());
-        assert!(
-            Seed::Wrapper
-                .check(&[], &|name| name == "RUSTC_WRAPPER", &measures)
-                .is_ok()
-        );
+        assert!(Seed::Wrapper.check(true, &measures).is_ok());
         Ok(())
-    }
-
-    #[test]
-    fn reads_the_packages_a_build_compiled_from_its_log() {
-        let log = "   Compiling base v0.0.0 (/w/crates/base)\n\
-                   \u{1b}[1m\u{1b}[32m   Compiling\u{1b}[0m leaf v0.0.0 (/w/crates/leaf)\n\
-                   warning: Compiling is a word\n\
-                       Finished `dev` profile in 0.5s\n";
-        assert_eq!(
-            compiled_packages(log),
-            BTreeSet::from(["base".to_owned(), "leaf".to_owned()])
-        );
     }
 
     #[test]

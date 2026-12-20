@@ -186,8 +186,8 @@ pub enum SealError {
     Write(Error),
     /// The setting `dev.test_shaders.target_dir` names no folder under the target directory.
     TargetDir(Error),
-    /// A source could not be read, two make one artifact, or a line of its head that names
-    /// capabilities is refused.
+    /// A source could not be read, two make one artifact, a line of its head that names
+    /// capabilities is refused, or it changed while it was compiled.
     Sources(Error),
     /// The `slangc` named, by the setting or by `T3DD_SLANGC`, is not a file.
     Slangc(Error),
@@ -820,6 +820,58 @@ fn compile(slangc: &Path, source: &Source, artifact: &Path) -> std::result::Resu
     Ok(())
 }
 
+/// Refuses two of `sources` whose artifacts are one file in `made`, the folder of the package
+/// being made: the system itself says it, which may read as one two names of other letters (an
+/// accent written as one character or as two). [`listed_sources`] refuses before it, on any
+/// system, the names that differ by their case alone.
+fn refuse_shared_artifacts(made: &Path, sources: &[Source]) -> std::result::Result<(), SealError> {
+    for source in sources {
+        let artifact = artifact_path(made, &source.stem);
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&artifact)
+        {
+            Ok(_made) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(SealError::Sources(failed(format!(
+                    "{} and another source would both make the artifact \
+                     `{}.{ARTIFACT_EXTENSION}` on this system, which reads their names as one: \
+                     rename one",
+                    source.shown, source.stem
+                ))));
+            }
+            Err(error) => return Err(SealError::Write(Error::io("create", &artifact)(error))),
+        }
+    }
+    // None is left: an artifact that `slangc` does not write is missing, never empty.
+    for source in sources {
+        let artifact = artifact_path(made, &source.stem);
+        fs::remove_file(&artifact)
+            .map_err(Error::io("remove", &artifact))
+            .map_err(SealError::Write)?;
+    }
+    Ok(())
+}
+
+/// Refuses a source whose text changed since `sources` was read: what `slangc` compiled may be
+/// another text than the one whose hash and needs the package would say, and the next seal would
+/// take that package for the old text.
+fn refuse_changed_sources(sources: &[Source]) -> std::result::Result<(), SealError> {
+    for source in sources {
+        let bytes = fs::read(&source.path)
+            .map_err(Error::io("read", &source.path))
+            .map_err(SealError::Sources)?;
+        if ContentHash::of(&bytes) != source.hash {
+            return Err(SealError::Sources(failed(format!(
+                "{} changed while it was compiled: seal again",
+                source.shown
+            ))));
+        }
+    }
+    Ok(())
+}
+
 /// Makes the package of `sources` in `folder`, beside it then put in its place: the artifacts by
 /// `slangc`, one process per source, all at once, the signed table, its signature, the record
 /// last.
@@ -839,6 +891,7 @@ fn make_package(
         .map_err(Error::io("create directory", &made))
         .map_err(SealError::Write)?;
     let mut guard = MadeFolder(Some(made.clone()));
+    refuse_shared_artifacts(&made, sources)?;
     // The sources do not depend on one another: each compiles in its own process, all at once;
     // the first failure, in the order of the sources, is said.
     std::thread::scope(|scope| {
@@ -858,6 +911,7 @@ fn make_package(
             })
             .collect::<std::result::Result<Vec<()>, SealError>>()
     })?;
+    refuse_changed_sources(sources)?;
     let (entries, artifacts) = artifacts_in(&made, sources).map_err(SealError::Write)?;
     let table = table_bytes(&entries).map_err(SealError::Write)?;
     let signature = sign(key, &table);
@@ -1650,6 +1704,52 @@ mod tests {
             sealed(root, &settings, &root.join("data"), false),
             Err(SealError::Sources(_))
         ));
+    }
+
+    /// Two sources whose names the system reads as one, an accent written as one character or as
+    /// two, are refused on such a system, and make two artifacts on another.
+    #[cfg(unix)]
+    #[test]
+    fn two_sources_the_system_reads_as_one_are_refused() -> Outcome {
+        let folder = TestFolder::new("seal-accents");
+        let root = folder.path().join("repository");
+        write_file(&root.join("a/\u{e9}.slang"), "a");
+        write_file(&root.join("b/e\u{301}.slang"), "b");
+        let one_name = root.join("a/e\u{301}.slang").exists();
+        let tools = TemporaryDirectory::create("seal-accents-tools");
+        let settings = settings_of(&["a", "b"], &fake_slangc(&tools, "2026.24")?);
+        let result = sealed(&root, &settings, &folder.path().join("data"), false);
+        if one_name {
+            assert!(matches!(&result, Err(SealError::Sources(_))), "{result:?}");
+            assert_eq!(runs(tools.path()), 0);
+        } else {
+            assert_eq!(passed(result, "two names").artifacts.len(), 2);
+        }
+        Ok(())
+    }
+
+    /// A source written again while it is compiled makes no package: the next seal compiles it.
+    #[cfg(unix)]
+    #[test]
+    fn a_source_changed_during_the_seal_makes_no_package() -> Outcome {
+        let folder = TestFolder::new("seal-changed");
+        let root = folder.path().join("repository");
+        write_file(&root.join("shaders/triangle.slang"), "before");
+        let tools = TemporaryDirectory::create("seal-changed-tools");
+        let settings = settings_of(&["shaders"], &fake_slangc(&tools, "2026.24")?);
+        let program = std::fs::read_to_string(&settings.slangc)?;
+        std::fs::write(
+            &settings.slangc,
+            format!("{program}printf after > \"$1\"\n"),
+        )?;
+        let data = folder.path().join("data");
+        let result = sealed(&root, &settings, &data, false);
+        assert!(matches!(&result, Err(SealError::Sources(_))), "{result:?}");
+        // What the source holds now is what the compiler writes again: the seal passes.
+        let after = passed(sealed(&root, &settings, &data, false), "the second seal");
+        assert!(after.resealed);
+        assert_eq!(runs(tools.path()), 2);
+        Ok(())
     }
 
     /// The head of a source names the capabilities it needs, each once; a name that is not one

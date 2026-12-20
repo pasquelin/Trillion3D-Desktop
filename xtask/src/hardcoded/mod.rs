@@ -19,6 +19,8 @@
 //! one pass.
 
 pub mod checks;
+pub(crate) mod crate_roots;
+pub(crate) mod module_files;
 pub mod reader;
 #[cfg(test)]
 mod tests;
@@ -33,7 +35,9 @@ use crate::error::{Error, Result};
 use crate::math_api::{RUST_EXTENSION, SOURCE_FOLDER};
 use crate::words::action;
 
-pub use reader::{BuildSettingRead, Refused, SettingConstant, TestModule};
+use crate_roots::{CRATE_ROOT_FOLDERS, CrateRoots, LIBRARY_ROOT, PROGRAM_ROOT};
+use module_files::{DeclaredModule, ModulePlace, Modules, declared_in, module_places};
+pub use reader::{BuildSettingRead, Refused, SettingConstant};
 
 /// What stands for any text within one part of a path of `dev.hardcoded.paths`.
 const WILDCARD: char = '*';
@@ -46,15 +50,6 @@ const EXCLUDED_SETTING: &str = "dev.hardcoded.excluded_paths";
 
 /// The file of a module whose own modules lie in its folder.
 pub(crate) const MODULE_FILE: &str = "mod.rs";
-
-/// The root of a library, in `src`.
-const LIBRARY_ROOT: &str = "lib.rs";
-
-/// The root of a program, in `src`.
-const PROGRAM_ROOT: &str = "main.rs";
-
-/// The roots of a library and of a program, in `src`: no file declares them.
-const CRATE_ROOT_FILES: &[&str] = &[LIBRARY_ROOT, PROGRAM_ROOT];
 
 /// The names of the files whose modules lie in their own folder: a `mod.rs`, and the root of a
 /// library and of a program.
@@ -70,16 +65,6 @@ const PACKAGE_FOLDERS_LEFT_OUT: [&[&str]; 2] = [
     CRATE_ROOT_FOLDERS,
     &[crate::workspace::DEFAULT_BUILD_FOLDER],
 ];
-
-/// The folder of the programs of a package, in its `src`, whose every file is the root of one.
-const PROGRAMS_FOLDER: &str = "bin";
-
-/// Fixed (standard): the folders directly in a package whose every file of Rust is the root of
-/// a crate (a test, a bench, an example), as is the `main.rs` of each folder directly in them.
-pub(crate) const CRATE_ROOT_FOLDERS: &[&str] = &["tests", "benches", "examples"];
-
-/// Fixed (standard): the build script of a package, beside its manifest: the root of a crate.
-pub(crate) const BUILD_SCRIPT: &str = "build.rs";
 
 /// What the check is asked: the values of its settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -231,9 +216,10 @@ fn module_parts(root: &Path, file: &Path) -> Vec<String> {
 /// its own, and every file below it, is never opened.
 pub fn check(root: &Path, options: &Options) -> Result<Report> {
     let files = listed_files(root, &options.paths, &options.excluded_paths)?;
-    let outcomes = walk_modules(&files, options.threads, &|file| {
+    let roots = CrateRoots::around(&files);
+    let outcomes = walk_modules(&files, &roots, options.threads, &|file| {
         let mut outcome = read_file(file, &options.allowed_literals, options.bounds)?;
-        let modules = std::mem::take(&mut outcome.test_modules);
+        let modules = std::mem::take(&mut outcome.modules);
         Ok((outcome, modules))
     })?;
     let mut report = Report::default();
@@ -286,49 +272,68 @@ pub fn check(root: &Path, options: &Options) -> Result<Report> {
     Ok(report)
 }
 
-/// What the reader of [`walk_modules`] draws from one file: its own outcome, and the modules of
-/// tests the file declares in other files, which the walk leaves out.
-type FileRead<U> = (U, Vec<TestModule>);
+/// What the reader of [`walk_modules`] draws from one file: its own outcome, and the modules the
+/// file declares in other files that the walk follows.
+type FileRead<U> = (U, Modules);
 
 /// What `read` draws from each of `files`, in their order, read on `threads` threads (one per
 /// core of the machine when 0) in waves along the tree of the modules: a file once the file that
 /// declares it is read, so that a module of tests declared in another file
-/// (`#[cfg(test)] mod tests;`) or written inline with such a module within it (the modules of
-/// tests `read` gives with each file, [`reader::left_out_test_module`]), and every file below
-/// it, is never opened; `None` for such a file. A file given inside a crate is read after
+/// (`#[cfg(test)] mod tests;`), alone or within an inline one (the modules of tests `read` gives
+/// with each file, [`Modules::tests`]), and every file below it, is never
+/// opened, but for one a `#[path]` names, read for its own modules, which lie beside it
+/// ([`Places`]); `None` for such a file. A file given inside a crate is read after
 /// the files that declare its modules, above it, read for their modules of tests only, as when
 /// the whole crate is read. A file that does not read stops the walk, and fails it with the first
 /// such file of a wave ([`in_parallel`]). The one walk of the modules of the tooling: this check,
-/// and the rule of the sources of the crate graph.
+/// and the rule of the sources of the crate graph. `roots` are the roots of the crates around
+/// `files` ([`CrateRoots::around`]), which no file declares.
 pub(crate) fn walk_modules<U: Send>(
     files: &[PathBuf],
+    roots: &CrateRoots,
     threads: usize,
     read: &(dyn Fn(&Path) -> Result<FileRead<U>> + Sync),
 ) -> Result<Vec<Option<U>>> {
-    let declaring = declaring_files(files);
+    let declaring = declaring_files(files, roots);
     let all: Vec<&Path> = files
         .iter()
         .chain(&declaring)
         .map(PathBuf::as_path)
         .collect();
-    let places: HashMap<&Path, usize> = all
+    let ranks: HashMap<&Path, usize> = all
         .iter()
         .enumerate()
         .map(|(at, file)| (*file, at))
         .collect();
     let declarers: Vec<Option<usize>> = all
         .iter()
-        .map(|file| declarer(file).and_then(|by| places.get(by.as_path()).copied()))
+        .map(|file| declarer(file, roots).and_then(|by| ranks.get(by.as_path()).copied()))
         .collect();
     let mut outcomes: Vec<Option<U>> = std::iter::repeat_with(|| None).take(all.len()).collect();
     let mut settled = vec![false; all.len()];
-    let mut left_out: HashSet<PathBuf> = HashSet::new();
+    let mut declared: Vec<(PathBuf, Modules)> = Vec::new();
+    let mut places = Places::of(&declared, roots);
     loop {
         let waiting: Vec<usize> = (0..all.len())
             .filter(|&at| !settled.get(at).copied().unwrap_or(true))
             .collect();
         if waiting.is_empty() {
-            break;
+            // A file that a `#[path]` met later names may hold its modules elsewhere than its
+            // place said: the places are taken again, and a file left out by mistake is read.
+            places = Places::of(&declared, roots);
+            for (at, file) in all.iter().enumerate() {
+                let unread = outcomes.get(at).is_some_and(Option::is_none);
+                if unread
+                    && !lies_in(&places.left_out, file)
+                    && let Some(slot) = settled.get_mut(at)
+                {
+                    *slot = false;
+                }
+            }
+            if settled.iter().all(|settled| *settled) {
+                break;
+            }
+            continue;
         }
         let ready: Vec<usize> = waiting
             .iter()
@@ -348,15 +353,19 @@ pub(crate) fn walk_modules<U: Send>(
             if let Some(slot) = settled.get_mut(at) {
                 *slot = true;
             }
-            if all.get(at).is_some_and(|file| !lies_in(&left_out, file)) {
+            if all
+                .get(at)
+                .is_some_and(|file| !lies_in(&places.left_out, file))
+            {
                 wave.push(at);
             }
         }
         let wave_files: Vec<&Path> = wave.iter().filter_map(|&at| all.get(at).copied()).collect();
         let read = in_parallel(&wave_files, threads, &|file: &&Path| read(file))?;
         for ((&at, file), (outcome, modules)) in wave.iter().zip(&wave_files).zip(read) {
-            for module in &modules {
-                left_out.extend(module_places(file, module));
+            places.leave_out(file, &modules);
+            if modules != Modules::default() {
+                declared.push((file.to_path_buf(), modules));
             }
             if let Some(slot) = outcomes.get_mut(at) {
                 *slot = Some(outcome);
@@ -368,38 +377,88 @@ pub(crate) fn walk_modules<U: Send>(
     Ok(files
         .iter()
         .zip(outcomes)
-        .map(|(file, outcome)| outcome.filter(|_| !lies_in(&left_out, file)))
+        .map(|(file, outcome)| outcome.filter(|_| !lies_in(&places.left_out, file)))
         .collect())
 }
 
-/// Whether `file` is the root of a crate, as Cargo finds it: the `lib.rs` or the `main.rs` of a
-/// `src`; a file directly in `src/bin`, or directly in the `tests`, `benches` or `examples` of a
-/// package (the folder beside its manifest); the `main.rs` of a folder directly in one of them;
-/// the `build.rs` beside a manifest.
-pub(crate) fn crate_root(file: &Path) -> bool {
-    let (Some(name), Some(folder)) = (file.file_name(), file.parent()) else {
-        return false;
-    };
-    let named = |place: &Path, wanted: &str| place.file_name().is_some_and(|held| held == wanted);
-    let package = |place: &Path| place.join(crate::workspace::MANIFEST).is_file();
-    let roots_folder = |place: &Path| {
-        (named(place, PROGRAMS_FOLDER) && place.parent().is_some_and(|up| named(up, SOURCE_FOLDER)))
-            || (CRATE_ROOT_FOLDERS.iter().any(|held| named(place, held))
-                && place.parent().is_some_and(package))
-    };
-    roots_folder(folder)
-        || (name == PROGRAM_ROOT && folder.parent().is_some_and(roots_folder))
-        || (CRATE_ROOT_FILES.iter().any(|root| name == *root) && named(folder, SOURCE_FOLDER))
-        || (name == BUILD_SCRIPT && package(folder))
+/// Where the modules the files read declare lie, as far as the walk follows them.
+struct Places<'r> {
+    /// The roots of the crates: their modules lie beside them.
+    roots: &'r CrateRoots,
+    /// The files a `#[path]` names: their modules lie beside them.
+    by_path: HashSet<PathBuf>,
+    /// The files and the folders of the modules of tests, left out.
+    left_out: HashSet<PathBuf>,
 }
 
-/// Whether the modules of `file` lie in its own folder, not in a folder of its name beside it:
-/// a `mod.rs`, a `lib.rs` or a `main.rs` wherever it lies (a file read alone, outside a
-/// package, is taken for a root), or the root of a crate ([`crate_root`]).
-fn modules_beside(file: &Path) -> bool {
-    file.file_name()
-        .is_some_and(|name| MODULE_FOLDER_FILES.iter().any(|held| name == *held))
-        || crate_root(file)
+impl<'r> Places<'r> {
+    /// The places of the modules `declared`, each with the file that declares it.
+    fn of(declared: &[(PathBuf, Modules)], roots: &'r CrateRoots) -> Self {
+        let mut places = Self {
+            roots,
+            by_path: HashSet::new(),
+            left_out: HashSet::new(),
+        };
+        // Whether a file is named by a path changes where its own paths lead: taken again until
+        // nothing changes, once more at most than there are files that declare modules.
+        for _ in 0..=declared.len() {
+            let named: HashSet<PathBuf> = declared
+                .iter()
+                .flat_map(|(file, modules)| {
+                    modules
+                        .by_path
+                        .iter()
+                        .flat_map(|module| places.of_module(file, module))
+                })
+                .filter(|place| place.by_path)
+                .map(|place| place.file)
+                .collect();
+            if named == places.by_path {
+                break;
+            }
+            places.by_path = named;
+        }
+        for (file, modules) in declared {
+            places.leave_out(file, modules);
+        }
+        places
+    }
+
+    /// The places of the module `module`, declared in `file`.
+    fn of_module(&self, file: &Path, module: &DeclaredModule) -> Vec<ModulePlace> {
+        let beside = self.roots.modules_beside(file) || self.by_path.contains(file);
+        module_places(file, beside, module)
+    }
+
+    /// Leaves out the modules of tests of `modules`, declared in `file`: the file of each, and
+    /// the folder of its own modules; for one a `#[path]` names, the files it declares.
+    fn leave_out(&mut self, file: &Path, modules: &Modules) {
+        for module in &modules.tests {
+            for place in self.of_module(file, module) {
+                self.leave_out_file(place);
+            }
+        }
+    }
+
+    /// Leaves out the file `place` of a module of tests and its own modules. One a `#[path]`
+    /// names, whose modules lie beside it among files of any kind, is read for them; one that
+    /// does not read declares none.
+    fn leave_out_file(&mut self, place: ModulePlace) {
+        if !place.by_path {
+            self.left_out.insert(place.file.with_extension(""));
+            self.left_out.insert(place.file);
+            return;
+        }
+        if !self.left_out.insert(place.file.clone()) {
+            return;
+        }
+        let modules = crate::math_api::with_rust_file(&place.file, declared_in).unwrap_or_default();
+        for module in &modules {
+            for below in module_places(&place.file, true, module) {
+                self.leave_out_file(below);
+            }
+        }
+    }
 }
 
 /// Whether `file` is one of `places`, or lies below one: a walk up its folders, each looked up
@@ -409,17 +468,17 @@ fn lies_in(places: &HashSet<PathBuf>, file: &Path) -> bool {
 }
 
 /// The file that declares the module of `file`, as the compiler looks for it: for the root of
-/// a crate ([`crate_root`]), none; for a `mod.rs`, the file of
+/// a crate ([`CrateRoots::holds`]), none; for a `mod.rs`, the file of
 /// the module of the folder above; for any other file, the file of the module of its folder
-/// (its `mod.rs`, `lib.rs` or `main.rs`, or the file beside the folder, of its name). When the
+/// (its `mod.rs`, `lib.rs` or `main.rs`, a root a manifest names there, or the file beside the folder, of its name). When the
 /// folder has none, its module is written inline in a file further up (`mod a { mod tests; }`
 /// in `lib.rs` for `src/a/tests.rs`): the file of the module of each folder above, up to the
 /// `src` of the package or its manifest. The first that is a file on the disk, never a link;
 /// [`check`] waits for it only when it is among the files read.
-fn declarer(file: &Path) -> Option<PathBuf> {
+fn declarer(file: &Path, roots: &CrateRoots) -> Option<PathBuf> {
     let folder = file.parent()?;
     let name = file.file_name()?;
-    if crate_root(file) {
+    if roots.holds(file) {
         return None;
     }
     let mut module_folder = if name == MODULE_FILE {
@@ -428,9 +487,9 @@ fn declarer(file: &Path) -> Option<PathBuf> {
         folder
     };
     loop {
-        let found = MODULE_FOLDER_FILES
-            .iter()
-            .map(|own| module_folder.join(own))
+        let found = roots
+            .modules_of(module_folder)
+            .into_iter()
             .chain(std::iter::once(
                 module_folder.with_extension(RUST_EXTENSION),
             ))
@@ -459,10 +518,10 @@ fn modules_top(folder: &Path) -> bool {
 }
 
 /// The files, not among `files`, that declare the modules of `files`: the root of a library or
-/// a program and the `mod.rs` of each folder above them, and the file of the same name beside
+/// a program, one a manifest names, and the `mod.rs` of each folder above them, and the file of the same name beside
 /// each such folder, up to the `src` of the package or its manifest, each a file and never a
 /// link. Read for their modules of tests only.
-fn declaring_files(files: &[PathBuf]) -> Vec<PathBuf> {
+fn declaring_files(files: &[PathBuf], roots: &CrateRoots) -> Vec<PathBuf> {
     let listed: HashSet<&Path> = files.iter().map(PathBuf::as_path).collect();
     let mut seen: HashSet<&Path> = HashSet::new();
     let mut found: BTreeSet<PathBuf> = BTreeSet::new();
@@ -477,8 +536,8 @@ fn declaring_files(files: &[PathBuf]) -> Vec<PathBuf> {
             if !seen.insert(current) {
                 break;
             }
-            for name in MODULE_FOLDER_FILES {
-                keep(current.join(name));
+            for module in roots.modules_of(current) {
+                keep(module);
             }
             if modules_top(current) {
                 break;
@@ -711,6 +770,7 @@ fn matching_places(root: &Path, parts: &[&str]) -> Result<Vec<PathBuf>> {
                     return Err(crate::math_api::linked(&named));
                 }
                 if named.exists() {
+                    refuse_another_case(place, part)?;
                     next.push(named);
                 }
                 continue;
@@ -744,6 +804,29 @@ fn matching_places(root: &Path, parts: &[&str]) -> Result<Vec<PathBuf>> {
     Ok(places)
 }
 
+/// Refuses the part `part` of a path when `place` holds what it names under another name only: a
+/// disk that does not tell the case, or two ways to write an accent, opens it all the same, but
+/// the files read below are compared with the path as the disk writes it, and would never match.
+fn refuse_another_case(place: &Path, part: &str) -> Result<()> {
+    let mut near = None;
+    for entry in fs::read_dir(place).map_err(Error::io(action::READ_DIRECTORY, place))? {
+        let name = entry
+            .map_err(Error::io(action::READ_DIRECTORY, place))?
+            .file_name();
+        if name == part {
+            return Ok(());
+        }
+        if name.to_string_lossy().to_lowercase() == part.to_lowercase() {
+            near = Some(name.to_string_lossy().into_owned());
+        }
+    }
+    Err(Error::Usage(format!(
+        "`{part}` is not how the disk writes the name it finds in `{}`{}: write it as it is there",
+        place.display(),
+        near.map_or_else(String::new, |near| format!(" (`{near}`)"))
+    )))
+}
+
 /// Whether `name` matches `part`, where `*` stands for any text, empty included.
 fn matches_part(part: &str, name: &str) -> bool {
     let mut pieces = part.split(WILDCARD);
@@ -763,42 +846,4 @@ fn matches_part(part: &str, name: &str) -> bool {
         }
     }
     rest.ends_with(last)
-}
-
-/// Where the module of tests `module`, declared in `file`, lies: its file, and the folder of its
-/// own modules ([`module_file`]).
-fn module_places(file: &Path, module: &TestModule) -> Vec<PathBuf> {
-    module_file(file, &module.within, &module.name, module.path.as_deref())
-        .map(|target| {
-            let modules = target.with_extension("");
-            vec![target, modules]
-        })
-        .unwrap_or_default()
-}
-
-/// The file of the module `name`, declared in `file` inside the inline modules `within`, with
-/// the path its `#[path]` gives when it has one. The folder of the modules of `file` is its own
-/// folder for the root of a crate and for a `mod.rs` ([`modules_beside`]), and a folder of its
-/// name beside it for any other file; a `#[path]` outside any inline module names the file from
-/// the folder of `file`.
-pub(crate) fn module_file(
-    file: &Path,
-    within: &[String],
-    name: &str,
-    path: Option<&str>,
-) -> Option<PathBuf> {
-    let folder = file.parent()?;
-    let from_folder = path.is_some() && within.is_empty();
-    let mut base = if modules_beside(file) || from_folder {
-        folder.to_path_buf()
-    } else {
-        file.with_extension("")
-    };
-    for inline in within {
-        base.push(inline);
-    }
-    Some(match path {
-        Some(path) => base.join(path),
-        None => base.join(name).with_extension(RUST_EXTENSION),
-    })
 }

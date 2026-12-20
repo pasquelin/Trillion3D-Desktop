@@ -272,6 +272,70 @@ include!("../generated/part.rs");
 === generated/part.rs
 fn g() { unsafe { h() } }
 
+### case a-file-included-by-an-ignored-file-is-read | tool: 7 | report: include-path
+=== .gitignore
+/generated/
+=== tools/a.rs
+include!("../generated/part.rs");
+=== generated/part.rs
+include!("deep/more.rs");
+=== generated/deep/more.rs
+fn g() { unsafe { h() } }
+
+### case a-path-to-ignored-rust-is-read | tool: 7 | report: include-path
+=== .gitignore
+/generated/
+=== tools/a.rs
+#[path = "../generated/part.rs"]
+mod part;
+=== generated/part.rs
+fn g() { unsafe { h() } }
+
+### case a-module-of-an-ignored-file-reached-by-a-path-is-read | tool: 7 | report: include-path
+=== .gitignore
+/generated/
+=== tools/a.rs
+mod outer {
+    #[path = "../../generated/part.rs"]
+    mod part;
+}
+=== generated/part.rs
+mod deep;
+=== generated/part/deep.rs
+fn g() { unsafe { h() } }
+
+### case files-that-include-each-other-are-read-once | tool: - | report: include-path
+=== .gitignore
+/generated/
+=== tools/a.rs
+include!("../generated/a.rs");
+=== generated/a.rs
+include!("b.rs");
+=== generated/b.rs
+include!("a.rs");
+
+### case a-file-of-a-boundary-crate-brought-in-elsewhere | tool: 7 | report: include-path
+=== crate t3dd_a P1 plans/a.md
+=== design plans/a.md validated
+=== tools/frontieres-autorisees.txt
+t3dd_a    a-library    plans/a.md
+=== crates/t3dd_a/src/lib.rs
+pub fn f() { unsafe { g() } }
+=== tools/a.rs
+include!("../crates/t3dd_a/src/lib.rs");
+
+### case rust-outside-the-repository-brought-in | tool: 7 | report: include-path
+=== tools/a.rs
+#[path = "../../elsewhere.rs"]
+mod elsewhere;
+
+### case rust-outside-the-repository-brought-in-by-a-module-inside | tool: 7 | report: include-path
+=== tools/a.rs
+mod outer {
+    #[path = "../../../elsewhere.rs"]
+    mod elsewhere;
+}
+
 ### case an-include-of-text-and-bytes | tool: -
 === tools/a.rs
 const T: &str = include_str!("table.txt");

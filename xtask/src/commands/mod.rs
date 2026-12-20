@@ -45,6 +45,7 @@ use std::collections::VecDeque;
 use std::env;
 use std::io::Write;
 use std::ops::Deref;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -57,10 +58,10 @@ use t3dd_command::grammar::{
 use t3dd_command::persist::{PendingNames, StorageLock};
 use t3dd_command::{
     AuthorKind, BackgroundRunner, CallOrigin, CallRequest, CallSource, CallTicket, Capabilities,
-    CommandError, CommandSet, CommandSettingsValues, Envelope, Grants, HostFacts, JobPoll, JobTask,
-    NativeFiles, RegistrationError, Registry, RegistryBuilder, ShippedOutput, SpawnRefused, Status,
-    StorageBackend, StorageError, StorageOp, StoragePath, StorageResult, StorageRoot, StorageStart,
-    StorageTicket, StorageWake, codes,
+    CommandError, CommandSet, CommandSettingsValues, Envelope, Grants, HostFacts, InvocationId,
+    JobPoll, JobTask, NativeFiles, RegistrationError, Registry, RegistryBuilder, ShippedOutput,
+    SpawnRefused, Status, StorageBackend, StorageError, StorageOp, StoragePath, StorageResult,
+    StorageRoot, StorageStart, StorageTicket, StorageWake, codes,
 };
 
 use crate::error::{Answer, Error};
@@ -386,14 +387,20 @@ impl Tool {
         let following = events::follow(&self.registry, source.id(), events);
         let request = CallRequest::json(name, args);
         let request = if dry_run { request.dry_run() } else { request };
-        let answer = self.seated(|| {
-            match self.registry.call(&mut source, request) {
-                CallTicket::Ready(envelope) if envelope.status != Status::Pending => Some(envelope),
-                // A `persist` command: its job runs here, to its end.
-                CallTicket::Ready(envelope) if envelope.job.is_some() => self.run_jobs(&envelope),
-                // No command of the tool waits for a boundary.
-                _ => None,
-            }
+        let answer = answered(dry_run, || {
+            self.seated(|| {
+                match self.registry.call(&mut source, request) {
+                    CallTicket::Ready(envelope) if envelope.status != Status::Pending => {
+                        Some(envelope)
+                    }
+                    // A `persist` command: its job runs here, to its end.
+                    CallTicket::Ready(envelope) if envelope.job.is_some() => {
+                        self.run_jobs(&envelope)
+                    }
+                    // No command of the tool waits for a boundary.
+                    _ => None,
+                }
+            })
         });
         let events = match following {
             Ok(()) => events::stop(&self.registry),
@@ -404,6 +411,25 @@ impl Tool {
             events,
         )
     }
+}
+
+/// What `call` answers; when it panics, a defect of the tool, the envelope of a failure all the
+/// same, `command.internal` with the text of the panic: a client reads an envelope for every
+/// call. The process ends after the call it was started for, so nothing uses again what the
+/// panic left half done.
+fn answered(dry_run: bool, call: impl FnOnce() -> Option<Box<Envelope>>) -> Option<Box<Envelope>> {
+    panic::catch_unwind(AssertUnwindSafe(call)).unwrap_or_else(|payload| {
+        let mut envelope = Envelope::link_interrupted(InvocationId::NONE);
+        envelope.error = Some(built(
+            codes::INTERNAL,
+            format!(
+                "the command stopped on a defect of the tool: {}",
+                t3dd_base::panic_text(payload.as_ref())
+            ),
+        ));
+        envelope.dry_run = dry_run;
+        Some(Box::new(envelope))
+    })
 }
 
 /// The one source of calls of the process: local, every grant, a person.

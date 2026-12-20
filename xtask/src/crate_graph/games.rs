@@ -7,9 +7,12 @@
 //! `cargo metadata --locked` and without `--no-deps`: it runs no build script, and
 //! `--locked` makes it fail rather than rewrite the lock file. Only the dependencies a
 //! build links are followed: normal ones, and not those of a crate of procedural macros,
-//! built for the machine that compiles (`008-modules-et-compilation/amendements/055-les-crates-de-macros-ce-que-le-lot-p1-audit-macros-ecrit.md`). Cargo resolves the features of the whole workspace at once:
-//! a dependency a feature of another member turns on is in the graph too, which can only
-//! make the check stricter.
+//! built for the machine that compiles
+//! (`008-modules-et-compilation/amendements/055-les-crates-de-macros-ce-que-le-lot-p1-audit-macros-ecrit.md`).
+//!
+//! `cargo metadata` resolves the features of the whole workspace at once: a dependency that a
+//! feature of another member turns on is in its graph too. `cargo tree --package <game>`
+//! resolves them as a build of that game does: only the links it shows too are followed.
 //!
 //! A program is built for the server host when its graph holds the module of the
 //! dedicated server, the only module that composition takes besides the ones that name
@@ -25,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 
 use crate::document::Shape;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::process;
 use crate::workspace::{DependencyKind, MANIFEST, METADATA_FORMAT_VERSION, PROC_MACRO_KIND};
 use serde_json::Value;
@@ -154,7 +157,7 @@ pub fn check(
 
 /// What a build of the game at `manifest` for `target` takes.
 fn game_graph(root: &Path, manifest: &Path, target: &str) -> Result<GameGraph> {
-    let text = process::capture(
+    let description = process::capture(
         process::cargo()
             .args(["metadata", "--locked", "--format-version"])
             .arg(METADATA_FORMAT_VERSION)
@@ -163,26 +166,80 @@ fn game_graph(root: &Path, manifest: &Path, target: &str) -> Result<GameGraph> {
             .arg(manifest)
             .current_dir(root),
     )?;
-    linked_packages(&text, manifest)
+    let document = RESOLVED.parse(&description)?;
+    let game = game_id(&document, manifest)?;
+    let tree = process::capture(
+        process::cargo()
+            .args(["tree", "--locked", "--edges", "normal"])
+            .args(["--prefix", "depth", "--format", "{p}"])
+            .args(["--target", target, "--package", game, "--manifest-path"])
+            .arg(manifest)
+            .current_dir(root),
+    )?;
+    linked_packages(&document, game, &links_of_the_tree(&tree)?)
 }
 
-/// Reads, from the resolved description `text`, what a build of the game whose manifest is
-/// `manifest` takes: the packages it links, the game left out, and the path to
-/// [`MACRO_SUPPORT_CRATE`] that goes through no crate of procedural macros, if any.
-fn linked_packages(text: &str, manifest: &Path) -> Result<GameGraph> {
-    let document = RESOLVED.parse(text)?;
-    let packages = RESOLVED.array(&document, "packages")?;
-    let mut by_id: BTreeMap<&str, &Value> = BTreeMap::new();
-    let mut game = None;
-    for package in packages {
-        let id = RESOLVED.string(package, "id")?;
-        by_id.insert(id, package);
+/// The identifier of the package whose manifest is `manifest`, in the resolved description
+/// `document`.
+fn game_id<'d>(document: &'d Value, manifest: &Path) -> Result<&'d str> {
+    for package in RESOLVED.array(document, "packages")? {
         if Path::new(RESOLVED.string(package, "manifest_path")?) == manifest {
-            game = Some(id);
+            return RESOLVED.string(package, "id");
         }
     }
-    let game = game.ok_or_else(|| RESOLVED.error("package of the game"))?;
-    let resolve = RESOLVED.field(&document, "resolve")?;
+    Err(RESOLVED.error("package of the game"))
+}
+
+/// A package as a tree of Cargo names it: its name and its version.
+type Named<'t> = (&'t str, &'t str);
+
+/// The links the tree `tree` shows, each from a package to one of its dependencies: a line per
+/// package, its depth, then `<name> v<version>` and where it comes from. A package already shown
+/// is followed by `(*)`, its dependencies left to the first time. Two packages of one name and
+/// one version are read as one: more links, never fewer.
+fn links_of_the_tree(tree: &str) -> Result<BTreeSet<(Named<'_>, Named<'_>)>> {
+    let mut links = BTreeSet::new();
+    let mut above: Vec<Named<'_>> = Vec::new();
+    for line in tree.lines().filter(|line| !line.trim().is_empty()) {
+        let unread = || Error::Failed {
+            message: format!("a line of `cargo tree` does not read: `{line}`"),
+        };
+        let name_starts = line
+            .find(|character: char| !character.is_ascii_digit())
+            .ok_or_else(unread)?;
+        let (depth, package) = line.split_at(name_starts);
+        let depth: usize = depth.parse().map_err(|_| unread())?;
+        let mut words = package.split_whitespace();
+        let named = words
+            .next()
+            .zip(words.next().and_then(|version| version.strip_prefix('v')))
+            .ok_or_else(unread)?;
+        if depth > above.len() {
+            return Err(unread());
+        }
+        above.truncate(depth);
+        if let Some(&parent) = above.last() {
+            links.insert((parent, named));
+        }
+        above.push(named);
+    }
+    Ok(links)
+}
+
+/// Reads, from the resolved description `document`, what a build of the package `game` takes:
+/// the packages it links, the game left out, and the path to [`MACRO_SUPPORT_CRATE`] that goes
+/// through no crate of procedural macros, if any. Only the links of `built`, those of the build
+/// of that game alone, are followed.
+fn linked_packages(
+    document: &Value,
+    game: &str,
+    built: &BTreeSet<(Named<'_>, Named<'_>)>,
+) -> Result<GameGraph> {
+    let mut by_id: BTreeMap<&str, &Value> = BTreeMap::new();
+    for package in RESOLVED.array(document, "packages")? {
+        by_id.insert(RESOLVED.string(package, "id")?, package);
+    }
+    let resolve = RESOLVED.field(document, "resolve")?;
     let mut links: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for node in RESOLVED.array(resolve, "nodes")? {
         let id = RESOLVED.string(node, "id")?;
@@ -206,6 +263,14 @@ fn linked_packages(text: &str, manifest: &Path) -> Result<GameGraph> {
             .ok_or_else(|| RESOLVED.error("package of a dependency"))
     };
 
+    let named = |id: &str| -> Result<Named<'_>> {
+        let package = package_of(id)?;
+        Ok((
+            RESOLVED.string(package, "name")?,
+            RESOLVED.string(package, "version")?,
+        ))
+    };
+
     // One walk from the game, breadth first, each crate once. The dependencies of a crate of
     // procedural macros are not walked: they are built for the machine that compiles and never
     // enter the program. Every crate the walk reaches is linked; when it reaches the helpers of
@@ -223,7 +288,7 @@ fn linked_packages(text: &str, manifest: &Path) -> Result<GameGraph> {
             continue;
         }
         for &next in links.get(id).into_iter().flatten() {
-            if next != game && reached.insert(next) {
+            if next != game && built.contains(&(named(id)?, named(next)?)) && reached.insert(next) {
                 came_from.insert(next, id);
                 pending.push_back(next);
             }
@@ -556,6 +621,56 @@ mod tests {
             }),
             "{violations:?}"
         );
+        Ok(())
+    }
+
+    /// Another member turns on, on a module the game shares, the feature that takes the editor
+    /// tools: the build of the game alone does not, and is not refused. Turned on by the game
+    /// itself, the same feature is refused.
+    #[test]
+    fn a_feature_another_member_turns_on_is_not_of_the_game() -> Result<()> {
+        let directory = TemporaryDirectory::create("games-features");
+        write_workspace(&directory)?;
+        let scene = directory.read("crates/t3dd_scene/Cargo.toml")?;
+        directory.write(
+            "crates/t3dd_scene/Cargo.toml",
+            &format!(
+                "{scene}\n[features]\ntools = [\"dep:t3dd_editing\"]\n[dependencies]\n\
+                 t3dd_editing = {{ path = \"../t3dd_editing\", optional = true }}\n"
+            ),
+        );
+        let taken = "t3dd_scene = { path = \"../../crates/t3dd_scene\", features = [\"tools\"] }\n";
+        directory.write(
+            "games/workshop/Cargo.toml",
+            &package_manifest("workshop", &format!("[dependencies]\n{taken}")),
+        );
+        directory.write("games/workshop/src/main.rs", "fn main() {}\n");
+        directory.generate_lock_file()?;
+        let refused = |game: &str| Violation::EditorModuleInGame {
+            game: game.to_owned(),
+            name: "t3dd_editing".to_owned(),
+        };
+        let (_, violations) = checked(&directory, &["games/client", "games/workshop"])?;
+        assert!(
+            violations.contains(&refused("games/workshop")),
+            "{violations:?}"
+        );
+        assert!(
+            !violations.contains(&refused("games/client")),
+            "{violations:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reads_the_links_of_a_tree() -> Result<()> {
+        let tree = "0game v0.1.0 (/w/game)\n1a v1.0.0\n2b v2.0.0 (proc-macro)\n1b v2.0.0 (*)\n";
+        let links = links_of_the_tree(tree)?;
+        let (game, a, b) = (("game", "0.1.0"), ("a", "1.0.0"), ("b", "2.0.0"));
+        assert_eq!(links, BTreeSet::from([(game, a), (a, b), (game, b)]));
+        for broken in ["game v1", "1a v1", "0game", "0game 1.0.0"] {
+            assert!(links_of_the_tree(broken).is_err(), "{broken}");
+        }
         Ok(())
     }
 
