@@ -270,7 +270,7 @@ avant le moindre build. Le résultat écrit les réglages effectifs (`bench_sett
 | `T3DD_PREP_RECHERCHE_INTENTIONS` | `bench/prep-commandes-recherche/data/intentions.tsv` | le jeu d'intentions (depuis la racine, ou absolu) |
 | `T3DD_PREP_RECHERCHE_SUMMARIES` | `bench/prep-commandes-recherche/data/summaries.tsv` | les résumés anglais du catalogue réel |
 | `T3DD_PREP_RECHERCHE_SYNONYMS` | non posé | la table de synonymes ; non posé ou vide : parties 2 et 3 (synonymes) bloquées |
-| `T3DD_PREP_RECHERCHE_DESIGNS` | les sept designs de P1 | les dossiers des parties des designs dont les tables font le catalogue réel : dans chacun, la seule partie dont le nom finit par `-surface-de-commande.md` |
+| `T3DD_PREP_RECHERCHE_DESIGNS` | les sept designs de P1 | les dossiers des parties des designs dont les tables font le catalogue réel : dans chacun, la seule partie dont le nom finit par `-surface-de-commande.md` ; un dossier qui en tient plusieurs est suivi du début du nom voulu (`001-socle-du-moteur-et-reglages/014-`) |
 | `T3DD_PREP_RECHERCHE_SYNTHETIC_COMMANDS` | 2000 (la demande) | taille du catalogue synthétique, réel compris ; refusée sous la taille du réel et au-delà du réel plus les 249 600 noms de la grammaire |
 | `T3DD_PREP_RECHERCHE_SEED` | 20261119 | graine du catalogue synthétique |
 | `T3DD_PREP_RECHERCHE_BM25_K1` | 1,2 | paramètre `k1` de BM25 (au moins 0) |

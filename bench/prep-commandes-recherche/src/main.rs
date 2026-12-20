@@ -82,8 +82,13 @@ const DESIGNS_SETTING: &str = "T3DD_PREP_RECHERCHE_DESIGNS";
 /// The seven designs of P1 (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/001-chantier-coeur.md`), whose command tables are the real
 /// catalogue the demand names: the folder of each design's parts, in which the part of its §9
 /// holds its one command table ([`COMMAND_SURFACE_SUFFIX`]).
-const DEFAULT_DESIGNS: &str = "docs/design/commandes,docs/design/core,docs/design/ecs,\
-     docs/design/frame,docs/design/ordonnanceur,docs/design/reglages,docs/design/scene";
+const DEFAULT_DESIGNS: &str = "docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage,\
+     docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/014-,\
+     docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants,\
+     docs/specs/P1-coeur-du-moteur/002-boucle-d-image,\
+     docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches,\
+     docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/171-,\
+     docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde";
 /// Fixed (format): how the name of the part of a design that holds its command table ends, the
 /// part of its §9, « Surface de commande »: one part of each folder named, and one only.
 const COMMAND_SURFACE_SUFFIX: &str = "-surface-de-commande.md";
@@ -366,8 +371,15 @@ fn written_path(folder: &str, part: &str) -> String {
 /// The part that holds the command table of the design whose parts are in `folder` (from the
 /// root or absolute): the one file of the folder whose name ends with [`COMMAND_SURFACE_SUFFIX`];
 /// refused when the folder cannot be read, or holds none or several; refused too when it names a
-/// file, the form the setting had before.
+/// file, the form the setting had before. A folder that holds the tables of several designs is
+/// followed by the start of the name of the file meant (`<folder>/014-`).
 fn command_surface_part(root: &Path, folder: &str) -> Result<SurfacePart, Stop> {
+    let given = root.join(folder);
+    // Neither a folder nor a file: a folder, then the start of a name.
+    let (folder, start) = match folder.rsplit_once(['/', '\\']) {
+        Some((above, start)) if !given.exists() && root.join(above).is_dir() => (above, start),
+        _ => (folder, ""),
+    };
     let read = |e: std::io::Error| refused(DESIGNS_SETTING, folder, &e.to_string());
     let found = root.join(folder);
     // A file is looked for only when the folder cannot be read: no extra look on the way.
@@ -390,6 +402,7 @@ fn command_surface_part(root: &Path, folder: &str) -> Result<SurfacePart, Stop> 
         // Only the files of the folder, never a hidden one (an editor's lock, `.#…`).
         if entry.file_type().map_err(read)?.is_file()
             && !name.starts_with('.')
+            && name.starts_with(start)
             && name.ends_with(COMMAND_SURFACE_SUFFIX)
         {
             parts.push(name);
@@ -1026,6 +1039,14 @@ mod tests {
         );
         assert!(std::fs::write(root.join("design/09-02-surface-de-commande.md"), "x").is_ok());
         assert_eq!(part("design"), None);
+        // Several tables in one folder: the start of a name tells the one meant.
+        assert_eq!(
+            part("design/09-01").map(|found| found.written),
+            Some(format!("design/{PART}"))
+        );
+        assert_eq!(part("design/09-"), None);
+        assert_eq!(part("design/10-"), None);
+        assert_eq!(part("absent/09-01"), None);
         // The written form is the same whatever the separators of the folder given.
         assert_eq!(
             written_path("docs\\design\\x\\/", PART),

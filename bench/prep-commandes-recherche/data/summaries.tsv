@@ -14,6 +14,8 @@
 # the first writing), by the same rule: from the cells of each command's rows alone, in English, opened by a verb.
 # Added on 2026-12-11, the last one (world.hierarchy.status, which ecs.md lists since its amendment 53), by the
 # same rule, from the cells of its row in the table of the commands of ecs.md.
+# Added on 2026-12-20, six (backup.place.list, command.provider.*, frame.output.activity.clear, which replaces
+# frame.output.activity.reset, and frame.output.request_image), by the same rule, from the cells of their rows.
 #
 # One a line: the command's name, a tab, its summary.
 command.list	List a page of the command index: name, summary, effect class, module, availability
@@ -46,6 +48,7 @@ history.redo	Redo the step of a document that was undone
 history.clear	Clear the history of a document; the steps go to a reserve
 history.restore	Restore the steps of a document under those done since
 backup.list	List the copies kept per path: number, date, size, fingerprint
+backup.place.list	List the places of the kept copies: mark, folder, whether it still exists, whether it is here
 backup.restore	Put back a kept copy of a file; the version it replaces is kept in turn
 persist.pending.list	List the file writes cut short and the temporary files left behind
 persist.pending.resume	Finish, revert or accept the file writes that were cut short
@@ -75,6 +78,9 @@ http.get_openapi	Get the catalogue as OpenAPI 3.1
 http.export_openapi	Write the catalogue as OpenAPI 3.1 to a path
 cli.get_completions	Get the completion script of a shell
 command.time_base.list	List the time bases registered: sequences, audio clocks, timecodes
+command.provider.disable	Stop the federation of an external provider
+command.provider.enable	Start the federation of an external provider
+command.provider.list	List the external providers and the state of their federation
 memory.status	Resident memory, totals per tag, physical and allowed memory, machine facts
 memory.info	The global allocator: name, version, statistics
 memory.tag.list	Per tag: bytes reserved, used, highest level, blocks
@@ -289,8 +295,9 @@ scene.projection.set	Apply a projected revision of a document to a world
 scene.document.list	List the documents of the project: identity, path, duplicates
 scene.document.check	Check the documents: duplicate identities, links that do not resolve, cycles
 engine.host.status	Get the state of the host without a track: service batches, sleeps, wakes, server, router
+frame.output.activity.clear	Clear the holds of an output holder for good; the module takes one again if it still moves
 frame.output.activity.list	List, per stage, whether it is idle and since when, and the holds each output holder keeps
-frame.output.activity.reset	Clear the holds of an output holder; the module takes one again if it still moves
+frame.output.request_image	Request an image of one stage, or of every stage
 frame.rollback.replay	Rewind the track, then replay the abandoned branch; the branch played since is kept
 module.get_switch_outcome	Get the final answer of a module enable, disable or reopen request, by invocation
 module.status	Get the wanted and current generations, the last graph refusal, blocked modules and counts

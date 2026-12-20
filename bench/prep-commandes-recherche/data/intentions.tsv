@@ -2,7 +2,7 @@
 # Frozen on 2026-11-19, before the English summaries of the catalogue, before any synonym
 # table and before any measure; its fingerprint is in every result and a test of the bench
 # holds it. A table tuned after seeing results is judged on a second set, written before that
-# tuning (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/, the answers to the questions of the bench).
+# tuning (docs/design/commandes.md, the answers to the questions of the bench).
 #
 # One intention a line: what a person or an agent types, in everyday English, a tab, then the
 # right command, or the right commands separated by commas when several are right. Every
