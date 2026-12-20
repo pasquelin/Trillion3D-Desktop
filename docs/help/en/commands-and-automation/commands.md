@@ -104,6 +104,17 @@ the tool says how to go on: run the call from a terminal, or launch the tool wit
 `--grant <class>`, which takes the class out of confirmation. A call of a host is confirmed by the
 host itself, as its own terminal rules say.
 
+## Several commands in one call
+
+`command.run_batch` runs several commands at one step, in order. A step can use the result of an
+earlier one: write `{"$step": n, "pointer": "/field"}` in the place of a value. `n` is the number
+of the earlier step, from 0; `pointer` is the JSON pointer of the value in its result, and without
+it the whole result is taken.
+
+A reference holds these two keys alone. Anything else beside `$step`, or a step that does not come
+before, is refused before the first command runs (`command.ref_dangling`). When your own arguments
+hold a key named `$step`, write it `$$step`: the command receives `$step`.
+
 ## Follow events
 
 ```

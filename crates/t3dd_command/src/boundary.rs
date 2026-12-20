@@ -2492,7 +2492,8 @@ fn began(registry: &Registry, start: &mut Option<u64>) -> u64 {
 }
 
 /// Applies the game actions due at `tick`: joined from the table of dated actions, sorted
-/// in place by `(date, player, source, seq)`, admitted by the table of players (known,
+/// in place by `(date, player, source, seq)`, the numbers of a source that started again at 0
+/// after its last ones, admitted by the table of players (known,
 /// duplicate, quota), then run, the hook called around each.
 #[expect(
     clippy::too_many_arguments,
@@ -2522,6 +2523,8 @@ fn play_actions(
     // What the table holds after the walk, noted as it goes.
     let mut steps = NO_DATED_STEP;
     let mut by_instant = 0;
+    // The lowest and the highest number of the actions due.
+    let (mut least, mut most) = (u32::MAX, 0);
     let mut rank = 0;
     while rank < commands.dated.len() {
         #[cfg(test)]
@@ -2543,7 +2546,11 @@ fn play_actions(
         }
         if due && commands.order.len() < commands.order.capacity() {
             let envelope = commands.dated.swap_remove(rank);
-            commands.order.push((play_order_key(&envelope), envelope));
+            let key = play_order_key(&envelope);
+            if let Some((.., seq)) = key {
+                (least, most) = (least.min(seq), most.max(seq));
+            }
+            commands.order.push((key, envelope));
         } else {
             note_date(&mut steps, &mut by_instant, target);
             rank += 1;
@@ -2555,6 +2562,16 @@ fn play_actions(
         return;
     }
     commands.order.sort_unstable_by_key(|entry| entry.0);
+    if crate::play::may_restart(least, most) {
+        crate::play::put_restarted_after(
+            &mut commands.order,
+            |(first, _), (second, _)| {
+                first.map(|(date, player, source, _)| (date, player, source))
+                    == second.map(|(date, player, source, _)| (date, player, source))
+            },
+            |(key, _)| key.map_or(0, |(.., seq)| seq),
+        );
+    }
     // A step of the track: the quota of an action of a declared rate counts at its rate.
     let step_ns = budget.step_ns;
     let per_tick = limits.max_per_tick;
@@ -2642,6 +2659,11 @@ fn apply_dated_changes(
         tables
             .changes
             .sort_unstable_by_key(|change| (change.at, change.call));
+        crate::play::put_restarted_after(
+            &mut tables.changes,
+            |first, second| (first.at, first.call.source) == (second.at, second.call.source),
+            |change| change.call.seq,
+        );
         tables.sorted = true;
     }
     let due = tables.changes.partition_point(|change| change.at <= tick);
@@ -4852,6 +4874,10 @@ thread_local! {
     /// A pause of the tests, on the thread that closes a local source, between the close of its
     /// place and the keeping of its queues for the next opening (`LocalSource::close`).
     pub(crate) static AFTER_LOCAL_CLOSE: TestPause = const { core::cell::RefCell::new(None) };
+    /// A pause of the tests, on the thread of the gate, between the refusal of a subscription
+    /// and what its answer says of it (`event.subscribe`).
+    pub(crate) static AFTER_SUBSCRIPTION_REFUSED: TestPause =
+        const { core::cell::RefCell::new(None) };
     /// A pause of the tests, on the thread of node S2, at the head of `apply_global_writes`,
     /// before the mark of the global work comes down.
     pub(crate) static BEFORE_GLOBAL_PASS: TestPause = const { core::cell::RefCell::new(None) };

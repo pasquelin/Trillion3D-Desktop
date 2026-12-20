@@ -366,10 +366,9 @@ pub trait StorageBackend: Send + Sync {
         None
     }
     /// Whether the storage has a place for the files of `root`: a storage of one folder of the
-    /// system has none for the others. Without one for `Backup`, no interrupted write waits.
-    fn holds_root(&self, _root: StorageRoot) -> bool {
-        true
-    }
+    /// system has none for the others. Without one for `Backup`, no interrupted write waits. No answer by
+    /// default: a storage that hands its files to another gives the answer of that one.
+    fn holds_root(&self, root: StorageRoot) -> bool;
 }
 
 /// A backend shared by its holders (a host and the reader of its start, a registry and its test):
@@ -2557,6 +2556,10 @@ impl OwnedOp {
 }
 
 impl StorageBackend for MemoryStorage {
+    fn holds_root(&self, _root: StorageRoot) -> bool {
+        true
+    }
+
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     fn begin(&self, op: StorageOp<'_>, wake: StorageWake) -> StorageStart {
         #[cfg(any(test, all(feature = "test-support", debug_assertions)))]

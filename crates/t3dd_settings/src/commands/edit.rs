@@ -1921,6 +1921,10 @@ mod tests {
             self.files.answers_at_once()
         }
 
+        fn holds_root(&self, root: StorageRoot) -> bool {
+            self.files.holds_root(root)
+        }
+
         fn try_lock(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError> {
             self.files.try_lock(path)
         }

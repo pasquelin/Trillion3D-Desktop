@@ -979,6 +979,39 @@ fn a_refused_subscription_says_what_its_check_read() -> Outcome {
     Ok(())
 }
 
+/// Fault posed: the answer of a refused subscription reads the setting again → a setting raised
+/// meanwhile makes it say a bound that never refused it.
+#[test]
+fn a_setting_changed_after_a_refusal_does_not_change_what_it_says() -> Outcome {
+    let mut values = settings();
+    values.event_max_subscriptions = 1;
+    let registry = std::sync::Arc::new(registry_with(&values, host(true), |_| Ok(()))?);
+    let mut first = observer(2);
+    subscribe_by_call(&registry, &mut first, FINISHED_TOPICS)?;
+    let raise = {
+        let registry = std::sync::Arc::clone(&registry);
+        move || {
+            values.event_max_subscriptions = 5;
+            registry.apply_settings(&values, &crate::settings::CommandSettingsChanged::ALL);
+        }
+    };
+    let pause = &crate::boundary::AFTER_SUBSCRIPTION_REFUSED;
+    pause.with(|pause| *pause.borrow_mut() = Some(Box::new(raise)));
+    let refused = called_at_once(
+        &registry,
+        &mut observer(3),
+        EVENT_SUBSCRIBE,
+        FINISHED_TOPICS,
+    );
+    pause.with(|pause| pause.borrow_mut().take());
+    let refused = refused?;
+    let json: serde_json::Value = serde_json::from_str(&refused.to_json(&registry))?;
+    let said = &json["error"]["details"];
+    assert_eq!(said["most"], 1, "{json}");
+    assert_eq!(said["topic"], "job.finished", "{json}");
+    Ok(())
+}
+
 /// A subscription the host ended itself is no longer counted in the bound of its connection.
 #[test]
 fn a_subscription_ended_by_the_host_leaves_its_place_to_the_connection() -> Outcome {

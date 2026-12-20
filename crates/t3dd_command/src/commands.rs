@@ -1580,6 +1580,10 @@ mod declared {
         let life = std::sync::Arc::clone(source.life.get_or_insert_default());
         let subscription = registry
             .subscribe_as(source.id(), Some(&life), &topics)
+            .inspect_err(|_| {
+                #[cfg(test)]
+                crate::boundary::test_pause(&crate::boundary::AFTER_SUBSCRIPTION_REFUSED);
+            })
             .map_err(|refusal| match refusal {
                 crate::events::SubscribeRefusal::NoRing { capacity } => built(
                     codes::UNAVAILABLE,

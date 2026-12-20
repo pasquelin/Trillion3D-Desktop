@@ -150,7 +150,9 @@ pub struct PlayStamp {
 }
 
 impl PlayStamp {
-    /// The key of the total order of node 1: `(date, player, source, seq)`, unique.
+    /// The key of the total order of node 1: `(date, player, source, seq)`, unique. Node 1 then
+    /// puts the numbers of a source that started again at 0 after the last ones
+    /// (`put_restarted_after`).
     pub fn order_key(&self) -> ((DateKind, u16, i128), u32, SourceId, u32) {
         (
             self.target.order_key(),
@@ -418,6 +420,32 @@ pub const DUPLICATE_WINDOW: u32 = u64::BITS;
 /// half of the numbers of 32 bits, which start again at 0 after the last (serial number
 /// arithmetic, RFC 1982 §3.2). Past it, it is behind.
 const SEQ_HALF: u32 = 1 << (u32::BITS - 1);
+
+/// Whether numbers as far apart as `least` and `most` may be those of a source that started
+/// again at 0 after the last one of 32 bits.
+pub(crate) fn may_restart(least: u32, most: u32) -> bool {
+    most.saturating_sub(least) >= SEQ_HALF
+}
+
+/// Puts the numbers of a source that started again at 0 after its last ones, in `sorted`, by
+/// growing number within each stretch of neighbours `together` joins: the numbers past a gap of
+/// half of them or more come before those under it, as the window of duplicates places them
+/// (RFC 1982 §3.2). After the sort, never in it: that comparison is no total order, which a sort
+/// needs. One pass in place, nothing allocated; the same order on every machine.
+pub(crate) fn put_restarted_after<T>(
+    sorted: &mut [T],
+    together: impl Fn(&T, &T) -> bool,
+    seq: impl Fn(&T) -> u32,
+) {
+    for stretch in sorted.chunk_by_mut(together) {
+        let gap = stretch
+            .windows(2)
+            .position(|pair| may_restart(seq(&pair[0]), seq(&pair[1])));
+        if let Some(last_low) = gap {
+            stretch.rotate_left(last_low + 1);
+        }
+    }
+}
 
 /// The window of duplicates of one source of one player. Its numbers start again at 0 after the
 /// last one of 32 bits: each is placed by its distance from the highest, never compared by value.

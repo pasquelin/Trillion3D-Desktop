@@ -361,6 +361,31 @@ fn play_order_allocates_nothing() -> Outcome {
     Ok(())
 }
 
+/// Fault posed: the numbers of a source sorted by value → the actions after its last number go
+/// first in the step, the order the person played them in turned round.
+#[test]
+fn actions_past_the_last_number_apply_after_it() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    track.limits.max_per_tick = 8;
+    let (mut ui, mut agent) = (interface(), linked_agent(8));
+    ui.play_seq = u32::MAX - 1;
+    // Another source, whose numbers do not start again, between them.
+    for dx in 1..=4 {
+        moved(&registry, &mut ui, dx)?;
+        moved(&registry, &mut agent, dx * 10)?;
+    }
+    let counted = allocations_of!(|| {
+        track.step(&registry);
+    });
+    assert_eq!(counted, 0);
+    let played: Vec<i32> = track.world.moves.iter().map(|(_, dx)| *dx).collect();
+    let of = |own: fn(&i32) -> bool| -> Vec<i32> { played.iter().copied().filter(own).collect() };
+    assert_eq!(of(|dx| *dx < 10), [1, 2, 3, 4], "{played:?}");
+    assert_eq!(of(|dx| *dx >= 10), [10, 20, 30, 40], "{played:?}");
+    Ok(())
+}
+
 #[test]
 fn undeclared_time_base_refused() -> Outcome {
     let registry = registry()?;

@@ -267,6 +267,10 @@ impl StorageBackend for ToolFiles {
         self.unplaced.answers_at_once()
     }
 
+    fn holds_root(&self, root: StorageRoot) -> bool {
+        self.files_of(root).holds_root(root)
+    }
+
     fn try_lock(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError> {
         self.files_of(path.root).try_lock(path)
     }

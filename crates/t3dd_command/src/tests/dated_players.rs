@@ -532,6 +532,38 @@ fn two_changes_of_a_step_apply_in_one_order() -> Outcome {
     Ok(())
 }
 
+/// Fault posed: the changes of a source sorted by the value of their numbers → the change after
+/// the last number applies first, and takes the player of the one before it.
+#[cfg(feature = "paired-tracks")]
+#[test]
+fn changes_past_the_last_number_apply_after_it() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    let given = [u32::MAX - 1, u32::MAX, 0, 1];
+    for seq in given {
+        let source = crate::ids::SourceId::live(7);
+        let dated = DatedPlayerChange {
+            call: InvocationId { source, seq },
+            change: PlayerChange::Add,
+            at: TickIndex(1),
+            answered_by: TrackId::MAIN,
+        };
+        registry.date_player_change(TrackId::MAIN, &[TrackId::MAIN], dated)?;
+    }
+    let group = [TrackId::MAIN];
+    let mut heard = GroupHook::new(&registry, &group, (TickIndex(1), TrackId::MAIN));
+    for _ in 0..2 {
+        track.step_with(&registry, Some(&mut heard));
+    }
+    let applied: Vec<u32> = heard
+        .told
+        .iter()
+        .map(|(dated, ..)| dated.call.seq)
+        .collect();
+    assert_eq!(applied, given);
+    Ok(())
+}
+
 #[test]
 fn a_route_without_its_receipt_fails_the_call() -> Outcome {
     let registry = registry()?;
