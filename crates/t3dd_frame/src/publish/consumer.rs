@@ -183,7 +183,8 @@ pub(crate) struct Taking {
 pub trait SlotConsumer: Send {
     /// What it wants: read once, when it is inscribed.
     fn wants(&self) -> &ConsumerWants;
-    /// Its reserve: the empty families of lanes it exchanges, and the packages it holds.
+    /// Its reserve: the empty families of lanes it exchanges, and the packages it holds. Emptied
+    /// as the consumer leaves its stage, before it falls: its `Drop` finds no package in it.
     fn reserve(&mut self) -> &mut ConsumerReserve;
     /// What the image gives it, once per image of its stage, slots or not: it never waits and
     /// never allocates; it keeps nothing of `feed` past the call, but its packages, which are its

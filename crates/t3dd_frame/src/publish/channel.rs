@@ -579,8 +579,9 @@ impl SlotChannels {
 
     /// Empties every lane and gives back its capacity above what `share` keeps of it, but for
     /// those the reserve of their channel brings when `reserved`, whose need is read for its trim
-    /// (`ChannelReserve::trim`); returns the bytes given back, the buffers given up left in `gone`. On a free slot, at the trim of the
-    /// lot of service (node S5): the lanes stay, with the room of their index, for the next lot.
+    /// (`ChannelReserve::trim`); returns the bytes given back, the buffers given up left in
+    /// `gone`. On a free slot, at the trim of the lot of service (node S5): the lanes stay, with the
+    /// room of their index, for the next lot.
     pub(crate) fn release_capacity_keeping(
         &mut self,
         share: TrimShare,

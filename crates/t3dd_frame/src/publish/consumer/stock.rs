@@ -32,8 +32,8 @@ pub(crate) struct LaneStock<T> {
     /// package held, since the conductor last grew it: every empty package and the stock are given
     /// the shape at the next point of service of its stage, off the image.
     reshape: bool,
-    /// The buffers given up as the shapes came down: freed apart (`take_gone`), never on the thread
-    /// of the conductor, which brings the shapes down between two images.
+    /// The buffers given up as the shapes came down or rose: freed apart (`take_gone`), never on
+    /// the thread of the conductor, which gives the shapes between two images.
     pub(super) gone: Vec<FrameBuffer<T>>,
 }
 
@@ -114,8 +114,8 @@ impl<T> LaneStock<T> {
 
     /// The cold path of a trim of a track, or of its removal: the shape asked, if any, and the floor
     /// brought down to what the tracks ask still, so that no package is made again at the peak gone,
-    /// nor one made too small for another track. The lanes the packages share never go round in a calm play:
-    /// they are brought down at the next point of service, off the image.
+    /// nor one made too small for another track. The lanes the packages share never go round in a
+    /// calm play: they are brought down at the next point of service, off the image.
     #[cold]
     #[inline(never)]
     fn lower(&mut self) {
@@ -220,8 +220,8 @@ impl<T> LaneStock<T> {
 
     /// Makes the stock whole, off the image, under `account`: the lanes one backlog takes past
     /// those a package keeps, less those `lent` to the packages in flight, each at the room, the
-    /// ones past them given up (`gone`); then the shape is forgotten once every package holds it, unless `lacking`. A place is kept for
-    /// the shapes of one track more.
+    /// ones past them given up (`gone`); then the shape is forgotten once every package holds it,
+    /// unless `lacking`. A place is kept for the shapes of one track more.
     pub(super) fn settle(&mut self, lent: usize, lacking: bool, account: MemoryAccount) {
         if let Some(shape) = self.wanted() {
             let kept = shape.spare.saturating_sub(lent);

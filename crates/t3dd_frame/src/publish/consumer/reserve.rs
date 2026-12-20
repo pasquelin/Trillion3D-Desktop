@@ -1149,18 +1149,50 @@ mod tests {
     /// that takes it.
     #[test]
     fn a_reserve_let_go_holds_nothing_and_frees_nothing() {
-        let Some(one) = NonZeroU32::new(1) else {
-            panic!("counts");
-        };
-        let mut reserve = ConsumerReserve::new(&scene_wants(), one, one)
-            .unwrap_or_else(|error| panic!("{error}"));
-        reserve.grow(0, 16, 1);
+        let (mut reserve, account) = counted_reserve("test.frame.reserve_let_go");
         take_and_grow(&mut reserve, TrackId::MAIN, peak_of(16));
-        assert!(reserve.bytes() > 0);
+        let held = account.stats().reserved_bytes;
+        assert!(held > 0);
         let mut gone = GoneLanes::default();
         reserve.let_go(&mut gone);
         assert_eq!(reserve.bytes(), 0);
-        assert!(!gone.is_empty());
+        assert_eq!(account.stats().reserved_bytes, held, "freed there");
+        drop(gone);
+        assert_eq!(account.stats().reserved_bytes, 0, "freed with what took it");
+    }
+
+    /// A reserve of one package of a slot, its lanes of the placements counted under an account of
+    /// the test alone.
+    fn counted_reserve(name: &'static str) -> (ConsumerReserve, MemoryAccount) {
+        let (Some(one), Ok(account)) = (NonZeroU32::new(1), t3dd_alloc::declare_account(name))
+        else {
+            panic!("a count and an account");
+        };
+        let mut reserve = ConsumerReserve::new(&scene_wants(), one, one)
+            .unwrap_or_else(|error| panic!("{error}"));
+        reserve.account = account;
+        reserve.grow(0, 16, 1);
+        (reserve, account)
+    }
+
+    /// The lanes a larger step makes again are not freed on the thread of the conductor either: they
+    /// wait with those given up.
+    #[test]
+    fn the_lanes_made_larger_wait_for_a_worker() {
+        let (mut reserve, account) = counted_reserve("test.frame.reserve_larger");
+        let peak = peak_of(16);
+        take_and_grow(
+            &mut reserve,
+            TrackId::MAIN,
+            FamilyShape { room: 64, ..peak },
+        );
+        let before = account.stats().reserved_bytes;
+        take_and_grow(&mut reserve, TrackId::MAIN, peak);
+        let mut gone = GoneLanes::default();
+        reserve.take_gone(&mut gone);
+        let both = account.stats().reserved_bytes;
+        drop(gone);
+        assert_eq!(both - account.stats().reserved_bytes, before, "freed there");
     }
 
     /// The buffers a reserve gives up as it comes down are not freed there, on the thread of the

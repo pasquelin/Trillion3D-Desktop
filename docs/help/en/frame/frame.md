@@ -594,8 +594,9 @@ the modules that stopped before its end, taken again at the next lot of service,
 publication gone (below), which trims what the publication keeps and nothing of the world. The
 command `memory.trim` will ask it too, once it is written. A trim never runs in a
 step or an image. What a track keeps is trimmed on a worker, never on the thread of the loop. Only the
-shared lanes of the slot consumers are brought down on that thread, between two images; a background
-worker frees their memory too, unless its queue is full: the loop then frees it and the journal says so.
+empty packages of the slot consumers and the lanes they share are brought down on that thread, between
+two images. A background worker frees their memory too, and that of the reserve of a consumer that
+leaves. When its queue is full, the loop frees it and the journal says so.
 
 The steps of the track wait for its lot of service. That lot only sets the buffers of the publication
 aside: a background worker frees them, so that no step waits for the system to take them back. The
