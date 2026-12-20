@@ -563,6 +563,7 @@ fn project_reached_by_a_relative_path() -> Outcome {
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn a_value_the_mark_cannot_write_is_refused_before_any_tree() -> Outcome {
     use std::os::unix::fs::PermissionsExt;

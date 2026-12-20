@@ -55,7 +55,8 @@ use t3dd_user_folders::read_user_folders;
 use self::arguments::{Launched, project_folder, read_arguments};
 use self::error::EngineError;
 use self::facts::{
-    HostFacts, UNREAD_DEVICE_CLASS, clock_resolution, given_topology, machine_facts, topology_facts,
+    HostFacts, UNREAD_DEVICE_CLASS, clock_resolution, given_topology, machine_facts,
+    read_topology_facts, topology_facts,
 };
 use self::files::{
     FilesRead, Reader, host_storage, out_of_the_session, session_path, set_aside_player_file,
@@ -521,10 +522,10 @@ fn facts_of_text(
 }
 
 /// `read` with the facts `given` written over it: a fact given wins over every reading made
-/// after it, one rule for every reading of the start.
+/// after it, one that no longer knows the fact included; one rule for every reading of the start.
 pub(crate) fn over_given(mut read: FactSet, given: &FactSet) -> FactSet {
     for (name, value) in given.iter() {
-        if !matches!(read.get(name), FactValue::Absent) {
+        if read.iter().any(|(told, _)| told == name) {
             read.set(name, value.clone());
         }
     }
@@ -601,12 +602,8 @@ impl Machine {
                 t3dd_settings::DEVICE_CLASSES.join(", ")
             )));
         }
-        if let Some(topology) = given_topology(
-            given.get(CPU_LEVELS),
-            self.topology.line_bytes(),
-            self.topology.page_bytes(),
-        )
-        .map_err(error::fact)?
+        if let Some(topology) =
+            given_topology(given.get(CPU_LEVELS), &self.topology).map_err(error::fact)?
         {
             self.topology = topology;
             self.given_topology = true;
@@ -1010,7 +1007,7 @@ fn freeze(
         &mut machine.reads,
     ) {
         let mut read = FactSet::new();
-        topology_facts(&mut read, &topology);
+        read_topology_facts(&mut read, &topology);
         apply_facts(&mut registry, over_given(read, &machine.given));
         machine.topology = topology;
         steps.push(BootStep::TopologyReread);
@@ -1598,6 +1595,7 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         facade_track,
         history: NoDocuments,
         tick: FIRST_STEP,
+        next_step: None,
         global,
         record,
         saves,

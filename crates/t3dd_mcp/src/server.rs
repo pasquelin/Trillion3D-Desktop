@@ -2162,7 +2162,7 @@ pub(crate) mod tests {
     }
 
     /// The meta of a request of the revision `2026-07-28`.
-    fn latest_meta() -> Value {
+    pub(crate) fn latest_meta() -> Value {
         json!({META_PROTOCOL_VERSION: PROTOCOL_LATEST, META_CLIENT_CAPABILITIES: {}})
     }
 

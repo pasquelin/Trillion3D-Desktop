@@ -21,8 +21,9 @@ use t3dd_module::depot::{
 use t3dd_reflect::Reflect;
 use t3dd_settings::fact_names::{CPU_AVAILABLE_TOTAL, MEMORY_ALLOWED_BYTES};
 use t3dd_settings::{
-    CombinationError, DeclaredKey, FactView, KeyDefault, KeyedSetting, SettingChoice,
-    SettingSetDecl, SettingSetValue, SettingType, SettingValue, Settings,
+    Address, CombinationError, DeclaredKey, FactView, KeyDefault, KeyedSetting, Lookup,
+    SettingChoice, SettingSetDecl, SettingSetValue, SettingType, SettingValue, Settings,
+    SettingsRegistry,
 };
 
 use crate::settings::memory::allowed_of;
@@ -99,6 +100,15 @@ pub const CONDUCTOR_STACK_BYTES_LOWEST: u64 = 256 * KIB;
 /// Setting bound (engine.conductor_stack_bytes): 64 MiB, the highest stack the settings of the
 /// scheduler give its threads (`task.stack_bytes.*`).
 pub const CONDUCTOR_STACK_BYTES_HIGHEST: u64 = 64 * MIB;
+
+/// Setting default (engine.track_names): what a session that opens a track under a new name every
+/// few seconds for hours asks, for less than a megabyte kept.
+pub const DEFAULT_TRACK_NAMES: u32 = 4_096;
+/// Setting bound (engine.track_names): one name.
+pub const TRACK_NAMES_LOWEST: u32 = 1;
+/// Setting bound (engine.track_names): about a million, far under the numbers of the table of
+/// names.
+pub const TRACK_NAMES_HIGHEST: u32 = 1 << 20;
 
 /// Setting default (engine.stop.user_files_budget_ms): five seconds, the order of the time a
 /// system leaves a program to end before it says it is stuck.
@@ -441,7 +451,7 @@ pub struct ModuleSettings {
 }
 
 /// The settings `engine.*`: the project, the role, the warning of a slow preparation, the delay
-/// of a post refused, the stack of the thread of the conductor.
+/// of a post refused, the stack of the thread of the conductor, the names of the tracks.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "engine.settings", version = 1, default)]
 #[settings(domain = "engine", group = none)]
@@ -489,6 +499,16 @@ pub struct EngineSettings {
               sources = "project, session", writer = author,
               takes_effect = reload(host, reason = "the thread of the conductor is made when the host starts"))]
     pub conductor_stack_bytes: u64,
+
+    /// The names new to the process that `world.track.open` may give in the life of a host: the
+    /// table of names keeps each for the process. Past it, a birth under a new name is refused
+    /// `world.track_names_full`; a name already known, and a birth without a name, are not.
+    #[reflect(range(TRACK_NAMES_LOWEST..=TRACK_NAMES_HIGHEST), unit = "count(names)")]
+    #[setting(default = DEFAULT_TRACK_NAMES, machine = none,
+              origin = "reasoning: a tool names its tracks from a few names; thousands of new ones tell a caller that makes one up at each birth, whose names would fill the memory",
+              sources = "project, session", writer = author,
+              takes_effect = reload(host, reason = "the count starts with the host"))]
+    pub track_names: u32,
 }
 
 /// The settings `engine.loading.*`: the window of loading (`docs/design/core.md` amendment 90).
@@ -648,10 +668,11 @@ fn module_channel_level(
 }
 
 /// The keys of `journal.level.*` of a host of `profile`, one per channel of `channels`, in their
-/// order (the levels are put in force by it, `apply_channel_levels`): a channel its module
+/// order: a channel its module
 /// declares (with the constant of its level) takes by default the level `module_channel_level`
 /// gives, which names its constant; a channel of the foundation, the default of the setting for
-/// the host. The one writing of those keys, for the facade (the channels frozen in the journal,
+/// the host. A channel whose name is no key has none: the birth of the modules refuses it
+/// (`module.channel_name_refused`). The one writing of those keys, for the facade (the channels frozen in the journal,
 /// as they were declared) and for the editor (`journal_channels`).
 pub fn journal_level_keys(
     profile: HostProfile,
@@ -676,15 +697,28 @@ pub fn journal_level_keys(
         .collect()
 }
 
-/// Puts the level of each channel in force, by the order of the keys.
-pub fn apply_channel_levels(journal: &JournalSettings) {
-    for (channel, level) in t3dd_journal::channels()
-        .iter()
-        .zip(journal.level.as_slice())
-    {
-        // A channel the table does not hold is not one of the keys: nothing to set.
-        let _known = t3dd_journal::set_channel_level(channel.name(), *level);
+/// Puts in force the level `registry` resolved of each channel of the journal, by the name of its
+/// key: the channels are those the first host of the process froze, the keys those of this one. A
+/// channel without a key here keeps its level. Off the frame: it allocates, only when a level
+/// changed.
+pub fn apply_channel_levels(registry: &SettingsRegistry) {
+    for channel in t3dd_journal::channels() {
+        if let Some(level) = channel_level(registry, channel.name()) {
+            // A channel of the table: it is always known.
+            let _known = t3dd_journal::set_channel_level(channel.name(), level);
+        }
     }
+}
+
+/// The level `registry` resolved of the channel `channel`; `None` for a channel without a key
+/// there.
+fn channel_level(registry: &SettingsRegistry, channel: &str) -> Option<JournalLevel> {
+    let family = JournalSettings::LEVEL.decl()?.name.trim_end_matches('*');
+    let Lookup::Found { key, .. } = registry.decl_index().lookup(&format!("{family}{channel}"))
+    else {
+        return None;
+    };
+    JournalLevel::from_value(registry.effective(key, Address::Common)?).ok()
 }
 
 // The names `t3dd_collections` and `t3dd_journal` give the settings declared here that they
@@ -712,6 +746,42 @@ mod tests {
         );
     }
 
+    /// A registry of a host of `profile` whose channels are those of the foundation and
+    /// `modules`.
+    fn registry_of(
+        profile: HostProfile,
+        modules: &[t3dd_journal::ChannelDeclaration],
+    ) -> SettingsRegistry {
+        use t3dd_settings::SettingsBuilder;
+        let keys = journal_level_keys(profile, &journal_channels(profile, modules));
+        let mut builder = SettingsBuilder::new(&[], t3dd_base::HostKind::Game, profile);
+        builder.declare_keys(JOURNAL_CHANNELS, &keys);
+        let added = builder.add_set(crate::settings::FACADE_MODULE, JournalSettings::DECL);
+        assert!(added.is_ok(), "{added:?}");
+        match builder.freeze() {
+            Ok((registry, _)) => registry,
+            Err(error) => panic!("the registry freezes: {error}"),
+        }
+    }
+
+    /// The level of each channel is that of the key of its own name, whatever the channels the
+    /// host declared before it: two hosts of a process, of other modules, each name the channels
+    /// the first one froze. A channel this host has no key for keeps its level.
+    #[test]
+    fn the_level_of_a_channel_is_the_one_of_its_name() {
+        let quiet = module_channel("quiet", JournalLevel::Error, "QUIET_LEVEL");
+        let talkative = module_channel("talkative", JournalLevel::Info, "TALKATIVE_LEVEL");
+        let profile = HostProfile::Development;
+        for modules in [vec![quiet, talkative], vec![talkative, quiet], vec![quiet]] {
+            let registry = registry_of(profile, &modules);
+            assert_eq!(channel_level(&registry, "quiet"), Some(JournalLevel::Error));
+            assert_eq!(
+                channel_level(&registry, "talkative"),
+                (modules.len() == 2).then_some(JournalLevel::Info)
+            );
+        }
+    }
+
     /// The level of `journal.level.<name>` in a registry of a host of `profile` whose channels
     /// are those of the foundation and `modules`.
     fn level_of(
@@ -719,16 +789,7 @@ mod tests {
         modules: &[t3dd_journal::ChannelDeclaration],
         name: &str,
     ) -> Option<SettingValue> {
-        use t3dd_settings::{Address, Lookup, SettingsBuilder};
-        let keys = journal_level_keys(profile, &journal_channels(profile, modules));
-        let mut builder = SettingsBuilder::new(&[], t3dd_base::HostKind::Game, profile);
-        builder.declare_keys(JOURNAL_CHANNELS, &keys);
-        let added = builder.add_set(crate::settings::FACADE_MODULE, JournalSettings::DECL);
-        assert!(added.is_ok(), "{added:?}");
-        let (registry, _) = match builder.freeze() {
-            Ok(frozen) => frozen,
-            Err(error) => panic!("the registry freezes: {error}"),
-        };
+        let registry = registry_of(profile, modules);
         match registry.decl_index().lookup(name) {
             Lookup::Found { key, .. } => registry.effective(key, Address::Common).cloned(),
             Lookup::ModuleAbsent(_) | Lookup::Unknown => None,
