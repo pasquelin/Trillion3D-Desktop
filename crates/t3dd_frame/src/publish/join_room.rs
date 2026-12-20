@@ -140,7 +140,7 @@ pub(crate) fn hold_in<X>(pool: &mut RoomPool<X>, total: usize, count: usize, rou
 
 /// Moves to `into`, the pool of the lot of service that trims, the vectors of `pool` the joins
 /// under way do not hold. `held`: the round of the last launch while a slot it set room apart for
-/// still waits; its vectors set apart stay then, for the joins the images may make while the lot
+/// still waits or is out in an image; its vectors set apart stay then, for the joins the images may make while the lot
 /// is out (`FrameRing::lend_room`). With `None` no join is left: every vector goes. At the launch
 /// of that lot, on the conductor: the list of `into` grows when it holds more than ever before.
 pub(crate) fn lend_pool<X>(pool: &mut RoomPool<X>, into: &mut RoomPool<X>, held: Option<u64>) {
