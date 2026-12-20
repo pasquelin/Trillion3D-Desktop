@@ -156,8 +156,8 @@ impl SimTrack {
 /// cycles of the conductor, never in a step, so each growth is one allocation off the
 /// steady state, counted (`growths`). `frame.tracks.limit` guards against a loop that would
 /// create worlds without end, within the identifiers a track may have (`u16::MAX` tracks); read
-/// as the table is made, as everything sized by it is. A track's identifier is its place in the table; the
-/// place of a removed track is free at once, given to the next one added: what the removed track
+/// as the table is made, as everything sized by it is. A track's identifier is its place in the
+/// table; the place of a removed track is free at once, given to the next one added: what the removed track
 /// leaves acts later only in the generation of its own table of commands, never on the track born
 /// at its place (`docs/design/frame.md` amendment 46).
 #[derive(Debug)]
@@ -437,5 +437,49 @@ impl TrackTable {
     pub fn group_of(&self, id: TrackId) -> Option<(GroupId, &TrackGroup)> {
         let group = self.get(id)?.group?;
         Some((group, self.group(group)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::{ClockMode, StepMode};
+    use crate::conductor::FrameSettings;
+    use crate::track::codes;
+
+    /// A track of the tests.
+    fn track() -> SimTrack {
+        let name = t3dd_collections::intern("track.table")
+            .unwrap_or_else(|error| panic!("the name is kept: {error}"));
+        let rate = t3dd_base::Rate::whole(120);
+        let spec = TrackSpec {
+            name,
+            rate,
+            step_mode: StepMode::Fixed,
+            paused: false,
+            role: TrackRole::Authority,
+        };
+        let settings = FrameSettings::default().track_clock;
+        let settings = settings.clock_settings(ClockMode::Realtime, rate, None);
+        SimTrack::new(spec, settings, Nanos(0))
+    }
+
+    /// A place held is given to no track added: another is made, and, at the limit, the track is
+    /// refused, the table as it was. The place let go is given first.
+    #[test]
+    fn a_place_held_is_never_given() {
+        let mut table = TrackTable::new(1, 3);
+        let added = |table: &mut TrackTable, held: &[TrackId]| {
+            let added = table.add_apart(track(), held);
+            added.map(TrackId::to_raw).map_err(|error| error.code)
+        };
+        assert_eq!(added(&mut table, &[]), Ok(0));
+        assert_eq!(added(&mut table, &[]), Ok(1));
+        let held = [TrackId::from_raw(0)];
+        assert!(table.remove(held[0]).is_some());
+        assert_eq!(added(&mut table, &held), Ok(2));
+        assert_eq!(added(&mut table, &held), Err(codes::TRACK_LIMIT));
+        assert_eq!(table.len(), 2);
+        assert_eq!(added(&mut table, &[]), Ok(0));
     }
 }

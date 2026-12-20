@@ -2631,7 +2631,8 @@ impl FrameConductor {
     /// stage ever kept, the start is refused. Once a stage was kept, a track in lockstep without
     /// a stage waits for the next one, as a paused track (`007-temps-du-film-et-horloges.md`,
     /// A42.8): one flag read. Before, the tracks in lockstep are counted again only after a
-    /// track was added, a track lent to a test, or a track took a new clock mode (`follow_clock_waits`).
+    /// track was added, a track lent to a test, or a track took a new clock mode
+    /// (`follow_clock_waits`).
     ///
     /// # Errors
     ///
