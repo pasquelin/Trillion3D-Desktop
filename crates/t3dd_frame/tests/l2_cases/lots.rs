@@ -11,9 +11,12 @@ use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_until};
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
+use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{
-    ConductorDrive, FrameSettings, LockstepPhase, MAIN_OUTPUT, TrackClockSettings, codes,
+    ConductorDrive, FrameSettings, LockstepPhase, MAIN_OUTPUT, TrackClockSettings, TrackGraphs,
+    codes,
 };
+use t3dd_frame::service::ServiceGraph;
 use t3dd_frame::track::TrackState;
 use t3dd_settings::PublishTarget;
 use t3dd_tasks::{
@@ -26,7 +29,8 @@ use crate::l2_common::settings::TrialSettings;
 use crate::l2_common::source::lockstep;
 use crate::l2_common::{
     ImageProbe, MS, Probe, Rig, STEP_120, ServiceScript, config, graph_of, idle_service,
-    images_made, main_service, overlap, settle_but_held, wait_for, within,
+    images_made, main_graph, main_service, overlap, settle_but_held, spec, step_graph, wait_for,
+    within, world,
 };
 
 #[test]
@@ -1345,7 +1349,7 @@ fn refused_image_is_tried_again(
 }
 
 /// The period of an image given to the scheduler falls back on the shortest step of the tracks
-/// when no stage has a cadence and the main track is gone: an image of a master in lockstep,
+/// when no stage has a cadence and no track is the main one: an image of a master in lockstep,
 /// refused by a full queue, still has a deadline to be tried again by.
 #[test]
 fn in_lockstep_a_refused_image_of_a_master_without_cadence_gives_a_deadline() {
@@ -1354,12 +1358,24 @@ fn in_lockstep_a_refused_image_of_a_master_without_cadence_gives_a_deadline() {
         let settings = lockstep(1);
         let mut rig = Rig::with(&config, &settings, ConductorDrive::Owned);
         let probe = Arc::new(Probe::default());
-        let service = idle_service(&rig.scheduler);
-        let main = rig.add_track("l2.gone", Rate::whole(120), false, &probe, service);
-        let service = idle_service(&rig.scheduler);
-        let track = rig.add_track("l2.left", Rate::whole(120), false, &probe, service);
-        // The main track leaves the table: no step of a main track to fall back on.
-        assert!(rig.conductor.tracks_mut().remove(main).is_some());
+        // Its graph of service is not the main one: no step of a main track to fall back on.
+        let graphs = TrackGraphs {
+            step: step_graph(&rig.scheduler, &probe),
+            service: ServiceGraph {
+                main: false,
+                ..main_graph(idle_service(&rig.scheduler))
+            },
+            more: Vec::new(),
+        };
+        let spec = spec("l2.no_main", Rate::whole(120), StepMode::Fixed, false);
+        let track = match rig
+            .conductor
+            .add_track(&rig.scheduler, spec, world(), graphs)
+        {
+            Ok(track) => track,
+            Err(error) => panic!("the track is added: {error}"),
+        };
+        assert_eq!(rig.conductor.main_track(), None);
         let start = rig.conductor.time();
         let (images, mut master) = rig.image_stage(60, start);
         master.rateless = true;

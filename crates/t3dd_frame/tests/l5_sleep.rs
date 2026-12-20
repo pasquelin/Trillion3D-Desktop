@@ -228,7 +228,7 @@ fn drive_by(rig: &mut Rig, beating: &Arc<AtomicBool>) {
     };
     if let Err(error) = rig
         .conductor
-        .set_clock_source(&rig.scheduler, Box::new(source))
+        .set_clock_source(&rig.scheduler, None, Box::new(source))
     {
         panic!("{error}");
     }

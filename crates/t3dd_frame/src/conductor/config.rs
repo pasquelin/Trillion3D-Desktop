@@ -289,6 +289,22 @@ pub(crate) fn within<T: AsDetail>(
     }
 }
 
+/// The slice of the play (`frame.wait.play_slice_us`) and the timer slack
+/// (`frame.wait.timer_slack_ns`) within their bounds: when a conductor is made, and at each change
+/// in play.
+pub(super) fn check_play(slice_us: u32, slack_ns: u32) -> Result<(), FrameError> {
+    within(
+        FrameWaitSettings::PLAY_SLICE_US,
+        slice_us,
+        &FrameWaitSettings::PLAY_SLICE_US_RANGE,
+    )?;
+    within(
+        FrameWaitSettings::TIMER_SLACK_NS,
+        slack_ns,
+        &FrameWaitSettings::TIMER_SLACK_NS_RANGE,
+    )
+}
+
 /// A count of the conductor of `setting` within `range`, declared in a narrower width.
 fn count_within<T: Copy + Into<u64>>(
     setting: SettingRef,
@@ -494,16 +510,7 @@ impl FrameSettings {
             self.wait_helper_slice_ms,
             &FrameWaitSettings::HELPER_SLICE_MS_RANGE,
         )?;
-        within(
-            FrameWaitSettings::PLAY_SLICE_US,
-            self.wait_play_slice_us,
-            &FrameWaitSettings::PLAY_SLICE_US_RANGE,
-        )?;
-        within(
-            FrameWaitSettings::TIMER_SLACK_NS,
-            self.wait_timer_slack_ns,
-            &FrameWaitSettings::TIMER_SLACK_NS_RANGE,
-        )?;
+        check_play(self.wait_play_slice_us, self.wait_timer_slack_ns)?;
         if !room_within_limit(wide(self.tracks_initial), wide(self.tracks_limit)) {
             return Err(initial_above_limit(self.tracks_initial, self.tracks_limit));
         }

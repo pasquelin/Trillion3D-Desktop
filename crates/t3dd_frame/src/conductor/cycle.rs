@@ -18,7 +18,7 @@ use t3dd_settings::{PublishTarget, PublishedCopies, ReloadTarget, Reloaded, Sett
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, BoundGraph, CoreOccupancy, GraphError, GraphSlot,
     ModulePresence, PortId, PumpReport, RunInput, RunOutcome, RunReport, Scheduler, TaskError,
-    TaskTraits, VersionBase,
+    TaskOwner, TaskTraits, VersionBase,
 };
 
 use super::activity::{
@@ -70,7 +70,7 @@ use crate::settings::{
     FrameTimeSettings, OutputBoardSettings, read_copy,
 };
 use crate::step::{CLOCK_RELOADS, ClockWaits, FRAME_SLOTS, TRACK_CLOCK, TrackBoundary};
-use crate::track::{FrameError, SimTrack, TrackSpec, TrackState, TrackTable};
+use crate::track::{FrameError, GroupId, SimTrack, TrackGroup, TrackSpec, TrackState, TrackTable};
 use hold::{GroupHold, MemberHold, take_group_lent};
 
 mod hold;
@@ -1018,7 +1018,7 @@ pub struct FrameConductor {
     moved_spare: Vec<u16>,
     /// The tracks in lockstep: read while no stage was ever kept.
     lockstep_tracks: u32,
-    /// A track was added, the table of tracks lent (`tracks_mut`), or a track took a new clock
+    /// A track was added, a track lent to a test (`track_mut`), or a track took a new clock
     /// mode: `lockstep_tracks` is counted again, while no stage was ever kept.
     lockstep_recount: bool,
     /// The lists of returns a stage removed took with it while its spares were out in a lot:
@@ -1145,6 +1145,10 @@ pub struct FrameConductor {
     /// The tracks removed whose values node S2 of the next lot of the main track takes out of the
     /// registry of the settings: its room reserved when a removal is accepted.
     removed: Vec<TrackId>,
+    /// The places of the tracks removed whose values the registry of the settings still holds,
+    /// those a lot of service out is taking out included: free for a birth, whose lot takes them
+    /// out first, and never given to a track the host adds (`add_track`).
+    vacated: Vec<TrackId>,
 }
 
 /// Fixed (structure): the name of the participant the conductor's thread attaches as, to play
@@ -1652,6 +1656,7 @@ impl FrameConductor {
             rest: Rest::new(),
             removing: 0,
             removed: Vec::with_capacity(settings.tracks_initial),
+            vacated: Vec::with_capacity(settings.tracks_initial),
         };
         // The hook of end of the lots of steps: a step a failed run leaves is closed
         // on the worker, before its world comes back. Placed here, so that no host forgets it;
@@ -2072,12 +2077,38 @@ impl FrameConductor {
         &self.tracks
     }
 
-    /// The table of tracks, to change: pause, resume, groups. Every track is marked changed.
-    pub fn tracks_mut(&mut self) -> &mut TrackTable {
+    /// The track `track`, to change it from outside the conductor in a test: pause, resume, clock.
+    /// What the conductor counts of the tracks is counted again. Never in a shipped build: a host
+    /// changes a track by the commands, which wake it and end its lot first.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn track_mut(&mut self, track: TrackId) -> Option<&mut SimTrack> {
         self.rest.recount();
         self.lockstep_recount = true;
+        self.period_stale = true;
         self.touched.every_track(&self.tracks);
-        &mut self.tracks
+        self.tracks.get_mut(track)
+    }
+
+    /// Groups the tracks of `group` (`TrackTable::form_group`), between two cycles. Each track is
+    /// marked changed, and the next cycle counts the tracks awake again.
+    ///
+    /// # Errors
+    ///
+    /// `frame.unknown_track`; `frame.group_invalid`: no track, one named twice, or one already in
+    /// a group.
+    pub fn form_group(&mut self, group: TrackGroup) -> Result<GroupId, FrameError> {
+        self.rest.recount();
+        self.touched.every_track(&self.tracks);
+        self.tracks.form_group(group)
+    }
+
+    /// Dissolves the group `group`, between two cycles: its tracks are alone again, and the
+    /// commands that held them together end at their next boundary. `None` when no group has this
+    /// identifier.
+    pub fn dissolve_group(&mut self, group: GroupId) -> Option<TrackGroup> {
+        self.rest.recount();
+        self.touched.every_track(&self.tracks);
+        self.tracks.dissolve_group(group)
     }
 
     /// The slots of the graphs of `track`.
@@ -2600,7 +2631,7 @@ impl FrameConductor {
     /// stage ever kept, the start is refused. Once a stage was kept, a track in lockstep without
     /// a stage waits for the next one, as a paused track (`007-temps-du-film-et-horloges.md`,
     /// A42.8): one flag read. Before, the tracks in lockstep are counted again only after a
-    /// track was added, the table lent, or a track took a new clock mode (`follow_clock_waits`).
+    /// track was added, a track lent to a test, or a track took a new clock mode (`follow_clock_waits`).
     ///
     /// # Errors
     ///
@@ -2642,7 +2673,9 @@ impl FrameConductor {
     ///
     /// # Errors
     ///
-    /// `frame.track_limit`; the scheduler refused a slot or an installation.
+    /// `frame.track_limit`, also when the only places left are those of tracks just removed, whose
+    /// values the next lot of service of the main track takes out; the scheduler refused a slot or
+    /// an installation.
     pub fn add_track(
         &mut self,
         scheduler: &Scheduler,
@@ -2786,7 +2819,9 @@ impl FrameConductor {
                 self.tracks.fill(place, sim)?;
                 place
             }
-            None => self.tracks.add(sim)?,
+            // Never at a place whose values of before are still to be taken out: the lot that
+            // takes them would take those of the track added.
+            None => self.tracks.add_apart(sim, &self.vacated)?,
         };
         self.touched
             .reserve(self.tracks.capacity(), self.stages.len());
@@ -3046,6 +3081,7 @@ impl FrameConductor {
         reserve_total(&mut self.reloaded, reloads_for(tracks));
         // The tracks removed whose values node S2 takes out: never more than the table holds.
         reserve_total(&mut self.removed, tracks);
+        reserve_total(&mut self.vacated, tracks);
         // The places reserved for tracks being born: never more than the table holds.
         self.tracks.reserve_places_room();
         // The slots of graph a removal may leave to give back later: those waiting already, and
@@ -3915,7 +3951,9 @@ impl FrameConductor {
     }
 
     /// Drives the tracks in the external mode by `source`, started now on a peripheral
-    /// thread; replaces the source in place.
+    /// thread; replaces the source in place. `owner`: the life of the module the source comes
+    /// from, which its thread is opened for, so that the stop of the module ends it; `None` for a
+    /// source of the host, whose thread ends with the feed or the engine.
     ///
     /// # Errors
     ///
@@ -3923,6 +3961,7 @@ impl FrameConductor {
     pub fn set_clock_source(
         &mut self,
         scheduler: &Scheduler,
+        owner: Option<TaskOwner>,
         source: Box<dyn ExternalClockSource>,
     ) -> Result<(), FrameError> {
         // The delay of loss counts from now, in the conductor's own time: the host's when it
@@ -3930,6 +3969,7 @@ impl FrameConductor {
         let now = self.present();
         let feed = ExternalClockFeed::start(
             scheduler,
+            owner,
             source,
             self.waiter.wake_handle(),
             self.settings.external_timeout_periods,
@@ -5115,6 +5155,7 @@ impl FrameConductor {
         // table of commands (`TrackCommands`), never on a track born at its place.
         let _gone = self.tracks.remove(track);
         self.removed.push(track);
+        self.vacated.push(track);
         self.touched.track(track);
         self.lockstep_recount = true;
         self.period_stale = true;
@@ -5755,6 +5796,11 @@ impl FrameConductor {
             // Tracks or stages added while it was in flight: the lists reserved then, in
             // exchange for its own.
             load.exchange_room(&mut self.spare_owner_lists);
+            // What node S2 took out is free for a track added; what it left, or a track removed
+            // since, is not. Within the room reserved: each place once, in one list or the other.
+            self.vacated.clear();
+            self.vacated.extend_from_slice(&self.removed);
+            self.vacated.extend_from_slice(&load.removed);
             home_main_load(
                 &mut self.main_load,
                 &mut self.kept_service_hook,
@@ -5894,6 +5940,10 @@ impl FrameConductor {
     /// changes, the slice included. Only after a change: off the steady state. Whether it was
     /// taken.
     fn take_wait_change(&mut self, scheduler: &Scheduler, change: &WaitChange) -> bool {
+        if let Err(refused) = change.check_play() {
+            say_wait_kept(&refused);
+            return false;
+        }
         let (method, margin) = (change.wait.method, change.wait.spin_margin_us);
         let remade = match self.wait_asked {
             Some((asked, asked_margin)) => {
@@ -5927,12 +5977,7 @@ impl FrameConductor {
         let mut waiter = match made {
             Ok(waiter) => waiter,
             Err(refused) => {
-                t3dd_journal::journal!(
-                    warn,
-                    crate::CHANNEL,
-                    "the wait of the conductor stays as it was: {}",
-                    refused.to_string()
-                );
+                say_wait_kept(&refused);
                 return false;
             }
         };
@@ -7336,6 +7381,7 @@ impl FrameConductor {
                 block(entry, &mut self.blocked, Blocked::Slot);
                 self.status.holds.slot_blocked += 1;
             }
+            sim.clock.hold_by_output();
             return StepsLaunch::Nothing;
         }
         let mut graph = entry.slots.step;
@@ -7377,6 +7423,11 @@ impl FrameConductor {
             LotPlan::none(sim.clock.next_tick(), sim.clock.anchor(), sim.clock.step())
         };
         plan.ticks = plan.ticks.min(cap);
+        if plan.ticks == 0 {
+            // A variable step planned that a hold stops before it: the time it covered is the
+            // next step's. Nothing for a lot that plans no step.
+            sim.clock.complete_lot(&plan, 0);
+        }
         let slot = if plan.ticks > 0 {
             // Free, continued, or else taken back from a stage that may skip: that stage and
             // the ones after it in the rings skip its steps, counted.
@@ -7433,6 +7484,7 @@ impl FrameConductor {
             let Some(slot) = taken else {
                 // Found above; never lost between: the clock as it was.
                 sim.clock = clock_before;
+                sim.clock.hold_by_output();
                 block(entry, &mut self.blocked, Blocked::Slot);
                 self.status.holds.slot_blocked += 1;
                 return StepsLaunch::Nothing;
@@ -8922,6 +8974,16 @@ fn take_clock_mode(
     entry.lockstep_done = false;
     say_step_mode_refused(sim);
     true
+}
+
+/// The journal says, by its code, why the conductor keeps its wait, its slice and its slack.
+fn say_wait_kept(refused: &FrameError) {
+    t3dd_journal::journal!(
+        warn,
+        crate::CHANNEL,
+        "the wait of the conductor stays as it was: {}",
+        refused.to_string()
+    );
 }
 
 /// The journal says, with its code, that the clock of `sim` refuses its variable step in

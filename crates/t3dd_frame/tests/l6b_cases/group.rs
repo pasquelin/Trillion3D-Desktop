@@ -456,14 +456,7 @@ fn a_member_leaving_ends_its_receipts() {
         let step = bench.call(second, FrameStepCommand::NAME, r#"{"steps":1000}"#);
         assert_eq!(bench.first_answer(step).status, Status::Pending);
         bench.steps_of_time(WARM);
-        assert!(
-            bench
-                .rig
-                .conductor
-                .tracks_mut()
-                .dissolve_group(group)
-                .is_some()
-        );
+        assert!(bench.rig.conductor.dissolve_group(group).is_some());
         let answer = bench.final_answer(step);
         assert_failed(&answer, control_codes::CONTROL_GROUP_CHANGED);
         // Each stopped at its first step not planned.
@@ -599,14 +592,7 @@ fn the_steps_of_a_track_that_leaves_end_where_it_stops() {
             .get(first)
             .and_then(t3dd_frame::track::SimTrack::group)
             .unwrap_or_else(|| panic!("the pair is a group"));
-        assert!(
-            bench
-                .rig
-                .conductor
-                .tracks_mut()
-                .dissolve_group(group)
-                .is_some()
-        );
+        assert!(bench.rig.conductor.dissolve_group(group).is_some());
         let _ = bench.final_answer(step);
         bench.steps_of_time(WARM);
         bench.status.sort_events(&mut sorter);

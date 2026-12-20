@@ -342,7 +342,7 @@ fn failed_step_gives_systems_back_their_state() {
         assert!(matches!(rig.track_state(track), TrackState::Paused { .. }));
         // Step 1 again: the reader of changes took back its state of before its plan, and sees
         // the changes of the step left again.
-        if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
+        if let Some(sim) = rig.conductor.track_mut(track) {
             sim.resume(next);
         }
         rig.settle(next);
@@ -437,7 +437,7 @@ fn lot_without_step_feeds_no_action() {
         assert!(FED.locked().is_empty());
         // Running: each step opened is fed once, at its own step.
         let later = start.saturating_add(NanoDuration(3 * STEP_120));
-        if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
+        if let Some(sim) = rig.conductor.track_mut(track) {
             sim.resume(later);
         }
         rig.settle(later);

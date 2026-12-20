@@ -222,12 +222,7 @@ impl Bench {
         let Some(tracks) = InlineVec::from_slice(tracks) else {
             panic!("a group of at most two tracks");
         };
-        match self
-            .rig
-            .conductor
-            .tracks_mut()
-            .form_group(TrackGroup { tracks, check })
-        {
+        match self.rig.conductor.form_group(TrackGroup { tracks, check }) {
             Ok(group) => group,
             Err(error) => panic!("the group forms: {error}"),
         }

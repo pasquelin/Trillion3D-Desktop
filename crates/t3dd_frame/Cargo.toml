@@ -39,6 +39,7 @@ paired-tracks = ["t3dd_command/paired-tracks"]
 rollback = ["t3dd_ecs/rollback", "t3dd_command/rollback"]
 # The aids the tests share (`OutputId::from_raw`: a stage named by its number in the tests of the
 # services of a host; `FrameConductor::play_slice_in_force`: the slice of the play in force;
+# `FrameConductor::track_mut`: a track changed from outside the commands;
 # `step::panic_a_template_node_once`: a node of the template of a step that panics, for the tests
 # of the stop of a host on a panic; `test_support::declare_test_family`: a family of the tests;
 # `test_support::OnDemandStage`: a stage drawn only when the system asks it, frame.md amendment 47;

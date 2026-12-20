@@ -918,6 +918,33 @@ fn a_place_removed_is_born_again() {
     });
 }
 
+/// A track the host adds between a removal and the next lot of service of the main track never
+/// takes the place of the track removed: that lot takes the values of this place out of the
+/// registry, and would take those of the track added. The place is given again once it did.
+#[test]
+fn a_track_added_never_takes_a_place_not_yet_emptied() {
+    within(|| {
+        let (mut rig, mut facade, track) = born();
+        let start = rig.conductor.time();
+        facade.removals.push(TrackRemoval::new(track));
+        // Removed at this cycle: the lot that takes its values out is not home yet.
+        wait_for("the track removed", || {
+            cycle_with(&mut rig.conductor, &rig.scheduler, &mut facade, start);
+            !facade.removed.is_empty()
+        });
+        assert_eq!(facade.removed, vec![track]);
+        let add = |rig: &mut Rig, name: &'static str| {
+            let service = service_graph(rig, ServiceTemplate::track());
+            add_served_track(rig, name, &[], false, service).0
+        };
+        let beside = add(&mut rig, "l3b.added_beside");
+        assert_ne!(beside, track, "the place is not emptied yet");
+        rig.settle_with(&mut facade, start.saturating_add(NanoDuration(STEP_120)));
+        assert!(!holds_values_of(&mut rig, track), "taken out");
+        assert_eq!(add(&mut rig, "l3b.added_again"), track);
+    });
+}
+
 /// A call sent to a track whose removal is accepted, waiting in its queue when the track goes,
 /// is answered that its track closed, `command.unavailable` (`frame.md` amendment 46,
 /// `commandes.md` §3.9.2): never left without an answer.

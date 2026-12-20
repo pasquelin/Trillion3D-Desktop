@@ -155,8 +155,8 @@ impl SimTrack {
 /// when a track is added beyond (A3): a track is only added by a command, between two
 /// cycles of the conductor, never in a step, so each growth is one allocation off the
 /// steady state, counted (`growths`). `frame.tracks.limit` guards against a loop that would
-/// create worlds without end; it changes while the table runs, within the identifiers a
-/// track may have (`u16::MAX` tracks). A track's identifier is its place in the table; the
+/// create worlds without end, within the identifiers a track may have (`u16::MAX` tracks); read
+/// as the table is made, as everything sized by it is. A track's identifier is its place in the table; the
 /// place of a removed track is free at once, given to the next one added: what the removed track
 /// leaves acts later only in the generation of its own table of commands, never on the track born
 /// at its place (`docs/design/frame.md` amendment 46).
@@ -201,7 +201,18 @@ impl TrackTable {
     /// Adds `track`, in the first free place; when there is none and the table is full, the
     /// table doubles first. Refused at the limit (`frame.track_limit`).
     pub fn add(&mut self, track: SimTrack) -> Result<TrackId, FrameError> {
-        let id = self.free_place()?;
+        self.add_apart(track, &[])
+    }
+
+    /// Adds `track` as `add` does, never at a place of `held`: places free in the table whose
+    /// removed track still left something to take out. Refused at the limit too when those are the
+    /// only places left.
+    pub(crate) fn add_apart(
+        &mut self,
+        track: SimTrack,
+        held: &[TrackId],
+    ) -> Result<TrackId, FrameError> {
+        let id = self.free_place(held)?;
         if let Some(slot) = self.tracks.get_mut(usize::from(id.to_raw())) {
             *slot = Some(track);
         }
@@ -214,24 +225,29 @@ impl TrackTable {
     /// (`release`). When there is none and the table is full, the table doubles first. Refused
     /// at the limit (`frame.track_limit`).
     pub fn reserve(&mut self) -> Result<TrackId, FrameError> {
-        let id = self.free_place()?;
+        let id = self.free_place(&[])?;
         self.reserved.push(id);
         self.live += 1;
         Ok(id)
     }
 
-    /// The first place neither held nor reserved; when there is none and the table is full,
-    /// the table doubles first. Refused at the limit (`frame.track_limit`).
-    fn free_place(&mut self) -> Result<TrackId, FrameError> {
+    /// The first place neither taken, nor reserved, nor in `held`; when there is none and the
+    /// table is full, the table doubles first. Refused at the limit (`frame.track_limit`).
+    fn free_place(&mut self, held: &[TrackId]) -> Result<TrackId, FrameError> {
         if self.live >= self.limit {
             return Err(errors::track_limit(self.limit));
         }
         let reserved = &self.reserved;
         let free = self.tracks.iter().enumerate().position(|(place, track)| {
-            track.is_none() && !reserved.iter().any(|id| usize::from(id.to_raw()) == place)
+            let kept = |id: &TrackId| usize::from(id.to_raw()) == place;
+            track.is_none() && !reserved.iter().any(kept) && !held.iter().any(kept)
         });
         let place = match free {
             Some(place) => place,
+            // Every place the limit allows is made, the free ones held: none past it.
+            None if self.tracks.len() >= self.limit => {
+                return Err(errors::track_limit(self.limit));
+            }
             None => {
                 if self.tracks.len() == self.tracks.capacity() {
                     self.tracks.reserve_exact(self.tracks.capacity().max(1));
@@ -357,13 +373,6 @@ impl TrackTable {
     /// The most tracks the table holds: `frame.tracks.limit`.
     pub fn limit(&self) -> usize {
         self.limit
-    }
-
-    /// `frame.tracks.limit` changes, while the table runs: a lower limit removes no track,
-    /// it refuses the next ones. At most `u16::MAX`.
-    pub fn set_limit(&mut self, limit: usize) {
-        debug_check_limit(limit);
-        self.limit = limit;
     }
 
     /// Groups `group.tracks`: each must be in the table (`frame.unknown_track`), named once
