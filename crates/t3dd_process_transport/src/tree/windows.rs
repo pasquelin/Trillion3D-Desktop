@@ -2,17 +2,13 @@
 //! permits no breakaway and kills all its processes when its last handle closes, then resumed
 //! (`process-wrap`); its descendants enter the job by themselves.
 
-use std::any::Any;
 use std::io;
 use std::process::{Command, ExitStatus};
 
-use process_wrap::std::{CommandWrap, JobObject, JobObjectChild, JobObjectHandle, KillOnDrop};
+use process_wrap::std::{ChildWrapper, JobObjectChild, JobObjectHandle};
 
 use super::Launched;
-
-/// Fixed (structure): the exit code each process of a tree stopped receives: not nil, read by no
-/// caller, the outcome saying the stop already.
-pub(crate) const TREE_STOPPED_EXIT_CODE: u32 = 1;
+use crate::job::{TREE_STOPPED_EXIT_CODE, launched_in_a_job};
 
 /// What the waiting thread waits for: the wrapped child itself, given back with its end.
 pub(crate) type Leader = Box<JobObjectChild>;
@@ -40,20 +36,8 @@ impl TreeHeld {
     /// The launch refused by the system (the program missing), a child that is not held by its
     /// job, or a child without its pipe: killed then.
     pub(crate) fn launch(command: Command) -> io::Result<Launched> {
-        let mut wrapped = CommandWrap::from(command);
-        wrapped.wrap(KillOnDrop).wrap(JobObject);
-        let mut child = wrapped.spawn()?;
-        if !(child.as_ref() as &dyn Any).is::<JobObjectChild>() {
-            // Without a job, nothing runs: no call runs whose tree could not be stopped whole.
-            let _killed = child.kill();
-            return Err(io::Error::other(
-                "the child was launched outside a job object: its tree could not be stopped",
-            ));
-        }
-        let stderr = child.stderr().take();
-        let leader = (child as Box<dyn Any>)
-            .downcast::<JobObjectChild>()
-            .map_err(|_| io::Error::other("the child was launched outside a job object"))?;
+        let mut leader = launched_in_a_job(command)?;
+        let stderr = leader.stderr().take();
         let tree = Self {
             job: Some(leader.job_handle().clone()),
             #[cfg(test)]

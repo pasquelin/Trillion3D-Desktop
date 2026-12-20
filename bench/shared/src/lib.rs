@@ -2597,10 +2597,10 @@ fn failed(program: &str, status: ExitStatus, errors: &str) -> String {
 const LOAD_COLUMNS: &str = "pid=,ppid=,%cpu=,comm=";
 
 /// Fixed (format): the columns of the listing of the stop of a tree on a Unix other than Linux
-/// (`ProcessList::read`): number, parent, and the start last (`lstart`), read whole, however
-/// many words `ps` writes it in.
+/// (`ProcessList::read`): number, parent, group of processes, and the start last (`lstart`), read
+/// whole, however many words `ps` writes it in.
 #[cfg(not(any(windows, target_os = "linux")))]
-const LINEAGE_COLUMNS: &str = "pid=,ppid=,lstart=";
+const LINEAGE_COLUMNS: &str = "pid=,ppid=,pgid=,lstart=";
 
 /// Fixed (standard): the time zone of a listing, UTC written as a POSIX `TZ` value: two readings
 /// write a start the same way, even when the time zone of the machine changes between them.
@@ -2675,6 +2675,9 @@ struct Lineage {
     /// The parent the system wrote, never unlinked: the parent a link to a process no longer
     /// listed, or listed under another start, is judged by.
     raw_ppid: u32,
+    /// The number of its group of processes, which a process keeps when its parent ends; none on
+    /// Windows, which has none: a job object holds the tree there.
+    group: Option<u32>,
     /// Its time of creation as a number, when the listing gives one (Windows): read once, never
     /// written as text and read again.
     created: Option<u64>,
@@ -2771,8 +2774,8 @@ impl ProcessList {
     }
 
     /// The processes `listing` holds, written as the listing of `ps` with `LINEAGE_COLUMNS`: on
-    /// each line the number, the parent, and the start, all the rest of the line, its words
-    /// joined by one space: what [`ProcessList::read`] reads of the machine on a Unix other than
+    /// each line the number, the parent, the group, and the start, all the rest of the line, its
+    /// words joined by one space: what [`ProcessList::read`] reads of the machine on a Unix other than
     /// Linux, or a test of a stop instead (`test_support::process_list`, behind the barriers of
     /// the aids of the tests).
     #[cfg(any(
@@ -2783,7 +2786,10 @@ impl ProcessList {
     fn from_listing(listing: &str) -> Result<Self, String> {
         filled_lines(listing)
             .map(|line| {
-                let (pid, ppid, rest) = numbered(line)?;
+                let (pid, ppid, mut rest) = numbered(line)?;
+                let Some(Ok(group)) = rest.next().map(str::parse::<u32>) else {
+                    return Err(unread_line(line));
+                };
                 let started = rest.collect::<Vec<_>>().join(" ");
                 if started.is_empty() {
                     return Err(unread_line(line));
@@ -2792,6 +2798,7 @@ impl ProcessList {
                     start: ProcessStart { pid, started },
                     ppid,
                     raw_ppid: ppid,
+                    group: Some(group),
                     created: None,
                 })
             })
@@ -2802,8 +2809,11 @@ impl ProcessList {
             })
     }
 
-    /// The process `root` and every process it started, at any depth, each with its start: what
-    /// to stop to stop a command with what it started. Empty when `root` is not listed.
+    /// The process `root`, every process of the group it leads, and every process they started, at
+    /// any depth, each with its start: what to stop to stop a command with what it started. A
+    /// process whose parent ended, given by the system to its first process, is no descendant of
+    /// `root` any more; launched in a group of its own (`t3dd_process_transport::HeldTree`),
+    /// `root` still counts it by that group. Empty when `root` is not listed.
     pub fn tree_below(&self, root: u32) -> BTreeSet<ProcessStart> {
         let tree = tree_below(&self.members, root);
         self.members
@@ -2980,6 +2990,11 @@ const PROC_FOLDER: &str = "/proc";
 #[cfg(any(target_os = "linux", test))]
 const PARENT_FIELD: usize = 4;
 
+/// Fixed (format): the field of `/proc/<pid>/stat` that holds the number of the group of
+/// processes, `pgrp`.
+#[cfg(any(target_os = "linux", test))]
+const GROUP_FIELD: usize = 5;
+
 /// Fixed (format): the field of `/proc/<pid>/stat` that holds the start of the process,
 /// `starttime`, in ticks of the clock since the start of the system: exact, and the same at each
 /// reading.
@@ -3045,14 +3060,18 @@ fn proc_lineage(folder: &Path) -> Result<Vec<Lineage>, String> {
 #[cfg(any(target_os = "linux", test))]
 fn stat_lineage(line: &[u8]) -> Result<Lineage, String> {
     let unread = || unread_line(String::from_utf8_lossy(line).trim());
-    // The fields are walked once, in order: the parent comes before the start.
+    // The fields are walked once, in order: the parent, the group, then the start.
     let (pid, mut fields) = stat_fields_after_name(line).ok_or_else(unread)?;
     let ppid = fields
         .nth(PARENT_FIELD - STAT_FIRST_FIELD_AFTER_NAME)
         .and_then(|f| f.parse::<u32>().ok())
         .ok_or_else(unread)?;
+    let group = fields
+        .nth(GROUP_FIELD - PARENT_FIELD - 1)
+        .and_then(|f| f.parse::<u32>().ok())
+        .ok_or_else(unread)?;
     let started = fields
-        .nth(START_FIELD - PARENT_FIELD - 1)
+        .nth(START_FIELD - GROUP_FIELD - 1)
         .filter(|f| f.parse::<u64>().is_ok())
         .ok_or_else(unread)?;
     Ok(Lineage {
@@ -3062,16 +3081,20 @@ fn stat_lineage(line: &[u8]) -> Result<Lineage, String> {
         },
         ppid,
         raw_ppid: ppid,
+        group: Some(group),
         created: None,
     })
 }
 
-/// `root` and its descendants in `listing`, by number, when `root` is in it.
+/// `root`, the processes of the group `root` leads, and their descendants in `listing`, by number,
+/// when `root` is in it. A group bears the number of its leader: the members of the group `root`
+/// was born in, another's, are not taken.
 fn tree_below(listing: &[Lineage], root: u32) -> BTreeSet<u32> {
     if !listing.iter().any(|p| p.start.pid == root) {
         return BTreeSet::new();
     }
-    descendants(listing, BTreeSet::from([root]))
+    let led = listing.iter().filter(|p| p.group == Some(root));
+    descendants(listing, led.map(|p| p.start.pid).chain([root]).collect())
 }
 
 /// `parents` and their descendants in `listing`, by number, `parents` listed or not.
@@ -3148,6 +3171,7 @@ fn windows_list(listing: &str) -> Result<ProcessList, String> {
                 _ => ppid,
             },
             raw_ppid: ppid,
+            group: None,
             created: Some(at),
         })
         .collect();
@@ -6334,6 +6358,7 @@ mod tests {
             },
             ppid,
             raw_ppid: ppid,
+            group: None,
             created: None,
         };
         // Listed in no order of parents: a grandchild before its parent.
@@ -6377,10 +6402,38 @@ mod tests {
         assert!(parsed("x 1 0.5 sh").is_err());
     }
 
+    /// A process whose parent ended, given by the system to its first process (number 1), stays in
+    /// the tree by the group the root leads, with what it started, though that left the group;
+    /// another process of the first one, and the members of the group the root was born in, stay
+    /// out. Fault seen failing: the tree read by the parents alone, the orphan 42 lost.
+    #[test]
+    fn a_process_whose_parent_ended_stays_in_the_tree_of_its_group() {
+        let read = ProcessList::from_listing(&format!(
+            "10 5 10 {LISTED_START}\n\
+             42 1 10 {LISTED_START}\n\
+             43 42 43 {LISTED_START}\n\
+             50 1 50 {LISTED_START}\n\
+             51 5 5 {LISTED_START}\n"
+        ));
+        assert!(read.is_ok(), "{:?}", read.as_ref().err());
+        let numbers = |root| -> Vec<u32> {
+            read.as_ref()
+                .map(|list| list.tree_below(root))
+                .unwrap_or_default()
+                .iter()
+                .map(|p| p.pid)
+                .collect()
+        };
+        assert_eq!(numbers(10), [10, 42, 43]);
+        // A member that leads no group takes none of the group it is in.
+        assert_eq!(numbers(51), [51]);
+        assert_eq!(numbers(42), [42, 43]);
+    }
+
     #[test]
     fn a_line_of_the_lineage_gives_its_whole_start() {
         let read = ProcessList::from_listing(&format!(
-            "  42     1 {LISTED_START}  \n\n7 0 Sat Dec 12 01:02:03 2026\n"
+            "  42     1    42 {LISTED_START}  \n\n7 0 7 Sat Dec 12 01:02:03 2026\n"
         ));
         assert!(read.is_ok(), "{:?}", read.as_ref().err());
         let starts: Vec<_> = read
@@ -6397,16 +6450,18 @@ mod tests {
             ]
         );
         // A line without its start, or whose number is not one, does not read.
-        assert!(ProcessList::from_listing("42 1").is_err());
-        assert!(ProcessList::from_listing("x 1 Sat Dec 5 13:40:01 2026").is_err());
+        assert!(ProcessList::from_listing("42 1 42").is_err());
+        assert!(ProcessList::from_listing("x 1 42 Sat Dec 5 13:40:01 2026").is_err());
+        // Nor one without its group.
+        assert!(ProcessList::from_listing("42 1 Sat Dec 5 13:40:01 2026").is_err());
     }
 
     #[test]
     fn a_number_listed_again_with_another_start_is_not_as_seen() {
         let first = ProcessList::from_listing(&format!(
-            "10 1 {LISTED_START}\n\
-             42 10 {LISTED_START}\n\
-             43 10 {LISTED_START}\n"
+            "10 1 10 {LISTED_START}\n\
+             42 10 10 {LISTED_START}\n\
+             43 10 10 {LISTED_START}\n"
         ));
         assert!(first.is_ok(), "{:?}", first.as_ref().err());
         let seen = first.map(|list| list.tree_below(10)).unwrap_or_default();
@@ -6414,8 +6469,8 @@ mod tests {
         // 42 ended and its number went to another program, started later, whose parent is not in
         // the tree; 43 ended.
         let again = ProcessList::from_listing(&format!(
-            "10 1 {LISTED_START}\n\
-             42 1 Sat Dec  5 13:40:02 2026\n"
+            "10 1 10 {LISTED_START}\n\
+             42 1 42 Sat Dec  5 13:40:02 2026\n"
         ));
         assert!(again.is_ok(), "{:?}", again.as_ref().err());
         let kept = again
@@ -6479,9 +6534,11 @@ mod tests {
     const STAT_FIELDS: usize = 52;
 
     /// The `stat` file of the process `pid`, child of `ppid`, started at the tick `start`, its
-    /// program named `name`, as Linux writes it: [`STAT_FIELDS`] fields, the start the 22nd.
+    /// program named `name`, in the group of its parent, as Linux writes it: [`STAT_FIELDS`]
+    /// fields, the group the 5th, the start the 22nd.
     fn stat_text(pid: u32, name: &str, ppid: u32, start: u64) -> String {
         let mut fields = vec![pid.to_string(), format!("({name})"), "S".to_owned()];
+        fields.push(ppid.to_string());
         fields.push(ppid.to_string());
         while fields.len() < START_FIELD - 1 {
             fields.push("0".to_owned());
@@ -6497,9 +6554,10 @@ mod tests {
     fn a_stat_file_is_read_from_the_last_parenthesis_of_its_name() {
         let read = stat_lineage(stat_text(42, "my ) (odd) S 9 9 prog", 7, 123_456).as_bytes());
         assert!(read.is_ok(), "{:?}", read.as_ref().err());
-        let read = read.map(|p| (p.start.pid, p.ppid, p.start.started));
-        assert_eq!(read, Ok((42, 7, "123456".to_owned())));
+        let read = read.map(|p| (p.start.pid, p.ppid, p.group, p.start.started));
+        assert_eq!(read, Ok((42, 7, Some(7), "123456".to_owned())));
         assert!(stat_lineage(b"42 (cut) S 7").is_err());
+        assert!(stat_lineage(b"42 (cut) S 7 7").is_err());
         assert!(stat_lineage(b"no name at all").is_err());
         assert!(stat_lineage(b"42 ) S (").is_err());
     }
@@ -6556,18 +6614,20 @@ mod tests {
     fn a_list_that_does_not_hold_this_process_is_unreadable() {
         let empty = ProcessList::from_listing("").and_then(|list| list.holding(7));
         assert!(empty.is_err());
-        let without = ProcessList::from_listing(&format!("10 1 {LISTED_START}\n"))
+        let without = ProcessList::from_listing(&format!("10 1 10 {LISTED_START}\n"))
             .and_then(|list| list.holding(7));
         assert!(without.is_err());
-        let with = ProcessList::from_listing(&format!("10 1 {LISTED_START}\n7 1 {LISTED_START}\n"))
-            .and_then(|list| list.holding(7));
+        let with =
+            ProcessList::from_listing(&format!("10 1 10 {LISTED_START}\n7 1 7 {LISTED_START}\n"))
+                .and_then(|list| list.holding(7));
         assert!(with.is_ok());
     }
 
     #[test]
     fn the_children_of_given_parents_are_born_of_them() {
         let read = ProcessList::from_listing(&format!(
-            "10 1 {LISTED_START}\n42 10 {LISTED_START}\n43 42 {LISTED_START}\n50 1 {LISTED_START}\n"
+            "10 1 10 {LISTED_START}\n42 10 10 {LISTED_START}\n43 42 10 {LISTED_START}\n\
+             50 1 50 {LISTED_START}\n"
         ));
         assert!(read.is_ok(), "{:?}", read.as_ref().err());
         let born = read

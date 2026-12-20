@@ -10,6 +10,8 @@
 mod bounds;
 #[cfg(feature = "provider")]
 mod calls;
+#[cfg(all(unix, feature = "held"))]
+mod held;
 #[cfg(feature = "provider")]
 mod lines;
 mod path_search;
@@ -41,11 +43,11 @@ use std::path::PathBuf;
 use std::sync::MutexGuard;
 #[cfg(any(feature = "provider", feature = "runs"))]
 use std::sync::{Arc, Condvar, Mutex};
-#[cfg(any(feature = "provider", feature = "runs"))]
+#[cfg(any(feature = "provider", feature = "runs", all(unix, feature = "held")))]
 use std::thread;
-#[cfg(any(feature = "provider", feature = "runs"))]
+#[cfg(any(feature = "provider", feature = "runs", all(unix, feature = "held")))]
 use std::time::Duration;
-#[cfg(any(feature = "provider", feature = "runs"))]
+#[cfg(any(feature = "provider", feature = "runs", all(unix, feature = "held")))]
 use std::time::Instant;
 
 #[cfg(any(feature = "provider", feature = "runs"))]
@@ -71,11 +73,11 @@ t3dd_alloc::install_counting_allocator!();
 /// What a test gives back: an error fails it, with its text.
 pub(crate) type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-#[cfg(any(feature = "provider", feature = "runs"))]
+#[cfg(any(feature = "provider", feature = "runs", all(unix, feature = "held")))]
 /// Fixed (test): the longest a test waits for a state before it fails.
 pub(crate) const TEST_WAIT_LIMIT: Duration = Duration::from_secs(60);
 
-#[cfg(any(feature = "provider", feature = "runs"))]
+#[cfg(any(feature = "provider", feature = "runs", all(unix, feature = "held")))]
 /// Fixed (test): the pause of a test that looks again at a state of the system.
 pub(crate) const STATE_LOOK: Duration = Duration::from_millis(5);
 
@@ -518,7 +520,7 @@ fn holds(lock: &Path) -> bool {
     File::open(lock).is_ok_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
 }
 
-#[cfg(any(feature = "provider", feature = "runs"))]
+#[cfg(any(feature = "provider", feature = "runs", all(unix, feature = "held")))]
 /// Waits until `holds` says the state `what` came, at most the limit of the tests.
 pub(crate) fn wait_until(what: &str, mut holds: impl FnMut() -> bool) -> Outcome {
     let since = Instant::now();

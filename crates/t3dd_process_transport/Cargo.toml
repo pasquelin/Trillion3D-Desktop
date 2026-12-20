@@ -46,6 +46,15 @@ runs = [
     "tokio?/process",
     "process-wrap?/tokio1",
 ]
+# A program launched once and waited for by its caller, its whole tree held (`HeldTree`,
+# `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`,
+# amendments 41 and 42): a group of its own under Unix, ended when a signal stops the launcher; a
+# job object under Windows. What the tooling takes for a timed build.
+held = [
+    "dep:signal-hook",
+    "dep:t3dd_unix_signal_disposition",
+    "dep:process-wrap",
+]
 
 [dependencies]
 # The one taking of a lock through poison (`t3dd_base::sync`, `007-commandes-et-pilotage/010-commandes-api-publique.md`), for the locks of

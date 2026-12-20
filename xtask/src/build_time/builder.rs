@@ -6,7 +6,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -27,6 +27,7 @@ use bench_runner::{ProcessList, ProcessStart};
 #[cfg(unix)]
 use rustix::process::Signal;
 use serde_json::Value;
+use t3dd_process_transport::HeldTree;
 
 /// The option of Cargo that names the target directory: the measure sets it, and refuses it
 /// among the arguments of the measured build.
@@ -229,7 +230,8 @@ impl Builder<'_> {
 
     /// Runs `command` to its end, its error stream sent to the log of `step`, and returns
     /// how long it ran, with that log. With a `limit`, a command that runs longer is stopped, with what it
-    /// started, and gives no figure.
+    /// started, and gives no figure. The command runs in a tree of its own
+    /// (`t3dd_process_transport::HeldTree`), ended whole when a signal stops the tool.
     ///
     /// The clock is read right before the command starts and right after it ends. The
     /// tool sleeps in between: it reads nothing from the command while it runs, and the
@@ -237,8 +239,11 @@ impl Builder<'_> {
     fn run(&self, step: &str, mut command: Command, limit: Option<Duration>) -> Result<Ran> {
         let (log_path, log) = self.log(step, LOG_EXTENSION)?;
         command.stderr(Stdio::from(log));
+        // The launch takes the command: what the errors say of it is kept.
+        let mut told = Command::new(command.get_program());
+        told.args(command.get_args());
         let start = Instant::now();
-        let child = command.spawn();
+        let child = HeldTree::launch(command);
         let tries = Tries {
             attempts: self.options.stop_reads,
             pause: self.options.stop_read_pause,
@@ -254,7 +259,7 @@ impl Builder<'_> {
             status,
             stopped,
             ended,
-        } = waited.map_err(process::spawn_error(&command))?;
+        } = waited.map_err(process::spawn_error(&told))?;
         if stopped {
             return Err(Error::TrialTimedOut {
                 build: step.replace('-', " "),
@@ -271,7 +276,7 @@ impl Builder<'_> {
             )
             .unwrap_or_default();
             return Err(process::failure(
-                &command,
+                &told,
                 status,
                 FailureOutput::Log {
                     path: log_path,
@@ -465,22 +470,39 @@ fn read_trying(tries: Tries, read: ReadProcesses<'_>) -> Option<ProcessList> {
 /// gets no signal.
 type RootWaited<'a> = &'a mut dyn FnMut() -> bool;
 
+/// Ends at once every process the system holds in the tree of the build: its group of processes
+/// under Unix, its job object on Windows (`t3dd_process_transport::TreeEnder::end_all`).
+type EndHeld<'a> = &'a mut dyn FnMut();
+
 /// Sends a signal to each of the processes given, one call to the system each: the numbers it
 /// reached. [`signal`], or what a test records.
 #[cfg(unix)]
 type SendSignal<'a> = &'a mut dyn FnMut(Signal, &[u32]) -> BTreeSet<u32>;
 
 /// Stops the process `id` and every process it started, at any depth (the compilers Cargo
-/// runs). The build stays in the group of processes of the tool, so that Ctrl-C and a stop of
-/// the tool reach it too; its tree is read from the list of processes instead. The process `id`
-/// is frozen at once, before anything is read, so that it starts nothing more while the list is
+/// runs), one whose parent ended included: it stays in the group of processes the build leads
+/// (`t3dd_process_transport::HeldTree`), by which the list of processes still gives it to the tree
+/// (`bench_runner::ProcessList::tree_below`). The process `id` is frozen at once, before anything is read, so that it starts nothing more while the list is
 /// read; each process read is frozen in turn, and the tree read again until it holds no new one
 /// (a frozen process starts no other), then all are stopped at once. No signal goes to a number
 /// the system may have given again to another process (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, amendment
-/// 43). Each reading is tried as `tries` says.
+/// 43). Each reading is tried as `tries` says. `end_held` ends the whole group at once, last.
 #[cfg(unix)]
-fn stop(id: u32, tries: Tries, _rounds: NonZeroU32, root_waited: RootWaited<'_>) {
-    stop_tree(id, tries, root_waited, &mut ProcessList::read, &mut signal);
+fn stop(
+    id: u32,
+    tries: Tries,
+    _rounds: NonZeroU32,
+    root_waited: RootWaited<'_>,
+    end_held: EndHeld<'_>,
+) {
+    stop_tree(
+        id,
+        tries,
+        root_waited,
+        &mut ProcessList::read,
+        &mut signal,
+        end_held,
+    );
 }
 
 /// [`stop`], reading the processes by `read` and sending each signal by `send`.
@@ -502,6 +524,9 @@ fn stop(id: u32, tries: Tries, _rounds: NonZeroU32, root_waited: RootWaited<'_>)
 /// nothing new is made after the last freeze, and confirms the frozen just before the end. When
 /// no reading can be made any more, the frozen are ended as they are: a frozen process does not
 /// end by itself, and its parent, frozen or the build, cannot take back its number.
+///
+/// When the build gets the end, its group gets it too, by `end_held`: what no reading showed, or
+/// no freeze reached, ends with it. The number of the group is that of the build, held as long.
 #[cfg(unix)]
 fn stop_tree(
     id: u32,
@@ -509,6 +534,7 @@ fn stop_tree(
     root_waited: RootWaited<'_>,
     read: ReadProcesses<'_>,
     send: SendSignal<'_>,
+    end_held: EndHeld<'_>,
 ) {
     // Once the build was seen waited for, it stays so: the message that says it is read once.
     let mut seen_waited = false;
@@ -598,6 +624,9 @@ fn stop_tree(
         // A number not reached has ended: nothing more to do.
         send(STOP_SIGNAL, &numbers);
     }
+    if end_root {
+        end_held();
+    }
 }
 
 /// The signal that freezes a process, which it cannot ignore.
@@ -628,9 +657,16 @@ fn signal(signal: Signal, ids: &[u32]) -> BTreeSet<u32> {
 /// Stops the process `id` and the processes it started. Windows has no signal that freezes a
 /// process: the tree is ended in rounds ([`end_tree_in_rounds`]) by `taskkill`. The process `id`
 /// is always ended: the tool holds it open, and Windows gives no other process the number of a
-/// process held open; whether it was waited for changes nothing.
+/// process held open; whether it was waited for changes nothing. `end_held` then ends the job
+/// object of the build, which holds a process whose parent ended too.
 #[cfg(windows)]
-fn stop(id: u32, tries: Tries, rounds: NonZeroU32, _root_waited: RootWaited<'_>) {
+fn stop(
+    id: u32,
+    tries: Tries,
+    rounds: NonZeroU32,
+    _root_waited: RootWaited<'_>,
+    end_held: EndHeld<'_>,
+) {
     end_tree_in_rounds(id, rounds, tries, &mut ProcessList::read, &mut |numbers| {
         // Launched: a process it could not stop has ended, and its build is over.
         Command::new("taskkill")
@@ -646,6 +682,7 @@ fn stop(id: u32, tries: Tries, rounds: NonZeroU32, _root_waited: RootWaited<'_>)
             .status()
             .is_ok()
     });
+    end_held();
 }
 
 /// Ends the process `id`, held open, and what descends from it, in rounds, by `end`, which says
@@ -707,58 +744,64 @@ fn end_tree_in_rounds(
 
 /// No tool stops a process from outside on this system: the limit is not kept.
 #[cfg(not(any(unix, windows)))]
-fn stop(_id: u32, _tries: Tries, _rounds: NonZeroU32, _root_waited: RootWaited<'_>) {}
+fn stop(
+    _id: u32,
+    _tries: Tries,
+    _rounds: NonZeroU32,
+    _root_waited: RootWaited<'_>,
+    _end_held: EndHeld<'_>,
+) {
+}
 
-/// Waits for `child` to end; with a `limit`, stops it once the limit is past, each reading of the
+/// Waits for `build` to end; with a `limit`, stops it once the limit is past, each reading of the
 /// processes tried as `tries` says, in `rounds` rounds at most on Windows. Gives its status,
 /// whether it was stopped, and when it ended, read before the watch of the limit is joined.
 ///
 /// Under Unix, the end of the build is waited for without taking it back by the one wait of the
-/// repository, `t3dd_process_transport::wait_for_end_unreaped`, which on macOS, where the system
+/// repository (`t3dd_process_transport::HeldTree::wait_unreaped`), which on macOS, where the system
 /// answers for a frozen child too, looks again after `frozen_poll` (`dev.build_time.frozen_poll_ms`)
-/// while the stop holds the build frozen; then
-/// the thread that stops it is told, it is joined, and only then is the build taken back: its
-/// number is its own during the whole stop. When the system cannot wait so, the build is
-/// taken back first, as on Windows, where the tool holds the build open and its number is its
-/// own anyway.
+/// while the stop holds the build frozen; then the thread that stops it is told, it is joined, and
+/// only then is the build taken back: its number, and that of its group, are its own during the
+/// whole stop, and as long as a signal that stops the tool is passed on to the group. When the
+/// system cannot wait so, the build is taken back first, as on Windows, where the tool holds the
+/// build open and its number is its own anyway.
 fn wait_within(
-    mut child: Child,
+    mut build: HeldTree,
     limit: Option<Duration>,
     tries: Tries,
     rounds: NonZeroU32,
     #[cfg(unix)] frozen_poll: Duration,
 ) -> io::Result<Waited> {
-    let Some(limit) = limit else {
-        return child.wait().map(|status| Waited {
-            status,
-            stopped: false,
-            ended: Instant::now(),
-        });
-    };
-    let id = child.id();
+    let id = build.id();
     let (ended, ending) = mpsc::channel::<()>();
-    let watch = thread::spawn(move || match ending.recv_timeout(limit) {
-        Err(RecvTimeoutError::Timeout) => {
-            // Waited for once the waiting thread said so, or once it is gone.
-            stop(id, tries, rounds, &mut || {
-                !matches!(ending.try_recv(), Err(TryRecvError::Empty))
-            });
-            true
-        }
-        Ok(()) | Err(RecvTimeoutError::Disconnected) => false,
+    let watch = limit.map(|limit| {
+        let tree = build.ender();
+        thread::spawn(move || match ending.recv_timeout(limit) {
+            Err(RecvTimeoutError::Timeout) => {
+                // Waited for once the waiting thread said so, or once it is gone.
+                let mut waited = || !matches!(ending.try_recv(), Err(TryRecvError::Empty));
+                stop(id, tries, rounds, &mut waited, &mut || {
+                    // A group or a job no longer held has nothing left to end.
+                    let _ended = tree.end_all();
+                });
+                true
+            }
+            Ok(()) | Err(RecvTimeoutError::Disconnected) => false,
+        })
     });
     #[cfg(unix)]
-    let held = t3dd_process_transport::wait_for_end_unreaped(&child, frozen_poll).is_ok();
+    let held = build.wait_unreaped(frozen_poll).is_ok();
     #[cfg(not(unix))]
     let held = false;
-    let taken_back_first = (!held).then(|| child.wait());
+    let taken_back_first = (!held).then(|| build.take_back());
     let ended_at = Instant::now();
-    // The watch is told the build ended; it may have stopped it just before.
+    // The watch is told the build ended; it may have stopped it just before. Without a watch,
+    // no one listens.
     let _ = ended.send(());
-    let stopped = watch.join().unwrap_or(false);
+    let stopped = watch.is_some_and(|watch| watch.join().unwrap_or(false));
     let status = match taken_back_first {
         Some(status) => status,
-        None => child.wait(),
+        None => build.take_back(),
     };
     status.map(|status| Waited {
         stopped: ended_by_its_stop(stopped, status),
@@ -1223,6 +1266,7 @@ mod tests {
         let mut readings = Readings::of(listings);
         let mut looks = 0;
         let mut signals = Vec::new();
+        let mut group_ends = 0;
         stop_tree(
             10,
             tries(),
@@ -1236,7 +1280,13 @@ mod tests {
                 signals.push((signal, ids.to_vec()));
                 answer(signal, ids)
             },
+            &mut || group_ends += 1,
         );
+        // The group ends with the build, and only with it: its number is the build's.
+        let build_ended = signals
+            .iter()
+            .any(|(signal, ids)| *signal == STOP_SIGNAL && ids.contains(&10));
+        assert_eq!(group_ends, usize::from(build_ended));
         (signals, readings.count)
     }
 
@@ -1264,44 +1314,44 @@ mod tests {
 
     /// The build 10, and its compiler 42, as one reading lists them.
     #[cfg(unix)]
-    const BUILD_AND_COMPILER: &str = "10 1 Sat Dec  5 13:40:01 2026\n\
-                                      42 10 Sat Dec  5 13:40:01 2026\n";
+    const BUILD_AND_COMPILER: &str = "10 1 10 Sat Dec  5 13:40:01 2026\n\
+                                      42 10 10 Sat Dec  5 13:40:01 2026\n";
 
     /// The build 10, and the number 42 given again to another program, started later, which the
     /// build did not start.
     #[cfg(unix)]
-    const NUMBER_GIVEN_AGAIN: &str = "10 1 Sat Dec  5 13:40:01 2026\n\
-                                      42 1 Sat Dec  5 13:40:07 2026\n";
+    const NUMBER_GIVEN_AGAIN: &str = "10 1 10 Sat Dec  5 13:40:01 2026\n\
+                                      42 1 42 Sat Dec  5 13:40:07 2026\n";
 
     /// The build 10, its compiler 42, and the compiler's child 43.
     #[cfg(unix)]
-    const BUILD_AND_GRANDCHILD: &str = "10 1 Sat Dec  5 13:40:01 2026\n\
-                                        42 10 Sat Dec  5 13:40:01 2026\n\
-                                        43 42 Sat Dec  5 13:40:01 2026\n";
+    const BUILD_AND_GRANDCHILD: &str = "10 1 10 Sat Dec  5 13:40:01 2026\n\
+                                        42 10 10 Sat Dec  5 13:40:01 2026\n\
+                                        43 42 10 Sat Dec  5 13:40:01 2026\n";
 
     /// [`BUILD_AND_GRANDCHILD`], 43 ended and its number given to another program, started later.
     #[cfg(unix)]
-    const GRANDCHILD_NUMBER_GIVEN_AGAIN: &str = "10 1 Sat Dec  5 13:40:01 2026\n\
-                                                 42 10 Sat Dec  5 13:40:01 2026\n\
-                                                 43 1 Sat Dec  5 13:40:09 2026\n";
+    const GRANDCHILD_NUMBER_GIVEN_AGAIN: &str = "10 1 10 Sat Dec  5 13:40:01 2026\n\
+                                                 42 10 10 Sat Dec  5 13:40:01 2026\n\
+                                                 43 1 43 Sat Dec  5 13:40:09 2026\n";
 
     /// Four generations: the build 10, 42, 43 and 44, each the child of the one before.
     #[cfg(unix)]
-    const FOUR_GENERATIONS: &str = "10 1 Sat Dec  5 13:40:01 2026\n\
-                                    42 10 Sat Dec  5 13:40:01 2026\n\
-                                    43 42 Sat Dec  5 13:40:01 2026\n\
-                                    44 43 Sat Dec  5 13:40:01 2026\n";
+    const FOUR_GENERATIONS: &str = "10 1 10 Sat Dec  5 13:40:01 2026\n\
+                                    42 10 10 Sat Dec  5 13:40:01 2026\n\
+                                    43 42 10 Sat Dec  5 13:40:01 2026\n\
+                                    44 43 10 Sat Dec  5 13:40:01 2026\n";
 
     /// The build 10, and two children of it, 42 and 44.
     #[cfg(unix)]
-    const BUILD_AND_TWO_COMPILERS: &str = "10 1 Sat Dec  5 13:40:01 2026\n\
-                                           42 10 Sat Dec  5 13:40:01 2026\n\
-                                           44 10 Sat Dec  5 13:40:01 2026\n";
+    const BUILD_AND_TWO_COMPILERS: &str = "10 1 10 Sat Dec  5 13:40:01 2026\n\
+                                           42 10 10 Sat Dec  5 13:40:01 2026\n\
+                                           44 10 10 Sat Dec  5 13:40:01 2026\n";
 
     /// The build 10 shown with another start, its number given again, and 42 as before.
     #[cfg(unix)]
-    const BUILD_GIVEN_AGAIN: &str = "10 1 Sat Dec  5 13:40:09 2026\n\
-                                     42 10 Sat Dec  5 13:40:01 2026\n";
+    const BUILD_GIVEN_AGAIN: &str = "10 1 10 Sat Dec  5 13:40:09 2026\n\
+                                     42 10 10 Sat Dec  5 13:40:01 2026\n";
 
     #[test]
     #[cfg(unix)]
@@ -1644,8 +1694,10 @@ mod tests {
     }
 
     /// A build that starts a process of its own and outlives its limit, run as the measure
-    /// runs a timed build: it stays in the group of the tool (Ctrl-C reaches it), and stopping
-    /// it at the limit stops what it started.
+    /// runs a timed build: it leads a group of its own, and stopping it at the limit stops what it
+    /// started, a process whose parent ended before included
+    /// (`t3dd_process_transport` tests that a stop of the tool ends that group). Faults seen
+    /// failing: the orphan left out of the tree by its parent; the build in the group of the tool.
     ///
     /// Robust under load, by conditions rather than durations (M. Fowler, « Eradicating
     /// Non-Determinism in Tests », martinfowler.com/articles/nonDeterminism.html): the child is
@@ -1660,23 +1712,29 @@ mod tests {
             let group_file = directory.path().join("group");
             let child_file = directory.path().join("child");
             let child_part = directory.path().join("child.part");
+            let orphan_file = directory.path().join("orphan");
+            let orphan_part = directory.path().join("orphan.part");
             let mut child = test_support::StopsWhenDropped(vec![child_file.clone(), child_part]);
+            let mut orphan = test_support::StopsWhenDropped(vec![orphan_file.clone(), orphan_part]);
             let options = crate::build_time::fixture::options(crate::build_time::Measure::Cold)?;
             let outcome = builder_in(&directory, &options, |builder| {
-                // A stand-in for Cargo: says its group, starts a child far longer than the limit,
-                // says its number, and waits for it. Each file is written whole, then renamed:
+                // A stand-in for Cargo: says its group; a shell of its own starts a process far
+                // longer than the limit, says its number and ends, which leaves that process no
+                // parent of the tree; then it starts a child as long, says its number, and waits. Each file is written whole, then renamed:
                 // one there is one said entirely.
                 let mut command = Command::new("sh");
                 command
                     .arg("-c")
                     .arg(format!(
                         "ps -o pgid= -p $$ > \"$1.part\"; mv \"$1.part\" \"$1\"; \
-                         sleep {} & echo $! > \"$2.part\"; mv \"$2.part\" \"$2\"; wait",
-                        test_support::LEFT_RUNNING_SECONDS
+                         (sleep {seconds} & echo $! > \"$3.part\"; mv \"$3.part\" \"$3\"); \
+                         sleep {seconds} & echo $! > \"$2.part\"; mv \"$2.part\" \"$2\"; wait",
+                        seconds = test_support::LEFT_RUNNING_SECONDS
                     ))
                     .arg("stand-in")
                     .arg(&group_file)
                     .arg(&child_file)
+                    .arg(&orphan_file)
                     .stdin(Stdio::null());
                 builder.run("trial-1", command, Some(Duration::from_secs(limit)))
             })?;
@@ -1690,14 +1748,17 @@ mod tests {
             if let Err(still) = child.waits_gone(test_support::LEFT_RUNNING_END_WAIT) {
                 panic!("the child of the stand-in ({still}) still runs");
             }
+            if let Err(still) = orphan.waits_gone(test_support::LEFT_RUNNING_END_WAIT) {
+                panic!("the process whose parent ended ({still}) still runs");
+            }
             if !said {
                 // Stopped before it said its child: too slow a machine for this limit.
                 return Ok(None);
             }
-            // In the group of the tool: Ctrl-C, sent to the group, reaches it.
+            // In a group of its own: the end of the group never reaches the tool.
             let group =
                 fs::read_to_string(&group_file).map_err(Error::io(action::READ, &group_file))?;
-            assert_eq!(Some(group.trim().to_owned()), group_of(std::process::id()));
+            assert_ne!(Some(group.trim().to_owned()), group_of(std::process::id()));
             Ok(Some(()))
         })
     }
@@ -1714,7 +1775,7 @@ mod tests {
             ["wait", "pid"].concat(),
             ["process::", "wait"].concat(),
         ];
-        let shared_wait = ["t3dd_process_transport::", "wait_for_end_unreaped("].concat();
+        let shared_wait = [".wait_", "unreaped("].concat();
         let tool = Path::new(env!("CARGO_MANIFEST_DIR"));
         let builder = tool.join("src").join("build_time").join("builder.rs");
         let mut writing_it = Vec::new();
