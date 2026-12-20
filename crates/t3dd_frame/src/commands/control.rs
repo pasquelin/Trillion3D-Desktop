@@ -156,31 +156,6 @@ pub enum ControlEnd {
     FailedWith(ControlFailure),
 }
 
-impl ControlEnd {
-    /// Whether it leaves the track of the call paused (a pause, steps played to their last, a
-    /// control ended by a lot that failed or a track that stalled) or playing (a resume); `None`
-    /// when it says neither.
-    pub(crate) fn leaves_paused(&self) -> Option<bool> {
-        match self {
-            Self::Paused { .. }
-            | Self::Stepped {
-                cut_short: false, ..
-            }
-            | Self::IdleChecked {
-                cut_short: false, ..
-            }
-            | Self::FailedWith(ControlFailure::LotFailed { .. } | ControlFailure::Stalled { .. }) => {
-                Some(true)
-            }
-            Self::Resumed { .. } => Some(false),
-            Self::Stepped { .. }
-            | Self::IdleChecked { .. }
-            | Self::FailedWith(_)
-            | Self::Failed(_) => None,
-        }
-    }
-}
-
 /// What a track of a group waited for when its control stalled (`frame.md` amendment 17
 /// point 155 (c)).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

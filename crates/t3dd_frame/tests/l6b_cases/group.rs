@@ -21,7 +21,10 @@ use t3dd_frame::service::{GROUP_CHECK_NODE, ServiceTemplate, ServiceVariant};
 use t3dd_frame::step::{BoundarySettingsReader, StepVariant};
 use t3dd_frame::track::{FrameError, GroupCheck, TrackState};
 
-use super::bench::{Bench, Service, ServiceGate, assert_failed, detail, paused_at, result_of};
+use super::bench::{
+    Bench, PAUSER, REPLAY_STEPS, Service, ServiceGate, assert_failed, detail, paused_at, result_of,
+    script_of,
+};
 use super::holder::{GATE, holds};
 use super::tally::{TALLY_READER, read_boundary, spent};
 use crate::l2_common::{service_lots, wait_for, within, within_alone};
@@ -1505,5 +1508,126 @@ fn the_steps_of_a_track_that_leaves_end_where_it_stops() {
                 .collect();
             assert_eq!(said, [at.0], "{track:?}: said where it stopped: {events:?}");
         }
+    });
+}
+
+/// The call of a replay that asks nothing of control.
+const PLAIN: &str = "tally.digit.add";
+
+/// Plays `lines` on the bench `made` gives, whose main track is of a group that this pauses; then,
+/// on another one, the same lines and a resume by `by` one step past the pause: the replay is over,
+/// its group resumed.
+fn assert_resumed_after_the_pause(
+    made: impl Fn() -> Bench,
+    lines: &[(u16, &str, &str, u64)],
+    by: u16,
+) {
+    let mut bench = made();
+    let run = bench.replay(&script_of(lines), REPLAY_STEPS);
+    assert!(run.stopped().is_none(), "{lines:?}: {:?}", run.stopped());
+    bench.steps_of_time(WARM);
+    let TrackState::Paused { at } = bench.state(TrackId::MAIN) else {
+        panic!("{lines:?}: {:?}", bench.state(TrackId::MAIN));
+    };
+    let mut lines = lines.to_vec();
+    lines.push((by, FrameResumeCommand::NAME, "{}", at.0 + 1));
+    let run = made().replay(&script_of(&lines), REPLAY_STEPS);
+    assert!(run.is_done(), "{lines:?}: {:?}", run.results());
+    assert!(run.stopped().is_none(), "{lines:?}: {:?}", run.stopped());
+    // Done, not unchanged: the group stood paused.
+    let last = run.results().last().map(|last| last.status);
+    assert_eq!(last, Some(Status::Done), "{lines:?}");
+}
+
+/// A replay goes on after a pause of the group of the main track, whichever track the call names:
+/// the line one step past the pause is given. Fault posed: the pause said for the track of the
+/// call alone, or not for a call that holds no answer → the line waits for ever.
+#[test]
+fn a_replay_goes_on_after_a_pause_of_its_group() {
+    within(|| {
+        let playing = || {
+            let mut bench = Bench::new();
+            pair(&mut bench, "l6b.replayed", false);
+            bench
+        };
+        for (by, other) in [(1, 0), (0, 0), (0, 1)] {
+            let pause = [(by, FramePauseCommand::NAME, "{}", 0)];
+            assert_resumed_after_the_pause(playing, &pause, other);
+        }
+        // The last step of a `frame.step`, the group paused from its birth.
+        let paused = || {
+            let mut bench = Bench::new();
+            pair(&mut bench, "l6b.replayed", true);
+            bench
+        };
+        let step = [(1, FrameStepCommand::NAME, r#"{"steps":3}"#, 0)];
+        assert_resumed_after_the_pause(paused, &step, 0);
+        // A pause a system of the other track sends: no answer is held for it.
+        let sent = || {
+            let mut bench = Bench::new();
+            let first = bench.track("l6b.replayed.first", false);
+            let systems = [t3dd_frame::step::StepSystem::core(&PAUSER)];
+            let second = bench.track_with("l6b.replayed.second", false, &systems);
+            bench.group(&[first, second], None);
+            bench
+        };
+        let plain = [(0, PLAIN, r#"{"digit":1}"#, 0)];
+        assert_resumed_after_the_pause(sent, &plain, 0);
+    });
+}
+
+/// A replay goes on on a main track that stands paused since it entered a group, the steps of its
+/// `frame.step` cut there. Fault posed: that pause not said → the line one step later waits for
+/// ever.
+#[test]
+fn a_replay_goes_on_after_the_steps_a_group_cut() {
+    within(|| {
+        let mut bench = Bench::new();
+        let first = bench.track("l6b.cut.first", true);
+        let second = bench.track("l6b.cut.second", true);
+        let step = bench.call(first, FrameStepCommand::NAME, r#"{"steps":40}"#);
+        bench.steps_of_time(WARM);
+        bench.group(&[first, second], None);
+        let ended = result_of::<StepResult>(&bench.final_answer(step));
+        assert!(ended.cut_short, "{ended:?}");
+        assert!(matches!(bench.state(first), TrackState::Paused { .. }));
+        let script = script_of(&[
+            (0, PLAIN, r#"{"digit":1}"#, 0),
+            (0, FrameResumeCommand::NAME, "{}", 1),
+        ]);
+        let run = bench.replay(&script, REPLAY_STEPS);
+        assert!(run.is_done(), "{:?}", run.results());
+        assert!(run.stopped().is_none(), "{:?}", run.stopped());
+    });
+}
+
+/// The line after a resume of the group by its other track keeps its step: the step the resume
+/// lets play goes before it, the main track out in its service when the answer comes. Fault
+/// posed: the resume said for the track of the call alone → the main track still said paused, the
+/// line applied a step early.
+#[test]
+fn a_replay_keeps_the_step_of_the_line_after_a_resume_of_its_group() {
+    within(|| {
+        let mut bench = Bench::new();
+        let first = bench.track_served("l6b.kept.first", true, Service::Held);
+        let second = bench.track("l6b.kept.second", true);
+        bench.group(&[first, second], None);
+        let gate = Arc::clone(&bench.gate);
+        let lift = service_out(&mut bench, &gate, first);
+        let mut run = Bench::replay_of(&script_of(&[
+            (1, FrameResumeCommand::NAME, "{}", 0),
+            (0, PLAIN, r#"{"digit":1}"#, 1),
+        ]));
+        wait_for("the resume answered", || {
+            bench.replay_lines(&mut run);
+            bench.cycle();
+            !run.results().is_empty()
+        });
+        drop(lift);
+        bench.replay_on(&mut run, REPLAY_STEPS);
+        assert!(run.is_done(), "{:?}", run.results());
+        let last = run.results().last().map(|last| last.envelope.clone());
+        let envelope = last.unwrap_or_default();
+        assert!(envelope.contains(r#""applied_at_tick":1,"#), "{envelope}");
     });
 }

@@ -1327,9 +1327,9 @@ impl crate::Registry {
         )
     }
 
-    /// `track` stands paused at `tick`, the step it plays first once resumed: said by the holder
-    /// of its boundary before the answer of the call that paused it goes out, whether the pass
-    /// that played that call opened the step or not, so that a replay that reads that answer
+    /// `track` stands paused at `tick`, the step it plays first once resumed: said by the
+    /// holder of the track whatever pauses it, before the answer of the call that did, if one
+    /// did, goes out, whether the pass that played that call opened the step or not, so that a replay that reads that answer
     /// gives its next line (`ScriptRun::step_now`). One atomic write, at a pause only.
     pub fn track_paused_at(&self, track: TrackId, tick: t3dd_base::TickIndex) {
         self.note_pause(track, tick.0.saturating_add(1));

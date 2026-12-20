@@ -1,8 +1,11 @@
 //! A track and the table of tracks, which grows without a restart (`docs/design/frame.md`
 //! §3.4).
 
+use std::sync::Arc;
+
 use t3dd_base::{Nanos, TickIndex, TrackId};
 use t3dd_collections::NameId;
+use t3dd_command::Registry;
 
 use super::dated::DatedQueue;
 use super::group::{GroupId, TrackGroup};
@@ -43,6 +46,33 @@ pub struct SimTrack {
     /// conductor carries it to that lot, where the steps the sleep would have skipped end
     /// (`frame.idle.verify`).
     resumed: bool,
+    /// Where its pauses are said, once its table of commands is open.
+    said_to: PauseNote,
+}
+
+/// The registry a track says its pauses to, under its number: whoever pauses the track or plays it
+/// again, a replay reads it there (`ScriptRun::step_now`). Nothing for a track without commands.
+#[derive(Default)]
+struct PauseNote(Option<(Arc<Registry>, TrackId)>);
+
+impl PauseNote {
+    /// The track stands in `state`: one atomic write, as it is paused or resumed only.
+    fn say(&self, state: TrackState) {
+        if let Some((registry, track)) = &self.0 {
+            match state {
+                TrackState::Paused { at } => registry.track_paused_at(*track, at),
+                TrackState::Awake | TrackState::Asleep { .. } => registry.track_resumed(*track),
+            }
+        }
+    }
+}
+
+impl core::fmt::Debug for PauseNote {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_tuple("PauseNote")
+            .field(&self.0.as_ref().map(|(_, track)| track))
+            .finish()
+    }
 }
 
 impl SimTrack {
@@ -61,7 +91,15 @@ impl SimTrack {
             group: None,
             slept: 0,
             resumed: false,
+            said_to: PauseNote::default(),
         }
+    }
+
+    /// The table of the commands of the track, numbered `track`, is open in `registry`: its state
+    /// is said there now, then at each pause and each resume.
+    pub(crate) fn say_pauses_to(&mut self, registry: Arc<Registry>, track: TrackId) {
+        self.said_to = PauseNote(Some((registry, track)));
+        self.said_to.say(self.state);
     }
 
     /// The same track, its dated queue reserved for `capacity` entries: the queue node 1 fills
@@ -102,6 +140,7 @@ impl SimTrack {
         }
         let at = self.clock.next_tick();
         self.state = TrackState::Paused { at };
+        self.said_to.say(self.state);
         at
     }
 
@@ -117,6 +156,7 @@ impl SimTrack {
                 self.state = TrackState::Awake;
                 self.clock.re_anchor(now);
                 self.resumed = true;
+                self.said_to.say(self.state);
             }
         }
     }

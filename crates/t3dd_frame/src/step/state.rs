@@ -384,7 +384,7 @@ impl TrackBoundary {
 
     /// The registry the table of the commands of the track was opened in, shared; none for a table
     /// not opened.
-    pub(super) fn registry(&self) -> Option<Arc<Registry>> {
+    pub(crate) fn registry(&self) -> Option<Arc<Registry>> {
         self.open.as_ref().map(|open| Arc::clone(&open.registry))
     }
 
@@ -640,6 +640,9 @@ impl FrameConductor {
         // The table before, closed, answered the calls it held: no end of theirs is given back.
         control.forget_receipts();
         // Its players, as a track born has them: player 0 plays from its first step.
-        boundary.seat_players(world)
+        let seated = boundary.seat_players(world);
+        let registry = boundary.registry();
+        self.say_pauses_of(track, registry);
+        seated
     }
 }

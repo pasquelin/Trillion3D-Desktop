@@ -10,12 +10,13 @@ use t3dd_base::{
 use t3dd_collections::InlineVec;
 use t3dd_command::test_support::KeptAnswers;
 use t3dd_command::{
-    CallRequest, CallSource, Envelope, Grants, InvocationId, Registry, Script, ScriptRun, Status,
+    CallRequest, CallSource, Envelope, Grants, InvocationId, NoArgs, Registry, Script, ScriptRun,
+    Status,
 };
-use t3dd_ecs::{AuthorityCheck, EcsError, World, WorldId, system};
+use t3dd_ecs::{AuthorityCheck, DeferredWriter, EcsError, World, WorldId, system};
 use t3dd_frame::commands::{
-    FRAME_SET, FrameHistoryReadCommand, FrameTrackDescribeCommand, HistoryPage, PauseResult,
-    StatusBoard, TrackEntry,
+    FRAME_SET, FrameHistoryReadCommand, FramePauseCommand, FrameTrackDescribeCommand, HistoryPage,
+    PauseResult, StatusBoard, TrackEntry,
 };
 use t3dd_frame::conductor::{FrameSettings, ServiceBundle, ServiceDemand, ServiceSource, TrackLot};
 use t3dd_frame::service::{
@@ -40,6 +41,14 @@ use crate::l2_common::{Rig, STEP_120, graph_of, main_graph, world_of};
 /// played.
 #[system(module = "tally", always)]
 pub(crate) fn awake() {}
+
+/// Sends `frame.pause` to its track at each step, as the menu of a game does: a call that holds no
+/// answer.
+#[system(module = "tally", always)]
+pub(crate) fn pauser(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
+    deferred.send::<FramePauseCommand>(NoArgs::default());
+    Ok(())
+}
 
 /// The worlds whose `tally.breaker` fails its next step, once each.
 static BREAK: Mutex<Vec<WorldId>> = Mutex::new(Vec::new());
@@ -74,6 +83,22 @@ const STEPS_TO_ANSWER: u32 = 64;
 
 /// Fixed (test): the number of the replay of a bench, never 0.
 const REPLAY_RUN: u32 = 1;
+
+/// Fixed (test): the steps of time a replay of a few lines is given.
+pub(super) const REPLAY_STEPS: u32 = 64;
+
+/// The script of `lines`: the track of each call, its name, its arguments, its step.
+pub(super) fn script_of(lines: &[(u16, &str, &str, u64)]) -> String {
+    let mut script = String::from(
+        r#"{"format":"t3dd.script.v1","api_level":0,"catalog":"","modules":[],"seed":"000000000000002a","next":0}"#,
+    );
+    for (track, name, args, tick) in lines {
+        script.push_str(&format!(
+            "\n{{\"call\":\"{name}\",\"args\":{args},\"track\":{track},\"tick\":{tick}}}"
+        ));
+    }
+    script
+}
 
 /// Fixed (test): the workers of frame of the tests.
 const WORKERS: u32 = 2;
@@ -336,27 +361,41 @@ impl Bench {
         self.answers.take_final(&self.registry, invocation)
     }
 
-    /// Replays `script` on the main track as `script.run` does, at most `steps` steps of time: each
-    /// line given at the step the replay reads (`ScriptRun::step_now`), its answers handed back.
+    /// Replays `script` on the main track as `script.run` does, at most `steps` steps of time.
     /// The replay, over or not.
     pub(super) fn replay(&mut self, script: &str, steps: u32) -> ScriptRun {
+        let mut run = Self::replay_of(script);
+        self.replay_on(&mut run, steps);
+        run
+    }
+
+    /// The replay of `script`, nothing of it given yet.
+    pub(super) fn replay_of(script: &str) -> ScriptRun {
         let script = Script::parse(script).unwrap_or_else(|said| panic!("the script: {said}"));
-        let grants = Grants::interface().grant_all();
-        let mut run = ScriptRun::new(script, REPLAY_RUN, grants, true);
+        ScriptRun::new(script, REPLAY_RUN, Grants::interface().grant_all(), true)
+    }
+
+    /// Goes on with `run` until its end, at most `steps` steps of time.
+    pub(super) fn replay_on(&mut self, run: &mut ScriptRun, steps: u32) {
         for _ in 0..steps {
-            while let Some(answer) = self.registry.take_outbound() {
-                run.collect(&self.registry, &answer);
-            }
-            let now = run.step_now(&self.registry);
-            run.at_step(now);
-            let _checkpoint = run.submit_due(&self.registry, now);
+            self.replay_lines(run);
             if run.is_done() {
                 break;
             }
             self.step();
         }
         run.end(&self.registry);
-        run
+    }
+
+    /// The answers that came handed to `run`, then its lines due given, at the step it reads
+    /// (`ScriptRun::step_now`).
+    pub(super) fn replay_lines(&mut self, run: &mut ScriptRun) {
+        while let Some(answer) = self.registry.take_outbound() {
+            run.collect(&self.registry, &answer);
+        }
+        let now = run.step_now(&self.registry);
+        run.at_step(now);
+        let _checkpoint = run.submit_due(&self.registry, now);
     }
 
     /// Groups `tracks`, with `check` before they resume.

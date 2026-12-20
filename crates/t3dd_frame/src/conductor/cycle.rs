@@ -2144,6 +2144,20 @@ impl FrameConductor {
         &self.tracks
     }
 
+    /// The pauses of `track` said from now on to `registry`, where its table of commands is open;
+    /// nothing without one.
+    pub(crate) fn say_pauses_of(
+        &mut self,
+        track: TrackId,
+        registry: Option<Arc<t3dd_command::Registry>>,
+    ) {
+        if let Some(registry) = registry
+            && let Some(sim) = self.tracks.get_mut(track)
+        {
+            sim.say_pauses_to(registry, track);
+        }
+    }
+
     /// The track `track`, to change it from outside the conductor in a test: pause, resume, clock.
     /// What the conductor counts of the tracks is counted again. Never in a shipped build: a host
     /// changes a track by the commands, which wake it and end its lot first.
@@ -2906,6 +2920,7 @@ impl FrameConductor {
         self.touched
             .reserve(self.tracks.capacity(), self.stages.len());
         self.touched.track(id);
+        self.say_pauses_of(id, boundary.registry());
         let main_service = graphs.service.main;
         let trim_nodes = graphs.service.trim.clone();
         // The most nodes a graph of steps of the track holds, its hook naming any: the room of
