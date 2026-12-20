@@ -56,7 +56,7 @@ use std::time::{Duration, Instant};
 use p1_simulation::world_demo;
 use t3dd_base::mix::xorshift;
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::{EngineError, HostKind, HostSet, ModuleName, TickIndex};
+use t3dd_base::{EngineError, HostKind, HostSet, ModuleName};
 use t3dd_command::{Grants, Registry, Script, ScriptLine, ScriptRun, Status};
 use t3dd_ecs::{EcsError, FingerprintForm, World, system};
 use t3dd_frame::clock::SimClock;
@@ -104,10 +104,6 @@ const HAND_PERIOD: Duration = Duration::from_millis(1);
 /// stop and the test fails: ten times the 83 seconds of the 10 000 steps in real time, room for
 /// a machine under load, never a test that waits for ever.
 const RUN_DEADLINE: Duration = Duration::from_secs(830);
-
-/// Fixed (structure): the steps from the last step a paused track played to the step it counts
-/// next: the boundary that pauses it opens one more step, then cuts it.
-const STEPS_PAST_A_PAUSE: u64 = 2;
 
 /// Fixed (format): the command that resumes the main track, which the hand gives when it gives a
 /// run up.
@@ -250,7 +246,7 @@ fn drive_replay(world: &mut World) -> Result<(), EcsError> {
     }
     drive.first_step.get_or_insert(tick.0);
     drive.seen = tick.0;
-    let next = TickIndex(tick.0.saturating_add(1));
+    let next = drive.run.step_now(&drive.registry);
     drive.run.at_step(next);
     // The script holds no checkpoint: the fingerprints are the host's.
     while drive.run.submit_due(&drive.registry, next).is_some() {}
@@ -370,9 +366,8 @@ fn hand_look(commands: &Registry, started: Instant) {
     if holds_at_rest(drive) {
         return;
     }
-    // The step the track counts next, as `script.run` reads it: the boundary that paused it
-    // opened the step after the last its system saw, then cut it; the step after that one.
-    let next = TickIndex(drive.seen.saturating_add(STEPS_PAST_A_PAUSE));
+    // The step `script.run` gives its lines at, read where it reads it.
+    let next = drive.run.step_now(commands);
     drive.run.at_step(next);
     while drive.run.submit_due(commands, next).is_some() {}
     // Nothing given: the track would stand paused for ever.

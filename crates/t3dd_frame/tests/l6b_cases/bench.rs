@@ -9,7 +9,9 @@ use t3dd_base::{
 };
 use t3dd_collections::InlineVec;
 use t3dd_command::test_support::KeptAnswers;
-use t3dd_command::{CallRequest, CallSource, Envelope, InvocationId, Registry, Status};
+use t3dd_command::{
+    CallRequest, CallSource, Envelope, Grants, InvocationId, Registry, Script, ScriptRun, Status,
+};
 use t3dd_ecs::{AuthorityCheck, EcsError, World, WorldId, system};
 use t3dd_frame::commands::{
     FRAME_SET, FrameHistoryReadCommand, FrameTrackDescribeCommand, HistoryPage, PauseResult,
@@ -69,6 +71,9 @@ static DIRECTORY: &[KnownModule] = &[
 
 /// Fixed (test): the steps of time a test plays at most for an answer to come back.
 const STEPS_TO_ANSWER: u32 = 64;
+
+/// Fixed (test): the number of the replay of a bench, never 0.
+const REPLAY_RUN: u32 = 1;
 
 /// Fixed (test): the workers of frame of the tests.
 const WORKERS: u32 = 2;
@@ -329,6 +334,29 @@ impl Bench {
     ) -> Option<Box<Envelope>> {
         self.step();
         self.answers.take_final(&self.registry, invocation)
+    }
+
+    /// Replays `script` on the main track as `script.run` does, at most `steps` steps of time: each
+    /// line given at the step the replay reads (`ScriptRun::step_now`), its answers handed back.
+    /// The replay, over or not.
+    pub(super) fn replay(&mut self, script: &str, steps: u32) -> ScriptRun {
+        let script = Script::parse(script).unwrap_or_else(|said| panic!("the script: {said}"));
+        let grants = Grants::interface().grant_all();
+        let mut run = ScriptRun::new(script, REPLAY_RUN, grants, true);
+        for _ in 0..steps {
+            while let Some(answer) = self.registry.take_outbound() {
+                run.collect(&self.registry, &answer);
+            }
+            let now = run.step_now(&self.registry);
+            run.at_step(now);
+            let _checkpoint = run.submit_due(&self.registry, now);
+            if run.is_done() {
+                break;
+            }
+            self.step();
+        }
+        run.end(&self.registry);
+        run
     }
 
     /// Groups `tracks`, with `check` before they resume.

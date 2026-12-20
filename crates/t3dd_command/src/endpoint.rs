@@ -1326,6 +1326,19 @@ impl crate::Registry {
             },
         )
     }
+
+    /// `track` stands paused at `tick`, the step it plays first once resumed: said by the holder
+    /// of its boundary before the answer of the call that paused it goes out, whether the pass
+    /// that played that call opened the step or not, so that a replay that reads that answer
+    /// gives its next line (`ScriptRun::step_now`). One atomic write, at a pause only.
+    pub fn track_paused_at(&self, track: TrackId, tick: t3dd_base::TickIndex) {
+        if let Some(inbound) = self.track(track) {
+            inbound.paused_past.store(
+                tick.0.saturating_add(1),
+                core::sync::atomic::Ordering::Release,
+            );
+        }
+    }
 }
 
 /// A local source (docs/design/commandes.md, §3.5.1): the calls of a window of the

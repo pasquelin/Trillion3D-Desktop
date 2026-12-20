@@ -117,3 +117,44 @@ fn a_line_of_another_track_takes_the_next_step_of_its_track() -> Outcome {
     );
     Ok(())
 }
+
+/// A pause recorded at a step, the line after it one step later, replayed on a track whose pause
+/// comes by a pass that opens no step: no step comes any more, and the replay ends all the same.
+/// Fault posed: the step the pause was said at left out of `ScriptRun::step_now` → the line after
+/// the pause waits for ever.
+#[test]
+fn a_line_after_a_pause_of_a_pass_without_a_step_is_given() -> Outcome {
+    let registry = registry()?;
+    let runner = held_jobs(&registry);
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    let line = |value: u64, tick: u64| {
+        format!(r#"{{"call":"demo.set","args":{{"value":{value}}},"track":0,"tick":{tick}}}"#)
+    };
+    let script = script_text(&[&line(3, SET_AT), &line(5, SET_AT + 1)]);
+    let args = serde_json::json!({ "script": script }).to_string();
+    let pending = called_at_once(&registry, &mut interface(), "script.run", &args)?;
+    while track.tick < SET_AT {
+        runner.run_once(&registry);
+        track.step(&registry);
+    }
+    runner.run_once(&registry);
+    // The first line is the pause: the pass that plays it opens no step, and says the pause
+    // before its answer goes out, as `frame.pause` does.
+    registry.track_paused_at(TrackId::MAIN, TickIndex(track.tick));
+    let mut answers = KeptAnswers::default();
+    let mut report = None;
+    for _ in 0..ROUNDS {
+        track.lot_without_step(&registry);
+        if let Some(envelope) = answers.take_final(&registry, pending.invocation) {
+            report = Some(envelope);
+            break;
+        }
+        runner.run_once(&registry);
+    }
+    let report = report.ok_or("the replay waits for ever after the pause")?;
+    let report = report.result_as::<ScriptReport>().ok_or("the report")?;
+    assert_eq!(report.status, "done", "{report:?}");
+    assert_eq!(applied_steps(report)?, [SET_AT, SET_AT], "{report:?}");
+    assert_eq!(track.world.value, 5);
+    Ok(())
+}

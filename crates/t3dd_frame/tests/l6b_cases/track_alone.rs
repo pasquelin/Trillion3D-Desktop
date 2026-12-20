@@ -5,8 +5,8 @@
 //! resume stops it, its answer saying so; a second control is refused while one holds; a step
 //! that plays no command reads nothing of the cell.
 
-use t3dd_base::TickIndex;
 use t3dd_base::test_support::allocations_of;
+use t3dd_base::{TickIndex, TrackId};
 use t3dd_command::Status;
 use t3dd_frame::commands::{
     FramePauseCommand, FrameResumeCommand, FrameStepCommand, ResumeResult, StepResult,
@@ -337,5 +337,43 @@ fn status_says_what_keeps_a_track_awake_and_the_values_asked() {
         assert_eq!(said.asked.max_backlog_ticks_asked, None);
         assert_eq!(said.asked.max_pending_ticks_asked, None);
         assert!(said.counts.max_ticks_per_job > 0, "{said:?}");
+    });
+}
+
+/// Fixed (test): the steps of time a replay of a few lines is given.
+const REPLAY_STEPS: u32 = 64;
+
+/// A replay goes on after a pause, whatever paused the track without opening the step after it: a
+/// `frame.pause` played by a pass without a step, or the last step of a `frame.step`. Each line
+/// after a pause is recorded one step later, as after a pause that cut the step it opened. Fault
+/// posed: the pause not said to the registry → the line that follows waits for ever.
+#[test]
+fn a_replay_goes_on_after_a_pause_that_opened_no_step() {
+    within(|| {
+        for lines in [
+            [("frame.pause", "{}", 0), ("frame.resume", "{}", 1)],
+            [
+                ("frame.step", r#"{"steps":3}"#, 0),
+                ("frame.resume", "{}", 4),
+            ],
+        ] {
+            let mut bench = Bench::new();
+            // Paused from its birth: the passes that play its calls open no step.
+            let track = bench.track("l6b.replay", true);
+            assert_eq!(track, TrackId::MAIN);
+            let mut script = String::from(
+                r#"{"format":"t3dd.script.v1","api_level":0,"catalog":"","modules":[],"seed":"000000000000002a","next":0}"#,
+            );
+            for (name, args, tick) in lines {
+                script.push_str(&format!(
+                    "\n{{\"call\":\"{name}\",\"args\":{args},\"track\":0,\"tick\":{tick}}}"
+                ));
+            }
+            let run = bench.replay(&script, REPLAY_STEPS);
+            assert!(run.is_done(), "{lines:?}: {:?}", run.results());
+            assert!(run.stopped().is_none(), "{lines:?}: {:?}", run.stopped());
+            bench.step();
+            assert_eq!(bench.state(track), TrackState::Awake, "{lines:?}");
+        }
     });
 }

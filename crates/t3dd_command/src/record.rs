@@ -1573,6 +1573,22 @@ impl ScriptRun {
         self.stopped.is_some() || self.person.is_some() || self.end_wait.is_some()
     }
 
+    /// The step to give the lines at now (`submit_due`, `at_step`): the one the main track plays
+    /// next. On a main track that stands paused, a replay begun reaches the step after it too:
+    /// the pass that paused it may have opened that step or not, as may the last step of a
+    /// `frame.step`, and a line recorded one step after a pause would otherwise wait for ever for
+    /// a step the pause holds back.
+    pub fn step_now(&self, registry: &Registry) -> TickIndex {
+        use core::sync::atomic::Ordering;
+        let Some(inbound) = registry.track(TrackId::MAIN) else {
+            return TickIndex(0);
+        };
+        let next = inbound.next_tick.load(Ordering::Acquire);
+        let after = next.saturating_add(1);
+        let paused = self.start.is_some() && inbound.paused_past.load(Ordering::Acquire) == after;
+        TickIndex(if paused { after } else { next })
+    }
+
     /// Whether calls given are waiting for their answer.
     pub fn answers_awaited(&self) -> bool {
         !self.waiting.is_empty()

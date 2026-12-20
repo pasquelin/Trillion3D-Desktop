@@ -67,6 +67,9 @@ A script without a job is written exactly as before: older scripts read and writ
   pass that opens it. A game action that still comes late follows `command.play.late_policy`:
   by default it applies at the first step it can, and its answer says by how many steps
   (`late_by` in its stamp).
+- While the main track is paused, its steps do not pass. Give the line that follows a pause
+  (`frame.resume`, `frame.step`) the step of the pause or the step just after it: both play. A line
+  with a later step waits until something else resumes the track.
 - A call that the engine holds until its end (`frame.step`, which plays steps of a paused
   track) answers twice: first `pending`, then its end. The line of that call answers with the
   **end**, as the line of a job does.

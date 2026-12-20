@@ -957,16 +957,14 @@ pub(crate) fn script_run(
         })
     })?;
     // The step of this turn, read first: the answers collected now came by it.
-    let tick = registry
-        .track(TrackId::MAIN)
-        .map_or(0, |track| track.next_tick.load(Ordering::Acquire));
-    state.run.at_step(TickIndex(tick));
+    let tick = state.run.step_now(registry);
+    state.run.at_step(tick);
     for envelope in registry.scripts.take(state.number) {
         state.run.collect(registry, &envelope);
     }
     // A line that waits for a person: the call approved is taken again, with this source.
     state.run.take_approved(registry);
-    while state.run.submit_due(registry, TickIndex(tick)).is_some() {
+    while state.run.submit_due(registry, tick).is_some() {
         state.unchecked += 1;
     }
     for envelope in registry.scripts.take(state.number) {

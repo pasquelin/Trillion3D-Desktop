@@ -1291,7 +1291,10 @@ mod set {
         if view.grouped {
             return hold_for_conductor(ctx, ControlAsk::Pause);
         }
+        // Said before the answer goes out: a replay gives its next line then, whether this pass
+        // opened the step or not.
         if let ControlState::Paused { at } = view.state {
+            ctx.registry().track_paused_at(track, at);
             result.paused_at = at.0;
             return Ok(Applied::Unchanged);
         }
@@ -1303,6 +1306,7 @@ mod set {
             stall_after_ms: 0,
             by,
         });
+        ctx.registry().track_paused_at(track, tick);
         result.paused_at = tick.0;
         Ok(Applied::Done)
     }

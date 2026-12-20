@@ -291,6 +291,11 @@ pub(crate) struct TrackInbound {
     pub(crate) dated_changes: crate::play::DatedChanges,
     pub(crate) gestures: crate::boundary::PublishedGestures,
     pub(crate) next_tick: AtomicU64,
+    /// One past the step the track was last paused at, 0 before any pause: what makes the line of
+    /// a replay recorded one step after a pause due on a track that stands paused
+    /// (`ScriptRun::step_now`). Written by the holder of the boundary (`track_paused_at`), read
+    /// off the frame.
+    pub(crate) paused_past: AtomicU64,
     /// The bytes of the histories the track holds, published by its node S5: the process
     /// total is their sum (`history.max_total_bytes`).
     pub(crate) history_bytes: AtomicU64,
@@ -2699,6 +2704,7 @@ impl Registry {
                 dated_changes: crate::play::DatedChanges::new(limits.max_players),
                 gestures: crate::boundary::PublishedGestures::new(),
                 next_tick: AtomicU64::new(0),
+                paused_past: AtomicU64::new(0),
                 record: crate::record::PublishedRecord::empty(),
                 history_bytes: AtomicU64::new(0),
                 retry_after_ms: AtomicU64::new(self.new_track_retry_after_ms()),
@@ -2762,6 +2768,7 @@ impl Registry {
         // reads the step of the generation before, nor finds its places taken by changes gone.
         let next_generation = generation_of(closed).saturating_add(1);
         inbound.next_tick.store(0, Ordering::Release);
+        inbound.paused_past.store(0, Ordering::Release);
         #[cfg(feature = "paired-tracks")]
         inbound.dated_changes.forget(next_generation);
         // Then, in one exchange, from the generation closed to the next one, open: no state of
