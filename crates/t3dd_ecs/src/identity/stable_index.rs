@@ -62,14 +62,11 @@ impl StableIndex {
         let before = self.bytes();
         // What a table made for the identities held takes, its control bytes included, known
         // without making it.
-        let entry = (
-            size_of::<(StableId, EntityHandle)>(),
-            align_of::<(StableId, EntityHandle)>(),
-        );
+        type Entry = (StableId, EntityHandle);
         let need = u64::try_from(t3dd_collections::table_bytes(
             self.entities.len(),
-            entry.0,
-            entry.1,
+            size_of::<Entry>(),
+            align_of::<Entry>(),
         ))
         .unwrap_or(u64::MAX);
         let mut made = FastMap::default();

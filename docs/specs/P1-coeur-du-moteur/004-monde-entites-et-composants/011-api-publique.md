@@ -141,7 +141,7 @@ impl World {
     pub fn status(&self) -> WorldStatus;
     pub fn trim_after_store_nodes(&mut self, scope: TrimScope, report: &mut TrimReport, gone: &mut RoomToFree) -> Result<(), EcsError>; // node S5: frees nothing, the blocks leave in `gone`
     pub fn take_released(&mut self, gone: &mut RoomToFree); // what the nodes of a lot that failed left
-    pub fn trim(&mut self, scope: TrimScope, report: &mut TrimReport); // out of a lot of service, frees what it gives back: what is not a store (lanes, queues, plan lists, journal, resources by ResourceDecl::trim)
+    pub fn trim(&mut self, scope: TrimScope, report: &mut TrimReport) -> Result<(), EcsError>; // out of a lot of service, frees what it gives back: what is not a store (lanes, queues, plan lists, journal, resources by ResourceDecl::trim)
     // without a scheduler (tests, tools): the same nodes, one after the other, on this thread
     pub fn run_system_alone(&mut self, system: &SystemDecl) -> Result<RunReport, EcsError>;
     pub fn write_queued_now(&mut self) -> Result<ApplyReport, EcsError>;

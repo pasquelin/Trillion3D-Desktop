@@ -74,7 +74,7 @@ const SMALL_MOST_CASES: usize = 16;
 /// The bytes of the block a table of the collections (`FastMap`, `FastSet`, `SeededMap`,
 /// `SeededSet`) takes when it is made for `count` entries of `entry_size` bytes aligned on
 /// `entry_align`: the cases, a power of two, then one control byte per case and one group more.
-/// None for no entry: such a table holds no block. Known without making the table, to decide
+/// Zero for no entry: such a table holds no block. Known without making the table, to decide
 /// whether a table is worth making again smaller.
 pub fn table_bytes(count: usize, entry_size: usize, entry_align: usize) -> usize {
     if count == 0 {
