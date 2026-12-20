@@ -418,28 +418,33 @@ them:
   from its first image that reads it. A track asleep because nothing moved wakes for that one
   step, its game time unchanged, and falls asleep again; a paused track sends it at its next
   step.
-- **A display that may skip steps** (one slower than the simulation, which shows only its newest
-  steps) receives again, one image later, what the steps it skipped changed. Until then, every
-  step publishes what changed since the last step that display holds: the cost is the entities
-  that changed in that window, each once, never the whole scene.
-- **The same goes for a display whose waiting steps were taken back** because the simulation
-  needed their room: the steps that take them back publish their changes again.
+- **A display that may skip steps**, the main window included, never slows the simulation down.
+  Late, it joins the recent state: the track keeps the last two states of each entity for it, not
+  one per step, so it does not show the positions in between. Every entity created or removed and
+  every event of the channels still reaches it, once, in order. Until it draws again, each step
+  that changes something publishes again what changed since its last image: the cost is the
+  entities that changed in that window, each once per step. A still scene publishes nothing.
+  - The memory of the states does not grow with the delay. That of the events follows their
+    number, until the display counts as hidden.
+  - After steps left out, an entity is placed at its new state and does not slide into it.
+- **A display that must show every step** (a recording: `OutputStage::every_step`) receives each
+  step. Too slow, it holds the track. It reads the steps before the windows, which then show them
+  one of its images later.
 - **A hidden display** (a window reduced, a view nobody shows) that draws no image of a step
   for `frame.output.hidden_after_ms` (500 ms by default), nor for
   `frame.output.hidden_after_periods` of its own periods (2 by default), costs nothing more:
   nothing is published again for it. A display that draws slowly is never taken for hidden while
-  it draws. When it shows again after it lost steps, it receives the whole scene at the next
-  step of each track after it draws again, as a display just added; a display that only had nothing to draw
+  it draws. It does not receive the events of that time. When it shows again, it receives the whole scene at
+  the next step of each track after it draws, as a display just added; a display that only had nothing to draw
   receives nothing more than the changes.
-- **A track that owes a display what it skipped** plays until the display has it, then sleeps.
-  A display that may skip takes every step of a paused or asleep track: it loses nothing there.
+- **A paused or asleep track** has nothing more to give a late display: what waits for it is whole.
 - **A world emptied of all its entities** empties every display at its next complete
   publication, a display that draws only on news included.
 - **A change of the systems of a track** (a module turned on or off, a system added, a change
   of the mode of authority) goes on from the last step published: no display receives the whole
   scene again.
 
-Nothing of this costs anything to a step where no display was added, skipped or taken back.
+Nothing of this costs anything to a step where no display was added or is late.
 
 ## Slot consumers
 
@@ -649,16 +654,16 @@ stores and the world are still freed in the lot itself, when the trim asks them.
   slot that was away then allocates nothing when a late image makes a step take it. Several deep
   backlogs in a row allocate nothing either:
   - The reserve holds those steps of lanes for every backlog the ring may hold at once: one without
-    a stage; two when every stage shows every step (one waits, one is read); one per slot of the
-    ring when a stage may skip steps.
+    a stage; two when every stage shows every step (one waits, one is read); when a stage may skip
+    steps, one that waits and one per stage, never more than the slots.
   - The lanes of a backlog already read go back to the reserve when the next lot of steps starts.
   - The channels the modules write have a reserve of the same kind, one per channel. After a stage
     is added, the next step makes its added lanes, once.
   - **Its memory** is about `(max_pending_ticks − 1) × backlogs + slots` times the largest step
     published since the last trim, rounded up to a power of two. For a million entities published at
     each step (64 bytes each), a 16-step index and 3 slots, that is about 2.1 GB when every stage
-    shows every step, and 3.1 GB when a stage may skip. These figures are computed, not measured.
-    The first stage, the phase master, shows every step; a stage added after it may skip by default.
+    shows every step or for one window alone, and 3.1 GB for a window and another stage. These figures are computed, not measured.
+    Any stage may skip by default, the phase master included.
   - Nothing is taken at the start: a step that publishes more than every step before takes the
     memory for its size. Opening a scene publishes its whole world in one step, so a large scene
     takes the reserve of its whole world too, and gives it back by itself once the peak is gone.
