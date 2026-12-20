@@ -53,7 +53,7 @@ pub struct UndoCtx<'a> {
 impl UndoCtx<'_> {
     /// Whether the budget of the boundary is spent: an entry of many objects reads it between two
     /// of them, then answers `Continue`. Never without a budget
-    /// (`command.boundary_budget_permille` at 0), nor in the rollback of a batch.
+    /// (`command.boundary_budget_permille` at 0), nor in a batch or its rollback.
     pub fn past_deadline(&self) -> bool {
         self.until
             .is_some_and(|(registry, deadline)| crate::boundary::past_deadline(registry, deadline))
@@ -74,7 +74,7 @@ pub struct UndoCall<'a> {
 impl<'a> UndoCall<'a> {
     /// A call applied alone at step `tick`: an entry that answers `Continue` goes on at the next
     /// boundary. Without a deadline.
-    pub fn at(tick: TickIndex) -> Self {
+    pub const fn at(tick: TickIndex) -> Self {
         Self {
             tick,
             pace: Pace::Slices,
@@ -97,6 +97,22 @@ impl<'a> UndoCall<'a> {
             pace: Pace::Batch,
             ..self
         }
+    }
+
+    /// Refuses, before any effect, a step of a batch when one of `steps` takes several boundaries
+    /// to be undone or redone.
+    fn fits_its_boundary<'s>(
+        self,
+        steps: impl IntoIterator<Item = &'s Step>,
+    ) -> Result<(), Box<HistoryFailed>> {
+        if self.pace == Pace::Batch
+            && steps
+                .into_iter()
+                .any(|step| step.entry.takes_several_boundaries())
+        {
+            return Err(too_long_in_batch().into());
+        }
+        Ok(())
     }
 }
 
@@ -1005,10 +1021,11 @@ impl HistoryStore {
                 if history.covers(count) {
                     return Err(selective_blocked().into());
                 }
-                let undone = history.applied - count..history.applied;
-                if call.pace == Pace::Batch && several_boundaries(history.steps.range(undone)) {
-                    return Err(too_long_in_batch().into());
-                }
+                call.fits_its_boundary(
+                    history
+                        .steps
+                        .range(history.applied - count..history.applied),
+                )?;
                 targets.push((target, count));
             }
         }
@@ -1155,10 +1172,11 @@ impl HistoryStore {
         if history.covers(count) {
             return Err(selective_blocked().into());
         }
-        let undone = history.applied.saturating_sub(count)..history.applied;
-        if call.pace == Pace::Batch && several_boundaries(history.steps.range(undone)) {
-            return Err(too_long_in_batch().into());
-        }
+        call.fits_its_boundary(
+            history
+                .steps
+                .range(history.applied.saturating_sub(count)..history.applied),
+        )?;
         let mut slicing = take_cut(&mut self.slicing, document, true)?;
         let mut outcome = HistoryOutcome::default();
         if let Some(cut) = slicing.as_mut() {
@@ -1209,9 +1227,7 @@ impl HistoryStore {
         let most = self.bounds.max_slices;
         let access = documents.get_mut(document).ok_or_else(unknown_document)?;
         let history = history_in(&mut self.documents, document).ok_or_else(unknown_document)?;
-        if call.pace == Pace::Batch && several_boundaries(history.steps.get(history.applied)) {
-            return Err(too_long_in_batch().into());
-        }
+        call.fits_its_boundary(history.steps.get(history.applied))?;
         let slicing = take_cut(&mut self.slicing, document, false)?;
         let mut outcome = HistoryOutcome::default();
         if let Some(step) = history.steps.get(history.applied) {
@@ -1557,13 +1573,6 @@ pub(crate) fn sliced() -> CommandError {
         codes::INVALID_STATE,
         t3dd_base::message!("an undo or a redo of this document goes on over several steps; call again after it ends"; hint_command = "history.list"),
     )
-}
-
-/// Whether one of `steps` takes several boundaries to be undone or redone.
-fn several_boundaries<'a>(steps: impl IntoIterator<Item = &'a Step>) -> bool {
-    steps
-        .into_iter()
-        .any(|step| step.entry.takes_several_boundaries())
 }
 
 /// The refusal, before any effect, of a step of a batch that takes several boundaries.

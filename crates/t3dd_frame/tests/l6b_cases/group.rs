@@ -1597,23 +1597,21 @@ fn assert_resumed_after_the_pause(
 #[test]
 fn a_replay_goes_on_after_a_pause_of_its_group() {
     within(|| {
-        let playing = || {
-            let mut bench = Bench::new();
-            pair(&mut bench, "l6b.replayed", false);
-            bench
+        // A pair of tracks grouped, paused from its birth or not.
+        let paired = |paused| {
+            move || {
+                let mut bench = Bench::new();
+                pair(&mut bench, "l6b.replayed", paused);
+                bench
+            }
         };
         for (by, other) in [(1, 0), (0, 0), (0, 1)] {
             let pause = [(by, FramePauseCommand::NAME, "{}", 0)];
-            assert_resumed_after_the_pause(playing, &pause, other);
+            assert_resumed_after_the_pause(paired(false), &pause, other);
         }
         // The last step of a `frame.step`, the group paused from its birth.
-        let paused = || {
-            let mut bench = Bench::new();
-            pair(&mut bench, "l6b.replayed", true);
-            bench
-        };
         let step = [(1, FrameStepCommand::NAME, r#"{"steps":3}"#, 0)];
-        assert_resumed_after_the_pause(paused, &step, 0);
+        assert_resumed_after_the_pause(paired(true), &step, 0);
         // A pause a system of the other track sends: no answer is held for it.
         let sent = || {
             let mut bench = Bench::new();

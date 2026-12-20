@@ -12,6 +12,9 @@ use crate::ids::{
 };
 use t3dd_base::test_support::{Outcome, allocations_of};
 
+/// A call of an undo or a redo applied alone, at step 0.
+const ALONE: UndoCall<'static> = UndoCall::at(TickIndex(0));
+
 pub(super) fn scope(seq: u32, group: StepGroup) -> StepScope {
     StepScope {
         invocation: InvocationId {
@@ -103,38 +106,28 @@ fn selective_undo_blocked_until_patent_reading() -> Outcome {
         id,
         UndoRequest::Selective(StepNumber(1)),
         &mut documents,
-        UndoCall::at(TickIndex(0)),
+        ALONE,
     );
     assert_eq!(
         refused.err().map(|error| error.code()),
         Some(codes::SELECTIVE_UNDO_BLOCKED)
     );
-    let refused = store.undo(
-        id,
-        UndoRequest::ByAuthor,
-        &mut documents,
-        UndoCall::at(TickIndex(0)),
-    );
+    let refused = store.undo(id, UndoRequest::ByAuthor, &mut documents, ALONE);
     assert_eq!(
         refused.err().map(|error| error.code()),
         Some(codes::SELECTIVE_UNDO_BLOCKED)
     );
     assert_eq!(value(&mut documents, id), Some(30));
-    store.undo(
-        id,
-        UndoRequest::Last,
-        &mut documents,
-        UndoCall::at(TickIndex(0)),
-    )?;
+    store.undo(id, UndoRequest::Last, &mut documents, ALONE)?;
     assert_eq!(value(&mut documents, id), Some(20));
     store.undo(
         id,
         UndoRequest::Cascade(StepNumber(1)),
         &mut documents,
-        UndoCall::at(TickIndex(0)),
+        ALONE,
     )?;
     assert_eq!(value(&mut documents, id), Some(0));
-    store.redo(id, &mut documents, UndoCall::at(TickIndex(0)))?;
+    store.redo(id, &mut documents, ALONE)?;
     assert_eq!(value(&mut documents, id), Some(10));
     Ok(())
 }
@@ -180,12 +173,7 @@ fn batch_two_documents_undo_together() -> Outcome {
             after: 6,
         }),
     )?;
-    let outcome = store.undo(
-        first,
-        UndoRequest::Group(group),
-        &mut documents,
-        UndoCall::at(TickIndex(0)),
-    )?;
+    let outcome = store.undo(first, UndoRequest::Group(group), &mut documents, ALONE)?;
     assert_eq!(outcome.steps.len(), 2);
     assert_eq!(
         (value(&mut documents, first), value(&mut documents, second)),
@@ -349,21 +337,16 @@ fn undo_and_redo_after_the_oldest_steps_left() -> Outcome {
             Box::new(SetValue { before, after: to }),
         )?;
     }
-    store.undo(
-        id,
-        UndoRequest::Last,
-        &mut documents,
-        UndoCall::at(TickIndex(0)),
-    )?;
+    store.undo(id, UndoRequest::Last, &mut documents, ALONE)?;
     assert_eq!(value(&mut documents, id), Some(9));
     store.undo(
         id,
         UndoRequest::Cascade(StepNumber(8)),
         &mut documents,
-        UndoCall::at(TickIndex(0)),
+        ALONE,
     )?;
     assert_eq!(value(&mut documents, id), Some(7));
-    store.redo(id, &mut documents, UndoCall::at(TickIndex(0)))?;
+    store.redo(id, &mut documents, ALONE)?;
     assert_eq!(value(&mut documents, id), Some(8));
     // A new edit drops what could be redone, and takes the next number.
     let before = set(&mut documents, id, 20);
@@ -372,21 +355,16 @@ fn undo_and_redo_after_the_oldest_steps_left() -> Outcome {
         id,
         Box::new(SetValue { before, after: 20 }),
     )?;
-    store.undo(
-        id,
-        UndoRequest::Last,
-        &mut documents,
-        UndoCall::at(TickIndex(0)),
-    )?;
+    store.undo(id, UndoRequest::Last, &mut documents, ALONE)?;
     assert_eq!(value(&mut documents, id), Some(8));
-    store.redo(id, &mut documents, UndoCall::at(TickIndex(0)))?;
+    store.redo(id, &mut documents, ALONE)?;
     assert_eq!(value(&mut documents, id), Some(20));
     // A step that left cannot be named.
     let gone = store.undo(
         id,
         UndoRequest::Cascade(StepNumber(6)),
         &mut documents,
-        UndoCall::at(TickIndex(0)),
+        ALONE,
     );
     assert_eq!(
         gone.err().map(|error| error.code()),
@@ -396,7 +374,7 @@ fn undo_and_redo_after_the_oldest_steps_left() -> Outcome {
         id,
         UndoRequest::Cascade(StepNumber(7)),
         &mut documents,
-        UndoCall::at(TickIndex(0)),
+        ALONE,
     )?;
     assert_eq!(value(&mut documents, id), Some(6));
     let listed = store.steps(id).map(|(steps, applied)| {
@@ -563,12 +541,7 @@ fn group_undo_refused_under_a_newer_step() -> Outcome {
         }),
     )?;
     // A newer step covers the group: undoing the group alone would be selective.
-    let refused = store.undo(
-        id,
-        UndoRequest::Group(group),
-        &mut documents,
-        UndoCall::at(TickIndex(0)),
-    );
+    let refused = store.undo(id, UndoRequest::Group(group), &mut documents, ALONE);
     assert_eq!(
         refused.err().map(|error| error.code()),
         Some(codes::SELECTIVE_UNDO_BLOCKED)
@@ -790,12 +763,7 @@ fn undo_under_a_gesture_that_went_on_past_it_is_refused() -> Outcome {
         set(&mut documents, id, 2);
         store.record(&scope(3, drag), id, Keyed::on(1, 1, 2))?;
         assert_eq!(store.steps(id).map(|(steps, _)| steps.len()), Some(2));
-        let undone = store.undo(
-            id,
-            UndoRequest::Last,
-            &mut documents,
-            UndoCall::at(TickIndex(0)),
-        );
+        let undone = store.undo(id, UndoRequest::Last, &mut documents, ALONE);
         if refused {
             // The same field: the value of before the agent's step would erase the drag.
             assert_eq!(
@@ -843,12 +811,7 @@ fn cascade_checks_every_step_before_undoing_the_first() -> Outcome {
     assert_eq!(numbers.len(), 4);
     set(&mut documents, id, 5);
     // Down to A: B is covered while G stays; refused before C, not covered, is undone.
-    let refused = store.undo(
-        id,
-        UndoRequest::Cascade(numbers[1]),
-        &mut documents,
-        UndoCall::at(TickIndex(0)),
-    );
+    let refused = store.undo(id, UndoRequest::Cascade(numbers[1]), &mut documents, ALONE);
     assert_eq!(
         refused.err().map(|error| error.code()),
         Some(codes::SELECTIVE_UNDO_BLOCKED)
@@ -856,12 +819,7 @@ fn cascade_checks_every_step_before_undoing_the_first() -> Outcome {
     assert_eq!(store.steps(id).map(|(_, applied)| applied), Some(4));
     assert_eq!(value(&mut documents, id), Some(5));
     // Down to G: the cover goes in the same call, nothing is refused.
-    store.undo(
-        id,
-        UndoRequest::Cascade(numbers[0]),
-        &mut documents,
-        UndoCall::at(TickIndex(0)),
-    )?;
+    store.undo(id, UndoRequest::Cascade(numbers[0]), &mut documents, ALONE)?;
     assert_eq!(store.steps(id).map(|(_, applied)| applied), Some(0));
     assert_eq!(value(&mut documents, id), Some(0));
     Ok(())
@@ -893,12 +851,7 @@ fn a_document_back_at_its_saved_step_is_clean_after_a_clear_and_a_restore() -> O
     assert!(!store.is_clean(id));
     store.restore(id)?;
     assert!(!store.is_clean(id));
-    store.undo(
-        id,
-        UndoRequest::Last,
-        &mut documents,
-        UndoCall::at(TickIndex(0)),
-    )?;
+    store.undo(id, UndoRequest::Last, &mut documents, ALONE)?;
     assert_eq!(value(&mut documents, id), Some(10));
     assert!(store.is_clean(id), "back at the step it was saved at");
     Ok(())
@@ -918,12 +871,7 @@ fn a_document_whose_first_steps_left_is_never_taken_for_the_one_never_edited() -
         record_set(&mut store, &mut documents, id, (seq, to))?;
     }
     for _ in 0..2 {
-        store.undo(
-            id,
-            UndoRequest::Last,
-            &mut documents,
-            UndoCall::at(TickIndex(0)),
-        )?;
+        store.undo(id, UndoRequest::Last, &mut documents, ALONE)?;
     }
     // Every step left is undone; the one that left is not: never saved, the document differs.
     assert_eq!(value(&mut documents, id), Some(10));
@@ -967,12 +915,7 @@ fn a_restore_keeps_the_history_under_its_bound_and_says_what_left() -> Outcome {
     );
     // The steps left follow one another: undone, each gives the value before it.
     for expected in [5, 4, 3, 2] {
-        store.undo(
-            id,
-            UndoRequest::Last,
-            &mut documents,
-            UndoCall::at(TickIndex(0)),
-        )?;
+        store.undo(id, UndoRequest::Last, &mut documents, ALONE)?;
         assert_eq!(value(&mut documents, id), Some(expected));
     }
     Ok(())
@@ -1156,12 +1099,7 @@ fn an_entry_that_never_ends_fails_its_step() -> Outcome {
     store.record(&scope(1, StepGroup::Call), id, Sliced::new(None, most))?;
     let mut boundaries = 1;
     let failed = loop {
-        match store.undo(
-            id,
-            UndoRequest::Last,
-            &mut documents,
-            UndoCall::at(TickIndex(0)),
-        ) {
+        match store.undo(id, UndoRequest::Last, &mut documents, ALONE) {
             Ok(outcome) => assert!(outcome.unfinished),
             Err(error) => break error,
         }
@@ -1185,21 +1123,11 @@ fn an_entry_of_no_byte_ends_at_its_last_slice() -> Outcome {
     for _ in 1..most {
         assert!(
             store
-                .undo(
-                    id,
-                    UndoRequest::Last,
-                    &mut documents,
-                    UndoCall::at(TickIndex(0))
-                )?
+                .undo(id, UndoRequest::Last, &mut documents, ALONE)?
                 .unfinished
         );
     }
-    let done = store.undo(
-        id,
-        UndoRequest::Last,
-        &mut documents,
-        UndoCall::at(TickIndex(0)),
-    )?;
+    let done = store.undo(id, UndoRequest::Last, &mut documents, ALONE)?;
     assert_eq!((done.unfinished, done.steps.len()), (false, 1));
     Ok(())
 }
@@ -1217,12 +1145,7 @@ fn a_step_stopped_halfway_is_not_saved_and_starts_over() -> Outcome {
     )?;
     store.mark_saved(id);
     let mut undo = |store: &mut HistoryStore| loop {
-        match store.undo(
-            id,
-            UndoRequest::Last,
-            &mut documents,
-            UndoCall::at(TickIndex(0)),
-        ) {
+        match store.undo(id, UndoRequest::Last, &mut documents, ALONE) {
             Ok(outcome) if outcome.unfinished => {}
             ended => break ended,
         }
@@ -1246,16 +1169,11 @@ fn a_step_stopped_halfway_is_not_saved_and_starts_over() -> Outcome {
         id,
         Sliced::new(Some(1), 1 + most),
     )?;
-    store.undo(
-        id,
-        UndoRequest::Last,
-        &mut documents,
-        UndoCall::at(TickIndex(0)),
-    )?;
+    store.undo(id, UndoRequest::Last, &mut documents, ALONE)?;
     store.mark_saved(id);
     assert!(store.is_clean(id));
     while store
-        .redo(id, &mut documents, UndoCall::at(TickIndex(0)))
+        .redo(id, &mut documents, ALONE)
         .is_ok_and(|outcome| outcome.unfinished)
     {}
     assert!(!store.is_sliced(id) && !store.is_clean(id));
@@ -1345,7 +1263,7 @@ fn a_document_saved_halfway_is_not_saved_once_whole() -> Outcome {
         }),
     )?;
     let undo = |store: &mut HistoryStore, documents: &mut OpenDocuments| loop {
-        match store.undo(id, UndoRequest::Last, documents, UndoCall::at(TickIndex(0))) {
+        match store.undo(id, UndoRequest::Last, documents, ALONE) {
             Ok(outcome) if outcome.unfinished => assert!(!store.is_clean(id), "cut"),
             ended => break ended,
         }
@@ -1362,7 +1280,7 @@ fn a_document_saved_halfway_is_not_saved_once_whole() -> Outcome {
     });
     assert_eq!(undo(&mut store, &mut documents)?.steps.len(), 1);
     assert!(!store.is_clean(id), "at 0, saved at 5");
-    store.redo(id, &mut documents, UndoCall::at(TickIndex(0)))?;
+    store.redo(id, &mut documents, ALONE)?;
     assert_eq!(value(&mut documents, id), Some(10));
     assert!(!store.is_clean(id), "at 10, saved at 5");
     Ok(())
@@ -1385,12 +1303,7 @@ fn a_group_undo_that_fails_at_once_names_the_documents_before() -> Outcome {
     }
     assert!(documents.close(second).is_some());
     let failed = store
-        .undo(
-            first,
-            UndoRequest::Group(group),
-            &mut documents,
-            UndoCall::at(TickIndex(0)),
-        )
+        .undo(first, UndoRequest::Group(group), &mut documents, ALONE)
         .err()
         .ok_or("the closed document")?;
     assert_eq!(failed.code(), codes::NOT_FOUND);
@@ -1414,30 +1327,15 @@ fn a_step_redone_over_a_document_saved_halfway_unsaves_it() -> Outcome {
         after: 7,
     };
     store.record(&scope(2, StepGroup::Call), id, Box::new(newer))?;
-    store.undo(
-        id,
-        UndoRequest::Last,
-        &mut documents,
-        UndoCall::at(TickIndex(0)),
-    )?;
+    store.undo(id, UndoRequest::Last, &mut documents, ALONE)?;
     while store
-        .undo(
-            id,
-            UndoRequest::Last,
-            &mut documents,
-            UndoCall::at(TickIndex(0)),
-        )
+        .undo(id, UndoRequest::Last, &mut documents, ALONE)
         .is_ok_and(|outcome| outcome.unfinished)
     {}
     assert_eq!(value(&mut documents, id), Some(5));
     store.mark_saved(id);
-    store.redo(id, &mut documents, UndoCall::at(TickIndex(0)))?;
-    store.undo(
-        id,
-        UndoRequest::Last,
-        &mut documents,
-        UndoCall::at(TickIndex(0)),
-    )?;
+    store.redo(id, &mut documents, ALONE)?;
+    store.undo(id, UndoRequest::Last, &mut documents, ALONE)?;
     assert_eq!(value(&mut documents, id), Some(10));
     assert!(!store.is_clean(id), "at 10, saved at 5");
     Ok(())
@@ -1463,12 +1361,7 @@ fn group_cut() -> Result<GroupCut, Box<dyn std::error::Error>> {
         mended: Default::default(),
     };
     store.record(&scope(1, group), second, Box::new(slow))?;
-    let cut = store.undo(
-        first,
-        UndoRequest::Group(group),
-        &mut documents,
-        UndoCall::at(TickIndex(0)),
-    )?;
+    let cut = store.undo(first, UndoRequest::Group(group), &mut documents, ALONE)?;
     assert!(cut.unfinished && store.is_sliced(second));
     Ok((store, documents, [first, second], group))
 }
@@ -1478,12 +1371,7 @@ fn group_cut() -> Result<GroupCut, Box<dyn std::error::Error>> {
 #[test]
 fn a_group_undo_resumed_gives_the_revision_of_the_document_named() -> Outcome {
     let (mut store, mut documents, [first, second], group) = group_cut()?;
-    let done = store.undo(
-        first,
-        UndoRequest::Group(group),
-        &mut documents,
-        UndoCall::at(TickIndex(0)),
-    )?;
+    let done = store.undo(first, UndoRequest::Group(group), &mut documents, ALONE)?;
     assert_eq!(
         done.steps,
         [(first, StepNumber(1)), (second, StepNumber(1))]
@@ -1502,19 +1390,14 @@ fn a_group_undo_refused_on_its_way_frees_the_document_cut() -> Outcome {
     let (mut store, mut documents, [first, second], group) = group_cut()?;
     let by = scope(9, StepGroup::Call).invocation;
     store.claim_cut(by);
-    store.redo(first, &mut documents, UndoCall::at(TickIndex(0)))?;
+    store.redo(first, &mut documents, ALONE)?;
     let newer = crate::tests::SetValue {
         before: 5,
         after: 6,
     };
     store.record(&scope(2, StepGroup::Call), first, Box::new(newer))?;
     let failed = store
-        .undo(
-            first,
-            UndoRequest::Group(group),
-            &mut documents,
-            UndoCall::at(TickIndex(0)),
-        )
+        .undo(first, UndoRequest::Group(group), &mut documents, ALONE)
         .err()
         .ok_or("covered by the newer step")?;
     let failed = store.give_up(by, failed);
@@ -1534,14 +1417,9 @@ fn a_step_halfway_then_dropped_gives_its_place_back() -> Outcome {
     for seq in 1..4 {
         let never = Sliced::new(Some(1), 1 + most);
         store.record(&scope(seq, StepGroup::Call), id, never)?;
-        store.undo(
-            id,
-            UndoRequest::Last,
-            &mut documents,
-            UndoCall::at(TickIndex(0)),
-        )?;
+        store.undo(id, UndoRequest::Last, &mut documents, ALONE)?;
         while store
-            .redo(id, &mut documents, UndoCall::at(TickIndex(0)))
+            .redo(id, &mut documents, ALONE)
             .is_ok_and(|outcome| outcome.unfinished)
         {}
         assert_eq!(
@@ -1557,12 +1435,7 @@ fn a_step_halfway_then_dropped_gives_its_place_back() -> Outcome {
     };
     store.record(&scope(9, StepGroup::Call), id, Box::new(edit))?;
     assert_eq!(store.halves(id), 0);
-    store.undo(
-        id,
-        UndoRequest::Last,
-        &mut documents,
-        UndoCall::at(TickIndex(0)),
-    )?;
+    store.undo(id, UndoRequest::Last, &mut documents, ALONE)?;
     assert!(!store.is_clean(id), "the part of the dropped steps stays");
     store.mark_saved(id);
     assert!(store.is_clean(id));
@@ -1589,17 +1462,12 @@ fn a_document_saved_whole_is_saved_again_once_whole() -> Outcome {
             ..store.bounds()
         });
         while store
-            .undo(
-                id,
-                UndoRequest::Last,
-                &mut documents,
-                UndoCall::at(TickIndex(0)),
-            )
+            .undo(id, UndoRequest::Last, &mut documents, ALONE)
             .is_ok_and(|outcome| outcome.unfinished)
         {}
         assert!(!store.is_clean(id));
     }
-    store.redo(id, &mut documents, UndoCall::at(TickIndex(0)))?;
+    store.redo(id, &mut documents, ALONE)?;
     assert!(store.is_clean(id), "at 10 again, what was saved");
     Ok(())
 }
@@ -1612,23 +1480,13 @@ fn a_restore_waits_for_the_end_of_an_undo() -> Outcome {
     store.record(&scope(1, StepGroup::Call), id, Sliced::new(Some(1), 1))?;
     store.clear(id)?;
     store.record(&scope(2, StepGroup::Call), id, Sliced::new(Some(2), 2))?;
-    let cut = store.undo(
-        id,
-        UndoRequest::Last,
-        &mut documents,
-        UndoCall::at(TickIndex(0)),
-    )?;
+    let cut = store.undo(id, UndoRequest::Last, &mut documents, ALONE)?;
     assert!(cut.unfinished);
     assert_eq!(
         store.restore(id).err().map(|error| error.code()),
         Some(codes::INVALID_STATE)
     );
-    let done = store.undo(
-        id,
-        UndoRequest::Last,
-        &mut documents,
-        UndoCall::at(TickIndex(0)),
-    )?;
+    let done = store.undo(id, UndoRequest::Last, &mut documents, ALONE)?;
     assert_eq!((done.unfinished, done.steps.len()), (false, 1));
     assert_eq!(store.restore(id)?.steps.len(), 1);
     Ok(())

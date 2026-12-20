@@ -3203,9 +3203,10 @@ fn apply_job_end(
 }
 
 /// Applies one call of a surface on the world of its track; `began`, the instant node 1
-/// read as it began the call, when it timed it; `deadline`, the one the budget ends at. The handler is lent what the holder of the
-/// boundary lends (`owner_state`) and the table of the answers held of the track: a call whose
-/// handler held its answer, and answered, is handed over to its place (`hold_its_answer`).
+/// read as it began the call, when it timed it; `deadline`, the one the budget ends at. The
+/// handler is lent what the holder of the boundary lends (`owner_state`) and the table of the
+/// answers held of the track: a call whose handler held its answer, and answered, is handed over
+/// to its place (`hold_its_answer`).
 #[expect(
     clippy::too_many_arguments,
     reason = "the parts of node 1, each borrowed apart"
