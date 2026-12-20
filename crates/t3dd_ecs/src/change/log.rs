@@ -24,8 +24,8 @@
 //! reader of the removals alone (`World::removals_since`) walks them only, never the creations,
 //! the additions or the links. A creation writes nothing more.
 
-use crate::given_up::GivenUp;
 use crate::held::bytes_of;
+use crate::room_to_free::RoomToFree;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::collections::VecDeque;
 
@@ -1198,7 +1198,7 @@ impl StructureLog {
 
     /// Gives back the room of the rings and of the table past what they hold, the room made for
     /// a loader with it; returns the bytes given back. Out of a frame (`World::trim`).
-    pub(crate) fn trim(&mut self, gone: &mut GivenUp) -> u64 {
+    pub(crate) fn trim(&mut self, gone: &mut RoomToFree) -> u64 {
         let before = self.room();
         gone.shrink_queue(&mut self.records, 0);
         gone.shrink_queue(&mut self.removals, 0);
@@ -1712,7 +1712,7 @@ mod tests {
         // The trim frees nothing itself: the table of the segments leaves whole, and the account
         // counts what it gave up until it is freed apart.
         let counted = log.account.stats().reserved_bytes;
-        let mut gone = GivenUp::default();
+        let mut gone = RoomToFree::default();
         let mut given = 0;
         let trimmed = allocation_counter::measure(|| given = log.trim(&mut gone));
         assert!(given > 0);

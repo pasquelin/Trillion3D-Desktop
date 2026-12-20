@@ -41,7 +41,7 @@ pub use content_hash::{
 pub use entropy::{NoEntropy, drawn_bits, fill_system_bytes};
 pub use hash::{
     FastHash, FastMap, FastSet, SeededHash, SeededHasher, SeededMap, SeededSet,
-    hash_seed_installed, install_hash_seed, unseeded_tables,
+    hash_seed_installed, install_hash_seed, table_bytes, unseeded_tables,
 };
 pub use inline_vec::InlineVec;
 pub use names::{

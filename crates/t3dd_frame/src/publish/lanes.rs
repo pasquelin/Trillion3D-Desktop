@@ -21,7 +21,7 @@
 use core::ops::Range;
 
 use t3dd_alloc::{FrameBuffer, MemoryAccount};
-use t3dd_ecs::GivenUp;
+use t3dd_ecs::RoomToFree;
 
 use super::channel::SlotChannels;
 use super::node::PublishCursor;
@@ -1313,25 +1313,25 @@ pub(crate) type FreeTask = Box<dyn FnOnce(&TaskContext<'_>) + Send>;
 /// the task, and the journal says it.
 #[derive(Default)]
 pub(crate) struct GoneLanes {
-    lists: GivenUp,
+    lists: RoomToFree,
 }
 
 impl GoneLanes {
     /// Takes every buffer of `lanes`.
     pub(crate) fn add<T: Send + 'static>(&mut self, lanes: &mut Vec<FrameBuffer<T>>) {
         if !lanes.is_empty() {
-            self.lists.add(core::mem::take(lanes));
+            self.lists.add(Box::new(core::mem::take(lanes)));
         }
     }
 
     /// Takes `whole`, what holds buffers, as it is.
     pub(crate) fn add_whole(&mut self, whole: impl Send + 'static) {
-        self.lists.add(whole);
+        self.lists.add(Box::new(whole));
     }
 
     /// Where the world leaves the blocks a trim gives up (`World::trim_after_store_nodes`):
     /// freed with the buffers, by the same task.
-    pub(crate) fn world(&mut self) -> &mut GivenUp {
+    pub(crate) fn world(&mut self) -> &mut RoomToFree {
         &mut self.lists
     }
 

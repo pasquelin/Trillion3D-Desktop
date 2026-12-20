@@ -19,13 +19,13 @@ use t3dd_collections::{WordOnes, bit_place};
 use t3dd_reflect::{Reflect, Reflected};
 
 use crate::change::marks::{ChunkMarks, WORD_BITS, WORD_ROWS};
-use crate::given_up::{Counted, GivenUp};
 use crate::registry::ArchetypeId;
 use crate::registry::decl::{BundleValue, GroupOf};
 use crate::registry::detached::{
     DetachedColumn, DetachedVec, assign_in_place, stage_from_source, taken_value,
 };
 use crate::registry::error::{BorrowNow, EcsError};
+use crate::room_to_free::{Counted, RoomToFree};
 use crate::storage::{ColumnCells, Row, Switches, as_index};
 
 /// What hears the value a row holds before a write in place replaces it
@@ -511,7 +511,7 @@ pub(super) trait ErasedColumns: Any + Send + Sync {
     /// aside until `take_released`; returns the bytes given up.
     fn release_chunk(&mut self, archetype: ArchetypeId, slot: u32) -> u64;
     /// Moves into `gone` the memory of the chunks released since the last call.
-    fn take_released(&mut self, gone: &mut GivenUp);
+    fn take_released(&mut self, gone: &mut RoomToFree);
     /// Whether the chunk `slot` of the column of `archetype` holds memory (a chunk borrowed
     /// elsewhere is taken to hold some).
     fn holds_chunk(&self, archetype: ArchetypeId, slot: u32) -> bool;
@@ -931,9 +931,9 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         given_back
     }
 
-    fn take_released(&mut self, gone: &mut GivenUp) {
+    fn take_released(&mut self, gone: &mut RoomToFree) {
         if !self.released.is_empty() {
-            gone.add(mem::take(&mut self.released));
+            gone.keep(mem::take(&mut self.released));
         }
     }
 
@@ -1081,7 +1081,7 @@ mod tests {
         assert_eq!(store.release_chunk(archetype, 1), 0);
         // Counted until it is freed, apart from the store.
         assert_eq!(account.stats().blocks, 3);
-        let mut gone = GivenUp::default();
+        let mut gone = RoomToFree::default();
         store.take_released(&mut gone);
         assert_eq!(account.stats().blocks, 3);
         drop(gone);
@@ -1121,7 +1121,7 @@ mod tests {
         assert_eq!(account.stats().blocks, 2);
         assert_eq!(account.stats().reserved_bytes, 64 * 4 + 64 * 4 + table);
         assert_eq!(store.release_chunk(archetype, 0), 64 * 4 + 64 * 4);
-        store.take_released(&mut GivenUp::default());
+        store.take_released(&mut RoomToFree::default());
         assert_eq!(account.stats().blocks, 1);
         assert_eq!(account.stats().reserved_bytes, table);
         drop(store);

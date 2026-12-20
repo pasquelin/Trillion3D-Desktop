@@ -47,12 +47,12 @@ use crate::entity::EntityHandle;
 use crate::entity::observer::{AppliedFrom, StructureKind, StructureObserver, StructureRecord};
 use crate::entity::table::Location;
 use crate::entity::world::{World, WorldCells};
-use crate::given_up::GivenUp;
 use crate::registry::archetype::ArchetypeGraph;
 use crate::registry::decl::Component;
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
 use crate::registry::{ArchetypeId, ComponentKey};
+use crate::room_to_free::RoomToFree;
 use crate::spatial::links::ChildPlace;
 use crate::spatial::placement::{
     GlobalPlacement, HierarchyDepth, HierarchyLinks, ParentLink, Placement,
@@ -264,7 +264,7 @@ impl KeeperWork {
 
     /// Gives back the room of the lists of one application: the writes left, and what the
     /// keeper looked at, stay.
-    pub(crate) fn trim(&mut self, gone: &mut GivenUp) {
+    pub(crate) fn trim(&mut self, gone: &mut RoomToFree) {
         gone.empty(&mut self.asks);
         gone.empty(&mut self.destroyed);
         gone.empty(&mut self.fresh);

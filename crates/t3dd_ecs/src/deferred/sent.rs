@@ -18,8 +18,8 @@ use t3dd_command::{SentCommandSink, SystemSendable, run_sent};
 use crate::deferred::lanes::{DeferredCells, Op, WriterTable, round};
 use crate::deferred::plan::Ending;
 use crate::entity::world::World;
-use crate::given_up::GivenUp;
 use crate::registry::error::EcsError;
+use crate::room_to_free::RoomToFree;
 
 /// The queue of the arguments of one command, in one lane.
 pub(crate) struct SentQueue {
@@ -36,7 +36,7 @@ trait SentArgs: Any + Send + Sync {
     /// The bytes the queue holds.
     fn held(&self) -> u64;
     /// Gives back the capacity of the queue; returns the bytes given back.
-    fn trim(&mut self, gone: &mut GivenUp) -> u64;
+    fn trim(&mut self, gone: &mut RoomToFree) -> u64;
 }
 
 /// The arguments of `C`.
@@ -60,7 +60,7 @@ impl<C: SystemSendable> SentArgs for Args<C> {
         crate::held::held_by(&self.args)
     }
 
-    fn trim(&mut self, gone: &mut GivenUp) -> u64 {
+    fn trim(&mut self, gone: &mut RoomToFree) -> u64 {
         gone.empty(&mut self.args)
     }
 }
@@ -96,7 +96,7 @@ impl SentQueue {
     }
 
     /// Gives back the capacity of the queue; returns the bytes given back.
-    pub(crate) fn trim(&mut self, gone: &mut GivenUp) -> u64 {
+    pub(crate) fn trim(&mut self, gone: &mut RoomToFree) -> u64 {
         self.args.trim(gone)
     }
 

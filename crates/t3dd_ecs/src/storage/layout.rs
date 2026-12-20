@@ -11,8 +11,8 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use t3dd_alloc::MemoryAccount;
 
 use crate::entity::EntityHandle;
-use crate::given_up::{Counted, GivenUp};
 use crate::registry::error::EcsError;
+use crate::room_to_free::{Counted, RoomToFree};
 use crate::storage::{Row, RowMove, RowPlace, as_index};
 
 /// The list of entities of a slot a trim gave up, counted in its account until freed.
@@ -346,10 +346,10 @@ impl ArchetypeLayout {
 
     /// Gives back the lists of chunks kept for the groups that emptied; returns the bytes
     /// given up.
-    pub(super) fn release_spare_lists(&mut self, gone: &mut GivenUp) -> u64 {
+    pub(super) fn release_spare_lists(&mut self, gone: &mut RoomToFree) -> u64 {
         let bytes = spare_lists_bytes(&self.spare_lists);
         if bytes > 0 {
-            gone.add(core::mem::take(&mut self.spare_lists));
+            gone.keep(core::mem::take(&mut self.spare_lists));
         }
         bytes
     }

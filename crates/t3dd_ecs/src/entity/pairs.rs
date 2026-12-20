@@ -15,10 +15,10 @@ use t3dd_reflect::{Reflect, Reflected};
 
 use crate::entity::EntityHandle;
 use crate::entity::pages::{PageTable, entry_of_rank, rank_of_entry};
-use crate::given_up::GivenUp;
 use crate::registry::decl::{BundleValue, OnTargetDestroyed, RelationTargets};
 use crate::registry::detached::value_from_source;
 use crate::registry::error::EcsError;
+use crate::room_to_free::RoomToFree;
 
 /// One pair, and its places in the two rings. A pair kept with a dangling target is out of the
 /// ring of its target: its links of that ring are stale and never read (`in_target_ring`
@@ -89,7 +89,7 @@ pub(crate) trait PairColumn: Any + Send + Sync {
     /// The count of pairs.
     fn len(&self) -> usize;
     /// Gives back the empty index pages and the spare room; returns the bytes given back.
-    fn trim(&mut self, gone: &mut GivenUp) -> u64;
+    fn trim(&mut self, gone: &mut RoomToFree) -> u64;
     /// The bytes the store holds.
     fn bytes(&self) -> u64;
 }
@@ -480,7 +480,7 @@ impl<T: Reflected> PairColumn for PairStore<T> {
         self.pairs.len()
     }
 
-    fn trim(&mut self, gone: &mut GivenUp) -> u64 {
+    fn trim(&mut self, gone: &mut RoomToFree) -> u64 {
         gone.shrink(&mut self.pairs, 0)
             .saturating_add(gone.shrink(&mut self.payloads, 0))
             .saturating_add(self.sources.trim(gone))
@@ -541,7 +541,7 @@ mod tests {
             store.unlink_source(source, &mut |_| {});
         }
         assert_eq!(store.len(), 0);
-        store.trim(&mut GivenUp::default());
+        store.trim(&mut RoomToFree::default());
         assert_eq!(store.bytes(), 0);
         Ok(())
     }

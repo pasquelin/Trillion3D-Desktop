@@ -46,7 +46,6 @@ use crate::entity::world::{
     replaces_held, step_archetype, step_archetype_adding,
 };
 use crate::event::EventKey;
-use crate::given_up::GivenUp;
 use crate::held::BYTE_BITS;
 use crate::identity::stable_index::StableIndex;
 use crate::identity::{Authority, StableIdentity};
@@ -55,6 +54,7 @@ use crate::registry::decl::{BundleValue, ComponentDecl, OnTargetDestroyed, Stora
 use crate::registry::error::EcsError;
 use crate::registry::rules::EcsRules;
 use crate::registry::{ArchetypeId, ComponentKey, KeyMap};
+use crate::room_to_free::RoomToFree;
 use crate::storage::{Change, RefTally, ReplaySource, SinkParts, StoreOp, ValueAt};
 
 /// One insertion, as the plan reads it.
@@ -481,7 +481,7 @@ impl ApplyState {
     /// Gives back the room it keeps between two applications; returns the bytes given back.
     /// Nothing while a plan waits for its end: its steps and its records are still to come
     /// (amendment 23 point 9).
-    pub(crate) fn trim(&mut self, gone: &mut GivenUp) -> u64 {
+    pub(crate) fn trim(&mut self, gone: &mut RoomToFree) -> u64 {
         if self.planned {
             return 0;
         }
@@ -4002,7 +4002,7 @@ mod tests {
         create_one(&mut world, writer)?;
         assert_eq!(world.write_queued_now()?.created, 1);
         assert_eq!(room(&world, writer)?, made);
-        world.cells.deferred.trim(&mut GivenUp::default());
+        world.cells.deferred.trim(&mut RoomToFree::default());
         let trimmed = room(&world, writer)?;
         assert!(trimmed.0 >= 2, "{trimmed:?}");
         Ok(())
@@ -4134,7 +4134,7 @@ mod tests {
         }
         world.rekey(&TypeRegistry::new().freeze()?)?;
         assert_eq!(room(&world, writer)?, first);
-        world.cells.deferred.trim(&mut GivenUp::default());
+        world.cells.deferred.trim(&mut RoomToFree::default());
         let trimmed = room(&world, writer)?;
         assert!(trimmed.0 < first.0 && trimmed.1 < first.1, "{trimmed:?}");
         Ok(())
@@ -4213,11 +4213,11 @@ mod tests {
         );
         // A plan waiting for its end keeps its room.
         state.planned = true;
-        assert_eq!(state.trim(&mut GivenUp::default()), 0);
+        assert_eq!(state.trim(&mut RoomToFree::default()), 0);
         assert!(state.list.capacity() >= N);
         state.planned = false;
         // All of it goes back, and is counted.
-        assert_eq!(state.trim(&mut GivenUp::default()), held);
+        assert_eq!(state.trim(&mut RoomToFree::default()), held);
         assert_eq!(state.held(), 0);
     }
 }

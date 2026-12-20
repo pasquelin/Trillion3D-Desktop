@@ -9,7 +9,7 @@ use t3dd_base::HasErrorCode;
 use t3dd_base::{MonotonicClock, NanoDuration, Nanos, TickIndex, TrackId};
 use t3dd_collections::InlineVec;
 use t3dd_command::{Registry, WorldAccess, WorldRead};
-use t3dd_ecs::{GivenUp, World};
+use t3dd_ecs::{RoomToFree, World};
 use t3dd_settings::PublishTarget;
 use t3dd_settings::commands::{PendingCommonReload, PendingReload, SettingsService};
 use t3dd_tasks::{BoundGraph, ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
@@ -529,7 +529,7 @@ impl ExclusiveTask for ServiceTrim {
 /// system, a graph of service without them), the world walks the columns itself. Off the steady
 /// state: the report allocates. What it gives up is left in `gone`, also on a failure. The bytes
 /// given back; none on a failure, said in the journal.
-fn trim_world(world: &mut World, gone: &mut GivenUp) -> u64 {
+fn trim_world(world: &mut World, gone: &mut RoomToFree) -> u64 {
     let mut report = TrimReport::new();
     if let Err(error) = world.trim_after_store_nodes(TrimScope::All, &mut report, gone) {
         t3dd_journal::journal!(

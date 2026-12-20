@@ -67,12 +67,12 @@ use crate::change::marks::{ChunkMarks, WORD_BITS};
 use crate::entity::EntityHandle;
 use crate::entity::table::EntityTable;
 use crate::entity::world::{StorageShare, WorldCells};
-use crate::given_up::GivenUp;
 use crate::query::{AccessMode, SameBits, absent_as_none};
 use crate::registry::ArchetypeId;
 use crate::registry::decl::Component;
 use crate::registry::error::EcsError;
 use crate::resource::{ResourceKey, ResourceRead};
+use crate::room_to_free::RoomToFree;
 use crate::spatial::keeper::SpatialKeys;
 use crate::spatial::placement::{
     GlobalPlacement, HierarchyLinks, JUMPED, ParentFrame, ParentLink, Placement,
@@ -309,9 +309,9 @@ impl StepWork {
     /// Gives back the room past the need, at `World::trim`: the set of the dirty nodes to
     /// `bits` bits, the lists of the plan to the room the keeper last made for the world
     /// (`need`: chunks of entities alone, chunks of nodes, archetypes).
-    pub(crate) fn trim(&mut self, bits: usize, need: (usize, usize, usize), gone: &mut GivenUp) {
+    pub(crate) fn trim(&mut self, bits: usize, need: (usize, usize, usize), gone: &mut RoomToFree) {
         if self.dirty.capacity() > bits {
-            gone.add(core::mem::replace(
+            gone.keep(core::mem::replace(
                 &mut self.dirty,
                 DirtyNodes::with_capacity(bits),
             ));

@@ -40,11 +40,11 @@ use crate::change::step::{PerGraph, graph_rank};
 use crate::change::{VersionRange, WorldVersion};
 use crate::entity::world::{StorageShare, World, WorldCells};
 use crate::event::EventDecl;
-use crate::given_up::GivenUp;
 use crate::identity::WorldSeed;
 use crate::registry::error::EcsError;
 use crate::registry::{KeyMap, KeyTable};
 use crate::resource::table::{Declared, FrozenTable};
+use crate::room_to_free::RoomToFree;
 use crate::stage::GraphSlot;
 
 pub(crate) use settings::SettingsCopies;
@@ -108,8 +108,8 @@ pub fn copy_of_rollback_copy<T: RollbackCopy + Clone + Send + Sync + 'static>(
 }
 
 /// What a resource gives back at a trim, in the scope given: its value, the report, and where
-/// to leave the room it gives up (`GivenUp`), freed apart.
-pub type ResourceTrim = fn(&mut dyn Any, TrimScope, &mut TrimReport, &mut GivenUp);
+/// to leave the room it gives up (`RoomToFree`), freed apart.
+pub type ResourceTrim = fn(&mut dyn Any, TrimScope, &mut TrimReport, &mut RoomToFree);
 
 /// The declaration of a type of resource.
 #[derive(Clone, Copy)]
@@ -902,7 +902,7 @@ impl World {
         &mut self,
         scope: TrimScope,
         report: &mut TrimReport,
-        gone: &mut GivenUp,
+        gone: &mut RoomToFree,
     ) {
         let resources = self.cells.types.resources();
         for key in resources.keys() {

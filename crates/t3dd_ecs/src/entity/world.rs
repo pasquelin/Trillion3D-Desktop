@@ -12,7 +12,7 @@
 //! succeed; otherwise they return `Busy`, a defect of ordering, never a race. Each checks
 //! what it needs before it changes anything, so that it never stops half done.
 
-use crate::given_up::GivenUp;
+use crate::room_to_free::RoomToFree;
 use core::any::Any;
 use core::mem;
 use core::ops::Deref;
@@ -2624,7 +2624,7 @@ impl World {
     ///
     /// What it gives back is freed here, before it returns: for a caller no step waits for.
     pub fn trim(&mut self, scope: TrimScope, report: &mut TrimReport) -> Result<(), EcsError> {
-        let mut gone = GivenUp::default();
+        let mut gone = RoomToFree::default();
         let trimmed = self.trim_columns(scope, ColumnTrim::Walk, report, &mut gone);
         self.take_released(&mut gone);
         trimmed
@@ -2652,7 +2652,7 @@ impl World {
         &mut self,
         scope: TrimScope,
         report: &mut TrimReport,
-        gone: &mut GivenUp,
+        gone: &mut RoomToFree,
     ) -> Result<(), EcsError> {
         let keep = self.rules.chunk_spare_per_column;
         let columns = if self.cells.stores.all_ended(keep) {
@@ -2667,7 +2667,7 @@ impl World {
 
     /// Moves into `gone` the chunks the nodes of the step `trim` released and no trim of the world
     /// took, after a lot that failed between them: one read when there is none.
-    pub fn take_released(&mut self, gone: &mut GivenUp) {
+    pub fn take_released(&mut self, gone: &mut RoomToFree) {
         self.cells.stores.take_released(gone);
     }
 
@@ -2678,7 +2678,7 @@ impl World {
         scope: TrimScope,
         columns: ColumnTrim,
         report: &mut TrimReport,
-        gone: &mut GivenUp,
+        gone: &mut RoomToFree,
     ) -> Result<(), EcsError> {
         let facts = self.rules.facts;
         self.note_apply_held();
@@ -2763,7 +2763,7 @@ impl World {
     /// destruction, the rows a creation batch covers, the orders of a fingerprint); returns the
     /// bytes given back. The list of a creation, sized once by the count of types, stays: a
     /// creation never allocates it.
-    fn trim_buffers(&mut self, gone: &mut GivenUp) -> Result<u64, EcsError> {
+    fn trim_buffers(&mut self, gone: &mut RoomToFree) -> Result<u64, EcsError> {
         let mut given_back = gone
             .empty(&mut self.cascade)
             .saturating_add(gone.empty(&mut self.records))
@@ -4953,7 +4953,7 @@ fn trim_stores(
     spare_per_column: u32,
     columns: ColumnTrim,
     version: u64,
-    (limit, gone): (&mut u64, &mut GivenUp),
+    (limit, gone): (&mut u64, &mut RoomToFree),
 ) -> Result<u64, EcsError> {
     let mut change = cells.stores.begin_change(version)?;
     let archetypes = cells.archetypes()?;
@@ -5832,7 +5832,7 @@ mod tests {
             world.trim_after_store_nodes(
                 t3dd_alloc::TrimScope::Pools,
                 &mut report,
-                &mut crate::GivenUp::default(),
+                &mut crate::RoomToFree::default(),
             )?;
             left += u32::from(walks(&world) == before);
             let mut walked = t3dd_alloc::TrimReport::new();

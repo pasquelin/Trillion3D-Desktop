@@ -22,10 +22,10 @@ use t3dd_reflect::{Reflect, Reflected, TypeDesc};
 use crate::deferred::lanes::{Op, Record};
 use crate::deferred::{DeferredWriter, HeldEvents};
 use crate::entity::world::{StorageShare, World, WorldCells};
-use crate::given_up::GivenUp;
 use crate::registry::error::EcsError;
 use crate::registry::{KeyMap, KeyTable};
 use crate::resource::table::{Declared, FrozenTable};
+use crate::room_to_free::RoomToFree;
 
 /// A type of event: a reflected type with its declaration.
 #[diagnostic::on_unimplemented(
@@ -199,7 +199,7 @@ pub(crate) trait EventValues: Any + Send + Sync {
     /// The bytes the queue holds.
     fn held(&self) -> u64;
     /// Gives back the capacity of the queue; returns the bytes given back.
-    fn trim(&mut self, gone: &mut GivenUp) -> u64;
+    fn trim(&mut self, gone: &mut RoomToFree) -> u64;
 }
 
 /// The events of `E` a lane recorded.
@@ -228,7 +228,7 @@ impl<E: Reflected> EventValues for EventQueue<E> {
         crate::held::held_by(&self.rows)
     }
 
-    fn trim(&mut self, gone: &mut GivenUp) -> u64 {
+    fn trim(&mut self, gone: &mut RoomToFree) -> u64 {
         gone.empty(&mut self.rows)
     }
 }
@@ -282,7 +282,7 @@ pub(crate) trait EventRing: Any + Send + Sync {
     /// The bytes the ring holds.
     fn held(&self) -> u64;
     /// Gives back the room of its queues past their events; returns the bytes given back.
-    fn trim(&mut self, gone: &mut GivenUp) -> u64;
+    fn trim(&mut self, gone: &mut RoomToFree) -> u64;
 }
 
 /// The place of a ring in a table made beside the world for its types given new keys, which
@@ -343,7 +343,7 @@ impl EventRing for KeptPlace {
         0
     }
 
-    fn trim(&mut self, _gone: &mut GivenUp) -> u64 {
+    fn trim(&mut self, _gone: &mut RoomToFree) -> u64 {
         0
     }
 }
@@ -482,7 +482,7 @@ impl<E: Reflected> EventRing for Ring<E> {
         })
     }
 
-    fn trim(&mut self, gone: &mut GivenUp) -> u64 {
+    fn trim(&mut self, gone: &mut RoomToFree) -> u64 {
         let before = self.held();
         for queue in &mut self.queues {
             gone.shrink(&mut queue.values, 0);
@@ -748,7 +748,7 @@ impl EventCells {
 
     /// Gives back the room of the queues past their events (the step `trim`); returns the
     /// bytes given back.
-    pub(crate) fn trim(&self, gone: &mut GivenUp) -> u64 {
+    pub(crate) fn trim(&self, gone: &mut RoomToFree) -> u64 {
         self.rings
             .iter()
             .filter_map(|ring| ring.try_borrow_mut().ok())

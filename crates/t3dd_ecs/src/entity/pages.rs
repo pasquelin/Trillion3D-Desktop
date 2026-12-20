@@ -4,7 +4,7 @@
 
 use t3dd_alloc::MemoryAccount;
 
-use crate::given_up::{Counted, GivenUp};
+use crate::room_to_free::{Counted, RoomToFree};
 
 /// Fixed (structure): the bytes of an entry, a `u32`; its size fits a `u32`, checked when the
 /// crate compiles.
@@ -104,7 +104,7 @@ impl PageTable {
     }
 
     /// Gives back the pages left empty; returns the bytes given back.
-    pub(crate) fn trim(&mut self, gone: &mut GivenUp) -> u64 {
+    pub(crate) fn trim(&mut self, gone: &mut RoomToFree) -> u64 {
         let page_bytes = self.page_bytes();
         let mut given_back = 0_u64;
         let mut emptied = Vec::new();
@@ -118,7 +118,7 @@ impl PageTable {
             }
         }
         if !emptied.is_empty() {
-            gone.add(emptied);
+            gone.keep(emptied);
         }
         // The empty pages at the end of the table leave it; its room goes back only when the
         // cut removed pages.
@@ -205,7 +205,7 @@ mod tests {
         table.set(1000, EMPTY);
         // The page, and the table of pages cut after the last page still used.
         let before = table.bytes();
-        let mut gone = GivenUp::default();
+        let mut gone = RoomToFree::default();
         let given = table.trim(&mut gone);
         assert!(given > 1024);
         assert_eq!(table.bytes(), before - given);
@@ -219,7 +219,7 @@ mod tests {
         assert_eq!(account.stats().reserved_bytes, table.bytes());
         // A trim that cuts nothing leaves the room of the table.
         let room = table.bytes();
-        assert_eq!(table.trim(&mut GivenUp::default()), 0);
+        assert_eq!(table.trim(&mut RoomToFree::default()), 0);
         assert_eq!(table.bytes(), room);
         drop(table);
         assert_eq!(account.stats().blocks, 0);

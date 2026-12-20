@@ -35,7 +35,6 @@ use crate::entity::table::Location;
 use crate::entity::world::{
     STORAGE_ACCOUNT, World, WorldCells, WorldTally, arrive_adding, link_records, stage_companion,
 };
-use crate::given_up::GivenUp;
 use crate::held::room_of;
 use crate::identity::StableIdentity;
 use crate::registry::archetype::EMPTY_ARCHETYPE;
@@ -45,6 +44,7 @@ use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
 use crate::registry::rules::{EcsRules, fraction_of};
 use crate::registry::{ArchetypeId, ComponentKey};
+use crate::room_to_free::RoomToFree;
 use crate::storage::Change;
 
 /// A section of a creation batch: one archetype.
@@ -164,10 +164,10 @@ impl Section {
     }
 
     /// Gives up the columns of its stash; the bytes their room held.
-    fn trim_stash(&mut self, gone: &mut GivenUp) -> u64 {
+    fn trim_stash(&mut self, gone: &mut RoomToFree) -> u64 {
         let given = stash_bytes(&self.stash);
         if given > 0 {
-            gone.add(core::mem::take(&mut self.stash));
+            gone.keep(core::mem::take(&mut self.stash));
         }
         given
     }
@@ -532,7 +532,7 @@ impl CreationBatch {
     ///
     /// The room leaves in `gone`, never freed here: the hook of a resource passes on the one it
     /// is given, and the steps of the track do not wait for it.
-    pub fn trim(&mut self, scope: TrimScope, report: &mut TrimReport, gone: &mut GivenUp) {
+    pub fn trim(&mut self, scope: TrimScope, report: &mut TrimReport, gone: &mut RoomToFree) {
         if !scope.covers_buffers() {
             return;
         }
@@ -548,7 +548,7 @@ impl CreationBatch {
             })
             .saturating_add(u64::try_from(room_of(&self.spare)).unwrap_or(u64::MAX));
         if self.spare.capacity() > 0 {
-            gone.add(core::mem::take(&mut self.spare));
+            gone.keep(core::mem::take(&mut self.spare));
         }
         self.spare_count = 0;
         report.record(STORAGE_ACCOUNT, given);
@@ -1867,7 +1867,7 @@ mod tests {
         assert!(kept > 0);
         let trim = |batch: &mut super::CreationBatch, scope| {
             let mut report = t3dd_alloc::TrimReport::new();
-            batch.trim(scope, &mut report, &mut crate::GivenUp::default());
+            batch.trim(scope, &mut report, &mut crate::RoomToFree::default());
             report.total_bytes()
         };
         // A scope that does not cover the buffers gives nothing back.

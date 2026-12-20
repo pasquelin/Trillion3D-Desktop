@@ -41,6 +41,62 @@ pub type SeededMap<K, V> = hashbrown::HashMap<K, V, SeededHash>;
 /// A set whose keys come from outside the process.
 pub type SeededSet<K> = hashbrown::HashSet<K, SeededHash>;
 
+/// Fixed (format): the control bytes a table reads at once, one per case, as the table of the
+/// collections groups them on this target (16 with SSE2, 8 with NEON, a word otherwise): its
+/// block ends with one group more, and its cases are aligned on a group.
+const GROUP_BYTES: usize = if cfg!(all(
+    target_feature = "sse2",
+    any(target_arch = "x86", target_arch = "x86_64")
+)) {
+    16
+} else if cfg!(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+)) {
+    8
+} else {
+    size_of::<usize>()
+};
+
+/// Fixed (format): the share of the cases a large table fills at most, `FILLED_CASES` of
+/// every `CASE_SHARE`.
+const FILLED_CASES: usize = 7;
+/// Fixed (format): see `FILLED_CASES`.
+const CASE_SHARE: usize = 8;
+/// Fixed (format): the fewest and the most cases of a small table, which keeps one case free;
+/// a small table of small entries takes enough cases for their bytes, one at least each, to fill
+/// a group.
+const SMALL_LEAST_CASES: usize = 4;
+/// Fixed (format): see `SMALL_LEAST_CASES`.
+const SMALL_MOST_CASES: usize = 16;
+
+/// The bytes of the block a table of the collections (`FastMap`, `FastSet`, `SeededMap`,
+/// `SeededSet`) takes when it is made for `count` entries of `entry_size` bytes aligned on
+/// `entry_align`: the cases, a power of two, then one control byte per case and one group more.
+/// None for no entry: such a table holds no block. Known without making the table, to decide
+/// whether a table is worth making again smaller.
+pub fn table_bytes(count: usize, entry_size: usize, entry_align: usize) -> usize {
+    if count == 0 {
+        return 0;
+    }
+    let cases = if count < SMALL_MOST_CASES - 1 {
+        let mut cases = count
+            .saturating_add(1)
+            .max(SMALL_LEAST_CASES)
+            .next_power_of_two();
+        while cases < SMALL_MOST_CASES && cases.saturating_mul(entry_size.max(1)) < GROUP_BYTES {
+            cases = cases.saturating_add(1).next_power_of_two();
+        }
+        cases
+    } else {
+        (count.saturating_mul(CASE_SHARE) / FILLED_CASES).next_power_of_two()
+    };
+    let align = entry_align.max(GROUP_BYTES);
+    let control = entry_size.saturating_mul(cases).saturating_add(align - 1) & !(align - 1);
+    control.saturating_add(cases).saturating_add(GROUP_BYTES)
+}
+
 /// The seed installed by the facade, shared by every seeded table created afterwards.
 static INSTALLED_SEED: OnceLock<InstalledSeed> = OnceLock::new();
 
@@ -203,6 +259,30 @@ mod tests {
     use core::hash::BuildHasher;
 
     use super::{FastMap, FastSet, SeededHash, SeededMap, SeededSet};
+
+    /// The bytes said for a table are those of the block it takes, for every count and size.
+    #[test]
+    fn the_bytes_of_a_table_are_known_before_it_is_made() {
+        fn check<T: Eq + core::hash::Hash>() {
+            for count in 0..3000 {
+                let table = FastSet::<T>::with_capacity_and_hasher(count, Default::default());
+                let said = super::table_bytes(count, size_of::<T>(), align_of::<T>());
+                assert_eq!(
+                    said,
+                    table.allocation_size(),
+                    "{count} of {}",
+                    size_of::<T>()
+                );
+            }
+        }
+        check::<()>();
+        check::<u8>();
+        check::<u16>();
+        check::<u32>();
+        check::<(u64, u64)>();
+        check::<[u64; 3]>();
+        check::<u128>();
+    }
 
     #[test]
     fn tables_store_and_find() {

@@ -34,12 +34,12 @@ use t3dd_alloc::{CacheAligned, MemoryAccount};
 use t3dd_reflect::{Reflect, Reflected};
 
 use crate::entity::EntityHandle;
-use crate::given_up::GivenUp;
 use crate::registry::archetype::ArchetypeGraph;
 use crate::registry::decl::{BundleValue, GroupOf, Tracking};
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::FrozenTypes;
 use crate::registry::{ArchetypeId, ComponentKey, KeyMap};
+use crate::room_to_free::RoomToFree;
 use column::{Chunk, ChunkCell, ColumnMetas, DenseStore, ErasedColumns};
 use layout::{ArchetypeLayout, SlotTaken};
 
@@ -634,7 +634,7 @@ impl Stores {
     /// Moves into `gone` the chunks released in the stores of columns (`trim_store`, the trim of
     /// the world) and not taken yet: off the steps, the world held alone. One read when there is
     /// none. A store borrowed elsewhere keeps its own for the next call.
-    pub(crate) fn take_released(&self, gone: &mut GivenUp) {
+    pub(crate) fn take_released(&self, gone: &mut RoomToFree) {
         if !self.released.load(Ordering::Relaxed) {
             return;
         }
@@ -1319,7 +1319,7 @@ impl Change<'_> {
         archetypes: &ArchetypeGraph,
         keep_per_column: u32,
         columns: ColumnTrim,
-        (limit, gone): (&mut u64, &mut GivenUp),
+        (limit, gone): (&mut u64, &mut RoomToFree),
     ) -> Result<u64, EcsError> {
         let walk_columns = columns == ColumnTrim::Walk;
         if walk_columns {
@@ -1396,7 +1396,7 @@ impl Change<'_> {
             }
         }
         if !lists.is_empty() {
-            gone.add(lists);
+            gone.keep(lists);
         }
         if walk_columns && given_back > 0 {
             stores.released.store(true, Ordering::Relaxed);
@@ -2129,7 +2129,7 @@ mod tests {
                     &graph,
                     0,
                     ColumnTrim::Walk,
-                    (&mut limit, &mut GivenUp::default()),
+                    (&mut limit, &mut RoomToFree::default()),
                 )
                 .map(drop)
         };

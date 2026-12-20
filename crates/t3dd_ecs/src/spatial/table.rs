@@ -32,9 +32,9 @@ use t3dd_alloc::{MemoryAccount, TrimReport, TrimScope};
 
 use crate::entity::EntityHandle;
 use crate::entity::table::Location;
-use crate::given_up::GivenUp;
 use crate::registry::ArchetypeId;
 use crate::resource::{Resource, ResourceDecl};
+use crate::room_to_free::RoomToFree;
 use crate::settings::EcsSpatialSettings;
 use crate::spatial::keeper::KeeperWork;
 use crate::spatial::placement::ParentFrame;
@@ -365,7 +365,7 @@ fn trim_table(
     value: &mut dyn core::any::Any,
     scope: TrimScope,
     report: &mut TrimReport,
-    gone: &mut GivenUp,
+    gone: &mut RoomToFree,
 ) {
     if let Some(table) = value.downcast_mut::<HierarchyTable>() {
         let given = table.trim(scope, gone);
@@ -1190,7 +1190,7 @@ impl HierarchyTable {
     /// keeper, the set of the dirty nodes past the pages of the order, the parents and the
     /// chunks kept past the deepest depth, the entries past the greatest live number, the lists
     /// of the plan past their need. The bytes given back.
-    pub(crate) fn trim(&mut self, scope: TrimScope, gone: &mut GivenUp) -> usize {
+    pub(crate) fn trim(&mut self, scope: TrimScope, gone: &mut RoomToFree) -> usize {
         let before = self.counted.load(Ordering::Relaxed);
         if scope.covers_pools() {
             self.trim_pages(gone);
@@ -1205,7 +1205,7 @@ impl HierarchyTable {
     }
 
     /// The pages of the reserve past `ecs.spatial.spare_pages` given back, their room with them.
-    fn trim_pages(&mut self, gone: &mut GivenUp) {
+    fn trim_pages(&mut self, gone: &mut RoomToFree) {
         let keep = usize::try_from(self.rules.spare_pages).unwrap_or(usize::MAX);
         if self.live_nodes == 0 {
             // No slot: every page is empty, in the reserve; `keep` pages that hold their room
@@ -1224,7 +1224,7 @@ impl HierarchyTable {
                 }
             }
             if kept < self.pages.len() {
-                gone.add(self.pages.split_off(kept));
+                gone.keep(self.pages.split_off(kept));
             }
             for page in &mut self.pages {
                 page.slots.clear();
@@ -1267,7 +1267,7 @@ impl HierarchyTable {
 
     /// The room of the lists past their need given back: the entries past the greatest live
     /// number, the lists of the keeper and of the plan, the work of the series.
-    fn trim_buffers(&mut self, gone: &mut GivenUp) {
+    fn trim_buffers(&mut self, gone: &mut RoomToFree) {
         // The entries past the greatest live number, and the numbers free among them.
         while self.nodes.last().is_some_and(|entry| entry.page == NONE) {
             self.nodes.pop();

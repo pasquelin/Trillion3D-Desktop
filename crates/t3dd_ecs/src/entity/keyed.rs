@@ -11,12 +11,12 @@ use t3dd_reflect::{Reflect, Reflected};
 
 use crate::entity::EntityHandle;
 use crate::entity::pages::{PageTable, entry_of_rank, rank_of_entry};
-use crate::given_up::GivenUp;
 use crate::registry::decl::BundleValue;
 use crate::registry::detached::{
     DetachedColumn, DetachedVec, stage_from_source, value_from_source,
 };
 use crate::registry::error::EcsError;
+use crate::room_to_free::RoomToFree;
 
 /// What the world calls on a keyed store, without knowing its type.
 pub(crate) trait KeyedColumn: Any + Send + Sync {
@@ -54,7 +54,7 @@ pub(crate) trait KeyedColumn: Any + Send + Sync {
     ) -> Result<bool, EcsError>;
     /// Gives back the index pages left empty and the spare room of the dense array; returns
     /// the bytes given back.
-    fn trim(&mut self, gone: &mut GivenUp) -> u64;
+    fn trim(&mut self, gone: &mut RoomToFree) -> u64;
     /// The bytes the store holds.
     fn bytes(&self) -> u64;
 }
@@ -175,7 +175,7 @@ impl<T: Reflected> KeyedColumn for KeyedStore<T> {
         self.put(entity, value)
     }
 
-    fn trim(&mut self, gone: &mut GivenUp) -> u64 {
+    fn trim(&mut self, gone: &mut RoomToFree) -> u64 {
         gone.shrink(&mut self.dense, 0)
             .saturating_add(self.index.trim(gone))
     }

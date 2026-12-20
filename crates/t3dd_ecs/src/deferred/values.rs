@@ -15,10 +15,10 @@ use t3dd_reflect::{
 };
 
 use crate::entity::EntityHandle;
-use crate::given_up::GivenUp;
 use crate::registry::decl::BundleValue;
 use crate::registry::detached::value_from_source;
 use crate::registry::error::EcsError;
+use crate::room_to_free::RoomToFree;
 use crate::settings::{JUDGED_ROOM_SETTING, REFERENCE_DEPTH};
 
 use super::reference_table::reaches_a_reference;
@@ -48,7 +48,7 @@ pub(crate) trait ValueQueue: Any + Send + Sync {
     /// The bytes the queue holds.
     fn held(&self) -> u64;
     /// Gives back the capacity of the queue; returns the bytes given back.
-    fn trim(&mut self, gone: &mut GivenUp) -> u64;
+    fn trim(&mut self, gone: &mut RoomToFree) -> u64;
     /// The values the queue holds without growing.
     fn room(&self) -> usize;
     /// Makes the queue hold `room` values without growing: the room of the largest queue of
@@ -163,7 +163,7 @@ impl<T: Reflected> ValueQueue for Values<T> {
         crate::held::held_by(&self.rows)
     }
 
-    fn trim(&mut self, gone: &mut GivenUp) -> u64 {
+    fn trim(&mut self, gone: &mut RoomToFree) -> u64 {
         self.spare = None;
         gone.empty(&mut self.rows)
     }
@@ -2548,7 +2548,7 @@ mod tests {
         assert_eq!(queue.held(), rows * slot);
         queue.copy_to_spare(rank)?;
         assert_eq!(queue.held(), rows * slot);
-        assert_eq!(queue.trim(&mut GivenUp::default()), rows * slot);
+        assert_eq!(queue.trim(&mut RoomToFree::default()), rows * slot);
         assert!(values_of::<Trail>(&mut *queue)?.spare.is_none());
         assert_eq!(queue.held(), 0);
         Ok(())

@@ -21,23 +21,29 @@ pub(crate) const MOVE_DIVISOR: usize = 2;
 /// Blocks a trim gave up, their types erased: freed when it is dropped, on the thread that drops
 /// it. Made and filled off the steps: each list it takes allocates one small box.
 #[derive(Default)]
-pub struct GivenUp {
+pub struct RoomToFree {
     blocks: Vec<Box<dyn Any + Send>>,
 }
 
-impl GivenUp {
-    /// Takes `block` as it is. What it holds is dropped with it, on another thread perhaps: give
-    /// it room only, never a value whose drop runs code the simulation sees.
-    pub fn add(&mut self, block: impl Any + Send) {
-        self.blocks.push(Box::new(block));
+impl RoomToFree {
+    /// Takes `block` as it is, boxed by the caller: one box, as a typed form would make, without
+    /// a generic in the interface. What it holds is dropped with it, on another thread perhaps:
+    /// give it room only, never a value whose drop runs code the simulation sees.
+    pub fn add(&mut self, block: Box<dyn Any + Send>) {
+        self.blocks.push(block);
+    }
+
+    /// `add` for a block of this crate, boxed here.
+    pub(crate) fn keep(&mut self, block: impl Any + Send) {
+        self.add(Box::new(block));
     }
 
     /// Drops the values of `list` here and takes its block; returns the bytes given up.
-    pub fn empty<T: Send + 'static>(&mut self, list: &mut Vec<T>) -> u64 {
+    pub(crate) fn empty<T: Send + 'static>(&mut self, list: &mut Vec<T>) -> u64 {
         list.clear();
         let bytes = held_by(list);
         if bytes > 0 {
-            self.add(core::mem::take(list));
+            self.keep(core::mem::take(list));
         }
         bytes
     }
@@ -46,7 +52,7 @@ impl GivenUp {
     pub(crate) fn empty_set(&mut self, set: &mut BitSet) -> u64 {
         let bytes = bytes_of(set.capacity() / BYTE_BITS, 1);
         if bytes > 0 {
-            self.add(core::mem::take(set));
+            self.keep(core::mem::take(set));
         }
         bytes
     }
@@ -56,7 +62,7 @@ impl GivenUp {
     /// block of that room and the former one is taken whole: the move never copies more than it
     /// gives up. Above half, the block is cut in place. Memory refused for the new block: the
     /// list stays as it is, and nothing is given up.
-    pub fn shrink<T: Send + 'static>(&mut self, list: &mut Vec<T>, room: usize) -> u64 {
+    pub(crate) fn shrink<T: Send + 'static>(&mut self, list: &mut Vec<T>, room: usize) -> u64 {
         let room = room.max(list.len());
         if list.capacity() <= room || size_of::<T>() == 0 {
             return 0;
@@ -71,7 +77,7 @@ impl GivenUp {
                 return 0;
             }
             made.append(list);
-            self.add(core::mem::replace(list, made));
+            self.keep(core::mem::replace(list, made));
         } else {
             list.shrink_to(room);
         }
@@ -91,7 +97,7 @@ impl GivenUp {
         let mut made = VecDeque::new();
         if made.try_reserve_exact(room).is_ok() {
             made.append(queue);
-            self.add(core::mem::replace(queue, made));
+            self.keep(core::mem::replace(queue, made));
         }
     }
 
@@ -103,7 +109,7 @@ impl GivenUp {
         let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
         if bytes > 0 && !self.blocks.is_empty() {
             account.block_resized(0, bytes);
-            self.add(StillCounted { account, bytes });
+            self.keep(StillCounted { account, bytes });
         }
     }
 
@@ -114,7 +120,7 @@ impl GivenUp {
 }
 
 /// Bytes an owner no longer counts, counted again until the blocks given up before them are
-/// freed (`GivenUp::count_until_freed`): dropped after them, in the order of the list.
+/// freed (`RoomToFree::count_until_freed`): dropped after them, in the order of the list.
 struct StillCounted {
     account: MemoryAccount,
     bytes: usize,
@@ -180,7 +186,7 @@ mod tests {
             list
         };
         let (mut emptied, mut kept) = (told(3, 100), told(2, 100));
-        let mut gone = GivenUp::default();
+        let mut gone = RoomToFree::default();
         assert!(gone.empty(&mut emptied) > 0);
         assert_eq!(drops.load(Ordering::Relaxed), 3, "dropped by the trim");
         assert!(gone.shrink(&mut kept, 0) > 0);
@@ -196,7 +202,7 @@ mod tests {
     /// it held; one with nothing to give, or kept above half of its block, gives nothing aside.
     #[test]
     fn a_list_brought_down_leaves_its_block_whole() {
-        let mut gone = GivenUp::default();
+        let mut gone = RoomToFree::default();
         let mut list: Vec<u64> = Vec::with_capacity(10_000);
         list.extend(0..5_000);
         let held = i64::try_from(held_by(&list)).unwrap_or(i64::MAX);
@@ -205,7 +211,7 @@ mod tests {
         assert!(moved.bytes_max <= 41_000, "{} bytes", moved.bytes_max);
         assert!(list.iter().copied().eq(0..5_000));
         assert!(measure(|| drop(gone)).bytes_current <= -held);
-        let mut gone = GivenUp::default();
+        let mut gone = RoomToFree::default();
         let again = measure(|| assert_eq!(gone.shrink(&mut list, 0), 0));
         assert_eq!(again.count_total, 0);
         list.pop();
@@ -220,14 +226,14 @@ mod tests {
     /// when something was.
     #[test]
     fn bytes_stay_counted_until_freed() -> Result<(), t3dd_alloc::AccountsFull> {
-        let account = t3dd_alloc::declare_account("test.ecs.given_up")?;
+        let account = t3dd_alloc::declare_account("test.ecs.room_to_free")?;
         let reserved = || account.stats().reserved_bytes;
-        let mut nothing = GivenUp::default();
+        let mut nothing = RoomToFree::default();
         nothing.count_until_freed(account, 64);
         assert!(nothing.is_empty());
         assert_eq!(reserved(), 0);
-        let mut gone = GivenUp::default();
-        gone.add(vec![0_u8; 64]);
+        let mut gone = RoomToFree::default();
+        gone.add(Box::new(vec![0_u8; 64]));
         gone.count_until_freed(account, 64);
         assert_eq!(reserved(), 64);
         drop(gone);
@@ -242,7 +248,7 @@ mod tests {
         queue.extend(0..100);
         queue.drain(..80);
         queue.extend(100..110);
-        let mut gone = GivenUp::default();
+        let mut gone = RoomToFree::default();
         gone.shrink_queue(&mut queue, 0);
         assert!(!gone.is_empty());
         assert!(queue.iter().copied().eq(80..110));

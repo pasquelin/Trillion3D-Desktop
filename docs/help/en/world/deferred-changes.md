@@ -213,14 +213,14 @@ world.set_trim_requested(true);
 // after the batch ran to its end
 let given_back = world.take_trimmed_by_nodes();
 let mut report = TrimReport::new();
-let mut gone = GivenUp::default();
+let mut gone = RoomToFree::default();
 world.trim_after_store_nodes(TrimScope::All, &mut report, &mut gone)?;
 world.set_trim_requested(false);
 // on a thread no step waits for
 drop(gone);
 ```
 
-The nodes and this trim free no block: they leave in `gone` (`GivenUp`) the room they give
+The nodes and this trim free no block: they leave in `gone` (`RoomToFree`) the room they give
 up, and dropping it frees that room. Hand it to a background task, as the loop of the engine
 does, so that no step waits for the system to take the memory back. It holds room only: a value
 is dropped by the trim itself, never with `gone`. A list that keeps more than half of its block
@@ -402,7 +402,7 @@ fn trim_shots(
     value: &mut dyn Any,
     scope: TrimScope,
     report: &mut TrimReport,
-    gone: &mut GivenUp,
+    gone: &mut RoomToFree,
 ) {
     if let Some(shots) = value.downcast_mut::<Shots>() {
         shots.batch.trim(scope, report, gone);

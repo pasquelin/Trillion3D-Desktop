@@ -7,15 +7,8 @@ use t3dd_base::StableId;
 use t3dd_collections::FastMap;
 
 use crate::entity::EntityHandle;
-use crate::given_up::GivenUp;
 use crate::registry::error::EcsError;
-
-/// Fixed (format): a table of the collections holds at most `FULL_CASES` values per
-/// `CASES_PER_FULL` cases, its cases a power of two: what the room of a table for a count of
-/// values is estimated by, without making it.
-const FULL_CASES: usize = 7;
-/// Fixed (format): see `FULL_CASES`.
-const CASES_PER_FULL: usize = 8;
+use crate::room_to_free::RoomToFree;
 
 /// The index of the stable identities of one world.
 #[derive(Debug, Default)]
@@ -65,26 +58,30 @@ impl StableIndex {
     /// again only in a block at most half as large as its own, so the new one, held beside the
     /// old for the time of the move, never takes more than what the trim gives back; nothing
     /// moves when no smaller block holds the identities.
-    pub(crate) fn trim(&mut self, gone: &mut GivenUp) -> u64 {
+    pub(crate) fn trim(&mut self, gone: &mut RoomToFree) -> u64 {
         let before = self.bytes();
-        // What a table made for the identities held takes, one byte of control per case, known
+        // What a table made for the identities held takes, its control bytes included, known
         // without making it.
-        let cases =
-            (self.entities.len().saturating_mul(CASES_PER_FULL) / FULL_CASES).saturating_add(1);
-        let need = crate::held::bytes_of(
-            cases.next_power_of_two(),
-            size_of::<(StableId, EntityHandle)>().saturating_add(1),
+        let entry = (
+            size_of::<(StableId, EntityHandle)>(),
+            align_of::<(StableId, EntityHandle)>(),
         );
+        let need = u64::try_from(t3dd_collections::table_bytes(
+            self.entities.len(),
+            entry.0,
+            entry.1,
+        ))
+        .unwrap_or(u64::MAX);
         let mut made = FastMap::default();
         if before > 0
             && (self.entities.is_empty()
                 || need.saturating_mul(
-                    u64::try_from(crate::given_up::MOVE_DIVISOR).unwrap_or(u64::MAX),
+                    u64::try_from(crate::room_to_free::MOVE_DIVISOR).unwrap_or(u64::MAX),
                 ) <= before)
             && made.try_reserve(self.entities.len()).is_ok()
         {
             made.extend(self.entities.iter().map(|(id, entity)| (*id, *entity)));
-            gone.add(core::mem::replace(&mut self.entities, made));
+            gone.keep(core::mem::replace(&mut self.entities, made));
         }
         before.saturating_sub(self.bytes())
     }
@@ -112,11 +109,11 @@ mod tests {
         for at in 700..5000 {
             index.remove(id(at), entity(at));
         }
-        let given = index.trim(&mut GivenUp::default());
+        let given = index.trim(&mut RoomToFree::default());
         assert!(given > 0);
         assert!(index.bytes() <= given, "{} for {given}", index.bytes());
         let moved = t3dd_base::test_support::allocations_of!(|| assert_eq!(
-            index.trim(&mut GivenUp::default()),
+            index.trim(&mut RoomToFree::default()),
             0
         ));
         assert_eq!(moved, 0);

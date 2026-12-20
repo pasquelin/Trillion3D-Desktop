@@ -19,7 +19,7 @@ use t3dd_collections::ContentHash;
 use t3dd_ecs::deferred::{ReduceInOrder, SystemId};
 use t3dd_ecs::test_support::trim_store_walks;
 use t3dd_ecs::{
-    ApplyNodes, ApplyPoint, EcsError, EntityHandle, FingerprintForm, GivenUp, StorageBinding,
+    ApplyNodes, ApplyPoint, EcsError, EntityHandle, FingerprintForm, RoomToFree, StorageBinding,
     StorageShare, World, WorldId, WorldSeed, WriterId, apply_nodes, trim_nodes,
 };
 use t3dd_tasks::{
@@ -577,7 +577,7 @@ fn trim_after_lot(rules: &t3dd_ecs::EcsRules, raised: bool, lot: LotBefore) -> O
         );
     }
     let mut report = TrimReport::new();
-    world.trim_after_store_nodes(TrimScope::All, &mut report, &mut GivenUp::default())?;
+    world.trim_after_store_nodes(TrimScope::All, &mut report, &mut RoomToFree::default())?;
     let by_world = trim_store_walks(world) - before - by_nodes;
     // Nothing is left past the reserve, columns nor lists: a trim that walks every store
     // gives nothing more.
@@ -628,7 +628,7 @@ fn the_trim_after_the_nodes_frees_nothing_itself() -> Outcome {
         let world = world_back(&mut *input)?;
         let by_nodes = world.take_trimmed_by_nodes();
         assert_eq!(by_nodes > 0, raised);
-        let (mut report, mut gone) = (TrimReport::new(), GivenUp::default());
+        let (mut report, mut gone) = (TrimReport::new(), RoomToFree::default());
         let mut trimmed = Ok(());
         let lot = allocation_counter::measure(|| {
             trimmed = world.trim_after_store_nodes(TrimScope::All, &mut report, &mut gone);
@@ -652,7 +652,7 @@ fn the_trim_after_the_nodes_frees_nothing_itself() -> Outcome {
             apart <= -(given - log),
             "{apart} freed apart of {given}, {log} by the log"
         );
-        let mut second = GivenUp::default();
+        let mut second = RoomToFree::default();
         world.trim_after_store_nodes(TrimScope::All, &mut TrimReport::new(), &mut second)?;
         assert!(second.is_empty(), "two trims in a row");
     }
@@ -679,10 +679,10 @@ fn the_chunks_of_a_failed_lot_are_taken_by_the_next() -> Outcome {
     world.set_trim_requested(false);
     let given = i64::try_from(world.take_trimmed_by_nodes())?;
     assert!(given > 0);
-    let mut gone = GivenUp::default();
+    let mut gone = RoomToFree::default();
     world.take_released(&mut gone);
     assert!(allocation_counter::measure(|| drop(gone)).bytes_current <= -given);
-    let mut again = GivenUp::default();
+    let mut again = RoomToFree::default();
     let calm = allocation_counter::measure(|| world.take_released(&mut again));
     assert_eq!(calm.count_total, 0);
     assert!(again.is_empty());
@@ -754,7 +754,7 @@ fn the_count_of_the_nodes_serves_one_trim() -> Outcome {
     world.trim_after_store_nodes(
         TrimScope::All,
         &mut TrimReport::new(),
-        &mut GivenUp::default(),
+        &mut RoomToFree::default(),
     )?;
     // Rows made then destroyed again: new chunks emptied past the reserve.
     emptied::empty_after_rows(world, &mut |world, at| {
@@ -767,7 +767,7 @@ fn the_count_of_the_nodes_serves_one_trim() -> Outcome {
     world.trim_after_store_nodes(
         TrimScope::All,
         &mut TrimReport::new(),
-        &mut GivenUp::default(),
+        &mut RoomToFree::default(),
     )?;
     assert!(
         trim_store_walks(world) > before,

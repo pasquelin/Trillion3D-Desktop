@@ -7,8 +7,8 @@
 //! task wrote them: nothing to sort nor to merge (a block written out of the order of its rows
 //! is sorted alone, on its rows).
 
-use crate::given_up::GivenUp;
 use crate::held::held_by;
+use crate::room_to_free::RoomToFree;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use atomic_refcell::{AtomicRefCell, AtomicRefMut};
@@ -295,7 +295,7 @@ impl LaneLog {
     /// commands, and that of the lists of the queues filled past a place per queue made; the
     /// list of the queues of commands stays. Returns the bytes given back: what it held before
     /// less what it holds after, never what it keeps.
-    fn trim(&mut self, gone: &mut GivenUp) -> u64 {
+    fn trim(&mut self, gone: &mut RoomToFree) -> u64 {
         let before = self.held();
         gone.empty(&mut self.records);
         gone.empty(&mut self.items);
@@ -789,7 +789,7 @@ impl DeferredCells {
 
     /// Gives back the room of the lanes of the writers that wait for nothing (`World::trim`,
     /// in the service batch); returns the bytes given back.
-    pub(crate) fn trim(&self, gone: &mut GivenUp) -> u64 {
+    pub(crate) fn trim(&self, gone: &mut RoomToFree) -> u64 {
         let Ok(table) = self.writers.try_borrow() else {
             return 0;
         };
