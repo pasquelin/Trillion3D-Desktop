@@ -863,7 +863,8 @@ fn give_waiting(
 /// unknown field inside a value goes back into it without them: they stay to the field.
 fn leave_to_unknown(comments: &mut Vec<CommentRecord>, from: usize, unknown: &[UnknownRecord]) {
     let in_file = |comment: &CommentRecord| comment.start != NONE;
-    if unknown.is_empty() || !comments.iter().skip(from).any(in_file) {
+    let given = comments.get(from..).unwrap_or_default();
+    if unknown.is_empty() || !given.iter().any(in_file) {
         return;
     }
     let spans = unknown.iter().filter(|field| field.path.is_empty());
@@ -873,14 +874,14 @@ fn leave_to_unknown(comments: &mut Vec<CommentRecord>, from: usize, unknown: &[U
     });
     let mut spans: Vec<(u32, u32)> = spans.collect();
     spans.sort_unstable();
-    let mut rank = 0;
-    comments.retain(|comment| {
-        rank += 1;
+    // The comments of the components before are not read again.
+    let held = comments.extract_if(from.., |comment| {
         // The last text that starts up to the comment: none lies in another.
         let after = spans.partition_point(|&(start, _)| start <= comment.start);
-        let held = after.checked_sub(1).and_then(|at| spans.get(at));
-        rank <= from || !in_file(comment) || held.is_none_or(|&(_, end)| comment.start >= end)
+        let text = after.checked_sub(1).and_then(|at| spans.get(at));
+        in_file(comment) && text.is_some_and(|&(_, end)| comment.start < end)
     });
+    held.for_each(drop);
 }
 
 /// The comments of the block `node` of a tree, in the order the direct reading gives them:
@@ -899,27 +900,9 @@ fn tree_comments(
     for child in values.children(node) {
         // The key of the field, stored once a comment comes.
         let mut place = None;
-        nodes.clear();
-        nodes.push(child);
-        while let Some(id) = nodes.pop() {
+        values.each_opened(child, nodes, &mut |id| {
             node_comments(values, id, Some(child), &mut place, comments, texts);
-            // A table a header line or a dotted key opened, a list of `[[…]]` tables.
-            let opened = values.node(id).is_some_and(|found| match found.kind {
-                NodeKind::Table => {
-                    found.flags & flag::INLINE == 0 || found.flags & flag::DOTTED != 0
-                }
-                NodeKind::List => found.flags & flag::TABLE_ARRAY != 0,
-                _ => false,
-            });
-            if opened {
-                // In the order of the table: pushed, then turned.
-                let from = nodes.len();
-                nodes.extend(values.children(id));
-                if let Some(added) = nodes.get_mut(from..) {
-                    added.reverse();
-                }
-            }
-        }
+        });
     }
 }
 
@@ -1711,8 +1694,8 @@ impl RecordReader {
     /// comments outside a value before it stay in `waiting`), or `None` when the block needs the
     /// tree. The comments go where the tree of values puts them: one at the end of a line to its
     /// field, inside a value to the field being read, on the lines before it when another follows
-    /// the value; one on its own line, inside a value or
-    /// not, to the next field; inside the last value, to its field.
+    /// the value; one on its own line, inside a value or not, to the next field; inside the last
+    /// value, to its field.
     fn direct(
         &mut self,
         text: &str,

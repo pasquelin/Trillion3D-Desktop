@@ -5337,7 +5337,8 @@ fn an_unreadable_object_of_a_block_of_several_keeps_its_comments() -> Outcome {
 }
 
 /// What a person writes with the forms of TOML 1.1, the line breaks of Windows or no last line
-/// break: every comment is written once, and a second writing changes nothing.
+/// break: every comment is written once, and a second writing changes nothing. Fault seen failing:
+/// the comments of a dotted key of the object itself were lost.
 #[test]
 fn every_comment_is_kept_whatever_the_form_of_the_file() -> Outcome {
     let types = types()?;
@@ -5348,6 +5349,7 @@ fn every_comment_is_kept_whatever_the_form_of_the_file() -> Outcome {
         "\n[object.\"far.module@1\"]\n",
         "\n[object.\"far.module@1\"]\nk = 1\n\n[object.\"far.module@1\".sub]\n",
         "\n[object.\"test.lined_crate@1\"]\n",
+        "\n[object.\"test.crate@2\"]\nmore = [1, # more\n2]\n\n[object.\"test.lined_crate@1\"]\n",
     ];
     let values = [
         "tags = [\"a\", # C1\n# C2\n\"b\", # C3\n] # C4\n",
@@ -5359,6 +5361,14 @@ fn every_comment_is_kept_whatever_the_form_of_the_file() -> Outcome {
         "deep = [[1], # C1\n# C2\n[\n# C3\n[\"object\"]]\n] # C4\n",
         "deep = \"\"\"\n[[object]]\n# no\n\"\"\" # C1\n# C2\nlast = '''\n[[ 'object' ]]''' # C3\n# C4\n",
         "# C1\n# C2\ndeep = [\n[[\"object\"]]\n# C3\n]\n\n# C4",
+        // Two fields side by side, each with its comments.
+        "tags = [\"a\", # C1\n# C2\n]\ndeep = [1, # C3\n2] # C4\n",
+        "deep = [1, # C1\n# C2\n2]\ntags = [\"a\", # C3\n] # C4\n",
+        "deep = [1 # C1\n, 2 # C2\n # C3\n] # C4\n",
+        // A dotted key, its table then written on one line.
+        "lining.deep = [1, # C1\n# C2\n2, # C3\n] # C4\n",
+        "deep.a = [1, # C1\n# C2\n 2 # C3\n] # C4\n",
+        "deep.a = [1, # C1\n 2]\n# C2\ndeep.b = [\n# C3\n 2]\n# C4\n",
     ];
     let afters = [
         "",

@@ -285,6 +285,34 @@ impl ValueTree {
         &self.build.pending
     }
 
+    /// Gives `visit` the node `id`, then, in the order of the file, each node of the tables a header
+    /// line or a dotted key opened under it: those whose comments lie outside any value, and go to
+    /// `id` once it is written as one value. `nodes`: the buffer of the walk.
+    pub(crate) fn each_opened(&self, id: u32, nodes: &mut Vec<u32>, visit: &mut dyn FnMut(u32)) {
+        nodes.clear();
+        let mut next = Some(id);
+        while let Some(id) = next {
+            visit(id);
+            // A table a header line or a dotted key opened, a list of `[[…]]` tables.
+            let opened = self.node(id).is_some_and(|found| match found.kind {
+                NodeKind::Table => {
+                    found.flags & flag::INLINE == 0 || found.flags & flag::DOTTED != 0
+                }
+                NodeKind::List => found.flags & flag::TABLE_ARRAY != 0,
+                _ => false,
+            });
+            if opened {
+                // In the order of the table: pushed, then turned.
+                let from = nodes.len();
+                nodes.extend(self.children(id));
+                if let Some(added) = nodes.get_mut(from..) {
+                    added.reverse();
+                }
+            }
+            next = nodes.pop();
+        }
+    }
+
     /// Where the comment at `index` starts in the file when it came inside a value; `NONE`
     /// otherwise.
     pub(crate) fn inner_start(&self, index: u32) -> u32 {
@@ -927,8 +955,8 @@ impl ValueTree {
     /// A comment: at the end of a line, to the element of that line — inside a value, the
     /// field being read — when it has none yet; the one after a value takes the place of one
     /// inside it, which goes on the lines before the field. On its own line, or the second inside
-    /// a value, to the next node, on the lines before it; but one inside the last value of a table stays
-    /// to the field of that value (`end_table`).
+    /// a value, to the next node, on the lines before it; but one inside the last value of a
+    /// table stays to the field of that value (`end_table`).
     fn on_comment(&mut self, text: &str, start: usize, own_line: bool) {
         let range = self.store(text);
         let index = to_u32(self.comments.len());
