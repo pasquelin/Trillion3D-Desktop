@@ -27,6 +27,8 @@ use super::channel::SlotChannels;
 use super::node::PublishCursor;
 use super::record::TransformRecord;
 use super::settings_copy::SlotSettings;
+use t3dd_tasks::TaskContext;
+
 use crate::clock::{RealAnchor, SimClock};
 use crate::ring::SlotStep;
 
@@ -542,14 +544,21 @@ impl<T> LaneFamily<T> {
         self.by_hand = None;
     }
 
-    /// Empties every lane and gives back its capacity above what `share` keeps; returns the
-    /// bytes given back. On a free slot, whose values no stage reads any more, at the trim of
+    /// Empties every lane and gives back its capacity above what `share` keeps, its buffer left
+    /// whole in `gone` and one of what it keeps made in its place; returns the bytes given back. On a free slot, whose values no stage reads any more, at the trim of
     /// the lot of service (node S5): the lanes stay, for the next lot. The buffers of a family
     /// go round between the steps and the cases that write them (`exchange`): each lane the
     /// last lot used keeps the share of the largest need among them, so that a lot of the same
     /// shape grows none; a lane that lot did not use held an older lot only, and keeps nothing.
     /// After a trim, every lane keeps the share of the largest room kept.
-    pub(crate) fn release_capacity_keeping(&mut self, share: TrimShare) -> usize {
+    pub(crate) fn release_capacity_keeping(
+        &mut self,
+        share: TrimShare,
+        gone: &mut GoneLanes,
+    ) -> usize
+    where
+        T: Send + 'static,
+    {
         let used = self.used.min(self.lanes.len());
         // Only what the share reads: the need of the last lot, or the room kept; and what a lane
         // out of that lot keeps.
@@ -565,12 +574,15 @@ impl<T> LaneFamily<T> {
             }
         };
         self.restart();
-        let mut given = 0;
+        let mut given = 0_usize;
+        let mut former = Vec::new();
         for (at, lane) in self.lanes.iter_mut().enumerate() {
             let keep = if at < used { kept } else { kept_past };
             lane.recycle();
-            given += lane.release_capacity(keep);
+            let freed = bring_down(lane, keep, &mut former);
+            given = given.saturating_add(usize::try_from(freed).unwrap_or(usize::MAX));
         }
+        gone.add(&mut former);
         given
     }
 }
@@ -1267,8 +1279,8 @@ fn bytes_over<T>(lanes: &[FrameBuffer<T>], room: usize) -> u64 {
 
 /// Puts in place of `lane`, empty, a buffer of `room` when it holds more, the former one left in
 /// `gone`, off the steps: at the trim of the lot of service, the room is the power of two above the
-/// part `frame.pipeline.trim_keep_permille` keeps, so that every lane keeps that part and gives the
-/// rest back. The bytes given back.
+/// part `frame.pipeline.trim_keep_permille` keeps, or that part itself for a lane no reserve brings,
+/// so that every lane keeps that part and gives the rest back. The bytes given back.
 fn bring_down<T>(lane: &mut FrameBuffer<T>, room: usize, gone: &mut Vec<FrameBuffer<T>>) -> u64 {
     if lane.capacity() <= room {
         return 0;
@@ -1279,9 +1291,14 @@ fn bring_down<T>(lane: &mut FrameBuffer<T>, room: usize, gone: &mut Vec<FrameBuf
     bytes_of::<T>(freed)
 }
 
-/// Buffers given up off the steps and off the images, by a trim of the lot of service or by a
-/// consumer whose packages come down, their type erased: freed where they fall, which a worker of
-/// the background does, never the lot the steps wait for, nor the thread of the conductor.
+/// The task of the background that frees buffers given up (`GoneLanes::into_task`).
+pub(crate) type FreeTask = Box<dyn FnOnce(&TaskContext<'_>) + Send>;
+
+/// Buffers given up off the steps and off the images, by a trim of the lot of service, by a
+/// consumer whose packages come down or by one that leaves, their type erased: freed where they
+/// fall. The conductor hands them to a worker of the background, so that neither the lot the steps
+/// wait for nor its own thread frees them; it frees them itself only when the background refuses
+/// the task, and the journal says it.
 #[derive(Default)]
 pub(crate) struct GoneLanes {
     lists: Vec<Box<dyn Any + Send>>,
@@ -1295,8 +1312,22 @@ impl GoneLanes {
         }
     }
 
+    /// Takes `whole`, what holds buffers, as it is.
+    pub(crate) fn add_whole(&mut self, whole: impl Send + 'static) {
+        self.lists.push(Box::new(whole));
+    }
+
+    /// The task of the background that frees them, made here, so that the conductor, which posts it,
+    /// allocates nothing; none for no buffer.
+    pub(crate) fn into_task(self) -> Option<FreeTask> {
+        if self.lists.is_empty() {
+            return None;
+        }
+        Some(Box::new(move |_context| drop(self)))
+    }
+
     /// Whether it holds none.
-    #[inline]
+    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.lists.is_empty()
     }
@@ -1493,8 +1524,8 @@ impl Lanes {
 
     /// Empties every lane and gives back its capacity above what `share` keeps
     /// (`LaneFamily::release_capacity_keeping`); returns the bytes given back.
-    fn release_capacity_keeping(&mut self, share: TrimShare) -> usize {
-        self.family.release_capacity_keeping(share)
+    fn release_capacity_keeping(&mut self, share: TrimShare, gone: &mut GoneLanes) -> usize {
+        self.family.release_capacity_keeping(share, gone)
     }
 }
 
@@ -1870,10 +1901,14 @@ impl SlotPublication {
     }
 
     /// Empties the publication and gives back the capacity of each lane, and of each lane of a
-    /// channel, above what `share` keeps of it; returns the bytes given back. On a free slot, at
-    /// the trim of the lot of service (node S5): its lanes stay.
-    pub(crate) fn release_capacity_keeping(&mut self, share: TrimShare) -> usize {
-        self.release_unreserved_keeping(share, Reserved::default())
+    /// channel, above what `share` keeps of it, the buffers given up left in `gone`; returns the
+    /// bytes given back. On a free slot, at the trim of the lot of service (node S5): its lanes stay.
+    pub(crate) fn release_capacity_keeping(
+        &mut self,
+        share: TrimShare,
+        gone: &mut GoneLanes,
+    ) -> usize {
+        self.release_unreserved_keeping(share, Reserved::default(), gone)
     }
 
     /// `release_capacity_keeping`, but for the families of lanes the reserve of the publication
@@ -1883,6 +1918,7 @@ impl SlotPublication {
         &mut self,
         share: TrimShare,
         reserved: Reserved,
+        gone: &mut GoneLanes,
     ) -> usize {
         let transforms = if self.transforms_taken_by == 0 {
             share
@@ -1891,12 +1927,12 @@ impl SlotPublication {
         };
         let mut given = self
             .channels
-            .release_capacity_keeping(share, reserved.channels);
+            .release_capacity_keeping(share, reserved.channels, gone);
         if !reserved.transforms {
-            given += self.transforms.release_capacity_keeping(transforms);
+            given += self.transforms.release_capacity_keeping(transforms, gone);
         }
         if !reserved.sets {
-            given += self.sets.release_capacity_keeping(share);
+            given += self.sets.release_capacity_keeping(share, gone);
         }
         self.restart(false);
         given
@@ -2002,7 +2038,7 @@ mod tests {
         for value in 0..16_u32 {
             lane.push(value);
         }
-        assert!(publication.release_capacity_keeping(OF_WHOLE_NEED) > 0);
+        assert!(publication.release_capacity_keeping(OF_WHOLE_NEED, &mut GoneLanes::default()) > 0);
         let Some(lane) = publication.channels_mut().lane_mut(bones) else {
             panic!("the lane stays");
         };
@@ -2010,12 +2046,20 @@ mod tests {
         assert!(lane.capacity() < peak, "the room of the peak goes back");
         assert!(lane.capacity() >= 16, "the need of the last lot stays");
         // Its need is now nothing: a trim at 0 thousandths gives everything back.
-        assert!(publication.release_capacity_keeping(TrimShare::OfNeed { keep_permille: 0 }) > 0);
+        assert!(
+            publication.release_capacity_keeping(
+                TrimShare::OfNeed { keep_permille: 0 },
+                &mut GoneLanes::default()
+            ) > 0
+        );
         let Some(lane) = publication.channels_mut().lane_mut(bones) else {
             panic!("the lane stays");
         };
         assert_eq!(lane.capacity(), 0);
-        assert_eq!(publication.release_capacity_keeping(OF_WHOLE_NEED), 0);
+        assert_eq!(
+            publication.release_capacity_keeping(OF_WHOLE_NEED, &mut GoneLanes::default()),
+            0
+        );
     }
 
     /// A lot of `lanes`: one step per count of `records`, each written in `case` then exchanged
@@ -2044,7 +2088,10 @@ mod tests {
             placements: true,
             channels: super::super::ChannelRanks::new(),
         });
-        publication.release_capacity_keeping(TrimShare::OfNeed { keep_permille: 500 });
+        publication.release_capacity_keeping(
+            TrimShare::OfNeed { keep_permille: 500 },
+            &mut GoneLanes::default(),
+        );
         let room = publication
             .transforms
             .family
@@ -2069,7 +2116,7 @@ mod tests {
             .map(FrameBuffer::capacity)
             .sum();
         assert!(past >= 7 * 100);
-        let given = lanes.release_capacity_keeping(OF_WHOLE_NEED);
+        let given = lanes.release_capacity_keeping(OF_WHOLE_NEED, &mut GoneLanes::default());
         assert!(given >= past * size_of::<TransformRecord>(), "{given}");
         assert!(
             lanes.family.lanes[2..]
@@ -2094,7 +2141,7 @@ mod tests {
         for _ in 0..3 {
             lot_of(&mut lanes, &mut case, &shape);
         }
-        lanes.release_capacity_keeping(OF_WHOLE_NEED);
+        lanes.release_capacity_keeping(OF_WHOLE_NEED, &mut GoneLanes::default());
         let counted = t3dd_base::test_support::allocations_of!(|| {
             for _ in 0..3 {
                 lot_of(&mut lanes, &mut case, &shape);
@@ -2295,6 +2342,7 @@ mod tests {
                     sets: false,
                     channels: false,
                 },
+                &mut GoneLanes::default(),
             );
             kept = KeptLanes::join(kept, transforms);
         }
@@ -2333,6 +2381,7 @@ mod tests {
                 sets: false,
                 channels: false,
             },
+            &mut GoneLanes::default(),
         );
         assert_eq!(
             transforms,
@@ -2352,6 +2401,7 @@ mod tests {
                 sets: false,
                 channels: false,
             },
+            &mut GoneLanes::default(),
         );
         assert_eq!(transforms, Some(KeptLanes { width: 0, need: 0 }));
         reserve.lower_marks(KeptLanes { width: 0, need: 0 });
@@ -2375,6 +2425,7 @@ mod tests {
                 sets: false,
                 channels: false,
             },
+            &mut GoneLanes::default(),
         );
         assert!(
             transforms.is_some_and(|kept| kept.width == usize::MAX),

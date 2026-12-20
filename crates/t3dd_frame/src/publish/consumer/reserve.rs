@@ -624,6 +624,18 @@ impl ConsumerReserve {
         }
     }
 
+    /// Moves every package and every lane it holds into `gone`, as its consumer leaves: what it
+    /// held at the largest step it ever took would otherwise be freed by the thread that drops the
+    /// consumer. It gives nothing after. Off the image.
+    pub(crate) fn let_go(&mut self, gone: &mut GoneLanes) {
+        gone.add_whole((
+            core::mem::take(&mut self.empty),
+            core::mem::take(&mut self.held),
+            core::mem::take(&mut self.placements),
+            core::mem::take(&mut self.stocks),
+        ));
+    }
+
     /// Moves the buffers its growths gave up into `gone`: freed where they fall.
     pub(crate) fn take_gone(&mut self, gone: &mut GoneLanes) {
         gone.add(&mut self.placements.gone);
@@ -1131,6 +1143,24 @@ mod tests {
             reserve.keep_tracks(&|track| Some(track) == lives);
             assert!(!reserve.reshape_now(), "once");
         }
+    }
+
+    /// A consumer that leaves leaves the whole memory of its reserve, not freed, to the worker
+    /// that takes it.
+    #[test]
+    fn a_reserve_let_go_holds_nothing_and_frees_nothing() {
+        let Some(one) = NonZeroU32::new(1) else {
+            panic!("counts");
+        };
+        let mut reserve = ConsumerReserve::new(&scene_wants(), one, one)
+            .unwrap_or_else(|error| panic!("{error}"));
+        reserve.grow(0, 16, 1);
+        take_and_grow(&mut reserve, TrackId::MAIN, peak_of(16));
+        assert!(reserve.bytes() > 0);
+        let mut gone = GoneLanes::default();
+        reserve.let_go(&mut gone);
+        assert_eq!(reserve.bytes(), 0);
+        assert!(!gone.is_empty());
     }
 
     /// The buffers a reserve gives up as it comes down are not freed there, on the thread of the

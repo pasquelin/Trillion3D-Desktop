@@ -63,7 +63,7 @@ use crate::idle::{
     wakes_with_images,
 };
 use crate::pacing::{PacingMarker, PacingMarkers, PresentationClock};
-use crate::publish::{ConsumerTracks, GoneLanes, PublishCursor};
+use crate::publish::{ConsumerTracks, FreeTask, GoneLanes, PublishCursor};
 use crate::ring::{FrameRing, FrameSlot, RingOrder, SkippedRun};
 use crate::service::{BornTrack, ServiceGraph, ServiceHook};
 use crate::settings::{
@@ -1331,15 +1331,17 @@ fn steps_room(tracks: &TrackTable) -> usize {
 /// Takes the consumer at `at` out of `input` (`ConsumerHall::take_out`), says why when `end`
 /// names it (`frame.consumer_removed` `{output, consumer, generation, cause}`; none for a
 /// consumer never said added), and lets it fall here, on the conductor's thread, waiting for
-/// nothing. Off the image.
+/// nothing; the memory of its reserve is left in `gone`, for a worker of the background. Off the
+/// image.
 fn take_out_consumer(
     hall: &mut ConsumerHall,
     board: &OutputBoard,
     input: &mut ImageInput,
     at: usize,
     end: Option<ConsumerEnd>,
+    gone: &mut GoneLanes,
 ) {
-    let Some(entry) = hall.take_out(board.consumers(), input, at) else {
+    let Some(entry) = hall.take_out(board.consumers(), input, at, gone) else {
         return;
     };
     let Some(end) = end else {
@@ -1493,21 +1495,27 @@ fn fail_wait_after(first: NanoDuration, most: NanoDuration, failures: u32) -> Na
 ///
 /// The background refused the task: `what` fell here.
 fn drop_apart(scheduler: &Scheduler, what: impl Send + 'static) -> Result<(), TaskError> {
+    post_apart(scheduler, Box::new(move |_context| drop(what)))
+}
+
+/// Posts `body`, made already, to the background. Nothing allocated.
+///
+/// # Errors
+///
+/// The background refused the task: what `body` held fell here.
+fn post_apart(scheduler: &Scheduler, body: FreeTask) -> Result<(), TaskError> {
     scheduler
-        .spawn_boxed(
-            Band::Service,
-            TaskTraits::default(),
-            Box::new(move |_context| drop(what)),
-        )
+        .spawn_boxed(Band::Service, TaskTraits::default(), body)
         .map(drop)
 }
 
-/// Lets the buffers `gone` fall apart (`drop_apart`); one test when there are none.
-fn free_lanes_apart(scheduler: &Scheduler, gone: GoneLanes) {
-    if gone.is_empty() {
+/// Posts the task `gone` that frees buffers given up (`GoneLanes::into_task`); one test when there
+/// is none.
+fn free_lanes_apart(scheduler: &Scheduler, gone: Option<FreeTask>) {
+    let Some(body) = gone else {
         return;
-    }
-    if let Err(refused) = drop_apart(scheduler, gone) {
+    };
+    if let Err(refused) = post_apart(scheduler, body) {
         // Said, never hidden.
         t3dd_journal::journal!(
             warn,
@@ -3701,6 +3709,7 @@ impl FrameConductor {
                             input,
                             at,
                             Some(ConsumerEnd::LeaseDropped),
+                            &mut gone,
                         );
                     } else {
                         at += 1;
@@ -3740,14 +3749,14 @@ impl FrameConductor {
                 input.late.grow(room(over));
             }
         }
-        free_lanes_apart(scheduler, gone);
         let waiting = core::mem::take(&mut self.consumer_hall.waiting);
         for (case, request) in waiting
             .into_iter()
             .chain(core::iter::from_fn(|| desk.desk.next()))
         {
-            self.apply_consumer_request(case, request, steps);
+            self.apply_consumer_request(case, request, steps, &mut gone);
         }
+        free_lanes_apart(scheduler, gone.into_task());
     }
 
     /// Applies one request of inscription (`apply_consumer_news`): dropped when its lease
@@ -3756,7 +3765,13 @@ impl FrameConductor {
     /// `ConsumerHall::inscribe`. Inscribed, each track it follows that published opens a run of
     /// publications for it with a complete one at its next lot (amendment 55 point 7), and
     /// `frame.consumer_added` says it. Off the steady state.
-    fn apply_consumer_request(&mut self, case: u16, request: ConsumerRequest, steps: usize) {
+    fn apply_consumer_request(
+        &mut self,
+        case: u16,
+        request: ConsumerRequest,
+        steps: usize,
+        gone: &mut GoneLanes,
+    ) {
         let board = self.board.clone();
         let desk = board.consumers();
         if desk.desk.cancelled_given_back(case) {
@@ -3794,7 +3809,7 @@ impl FrameConductor {
                         .and_then(|stage| image_input(&mut stage.carrier))
                         && let Some(at) = input.consumers.len().checked_sub(1)
                     {
-                        take_out_consumer(&mut self.consumer_hall, &board, input, at, None);
+                        take_out_consumer(&mut self.consumer_hall, &board, input, at, None, gone);
                     }
                     return;
                 }
@@ -3932,7 +3947,8 @@ impl FrameConductor {
                 self.drop_a_spare();
             }
             self.drop_a_spare();
-            // Its consumers leave with it, each said, and fall here.
+            // Its consumers leave with it, each said, and fall here, but the memory of their reserves.
+            let mut gone = GoneLanes::default();
             while !input.consumers.is_empty() {
                 let last = input.consumers.len() - 1;
                 take_out_consumer(
@@ -3941,8 +3957,10 @@ impl FrameConductor {
                     input,
                     last,
                     Some(ConsumerEnd::StageRemoved),
+                    &mut gone,
                 );
             }
+            free_lanes_apart(scheduler, gone.into_task());
         }
         drop(carrier);
         self.copies_removed(name);
@@ -5630,7 +5648,7 @@ impl FrameConductor {
         // The waits after a failure, as the copies of its world say them: read only then.
         let fail_retry = failed.then(|| fail_retry_of(&lot.world));
         let progress = lot.service.progress;
-        free_lanes_apart(scheduler, core::mem::take(&mut lot.service.gone));
+        free_lanes_apart(scheduler, lot.service.gone.take());
         let mut bundle = lot.service.bundle.take();
         let step_graph = lot.service.next_step_graph.take();
         let graph = lot.service.next_service_graph.take();

@@ -984,18 +984,21 @@ impl ConsumerHall {
     }
 
     /// Takes the consumer at `at` out of `input`: its place given back on `desk`, its claim
-    /// forgotten, and its key when no other consumer holds it. The entry, which the conductor
-    /// drops on its thread once it said the removal. Off the image; the order of the others kept.
+    /// forgotten, and its key when no other consumer holds it. The memory of its reserve moves into
+    /// `gone`, freed apart. The entry, which the conductor drops on its thread once it said the
+    /// removal. Off the image; the order of the others kept.
     pub(crate) fn take_out(
         &mut self,
         desk: &ConsumerDesk,
         input: &mut super::lot::ImageInput,
         at: usize,
+        gone: &mut GoneLanes,
     ) -> Option<ConsumerEntry> {
         if at >= input.consumers.len() {
             return None;
         }
-        let entry = input.consumers.remove(at);
+        let mut entry = input.consumers.remove(at);
+        entry.consumer.reserve().let_go(gone);
         desk.give_place_back(entry.place);
         if let Some(claim) = self
             .claims
@@ -1151,7 +1154,7 @@ mod tests {
     use super::*;
     use crate::clock::SimClock;
     use crate::conductor::lot::ImageInput;
-    use crate::publish::ConsumerReserve;
+    use crate::publish::{ConsumerReserve, FamilyShape};
 
     /// A consumer that panics in its call while `panics` is set.
     struct Panicky {
@@ -1197,6 +1200,72 @@ mod tests {
         tau: SimInstant(0),
         fraction: 0.0,
     };
+
+    /// A consumer taken out, its lease dropped or its stage gone, falls on the thread of the
+    /// conductor without the memory of its reserve, which is left to a worker of the background.
+    #[test]
+    fn a_consumer_taken_out_leaves_the_memory_of_its_reserve() {
+        let wants = ConsumerWants {
+            key: ConsumerKey(name_key("scene")),
+            module: ModuleName("consumers_unit"),
+            tracks: ConsumerTracks::All,
+            placements: true,
+            channels: ChannelRanks::new(),
+        };
+        let (Some(images), Some(slots)) = (NonZeroU32::new(4), NonZeroU32::new(1)) else {
+            panic!("a reserve");
+        };
+        let mut reserve =
+            ConsumerReserve::new(&wants, images, slots).unwrap_or_else(|error| panic!("{error}"));
+        reserve.grow(0, 4, 4);
+        let shape = FamilyShape {
+            lanes: 4,
+            kept: 1,
+            room: 4_096,
+            spare: 3,
+        };
+        let _short = reserve.take_empty(TrackId::MAIN, 4, Some(shape));
+        reserve.grow(0, 4, 4);
+        assert!(reserve.bytes() > 0);
+        let mut input = ImageInput::new(
+            OutputId::from_raw(0),
+            PublishedCopies::default(),
+            1,
+            (2, 1, (account(), 0)),
+        );
+        input.consumers.push(ConsumerEntry {
+            consumer: Box::new(Panicky {
+                wants,
+                reserve,
+                panics: Arc::new(AtomicBool::new(false)),
+            }),
+            place: 0,
+            generation: 0,
+            tracks: ConsumerTracks::All,
+            taking: Taking {
+                key: 1,
+                placements: true,
+                channels: ChannelRanks::new(),
+            },
+            images: 0,
+            steps: 0,
+            short_image: false,
+            panic_said: false,
+        });
+        let board = OutputBoard::new(
+            crate::conductor::waiter::WakeHandle::of_current_thread(),
+            t3dd_base::MonotonicClock::start(),
+            1,
+            &crate::settings::OutputBoardSettings::default(),
+        );
+        let mut gone = GoneLanes::default();
+        let taken = ConsumerHall::default().take_out(board.consumers(), &mut input, 0, &mut gone);
+        let Some(mut entry) = taken else {
+            panic!("the consumer taken out");
+        };
+        assert_eq!(entry.consumer.reserve().bytes(), 0, "it falls with nothing");
+        assert!(!gone.is_empty());
+    }
 
     /// A consumer that panicked in its call leaves the packages it was handed in the scratch of
     /// the image: the next image throws them, counted, and never gives them to a reserve.

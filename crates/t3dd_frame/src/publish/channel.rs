@@ -11,7 +11,7 @@ use core::marker::PhantomData;
 use t3dd_alloc::{FrameBuffer, MemoryAccount};
 
 use super::channel_reserve::ChannelReserves;
-use super::lanes::{KeptLanes, LaneFamily, TrimShare};
+use super::lanes::{GoneLanes, KeptLanes, LaneFamily, TrimShare};
 
 /// A channel of publication carrying values of `T`: its rank among the channels declared.
 pub struct PublishChannel<T: Copy + Send + 'static> {
@@ -173,14 +173,20 @@ trait ChannelLane: Any + Send {
     /// Starts both families again, their lanes kept with their capacity.
     fn recycle(&mut self);
     /// Empties every lane and gives back its capacity above what `share` keeps of it, but for the
-    /// families a reserve brings when `reserved`; returns the bytes given back. Off the frame.
-    fn release_capacity_keeping(&mut self, share: TrimShare, reserved: bool) -> usize;
+    /// families a reserve brings when `reserved`; returns the bytes given back, the buffers given up
+    /// left in `gone`. Off the frame.
+    fn release_capacity_keeping(
+        &mut self,
+        share: TrimShare,
+        reserved: bool,
+        gone: &mut GoneLanes,
+    ) -> usize;
     /// Reads what `share` keeps of the need of the last lot of each family a reserve brings, for
     /// the trim of that reserve. Off the frame.
     fn measure(&mut self, share: TrimShare);
     /// `release_capacity_keeping` of every family, for a slot whose lot is not measured: what the
     /// room of the families a reserve brings kept is read for the trim of that reserve.
-    fn release_measured_by_room(&mut self, share: TrimShare) -> usize;
+    fn release_measured_by_room(&mut self, share: TrimShare, gone: &mut GoneLanes) -> usize;
     /// Takes the place in a slot of `before`, the lanes a consumer took (`LaneFamily::stand_for`).
     fn stand_for(&mut self, before: &dyn ChannelLane);
     /// The bytes its room holds.
@@ -206,11 +212,16 @@ impl<T: Send + 'static> ChannelLane for ChannelFamilies<T> {
         self.blocks.restart();
     }
 
-    fn release_capacity_keeping(&mut self, share: TrimShare, reserved: bool) -> usize {
+    fn release_capacity_keeping(
+        &mut self,
+        share: TrimShare,
+        reserved: bool,
+        gone: &mut GoneLanes,
+    ) -> usize {
         let mut given = 0;
         for family in [&mut self.head, &mut self.blocks] {
             if !(reserved && family.reserved()) {
-                given += family.release_capacity_keeping(share);
+                given += family.release_capacity_keeping(share, gone);
             }
         }
         given
@@ -225,11 +236,11 @@ impl<T: Send + 'static> ChannelLane for ChannelFamilies<T> {
         self.measured = (needed(&mut self.head), needed(&mut self.blocks));
     }
 
-    fn release_measured_by_room(&mut self, share: TrimShare) -> usize {
+    fn release_measured_by_room(&mut self, share: TrimShare, gone: &mut GoneLanes) -> usize {
         let mut given = 0;
         let mut kept = |family: &mut LaneFamily<T>| {
             let had = family.has_lanes();
-            given += family.release_capacity_keeping(share);
+            given += family.release_capacity_keeping(share, gone);
             family.kept_room(had, share).filter(|_| family.reserved())
         };
         self.measured = (kept(&mut self.head), kept(&mut self.blocks));
@@ -568,9 +579,14 @@ impl SlotChannels {
 
     /// Empties every lane and gives back its capacity above what `share` keeps of it, but for
     /// those the reserve of their channel brings when `reserved`, whose need is read for its trim
-    /// (`ChannelReserve::trim`); returns the bytes given back. On a free slot, at the trim of the
+    /// (`ChannelReserve::trim`); returns the bytes given back, the buffers given up left in `gone`. On a free slot, at the trim of the
     /// lot of service (node S5): the lanes stay, with the room of their index, for the next lot.
-    pub(crate) fn release_capacity_keeping(&mut self, share: TrimShare, reserved: bool) -> usize {
+    pub(crate) fn release_capacity_keeping(
+        &mut self,
+        share: TrimShare,
+        reserved: bool,
+        gone: &mut GoneLanes,
+    ) -> usize {
         self.closed = 0;
         let mut given = 0;
         for kept in self.lanes.iter_mut().flatten() {
@@ -588,8 +604,10 @@ impl SlotChannels {
             kept.lent_to = 0;
             given += match (reserved, share) {
                 // A lot not measured: the room of the lanes stands for their need.
-                (false, TrimShare::OfRoom { .. }) => kept.values.release_measured_by_room(share),
-                _ => kept.values.release_capacity_keeping(share, reserved),
+                (false, TrimShare::OfRoom { .. }) => {
+                    kept.values.release_measured_by_room(share, gone)
+                }
+                _ => kept.values.release_capacity_keeping(share, reserved, gone),
             };
         }
         given

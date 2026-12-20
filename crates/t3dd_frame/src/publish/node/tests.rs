@@ -22,7 +22,9 @@ use t3dd_tasks::{GraphSlot, PlanInput, RunInput, RunOutcome, VersionBase};
 
 use super::{Publication, PublishCursor, PublishFeed, PublishNode, PublishReserves};
 use crate::conductor::TrackLot;
-use crate::publish::{CpuInterpolated, DISPLAY_SET_TYPES, LatePresented, TransformRecord, flags};
+use crate::publish::{
+    CpuInterpolated, DISPLAY_SET_TYPES, GoneLanes, LatePresented, TransformRecord, flags,
+};
 use crate::ring::FrameSlot;
 use crate::settings::FramePublishSettings;
 use crate::step::tests::settings::TrialSettings;
@@ -1584,12 +1586,16 @@ fn a_trim_of_slots_never_written_keeps_the_share_asked() {
     reserves.transforms.note_step(1, 1_000, account);
     let _made = reserves.transforms.fill(STEPS - 1);
     for (keep_permille, room) in [(1_000, 1_024), (500, 512), (500, 512), (0, 0)] {
-        let (_, transforms, sets) = slots[0].trim_measured(keep_permille, reserves.reserved());
+        let (_, transforms, sets) = slots[0].trim_measured(
+            keep_permille,
+            reserves.reserved(),
+            &mut GoneLanes::default(),
+        );
         assert!(transforms.is_none(), "nothing measured");
         let _bytes = reserves.trim((transforms, sets), (keep_permille, false), &mut slots, None);
         assert_eq!(reserves.transforms.room(), room, "at {keep_permille}");
     }
-    drop(reserves.take_gone());
+    reserves.take_gone(&mut GoneLanes::default());
     assert_eq!(account.stats().reserved_bytes, 0, "everything given back");
 }
 
@@ -1615,7 +1621,7 @@ fn a_trim_after_a_peak_frees_nothing_itself() {
     assert_eq!(reserves.transforms.room(), 8);
     assert!(bytes.freed > bytes.made);
     assert!(account.stats().reserved_bytes >= peak, "freed in the trim");
-    drop(reserves.take_gone());
+    reserves.take_gone(&mut GoneLanes::default());
     assert!(account.stats().reserved_bytes * 10 < peak, "freed apart");
 }
 
@@ -1678,7 +1684,8 @@ fn a_slot_out_keeps_its_part_when_a_stage_is_added_before_a_trim() {
         assert_eq!(lent.len(), 3, "every slot but the one out");
         let mut kept = None;
         for slot in &mut lent {
-            let (_, transforms, _) = slot.trim_measured(1_000, reserves.reserved());
+            let (_, transforms, _) =
+                slot.trim_measured(1_000, reserves.reserved(), &mut GoneLanes::default());
             kept = crate::publish::KeptLanes::join(kept, transforms);
         }
         let _bytes = reserves.trim((kept, None), (1_000, false), &mut lent, None);
@@ -1839,7 +1846,8 @@ fn a_stage_added_again_after_a_trim_has_its_spares_made_with_it() {
         ring.lend_free(&mut lent, &mut reserves);
         let mut kept = None;
         for slot in &mut lent {
-            let (_, transforms, _) = slot.trim_measured(1_000, reserves.reserved());
+            let (_, transforms, _) =
+                slot.trim_measured(1_000, reserves.reserved(), &mut GoneLanes::default());
             kept = crate::publish::KeptLanes::join(kept, transforms);
         }
         let _bytes = reserves.trim((kept, None), (1_000, false), &mut lent, None);

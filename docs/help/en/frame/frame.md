@@ -594,8 +594,9 @@ the modules that stopped before its end, taken again at the next lot of service,
 publication gone (below), which trims what the publication keeps and nothing of the world. The
 command `memory.trim` will ask it too, once it is written. A trim never runs in a
 step or an image, and never on the thread of the loop: everything below runs on a worker. The steps
-of the track wait for its lot of service. After a peak, that lot only sets the large buffers aside: a
-background worker frees them, so that no step waits for the system to take them back.
+of the track wait for its lot of service. That lot only sets the buffers of the publication aside: a
+background worker frees them, so that no step waits for the system to take them back. The stores and
+the world are still freed in the lot itself, when the trim asks them.
 
 - **The stores of its world.** A graph of service compiled for the world of the track
   (`ServiceTemplate::for_world`, as the graphs of the modules are) holds one node per store of

@@ -292,6 +292,14 @@ pub(crate) struct PublishReserves {
 }
 
 impl PublishReserves {
+    /// Marks the reserve of the placements as a step of one lane of `records` records does, and
+    /// makes its spares.
+    #[cfg(test)]
+    pub(crate) fn mark_placements(&mut self, records: usize, account: MemoryAccount) {
+        self.transforms.note_step(1, records, account);
+        let _made = self.transforms.fill(1);
+    }
+
     /// The families a step marked, which the trim brings (`FrameSlot::trim_measured`).
     #[inline]
     pub(crate) fn reserved(&self) -> Reserved {
@@ -415,13 +423,12 @@ impl PublishReserves {
         bytes
     }
 
-    /// The buffers its trims gave up, whose room the bytes of `trim` count: freed where they fall.
-    pub(crate) fn take_gone(&mut self) -> GoneLanes {
-        let mut gone = GoneLanes::default();
-        self.transforms.take_gone(&mut gone);
-        self.sets.take_gone(&mut gone);
-        self.channels.take_gone(&mut gone);
-        gone
+    /// Moves the buffers its trims gave up, whose room the bytes of `trim` count, into `gone`:
+    /// freed where they fall.
+    pub(crate) fn take_gone(&mut self, gone: &mut GoneLanes) {
+        self.transforms.take_gone(gone);
+        self.sets.take_gone(gone);
+        self.channels.take_gone(gone);
     }
 }
 
