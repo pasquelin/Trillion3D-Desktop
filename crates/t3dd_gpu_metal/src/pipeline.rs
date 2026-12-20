@@ -62,10 +62,21 @@ const DEPTH_WRITES: usize = 2;
 /// counts them with the pipelines: it is opened with this room more than `gpu.objects.max_pipelines`.
 pub(crate) const DEPTH_STATES: usize = COMPARISONS * DEPTH_WRITES;
 
-/// The rank of the state of depth of `op` and `write`: the rank of `op` in the order of
-/// [`CompareOp`], one of the [`COMPARISONS`], then whether it writes.
-fn depth_rank(op: CompareOp, write: bool) -> usize {
-    op as usize * DEPTH_WRITES + usize::from(write)
+/// The rank of the state of depth of `op` and `write`: the place of `op` among the
+/// [`COMPARISONS`], written case by case, so that it never follows the order [`CompareOp`] is
+/// declared in, then whether it writes.
+const fn depth_rank(op: CompareOp, write: bool) -> usize {
+    let place = match op {
+        CompareOp::Never => 0,
+        CompareOp::Less => 1,
+        CompareOp::Equal => 2,
+        CompareOp::LessEqual => 3,
+        CompareOp::Greater => 4,
+        CompareOp::NotEqual => 5,
+        CompareOp::GreaterEqual => 6,
+        CompareOp::Always => 7,
+    };
+    place * DEPTH_WRITES + write as usize
 }
 
 /// The states of depth of a device: made at the first pipeline that asks one, then shared by every
@@ -351,6 +362,37 @@ impl MetalDevice {
             }
             PipelineKind::Mesh { .. } => Err(blocked("mesh_pipeline")),
             PipelineKind::Tile { .. } => Err(blocked("tile_pipeline")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `each_comparison_has_its_own_rank` (spec `331-carte-graphique-metal-dessin-et-calcul`
+    /// point 5): the rank of each comparison, written or not, is fixed, and the sixteen ranks fill
+    /// the table of the states of depth, each once. Fault seen failing: the rank taken from the
+    /// order [`CompareOp`] is declared in (`op as usize`), two of its cases swapped.
+    #[test]
+    fn each_comparison_has_its_own_rank() {
+        let ranks = [
+            (CompareOp::Never, [0, 1]),
+            (CompareOp::Less, [2, 3]),
+            (CompareOp::Equal, [4, 5]),
+            (CompareOp::LessEqual, [6, 7]),
+            (CompareOp::Greater, [8, 9]),
+            (CompareOp::NotEqual, [10, 11]),
+            (CompareOp::GreaterEqual, [12, 13]),
+            (CompareOp::Always, [14, 15]),
+        ];
+        assert_eq!(ranks.len() * DEPTH_WRITES, DEPTH_STATES);
+        for (op, expected) in ranks {
+            assert_eq!(
+                [false, true].map(|write| depth_rank(op, write)),
+                expected,
+                "{op:?}"
+            );
         }
     }
 }
