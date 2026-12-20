@@ -1077,7 +1077,7 @@ fn batch_name_of(token: u128, number: u64) -> String {
 /// (`.<file>.<batch>.t3dd-writing`): the one writing of that name, which
 /// `TEMPORARY_NAME_EXTRA_BYTES` measures. Any other file a command writes aside takes this form
 /// too: the next write of `file` then removes what a cut left of it. `batch` holds no dot: it is
-/// what parts the temporaries of `a` from those of `a.b` ([`batch_of_temporary`]).
+/// what parts the temporaries of `a` from those of `a.b` (`batch_of_temporary`).
 pub fn temporary_name(file: &str, batch: &str) -> String {
     format!(".{file}.{batch}.{TEMP_SUFFIX}")
 }
