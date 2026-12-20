@@ -41,6 +41,8 @@ pub(crate) enum Probe {
     DatedChangePop,
     /// A take of the lock of the overflow of the outbound queue to put an answer there.
     OverflowLock,
+    /// A sync of the entries of a folder of the disk.
+    FolderSync,
 }
 
 t3dd_base::define_choice_table!(pub(crate) Probe {
@@ -60,7 +62,8 @@ t3dd_base::define_choice_table!(pub(crate) Probe {
     RoomVisit,
     RoomWordRead,
     DatedChangePop,
-    OverflowLock
+    OverflowLock,
+    FolderSync
 });
 
 /// The number of probes.

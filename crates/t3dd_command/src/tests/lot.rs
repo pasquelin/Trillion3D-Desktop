@@ -2238,6 +2238,63 @@ fn write_resumed_emitted() -> Outcome {
     Ok(())
 }
 
+/// A step that resumes an interrupted write, then asks another operation: run again when that
+/// one answers later, it says the resume once.
+#[test]
+fn write_resumed_said_once_by_a_step_run_again() -> Outcome {
+    use crate::persist::{
+        CutPoint, FileWrite, PersistOptions, StorageCalls, StorageLog, StorageWake, replace_files,
+    };
+    let storage = Arc::new(MemoryStorage::new());
+    let registry = registry_on(&storage)?;
+    let (resumed, _, mut sorter) =
+        subscribed(&registry, SourceId::live(1), ["persist.write_resumed"])?;
+    let file = StoragePath::parse("project:a.toml").ok_or("a path")?;
+    replace_files(
+        &mut StorageCalls::immediate(&*storage),
+        &[FileWrite {
+            path: &file,
+            bytes: b"a1",
+        }],
+        &PersistOptions {
+            sync: crate::settings::PersistSync::Full,
+            backups_kept: 5,
+            keeps_copies: true,
+            cut: Some(CutPoint::AfterRecord),
+        },
+    )?;
+    storage.answer_later(true);
+    let mut log = StorageLog::new(StorageWake::NOBODY);
+    let mut warnings = crate::envelope::Warnings::default();
+    let mut runs_past = 0;
+    loop {
+        log.rewind();
+        let mut site = crate::context::CallSite::plain(
+            &registry,
+            TrackId::MAIN,
+            TickIndex(0),
+            &mut warnings,
+            crate::ids::InvocationId::NONE,
+            crate::endpoint::Grants::NONE,
+        );
+        site.files = Some(&mut log);
+        let mut ctx = crate::PersistCtx { site, world: None };
+        let run = ctx.replace_file(&file, b"a2").and_then(|_| {
+            runs_past += 1;
+            ctx.files()?.exists(&file).map_err(crate::persist::io)
+        });
+        if !log.is_waiting() {
+            assert!(run?);
+            break;
+        }
+        storage.release();
+    }
+    assert_eq!(runs_past, 2, "the step runs again past its write");
+    registry.sort_events(&mut sorter);
+    assert_eq!(registry.read_events(&resumed, 0, 16).events.len(), 1);
+    Ok(())
+}
+
 #[test]
 fn history_max_bytes_bounds_each_history() -> Outcome {
     let mut small = settings();
