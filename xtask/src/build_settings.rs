@@ -32,12 +32,11 @@ use crate::bench_projects::plain_relative;
 use crate::crate_graph::manifest::{MemberFolders, Package};
 use crate::error::{Error, Result};
 use crate::features::features_argument;
+use crate::hardcoded::crate_roots::{BUILD_SCRIPT, CRATE_ROOT_FOLDERS, CrateRoots};
 use crate::hardcoded::module_files::{
     CONDITIONAL_ATTRIBUTE, PATH_ATTRIBUTE, declared_in, module_places,
 };
-use crate::hardcoded::{
-    BUILD_SCRIPT, CRATE_ROOT_FOLDERS, ListedBuildSetting, MODULE_FILE, in_parallel, modules_beside,
-};
+use crate::hardcoded::{ListedBuildSetting, MODULE_FILE, in_parallel};
 use crate::math_api::{SOURCE_FOLDER, joined, with_rust_text};
 use crate::process::{self, say};
 use crate::words::action;
@@ -278,17 +277,19 @@ fn own_files(members: &[Package]) -> Result<Vec<Compiled<'_>>> {
         if script.is_file() {
             own.insert(script);
         }
-        let roots: BTreeSet<&PathBuf> = member.target_roots.iter().collect();
-        let elsewhere = roots.iter().filter(|root| !own.contains(**root));
-        files.extend(elsewhere.map(|root| Compiled {
+        let roots = CrateRoots::of_package(folder);
+        let mut elsewhere: Vec<&PathBuf> =
+            roots.named().filter(|root| !own.contains(*root)).collect();
+        elsewhere.sort_unstable();
+        files.extend(elsewhere.into_iter().map(|root| Compiled {
             package: &member.name,
-            file: root.to_path_buf(),
+            file: root.clone(),
             beside: true,
             whole: true,
         }));
         files.extend(own.into_iter().map(|file| Compiled {
             package: &member.name,
-            beside: modules_beside(&file) || roots.contains(&file),
+            beside: roots.modules_beside(&file),
             file,
             whole: false,
         }));
@@ -859,12 +860,10 @@ mod tests {
     fn the_modules_of_a_file_compiled_from_elsewhere_are_followed() -> Result<()> {
         let directory = crate::test_support::TemporaryDirectory::create("borrowed-further");
         let root = directory.path();
-        let mut target = Package::member_of_test(root, "crates/target", "target");
-        target.target_roots = vec![root.join("crates/shared/start.rs")];
         let members = [
             Package::member_of_test(root, "crates/owner", "owner"),
             Package::member_of_test(root, "crates/borrower", "borrower"),
-            target,
+            Package::member_of_test(root, "crates/target", "target"),
         ];
         for (file, text) in [
             (
@@ -877,6 +876,10 @@ mod tests {
             ("crates/owner/src/beside/below/mod.rs", "mod last;\n"),
             ("crates/owner/src/beside/below/last.rs", ""),
             ("crates/owner/src/folder/within.rs", ""),
+            (
+                "crates/target/Cargo.toml",
+                "[package]\nname = \"target\"\n[lib]\npath = \"../shared/start.rs\"\n",
+            ),
             ("crates/shared/start.rs", "mod next;\n"),
             ("crates/shared/next.rs", ""),
         ] {

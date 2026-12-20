@@ -1468,7 +1468,9 @@ never more than the cores nor than the files; set it to `1` while a bench holds 
   parentheses and a cast;
 - the code of tests: an item marked `#[test]`, or `#[cfg(test)]` (and a `cfg` that holds only
   in tests, `all(test, …)`), and the files of a module of tests declared `#[cfg(test)] mod
-  name;`, with the folder of its own modules;
+  name;`, with the folder of its own modules. The modules of the root of a crate lie beside it,
+  at the places Cargo looks at by itself as in a file the manifest names (`path` of a target,
+  `build` of the package);
 - the aids of the tests a crate shares with other crates, under
   `#[cfg(any(test, all(feature = "test-support", debug_assertions)))]` (the two barriers in
   either order), and under `#[cfg(any(test, feature = "test-support"))]`, the form of the

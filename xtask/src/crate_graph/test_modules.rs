@@ -23,9 +23,10 @@ use std::path::{Path, PathBuf};
 use syn::{Item, ItemMod};
 
 use crate::error::Result;
+use crate::hardcoded::crate_roots::CrateRoots;
 use crate::hardcoded::module_files::{InlineModule, Modules, names_a_path};
 use crate::hardcoded::reader::{conditioned_only_with, feature_named, is_test_term, test_only};
-use crate::hardcoded::{MODULE_FILE, crate_root, shown, walk_modules};
+use crate::hardcoded::{MODULE_FILE, shown, walk_modules};
 use crate::math_api::{SOURCE_FOLDER, rust_files_and_links, with_rust_file};
 
 use super::manifest::Package;
@@ -105,7 +106,8 @@ pub fn check(
         .enumerate()
         .map(|(at, file)| (file.as_path(), at))
         .collect();
-    let outcomes = walk_modules(&files, threads, &|file| {
+    let roots = CrateRoots::around(&files);
+    let outcomes = walk_modules(&files, &roots, threads, &|file| {
         let owner = places
             .get(file)
             .and_then(|&at| owner_of.get(at))
@@ -127,7 +129,7 @@ pub fn check(
                         list.is_test_option(package, feature)
                             && !list.has_exception(package, feature)
                     };
-                    if let Some(name) = own_name(file, relative)
+                    if let Some(name) = own_name(file, relative, &roots)
                         && behind_barrier(&parsed.attrs, &barrier)
                     {
                         found.push((name, Placement::OwnFile));
@@ -187,9 +189,9 @@ pub fn check(
 
 /// The name of the module the source `file`, at `relative` to the `src/` of its member, holds,
 /// which an inner attribute gates whole: its folder's for a `mod.rs`, its stem's otherwise;
-/// `None` for the root of a crate.
-fn own_name(file: &Path, relative: &Path) -> Option<String> {
-    if crate_root(file) {
+/// `None` for the root of a crate, one of `roots`.
+fn own_name(file: &Path, relative: &Path, roots: &CrateRoots) -> Option<String> {
+    if roots.holds(file) {
         return None;
     }
     let name = relative.file_name()?;
@@ -379,7 +381,7 @@ mod outer {
         assert!(matches!(gated_whole, Ok(true)));
         let own = |file: &str| {
             let sources = Path::new("/w/crates/a/src");
-            own_name(&sources.join(file), Path::new(file))
+            own_name(&sources.join(file), Path::new(file), &CrateRoots::default())
         };
         assert_eq!(own("aids/mod.rs").as_deref(), Some("aids"));
         assert_eq!(own("aids/kit.rs").as_deref(), Some("kit"));
@@ -497,6 +499,33 @@ mod outer {
                 },
             ]
         );
+        Ok(())
+    }
+
+    /// The modules of tests of a root the manifest names lie beside it, and are never opened.
+    #[test]
+    fn the_modules_of_a_root_the_manifest_names_are_followed() -> Result<()> {
+        let directory = crate::test_support::TemporaryDirectory::create("crate-graph-named-root");
+        directory.write(
+            "crates/owner/Cargo.toml",
+            "[package]\nname = \"owner\"\n[[bin]]\nname = \"o\"\npath = \"src/start.rs\"\n",
+        );
+        directory.write(
+            "crates/owner/src/start.rs",
+            "#![cfg(feature = \"probe\")]\n#[cfg(test)]\nmod tests;\n",
+        );
+        directory.write(
+            "crates/owner/src/tests.rs",
+            "this is not Rust, and it is never opened",
+        );
+        let list = TestOptionList::parse(
+            "option\t*/test-support\ta\noption\towner/probe\tb\n",
+            Path::new("tools/list.tsv"),
+        )?;
+        let mut violations = Vec::new();
+        let packages = [owner(&directory, "owner")];
+        check(directory.path(), &list, &packages, 0, &mut violations)?;
+        assert_eq!(violations, []);
         Ok(())
     }
 

@@ -178,8 +178,6 @@ pub struct Package {
     pub features: Vec<(String, Vec<String>)>,
     /// Whether it has a build script.
     pub has_build_script: bool,
-    /// The file each of its targets starts from, its build script included.
-    pub target_roots: Vec<PathBuf>,
     /// The values of its project tables whose type is not the expected one.
     pub malformed: Vec<Malformed>,
 }
@@ -251,7 +249,6 @@ impl Package {
                 })
                 .collect(),
             has_build_script: false,
-            target_roots: Vec::new(),
             malformed: Vec::new(),
         }
     }
@@ -325,12 +322,7 @@ pub fn read_package(package: &Value) -> Result<Package> {
     let module = fields.module(project);
     let platform_features = fields.platform_features(project);
 
-    let targets = METADATA.array(package, "targets")?;
-    let target_roots = targets
-        .iter()
-        .map(|target| METADATA.string(target, "src_path").map(PathBuf::from))
-        .collect::<Result<Vec<PathBuf>>>()?;
-    let has_build_script = targets.iter().any(|target| {
+    let has_build_script = METADATA.array(package, "targets")?.iter().any(|target| {
         target
             .get("kind")
             .and_then(Value::as_array)
@@ -373,7 +365,6 @@ pub fn read_package(package: &Value) -> Result<Package> {
             .collect::<Result<_>>()?,
         features,
         has_build_script,
-        target_roots,
         malformed,
     })
 }

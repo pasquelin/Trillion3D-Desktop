@@ -678,16 +678,40 @@ fn the_modules_of_tests_placed_by_a_path_are_left_out_where_they_lie() -> Result
     Ok(())
 }
 
-/// The manifest of a workspace alone makes no package of its folder: the files of a `tests`
-/// beside it are the roots of no crate.
+/// A root a manifest names holds its modules beside it, and is the one that declares them: a
+/// module of tests there is never opened, and the folder of its name is code of the engine.
 #[test]
-fn a_folder_beside_the_manifest_of_a_workspace_alone_holds_no_root() {
-    let directory = TemporaryDirectory::create("hardcoded-virtual");
-    directory.write("group/Cargo.toml", "[workspace]\nmembers = []\n");
-    directory.write("package/Cargo.toml", "[package]\nname = \"a\"\n");
-    let root = |file: &str| super::crate_root(&directory.path().join(file));
-    assert!(!root("group/tests/one.rs") && !root("group/build.rs"));
-    assert!(root("package/tests/one.rs") && root("package/build.rs"));
+fn the_modules_of_a_root_a_manifest_names_are_left_out_where_they_lie() -> Result<()> {
+    let directory = TemporaryDirectory::create("hardcoded-named-roots");
+    let literal = "fn a() -> u32 {\n    5\n}\n";
+    directory.write(
+        "crates/t3dd_a/Cargo.toml",
+        "[package]\nname = \"t3dd_a\"\n[lib]\npath = \"src/start.rs\"\n",
+    );
+    directory.write(
+        "crates/t3dd_a/src/start.rs",
+        "#[cfg(test)]\nmod checks;\nmod engine;\n",
+    );
+    directory.write(
+        "crates/t3dd_a/src/checks.rs",
+        "this is not Rust, and it is never opened",
+    );
+    directory.write("crates/t3dd_a/src/engine.rs", literal);
+    directory.write("crates/t3dd_a/src/start/checks.rs", literal);
+    let report = checked(directory.path(), &["crates/*/src"])?;
+    let files: Vec<&str> = report
+        .findings
+        .iter()
+        .map(|finding| finding.file.as_str())
+        .collect();
+    assert_eq!(
+        files,
+        [
+            "crates/t3dd_a/src/engine.rs",
+            "crates/t3dd_a/src/start/checks.rs"
+        ]
+    );
+    Ok(())
 }
 
 /// A folder of `dev.hardcoded.excluded_paths` leaves its files out of every path that reads
