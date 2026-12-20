@@ -365,10 +365,15 @@ pub trait StorageBackend: Send + Sync {
     fn pending_names(&self) -> Option<&PendingNames> {
         None
     }
+    /// Whether the storage has a place for the files of `root`: a storage of one folder of the
+    /// system has none for the others. Without one for `Backup`, no interrupted write waits.
+    fn holds_root(&self, _root: StorageRoot) -> bool {
+        true
+    }
 }
 
 /// A backend shared by its holders (a host and the reader of its start, a registry and its test):
-/// each of the eight methods given to the backend held, those with a body by default too.
+/// each of the nine methods given to the backend held, those with a body by default too.
 impl<T: StorageBackend + ?Sized> StorageBackend for std::sync::Arc<T> {
     fn begin(&self, op: StorageOp<'_>, wake: StorageWake) -> StorageStart {
         (**self).begin(op, wake)
@@ -409,6 +414,10 @@ impl<T: StorageBackend + ?Sized> StorageBackend for std::sync::Arc<T> {
 
     fn pending_names(&self) -> Option<&PendingNames> {
         (**self).pending_names()
+    }
+
+    fn holds_root(&self, root: StorageRoot) -> bool {
+        (**self).holds_root(root)
     }
 }
 
@@ -839,6 +848,11 @@ impl<'a> StorageCalls<'a> {
     /// Whether the backend answers every operation at once.
     fn answers_at_once(&self) -> bool {
         self.backend.answers_at_once()
+    }
+
+    /// Whether the storage has a place for the files of `root`.
+    fn holds_root(&self, root: StorageRoot) -> bool {
+        self.backend.holds_root(root)
     }
 
     /// The names of `pending/` the backend keeps.
@@ -1644,7 +1658,11 @@ fn settle_interrupted(
     let mut resumed = Vec::new();
     let mut relist = false;
     loop {
-        let (waiting, unreadable) = records_and_unreadable(storage, relist)?;
+        let (waiting, unreadable) = if storage.holds_root(StorageRoot::Backup) {
+            records_and_unreadable(storage, relist)?
+        } else {
+            Default::default()
+        };
         let mut named = Vec::new();
         for record in waiting.values() {
             named.extend(record.lines.iter().map(|line| line.temp.clone()));
@@ -2841,6 +2859,10 @@ mod native {
     impl StorageBackend for NativeFiles {
         fn begin(&self, op: StorageOp<'_>, _wake: StorageWake) -> StorageStart {
             StorageStart::Ready(self.run(op))
+        }
+
+        fn holds_root(&self, root: StorageRoot) -> bool {
+            self.roots.iter().any(|(held, _)| *held == root)
         }
 
         fn take(&self, _ticket: StorageTicket) -> Option<StorageResult> {
@@ -4312,7 +4334,7 @@ mod tests {
     }
 
     /// Fixed (structure): the methods of `StorageBackend`.
-    const STORAGE_METHODS: usize = 8;
+    const STORAGE_METHODS: usize = 9;
 
     /// A backend that counts each method called and keeps a memory of names.
     #[derive(Default)]
@@ -4369,6 +4391,33 @@ mod tests {
             self.called(7);
             Some(&self.names)
         }
+        fn holds_root(&self, _root: StorageRoot) -> bool {
+            self.called(8);
+            false
+        }
+    }
+
+    /// A storage of one folder, with no place for the copies: a file is written without a copy,
+    /// no interrupted write to settle first.
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    #[test]
+    fn a_storage_without_a_backup_folder_writes_without_copy() -> Outcome {
+        let folder = TestFolder::new("t3dd-no-backup");
+        let native = NativeFiles::new(vec![(StorageRoot::Local, folder.path().to_path_buf())]);
+        let file = StoragePath::new(StorageRoot::Local, "a.toml").ok_or("a path")?;
+        let options = PersistOptions {
+            keeps_copies: false,
+            ..options(PersistSync::None, None)
+        };
+        for bytes in [b"one", b"two"] {
+            replace_files(
+                &mut StorageCalls::immediate(&native),
+                &[FileWrite { path: &file, bytes }],
+                &options,
+            )?;
+            assert_eq!(std::fs::read(folder.path().join("a.toml"))?, bytes);
+        }
+        Ok(())
     }
 
     #[test]
@@ -4385,6 +4434,7 @@ mod tests {
         let _created = shared.create_locked(&file, 1).map_err(io)?;
         // The memory of the names of the backend held, never the default of the trait.
         assert!(shared.pending_names().is_some());
+        assert!(!shared.holds_root(StorageRoot::Backup));
         for (method, calls) in counted.calls.iter().enumerate() {
             assert_eq!(calls.load(Ordering::Relaxed), 1, "method {method}");
         }

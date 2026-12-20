@@ -773,6 +773,8 @@ impl CallSource {
     }
 
     /// A source that replays a script: its numbers are the derived source of the replay.
+    /// `run` is never given twice in the life of the registry: a second replay under the same
+    /// number would be taken for the first, its actions for duplicates.
     pub fn replay(run: u32, recorded: SourceId, grants: Grants) -> Self {
         let mut source = Self::new(
             recorded.number,

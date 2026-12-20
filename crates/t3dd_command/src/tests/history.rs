@@ -920,6 +920,41 @@ fn a_restore_keeps_the_history_under_its_bound_and_says_what_left() -> Outcome {
     Ok(())
 }
 
+/// What `history.restore` takes away to stay under the bound is announced, as an edit does.
+#[test]
+fn a_restore_past_the_bound_announces_what_left() -> Outcome {
+    let registry = registry()?;
+    let trimmed = registry.topic("history.trimmed").ok_or("a topic")?;
+    registry
+        .subscribe(crate::ids::SourceId::live(1), &[trimmed])
+        .ok_or("subscribed")?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    track.history = HistoryStore::new(HistoryBounds {
+        max_steps: 2,
+        max_bytes: 1 << 20,
+    });
+    let id = document(1);
+    let documents = track.world.resource::<OpenDocuments>().ok_or("documents")?;
+    open(documents, id);
+    for seq in 1..=2 {
+        record_set(&mut track.history, documents, id, (seq, 1))?;
+    }
+    track.history.clear(id)?;
+    record_set(&mut track.history, documents, id, (3, 2))?;
+    let args = format!(r#"{{"document":"{id}"}}"#);
+    let queued = registry.call(
+        &mut interface(),
+        CallRequest::json("history.restore", &args),
+    );
+    assert!(matches!(queued, crate::gate::CallTicket::Queued(_)));
+    track.step(&registry);
+    assert_eq!(drain(&registry)[0].status, crate::envelope::Status::Done);
+    registry.sort_events(&mut sorter);
+    assert_eq!(registry.read_events(&[trimmed], 0, 16).events.len(), 1);
+    Ok(())
+}
+
 #[test]
 fn steps_set_aside_go_before_one_that_followed_them() -> Outcome {
     let mut store = HistoryStore::new(HistoryBounds {
