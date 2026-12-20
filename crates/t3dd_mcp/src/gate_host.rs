@@ -53,7 +53,7 @@ use t3dd_base::TrackId;
 use t3dd_base::sync::{CondvarThroughPoison, MutexThroughPoison};
 use t3dd_command::{
     CallRequest, CallSource, CallTicket, Envelope, InvocationId, KeyTaking, NearestWait,
-    OutboundWaker, Registry, Status,
+    OutboundWaker, Registry, Status, WakerHold,
 };
 
 use crate::host::{HostCall, McpHost};
@@ -1084,7 +1084,7 @@ impl Drop for RouterEnded {
 }
 
 /// What the registry calls when envelopes wait for the endpoint: wakes the router. The registry
-/// keeps it for its life: the answers of the gate are not held by it, and go with the gate.
+/// keeps it until the gate closes: the answers of the gate are not held by it.
 struct RouterWaker(Weak<Answers>);
 
 impl OutboundWaker for RouterWaker {
@@ -1133,16 +1133,21 @@ struct Gate {
     /// shared with the router, which serves its waits.
     source: Arc<Mutex<CallSource>>,
     answers: Arc<Answers>,
+    /// The waker of the router in its place in the registry, taken out at the close: the next
+    /// endpoint of the registry installs its own. `None` once closed.
+    waker: Mutex<Option<WakerHold>>,
 }
 
 impl Gate {
-    /// The end of the connection: every call that waits hears it and the router ends, then the
-    /// source ends with the registry (`Registry::end_source`): its subscriptions, its calls
-    /// waiting for a person and its waits go with it. Called again, it ends what is ended
-    /// already. A call that holds the source is never waited for: it ends the source itself
+    /// The end of the connection: every call that waits hears it and the router ends, its waker
+    /// leaves the registry, then the source ends with the registry (`Registry::end_source`): its
+    /// subscriptions, its calls waiting for a person and its waits go with it. Called again, it
+    /// ends what is ended already. A call that holds the source is never waited for: it ends the source itself
     /// ([`Gate::source_back`]).
     fn close(&self) {
         self.answers.close();
+        let waker = self.waker.locked().take();
+        drop(waker);
         // Since the table is closed, whoever holds the source has not looked at the table yet, or
         // gives the source back under the lock this closing has had already.
         if let Some(mut source) = self.source.try_locked() {
@@ -1194,7 +1199,7 @@ impl GateHost {
     /// from it here, whatever it held. The table of the answers has `McpSettings::call_threads`
     /// places, made now; the source keeps its keys of request as the gate reads
     /// `command.request_keys_kept` and `command.request_keys_bytes`; the router starts on a thread
-    /// of `threads` and is installed as the one waker of the registry. An error when its thread
+    /// of `threads` and is the one waker of the registry until the gate closes. An error when its thread
     /// does not start, or when the registry already wakes another endpoint (one way out for its
     /// answers, commandes.md §3.12.2); either way nothing is left behind: no waker installed when
     /// the thread did not start, and a router refused ends, waited for, without taking anything of
@@ -1236,7 +1241,8 @@ impl GateHost {
             }),
         )?;
         // A wake before the router is let go only raises its flag, which its first round covers.
-        if !commands.set_waker(Box::new(RouterWaker(Arc::downgrade(&answers)))) {
+        let waker = commands.hold_waker(Box::new(RouterWaker(Arc::downgrade(&answers))));
+        if waker.is_none() {
             answers.set_life(Life::Refused);
             answers.router_ended();
             return Err(io::Error::new(
@@ -1250,6 +1256,7 @@ impl GateHost {
                 commands,
                 source,
                 answers,
+                waker: Mutex::new(waker),
             }),
         })
     }

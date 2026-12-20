@@ -106,7 +106,7 @@ The switch-on fails, the module stays off, and the journal (channel `link`) says
 | `link.no_private_dir` | the system gives no private folder of the user | set `link.socket_dir` |
 | `link.socket_path_too_long` | the path of the socket does not fit the system, nor its fallback | set `link.socket_dir` to a shorter folder |
 | `link.local_transport_unavailable` | `link.local_transport` asks a socket of the Unix domain the system cannot open | set it to `unix_then_tcp` or `tcp` |
-| `link.waker_taken` | another entry point of the same host already receives the answers of its commands | a host serves its answers through one entry point, which it keeps for its whole life: switching the other off frees nothing; start the host without that other entry point |
+| `link.waker_taken` | another entry point of the same host already receives the answers of its commands | a host serves its answers through one entry point at a time: a gate of the MCP server frees its place when it closes, a link keeps its own for the whole life of the host; close that gate first, or start the host without that other entry point |
 | `module.earlier_thread_alive` | the thread of the life before has not ended yet | switch it on again a moment later |
 
 A failed switch-on changes nothing for the next one: once the cause is fixed, `module.enable`
