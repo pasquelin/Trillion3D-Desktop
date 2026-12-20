@@ -1136,6 +1136,54 @@ fn an_entry_of_no_byte_ends_at_its_last_slice() -> Outcome {
     Ok(())
 }
 
+/// An undo or a redo stopped by the bound leaves its document halfway: it no longer counts as
+/// saved, its step keeps its place, and the same call under a higher bound starts over and ends.
+#[test]
+fn a_step_stopped_halfway_is_not_saved_and_starts_over() -> Outcome {
+    let (mut store, mut documents, id, most) = few_slices();
+    let runs = 2 * most;
+    store.record(
+        &scope(1, StepGroup::Call),
+        id,
+        Sliced::new(Some(runs), runs),
+    )?;
+    store.mark_saved(id);
+    let mut undo = |store: &mut HistoryStore| loop {
+        match store.undo(id, UndoRequest::Last, &mut documents, TickIndex(0)) {
+            Ok(outcome) if outcome.unfinished => {}
+            ended => break ended,
+        }
+    };
+    let failed = undo(&mut store).err().ok_or("stopped by the bound")?;
+    assert_eq!(failed.code(), codes::STEP_FAILED);
+    let said = crate::envelope::message_text(&failed);
+    assert!(said.contains("halfway"), "{said}");
+    assert!(!store.is_clean(id), "halfway, not what was saved");
+    assert_eq!(store.steps(id).map(|(_, applied)| applied), Some(1));
+    // One slice more allowed than it takes from its first: gone on from the last, it would fail.
+    store.set_bounds(HistoryBounds {
+        max_slices: most + 1,
+        ..store.bounds()
+    });
+    assert_eq!(undo(&mut store)?.steps.len(), 1);
+    // A redo, from the saved state: the undo ends at its first run, the redo never does.
+    let (mut store, mut documents, id, most) = few_slices();
+    store.record(
+        &scope(1, StepGroup::Call),
+        id,
+        Sliced::new(Some(1), 1 + most),
+    )?;
+    store.undo(id, UndoRequest::Last, &mut documents, TickIndex(0))?;
+    store.mark_saved(id);
+    assert!(store.is_clean(id));
+    while store
+        .redo(id, &mut documents, TickIndex(0))
+        .is_ok_and(|outcome| outcome.unfinished)
+    {}
+    assert!(!store.is_sliced(id) && !store.is_clean(id));
+    Ok(())
+}
+
 /// A restore during an undo cut between two boundaries would put steps under the one that goes
 /// on: refused, the reserve and the undo as they were.
 #[test]

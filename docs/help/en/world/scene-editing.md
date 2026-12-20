@@ -64,8 +64,10 @@ document for its next removal.
 
 The undo of a very large edit goes on over several steps of the engine, a slice at each; the
 document waits until it ends. It takes at most `history.max_slices` slices (100 000 by default):
-an undo that still goes on after them never ends, so it fails with `history.step_failed` and the
-document is free again. Raise the setting if an edit of yours really needs more.
+an undo that still goes on after them fails with `history.step_failed` and the document is free
+again. The slices already done stay: the document is halfway through that undo, and no longer counts
+as saved. Raise the setting and call `history.undo` again: it starts over and goes to its end. Then
+`history.redo` brings back the document as it was before the undo. The same holds for a redo.
 
 Not available yet: the world of the edit track follows an undo or a redo at the next edit of
 that document, not at once.

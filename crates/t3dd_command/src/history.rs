@@ -42,7 +42,8 @@ pub struct UndoCtx {
     /// The slice: 0 for the first call, then one more at each boundary the entry answered
     /// `Continue` before. An entry that still goes on after `history.max_slices` slices is
     /// taken for one that never ends: its step fails (`history.step_failed`). The bytes it
-    /// announces (`UndoEntry::bytes`) do not count there.
+    /// announces (`UndoEntry::bytes`) do not count there. After a step that failed, the next
+    /// call starts again at 0: an entry then puts every value back, those already there too.
     pub slice: u32,
 }
 
@@ -321,7 +322,8 @@ struct DocumentHistory {
 enum Saved {
     /// At this step, the last applied then (none: before any step ever recorded).
     At(Option<StepNumber>),
-    /// The saved state is no step any more: a drag changed the saved step.
+    /// The saved state is no step any more: a drag changed the saved step, or an undo or a redo
+    /// failed halfway from it.
     Lost,
 }
 
@@ -512,8 +514,8 @@ pub struct HistoryStore {
 
 impl HistoryStore {
     /// An empty store under `bounds`. They come checked, each in the range of its setting
-    /// (`history.max_steps`, `history.max_slices`, `history.max_bytes`: the registry of settings judges; checked
-    /// in a debug build).
+    /// (`history.max_steps`, `history.max_slices`, `history.max_bytes`: the registry of settings
+    /// judges; checked in a debug build).
     pub fn new(bounds: HistoryBounds) -> Self {
         use crate::settings::bounds as b;
         debug_assert!(
@@ -817,7 +819,8 @@ impl HistoryStore {
                 tick,
                 first,
                 slices,
-            )?;
+            )
+            .map_err(|failed| failed.leaves(&mut history.saved, Some(step.number)))?;
             if let Some(slice) = progress {
                 self.slicing.push(Slicing {
                     document,
@@ -850,6 +853,7 @@ impl HistoryStore {
         let slicing = take_cut(&mut self.slicing, document, false)?;
         let history = history_in(&mut self.documents, document).ok_or_else(unknown_document)?;
         let mut outcome = HistoryOutcome::default();
+        let position = history.position();
         if let Some(step) = history.steps.get(history.applied) {
             let first = slice_of(slicing.as_ref(), document, step.number, false);
             let progress = run_slices(
@@ -858,7 +862,8 @@ impl HistoryStore {
                 tick,
                 first,
                 true,
-            )?;
+            )
+            .map_err(|failed| failed.leaves(&mut history.saved, position))?;
             if let Some(slice) = progress {
                 self.slicing.push(Slicing {
                     document,
@@ -1187,32 +1192,60 @@ fn slice_of(cut: Option<&Slicing>, document: DocumentId, step: StepNumber, undo:
         .map_or(0, |cut| cut.slice)
 }
 
+/// Why the slices of a step stopped before its end.
+struct SlicesFailed {
+    error: CommandError,
+    /// Whether slices of the step were done before: they stay in the document.
+    halfway: bool,
+}
+
+impl SlicesFailed {
+    /// The error, once `saved` says what the failure leaves: a document halfway through a step
+    /// is no longer what was saved at `position`, where its history still stands.
+    fn leaves(self, saved: &mut Saved, position: Option<StepNumber>) -> CommandError {
+        if self.halfway && *saved == Saved::At(position) {
+            *saved = Saved::Lost;
+        }
+        self.error
+    }
+}
+
 /// Runs an undo or a redo from slice `first`: one slice when `slices` (the next slice to
 /// run when it answers `Continue`), every slice to its end otherwise (`None`: done). A step
 /// of many slices stays one step. An entry that still goes on after `most` slices
-/// (`history.max_slices`) is taken for one that never ends: its step fails, so that neither a boundary nor the documents it holds
-/// are ever kept by an entry that never ends.
+/// (`history.max_slices`) is taken for one that never ends: its step fails, so that neither a
+/// boundary nor the documents it holds are ever kept by it.
 fn run_slices(
     mut slice: impl FnMut(&mut UndoCtx) -> Result<UndoProgress, CommandError>,
     most: u32,
     tick: TickIndex,
     first: u32,
     slices: bool,
-) -> Result<Option<u32>, CommandError> {
+) -> Result<Option<u32>, SlicesFailed> {
     let mut ctx = UndoCtx { tick, slice: first };
     loop {
-        if slice(&mut ctx)? == UndoProgress::Done {
-            return Ok(None);
+        match slice(&mut ctx) {
+            Ok(UndoProgress::Done) => return Ok(None),
+            Ok(UndoProgress::Continue) => ctx.slice += 1,
+            Err(error) => {
+                return Err(SlicesFailed {
+                    error,
+                    halfway: ctx.slice > 0,
+                });
+            }
         }
-        ctx.slice += 1;
         if ctx.slice >= most {
-            return Err(CommandError::new(
-                codes::STEP_FAILED,
-                t3dd_base::message!(
-                    "the step still goes on after {most} slices (`history.max_slices`): it never ends",
-                    most = most
+            return Err(SlicesFailed {
+                error: CommandError::new(
+                    codes::STEP_FAILED,
+                    t3dd_base::message!(
+                        "the step still goes on after {most} slices (`history.max_slices`): the document stays halfway, part of the step done",
+                        most = most;
+                        hint = "raise history.max_slices, then call again: the step starts over and goes to its end"
+                    ),
                 ),
-            ));
+                halfway: true,
+            });
         }
         if slices {
             return Ok(Some(ctx.slice));
