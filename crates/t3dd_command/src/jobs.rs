@@ -134,7 +134,11 @@ impl JobSlot {
     /// wake raised between the read and the write was forgotten as much by the write
     /// alone); read down, writing nothing is writing down at the read, and a wake raised
     /// after stays up, as it did after the write alone.
-    /// Its write is in the one order of the ends waiting for room (`wake_ends_waiting_room`).
+    /// Its write is in the one order of the wakes, with theirs: a wake it covers without having
+    /// read it (raised between the read and the write) is before it in that order, and what
+    /// was written before that wake, a sleep due included (`sleep_woken`), is seen by the
+    /// reads of the same order that follow (`clear_resumed_point`, the queue of the track of an
+    /// end that waits for room).
     fn forget_storage_wake(&self) {
         if self.storage_woken.load(Ordering::Relaxed) {
             self.storage_woken.store(false, Ordering::SeqCst);
@@ -516,6 +520,16 @@ pub(crate) struct Housekeeping {
 #[derive(Default)]
 struct HarvestChoices {
     visits: Option<Vec<Visit>>,
+}
+
+/// The harvest of the opening of a registry whose storage answers later
+/// (`Registry::harvest_later`).
+#[derive(Default)]
+pub(crate) struct OpeningHarvest {
+    /// Whether it is still to run, or to go on.
+    due: AtomicBool,
+    /// The answers it got and what it chose, from its first run to its end.
+    run: std::sync::Mutex<Option<Box<(persist::StorageLog, HarvestChoices)>>>,
 }
 
 /// A file at the root of the checkpoints a harvest visits: the lock file of the folder of
@@ -1656,10 +1670,48 @@ pub(crate) struct CheckpointFolders {
 /// A folder of another registry a resume adopted.
 struct Adopted {
     token: String,
-    lock: persist::StorageLock,
+    /// `None` while a call that gives the folder back holds it (`Leaving`): the folder stays
+    /// adopted meanwhile, and a claim of one of its points is marked as at any other moment,
+    /// never refused `busy` by the lock this registry itself holds.
+    lock: Option<persist::StorageLock>,
     /// Its giving back waits on the storage: only the call that gives it back takes it
     /// again, and runs the same operations.
     giving_back: bool,
+}
+
+/// The lock of an adopted folder, with the call that gives it back. Let go, whatever the way
+/// (a panic of the storage included), it ends the adoption, or leaves the folder adopted for
+/// the call that marked one of its points meanwhile (`Registry::end_adoption`).
+pub(crate) struct Leaving<'r> {
+    registry: &'r Registry,
+    token: &'r str,
+    /// `None` once put back in the table (`wait`).
+    lock: Option<persist::StorageLock>,
+}
+
+impl Leaving<'_> {
+    /// Its giving back waits on the storage: the lock goes back in the table, for the next run
+    /// of the same call.
+    fn wait(mut self) {
+        let lock = self.lock.take();
+        if let Some(adopted) = self
+            .registry
+            .checkpoint_folders
+            .locked()
+            .adopted(self.token)
+        {
+            adopted.lock = lock;
+            adopted.giving_back = true;
+        }
+    }
+}
+
+impl Drop for Leaving<'_> {
+    fn drop(&mut self) {
+        if let Some(lock) = self.lock.take() {
+            self.registry.end_adoption(self.token, lock);
+        }
+    }
 }
 
 /// A call a test places within a claim.
@@ -1690,6 +1742,13 @@ impl CheckpointFolders {
     /// Whether `path` is held by this registry: resumed, cleared, or unerasable.
     fn holds(&self, path: &StoragePath) -> bool {
         self.resuming.contains(path) || self.unerased.contains(path)
+    }
+
+    /// The folder `token`, when it is adopted.
+    fn adopted(&mut self, token: &str) -> Option<&mut Adopted> {
+        self.adopted
+            .iter_mut()
+            .find(|adopted| adopted.token == token)
     }
 
     /// Whether a checkpoint of the folder `token` is held by this registry.
@@ -2858,11 +2917,7 @@ impl Registry {
             Some(source) => source.next_invocation(),
             None => InvocationId {
                 source: crate::ids::SourceId::ENGINE,
-                seq: self
-                    .counters
-                    .job_invocations
-                    .fetch_add(1, Ordering::Relaxed)
-                    .wrapping_add(1),
+                seq: self.counters.next_job_invocation(),
             },
         }
     }
@@ -3046,7 +3101,7 @@ impl Registry {
     /// gone), and the point marked. Never a folder given back between its adoption and the
     /// mark. `busy` when the folder's registry lives, when the point is of a job of this
     /// registry that lives, or when another call of this registry holds it.
-    fn claim_for_resume(&self, path: &StoragePath) -> Result<(), CommandError> {
+    pub(crate) fn claim_for_resume(&self, path: &StoragePath) -> Result<(), CommandError> {
         let busy = |why: &str| built(codes::BUSY, why.to_owned());
         let token = folder_token(path);
         let mut folders = self
@@ -3062,7 +3117,7 @@ impl Registry {
             if self.checkpoint_of_living_job(path) {
                 return Err(busy("the job of this checkpoint still runs"));
             }
-        } else if !folders.adopted.iter().any(|adopted| adopted.token == token) {
+        } else if folders.adopted(&token).is_none() {
             let Some(lock) = self
                 .storage()
                 .try_lock(&folder_lock_path(&token)?)
@@ -3074,7 +3129,7 @@ impl Registry {
             };
             folders.adopted.push(Adopted {
                 token,
-                lock,
+                lock: Some(lock),
                 giving_back: false,
             });
         }
@@ -3086,21 +3141,30 @@ impl Registry {
         Ok(())
     }
 
-    /// The lock of the adopted folder `token`, taken out of the table: by the call whose
+    /// The lock of the adopted folder `token`, taken to give the folder back: by the call whose
     /// giving back of it waits (`owner`), always; by any other, once no checkpoint of it is
-    /// held by this registry and no giving back of it waits. `None` otherwise (or not
-    /// adopted).
-    fn adoption_to_give_back(&self, token: &str, owner: bool) -> Option<persist::StorageLock> {
+    /// held by this registry and no call gives it back already. `None` otherwise (or not
+    /// adopted). The folder stays in the table until its lock is let go.
+    pub(crate) fn adoption_to_give_back<'r>(
+        &'r self,
+        token: &'r str,
+        owner: bool,
+    ) -> Option<Leaving<'r>> {
         // A table poisoned by a panic elsewhere still gives the folder back.
         let mut folders = self.checkpoint_folders.locked();
-        let rank = folders
-            .adopted
-            .iter()
-            .position(|adopted| adopted.token == token && adopted.giving_back == owner)?;
         if !owner && folders.holds_any_of(token) {
             return None;
         }
-        Some(folders.adopted.swap_remove(rank).lock)
+        let lock = folders
+            .adopted(token)
+            .filter(|adopted| adopted.giving_back == owner)?
+            .lock
+            .take()?;
+        Some(Leaving {
+            registry: self,
+            token,
+            lock: Some(lock),
+        })
     }
 
     /// The end of a giving back: the lock goes, unless a checkpoint of the folder was
@@ -3108,11 +3172,14 @@ impl Registry {
     fn end_adoption(&self, token: &str, lock: persist::StorageLock) {
         let mut folders = self.checkpoint_folders.locked();
         if folders.holds_any_of(token) {
-            folders.adopted.push(Adopted {
-                token: token.to_owned(),
-                lock,
-                giving_back: false,
-            });
+            if let Some(adopted) = folders.adopted(token) {
+                adopted.lock = Some(lock);
+                adopted.giving_back = false;
+            }
+        } else {
+            folders.adopted.retain(|adopted| adopted.token != token);
+            // Under the table: a claim that finds the folder no longer adopted finds it free.
+            drop(lock);
         }
     }
 
@@ -3123,10 +3190,8 @@ impl Registry {
         if let Some(token) = token {
             drop(self.adoption_to_give_back(token, false));
         }
-        if let Some(owned) = giving_back
-            && let Some(lock) = self.adoption_to_give_back(owned, true)
-        {
-            self.end_adoption(owned, lock);
+        if let Some(owned) = giving_back {
+            drop(self.adoption_to_give_back(owned, true));
         }
     }
 
@@ -3145,18 +3210,18 @@ impl Registry {
             return Ok(());
         }
         let owner = giving_back.as_deref() == Some(token);
-        let Some(lock) = self.adoption_to_give_back(token, owner) else {
+        let Some(leaving) = self.adoption_to_give_back(token, owner) else {
             return Ok(());
         };
         match self.erase_folder_if_empty(files, token) {
             Err(error) if error.code() == codes::STORAGE_WAITING => {
                 *giving_back = Some(token.to_owned());
-                self.keep_adopted(token, lock)?;
+                leaving.wait();
                 Err(error)
             }
             other => {
                 *giving_back = None;
-                self.end_adoption(token, lock);
+                drop(leaving);
                 other.map(|_| ())
             }
         }
@@ -3372,37 +3437,66 @@ impl Registry {
         }
     }
 
-    /// Harvests at the freeze, at once: what the storage cannot do now is left to the next.
+    /// Harvests at the freeze, at once: what the storage cannot do now is left to the next. A
+    /// storage that answers later is asked nothing here: the services of the lots take its
+    /// answers (`harvest_later`).
     pub(crate) fn harvest_at_freeze(&self) {
+        if !self.storage().answers_at_once() {
+            self.opening_harvest.due.store(true, Ordering::Release);
+            return;
+        }
         let mut files = StorageCalls::immediate(self.storage());
         let _left = self.harvest(&mut files, &mut HarvestChoices::default());
     }
 
+    /// The harvest of the opening of this registry on a storage that answers later, one run at
+    /// each service until it ends: begun at the first, taken up once the answer it waits on came.
+    /// It erases what the registries gone left there, whose end asks nothing of such a storage
+    /// (`close_checkpoint_folder`). Never blocks; one atomic read once it ended, or on a storage
+    /// that answers at once.
+    fn harvest_later(&self) {
+        let opening = &self.opening_harvest;
+        if !opening.due.load(Ordering::Acquire) {
+            return;
+        }
+        // Another thread runs it: that one goes on.
+        let Ok(mut run) = opening.run.try_lock() else {
+            return;
+        };
+        if !opening.due.load(Ordering::Acquire) {
+            return;
+        }
+        let (log, choices) = &mut **run.get_or_insert_with(|| {
+            Box::new((
+                persist::StorageLog::new(persist::StorageWake::REGISTRY),
+                HarvestChoices::default(),
+            ))
+        });
+        log.rewind();
+        let left = self.harvest(&mut StorageCalls::new(self.storage(), log), choices);
+        if left.is_err_and(|error| error.code() == codes::STORAGE_WAITING) {
+            return;
+        }
+        *run = None;
+        opening.due.store(false, Ordering::Release);
+    }
+
     /// The end of a registry: its folder with no checkpoint goes, its lock file erased
     /// while held; then its lock goes. At once: what the storage cannot do now is left to
-    /// a later harvest.
+    /// a later harvest. A storage that answers later is asked nothing: nobody would be there to
+    /// take its answer, and a point whose write is still under way there would be left in a
+    /// folder without its lock file, which no harvest and no resume visits. The next registry
+    /// opened on it harvests the folder (`harvest_later`).
     pub(crate) fn close_checkpoint_folder(&self) {
         let own = self.checkpoint_folders.locked().own.take();
         let Some(lock) = own else {
             return;
         };
-        let mut files = StorageCalls::immediate(self.storage());
-        let _left = self.erase_folder_if_empty(&mut files, &self.checkpoint_token);
+        if self.storage().answers_at_once() {
+            let mut files = StorageCalls::immediate(self.storage());
+            let _left = self.erase_folder_if_empty(&mut files, &self.checkpoint_token);
+        }
         drop(lock);
-    }
-
-    /// Puts the lock of an adopted folder whose giving back waits back in the table.
-    fn keep_adopted(&self, token: &str, lock: persist::StorageLock) -> Result<(), CommandError> {
-        self.checkpoint_folders
-            .lock()
-            .map_err(|_| crate::gate::internal())?
-            .adopted
-            .push(Adopted {
-                token: token.to_owned(),
-                lock,
-                giving_back: true,
-            });
-        Ok(())
     }
 
     /// For the tests: whether a call of this registry holds the point `path`.
@@ -3414,7 +3508,7 @@ impl Registry {
     }
 
     /// Gives the mark of a resume back.
-    fn unmark_resuming(&self, path: &StoragePath) {
+    pub(crate) fn unmark_resuming(&self, path: &StoragePath) {
         if let Ok(mut folders) = self.checkpoint_folders.lock() {
             folders.resuming.retain(|marked| marked != path);
         }
@@ -3625,7 +3719,7 @@ impl Registry {
     }
 
     /// The checkpoints this registry may resume, with whether each is stale: those of its
-    /// folder and of the folders whose lock is free. A reading only: no folder adopted,
+    /// folder, of those it adopted and of those whose lock is free. A reading only: no folder adopted,
     /// nothing erased; none held by this registry nor of one of its jobs that lives.
     pub fn checkpoints(
         &self,
@@ -3640,12 +3734,15 @@ impl Registry {
             if token == self.checkpoint_token || !is_folder_token(token) {
                 continue;
             }
-            // Free now: its registry is gone. Given back at once: only read.
-            if self
-                .storage()
-                .try_lock(&folder_lock_path(token)?)
-                .map_err(persist::io)?
-                .is_some()
+            // Adopted by this registry, or free now: its registry is gone. Given back at once,
+            // under the table: a claim of this registry never finds it held by this reading.
+            let mut folders = self.checkpoint_folders.locked();
+            if folders.adopted(token).is_some()
+                || self
+                    .storage()
+                    .try_lock(&folder_lock_path(token)?)
+                    .map_err(persist::io)?
+                    .is_some()
             {
                 tokens.push(token.to_owned());
             }
@@ -3906,6 +4003,7 @@ impl Registry {
     pub fn service_storage(&self) -> usize {
         self.service_refused();
         self.deposit_owed_marks();
+        self.harvest_later();
         let mut taken = 0;
         self.storage().woken(&mut |wake| {
             if let Some(id) = RawHandle::from_word(wake.0).map(JobId::from_raw)

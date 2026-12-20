@@ -776,6 +776,7 @@ impl Host {
             world,
             history: HistoryStore::new(HistoryBounds {
                 max_steps: 100,
+                max_slices: t3dd_command::settings::defaults::HISTORY_MAX_SLICES,
                 max_bytes: 1 << 20,
             }),
             limits,
@@ -990,11 +991,7 @@ impl Host {
 
     /// A source made from a script replayed: what replays a recorded call.
     pub fn replay_source(&self) -> CallSource {
-        CallSource::replay(
-            1,
-            t3dd_command::SourceId::live(7),
-            t3dd_command::Grants::interface().grant_all(),
-        )
+        CallSource::replay(1, t3dd_command::Grants::interface().grant_all())
     }
 }
 

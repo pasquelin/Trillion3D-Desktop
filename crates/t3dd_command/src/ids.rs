@@ -109,7 +109,7 @@ impl fmt::Display for SourceId {
 /// reserved sources (`SourceId::ENGINE`, `SourceId::SYSTEM`): the number of a local source is
 /// this plus its place (docs/design/commandes.md, §3.5.1). The range holds the
 /// upper bound of `command.local.sources_max`, so that it never moves with the setting; the
-/// numbers `Registry::take_source_number` gives stop below it.
+/// numbers a registry gives to its live sources and its replays stop below it.
 pub(crate) const LOCAL_SOURCE_FIRST: u32 =
     SourceId::ENGINE.number - crate::settings::bounds::LOCAL_SOURCES_MAX_MOST;
 
@@ -136,9 +136,13 @@ impl InvocationId {
 
     /// The call as one number, the number of its source above its rank: what a command that
     /// reads the outcome of a call again takes (`module.get_switch_outcome`), and what the help
-    /// of its `pending` names.
+    /// of its `pending` names. A call of a replay takes the number of its replay there: replays
+    /// and live sources are numbered by one authority (`Registry::take_source_number`,
+    /// `Registry::take_replay_number`), and a replay calls from one source (`CallSource::replay`),
+    /// so a call replayed is never taken for a live one, nor for that of another replay.
     pub const fn number(self) -> u64 {
-        t3dd_base::word_of_halves(self.seq, self.source.number)
+        let SourceId { run, number } = self.source;
+        t3dd_base::word_of_halves(self.seq, if run == 0 { number } else { run })
     }
 }
 
@@ -308,6 +312,17 @@ mod tests {
         assert!(CallOrigin::Script.may_resend() && !CallOrigin::Local.may_resend());
         for origin in CallOrigin::ALL {
             assert_eq!(CallOrigin::from_rank(origin.rank()), Some(origin));
+        }
+    }
+
+    /// The number of a call is its rank under the number of its live source, or of its replay.
+    #[test]
+    fn a_call_replayed_is_numbered_by_its_replay() {
+        let number = |source: SourceId| InvocationId { source, seq: 9 }.number();
+        assert_eq!(number(SourceId::live(5)), t3dd_base::word_of_halves(9, 5));
+        for recorded in [0, 5, SourceId::SYSTEM.number] {
+            let replayed = SourceId::replay(7, SourceId::live(recorded));
+            assert_eq!(number(replayed), t3dd_base::word_of_halves(9, 7));
         }
     }
 }

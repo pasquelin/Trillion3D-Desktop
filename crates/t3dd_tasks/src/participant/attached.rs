@@ -317,6 +317,8 @@ fn attach_enlisted(
     places: PlacesAsked,
     owns_listing: bool,
 ) -> Result<AttachedThread, TaskError> {
+    // A step it runs may answer a command in an image: nothing is left to make there.
+    t3dd_command::prime_this_thread();
     // Its waits on another thread spin the turns of its scheduler.
     let spins = shared
         .tunables

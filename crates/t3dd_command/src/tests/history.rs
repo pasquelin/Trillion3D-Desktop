@@ -57,6 +57,7 @@ fn set(documents: &mut OpenDocuments, id: DocumentId, to: i64) -> i64 {
 fn bounds() -> HistoryBounds {
     HistoryBounds {
         max_steps: 100,
+        max_slices: crate::settings::defaults::HISTORY_MAX_SLICES,
         max_bytes: 1 << 20,
     }
 }
@@ -256,6 +257,7 @@ fn tile_diff_entry_all_or_none() {
 fn bounds_trim_the_oldest_steps() -> Outcome {
     let mut store = HistoryStore::new(HistoryBounds {
         max_steps: 2,
+        max_slices: crate::settings::defaults::HISTORY_MAX_SLICES,
         max_bytes: 1 << 20,
     });
     let id = document(0);
@@ -282,6 +284,7 @@ fn bounds_trim_the_oldest_steps() -> Outcome {
 fn a_step_past_the_bound_moves_no_step() -> Outcome {
     let bounds = HistoryBounds {
         max_steps: 8,
+        max_slices: crate::settings::defaults::HISTORY_MAX_SLICES,
         max_bytes: 1 << 20,
     };
     let kept = usize::try_from(bounds.max_steps)? - 1;
@@ -318,6 +321,7 @@ fn a_step_past_the_bound_moves_no_step() -> Outcome {
 fn undo_and_redo_after_the_oldest_steps_left() -> Outcome {
     let mut store = HistoryStore::new(HistoryBounds {
         max_steps: 4,
+        max_slices: crate::settings::defaults::HISTORY_MAX_SLICES,
         max_bytes: 1 << 20,
     });
     let mut documents = OpenDocuments::default();
@@ -387,6 +391,7 @@ fn a_page_of_the_list_moves_no_step() -> Outcome {
     let mut track = Track::open(&registry, TrackId::MAIN)?;
     track.history = HistoryStore::new(HistoryBounds {
         max_steps: 4,
+        max_slices: crate::settings::defaults::HISTORY_MAX_SLICES,
         max_bytes: 1 << 20,
     });
     let id = document(0);
@@ -478,6 +483,7 @@ fn the_cursor_of_the_list_skips_no_step_when_the_oldest_leaves() -> Outcome {
     let mut track = Track::open(&registry, TrackId::MAIN)?;
     track.history = HistoryStore::new(HistoryBounds {
         max_steps: 4,
+        max_slices: crate::settings::defaults::HISTORY_MAX_SLICES,
         max_bytes: 1 << 20,
     });
     for seq in 0..10 {
@@ -639,6 +645,41 @@ fn total_bound_trims_the_histories_of_a_track_to_their_share() -> Outcome {
     Ok(())
 }
 
+/// A track closed while node S5 publishes the bytes of its histories: the total of the process
+/// counts none of them after.
+#[test]
+fn a_track_closed_under_node_s5_leaves_no_bytes_in_the_total() -> Outcome {
+    let registry = std::rc::Rc::new(registry()?);
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    track.history.record(
+        &scope(1, StepGroup::Call),
+        document(0),
+        Box::new(SetValue {
+            before: 0,
+            after: 1,
+        }),
+    )?;
+    let closing = std::rc::Rc::clone(&registry);
+    crate::boundary::BEFORE_HISTORY_BYTES.with(|pause| {
+        *pause.borrow_mut() = Some(Box::new(move || {
+            closing.close_track(TrackId::MAIN);
+        }));
+    });
+    registry.hold_history_share(TrackId::MAIN, TickIndex(0), &mut track.history);
+    crate::boundary::BEFORE_HISTORY_BYTES.with(|pause| *pause.borrow_mut() = None);
+    let inbound = registry
+        .tracks
+        .get(usize::from(TrackId::MAIN.to_raw()))
+        .ok_or("the track")?;
+    assert_eq!(
+        inbound
+            .history_bytes
+            .load(core::sync::atomic::Ordering::Acquire),
+        0
+    );
+    Ok(())
+}
+
 /// A step of test that names the field it touches.
 struct Keyed {
     key: crate::history::ChangeKey,
@@ -789,4 +830,759 @@ fn cascade_checks_every_step_before_undoing_the_first() -> Outcome {
     assert_eq!(store.steps(id).map(|(_, applied)| applied), Some(0));
     assert_eq!(value(&mut documents, id), Some(0));
     Ok(())
+}
+
+/// Records the step `seq` that sets the document of test to `to`.
+fn record_set(
+    store: &mut HistoryStore,
+    documents: &mut OpenDocuments,
+    id: DocumentId,
+    (seq, to): (u32, i64),
+) -> Outcome {
+    let before = set(documents, id, to);
+    store.record(
+        &scope(seq, StepGroup::Call),
+        id,
+        Box::new(SetValue { before, after: to }),
+    )?;
+    Ok(())
+}
+
+#[test]
+fn a_document_back_at_its_saved_step_is_clean_after_a_clear_and_a_restore() -> Outcome {
+    let (mut store, mut documents, id) = one_document_open();
+    record_set(&mut store, &mut documents, id, (1, 10))?;
+    store.mark_saved(id);
+    record_set(&mut store, &mut documents, id, (2, 20))?;
+    store.clear(id)?;
+    assert!(!store.is_clean(id));
+    store.restore(id)?;
+    assert!(!store.is_clean(id));
+    store.undo(id, UndoRequest::Last, &mut documents, TickIndex(0))?;
+    assert_eq!(value(&mut documents, id), Some(10));
+    assert!(store.is_clean(id), "back at the step it was saved at");
+    Ok(())
+}
+
+#[test]
+fn a_document_whose_first_steps_left_is_never_taken_for_the_one_never_edited() -> Outcome {
+    let mut store = HistoryStore::new(HistoryBounds {
+        max_steps: 2,
+        max_slices: crate::settings::defaults::HISTORY_MAX_SLICES,
+        max_bytes: 1 << 20,
+    });
+    let mut documents = OpenDocuments::default();
+    let id = document(0);
+    open(&mut documents, id);
+    for (seq, to) in [(1, 10), (2, 20), (3, 30)] {
+        record_set(&mut store, &mut documents, id, (seq, to))?;
+    }
+    for _ in 0..2 {
+        store.undo(id, UndoRequest::Last, &mut documents, TickIndex(0))?;
+    }
+    // Every step left is undone; the one that left is not: never saved, the document differs.
+    assert_eq!(value(&mut documents, id), Some(10));
+    assert!(!store.is_clean(id));
+    Ok(())
+}
+
+#[test]
+fn a_clear_that_finds_nothing_keeps_the_steps_set_aside() -> Outcome {
+    let (mut store, _documents, id) = first_step_recorded()?;
+    store.clear(id)?;
+    assert_eq!(store.clear(id)?.steps, []);
+    assert_eq!(store.restore(id)?.steps.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_restore_keeps_the_history_under_its_bound_and_says_what_left() -> Outcome {
+    let mut store = HistoryStore::new(HistoryBounds {
+        max_steps: 4,
+        max_slices: crate::settings::defaults::HISTORY_MAX_SLICES,
+        max_bytes: 1 << 20,
+    });
+    let mut documents = OpenDocuments::default();
+    let id = document(0);
+    open(&mut documents, id);
+    for seq in 1..=3 {
+        record_set(&mut store, &mut documents, id, (seq, i64::from(seq)))?;
+    }
+    store.clear(id)?;
+    for seq in 4..=6 {
+        record_set(&mut store, &mut documents, id, (seq, i64::from(seq)))?;
+    }
+    let restored = store.restore(id)?;
+    assert_eq!(restored.trimmed.map(|left| left.removed_steps), Some(2));
+    assert_eq!(
+        store
+            .steps(id)
+            .map(|(steps, applied)| (steps.len(), applied)),
+        Some((4, 4))
+    );
+    // The steps left follow one another: undone, each gives the value before it.
+    for expected in [5, 4, 3, 2] {
+        store.undo(id, UndoRequest::Last, &mut documents, TickIndex(0))?;
+        assert_eq!(value(&mut documents, id), Some(expected));
+    }
+    Ok(())
+}
+
+/// What `history.restore` takes away to stay under the bound is announced, as an edit does.
+#[test]
+fn a_restore_past_the_bound_announces_what_left() -> Outcome {
+    let mut values = settings();
+    values.history_max_steps = 2;
+    let registry = registry_past_bounds(&values, host(true), |_| Ok(()))?;
+    let trimmed = registry.topic("history.trimmed").ok_or("a topic")?;
+    registry
+        .subscribe(crate::ids::SourceId::live(1), &[trimmed])
+        .ok_or("subscribed")?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    let id = document(1);
+    let documents = track.world.resource::<OpenDocuments>().ok_or("documents")?;
+    open(documents, id);
+    for seq in 1..=2 {
+        record_set(&mut track.history, documents, id, (seq, 1))?;
+    }
+    track.history.clear(id)?;
+    record_set(&mut track.history, documents, id, (3, 2))?;
+    let args = format!(r#"{{"document":"{id}"}}"#);
+    let queued = registry.call(
+        &mut interface(),
+        CallRequest::json("history.restore", &args),
+    );
+    assert!(matches!(queued, crate::gate::CallTicket::Queued(_)));
+    track.step(&registry);
+    let out = drain(&registry);
+    assert_eq!(out[0].status, crate::envelope::Status::Done);
+    registry.sort_events(&mut sorter);
+    assert_eq!(registry.read_events(&[trimmed], 0, 16).events.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn steps_set_aside_go_before_one_that_followed_them() -> Outcome {
+    let mut store = HistoryStore::new(HistoryBounds {
+        max_steps: 2,
+        max_slices: crate::settings::defaults::HISTORY_MAX_SLICES,
+        max_bytes: 1 << 20,
+    });
+    let mut documents = OpenDocuments::default();
+    let id = document(0);
+    open(&mut documents, id);
+    record_set(&mut store, &mut documents, id, (1, 10))?;
+    store.clear(id)?;
+    for seq in 2..=4 {
+        record_set(&mut store, &mut documents, id, (seq, i64::from(seq)))?;
+    }
+    // The step 2 left: step 1 put back under step 3 would undo to a value that never came
+    // before it.
+    assert_eq!(
+        store.restore(id).err().map(|error| error.code()),
+        Some(codes::NOTHING_TO_RESTORE)
+    );
+    Ok(())
+}
+
+#[test]
+fn the_steps_after_a_clear_or_a_restore_find_their_room() -> Outcome {
+    let (mut store, mut documents, id) = one_document_open();
+    let count = 50;
+    for restores in [false, true] {
+        for seq in 0..count {
+            record_set(&mut store, &mut documents, id, (seq, i64::from(seq)))?;
+        }
+        store.clear(id)?;
+        if restores {
+            store.restore(id)?;
+            store.clear(id)?;
+        }
+        for seq in 0..count {
+            let entry = Box::new(SetValue {
+                before: 0,
+                after: 1,
+            });
+            let mut recorded = None;
+            let counted = allocations_of!(|| {
+                recorded = Some(store.record(&scope(seq, StepGroup::Call), id, entry));
+            });
+            recorded.ok_or("recorded")??;
+            assert_eq!(counted, 0, "restores {restores}, step {seq}");
+        }
+        store.clear(id)?;
+    }
+    Ok(())
+}
+
+/// An entry that announces no byte and says it is done at its run `ends_at`, or never (`None`).
+/// Past `most` runs it panics: a test without the bound fails instead of running for ever.
+struct Sliced {
+    runs: std::sync::atomic::AtomicU32,
+    ends_at: Option<u32>,
+    most: u32,
+}
+
+impl Sliced {
+    fn new(ends_at: Option<u32>, most: u32) -> Box<Self> {
+        Box::new(Self {
+            runs: 0.into(),
+            ends_at,
+            most,
+        })
+    }
+
+    fn run(&self) -> Result<UndoProgress, CommandError> {
+        let runs = 1 + self.runs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        assert!(runs <= self.most, "an entry without an end runs for ever");
+        Ok(if self.ends_at == Some(runs) {
+            UndoProgress::Done
+        } else {
+            UndoProgress::Continue
+        })
+    }
+}
+
+impl UndoEntry for Sliced {
+    fn label(&self) -> &'static str {
+        "demo.set_value"
+    }
+    fn bytes(&self) -> usize {
+        0
+    }
+    fn keys(&self) -> &[ChangeKey] {
+        &[]
+    }
+    fn revert(
+        &self,
+        _target: &mut dyn DocumentAccess,
+        _ctx: &mut UndoCtx,
+    ) -> Result<UndoProgress, CommandError> {
+        self.run()
+    }
+    fn reapply(
+        &self,
+        _target: &mut dyn DocumentAccess,
+        _ctx: &mut UndoCtx,
+    ) -> Result<UndoProgress, CommandError> {
+        self.run()
+    }
+    fn absorb(&mut self, _next: &dyn UndoEntry) -> bool {
+        false
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// `one_document_open`, its history under the lowest `history.max_slices`.
+fn few_slices() -> (HistoryStore, OpenDocuments, DocumentId, u32) {
+    let (mut store, documents, id) = one_document_open();
+    let most = crate::settings::bounds::HISTORY_MAX_SLICES_LEAST;
+    store.set_bounds(HistoryBounds {
+        max_slices: most,
+        ..store.bounds()
+    });
+    (store, documents, id, most)
+}
+
+#[test]
+fn an_entry_that_never_ends_fails_its_step() -> Outcome {
+    // The rollback of a batch, every slice at once.
+    let (mut store, mut documents, id, most) = few_slices();
+    let batch = scope(1, StepGroup::Batch(BatchId(1)));
+    store.record(&batch, id, Sliced::new(None, most))?;
+    let failed = store.rollback_scope(&batch, &mut documents);
+    assert_eq!(
+        failed.err().map(|error| error.code()),
+        Some(codes::STEP_FAILED)
+    );
+    // An undo, one slice per boundary: it ends too, and no longer holds its document.
+    let (mut store, mut documents, id, most) = few_slices();
+    store.record(&scope(1, StepGroup::Call), id, Sliced::new(None, most))?;
+    let mut boundaries = 1;
+    let failed = loop {
+        match store.undo(id, UndoRequest::Last, &mut documents, TickIndex(0)) {
+            Ok(outcome) => assert!(outcome.unfinished),
+            Err(error) => break error,
+        }
+        boundaries += 1;
+    };
+    assert_eq!((failed.code(), boundaries), (codes::STEP_FAILED, most));
+    assert!(!store.is_sliced(id));
+    Ok(())
+}
+
+/// The bytes an entry announces say nothing of its slices: one that announces none ends at its
+/// last slice allowed, undone then redone.
+#[test]
+fn an_entry_of_no_byte_ends_at_its_last_slice() -> Outcome {
+    let (mut store, mut documents, id, most) = few_slices();
+    store.record(
+        &scope(1, StepGroup::Call),
+        id,
+        Sliced::new(Some(most), most),
+    )?;
+    for _ in 1..most {
+        assert!(
+            store
+                .undo(id, UndoRequest::Last, &mut documents, TickIndex(0))?
+                .unfinished
+        );
+    }
+    let done = store.undo(id, UndoRequest::Last, &mut documents, TickIndex(0))?;
+    assert_eq!((done.unfinished, done.steps.len()), (false, 1));
+    Ok(())
+}
+
+/// An undo or a redo stopped by the bound leaves its document halfway: it no longer counts as
+/// saved, its step keeps its place, and the same call under a higher bound starts over and ends.
+#[test]
+fn a_step_stopped_halfway_is_not_saved_and_starts_over() -> Outcome {
+    let (mut store, mut documents, id, most) = few_slices();
+    let runs = 2 * most;
+    store.record(
+        &scope(1, StepGroup::Call),
+        id,
+        Sliced::new(Some(runs), runs),
+    )?;
+    store.mark_saved(id);
+    let mut undo = |store: &mut HistoryStore| loop {
+        match store.undo(id, UndoRequest::Last, &mut documents, TickIndex(0)) {
+            Ok(outcome) if outcome.unfinished => {}
+            ended => break ended,
+        }
+    };
+    let failed = undo(&mut store).err().ok_or("stopped by the bound")?;
+    assert_eq!(failed.code(), codes::STEP_FAILED);
+    let said = crate::envelope::message_text(&failed.error);
+    assert!(said.contains("halfway"), "{said}");
+    assert!(!store.is_clean(id), "halfway, not what was saved");
+    assert_eq!(store.steps(id).map(|(_, applied)| applied), Some(1));
+    // One slice more allowed than it takes from its first: gone on from the last, it would fail.
+    store.set_bounds(HistoryBounds {
+        max_slices: most + 1,
+        ..store.bounds()
+    });
+    assert_eq!(undo(&mut store)?.steps.len(), 1);
+    // A redo, from the saved state: the undo ends at its first run, the redo never does.
+    let (mut store, mut documents, id, most) = few_slices();
+    store.record(
+        &scope(1, StepGroup::Call),
+        id,
+        Sliced::new(Some(1), 1 + most),
+    )?;
+    store.undo(id, UndoRequest::Last, &mut documents, TickIndex(0))?;
+    store.mark_saved(id);
+    assert!(store.is_clean(id));
+    while store
+        .redo(id, &mut documents, TickIndex(0))
+        .is_ok_and(|outcome| outcome.unfinished)
+    {}
+    assert!(!store.is_sliced(id) && !store.is_clean(id));
+    Ok(())
+}
+
+/// An edit of a value from 0 to 10 whose undo and redo pass by 5: the undo takes `undo` slices;
+/// `None`, it fails at its second one, the document left at 5, until it is `mended`.
+pub(crate) struct ByHalves {
+    pub(crate) undo: Option<u32>,
+    pub(crate) mended: std::sync::Arc<core::sync::atomic::AtomicBool>,
+}
+
+impl ByHalves {
+    fn set(target: &mut dyn DocumentAccess, to: i64) -> Result<(), CommandError> {
+        let document = crate::tests::test_document(target)?;
+        document.value = to;
+        document.revision += 1;
+        Ok(())
+    }
+}
+
+impl UndoEntry for ByHalves {
+    fn label(&self) -> &'static str {
+        "demo.set_value"
+    }
+    fn bytes(&self) -> usize {
+        8
+    }
+    fn keys(&self) -> &[ChangeKey] {
+        &[]
+    }
+    fn revert(
+        &self,
+        target: &mut dyn DocumentAccess,
+        ctx: &mut UndoCtx,
+    ) -> Result<UndoProgress, CommandError> {
+        match self.undo {
+            None if ctx.slice > 0 && !self.mended.load(core::sync::atomic::Ordering::Relaxed) => {
+                Err(CommandError::new(
+                    codes::STEP_FAILED,
+                    t3dd_base::message!("the rest of the step could not be put back"),
+                ))
+            }
+            slices if ctx.slice + 1 >= slices.unwrap_or(2) => {
+                Self::set(target, 0)?;
+                Ok(UndoProgress::Done)
+            }
+            _ => {
+                Self::set(target, 5)?;
+                Ok(UndoProgress::Continue)
+            }
+        }
+    }
+    fn reapply(
+        &self,
+        target: &mut dyn DocumentAccess,
+        _ctx: &mut UndoCtx,
+    ) -> Result<UndoProgress, CommandError> {
+        Self::set(target, 10)?;
+        Ok(UndoProgress::Done)
+    }
+    fn absorb(&mut self, _next: &dyn UndoEntry) -> bool {
+        false
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// A document saved halfway through an undo that failed is saved as long as it stays so; once the
+/// undo ended and was redone, it holds the whole step, which is not what was saved.
+#[test]
+fn a_document_saved_halfway_is_not_saved_once_whole() -> Outcome {
+    let (mut store, mut documents, id, most) = few_slices();
+    set(&mut documents, id, 10);
+    let undo = Some(most + 1);
+    store.record(
+        &scope(1, StepGroup::Call),
+        id,
+        Box::new(ByHalves {
+            undo,
+            mended: Default::default(),
+        }),
+    )?;
+    let undo = |store: &mut HistoryStore, documents: &mut OpenDocuments| loop {
+        match store.undo(id, UndoRequest::Last, documents, TickIndex(0)) {
+            Ok(outcome) if outcome.unfinished => assert!(!store.is_clean(id), "cut"),
+            ended => break ended,
+        }
+    };
+    store.mark_saved(id);
+    let failed = undo(&mut store, &mut documents).err().ok_or("the bound")?;
+    assert_eq!(failed.halfway, [(id, StepNumber(1))]);
+    assert_eq!(value(&mut documents, id), Some(5));
+    store.mark_saved(id);
+    assert!(store.is_clean(id), "saved as it is, at 5");
+    store.set_bounds(HistoryBounds {
+        max_slices: most + 1,
+        ..store.bounds()
+    });
+    assert_eq!(undo(&mut store, &mut documents)?.steps.len(), 1);
+    assert!(!store.is_clean(id), "at 0, saved at 5");
+    store.redo(id, &mut documents, TickIndex(0))?;
+    assert_eq!(value(&mut documents, id), Some(10));
+    assert!(!store.is_clean(id), "at 10, saved at 5");
+    Ok(())
+}
+
+/// A group whose second document cannot be undone at all, closed meanwhile: the failure names the
+/// first, undone by the same run.
+#[test]
+fn a_group_undo_that_fails_at_once_names_the_documents_before() -> Outcome {
+    let (mut store, mut documents, first) = one_document_open();
+    let second = document(1);
+    open(&mut documents, second);
+    let group = StepGroup::Batch(BatchId(1));
+    for id in [first, second] {
+        let edit = crate::tests::SetValue {
+            before: 0,
+            after: 5,
+        };
+        store.record(&scope(1, group), id, Box::new(edit))?;
+    }
+    assert!(documents.close(second).is_some());
+    let failed = store
+        .undo(
+            first,
+            UndoRequest::Group(group),
+            &mut documents,
+            TickIndex(0),
+        )
+        .err()
+        .ok_or("the closed document")?;
+    assert_eq!(failed.code(), codes::NOT_FOUND);
+    assert_eq!(failed.steps, [(first, StepNumber(1))]);
+    assert_eq!(failed.halfway, []);
+    Ok(())
+}
+
+/// A document saved halfway, then a step redone and undone over the part it held: at the step of
+/// the save again, its value is not the one saved.
+#[test]
+fn a_step_redone_over_a_document_saved_halfway_unsaves_it() -> Outcome {
+    let (mut store, mut documents, id) = one_document_open();
+    let half = ByHalves {
+        undo: None,
+        mended: Default::default(),
+    };
+    store.record(&scope(1, StepGroup::Call), id, Box::new(half))?;
+    let newer = crate::tests::SetValue {
+        before: 10,
+        after: 7,
+    };
+    store.record(&scope(2, StepGroup::Call), id, Box::new(newer))?;
+    store.undo(id, UndoRequest::Last, &mut documents, TickIndex(0))?;
+    while store
+        .undo(id, UndoRequest::Last, &mut documents, TickIndex(0))
+        .is_ok_and(|outcome| outcome.unfinished)
+    {}
+    assert_eq!(value(&mut documents, id), Some(5));
+    store.mark_saved(id);
+    store.redo(id, &mut documents, TickIndex(0))?;
+    store.undo(id, UndoRequest::Last, &mut documents, TickIndex(0))?;
+    assert_eq!(value(&mut documents, id), Some(10));
+    assert!(!store.is_clean(id), "at 10, saved at 5");
+    Ok(())
+}
+
+/// What [`group_cut`] gives: the store, its documents, the two of the group, the group.
+type GroupCut = (HistoryStore, OpenDocuments, [DocumentId; 2], StepGroup);
+
+/// A group of one step on each of two documents, the second undone in two slices, its undo cut
+/// there by a first call.
+fn group_cut() -> Result<GroupCut, Box<dyn std::error::Error>> {
+    let (mut store, mut documents, first) = one_document_open();
+    let second = document(1);
+    open(&mut documents, second);
+    let group = StepGroup::Batch(BatchId(1));
+    let quick = crate::tests::SetValue {
+        before: 0,
+        after: 5,
+    };
+    store.record(&scope(1, group), first, Box::new(quick))?;
+    let slow = ByHalves {
+        undo: Some(2),
+        mended: Default::default(),
+    };
+    store.record(&scope(1, group), second, Box::new(slow))?;
+    let cut = store.undo(
+        first,
+        UndoRequest::Group(group),
+        &mut documents,
+        TickIndex(0),
+    )?;
+    assert!(cut.unfinished && store.is_sliced(second));
+    Ok((store, documents, [first, second], group))
+}
+
+/// The group ended by a later boundary than that of the document named: the revision is still
+/// that of the document named.
+#[test]
+fn a_group_undo_resumed_gives_the_revision_of_the_document_named() -> Outcome {
+    let (mut store, mut documents, [first, second], group) = group_cut()?;
+    let done = store.undo(
+        first,
+        UndoRequest::Group(group),
+        &mut documents,
+        TickIndex(0),
+    )?;
+    assert_eq!(
+        done.steps,
+        [(first, StepNumber(1)), (second, StepNumber(1))]
+    );
+    let revision = documents.get_mut(first).map(|access| access.revision());
+    assert_ne!(revision, Some(Revision(0)));
+    assert_eq!(Some(done.revision), revision);
+    Ok(())
+}
+
+/// The first document changed, by an edit that did not name it, while the second is cut: the group
+/// cannot go on. Its failure names the second, left halfway, and holds it no more; the first,
+/// redone since, is not said undone.
+#[test]
+fn a_group_undo_refused_on_its_way_frees_the_document_cut() -> Outcome {
+    let (mut store, mut documents, [first, second], group) = group_cut()?;
+    let by = scope(9, StepGroup::Call).invocation;
+    store.claim_cut(by);
+    store.redo(first, &mut documents, TickIndex(0))?;
+    let newer = crate::tests::SetValue {
+        before: 5,
+        after: 6,
+    };
+    store.record(&scope(2, StepGroup::Call), first, Box::new(newer))?;
+    let failed = store
+        .undo(
+            first,
+            UndoRequest::Group(group),
+            &mut documents,
+            TickIndex(0),
+        )
+        .err()
+        .ok_or("covered by the newer step")?;
+    let failed = store.give_up(by, failed);
+    assert_eq!(failed.code(), codes::SELECTIVE_UNDO_BLOCKED);
+    assert_eq!(failed.steps, []);
+    assert_eq!(failed.halfway, [(second, StepNumber(1))]);
+    assert!(!store.is_sliced(second), "free for its next edit");
+    Ok(())
+}
+
+/// A group put back whose step cut cannot be redone: the failure names the document still undone
+/// before it, as well as the one halfway.
+#[test]
+fn a_group_not_put_back_names_what_stays_undone() -> Outcome {
+    let (mut store, mut documents, first, most) = few_slices();
+    let second = document(1);
+    open(&mut documents, second);
+    let group = StepGroup::Batch(BatchId(1));
+    let (before, after) = (0, 5);
+    let quick = crate::tests::SetValue { before, after };
+    store.record(&scope(1, group), first, Box::new(quick))?;
+    store.record(&scope(1, group), second, Sliced::new(None, 1 + most))?;
+    let undo = UndoRequest::Group(group);
+    assert!(
+        store
+            .undo(first, undo, &mut documents, TickIndex(0))?
+            .unfinished
+    );
+    let by = scope(9, StepGroup::Call).invocation;
+    store.claim_cut(by);
+    let failed = store
+        .put_back(by, &mut documents, TickIndex(0))
+        .err()
+        .ok_or("the step goes on without end")?;
+    assert_eq!(failed.steps, [(first, StepNumber(1))]);
+    assert_eq!(failed.halfway, [(second, StepNumber(1))]);
+    assert!(!store.is_sliced(second));
+    Ok(())
+}
+
+/// A step left halfway then dropped by a new edit takes no place any more; its part stays in the
+/// document, which is still not at what was saved before.
+#[test]
+fn a_step_halfway_then_dropped_gives_its_place_back() -> Outcome {
+    let (mut store, mut documents, id, most) = few_slices();
+    store.mark_saved(id);
+    for seq in 1..4 {
+        let never = Sliced::new(Some(1), 1 + most);
+        store.record(&scope(seq, StepGroup::Call), id, never)?;
+        store.undo(id, UndoRequest::Last, &mut documents, TickIndex(0))?;
+        while store
+            .redo(id, &mut documents, TickIndex(0))
+            .is_ok_and(|outcome| outcome.unfinished)
+        {}
+        assert_eq!(
+            store.halves(id),
+            1,
+            "only the step that can still be redone"
+        );
+        assert!(!store.is_clean(id));
+    }
+    let edit = crate::tests::SetValue {
+        before: 0,
+        after: 5,
+    };
+    store.record(&scope(9, StepGroup::Call), id, Box::new(edit))?;
+    assert_eq!(store.halves(id), 0);
+    store.undo(id, UndoRequest::Last, &mut documents, TickIndex(0))?;
+    assert!(!store.is_clean(id), "the part of the dropped steps stays");
+    store.mark_saved(id);
+    assert!(store.is_clean(id));
+    Ok(())
+}
+
+/// A document saved whole is saved again once a step that failed halfway was undone then redone.
+#[test]
+fn a_document_saved_whole_is_saved_again_once_whole() -> Outcome {
+    let (mut store, mut documents, id, most) = few_slices();
+    let undo = Some(most + 1);
+    store.record(
+        &scope(1, StepGroup::Call),
+        id,
+        Box::new(ByHalves {
+            undo,
+            mended: Default::default(),
+        }),
+    )?;
+    store.mark_saved(id);
+    for max_slices in [most, most + 1] {
+        store.set_bounds(HistoryBounds {
+            max_slices,
+            ..store.bounds()
+        });
+        while store
+            .undo(id, UndoRequest::Last, &mut documents, TickIndex(0))
+            .is_ok_and(|outcome| outcome.unfinished)
+        {}
+        assert!(!store.is_clean(id));
+    }
+    store.redo(id, &mut documents, TickIndex(0))?;
+    assert!(store.is_clean(id), "at 10 again, what was saved");
+    Ok(())
+}
+
+/// A restore during an undo cut between two boundaries would put steps under the one that goes
+/// on: refused, the reserve and the undo as they were.
+#[test]
+fn a_restore_waits_for_the_end_of_an_undo() -> Outcome {
+    let (mut store, mut documents, id, _) = few_slices();
+    store.record(&scope(1, StepGroup::Call), id, Sliced::new(Some(1), 1))?;
+    store.clear(id)?;
+    store.record(&scope(2, StepGroup::Call), id, Sliced::new(Some(2), 2))?;
+    let cut = store.undo(id, UndoRequest::Last, &mut documents, TickIndex(0))?;
+    assert!(cut.unfinished);
+    assert_eq!(
+        store.restore(id).err().map(|error| error.code()),
+        Some(codes::INVALID_STATE)
+    );
+    let done = store.undo(id, UndoRequest::Last, &mut documents, TickIndex(0))?;
+    assert_eq!((done.unfinished, done.steps.len()), (false, 1));
+    assert_eq!(store.restore(id)?.steps.len(), 1);
+    Ok(())
+}
+
+/// Tiles of which `broken` refuse every write once `left` writes went through.
+struct Breaking {
+    tiles: Vec<u8>,
+    broken: [u32; 2],
+    left: u32,
+}
+
+impl TileTarget for Breaking {
+    fn write_tile(&mut self, tile: u32, bytes: &[u8]) -> Result<(), CommandError> {
+        if self.left == 0 && self.broken.contains(&tile) {
+            return Err(crate::gate::internal());
+        }
+        self.left = self.left.saturating_sub(1);
+        self.tiles[usize::try_from(tile).map_err(|_| crate::gate::internal())?] = bytes[0];
+        Ok(())
+    }
+}
+
+#[test]
+fn a_tile_that_cannot_return_stops_none_of_the_others() {
+    let diffs: Vec<TileDiff> = (0..4)
+        .map(|tile| TileDiff {
+            tile,
+            before: vec![0].into_boxed_slice(),
+            after: vec![1].into_boxed_slice(),
+        })
+        .collect();
+    let mut target = Breaking {
+        tiles: vec![1; 4],
+        broken: [3, 1],
+        left: 3,
+    };
+    let failed = write_tiles_all_or_none(&mut target, &diffs, true).err();
+    assert_eq!(
+        failed.as_ref().map(|error| error.code()),
+        Some(codes::STEP_FAILED)
+    );
+    assert_eq!(target.tiles, [1, 0, 1, 1]);
+    assert!(
+        failed.is_some_and(|error| error.to_string().contains("nor could 1 of")),
+        "the answer says what did not return"
+    );
 }

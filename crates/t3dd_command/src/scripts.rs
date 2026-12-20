@@ -22,10 +22,6 @@ use crate::record::{REPLAYED_SOURCE, Script, ScriptLine, ScriptRun};
 use crate::registry::Registry;
 use crate::settings::LiveSettings;
 
-/// Fixed (structure): the first number of the replays `script.run` draws, the upper half of
-/// their numbers: below it, those a host draws itself.
-const SCRIPT_RUN_BASE: u32 = 1 << 31;
-
 /// The replays of `script.run` running, and the answers of their calls not yet read; the
 /// marks of end the replays ended still owe their tracks.
 #[derive(Default)]
@@ -44,6 +40,9 @@ pub(crate) struct ScriptInboxes {
 struct OwedMark {
     run: u32,
     track: TrackId,
+    /// The generation of the table of the track the game actions were given in: closed, or
+    /// replaced by the next, that table needs no mark, the windows it fed gone with it.
+    generation: u64,
     /// The game actions of the replay on the track still to answer, by their invocations: the
     /// answer of another call (one a person refused, or one that expired, as it waited for a
     /// person at the end) takes none of them out.
@@ -96,10 +95,10 @@ impl ScriptInboxes {
         self.active.fetch_sub(1, Ordering::AcqRel);
     }
 
-    /// What `read` gives of the open inbox of the replay `run`: `None`, without the lock, for a
-    /// number no replay of `script.run` draws, or when none runs.
+    /// What `read` gives of the open inbox of the replay `run`: `None`, without the lock,
+    /// for a live source, or when none runs.
     fn of_run<R>(&self, run: u32, read: impl FnOnce(&mut ScriptInbox) -> R) -> Option<R> {
-        if run < SCRIPT_RUN_BASE || self.active.load(Ordering::Acquire) == 0 {
+        if run == 0 || self.active.load(Ordering::Acquire) == 0 {
             return None;
         }
         let mut inboxes = self.inboxes.lock().ok()?;
@@ -191,7 +190,7 @@ impl Registry {
         // The answer to a game action of a replay ended may be the last its track waited
         // for before the mark of that end.
         let plays = run != 0 && envelope.stamp.is_some();
-        if run < SCRIPT_RUN_BASE {
+        if !self.is_script_run(run) {
             if plays {
                 self.answered_after_end(run, envelope.track, envelope.invocation);
             }
@@ -272,14 +271,20 @@ impl Registry {
     }
 
     /// The track `track` owes the mark of the end of the replay `run`, once its game actions
-    /// `awaited` there are answered.
-    pub(crate) fn owe_mark(&self, run: u32, track: TrackId, awaited: Vec<InvocationId>) {
+    /// `awaited` there, given in the generation `generation` of its table, are answered.
+    pub(crate) fn owe_mark(
+        &self,
+        run: u32,
+        (track, generation): (TrackId, u64),
+        awaited: Vec<InvocationId>,
+    ) {
         let Ok(mut marks) = self.scripts.marks.lock() else {
             return;
         };
         marks.push(OwedMark {
             run,
             track,
+            generation,
             awaited,
         });
         self.scripts.set_owed(&marks);
@@ -308,7 +313,7 @@ impl Registry {
             return;
         };
         marks[at].awaited.swap_remove(rank);
-        if marks[at].awaited.is_empty() && self.deposit_mark(run, track) {
+        if self.done_with(&marks[at]) {
             marks.swap_remove(at);
             self.scripts.set_owed(&marks);
         }
@@ -316,8 +321,9 @@ impl Registry {
 
     /// Deposits the marks owed whose game actions are all answered; one whose queue is full
     /// stays, deposited again at a later pass of the service (`service_storage`). A mark owed
-    /// to a track closed goes: nothing reads its queue any more, and a track opened again drops
-    /// the marks its queue held. Nothing but one atomic read when no mark is owed.
+    /// to a track closed, opened again since or not, goes: an answer it awaits may never come, and
+    /// the windows its replay took places in went with the table. Nothing but one atomic read when
+    /// no mark is owed.
     pub(crate) fn deposit_owed_marks(&self) {
         if self.scripts.owed.load(Ordering::Acquire) == 0 {
             return;
@@ -325,18 +331,20 @@ impl Registry {
         let Ok(mut marks) = self.scripts.marks.lock() else {
             return;
         };
-        marks.retain(|mark| {
-            if !mark.awaited.is_empty() {
-                return self.track(mark.track).is_some();
-            }
-            !self.deposit_mark(mark.run, mark.track)
-        });
+        marks.retain(|mark| !self.done_with(mark));
         self.scripts.set_owed(&marks);
     }
 
-    /// Deposits the mark of the end of the replay `run` on `track`: whether it is done with.
-    fn deposit_mark(&self, run: u32, track: TrackId) -> bool {
-        crate::boundary::source_ended(self, SourceId::replay(run, REPLAYED_SOURCE), track)
+    /// Whether nothing is owed for `mark` any more: the table its game actions were given in is
+    /// closed, or they are all answered and the mark enters the queue of its track now.
+    fn done_with(&self, mark: &OwedMark) -> bool {
+        self.track_generation(mark.track) != Some(mark.generation)
+            || (mark.awaited.is_empty()
+                && crate::boundary::source_ended(
+                    self,
+                    SourceId::replay(mark.run, REPLAYED_SOURCE),
+                    mark.track,
+                ))
     }
 
     /// Takes the calls of the replay `source` out of the table of confirmations: a request
@@ -925,12 +933,12 @@ pub(crate) fn script_run(
             return Err(at_line(line, &error));
         }
         let grants = replay_grants(registry, &script, caller, confirmed)?;
-        let number = SCRIPT_RUN_BASE
-            + registry
-                .counters
-                .script_runs
-                .fetch_add(1, Ordering::Relaxed)
-                % SCRIPT_RUN_BASE;
+        let number = registry.take_replay_number().ok_or_else(|| {
+            CommandError::new(
+                codes::LIMIT_EXCEEDED,
+                t3dd_base::message!("the numbers of the sources and of the replays of this host are spent: start it again"),
+            )
+        })?;
         let stop_on_error = args
             .stop_on_error
             .unwrap_or_else(|| registry.live.script_stop_on_error.load(Ordering::Relaxed));

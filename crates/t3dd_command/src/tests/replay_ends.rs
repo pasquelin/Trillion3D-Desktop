@@ -426,6 +426,24 @@ fn a_mark_owed_to_a_closed_track_is_given_up() -> Outcome {
     Ok(())
 }
 
+/// The track closed and opened again before the service looks: the mark owed to the table before
+/// goes too, the answer it awaits never read.
+#[test]
+fn a_mark_owed_to_a_track_opened_again_is_given_up() -> Outcome {
+    let (registry, runner, track) = opened()?;
+    let pending = start(&registry, &script_text(&[MOVE]), serde_json::json!({}))?;
+    runner.run_once(&registry);
+    cancel(&registry, &pending)?;
+    runner.run_once(&registry);
+    let _ = drain(&registry);
+    assert_eq!(registry.scripts.owed_count(), 1);
+    registry.close_track(TrackId::MAIN);
+    let _again = registry.open_track(TrackId::MAIN, &track.limits)?;
+    registry.service_storage();
+    assert_eq!(registry.scripts.owed_count(), 0);
+    Ok(())
+}
+
 /// A command played at once, on the caller's thread, whose handler panics.
 fn faulty_now(
     _raw: &dyn Reflect,

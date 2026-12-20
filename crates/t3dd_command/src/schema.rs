@@ -763,6 +763,39 @@ mod tests {
         );
     }
 
+    /// Lists and texts under optional values, bounded by a length.
+    #[crate::command_args]
+    #[reflect(name = "test.bounded_lengths", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    struct BoundedLengths {
+        /// At most two numbers, or none.
+        #[reflect(length(1..=2))]
+        numbers: Option<Vec<u32>>,
+        /// At most two characters, or none.
+        #[reflect(length(1..=2))]
+        text: Option<String>,
+    }
+
+    #[test]
+    fn the_length_of_an_optional_list_counts_its_items() {
+        let desc = <BoundedLengths as t3dd_reflect::Reflected>::TYPE_DESC;
+        let schema = schema_of(desc, SchemaStyle { texts: false });
+        let numbers = &schema["properties"]["numbers"];
+        assert_eq!(numbers["maxItems"], 2, "{schema}");
+        assert!(numbers.get("maxLength").is_none(), "{schema}");
+        agree(
+            desc,
+            &schema,
+            &[
+                (r#"{"numbers": [1, 2]}"#, true),
+                (r#"{"numbers": [1, 2, 3]}"#, false),
+                (r#"{"numbers": null, "text": null}"#, true),
+                (r#"{"text": "ab"}"#, true),
+                (r#"{"text": "abc"}"#, false),
+            ],
+        );
+    }
+
     /// Two numbers in a row: a tuple.
     #[crate::command_args]
     #[reflect(name = "test.span", default)]

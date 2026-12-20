@@ -29,12 +29,13 @@ le même code ; seule l'origine change.
 |----|------|-----------------|
 | porte, étape 2 (portée) | une origine `network` n'est admise que pour une commande `input` : toute autre rend `command.not_from_remote` (ce qu'une origine distante pourra lire est à P9, qui le filtre par pertinence) | celui qui lit l'appel, hors de la frame |
 | porte, fin de l'étape 4 (après la validation des arguments) | l'estampille : `player` lu dans la table des liaisons, `source`, `seq` (le compteur de la source, s'il ne vient pas de l'émetteur), `origin`, `target_tick` par défaut ; rien d'autre | idem |
-| nœud 1 du pas, étape (a′) (`frame.md` §3.7, §3.15), après les commandes des systèmes et avant celles des surfaces, **hors du budget** de la frontière (différer une action de jeu selon l'heure ferait dépendre la partie de l'heure, comme pour les commandes des systèmes, §5) | dans l'ordre `(target_tick, player, source, seq)`, **total** (le couple `(source, seq)` est unique) et qui ne dépend que des estampilles, donc le même dans le monde qui fait foi et dans ses copies : joueur connu (`play.unknown_player`), doublon pour une origine qui peut renvoyer — `network`, `script` — (`unchanged`, avertissement `play.duplicate`), quota du joueur pour ce pas (`play.rate_limited`, compté) ; puis l'exécution | le worker du nœud 1, monde en exclusif |
+| nœud 1 du pas, étape (a′) (`frame.md` §3.7, §3.15), après les commandes des systèmes et avant celles des surfaces, **hors du budget** de la frontière (différer une action de jeu selon l'heure ferait dépendre la partie de l'heure, comme pour les commandes des systèmes, §5) | dans l'ordre `(target_tick, player, source, seq)`, **total** (le couple `(source, seq)` est unique ; les numéros d'une source qui repartent à 0 passent après ses derniers, `(at, call)` des changements de joueurs compris : après le tri, une passe sur place, faite seulement quand deux numéros du pas sont à 2³¹ ou plus l'un de l'autre) et qui ne dépend que des estampilles, donc le même dans le monde qui fait foi et dans ses copies : joueur connu (`play.unknown_player`), doublon pour une origine qui peut renvoyer — `network`, `script` — (`unchanged`, avertissement `play.duplicate`), quota du joueur pour ce pas (`play.rate_limited`, compté) ; puis l'exécution | le worker du nœud 1, monde en exclusif |
 
 Une action dont le `target_tick` est futur n'entre pas dans le pas : elle attend dans la **table
 des actions datées** de la piste, réservée à la création de la piste
 (`command.play.pending_capacity`), au plus `command.play.max_lead_ms` en avance
-(`play.too_early` au-delà) ; table pleine, `play.too_many_pending` (`retryable`). Une action
+(`play.too_early` au-delà) ; table pleine, `play.too_many_pending` (`retryable`), qui dit aussi
+quand le pas attend la fin d'une pause (la table ne se vide alors qu'à la reprise). Une action
 dont le pas est passé suit `command.play.late_policy` (en P1 : appliquée au pas courant,
 `late_by` dans l'enveloppe).
 
@@ -58,7 +59,9 @@ quand il est plus ancien (`stale` dans `play.player.list`) ; P9 ne renvoie qu'à
 fenêtre. **Une place se libère quand sa source finit** — une connexion fermée, un rejeu terminé :
 le propriétaire de la source dépose une marque de fin dans la file de la piste, et le nœud 1 rend
 la place au pas où il la lit. Une place de plus que la table n'en a, sources vivantes toutes,
-rend `play.too_many_sources`.
+rend `play.too_many_sources`. Les numéros d'une source repartent à 0 après le dernier de 32 bits :
+la fenêtre mesure la distance au plus récent, jamais la valeur (RFC 1982). Un numéro en avance de
+moins de 2³¹ est neuf ; les autres sont derrière.
 
 **Les joueurs, et qui écrit quoi, sans verrou.**
 
@@ -95,7 +98,9 @@ quitté le processus. L'autorité refait les contrôles de l'étape (a′) (joue
 applique dans le même ordre `(target_tick, player, source, seq)`. Le miroir ne réserve
 qu'après ses propres contrôles de l'étape (a′) (joueur, quota, retard) ; si le gestionnaire échoue
 ensuite (une commande s'applique entière ou pas du tout, l'enveloppe dit `failed`), la place est
-**rendue** : `PairQueue::cancel`, au même nœud, avant la place suivante ; une place n'est jamais
+**rendue** : `PairQueue::reserve` donne une `PairSlot`, une à la fois, qui rend sa place quand elle
+est lâchée sans `commit`, au même nœud, avant la place suivante ; une place refusée à l'écriture
+(les arguments d'une autre commande) est rendue aussi, et le refus est dit ; une place n'est jamais
 écrite à moitié (test `pair_slot_returned_on_failure`). Ainsi : un joueur nourri à la fois par
 un script et par l'interface arrive à l'autorité sous ses deux sources, sans numéro qui se heurte
 (test `script_and_ui_same_player_in_pair`). Seules les commandes `input` ont une voie (les voies
@@ -230,6 +235,7 @@ chemin (D12) : ils demandent un transport et des connexions, qui n'existent pas 
 - Les limites de jeu se bâtissent à un seul endroit : `PlayLimits::from_values` prend les valeurs des réglages `command.play.*` et la cadence de simulation, rationnelle (`Rate`, DEC-181), et applique les règles `auto`. `PlayLimits::with_rules` l'appelle avec les défauts ; le lecteur de frontière de la façade l'appelle aussi, au lieu de récrire les règles.
 
 **Le crochet de frontière et les joueurs.**
+- Le crochet d'un changement de joueurs peut prendre tout le budget de la frontière : l'appel passe alors entier à la frontière suivante, où le crochet est demandé à nouveau.
 - `BoundaryHook` (`before_input`, `after_input`, `player_change`) et `ChangeRoute` (`Here`, `DatedForGroup`) vivent dans `play.rs`. `BoundaryInput` porte `hook: Option<&mut dyn BoundaryHook>` ; sans crochet, le coût est un test d'`Option` par action.
 - `play_actions` appelle `before_input` avant chaque action admise, dans l'ordre des estampilles (son refus échoue l'appel avec son erreur), puis `after_input`. Une action refusée par `before_input` a déjà consommé le quota du joueur et sa place dans la fenêtre des doublons.
 - Avant `play.player.add` et `play.player.remove`, la frontière appelle `player_change(&mut self, call: InvocationId, change: &PlayerChange) -> ChangeRoute`. `Here` applique. `DatedForGroup` n'applique pas et laisse le changement au crochet : l'appel est répondu `pending`, jamais `done` ; le monde n'est pas touché ; l'appel attend sous son invocation. La couche de paire dépose le changement daté sous cette invocation dans la file datée de chaque piste. Son application au pas daté finit l'appel : `done` avec l'identifiant du joueur pour un ajout, `done` pour un retrait, une seule fois pour le groupe, par la voie qui finit déjà un appel en attente. Un appelant qui attend (`wait_ms`) entend `pending`, puis la réponse finale ; aucune attente de plus n'est inscrite. Le registre expose trois entrées pour cela : déposer le changement daté (place réservée), l'appliquer au nœud 1 au pas daté dans chaque monde du groupe, finir l'appel.

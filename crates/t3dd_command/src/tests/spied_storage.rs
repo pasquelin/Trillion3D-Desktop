@@ -62,6 +62,10 @@ impl<S: StorageSpy> StorageBackend for Spied<S> {
         self.inner.answers_at_once()
     }
 
+    fn holds_root(&self, root: crate::persist::StorageRoot) -> bool {
+        self.inner.holds_root(root)
+    }
+
     fn try_lock(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError> {
         self.spy.lock(LockAsked::Try(path))?;
         self.inner.try_lock(path)

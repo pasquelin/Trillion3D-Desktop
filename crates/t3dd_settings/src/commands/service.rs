@@ -1084,7 +1084,7 @@ pub fn invocation_word(call: InvocationId) -> u64 {
     if call == InvocationId::NONE {
         return 0;
     }
-    call.number()
+    t3dd_base::word_of_halves(call.seq, call.source.number)
 }
 
 /// The call an entry of the settings carries as `word` (`invocation_word`); `NONE` for 0.

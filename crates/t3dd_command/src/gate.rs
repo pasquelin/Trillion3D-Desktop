@@ -786,6 +786,11 @@ impl Registry {
         };
         if let Some(check) = decl.gate_check {
             confirm = check(self, args, source.grants)?;
+            // The steps of a batch are available or not on its own track, which no check of a
+            // declaration is given.
+            if decl.name == crate::batch::RUN_BATCH {
+                crate::batch::check_steps_available(self, args, envelope.track)?;
+            }
         }
         if let Some(field) = decl.switches_module {
             self.admit_switch(decl, field, args, source.grants)?;
@@ -1732,7 +1737,6 @@ impl Registry {
             Some(recorded) if recorded.player == PlayerId::WORLD => {
                 return Err(crate::boundary::play_error(
                     crate::play::Admission::UnknownPlayer,
-                    false,
                 ));
             }
             Some(recorded) => (recorded.player, recorded.source, recorded.seq),

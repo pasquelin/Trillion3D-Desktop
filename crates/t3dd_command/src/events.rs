@@ -234,7 +234,8 @@ pub(crate) struct TopicState {
     /// The global number of the newest record its ring let go, 0 before any: a reader
     /// asking for events after an older number is told a gap.
     dropped: AtomicU64,
-    /// The marks of losses pushed in its ring so far: the number of the next one.
+    /// The marks of losses of its ring so far, twice, less one while the sorter pushes the last
+    /// (`MarkCount`).
     marks: AtomicU64,
 }
 
@@ -292,10 +293,26 @@ pub(crate) struct EventHub {
     pub(crate) reads_after: AtomicU64,
 }
 
+/// What a connection holds as long as it lives, and drops with it: its subscriptions watch it.
+pub(crate) type SourceLife = std::sync::Arc<()>;
+
+/// Why a subscription was refused, as its check read it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum SubscribeRefusal {
+    /// The setting `event.ring_capacity`, at `capacity`, gives a ring no place.
+    NoRing { capacity: u32 },
+    /// `topic` holds `max` subscriptions already (`event.max_subscriptions`).
+    Full { topic: TopicId, max: u32 },
+    /// A topic this registry does not know, or its table lost to a panic.
+    Unknown,
+}
+
 /// One subscription.
 struct Subscription {
     id: SubscriptionId,
     source: SourceId,
+    /// What its connection holds as long as it lives, for one made by a call of it.
+    life: Option<std::sync::Weak<()>>,
     topics: Vec<TopicId>,
     /// Per topic: the number in its ring read last.
     cursors: Vec<u64>,
@@ -385,6 +402,62 @@ pub(crate) fn listened_after_outcome<A: EndingAtomics>(count: &A::Count) -> bool
 /// is taken back then: a mark is never an event lost.
 fn is_loss_mark(record: &EventRecord) -> bool {
     record.tick == LOSS_MARK
+}
+
+/// Fixed (structure): the counts of a mark of losses, as a sequence lock counts: odd while it is
+/// pushed, even once it is.
+const COUNTS_PER_MARK: u64 = 2;
+
+/// The marks of losses of a topic, as `TopicState::marks` counts them: the sorter, its one
+/// writer, makes it odd before it pushes a mark in the ring and even once it did (the count of
+/// a sequence lock), so that a subscription knows whether the last one is before its birth.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MarkCount(u64);
+
+impl MarkCount {
+    /// The count while the mark numbered `mark` is pushed.
+    const fn pushing(mark: u64) -> Self {
+        Self(COUNTS_PER_MARK * mark - 1)
+    }
+
+    /// The count once the mark numbered `mark` is in the ring.
+    const fn pushed(mark: u64) -> Self {
+        Self(COUNTS_PER_MARK * mark)
+    }
+
+    /// The number of the last mark, in the ring or on its way there.
+    const fn last(self) -> u64 {
+        self.0.div_ceil(COUNTS_PER_MARK)
+    }
+
+    /// Whether the last mark is on its way to the ring.
+    const fn is_pushing(self) -> bool {
+        !self.0.is_multiple_of(COUNTS_PER_MARK)
+    }
+}
+
+impl TopicState {
+    /// Where a subscription born now starts: the newest record of the ring, and the number of
+    /// the last mark of losses at or before it. Read again when the sorter counted a mark
+    /// meanwhile: it went on, and a pass writes one mark of a topic at most.
+    fn birth(&self) -> (u64, u64) {
+        loop {
+            let count = MarkCount(self.marks.load(Ordering::Acquire));
+            let reader = self.reader.get();
+            let cursor = reader.map_or(0, RingReader::newest);
+            if self.marks.load(Ordering::Acquire) != count.0 {
+                continue;
+            }
+            // Nothing follows a mark in the ring before its count is even: on its way still, it
+            // is the newest record, or it is not there yet.
+            let there = !count.is_pushing()
+                || reader.is_some_and(|reader| {
+                    matches!(reader.get(cursor), t3dd_collections::RingRead::Record(record)
+                        if is_loss_mark(&record) && record.payload[2] == count.last())
+                });
+            return (cursor, count.last() - u64::from(!there));
+        }
+    }
 }
 
 /// The number in the ring of `reader` to read after so as to read the events numbered
@@ -647,22 +720,18 @@ impl Registry {
         }
     }
 
-    /// `history.changed {document, step, revision}`, once per document of `steps`.
+    /// `history.changed {document, step, revision}`, once for each of `changed`.
     pub(crate) fn history_changed(
         &self,
         track: TrackId,
         tick: TickIndex,
         invocation: InvocationId,
-        steps: &[(crate::ids::DocumentId, crate::ids::StepNumber)],
-        revision: crate::ids::Revision,
+        changed: &[crate::history::ChangedDocument],
     ) {
         let Some(topic) = self.events.core.history_changed else {
             return;
         };
-        for (rank, (document, step)) in steps.iter().enumerate() {
-            if steps[..rank].iter().any(|(seen, _)| seen == document) {
-                continue;
-            }
+        for (document, step, revision) in changed {
             self.emit(
                 topic,
                 track,
@@ -931,15 +1000,41 @@ impl Registry {
     /// `event.max_subscriptions` already, or when `event.ring_capacity` is 0: a ring of no
     /// place is never made.
     pub fn subscribe(&self, source: SourceId, topics: &[TopicId]) -> Option<SubscriptionId> {
+        self.subscribe_as(source, None, topics).ok()
+    }
+
+    /// `subscribe`, with why it was refused, and `life`, what its connection drops when it goes:
+    /// a subscription whose connection was dropped without its end (`end_source`) is given back
+    /// by the next one made, whoever makes it, so that none holds a place for ever.
+    pub(crate) fn subscribe_as(
+        &self,
+        source: SourceId,
+        life: Option<&SourceLife>,
+        topics: &[TopicId],
+    ) -> Result<SubscriptionId, SubscribeRefusal> {
         let max = LiveSettings::get(&self.live.event_max_subscriptions);
         // The places of the queue and of the ring of a topic, converted once here: 0 refuses
         // the subscription, never raised to one place.
-        let places = capacity(LiveSettings::get(&self.live.event_ring_capacity))?;
-        let mut table = self.events.subscriptions.lock().ok()?;
+        let ring = LiveSettings::get(&self.live.event_ring_capacity);
+        let places = capacity(ring).ok_or(SubscribeRefusal::NoRing { capacity: ring })?;
+        let mut table = self
+            .events
+            .subscriptions
+            .lock()
+            .map_err(|_| SubscribeRefusal::Unknown)?;
+        self.end_where(&mut table, |held| {
+            held.life
+                .as_ref()
+                .is_some_and(|life| life.strong_count() == 0)
+        });
         for topic in topics {
-            let state = self.events.topics.get(usize::from(topic.0))?;
+            let state = self
+                .events
+                .topics
+                .get(usize::from(topic.0))
+                .ok_or(SubscribeRefusal::Unknown)?;
             if state.subscriptions.load(Ordering::Acquire) >= max {
-                return None;
+                return Err(SubscribeRefusal::Full { topic: *topic, max });
             }
         }
         let mut cursors = Vec::with_capacity(topics.len());
@@ -955,9 +1050,10 @@ impl Registry {
                 self.subscription_made(source, *topic);
                 // From now on: what came before is not this subscription's, its losses
                 // neither.
-                cursors.push(state.reader.get().map_or(0, RingReader::newest));
+                let (cursor, mark) = state.birth();
+                cursors.push(cursor);
                 losses.push(state.lost.load(Ordering::Acquire));
-                marks.push(state.marks.load(Ordering::Acquire));
+                marks.push(mark);
             }
         }
         let id = SubscriptionId(
@@ -968,12 +1064,20 @@ impl Registry {
         table.push(Subscription {
             id,
             source,
+            life: life.map(std::sync::Arc::downgrade),
             topics: topics.to_vec(),
             cursors,
             losses,
             marks,
         });
-        Some(id)
+        Ok(id)
+    }
+
+    /// Takes out of `held` the subscriptions that ended otherwise than by `event.unsubscribe`.
+    pub(crate) fn keep_subscribed(&self, held: &mut Vec<SubscriptionId>) {
+        if let Ok(table) = self.events.subscriptions.lock() {
+            held.retain(|id| table.iter().any(|living| living.id == *id));
+        }
     }
 
     /// Ends the subscription `id` of `source`: refused for another source's.
@@ -1020,17 +1124,18 @@ impl Registry {
         self.end_owed_endings();
     }
 
-    /// Ends every subscription of `source`: what the end of a connection does.
-    pub fn end_subscriptions(&self, source: SourceId) {
-        let Ok(mut table) = self.events.subscriptions.lock() else {
-            return;
-        };
-        let (ended, kept): (Vec<Subscription>, Vec<Subscription>) = core::mem::take(&mut *table)
-            .into_iter()
-            .partition(|subscription| subscription.source == source);
-        *table = kept;
-        for subscription in ended {
-            self.release_topics(source, &subscription.topics, &table);
+    /// Ends every subscription of `source`: what the end of a connection does (`end_source`).
+    pub(crate) fn end_subscriptions(&self, source: SourceId) {
+        if let Ok(mut table) = self.events.subscriptions.lock() {
+            self.end_where(&mut table, |held| held.source == source);
+        }
+    }
+
+    /// Ends each subscription of `table` that `ends` says; nothing allocated when none does.
+    fn end_where(&self, table: &mut Vec<Subscription>, ends: impl Fn(&Subscription) -> bool) {
+        while let Some(rank) = table.iter().position(&ends) {
+            let gone = table.swap_remove(rank);
+            self.release_topics(gone.source, &gone.topics, table);
         }
     }
 
@@ -1244,7 +1349,9 @@ impl Registry {
             {
                 let newly = lost - *told;
                 *told = lost;
-                let mark = state.marks.fetch_add(1, Ordering::AcqRel) + 1;
+                let mark = MarkCount(state.marks.load(Ordering::Relaxed)).last() + 1;
+                let count = |count: MarkCount| state.marks.store(count.0, Ordering::Release);
+                count(MarkCount::pushing(mark));
                 number_into(
                     state,
                     &mut sorter.rings[rank],
@@ -1259,6 +1366,7 @@ impl Registry {
                     },
                     &mut sorter.next,
                 );
+                count(MarkCount::pushed(mark));
                 numbered = true;
                 self.gap_numbered_now(sorter, rank, newly);
             }
@@ -1619,6 +1727,44 @@ mod tests {
         assert_eq!(read.last, level);
         let seqs: Vec<u64> = read.events.iter().map(|event| event.seq).collect();
         assert_eq!(seqs, [level]);
+        Ok(())
+    }
+
+    /// A subscription born while the sorter pushes a mark of losses counts that mark before its
+    /// birth only once it is in the ring: overwritten later, it is taken back once.
+    #[test]
+    fn a_subscription_born_during_a_mark_knows_which_side_it_is_on() -> Result<(), String> {
+        let registry = crate::tests::registry().map_err(|error| error.to_string())?;
+        let finished = registry.topic("job.finished").ok_or("a topic")?;
+        let state = registry
+            .events
+            .topics
+            .get(usize::from(finished.0))
+            .ok_or("its state")?;
+        let (mut ring, mut next) = (None, 0);
+        let places = NonZeroUsize::new(8).ok_or("places")?;
+        for mark in 1..=3 {
+            let mut event = EventRecord {
+                seq: 0,
+                topic: finished.0,
+                track: 0,
+                tick: 1,
+                invocation: (0, 0),
+                payload: [mark; 6],
+            };
+            number_into(state, &mut ring, places, event, &mut next);
+            state
+                .marks
+                .store(MarkCount::pushing(mark).0, Ordering::Release);
+            assert_eq!(state.birth(), (2 * mark - 1, mark - 1), "on its way");
+            event.tick = LOSS_MARK;
+            number_into(state, &mut ring, places, event, &mut next);
+            assert_eq!(state.birth(), (2 * mark, mark), "pushed, not counted yet");
+            state
+                .marks
+                .store(MarkCount::pushed(mark).0, Ordering::Release);
+            assert_eq!(state.birth(), (2 * mark, mark), "pushed");
+        }
         Ok(())
     }
 }

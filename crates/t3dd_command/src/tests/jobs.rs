@@ -1983,6 +1983,9 @@ fn adoption_and_mark_in_one_hold_resume_each_point_once() -> Outcome {
                 let _ = heir.step_job(task);
             }
         });
+        // Of this scope: on a machine so loaded that the claim is not there in time, the test
+        // ends in failure and the claim, told nothing more, goes on.
+        let gap_done = gap_done;
         gap_seen.recv_timeout(t3dd_base::test_support::TEST_WAIT_LIMIT)?;
         // The end of another resume of this registry gives the folder back at that moment,
         // on its own thread: only once nothing of it is marked.
@@ -2014,6 +2017,130 @@ fn adoption_and_mark_in_one_hold_resume_each_point_once() -> Outcome {
         "{ends:?}"
     );
     assert_eq!(renders(&heir), 1);
+    Ok(())
+}
+
+/// While a call gives a folder back, its lock out of the table, a claim of a point of it is
+/// marked, never refused by the lock its own registry holds.
+#[test]
+fn a_claim_while_the_folder_is_given_back_is_never_busy() -> Outcome {
+    let Inherited {
+        storage,
+        dead: paths,
+        lock,
+        heir,
+        ..
+    } = inherited(2)?;
+    let token = crate::jobs::folder_token(&paths[0]);
+    heir.claim_for_resume(&paths[0])?;
+    heir.unmark_resuming(&paths[0]);
+    let leaving = heir.adoption_to_give_back(&token, false).ok_or("adopted")?;
+    assert!(
+        heir.adoption_to_give_back(&token, false).is_none(),
+        "one call at a time gives a folder back"
+    );
+    heir.claim_for_resume(&paths[1])?;
+    drop(leaving);
+    assert!(!free_now(&storage, &lock), "adopted for the second claim");
+    heir.unmark_resuming(&paths[1]);
+    heir.leave_adopted(Some(&token), None);
+    assert!(free_now(&storage, &lock));
+    Ok(())
+}
+
+/// The points of a folder this registry adopted may be resumed: they are listed, save the one
+/// a resume holds.
+#[test]
+fn the_points_left_of_an_adopted_folder_are_listed() -> Outcome {
+    let Inherited {
+        dead: paths, heir, ..
+    } = inherited(2)?;
+    heir.claim_for_resume(&paths[0])?;
+    let listed = heir.checkpoints(&mut StorageCalls::immediate(heir.storage()))?;
+    let listed: Vec<_> = listed.into_iter().map(|point| point.path).collect();
+    assert_eq!(listed, [paths[1].clone()]);
+    Ok(())
+}
+
+/// A storage that answers later is asked nothing by the freeze nor by the end of a registry:
+/// nobody takes its answers. A point written by an operation still under way at that end stays
+/// in a folder whose lock file says it: the next registry finds it.
+#[test]
+fn a_registry_ended_during_a_write_leaves_its_point_to_the_next() -> Outcome {
+    let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
+    storage.exclusive_locks(true);
+    storage.answer_later(true);
+    let owner = registry_in_memory(&storage, &settings())?;
+    let begun = storage.begun();
+    let runner = held_jobs(&owner);
+    let _ = start(&owner)?;
+    // Up to the first point in the storage, its answer not given.
+    for _ in 0..1024 {
+        if !checkpoint_files(&storage).is_empty() {
+            break;
+        }
+        storage.release();
+        let _ = owner.service_storage();
+        runner.run_once(&owner);
+    }
+    let points = checkpoint_files(&storage);
+    assert_eq!(points.len(), 1);
+    let lock = lock_of(&owner.checkpoint_token)?;
+    let before = storage.begun();
+    assert!(before > begun);
+    drop(runner);
+    drop(owner);
+    assert_eq!(storage.begun(), before, "nothing asked that nobody reads");
+    assert!(storage.snapshot().contains_key(&lock));
+    assert!(free_now(&storage, &lock));
+    storage.answer_later(false);
+    let heir = registry_in_memory(&storage, &settings())?;
+    let listed = heir.checkpoints(&mut StorageCalls::immediate(heir.storage()))?;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].path, points[0]);
+    Ok(())
+}
+
+/// On a storage that answers later, the end of a registry leaves its empty folder and its lock
+/// file; the services of the next registry opened there erase them, with no checkpoint written,
+/// and leave those of another registry that lives.
+#[test]
+fn the_next_opening_harvests_a_storage_that_answers_later() -> Outcome {
+    let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
+    storage.exclusive_locks(true);
+    storage.answer_later(true);
+    let gone = lock_of(&registry_in_memory(&storage, &settings())?.checkpoint_token)?;
+    assert!(storage.snapshot().contains_key(&gone), "left by its end");
+    let neighbour = registry_in_memory(&storage, &settings())?;
+    let lives = lock_of(&neighbour.checkpoint_token)?;
+    let next = registry_in_memory(&storage, &settings())?;
+    let own = lock_of(&next.checkpoint_token)?;
+    for _ in 0..64 {
+        next.service_storage();
+        storage.release();
+    }
+    let left = storage.snapshot();
+    assert!(!left.contains_key(&gone), "harvested");
+    assert!(left.contains_key(&own), "its own stays");
+    assert!(
+        left.contains_key(&lives),
+        "that of a registry that lives stays"
+    );
+    // Ended: the services after it ask nothing more.
+    let begun = storage.begun();
+    next.service_storage();
+    assert_eq!(storage.begun(), begun);
+    Ok(())
+}
+
+/// The freeze on a storage that answers later begins nothing.
+#[test]
+fn a_freeze_asks_nothing_of_a_storage_that_answers_later() -> Outcome {
+    let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
+    storage.answer_later(true);
+    let begun = storage.begun();
+    let _registry = registry_in_memory(&storage, &settings())?;
+    assert_eq!(storage.begun(), begun);
     Ok(())
 }
 

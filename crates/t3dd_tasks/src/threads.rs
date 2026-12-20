@@ -969,6 +969,8 @@ pub(crate) fn spawn_dedicated_for(
         stack_bytes,
         Box::new(move || {
             context.0.pose_class(class);
+            // Its body may call a command during an image: nothing is left to make there.
+            t3dd_command::prime_this_thread();
             body(&context.0);
         }),
     )?;

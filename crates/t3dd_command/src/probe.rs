@@ -29,6 +29,8 @@ pub(crate) enum Probe {
     DeclLookup,
     /// A look at the inbound queue of a track (its count), by node 1.
     InboundLook,
+    /// A look at the inbound queue of a track at the end of its boundary, for calls its read left.
+    LeftLook,
     /// A look at the queue of the reads node 2 finished (its count), by node 1.
     FinishedLook,
     /// An arrival of a sleeper taken out of the queue of a track, by its boundary.
@@ -41,6 +43,12 @@ pub(crate) enum Probe {
     DatedChangePop,
     /// A take of the lock of the overflow of the outbound queue to put an answer there.
     OverflowLock,
+    /// A sync of the entries of a folder of the disk.
+    FolderSync,
+    /// A pass that puts the numbers a source started again after its last ones.
+    RestartPass,
+    /// The steps of a batch read, by node 1, for the documents they name while an undo is cut.
+    WaitingBatchRead,
 }
 
 t3dd_base::define_choice_table!(pub(crate) Probe {
@@ -55,12 +63,16 @@ t3dd_base::define_choice_table!(pub(crate) Probe {
     SleeperPop,
     DeclLookup,
     InboundLook,
+    LeftLook,
     FinishedLook,
     SleeperArrival,
     RoomVisit,
     RoomWordRead,
     DatedChangePop,
-    OverflowLock
+    OverflowLock,
+    FolderSync,
+    RestartPass,
+    WaitingBatchRead
 });
 
 /// The number of probes.

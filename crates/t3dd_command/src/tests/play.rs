@@ -71,7 +71,7 @@ fn two_sources_one_player_keep_all_actions() -> Outcome {
     assert_eq!(track.world.value, 200);
     // A script replayed twice: two derived sources, never duplicates of each other.
     for run in [1, 2] {
-        let mut replay = CallSource::replay(run, SourceId::live(3), Grants::interface());
+        let mut replay = CallSource::replay(run, Grants::interface());
         for seq in 0..10 {
             let stamp = RecordedStamp {
                 player: PLAYER_0,
@@ -86,11 +86,37 @@ fn two_sources_one_player_keep_all_actions() -> Outcome {
     Ok(())
 }
 
+/// A recording made when the replays of `script.run` took the numbers from 2^31 up plays as any
+/// other: the number of the replay that plays it stands in place of the one recorded.
+#[test]
+fn a_source_recorded_under_the_old_numbers_plays_again() -> Outcome {
+    for source in ["0r2147483648", "0r4294967295", "2147483647"] {
+        let registry = registry()?;
+        let mut track = Track::open(&registry, TrackId::MAIN)?;
+        let text = format!(
+            "{}\n{{\"call\":\"demo.move\",\"args\":{{\"dx\":1}},\"track\":0,\"player\":0,\"source\":\"{source}\",\"seq\":1}}\n",
+            r#"{"format":"t3dd.script.v1","seed":"00000000000000a1"}"#
+        );
+        let script = crate::record::Script::parse(&text)?;
+        let number = registry.take_source_number().ok_or("a number")?;
+        let mut run = crate::record::ScriptRun::new(script, number, Grants::interface(), true);
+        run.submit_due(&registry, TickIndex(0));
+        track.step(&registry);
+        for envelope in crate::tests::drain(&registry) {
+            run.collect(&registry, &envelope);
+        }
+        assert!(run.stopped().is_none(), "{source}: {:?}", run.stopped());
+        assert_eq!((run.is_done(), track.world.value), (true, 1), "{source}");
+        run.end(&registry);
+    }
+    Ok(())
+}
+
 #[test]
 fn play_duplicates_of_a_script_apply_once() -> Outcome {
     let registry = registry()?;
     let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let mut replay = CallSource::replay(1, SourceId::live(3), Grants::interface());
+    let mut replay = CallSource::replay(1, Grants::interface());
     for _ in 0..2 {
         let stamp = RecordedStamp {
             player: PLAYER_0,
@@ -209,11 +235,46 @@ fn play_pending_full_refused() -> Outcome {
         let _ = moved_at(&registry, &mut ui, DateTarget::Tick(TickIndex(10)));
     }
     track.step(&registry);
-    assert_eq!(
-        drain(&registry)[0].error_code(),
-        Some(codes::TOO_MANY_PENDING)
-    );
+    let refused = drain(&registry);
+    assert_eq!(refused[0].error_code(), Some(codes::TOO_MANY_PENDING));
+    let full = refused[0].error_text().ok_or("a reason")?;
+    assert!(!full.contains("pause"), "{full}");
     assert_eq!(track.commands.dated(), usize::try_from(held)?);
+    // In a pause, no step opens and frees a place: the refusal says so.
+    let _ = moved_at(&registry, &mut ui, DateTarget::Tick(TickIndex(10)));
+    track.lot_without_step(&registry);
+    let refused = drain(&registry);
+    assert_eq!(refused[0].error_code(), Some(codes::TOO_MANY_PENDING));
+    let paused = refused[0].error_text().ok_or("a reason")?;
+    assert!(paused.contains("pause"), "{paused}");
+    Ok(())
+}
+
+/// A track opened again for a world of more players knows each of them: the removed one past
+/// the places of the table before is refused by the gate.
+#[test]
+fn a_track_opened_again_with_more_players_knows_them_all() -> Outcome {
+    const PLAYERS: u32 = 2 * u64::BITS;
+    let registry = registry()?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    track.limits.max_players = 1;
+    track.commands = registry.open_track(TrackId::MAIN, &track.limits)?;
+    track.limits.max_players = PLAYERS;
+    track.commands = registry.open_track(TrackId::MAIN, &track.limits)?;
+    let mut table = PlayerTable::new(&track.limits)?;
+    let mut last = None;
+    while let Some(player) = table.add(true) {
+        last = Some(player);
+    }
+    let last = last.ok_or("a player")?;
+    assert!(table.remove(last));
+    let published = &registry.track(TrackId::MAIN).ok_or("the track")?.players;
+    published.publish(&table);
+    assert_eq!(published.knows(last), crate::play::PlayerKnown::Removed);
+    assert_eq!(
+        published.knows(t3dd_base::PlayerId::FIRST_LOCAL),
+        crate::play::PlayerKnown::Known
+    );
     Ok(())
 }
 
@@ -323,6 +384,31 @@ fn play_order_allocates_nothing() -> Outcome {
     sorted.sort_unstable();
     assert_eq!(players, sorted, "applied in the order of the players");
     assert_eq!(players.len(), expected.len());
+    Ok(())
+}
+
+/// Fault posed: the numbers of a source sorted by value → the actions after its last number go
+/// first in the step, the order the person played them in turned round.
+#[test]
+fn actions_past_the_last_number_apply_after_it() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    track.limits.max_per_tick = 8;
+    let (mut ui, mut agent) = (interface(), linked_agent(8));
+    ui.play_seq = u32::MAX - 1;
+    // Another source, whose numbers do not start again, between them.
+    for dx in 1..=4 {
+        moved(&registry, &mut ui, dx)?;
+        moved(&registry, &mut agent, dx * 10)?;
+    }
+    let counted = allocations_of!(|| {
+        track.step(&registry);
+    });
+    assert_eq!(counted, 0);
+    let played: Vec<i32> = track.world.moves.iter().map(|(_, dx)| *dx).collect();
+    let of = |own: fn(&i32) -> bool| -> Vec<i32> { played.iter().copied().filter(own).collect() };
+    assert_eq!(of(|dx| *dx < 10), [1, 2, 3, 4], "{played:?}");
+    assert_eq!(of(|dx| *dx >= 10), [10, 20, 30, 40], "{played:?}");
     Ok(())
 }
 
@@ -604,7 +690,7 @@ fn recorded_stamp_only_from_a_replay_and_never_the_world() -> Outcome {
     let refused = request_at_once(&registry, &mut ui, move_stamped(stamp(PLAYER_0)))?;
     assert_eq!(refused.error_code(), Some(codes::PERMISSION_DENIED));
     // A replay never plays as the world.
-    let mut replay = CallSource::replay(1, SourceId::live(3), Grants::interface());
+    let mut replay = CallSource::replay(1, Grants::interface());
     let refused = request_at_once(&registry, &mut replay, move_stamped(stamp(PlayerId::WORLD)))?;
     assert_eq!(refused.error_code(), Some(codes::UNKNOWN_PLAYER));
     // A script that carries the world's number is refused at its reading.

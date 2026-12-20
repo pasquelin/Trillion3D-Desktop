@@ -108,21 +108,22 @@ pub(crate) fn no_world() -> CommandError {
 fn planned_write(
     prepared: Option<&mut crate::envelope::PreparedCall>,
     files: &[FileWrite<'_>],
-) -> WrittenFiles {
-    let planned = WrittenFiles::planned(files);
+) -> Result<WrittenFiles, CommandError> {
+    let planned = WrittenFiles::planned(files)?;
     if let Some(prepared) = prepared {
         prepared.staged.extend(planned.files.iter().cloned());
     }
-    planned
+    Ok(planned)
 }
 
 /// What a write or a removal of files settled on the way, said the one way for every context
-/// that writes: the interrupted writes resumed (a warning, and a record each in the name of
-/// `call`), the resume records that could not be read, the old copies left.
+/// that writes: the interrupted writes resumed (a warning, and an event each in the name of
+/// `call`), the resume records that could not be read, the old copies left. The events once:
+/// `first` is false for a run again of the step, which went past this answer already.
 fn say_settled(
     settled: &Settled<'_>,
     registry: &Registry,
-    call: &SettledCall,
+    (call, first): (&SettledCall, bool),
     warn: &mut dyn FnMut(ErrorCode),
 ) {
     if !settled.resumed.is_empty() {
@@ -134,7 +135,7 @@ fn say_settled(
     if !settled.copies_left.is_empty() {
         warn(codes::IO_FAILED);
     }
-    for outcome in settled.resumed {
+    for outcome in settled.resumed.iter().filter(|_| first) {
         registry.write_resumed(call.track, call.tick, call.invocation, outcome);
     }
 }
@@ -606,6 +607,16 @@ impl<'a> EditCtx<'a> {
         self.again = true;
     }
 
+    /// Refused while an undo or a redo of `document` goes on over several boundaries: what edits a
+    /// document its arguments do not name asks it before it changes anything, as no step could be
+    /// recorded.
+    pub fn check_free(&mut self, document: DocumentId) -> Result<(), CommandError> {
+        match self.steps.store() {
+            Some(store) if store.is_sliced(document) => Err(crate::history::sliced()),
+            _ => Ok(()),
+        }
+    }
+
     /// Records the step of `entry` on `document` and announces the steps the bound of the
     /// history removed (`history.trimmed`).
     pub fn record_step(
@@ -658,17 +669,22 @@ impl<'a> PersistCtx<'a> {
         let registry = self.site.registry;
         if self.site.dry_run {
             // A dry run writes nothing: what it would write goes to its plan.
-            return Ok(planned_write(self.site.prepared.as_deref_mut(), files));
+            return planned_write(self.site.prepared.as_deref_mut(), files);
         }
-        let written = registry.replace_files(&mut self.site.files()?, files)?;
+        let mut storage = self.site.files()?;
+        let written = registry.replace_files(&mut storage, files)?;
+        let first = storage.first_said();
         let call = SettledCall {
             track: self.site.track,
             tick: self.site.tick,
             invocation: self.site.invocation,
         };
-        say_settled(&Settled::of_write(&written), registry, &call, &mut |code| {
-            self.site.warn(code)
-        });
+        say_settled(
+            &Settled::of_write(&written),
+            registry,
+            (&call, first),
+            &mut |code| self.site.warn(code),
+        );
         Ok(written)
     }
 
@@ -865,7 +881,7 @@ impl<'a> JobCtx<'a> {
     /// answer says what would be written (`WrittenFiles::dry_run`), and so does the plan.
     pub fn replace_files(&mut self, files: &[FileWrite<'_>]) -> Result<WrittenFiles, CommandError> {
         if self.dry_run() {
-            return Ok(planned_write(self.prepared.as_deref_mut(), files));
+            return planned_write(self.prepared.as_deref_mut(), files);
         }
         let registry = self.registry;
         let written = registry.replace_files(&mut self.files(), files)?;
@@ -883,8 +899,9 @@ impl<'a> JobCtx<'a> {
                 dry_run: true,
                 ..RemovedFiles::default()
             };
-            for path in paths {
-                if self.files().exists(path).map_err(io)? {
+            for (rank, path) in paths.iter().enumerate() {
+                // A path given twice is removed once, as the removal does.
+                if !paths[..rank].contains(path) && self.files().exists(path).map_err(io)? {
                     planned.files.push(RemovedFile {
                         path: (*path).clone(),
                         backup: None,
@@ -911,8 +928,9 @@ impl<'a> JobCtx<'a> {
             tick: t3dd_base::TickIndex(0),
             invocation: self.control.invocation,
         };
+        let first = self.files().first_said();
         let warnings = &mut *self.warnings;
-        say_settled(settled, self.registry, &call, &mut |code| {
+        say_settled(settled, self.registry, (&call, first), &mut |code| {
             warnings.push(code)
         });
     }
