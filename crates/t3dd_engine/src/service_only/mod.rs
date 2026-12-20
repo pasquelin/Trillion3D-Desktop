@@ -336,6 +336,47 @@ pub(crate) struct FacadeTrack {
     pub(crate) commands: TrackCommands,
 }
 
+/// The wait of a loop for a step of the facade's track: a step lasts the budget of a lot, and the
+/// steps before the one waited for, where nothing is due, need no lot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct StepWait {
+    /// When the last lot began, and the step it was.
+    from: (Nanos, u64),
+    /// The step waited for, after that of the last lot.
+    until: u64,
+    /// How long a step lasts.
+    step: NanoDuration,
+}
+
+impl StepWait {
+    /// The wait, from a lot that began at `began` as the step `tick`, for the step `dated` of the
+    /// nearest action: the next step when none is known (an action dated by an instant) or when it
+    /// is come already.
+    fn new(began: Nanos, tick: u64, dated: Option<TickIndex>, step: NanoDuration) -> Self {
+        let next = tick.saturating_add(1);
+        Self {
+            from: (began, tick),
+            until: dated.map_or(next, |dated| dated.0.max(next)),
+            step,
+        }
+    }
+
+    /// When the step waited for begins.
+    fn due(&self) -> Nanos {
+        let steps = self.until.saturating_sub(self.from.1);
+        let wait = self.step.0.saturating_mul(steps);
+        self.from.0.saturating_add(NanoDuration(wait))
+    }
+
+    /// The step a lot that begins at `now` is: the steps gone by are counted, never past the one
+    /// waited for, so that no action is late; the one after the last lot at the least.
+    fn tick_at(&self, now: Nanos) -> u64 {
+        let gone = now.0.saturating_sub(self.from.0.0);
+        let steps = gone.checked_div(self.step.0).unwrap_or(0);
+        self.from.1.saturating_add(steps.max(1)).min(self.until)
+    }
+}
+
 /// The loop of a host without a track, and everything a lot works on.
 pub struct ServiceOnlyLoop {
     pub(crate) commands: Arc<Registry>,
@@ -365,9 +406,9 @@ pub struct ServiceOnlyLoop {
     /// Reads of the boundary not begun at the end of the budget of the last lot: the next lot
     /// plays them, with every read that waits in the table, and the loop does not sleep before.
     pub(crate) reads_left: bool,
-    /// When the next step of the main track begins, while a game action of the facade's track
-    /// waits for its date: a lot is a step, and lasts `lot_budget`. `None` when none waits.
-    pub(crate) next_step: Option<Nanos>,
+    /// The wait for the next step of the main track that a lot must play, while a game action of
+    /// the facade's track waits for its date. `None` when none waits.
+    pub(crate) next_step: Option<StepWait>,
     /// The cause of the stop the loop took, if it ended on one (`stop_taken`).
     pub(crate) stopped_by: Option<crate::ExitCause>,
     pub(crate) clock: MonotonicClock,
@@ -456,6 +497,9 @@ impl ServiceOnlyLoop {
         t3dd_journal::disarm_idle_wake();
         let now = self.clock.now();
         let deadline = now.saturating_add(self.lot_budget);
+        if let Some(wait) = self.next_step.take() {
+            self.tick = wait.tick_at(now);
+        }
         let service = &mut self.lent.service;
         service.begin_lot(now, &self.commands);
         service.apply_waiting();
@@ -479,8 +523,11 @@ impl ServiceOnlyLoop {
                 );
                 self.reads_left = reads.left > 0;
                 // An action dated waits for a step: without a due, a loop at rest would reach it
-                // only by the wakes of other work.
-                self.next_step = (track.commands.dated() > 0).then_some(deadline);
+                // only by the wakes of other work. The steps before it run no lot.
+                self.next_step = (track.commands.dated() > 0).then(|| {
+                    let dated = track.commands.next_dated_step();
+                    StepWait::new(now, self.tick, dated, self.lot_budget)
+                });
                 boundary.applied
             }
             None => NO_CALL,
@@ -733,7 +780,7 @@ impl ServiceOnlyLoop {
     }
 
     /// When the loop has work next, `None` when it has none until a wake: among them, when the
-    /// facade holds the main track, the next step while a game action waits for its date, and the
+    /// facade holds the main track, the step of the nearest game action that waits for its date, and the
     /// due by which a lot lets `engine.stop` pass calls stuck
     /// before it (`Registry::stop_due`). When the program holds it, that due is no due of a lot:
     /// the sleep reads it (`sleep_due`), and its end wakes the track of the program.
@@ -746,7 +793,7 @@ impl ServiceOnlyLoop {
             self.lent.service.next_due(),
             self.next_pressure,
             self.stop_due,
-            self.next_step,
+            self.next_step.map(|wait| wait.due()),
             stop_passes,
         ]
         .into_iter()

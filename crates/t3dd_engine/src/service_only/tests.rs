@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
-use t3dd_base::{TickIndex, TrackId};
+use t3dd_base::{NanoDuration, Nanos, TickIndex, TrackId};
 use t3dd_command::test_support::{
     Heard, envelope_json, interface_person, interface_person_numbered,
 };
@@ -17,8 +17,8 @@ use t3dd_settings::{EntryValue, FactSet, FactValue, RegistrySettings, SettingVal
 use t3dd_tasks::ServiceClass;
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
-use super::ServiceOnlyLoop;
 use super::test_host::{TestHost, host, host_of};
+use super::{ServiceOnlyLoop, StepWait};
 use crate::boot::RunningHost;
 use crate::boot::facts::topology_facts;
 use crate::settings::task_sets;
@@ -359,7 +359,6 @@ fn a_topology_read_again_that_takes_means_away_goes_with_its_facts() {
 fn a_read_left_by_a_lot_is_played_at_the_next_without_a_new_read() {
     use std::sync::Arc;
 
-    use t3dd_base::NanoDuration;
     use t3dd_command::CallRequest;
     use t3dd_command::test_support::{KeptAnswers, interface_person};
 
@@ -991,6 +990,77 @@ fn a_dated_action_is_played_by_a_host_at_rest() {
     assert!(played, "the action dated was never played");
     assert!(service_loop.tick > aimed.0, "never before its step");
     assert_eq!(service_loop.next_step, None, "nothing is dated any more");
+}
+
+/// The steps before the one an action is dated for run no lot: the loop sleeps until that step, and
+/// plays the action at it, never late (fault planted: a lot at each step).
+#[test]
+fn a_host_at_rest_sleeps_until_the_step_of_a_dated_action() {
+    /// Fixed (test): how far ahead the action is dated, in steps: less than the lead allowed.
+    const AHEAD: u64 = 20;
+    let program = crate::boot::ProgramCommands {
+        sets: STEPPER,
+        ..crate::boot::ProgramCommands::NONE
+    };
+    let mut test = host_of(program, &[]);
+    let commands = Arc::clone(test.host.commands());
+    let mut source = interface_person();
+    let service_loop = test.host.service_loop();
+    service_loop.lot();
+    let aimed = service_loop.tick + AHEAD;
+    let called = t3dd_command::test_support::queued(
+        commands.call(
+            &mut source,
+            CallRequest::json("stepper.step.run", r#"{"length":1}"#)
+                .at(t3dd_command::DateTarget::Tick(TickIndex(aimed))),
+        ),
+    );
+    let mut answers = t3dd_command::test_support::KeptAnswers::default();
+    let began = service_loop.now();
+    let tick = service_loop.tick;
+    service_loop.lot();
+    let wait = service_loop.next_step;
+    assert_eq!(wait.map(|wait| wait.until), Some(aimed), "asleep until it");
+    let steps = service_loop.lot_budget.0 * (aimed - tick);
+    let due = began.saturating_add(NanoDuration(steps));
+    assert!(wait.is_some_and(|wait| wait.due() >= due), "at its time");
+    let mut lots = 0;
+    let mut answered = None;
+    let played = until_within(TEST_WAIT_LIMIT, std::time::Duration::ZERO, &mut || {
+        if service_loop.has_work() {
+            let dated = service_loop
+                .next_step
+                .is_some_and(|wait| wait.due() <= service_loop.now());
+            lots += u32::from(dated);
+            service_loop.lot();
+            answered = answered
+                .take()
+                .or_else(|| answers.take_final(&commands, called));
+        }
+        answered.is_some()
+    });
+    assert!(played, "the action dated was never played");
+    assert_eq!(service_loop.tick, aimed + 1, "played at its step");
+    assert_eq!(lots, 1, "one lot for the date");
+}
+
+/// A lot run for other work while an action waits is the step its time gives, and puts the date
+/// off by nothing; a lot late never goes past the step waited for.
+#[test]
+fn a_lot_before_the_date_counts_the_steps_gone_by() {
+    let step = NanoDuration(10);
+    let wait = StepWait::new(Nanos(100), 7, Some(TickIndex(12)), step);
+    assert_eq!(wait.due(), Nanos(150));
+    assert_eq!(wait.tick_at(Nanos(101)), 8, "a step at the least");
+    assert_eq!(wait.tick_at(Nanos(130)), 10);
+    let again = StepWait::new(Nanos(130), 10, Some(TickIndex(12)), step);
+    assert_eq!(again.due(), wait.due(), "never put off");
+    assert_eq!(wait.tick_at(Nanos(900)), 12, "never past it");
+    // Dated by an instant, or come already: the next step.
+    for dated in [None, Some(TickIndex(5))] {
+        let next = StepWait::new(Nanos(100), 7, dated, step);
+        assert_eq!((next.due(), next.until), (Nanos(110), 8));
+    }
 }
 
 /// A rereading of the machine whose levels were given does not say again the quota unknown for the
