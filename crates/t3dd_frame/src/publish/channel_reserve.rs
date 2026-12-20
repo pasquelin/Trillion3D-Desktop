@@ -266,19 +266,21 @@ impl ChannelsReserve {
     #[inline]
     pub(crate) fn ready_table(&mut self, channels: &mut SlotChannels) {
         if channels.ranks_room() < self.channels.len() {
-            let table = if self.ranks == self.channels.len() {
-                self.tables.pop()
-            } else {
-                // A rank past those of the lists: every slot needs a longer one.
-                self.ranks = self.channels.len();
-                self.tables.clear();
-                self.tables_made = 0;
-                None
-            };
-            channels.take_table(table.unwrap_or_else(|| {
+            self.follow_ranks();
+            channels.take_table(self.tables.pop().unwrap_or_else(|| {
                 self.tables_made += 1;
                 Vec::with_capacity(self.ranks)
             }));
+        }
+    }
+
+    /// Forgets the lists too short for every rank written so far: each slot needs a longer one.
+    #[inline]
+    fn follow_ranks(&mut self) {
+        if self.ranks != self.channels.len() {
+            self.ranks = self.channels.len();
+            self.tables.clear();
+            self.tables_made = 0;
         }
     }
 
@@ -291,6 +293,8 @@ impl ChannelsReserve {
         channels: &mut SlotChannels,
         spare_steps: usize,
     ) -> Option<ChannelRooms> {
+        // A channel written for the first time in this step: the lists made now hold its rank.
+        self.follow_ranks();
         while self.tables_made < self.slots {
             self.tables.push(Vec::with_capacity(self.ranks));
             self.tables_made += 1;
@@ -320,5 +324,49 @@ impl ChannelsReserve {
             }
         }
         bytes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_alloc::FrameBuffer;
+
+    use super::*;
+
+    /// The first step that writes a channel makes the families and the list of channels of every
+    /// slot of the ring: a slot taken only then allocates nothing in its own first step of it.
+    #[test]
+    fn the_first_step_of_a_channel_makes_the_part_of_every_slot() {
+        /// Fixed (test): the steps a slot of the test holds, and the slots of its ring.
+        const STEPS: usize = 4;
+        const SLOTS: usize = 3;
+        let channel = crate::test_support::test_channel("test.frame.channel_parts");
+        let mut reserves = ChannelsReserve::default();
+        reserves.follow_ring(SLOTS, 1);
+        let mut case = FrameBuffer::new(channel.account(), 1);
+        let mut step = |slot: &mut SlotChannels| {
+            reserves.ready_table(slot);
+            let Some(reserve) = reserves.of(channel) else {
+                panic!("the reserves of the channel");
+            };
+            case.push(1);
+            if let Some(lanes) = slot.lanes_mut(channel, reserve) {
+                lanes
+                    .blocks
+                    .exchange_reserved(&mut case, 1, &mut reserve.blocks);
+                reserve.blocks.note_case(1);
+            }
+            case.recycle();
+            let _moved = reserves.end_step(channel.rank().raw(), slot, STEPS - 1);
+        };
+        let mut slots: Vec<SlotChannels> = (0..SLOTS).map(|_| SlotChannels::new(STEPS)).collect();
+        let [first, late @ ..] = &mut slots[..] else {
+            panic!("the slots");
+        };
+        step(first);
+        for slot in late {
+            let counted = t3dd_base::test_support::allocations_of!(|| step(slot));
+            assert_eq!(counted, 0, "a slot first taken late allocated");
+        }
     }
 }

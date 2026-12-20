@@ -937,6 +937,46 @@ mod tests {
         );
     }
 
+    /// The lanes the packages share follow a trim of the track, though every package holds the
+    /// smaller shape: at the next point of service, those past the spares asked are freed, the
+    /// others brought down to the room; so too when the project lowers the steps kept ready alone.
+    #[test]
+    fn the_shared_lanes_come_down_with_a_trim() {
+        let Some(one) = NonZeroU32::new(1) else {
+            panic!("counts");
+        };
+        let steps = 16;
+        let mut reserve = ConsumerReserve::new(&scene_wants(), one, one)
+            .unwrap_or_else(|error| panic!("{error}"));
+        let peak = FamilyShape {
+            lanes: steps,
+            kept: 1,
+            room: 4_096,
+            spare: 15,
+        };
+        let trimmed = FamilyShape { room: 64, ..peak };
+        let lowered = FamilyShape {
+            spare: 2,
+            ..trimmed
+        };
+        reserve.placements.floor = Some(peak);
+        reserve.grow(0, steps, 1);
+        for shape in [peak, trimmed, lowered] {
+            let taken = reserve.take_empty(TrackId::MAIN, steps, Some(shape));
+            reserve.hold(taken.into_iter());
+            let _ = reserve.release_through(FrameIndex(0));
+            if reserve.reshape_now() {
+                reserve.grow(0, steps, 1);
+            }
+            assert_eq!(
+                reserve.placements.bytes(),
+                shape.spare * shape.room * size_of::<TransformRecord>(),
+                "{shape:?}"
+            );
+            assert!(!reserve.reshape_now(), "converged");
+        }
+    }
+
     /// A consumer of every track: a smaller shape asked by another track than the one that
     /// asked the shape before is covered, never taken for a trim, and never brings the floor
     /// down, so that no family is made too small for the first track.

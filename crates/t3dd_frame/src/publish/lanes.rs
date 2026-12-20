@@ -623,6 +623,9 @@ pub(crate) struct LaneReserve<T> {
     round: u64,
     /// The room, the width and the lanes of a slot the parts of the slots were made for.
     covered_for: (usize, usize, usize),
+    /// Spares the ring made ahead that did not fit (`follow_backlogs`), freed when the spares are
+    /// next made.
+    refused: Vec<FrameBuffer<T>>,
     /// The share the last trim kept, in thousandths, while no step published since.
     trimmed_at: Option<u32>,
 }
@@ -649,6 +652,7 @@ impl<T> Default for LaneReserve<T> {
             vectors: Vec::new(),
             round: 0,
             covered_for: (0, 0, 0),
+            refused: Vec::new(),
             trimmed_at: None,
         }
     }
@@ -704,30 +708,42 @@ impl<T> LaneReserve<T> {
     /// Follows the backlogs the ring may hold at once (`FrameRing::deep_backlogs`), at the launch
     /// of each lot. When they rise, `ahead`, the spares of the backlogs added the ring made off
     /// the image, join its spares, in the vector of `ahead`, which has room for all; the next step
-    /// makes those the marks moved past since. Moves only, nothing allocated nor freed.
+    /// makes those the marks moved past since. Those that do not fit (the marks rose in the lot out
+    /// meanwhile, or the stage left before this launch) are freed by that step, never kept by the
+    /// ring. Moves only, nothing allocated nor freed.
     #[inline]
     pub(crate) fn follow_backlogs(&mut self, sets: usize, ahead: &mut Vec<FrameBuffer<T>>) {
         // One at least: the backlog of the slot under way.
         let sets = sets.max(1);
         self.sets_asked = sets;
-        if sets > self.sets {
+        if sets > self.sets || !ahead.is_empty() {
             self.add_backlogs(sets, ahead);
         }
+    }
+
+    /// The backlogs its spares cover.
+    #[inline]
+    pub(crate) fn backlogs(&self) -> usize {
+        self.sets
     }
 
     /// The cold path of `follow_backlogs`: a stage was added.
     #[cold]
     #[inline(never)]
     fn add_backlogs(&mut self, sets: usize, ahead: &mut Vec<FrameBuffer<T>>) {
-        let added = (sets - self.sets).saturating_mul(self.steps.saturating_mul(self.width));
+        let rose = sets > self.sets;
+        let added = sets.saturating_sub(self.sets);
+        let added = added.saturating_mul(self.steps.saturating_mul(self.width));
         let made = self.made_for == (self.room, self.width, self.backlog_spares())
             && ahead.len() == added
             && ahead.iter().all(|lane| lane.capacity() >= self.room);
-        if !ahead.is_empty() && ahead.capacity() - ahead.len() >= self.spares.len() {
+        if rose && !ahead.is_empty() && ahead.capacity() - ahead.len() >= self.spares.len() {
             ahead.append(&mut self.spares);
             core::mem::swap(ahead, &mut self.spares);
+        } else if self.refused.is_empty() {
+            core::mem::swap(ahead, &mut self.refused);
         }
-        self.sets = sets;
+        self.sets = self.sets.max(sets);
         if made {
             self.made_for.2 = self.backlog_spares();
         }
@@ -1018,7 +1034,7 @@ impl<T> LaneReserve<T> {
             self.cover(rose);
         }
         let moved = self.made_for != (self.room, self.width, self.backlog_spares()) || rose;
-        if moved || self.owed > 0 {
+        if moved || self.owed > 0 || !self.refused.is_empty() {
             let _made = self.make_spares(self.spares_wanted(), moved);
         }
         moved
@@ -1031,6 +1047,9 @@ impl<T> LaneReserve<T> {
     #[inline(never)]
     fn make_spares(&mut self, wanted: usize, moved: bool) -> TrimBytes {
         let mut bytes = TrimBytes::default();
+        for lane in self.refused.drain(..) {
+            bytes.freed = bytes.freed.saturating_add(bytes_of::<T>(lane.capacity()));
+        }
         let Some(account) = self.account else {
             return bytes;
         };

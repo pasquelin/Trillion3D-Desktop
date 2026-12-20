@@ -291,25 +291,41 @@ const DEEPEST: u64 = 24;
 
 /// Several backlogs as deep as they may be, one after the other, each in the slots the ring gives
 /// it, the placements and a channel written at every step: no step allocates, the lanes of the
-/// slots read before going back to the reserve; for a stage that shows every step, and for one that
-/// may skip.
+/// slots read before going back to the reserve; for the phase master alone, which shows every step,
+/// and with a second stage, which may skip, late through all of them: the slots the master read
+/// wait for it uncounted, each with its backlog.
 #[test]
 fn deep_backlogs_in_a_row_allocate_nothing() {
-    for every_step in [true, false] {
+    for skipping in [false, true] {
         within_alone(move || {
-            let mut trial = Trial::with_channel(SLOTS, every_step);
+            let mut trial = Trial::with_channel(SLOTS, true);
+            let second = skipping.then(|| {
+                let start = trial.start;
+                add_view(&mut trial.rig, "late_slot_skipping", start, false, false)
+            });
+            let stall_second = |late: bool| {
+                if let Some((stalled, _)) = &second {
+                    stalled.store(late, Ordering::Release);
+                }
+            };
             trial.play(32);
             let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
+            stall_second(true);
             for calm in [1, 2, 3, 1, 2, 3] {
                 trial.stall(true);
                 trial.play(DEEPEST);
                 trial.stall(false);
                 trial.play(calm);
             }
+            stall_second(false);
+            trial.play(3);
+            let allocated = window.allocated_bytes();
+            if let Some((_, images)) = &second {
+                assert!(images.load(Ordering::Acquire) > 0, "the second stage drew");
+            }
             assert_eq!(
-                window.allocated_bytes(),
-                0,
-                "bytes deep backlogs in a row allocated, every step shown: {every_step}"
+                allocated, 0,
+                "bytes deep backlogs in a row allocated, a stage that may skip: {skipping}"
             );
         });
     }

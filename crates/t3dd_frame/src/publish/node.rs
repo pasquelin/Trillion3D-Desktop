@@ -250,6 +250,19 @@ impl PartCase {
         raise_buffer(&mut self.transforms, reserves.transforms.room());
         raise_buffer(&mut self.sets, reserves.sets.room());
     }
+
+    /// `raise_to` for a case past the parts of the round: a buffer never used is not made.
+    fn raise_used_to(&mut self, reserves: &PublishReserves) {
+        raise_used(&mut self.transforms, reserves.transforms.room());
+        raise_used(&mut self.sets, reserves.sets.room());
+    }
+}
+
+/// Makes `buffer`, empty, again at `room` when it holds less, unless it was never used.
+fn raise_used(buffer: &mut FrameBuffer<TransformRecord>, room: usize) {
+    if buffer.capacity() > 0 {
+        raise_buffer(buffer, room);
+    }
 }
 
 /// Makes `buffer`, empty, again at `room` when it holds less.
@@ -301,6 +314,7 @@ impl PublishReserves {
         let ahead = ring.ahead_mut();
         self.transforms.follow_backlogs(backlogs, &mut ahead.0);
         self.sets.follow_backlogs(backlogs, &mut ahead.1);
+        ring.note_backlogs(self.transforms.backlogs());
         for slot in ring.free_mut() {
             let publication = slot.publication_mut();
             publication
@@ -806,8 +820,10 @@ impl PublishFeed {
         bytes
     }
 
-    /// Raises the first `parts` cases, emptied, to the room of `reserves` (`PartCase::raise_to`).
-    /// When a mark of the reserves moved only.
+    /// Raises the first `parts` cases, emptied, to the room of `reserves` (`PartCase::raise_to`),
+    /// and every buffer an older round used in the cases past them, so that a later round of more
+    /// parts hands none over below the room. When a mark of the reserves moved only, before its
+    /// round closes: the round is every case after it.
     ///
     /// # Errors
     ///
@@ -815,8 +831,16 @@ impl PublishFeed {
     #[cold]
     #[inline(never)]
     fn raise_cases(&self, reserves: &PublishReserves, parts: u32) -> Result<(), OutputError> {
-        for part in 0..parts {
-            self.output.write(part, |case| case.raise_to(reserves))?;
+        let cases = self.output.capacity();
+        self.output.begin(cases)?;
+        for part in 0..cases {
+            self.output.write(part, |case| {
+                if part < parts {
+                    case.raise_to(reserves);
+                } else {
+                    case.raise_used_to(reserves);
+                }
+            })?;
         }
         Ok(())
     }

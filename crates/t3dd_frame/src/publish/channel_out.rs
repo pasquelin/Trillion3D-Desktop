@@ -342,9 +342,9 @@ pub(crate) trait ChannelWriter: Send + Sync {
     /// Posts the rooms of the lanes of its channel, which its next plans make a case at.
     fn post_rooms(&self, rooms: ChannelRooms);
 
-    /// `post_rooms`, and raises to them the cases of its last round, which keep nothing to hand
-    /// over: at the end of the step that moved them, so that none is short when it is handed over.
-    /// The cases grown.
+    /// `post_rooms`, and raises to them the cases of its last round and those an older round used,
+    /// which keep nothing to hand over: at the end of the step that moved them, so that none is
+    /// short when it is handed over. The cases grown.
     fn raise_cases(&self, rooms: ChannelRooms) -> u64;
 }
 
@@ -369,8 +369,11 @@ impl<T: Copy + Send + Sync + 'static> ChannelWriter for WriterCases<T> {
         }
         if let Ok(mut output) = self.blocks.try_borrow_mut() {
             let cases = output.cases() as usize;
-            for (_, case) in output.cases_mut().take(cases) {
-                grown += u64::from(case.raise_to(rooms.blocks));
+            for (at, (_, case)) in output.cases_mut().enumerate() {
+                // Past the round, a case never used, or given back by a trim, is not made.
+                if at < cases || case.values.capacity() > 0 {
+                    grown += u64::from(case.raise_to(rooms.blocks));
+                }
             }
         }
         grown
@@ -2568,6 +2571,40 @@ mod tests {
             .collect();
         assert_eq!(given, written, "the very buffers the writer filled");
         assert!(lanes.values().copied().eq([0, 10, 1, 11, 2, 12]));
+        Ok(())
+    }
+
+    /// A step of fewer blocks raises the room: the cases past its blocks, which a later step of
+    /// more blocks hands over, hold it too, so that no lane below the room goes round; a case never
+    /// used is not made.
+    #[test]
+    fn the_cases_past_the_blocks_of_a_rise_hold_the_room() -> Outcome {
+        let account = t3dd_alloc::declare_account("channel_test.idle_cases")?;
+        let registry = super::super::ChannelRegistry::new(1);
+        let channel = registry.declare::<u32>(Glows::NAME, MODULE, account)?;
+        let cases = WriterCases::new(channel);
+        {
+            let mut output = cases.blocks.try_borrow_mut().map_err(|_| "the output")?;
+            output.grow(4, || super::ChannelCase::new(account));
+            for (_, case) in output.cases_mut().take(3) {
+                let _ = case.reserve(4, 0, &mut 0);
+            }
+            output.begin_exclusive(1)?;
+        }
+        let grown = super::ChannelWriter::raise_cases(
+            &cases,
+            super::ChannelRooms {
+                head: 0,
+                blocks: 64,
+            },
+        );
+        assert_eq!(grown, 3);
+        let mut output = cases.blocks.try_borrow_mut().map_err(|_| "the output")?;
+        let rooms: Vec<usize> = output
+            .cases_mut()
+            .map(|(_, case)| case.values.capacity())
+            .collect();
+        assert_eq!(rooms, [64, 64, 64, 0]);
         Ok(())
     }
 

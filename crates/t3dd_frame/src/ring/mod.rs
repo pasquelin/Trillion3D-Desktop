@@ -508,7 +508,8 @@ pub struct FrameRing {
     born_from: usize,
     /// The spares of the backlogs a stage added lets the ring hold, made with it off the image
     /// (`grow_to`), by family, until the next lot gives them to its reserve
-    /// (`PublishReserves::follow_ring`); and the backlogs spares were made for so far.
+    /// (`PublishReserves::follow_ring`); and the backlogs spares were made for, which follow what
+    /// its reserve covers at each launch (`note_backlogs`).
     ahead: AheadLanes,
     backlogs: usize,
 }
@@ -626,6 +627,13 @@ impl FrameRing {
     #[inline]
     pub(crate) fn ahead_mut(&mut self) -> &mut AheadLanes {
         &mut self.ahead
+    }
+
+    /// Notes the backlogs the reserve of the publication covers: what a stage added next makes
+    /// spares past (`grow_to`).
+    #[inline]
+    pub(crate) fn note_backlogs(&mut self, backlogs: usize) {
+        self.backlogs = backlogs;
     }
 
     /// The free slots, whose idle lanes the launch of a lot takes back.
@@ -825,6 +833,9 @@ impl FrameRing {
     /// added since the last lot of steps too. No allocation, no memory given back here.
     pub(crate) fn lend_free(&mut self, into: &mut Vec<FrameSlot>, reserves: &mut PublishReserves) {
         reserves.follow_ring(self);
+        // The trim brings the spares down to the backlogs of the ring (`LaneReserve::begin_trim`):
+        // a stage added again after it makes its own once more.
+        self.backlogs = self.deep_backlogs();
         self.lent_count = self.free.len();
         self.lent.append(&mut self.free);
         core::mem::swap(&mut self.lent, into);

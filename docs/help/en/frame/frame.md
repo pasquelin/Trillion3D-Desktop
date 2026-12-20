@@ -650,6 +650,10 @@ step or an image, and never on the thread of the loop: everything below runs on 
     published since the last trim, rounded up to a power of two. For a million entities published at
     each step (64 bytes each), a 16-step index and 3 slots, that is about 2.1 GB when every stage
     shows every step, and 3.1 GB when a stage may skip. These figures are computed, not measured.
+    The first stage, the phase master, shows every step; a stage added after it may skip by default.
+  - Nothing is taken at the start: a step that publishes more than every step before takes the
+    memory for its size, until the next trim. Opening a scene publishes its whole world in one
+    step, so a large still scene takes the reserve of its whole world too.
   - Lower `frame.publish.reserve_ticks` when your worlds publish many entities: a backlog deeper
     than it then makes its lanes in the step.
 
@@ -662,7 +666,9 @@ step or an image, and never on the thread of the loop: everything below runs on 
   margin included), times the slots an image takes, each of the size of the last lots; past that
   bound its slots are lent, never held. Its packages share the lanes of one deep backlog (15 steps
   for a 16-step index, about 1 GB for a million entities published at each step): while images in
-  flight hold them, the next deep slot is lent too, and nothing is allocated. Its vectors
+  flight hold them, the next deep slot is lent too, and nothing is allocated. These shared lanes come
+  down at the point of service of the stage, after a trim of the track or when you lower
+  `frame.publish.reserve_ticks`, for a consumer that follows one track. Its vectors
   go back to the slots at the next images, where the trim reaches them. `frame.consumer.list` shows
   the bytes each reserve holds.
 
