@@ -51,7 +51,7 @@ use crate::commands::{
     ConductorEvents, ConductorHolds, CycleTally, OnceTable, StatusBoard, TouchedMarks, TrackAsked,
     TrackCounts, count_of,
 };
-use crate::commands::{StepHold, apply_order, view_of};
+use crate::commands::{ControlOrder, StepHold, TrackControl, apply_order, view_of};
 use crate::history::{
     FRAME_HISTORY, HistoryLimits, HistoryPost, HistoryWaits, ImageHistory, ImageRecord,
     PrintHistory, PrintRecord, QuotaHistory, QuotaRecord, StepHistory, case_rank, every_ticks,
@@ -5491,36 +5491,14 @@ impl FrameConductor {
         let group_order = if grouped { control_order.take() } else { None };
         // The order of control the lot carried, and the steps of a `frame.step`: a test of two
         // empty fields on an ordinary return.
-        let stepping = entry.hold.is_some();
-        // Who pauses the track if this order or the end of its steps does (`frame.md` amendment
-        // 17 point 161 (b)): the call of the order, or of the steps that end.
-        let was_paused = matches!(sim.state, TrackState::Paused { .. });
-        let by = control_order
-            .map(|order| order.by)
-            .or_else(|| entry.hold.map(|hold| hold.by()));
-        if (control_order.is_some() || stepping)
-            && apply_order(
-                sim,
-                &mut entry.hold,
+        if control_order.is_some() || entry.hold.is_some() {
+            control_alone(
+                (sim, entry),
                 &mut lot.control,
                 (control_order, failed, fault),
                 (track, now),
-            )
-            && !entry.finish_due
-        {
-            entry.finish_due = true;
-            self.finishes_due += 1;
-        }
-        count_change(&mut self.alone_holds, stepping, entry.hold.is_some());
-        // Where the steps of a control end, kept for the board: the next step now, before the
-        // track plays on; forgotten when other steps begin.
-        match (stepping, entry.hold.is_some()) {
-            (true, false) => entry.steps_ended_at = Some(sim.clock.next_tick()),
-            (false, true) => entry.steps_ended_at = None,
-            _ => {}
-        }
-        if !was_paused && matches!(sim.state, TrackState::Paused { .. }) {
-            entry.paused_by = by.unwrap_or(InvocationId::NONE);
+                (&mut self.finishes_due, &mut self.alone_holds),
+            );
         }
         self.rest.moved(before, sim.state);
         count_change(&mut self.returns_over_half, false, lot.returns.over_half());
@@ -5763,7 +5741,6 @@ impl FrameConductor {
                 .is_some_and(|held| held != steps_for(span_ms, sim.clock.rate()));
         }
         count_change(&mut self.returns_over_half, false, lot.returns.over_half());
-        entry.carrier = Some(back.input);
         if let Some((first, most)) = fail_retry {
             self.status.stage_failed[LotKind::Service.rank()] += 1;
             entry.failed[LotKind::Service.rank()] += 1;
@@ -5809,24 +5786,16 @@ impl FrameConductor {
         // steps of a `frame.step`: they end there, the call answered, as at a lot of steps failed.
         let stopped = failed || unplaced.is_some();
         let fault = fault.or(unplaced);
-        if stopped
-            && entry.hold.is_some()
-            && let Some(lot) = track_lot(&mut entry.carrier)
-        {
-            let posted = apply_order(
-                sim,
-                &mut entry.hold,
+        if stopped && entry.hold.is_some() {
+            control_alone(
+                (sim, entry),
                 &mut lot.control,
                 (None, true, fault),
                 (track, now),
+                (&mut self.finishes_due, &mut self.alone_holds),
             );
-            if posted && !entry.finish_due {
-                entry.finish_due = true;
-                self.finishes_due += 1;
-            }
-            count_change(&mut self.alone_holds, true, entry.hold.is_some());
-            entry.steps_ended_at = Some(sim.clock.next_tick());
         }
+        entry.carrier = Some(back.input);
         if authority != entry.authority_told {
             entry.authority_told = authority;
             if let Some(mode) = authority {
@@ -8470,6 +8439,48 @@ impl FrameConductor {
             deadline = earlier(deadline, loss.max(now));
         }
         deadline
+    }
+}
+
+/// The order of control a lot of a track alone brought home, the fault that ended it, and the end
+/// of the steps of a `frame.step` (`apply_order`), with what the conductor keeps of them: the ends
+/// due counted in `finishes_due`, the steps played in `alone_holds`, where they end and who paused
+/// the track.
+fn control_alone(
+    (sim, entry): (&mut SimTrack, &mut TrackEntry),
+    control: &mut TrackControl,
+    (order, failed, fault): (Option<ControlOrder>, bool, Option<ErrorCode>),
+    (track, now): (TrackId, Nanos),
+    (finishes_due, alone_holds): (&mut u32, &mut u32),
+) {
+    let stepping = entry.hold.is_some();
+    // Who pauses the track if this order or the end of its steps does (`frame.md` amendment
+    // 17 point 161 (b)): the call of the order, or of the steps that end.
+    let was_paused = matches!(sim.state, TrackState::Paused { .. });
+    let by = order
+        .map(|order| order.by)
+        .or_else(|| entry.hold.map(|hold| hold.by()));
+    let posted = apply_order(
+        sim,
+        &mut entry.hold,
+        control,
+        (order, failed, fault),
+        (track, now),
+    );
+    if posted && !entry.finish_due {
+        entry.finish_due = true;
+        *finishes_due += 1;
+    }
+    count_change(alone_holds, stepping, entry.hold.is_some());
+    // Where the steps of a control end, kept for the board: the next step now, before the
+    // track plays on; forgotten when other steps begin.
+    match (stepping, entry.hold.is_some()) {
+        (true, false) => entry.steps_ended_at = Some(sim.clock.next_tick()),
+        (false, true) => entry.steps_ended_at = None,
+        _ => {}
+    }
+    if !was_paused && matches!(sim.state, TrackState::Paused { .. }) {
+        entry.paused_by = by.unwrap_or(InvocationId::NONE);
     }
 }
 
