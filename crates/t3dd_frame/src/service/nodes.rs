@@ -453,9 +453,10 @@ impl ExclusiveTask for GroupCheckNode {
 /// journal says how much, the stores' nodes included. The demand of the world stays up: the
 /// conductor lets it down when the lot comes back (`TrackEntry::end_trim`). A lot that gives back
 /// the memory of a peak of publication (`ServiceLoad::after_peak`) trims the free slots and the
-/// reserve of the publication only, never the world. A lot without a trim pays one read of its
-/// demand and one of that flag. A trim that gave something back adds one to the progress
-/// of the lot.
+/// reserve of the publication only, never the world, and frees none of the buffers it gives up: they
+/// leave with the lot (`ServiceLoad::gone`), for a worker of the background. A lot without a trim
+/// pays one read of its demand and one of that flag. A trim that gave something back adds one to the
+/// progress of the lot.
 pub(crate) struct ServiceTrim;
 
 impl ExclusiveTask for ServiceTrim {
@@ -488,6 +489,10 @@ impl ExclusiveTask for ServiceTrim {
             (&mut lot.reserves, after_peak),
             lot.publication.as_deref(),
         );
+        let gone = lot.reserves.take_gone();
+        if after_peak {
+            lot.service.gone = gone;
+        }
         // What the trim gave back in all, net of what the reserve of the publication made again
         // at its room; the journal says both apart.
         let given = stores
@@ -539,7 +544,8 @@ fn trim_world(world: &mut World) -> u64 {
 /// that part of what the last lots of those slots needed, brings their lanes, its spares and the
 /// cases of the publication `feed` to its room, and each slot takes the shape the families of its
 /// consumers must have now (`PublishReserves::trim`, `frame.md` amendment 71): every buffer a trim
-/// frees, shrinks or makes is freed, shrunk or made here, off the steps. `after_peak`: the reserve
+/// shrinks or makes is shrunk or made here, off the steps; those it gives up wait in the reserve
+/// (`PublishReserves::take_gone`). `after_peak`: the reserve
 /// comes down to what the window of the conductor saw, even with no slot free. None lent otherwise —
 /// memory never returns to the system here — and nothing is read. The bytes given back, by the slots and the
 /// reserve, and made.

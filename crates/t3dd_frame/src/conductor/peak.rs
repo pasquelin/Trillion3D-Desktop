@@ -71,7 +71,7 @@ impl PeakWatch {
             Some(_) => self.close(reserves, (world, slots), now),
             None => {
                 if reserves.take_moved() {
-                    self.open(reserves, world, now);
+                    self.watch(reserves, world, now);
                 }
                 false
             }
@@ -89,6 +89,19 @@ impl PeakWatch {
     #[inline]
     pub(super) fn wakes_at(&self) -> Option<Nanos> {
         self.ends.filter(|_| self.rule.is_some())
+    }
+
+    /// A mark rose, or a slot held lanes of a peak, without a window under way: opens one, unless
+    /// what is kept is worth none, so that a small world never wakes a loop at rest.
+    #[cold]
+    fn watch(&mut self, reserves: &mut PublishReserves, world: &World, now: Nanos) {
+        let bytes = reserves.window_bytes();
+        self.open(reserves, world, now);
+        let worth =
+            |rule: PeakRule| rule.worth(bytes.held) || (self.more > 0 && rule.worth(bytes.left));
+        if !self.rule.is_none_or(worth) {
+            self.ends = None;
+        }
     }
 
     /// Opens a window at `now`, as the copies of `world` ask.

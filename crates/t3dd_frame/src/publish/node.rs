@@ -57,7 +57,9 @@ use t3dd_tasks::{
 
 use super::channel_out::ChannelRounds;
 use super::channel_reserve::ChannelsReserve;
-use super::lanes::{KeptLanes, LaneReserve, Reserved, SlotPublication, TrimBytes, WindowBytes};
+use super::lanes::{
+    GoneLanes, KeptLanes, LaneReserve, Reserved, SlotPublication, TrimBytes, WindowBytes,
+};
 use super::record::{TransformRecord, flags};
 use super::sets::{CpuInterpolated, LatePresented};
 use crate::ring::{FrameRing, FrameSlot};
@@ -368,7 +370,8 @@ impl PublishReserves {
     /// same, so that no step raises one because of a trim; a family no step marked is left as it
     /// is. After a peak (`after_peak`), each family comes down to what the window saw instead
     /// (`LaneReserve::kept_after_peak`): the last lot of a slot may be the peak itself. And each slot is given the shape the families its consumers give it must have now. Every
-    /// buffer the trim frees, shrinks or makes, here, never in a step. What was freed and made.
+    /// buffer the trim gives up, shrinks or makes, here, never in a step; those it gives up wait in
+    /// `take_gone`. What was freed and made.
     pub(crate) fn trim(
         &mut self,
         (transforms, sets): (Option<KeptLanes>, Option<KeptLanes>),
@@ -410,6 +413,15 @@ impl PublishReserves {
             }
         }
         bytes
+    }
+
+    /// The buffers its trims gave up, whose room the bytes of `trim` count: freed where they fall.
+    pub(crate) fn take_gone(&mut self) -> GoneLanes {
+        let mut gone = GoneLanes::default();
+        self.transforms.take_gone(&mut gone);
+        self.sets.take_gone(&mut gone);
+        self.channels.take_gone(&mut gone);
+        gone
     }
 }
 
@@ -774,7 +786,8 @@ impl PublishFeed {
         // A mark moved: the spares made again, and the cases of the round raised to the room,
         // before the round closes; a case not raised is counted, never a fault of the step.
         let made = reserves.transforms.fill(spare_steps) | reserves.sets.fill(spare_steps);
-        reserves.moved |= made || reserves.transforms.peak_left() || reserves.sets.peak_left();
+        reserves.moved |=
+            made | reserves.transforms.take_left_rose() | reserves.sets.take_left_rose();
         if made {
             let raised = self.raise_cases(reserves, parts);
             // A case still borrowed is a fault of construction: the step goes on, such a case
@@ -814,7 +827,7 @@ impl PublishFeed {
     /// each family only when a step marked its reserve. Nothing when a round
     /// is left open (a step that failed after node 9, whose cases the next plan throws). What
     /// was freed and made.
-    pub(crate) fn bring_cases(&self, reserves: &PublishReserves) -> TrimBytes {
+    pub(crate) fn bring_cases(&self, reserves: &mut PublishReserves) -> TrimBytes {
         let Reserved {
             transforms, sets, ..
         } = reserves.reserved();

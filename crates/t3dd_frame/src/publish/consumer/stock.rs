@@ -10,7 +10,7 @@ use t3dd_base::TrackId;
 
 use super::reserve::Package;
 use crate::publish::channel::{ChannelFamilies, KeptLane};
-use crate::publish::lanes::{FamilyShape, LaneFamily};
+use crate::publish::lanes::{FamilyShape, GoneLanes, LaneFamily};
 
 /// The stock of lanes of one family of the packages of a consumer, and the shape the slots ask
 /// of that family (`frame.md` amendment 71).
@@ -32,6 +32,9 @@ pub(crate) struct LaneStock<T> {
     /// package held, since the conductor last grew it: every empty package and the stock are given
     /// the shape at the next point of service of its stage, off the image.
     reshape: bool,
+    /// The buffers given up as the shapes came down: freed apart (`take_gone`), never on the thread
+    /// of the conductor, which brings the shapes down between two images.
+    pub(super) gone: Vec<FrameBuffer<T>>,
 }
 
 impl<T> Default for LaneStock<T> {
@@ -42,6 +45,7 @@ impl<T> Default for LaneStock<T> {
             floor: None,
             asked: Vec::with_capacity(1),
             reshape: false,
+            gone: Vec::new(),
         }
     }
 }
@@ -92,22 +96,30 @@ impl<T> LaneStock<T> {
         self.reshape = true;
     }
 
+    /// Forgets the shapes of the tracks `lives` says gone, when a track was removed: the packages
+    /// come down to what the others ask, to nothing when none is left. Off the image.
+    pub(super) fn keep_tracks(&mut self, lives: &dyn Fn(TrackId) -> bool) {
+        let held = self.asked.len();
+        self.asked.retain(|&(track, _)| lives(track));
+        if self.asked.len() != held {
+            self.lower();
+        }
+    }
+
     /// The smallest shape that holds the last one of each track.
     fn asked_by_all(&self) -> Option<FamilyShape> {
         let shapes = self.asked.iter().map(|&(_, shape)| shape);
         shapes.reduce(|one, other| one.covering(Some(other)))
     }
 
-    /// The cold path of a trim of a track: the shape asked, if any, and the floor brought down to
+    /// The cold path of a trim of a track, or of its removal: the shape asked, if any, and the floor brought down to
     /// what the tracks ask still, so that no package is made again at the peak gone, nor one made
     /// too small for another track. The lanes the packages share never go round in a calm play:
     /// they are brought down at the next point of service, off the image.
     #[cold]
     #[inline(never)]
     fn lower(&mut self) {
-        let Some(all) = self.asked_by_all() else {
-            return;
-        };
+        let all = self.asked_by_all().unwrap_or_default();
         if self.wanted().is_some_and(|than| all.falls_below(than)) {
             if self.shape.is_some() {
                 self.shape = Some(all);
@@ -208,19 +220,20 @@ impl<T> LaneStock<T> {
 
     /// Makes the stock whole, off the image, under `account`: the lanes one backlog takes past
     /// those a package keeps, less those `lent` to the packages in flight, each at the room, the
-    /// ones past them freed; then
+    /// ones past them given up (`gone`); then
     /// the shape is forgotten once every package holds it, unless `lacking`. A place is kept for
     /// the shapes of one track more.
     pub(super) fn settle(&mut self, lent: usize, lacking: bool, account: MemoryAccount) {
         if let Some(shape) = self.wanted() {
             let kept = shape.spare.saturating_sub(lent);
-            self.loose.truncate(kept);
+            self.gone
+                .extend(self.loose.drain(kept.min(self.loose.len())..));
             FamilyShape {
                 lanes: shape.spare,
                 kept,
                 ..shape
             }
-            .give_to(&mut self.loose, account);
+            .give_to(&mut self.loose, account, &mut self.gone);
         }
         self.asked.reserve(1);
         self.reshape = lacking;
@@ -257,6 +270,12 @@ pub(crate) trait ChannelStock: Send {
     /// Gives every package of `empty` the shapes asked, at the place `place` of its channels, then
     /// makes the stock whole, less what the packages of `held` hold. Off the image.
     fn grow(&mut self, place: usize, empty: &mut [Package], held: &[Package]);
+
+    /// Forgets the shapes of the tracks gone (`LaneStock::keep_tracks`).
+    fn keep_tracks(&mut self, lives: &dyn Fn(TrackId) -> bool);
+
+    /// Moves the buffers given up into `gone`.
+    fn take_gone(&mut self, gone: &mut GoneLanes);
 
     /// The bytes its lanes hold.
     fn bytes(&self) -> usize;
@@ -363,11 +382,11 @@ impl<T: Copy + Send + 'static> ChannelStock for ChannelStocks<T> {
                 continue;
             };
             for (stock, family) in [
-                (&self.head, &mut families.head),
-                (&self.blocks, &mut families.blocks),
+                (&mut self.head, &mut families.head),
+                (&mut self.blocks, &mut families.blocks),
             ] {
                 if let Some(shape) = stock.wanted() {
-                    shape.give_to(family.held_mut(), self.account);
+                    shape.give_to(family.held_mut(), self.account, &mut stock.gone);
                 }
             }
         }
@@ -382,6 +401,16 @@ impl<T: Copy + Send + 'static> ChannelStock for ChannelStocks<T> {
         }
         self.head.settle(lent.0, lacking, self.account);
         self.blocks.settle(lent.1, lacking, self.account);
+    }
+
+    fn keep_tracks(&mut self, lives: &dyn Fn(TrackId) -> bool) {
+        self.head.keep_tracks(lives);
+        self.blocks.keep_tracks(lives);
+    }
+
+    fn take_gone(&mut self, gone: &mut GoneLanes) {
+        gone.add(&mut self.head.gone);
+        gone.add(&mut self.blocks.gone);
     }
 
     fn bytes(&self) -> usize {

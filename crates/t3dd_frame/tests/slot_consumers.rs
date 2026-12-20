@@ -42,7 +42,10 @@ use t3dd_ecs::{
 };
 use t3dd_frame::clock::SimClock;
 use t3dd_frame::commands::{ChannelList, ConsumerList, FRAME_SET};
-use t3dd_frame::conductor::{ConsumerLease, ConsumerState, FrameSettings, OutputId, OutputRedraw};
+use t3dd_frame::conductor::{
+    ConsumerLease, ConsumerState, FrameSettings, OutputId, OutputRedraw, ServiceBundle,
+    ServiceDemand, ServiceSource, TrackRemoval,
+};
 use t3dd_frame::interp::DisplayInstant;
 use t3dd_frame::publish::{
     ChannelOut, ChannelRanks, ChannelValue, ConsumerKey, ConsumerReserve, ConsumerTracks,
@@ -981,6 +984,10 @@ const PEAK_WINDOW_MS: u64 = 100;
 const PEAK_WINDOW_STEPS: u64 = 12;
 const PEAK_MIN_BYTES: u64 = 64 * 1_024;
 
+/// Fixed (test): fewest bytes between what the track keeps after its peak and what one slot holds
+/// of that peak.
+const PEAK_LEFT_BYTES: u64 = 256 * 1_024;
+
 /// Fixed (test): the entities of the crowd, published whole by the opening of the scene and by each
 /// surge, and those that move at every step after.
 const CROWD: u32 = 4_000;
@@ -1026,8 +1033,8 @@ fn surge(
 }
 
 /// A world of a crowd that moves as `crowd` says and of `movers` entities that move at each step,
-/// its window of the watch of a peak `window`, none when `None`.
-fn crowded_world(crowd: Surge, movers: u32, window: Option<u64>) -> World {
+/// its window of the watch of a peak `window`, none when `None`, for `least` bytes at least.
+fn crowded_world(crowd: Surge, movers: u32, (window, least): (Option<u64>, u64)) -> World {
     let mut types = TypeRegistry::new();
     types.declare(&SPATIAL_TYPES);
     types.declare_resources(&SPATIAL_RESOURCES);
@@ -1045,7 +1052,7 @@ fn crowded_world(crowd: Surge, movers: u32, window: Option<u64>) -> World {
         ),
         (
             FramePublishSettings::PEAK_RELEASE_MIN_BYTES_NAME,
-            SettingValue::Unsigned(PEAK_MIN_BYTES),
+            SettingValue::Unsigned(least),
         ),
     ] {
         // No world is born yet: the write makes no version, and the copies of the birth hold it.
@@ -1091,7 +1098,7 @@ struct Crowded {
 
 impl Crowded {
     /// The rig whose track plays `crowded_world` with `systems`, its service reaching node S5.
-    fn new(crowd: Surge, movers: u32, window: Option<u64>, systems: &[StepSystem]) -> Self {
+    fn new(crowd: Surge, movers: u32, watch: (Option<u64>, u64), systems: &[StepSystem]) -> Self {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let service = trial::service_graph(&rig, t3dd_frame::service::ServiceTemplate::track());
         let board = rig.conductor.output_board();
@@ -1102,7 +1109,7 @@ impl Crowded {
             systems,
             false,
             service,
-            crowded_world(crowd, movers, window),
+            crowded_world(crowd, movers, watch),
         );
         let Ok(rows) = board.channels().declare_value::<Rows>(MODULE) else {
             panic!("the channel of the rows");
@@ -1119,8 +1126,13 @@ impl Crowded {
 
     /// `new` for a crowd, movers, and a window of `PEAK_WINDOW_MS`.
     fn watched(crowd: Surge) -> Self {
+        Self::watched_from(crowd, PEAK_MIN_BYTES)
+    }
+
+    /// `watched`, for `least` bytes at least.
+    fn watched_from(crowd: Surge, least: u64) -> Self {
         let systems = [StepSystem::core(&SURGE), StepSystem::core(&WRITE_ROWS)];
-        Self::new(crowd, MOVERS, Some(PEAK_WINDOW_MS), &systems)
+        Self::new(crowd, MOVERS, (Some(PEAK_WINDOW_MS), least), &systems)
     }
 
     /// Plays `steps` steps one at a time; the most bytes the publication held after one.
@@ -1138,6 +1150,13 @@ impl Crowded {
     fn served(&self) -> u64 {
         l2_common::service_lots(&self.rig, self.track)
     }
+}
+
+/// `bytes_held`, once a worker of the background freed what the trims gave up: the fewest bytes,
+/// waited for until they satisfy `done`.
+fn bytes_once(what: &str, done: impl Fn(u64) -> bool) -> u64 {
+    l2_common::wait_for(what, || done(bytes_held()));
+    bytes_held()
 }
 
 /// The bytes the publication, the lanes given to the consumers and the channel of the rows hold.
@@ -1181,12 +1200,8 @@ fn the_memory_of_a_peak_goes_back_by_itself() {
             assert_eq!(crowded.served(), 0, "never before a whole window");
             assert_eq!(bytes_held(), peak, "kept for a window");
             crowded.play(6 * PEAK_WINDOW_STEPS);
-            let after = bytes_held();
+            let after = bytes_once("a peak given back", |after| after * PEAK_GIVES < peak);
             said("a peak gone", peak, after);
-            assert!(
-                after * PEAK_GIVES < peak,
-                "{peak} bytes at the peak, {after} after, consumed: {consumed}"
-            );
             let (served, memory) = (crowded.served(), publication_memory());
             crowded.play(6 * PEAK_WINDOW_STEPS);
             assert_eq!(crowded.served(), served, "no trim asked again at rest");
@@ -1222,8 +1237,8 @@ fn a_peak_that_comes_back_takes_its_memory_once() {
             first: back,
             every: 2,
         });
-        crowded.play(back - 2);
-        let small = bytes_held();
+        let peak = crowded.play(back - 2);
+        let small = bytes_once("the opening given back", |held| held * PEAK_GIVES < peak);
         crowded.play(6);
         let memory = publication_memory();
         assert!(bytes_held() > small * PEAK_GIVES, "taken again");
@@ -1236,29 +1251,28 @@ fn a_peak_that_comes_back_takes_its_memory_once() {
 /// the next window, though no step comes near the peak any more.
 #[test]
 fn a_slot_out_at_the_trim_gives_its_peak_back_later() {
-    within_alone(|| {
-        let mut crowded = Crowded::watched(NEVER_AGAIN);
-        let start = crowded.start;
-        let (_, _, probe) = add_consumers_view(&mut crowded.rig, OutputRedraw::WhileAwake, start);
-        probe.stalled.store(true, Ordering::Release);
-        let peak = crowded.play(2);
-        // The stage reads nothing: the slot of the peak waits, full, while the trim runs.
-        crowded.play(2 * PEAK_WINDOW_STEPS);
-        let trimmed = bytes_held();
-        assert!(trimmed < peak, "trimmed but the slot out");
-        assert!(
-            trimmed * PEAK_GIVES > peak / 4,
-            "the slot out keeps its lanes"
-        );
-        probe.stalled.store(false, Ordering::Release);
-        crowded.play(6 * PEAK_WINDOW_STEPS);
-        let after = bytes_held();
-        said("a slot out at the trim", trimmed, after);
-        assert!(
-            after * PEAK_GIVES < trimmed,
-            "{trimmed} bytes, {after} after"
-        );
-    });
+    // So too when the track keeps too little after its trim for another window.
+    for least in [PEAK_MIN_BYTES, PEAK_LEFT_BYTES] {
+        within_alone(move || {
+            let mut crowded = Crowded::watched_from(NEVER_AGAIN, least);
+            let start = crowded.start;
+            let (_, _, probe) =
+                add_consumers_view(&mut crowded.rig, OutputRedraw::WhileAwake, start);
+            probe.stalled.store(true, Ordering::Release);
+            let peak = crowded.play(2);
+            // The stage reads nothing: the slot of the peak waits, full, while the trim runs.
+            crowded.play(2 * PEAK_WINDOW_STEPS);
+            let trimmed = bytes_once("trimmed but the slot out", |held| held * 2 < peak);
+            assert!(
+                trimmed * PEAK_GIVES > peak / 4,
+                "the slot out keeps its lanes"
+            );
+            probe.stalled.store(false, Ordering::Release);
+            crowded.play(6 * PEAK_WINDOW_STEPS);
+            let after = bytes_once("the slot out given back", |after| after * 4 < trimmed);
+            said("a slot out at the trim", trimmed, after);
+        });
+    }
 }
 
 /// A scene where nothing moves any more: its track sleeps, the loop has nothing to wake for, and
@@ -1266,7 +1280,7 @@ fn a_slot_out_at_the_trim_gives_its_peak_back_later() {
 #[test]
 fn a_scene_at_rest_gives_its_opening_back() {
     within_alone(|| {
-        let mut crowded = Crowded::new(NEVER_AGAIN, 0, Some(PEAK_WINDOW_MS), &[]);
+        let mut crowded = Crowded::new(NEVER_AGAIN, 0, (Some(PEAK_WINDOW_MS), PEAK_MIN_BYTES), &[]);
         let peak = crowded.play(4);
         let (track, start) = (crowded.track, crowded.start);
         assert!(
@@ -1283,11 +1297,96 @@ fn a_scene_at_rest_gives_its_opening_back() {
         };
         assert!(wakes <= now.saturating_add(NanoDuration::from_millis(PEAK_WINDOW_MS)));
         crowded.rig.settle(wakes);
-        let after = bytes_held();
+        let after = bytes_once("a scene at rest given back", |after| after * 4 < peak);
         said("a scene at rest", peak, after);
-        assert!(after * 4 < peak, "{peak} bytes, {after} after");
         assert_eq!(crowded.served(), 1);
         assert_eq!(crowded.rig.cycle(wakes).deadline, None, "nothing more");
+    });
+}
+
+/// A small scene at rest: what it keeps is under the fewest bytes worth a lot of service, and the
+/// loop has no deadline at all, not even the end of one window.
+#[test]
+fn a_small_scene_at_rest_wakes_nothing() {
+    within_alone(|| {
+        let watch = (Some(PEAK_WINDOW_MS), u64::from(u32::MAX) / 4 + 1);
+        let mut crowded = Crowded::new(NEVER_AGAIN, 0, watch, &[]);
+        crowded.play(4);
+        let now = crowded.start.saturating_add(NanoDuration(4 * STEP_120));
+        assert_eq!(crowded.rig.cycle(now).deadline, None);
+    });
+}
+
+/// A facade that asks the removal of one track, and nothing else.
+struct RemoveOnce {
+    asked: Option<TrackId>,
+    removed: bool,
+}
+
+impl ServiceSource for RemoveOnce {
+    fn pending(&self, track: TrackId) -> ServiceDemand {
+        if track == TrackId::MAIN && self.asked.is_some() {
+            ServiceDemand::TRACKS
+        } else {
+            ServiceDemand::NONE
+        }
+    }
+
+    fn take(&mut self, track: TrackId, demand: ServiceDemand) -> ServiceBundle {
+        let mut bundle = ServiceBundle::new(track, demand);
+        bundle
+            .removals
+            .extend(self.asked.take().map(TrackRemoval::new));
+        bundle
+    }
+
+    fn give_back(&mut self, _bundle: ServiceBundle) {}
+
+    fn track_removed(&mut self, _track: TrackId) {
+        self.removed = true;
+    }
+}
+
+/// A consumer of every track keeps no memory for a track removed, though that track never trimmed:
+/// its packages come down to what the others ask.
+#[test]
+fn a_track_removed_leaves_nothing_to_the_consumers() {
+    within_alone(|| {
+        let (mut rig, _, start) = rig_of(scene(0).0, false);
+        let service = trial::service_graph(&rig, t3dd_frame::service::ServiceTemplate::track());
+        let (crowd, _) = add_track_in(
+            &mut rig,
+            "consumers.crowd",
+            StepTemplate::ordinary(),
+            &[StepSystem::core(&SURGE)],
+            false,
+            service,
+            crowded_world(NEVER_AGAIN, MOVERS, (None, PEAK_MIN_BYTES)),
+        );
+        let (output, generation, _probe) =
+            add_consumers_view(&mut rig, OutputRedraw::Continuous, start);
+        let shape = Shape {
+            record: false,
+            ..Shape::of("scene")
+        };
+        let _consumer = inscribe(&mut rig, output, generation, shape, start);
+        let lanes = || match t3dd_alloc::declare_account("frame.consumer_lanes") {
+            Ok(account) => account.stats().reserved_bytes,
+            Err(error) => panic!("the account of the consumers: {error}"),
+        };
+        rig.play_steps(start, 0, 12);
+        let peak = lanes();
+        let mut facade = RemoveOnce {
+            asked: Some(crowd),
+            removed: false,
+        };
+        let mut step = 12;
+        l2_common::wait_for("the lanes of the track removed given back", || {
+            let now = start.saturating_add(NanoDuration(step * STEP_120));
+            l2_common::cycle_with(&mut rig.conductor, &rig.scheduler, &mut facade, now);
+            step += 1;
+            facade.removed && lanes() * PEAK_GIVES < peak
+        });
     });
 }
 
@@ -1296,7 +1395,7 @@ fn a_scene_at_rest_gives_its_opening_back() {
 fn without_a_window_a_peak_keeps_its_memory() {
     within_alone(|| {
         let systems = [StepSystem::core(&SURGE), StepSystem::core(&WRITE_ROWS)];
-        let mut crowded = Crowded::new(NEVER_AGAIN, MOVERS, None, &systems);
+        let mut crowded = Crowded::new(NEVER_AGAIN, MOVERS, (None, PEAK_MIN_BYTES), &systems);
         let peak = crowded.play(2);
         // Past the default window, how often the settings are read again: twice.
         let window = FramePublishSettings::PEAK_RELEASE_MS_DEFAULT.unwrap_or_default();

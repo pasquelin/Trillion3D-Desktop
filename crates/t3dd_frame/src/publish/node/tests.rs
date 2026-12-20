@@ -684,7 +684,7 @@ fn the_trim_raises_only_the_cases_a_plan_writes() -> Outcome {
     feed.last_parts.store(1, Ordering::Relaxed);
     let mut reserves = crate::publish::PublishReserves::default();
     reserves.transforms.note_step(1, 100, account);
-    let bytes = feed.bring_cases(&reserves);
+    let bytes = feed.bring_cases(&mut reserves);
     feed.output.begin(4).map_err(|_| "a round")?;
     let mut rooms = Vec::new();
     for part in 0..4 {
@@ -1589,7 +1589,34 @@ fn a_trim_of_slots_never_written_keeps_the_share_asked() {
         let _bytes = reserves.trim((transforms, sets), (keep_permille, false), &mut slots, None);
         assert_eq!(reserves.transforms.room(), room, "at {keep_permille}");
     }
+    drop(reserves.take_gone());
     assert_eq!(account.stats().reserved_bytes, 0, "everything given back");
+}
+
+/// The trim after a peak frees none of the buffers of the peak, however many they are: they leave
+/// whole in what `take_gone` gives, for a worker the steps do not wait for, and nothing is freed
+/// before it falls.
+#[test]
+fn a_trim_after_a_peak_frees_nothing_itself() {
+    /// Fixed (test): the steps a slot of the test holds.
+    const STEPS: usize = 4;
+    let Ok(account) = t3dd_alloc::declare_account("test.frame.trim_frees_nothing") else {
+        panic!("an account");
+    };
+    let mut reserves = PublishReserves::default();
+    let mut slots = [FrameSlot::new(TrackId::MAIN, STEPS)];
+    reserves.transforms.follow_ring(1, None);
+    reserves.transforms.note_step(1, 1_000, account);
+    let _made = reserves.transforms.fill(STEPS - 1);
+    let peak = account.stats().reserved_bytes;
+    reserves.open_window();
+    reserves.transforms.note_step(1, 8, account);
+    let bytes = reserves.trim((None, None), (1_000, true), &mut slots, None);
+    assert_eq!(reserves.transforms.room(), 8);
+    assert!(bytes.freed > bytes.made);
+    assert!(account.stats().reserved_bytes >= peak, "freed in the trim");
+    drop(reserves.take_gone());
+    assert!(account.stats().reserved_bytes * 10 < peak, "freed apart");
 }
 
 /// Plays in `slot`, started again, a lot of one step that publishes `case`, as node 10 does.

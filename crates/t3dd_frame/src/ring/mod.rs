@@ -448,7 +448,8 @@ fn make_ahead(
         kept,
         ..shape
     };
-    all.give_to(ahead, account);
+    // Spares of an older room are raised, never brought down.
+    all.give_to(ahead, account, &mut Vec::new());
 }
 
 /// A published slot and the rank in the ring of the output stage it waits for.

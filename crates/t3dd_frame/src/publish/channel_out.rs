@@ -1957,6 +1957,7 @@ mod tests {
             let _ = lot
                 .reserves
                 .trim((transforms, sets), (0, false), slots, Some(&feed));
+            drop(lot.reserves.take_gone());
             Ok(())
         }
     }

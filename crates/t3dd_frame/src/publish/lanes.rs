@@ -18,6 +18,7 @@
 //! of the reserve (`PublishReserves::trim`), those of the channels, and those of a family no step
 //! marked, by the share kept (`FrameSlot::release_capacity_keeping`).
 
+use core::any::Any;
 use core::ops::Range;
 
 use t3dd_alloc::{FrameBuffer, MemoryAccount};
@@ -268,6 +269,7 @@ impl<T> LaneFamily<T> {
         }
         if self.over != 0 {
             reserve.left = reserve.left.saturating_add(core::mem::take(&mut self.over));
+            reserve.left_rose = true;
         }
         let room = reserve.room();
         let mut at = reserve.width;
@@ -439,7 +441,8 @@ impl<T> LaneFamily<T> {
     /// Makes the lanes of a slot just made, as `born` says (`born_as`): no need of its own.
     fn make_as(&mut self, born: Option<(FamilyShape, MemoryAccount)>) {
         if let Some((shape, account)) = born {
-            shape.give_to(&mut self.lanes, account);
+            // Nothing held yet: none comes down.
+            shape.give_to(&mut self.lanes, account, &mut Vec::new());
             self.own_need = Some(0);
         }
     }
@@ -637,14 +640,18 @@ pub(crate) struct LaneReserve<T> {
     /// Spares the ring made ahead that did not fit (`follow_backlogs`), freed when the spares are
     /// next made.
     refused: Vec<FrameBuffer<T>>,
+    /// The buffers a trim of the lot of service gave up, with the room they had: freed apart
+    /// (`take_gone`), since giving a large room back to the system takes a time its size decides.
+    gone: Vec<FrameBuffer<T>>,
     /// The share the last trim kept, in thousandths, while no step published since.
     trimmed_at: Option<u32>,
     /// The most lanes one step wrote, and the most values a lane held, since the window under way
     /// opened (`open_window`): never past the marks.
     seen: KeptLanes,
     /// The bytes of a peak the slots settled since the last trim still hold
-    /// (`LaneFamily::settle_lanes`).
+    /// (`LaneFamily::settle_lanes`); and whether they rose since last asked (`take_left_rose`).
     left: u64,
+    left_rose: bool,
 }
 
 impl<T> Default for LaneReserve<T> {
@@ -670,9 +677,11 @@ impl<T> Default for LaneReserve<T> {
             round: 0,
             covered_for: (0, 0, 0),
             refused: Vec::new(),
+            gone: Vec::new(),
             trimmed_at: None,
             seen: KeptLanes { width: 0, need: 0 },
             left: 0,
+            left_rose: false,
         }
     }
 }
@@ -871,10 +880,10 @@ impl<T> LaneReserve<T> {
         }
     }
 
-    /// Opens a window: what its steps need is noted anew.
+    /// Opens a window: what its steps need is noted anew. What the slots still hold of a peak
+    /// stays noted until the next trim: the step that found it is what opens the window.
     pub(crate) fn open_window(&mut self) {
         self.seen = KeptLanes { width: 0, need: 0 };
-        self.left = 0;
     }
 
     /// What the window under way says of the memory of the family (`WindowBytes`).
@@ -894,10 +903,10 @@ impl<T> LaneReserve<T> {
         bytes_of::<T>(width.saturating_mul(room).saturating_mul(steps))
     }
 
-    /// Whether slots settled since the last trim still hold lanes of a peak.
+    /// Whether a slot settled since the last call held lanes of a peak a trim did not reach.
     #[inline]
-    pub(crate) fn peak_left(&self) -> bool {
-        self.left != 0
+    pub(crate) fn take_left_rose(&mut self) -> bool {
+        core::mem::take(&mut self.left_rose)
     }
 
     /// What a trim after a peak keeps: the share `keep_permille` of the most a step of the window
@@ -1021,10 +1030,11 @@ impl<T> LaneReserve<T> {
     /// bytes freed.
     fn take_back_or_free(&mut self, mut lane: FrameBuffer<T>) -> u64 {
         if !self.takes_back(&lane) {
-            return bytes_of::<T>(lane.capacity());
+            let freed = bytes_of::<T>(lane.capacity());
+            self.gone.push(lane);
+            return freed;
         }
-        lane.recycle();
-        let freed = release_above_room(&mut lane, self.room);
+        let freed = self.lower(&mut lane);
         self.spares.push(lane);
         freed
     }
@@ -1037,14 +1047,14 @@ impl<T> LaneReserve<T> {
 
     /// Gives `lane`, emptied, back down to the room when past twice it, never making it again:
     /// a case of the publication the last plan did not write. Off the steps. The bytes freed.
-    pub(crate) fn lower(&self, lane: &mut FrameBuffer<T>) -> u64 {
+    pub(crate) fn lower(&mut self, lane: &mut FrameBuffer<T>) -> u64 {
         lane.recycle();
-        release_above_room(lane, self.room)
+        bring_down(lane, self.room, &mut self.gone)
     }
 
     /// Brings `lane`, emptied, to the room: made again at it when below, given back down to it
     /// when past twice it. Off the steps. What was freed and made.
-    pub(crate) fn bring(&self, lane: &mut FrameBuffer<T>) -> TrimBytes {
+    pub(crate) fn bring(&mut self, lane: &mut FrameBuffer<T>) -> TrimBytes {
         lane.recycle();
         let mut bytes = TrimBytes::default();
         if lane.capacity() < self.room {
@@ -1054,7 +1064,7 @@ impl<T> LaneReserve<T> {
                 bytes.made = bytes_of::<T>(lane.capacity());
             }
         } else {
-            bytes.freed = release_above_room(lane, self.room);
+            bytes.freed = self.lower(lane);
         }
         bytes
     }
@@ -1068,14 +1078,25 @@ impl<T> LaneReserve<T> {
         let past = wanted.min(self.spares.len());
         for spare in self.spares.drain(past..) {
             bytes.freed = bytes.freed.saturating_add(bytes_of::<T>(spare.capacity()));
+            self.gone.push(spare);
         }
         let room = self.room;
         for spare in &mut self.spares {
-            bytes.freed = bytes.freed.saturating_add(release_above_room(spare, room));
+            bytes.freed = bytes
+                .freed
+                .saturating_add(bring_down(spare, room, &mut self.gone));
         }
         bytes.add(self.make_spares(wanted, true));
         self.covered_for = (self.room, self.width, self.vector_lanes());
         bytes
+    }
+
+    /// Moves the buffers its trims gave up into `gone`.
+    pub(crate) fn take_gone(&mut self, gone: &mut GoneLanes)
+    where
+        T: Send + 'static,
+    {
+        gone.add(&mut self.gone);
     }
 
     /// The shape of the family every slot of `steps` steps keeps.
@@ -1244,14 +1265,40 @@ fn bytes_over<T>(lanes: &[FrameBuffer<T>], room: usize) -> u64 {
     bytes_of::<T>(over.sum())
 }
 
-/// Gives `lane`, empty, back down to `room` when it holds more, off the steps, at the trim of the
-/// lot of service: the room is the power of two above the part `frame.pipeline.trim_keep_permille`
-/// keeps, so that every lane keeps that part and gives the rest back. The bytes given back.
-fn release_above_room<T>(lane: &mut FrameBuffer<T>, room: usize) -> u64 {
-    if lane.capacity() > room {
-        u64::try_from(lane.release_capacity(room)).unwrap_or(u64::MAX)
-    } else {
-        0
+/// Puts in place of `lane`, empty, a buffer of `room` when it holds more, the former one left in
+/// `gone`, off the steps: at the trim of the lot of service, the room is the power of two above the
+/// part `frame.pipeline.trim_keep_permille` keeps, so that every lane keeps that part and gives the
+/// rest back. The bytes given back.
+fn bring_down<T>(lane: &mut FrameBuffer<T>, room: usize, gone: &mut Vec<FrameBuffer<T>>) -> u64 {
+    if lane.capacity() <= room {
+        return 0;
+    }
+    let lowered = FrameBuffer::new(lane.account(), room);
+    let freed = lane.capacity().saturating_sub(lowered.capacity());
+    gone.push(core::mem::replace(lane, lowered));
+    bytes_of::<T>(freed)
+}
+
+/// Buffers given up off the steps and off the images, by a trim of the lot of service or by a
+/// consumer whose packages come down, their type erased: freed where they fall, which a worker of
+/// the background does, never the lot the steps wait for, nor the thread of the conductor.
+#[derive(Default)]
+pub(crate) struct GoneLanes {
+    lists: Vec<Box<dyn Any + Send>>,
+}
+
+impl GoneLanes {
+    /// Takes every buffer of `lanes`.
+    pub(crate) fn add<T: Send + 'static>(&mut self, lanes: &mut Vec<FrameBuffer<T>>) {
+        if !lanes.is_empty() {
+            self.lists.push(Box::new(core::mem::take(lanes)));
+        }
+    }
+
+    /// Whether it holds none.
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.lists.is_empty()
     }
 }
 
@@ -1268,7 +1315,7 @@ fn room_above(need: usize) -> usize {
 /// The shape of a family of lanes every slot keeps (`frame.md` amendment 71): what the family a
 /// consumer gives a slot in exchange holds, made off the image by its reserve, under its own
 /// account, so that no step takes a spare for it nor grows it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct FamilyShape {
     /// The lanes its vector has room for: one per step a slot holds, per lane a step writes.
     pub(crate) lanes: usize,
@@ -1316,16 +1363,21 @@ impl FamilyShape {
 
     /// Gives `family` this shape, its lanes made under `account`: room for every lane a slot
     /// holds, and every lane at the room, those below it made again, those past twice it given
-    /// back down to it, none dropped (a lane past those it keeps goes round with the family, at
-    /// the room, never missed by the reserve of the slots it goes to). Off the image.
-    pub(crate) fn give_to<T>(&self, family: &mut Vec<FrameBuffer<T>>, account: MemoryAccount) {
+    /// back down to it, their former buffers left in `gone`, none dropped (a lane past those it
+    /// keeps goes round with the family, at the room, never missed by the reserve of the slots it
+    /// goes to). Off the image.
+    pub(crate) fn give_to<T>(
+        &self,
+        family: &mut Vec<FrameBuffer<T>>,
+        account: MemoryAccount,
+        gone: &mut Vec<FrameBuffer<T>>,
+    ) {
         family.reserve_exact(self.lanes.saturating_sub(family.len()));
         for lane in family.iter_mut() {
             if lane.capacity() < self.room {
                 *lane = FrameBuffer::new(account, self.room);
             } else if lane.capacity() / ROOM_SLACK > self.room {
-                lane.recycle();
-                lane.release_capacity(self.room);
+                let _freed = bring_down(lane, self.room, gone);
             }
         }
         while family.len() < self.kept {
@@ -2546,6 +2598,7 @@ mod tests {
             let _trim = trim_as_node_s5(&mut slots[..1], &mut reserve, &mut case, 0);
             let _trim = trim_as_node_s5(&mut slots[1..], &mut reserve, &mut case, 0);
             assert_eq!(reserve.room(), 0);
+            reserve.gone.clear();
             assert_eq!(account.stats().reserved_bytes, 0, "everything given back");
             slot_lot(&mut slots[1], &mut case, &mut reserve, &[1_000]);
         }
@@ -2680,7 +2733,7 @@ mod tests {
             .into_iter()
             .map(|room| FrameBuffer::new(lanes_account(), room))
             .collect();
-        shape.give_to(&mut family, lanes_account());
+        shape.give_to(&mut family, lanes_account(), &mut Vec::new());
         assert_eq!(
             family.len(),
             3,

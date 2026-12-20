@@ -594,7 +594,8 @@ the modules that stopped before its end, taken again at the next lot of service,
 publication gone (below), which trims what the publication keeps and nothing of the world. The
 command `memory.trim` will ask it too, once it is written. A trim never runs in a
 step or an image, and never on the thread of the loop: everything below runs on a worker. The steps
-of the track wait for its lot of service: giving a large peak back may delay one step.
+of the track wait for its lot of service. After a peak, that lot only sets the large buffers aside: a
+background worker frees them, so that no step waits for the system to take them back.
 
 - **The stores of its world.** A graph of service compiled for the world of the track
   (`ServiceTemplate::for_world`, as the graphs of the modules are) holds one node per store of
@@ -688,7 +689,7 @@ of the track wait for its lot of service: giving a large peak back may delay one
   flight hold them, the next deep slot is lent too, and nothing is allocated. These shared lanes come
   down at the point of service of the stage, after a trim of the track or when you lower
   `frame.publish.reserve_ticks`. A consumer that follows several tracks keeps the lanes the
-  largest of them asks, and comes down when that one does. Its vectors
+  largest of them asks, and comes down when that one does or is removed. Its vectors
   go back to the slots at the next images, where the trim reaches them. `frame.consumer.list` shows
   the bytes each reserve holds.
 

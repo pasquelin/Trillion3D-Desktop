@@ -23,7 +23,7 @@ use std::sync::{Arc, OnceLock};
 
 use arc_swap::ArcSwapOption;
 use t3dd_alloc::{FrameBuffer, MemoryAccount};
-use t3dd_base::{EngineError, ErrorCode, FrameIndex, NameKey, message};
+use t3dd_base::{EngineError, ErrorCode, FrameIndex, NameKey, TrackId, message};
 
 use super::activity::{
     CaseView, LeaseHold, OutputBoard, PLACE_HELD, RequestDesk, left, place_generation,
@@ -35,8 +35,8 @@ use crate::commands::{FrameChannelListCommand, FrameConsumerListCommand};
 use crate::interp::DisplayInstant;
 use crate::publish::{
     ChannelRanks, ChannelRegistry, ConsumerKey, ConsumerTracks, ConsumerWants, FeedEntry,
-    FeedReport, NotTaken, Package, SlotConsumer, SlotFeed, TakenStep, Taking, TransformRecord,
-    type_mismatch_of_rank,
+    FeedReport, GoneLanes, NotTaken, Package, SlotConsumer, SlotFeed, TakenStep, Taking,
+    TransformRecord, type_mismatch_of_rank,
 };
 use crate::ring::FrameSlot;
 use crate::settings::FrameConsumerSettings;
@@ -538,6 +538,17 @@ impl ConsumerEntry {
     /// stage after an image found it short. Off the image.
     pub(crate) fn grow(&mut self, images: usize, steps: usize, most: usize) {
         self.consumer.reserve().grow(images, steps, most);
+    }
+
+    /// Forgets what the tracks `lives` says gone asked of its packages
+    /// (`ConsumerReserve::keep_tracks`). Off the image.
+    pub(crate) fn keep_tracks(&mut self, lives: &dyn Fn(TrackId) -> bool) {
+        self.consumer.reserve().keep_tracks(lives);
+    }
+
+    /// Moves the buffers its growths gave up into `gone` (`ConsumerReserve::take_gone`).
+    pub(crate) fn take_gone(&mut self, gone: &mut GoneLanes) {
+        self.consumer.reserve().take_gone(gone);
     }
 }
 

@@ -10,7 +10,7 @@ use core::any::Any;
 use t3dd_alloc::MemoryAccount;
 
 use super::channel::{ChannelFamilies, KeptLane, PublishChannel, SlotChannels};
-use super::lanes::{KeptLanes, LaneReserve, TrimBytes, WindowBytes};
+use super::lanes::{GoneLanes, KeptLanes, LaneReserve, TrimBytes, WindowBytes};
 use crate::ring::FrameSlot;
 
 /// The values a lane of each family of a channel holds at least: what its writers reserve their
@@ -90,8 +90,11 @@ pub(crate) trait ChannelReserve: Any + Send {
     /// width of a family moved.
     fn end_step(&mut self, kept: &mut KeptLane, spare_steps: usize) -> bool;
 
-    /// Whether slots settled since the last trim still hold lanes of a peak.
-    fn peak_left(&self) -> bool;
+    /// Whether a slot settled since the last call held lanes of a peak (`LaneReserve::take_left_rose`).
+    fn take_left_rose(&mut self) -> bool;
+
+    /// Moves the buffers its trims gave up into `gone` (`LaneReserve::take_gone`).
+    fn take_gone(&mut self, gone: &mut GoneLanes);
 
     /// Opens a window (`LaneReserve::open_window`).
     fn open_window(&mut self);
@@ -156,8 +159,13 @@ impl<T: Copy + Send + 'static> ChannelReserve for ChannelReserves<T> {
         }
     }
 
-    fn peak_left(&self) -> bool {
-        self.head.peak_left() || self.blocks.peak_left()
+    fn take_left_rose(&mut self) -> bool {
+        self.head.take_left_rose() | self.blocks.take_left_rose()
+    }
+
+    fn take_gone(&mut self, gone: &mut GoneLanes) {
+        self.head.take_gone(gone);
+        self.blocks.take_gone(gone);
     }
 
     fn open_window(&mut self) {
@@ -348,7 +356,7 @@ impl ChannelsReserve {
         let rank = usize::from(rank);
         let reserve = self.channels.get_mut(rank)?.as_mut()?;
         let rose = reserve.end_step(channels.kept_at_mut(rank)?, spare_steps);
-        self.moved |= rose || reserve.peak_left();
+        self.moved |= rose | reserve.take_left_rose();
         rose.then(|| reserve.rooms())
     }
 
@@ -397,6 +405,13 @@ impl ChannelsReserve {
             }
         }
         bytes
+    }
+
+    /// Moves the buffers the trims of every channel gave up into `gone`.
+    pub(crate) fn take_gone(&mut self, gone: &mut GoneLanes) {
+        for reserve in self.channels.iter_mut().flatten() {
+            reserve.take_gone(gone);
+        }
     }
 }
 

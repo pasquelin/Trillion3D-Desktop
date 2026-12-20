@@ -63,7 +63,7 @@ use crate::idle::{
     wakes_with_images,
 };
 use crate::pacing::{PacingMarker, PacingMarkers, PresentationClock};
-use crate::publish::{ConsumerTracks, PublishCursor};
+use crate::publish::{ConsumerTracks, GoneLanes, PublishCursor};
 use crate::ring::{FrameRing, FrameSlot, RingOrder, SkippedRun};
 use crate::service::{BornTrack, ServiceGraph, ServiceHook};
 use crate::settings::{
@@ -391,6 +391,8 @@ struct StageEntry {
     /// A lease of a consumer dropped while its image was out: its consumers are looked at again
     /// once its image is home, and only then.
     consumers_leaving: bool,
+    /// A track was removed since its consumers last forgot those gone: done once its image is home.
+    tracks_gone: bool,
     /// The rank of the entry of its group of images, if it has one.
     group: Option<u16>,
     carrier: Option<Box<dyn RunInput>>,
@@ -1482,6 +1484,38 @@ fn fail_wait_after(first: NanoDuration, most: NanoDuration, failures: u32) -> Na
         .checked_pow(failures.saturating_sub(1))
         .unwrap_or(u64::MAX);
     NanoDuration(first.0.saturating_mul(growth)).min(most)
+}
+
+/// Lets `what` fall on a worker of the background, never on the thread of the conductor: how long
+/// the system takes to take its memory back follows its size. Off the steady state.
+///
+/// # Errors
+///
+/// The background refused the task: `what` fell here.
+fn drop_apart(scheduler: &Scheduler, what: impl Send + 'static) -> Result<(), TaskError> {
+    scheduler
+        .spawn_boxed(
+            Band::Service,
+            TaskTraits::default(),
+            Box::new(move |_context| drop(what)),
+        )
+        .map(drop)
+}
+
+/// Lets the buffers `gone` fall apart (`drop_apart`); one test when there are none.
+fn free_lanes_apart(scheduler: &Scheduler, gone: GoneLanes) {
+    if gone.is_empty() {
+        return;
+    }
+    if let Err(refused) = drop_apart(scheduler, gone) {
+        // Said, never hidden.
+        t3dd_journal::journal!(
+            warn,
+            crate::CHANNEL,
+            "the memory a publication gave back was freed on the conductor: the background refused it ({})",
+            refused.code().as_str()
+        );
+    }
 }
 
 /// `frame.service.fail_retry_ms` and `frame.service.fail_retry_max_ms` as the copies of `world`
@@ -3334,6 +3368,7 @@ impl FrameConductor {
             generation,
             leaving: false,
             consumers_leaving: false,
+            tracks_gone: false,
             group,
             stage,
             carrier: Some(Box::new(input)),
@@ -3638,9 +3673,11 @@ impl FrameConductor {
     /// short and each channel presented late that overflowed grows, for every stage whose image
     /// is home; what touches a stage whose image is out waits for its return. Off the steady
     /// state: a consumer inscribed or a reserve grown allocates; a cycle without news never comes
-    /// here.
-    fn apply_consumer_news(&mut self) {
+    /// here. The buffers the reserves give up as they come down are freed by a worker of the
+    /// background, never on this thread.
+    fn apply_consumer_news(&mut self, scheduler: &Scheduler) {
         self.consumer_news = false;
+        let mut gone = GoneLanes::default();
         let board = self.board.clone();
         let desk = board.consumers();
         let leaving = desk.take_leaving();
@@ -3670,6 +3707,11 @@ impl FrameConductor {
                     }
                 }
             }
+            if core::mem::take(&mut stage.tracks_gone) {
+                for entry in &mut input.consumers {
+                    entry.keep_tracks(&|track| self.tracks.get(track).is_some());
+                }
+            }
             // A reserve short grows by the margin, one image at least (a margin of 0 asks none at
             // the inscription, never none to a reserve short), never past its bound; and the
             // steps an image lends with it.
@@ -3687,6 +3729,7 @@ impl FrameConductor {
                         )
                     });
                     entry.grow(if short { margin } else { 0 }, steps, most);
+                    entry.take_gone(&mut gone);
                 }
             }
             if growth.is_some() {
@@ -3697,6 +3740,7 @@ impl FrameConductor {
                 input.late.grow(room(over));
             }
         }
+        free_lanes_apart(scheduler, gone);
         let waiting = core::mem::take(&mut self.consumer_hall.waiting);
         for (case, request) in waiting
             .into_iter()
@@ -4829,7 +4873,7 @@ impl FrameConductor {
             // Consumers asked or left, reserves short, channels presented late overflowed:
             // applied between two cycles, each stage whose image is home (`frame.md` amendment 55
             // point 2 (c)). A cycle without news reads one flag.
-            self.apply_consumer_news();
+            self.apply_consumer_news(scheduler);
         }
         // A channel whose writers lost values, said between two cycles (`frame.md` amendment 57
         // point 6 (c)). One word read per cycle while nothing was lost.
@@ -5252,6 +5296,11 @@ impl FrameConductor {
         let _gone = self.tracks.remove(track);
         self.removed.push(track);
         self.vacated.push(track);
+        // The consumers keep no memory for it.
+        for stage in self.stages.iter_mut().flatten() {
+            stage.tracks_gone = true;
+        }
+        self.consumer_news = true;
         self.touched.track(track);
         self.lockstep_recount = true;
         self.period_stale = true;
@@ -5263,11 +5312,7 @@ impl FrameConductor {
             more,
             entry,
         };
-        if let Err(refused) = scheduler.spawn_boxed(
-            Band::Service,
-            TaskTraits::default(),
-            Box::new(move |_context| drop(departed)),
-        ) {
+        if let Err(refused) = drop_apart(scheduler, departed) {
             // The world fell with the task refused, here, its calls answered: said, never hidden.
             t3dd_journal::journal!(
                 warn,
@@ -5585,6 +5630,7 @@ impl FrameConductor {
         // The waits after a failure, as the copies of its world say them: read only then.
         let fail_retry = failed.then(|| fail_retry_of(&lot.world));
         let progress = lot.service.progress;
+        free_lanes_apart(scheduler, core::mem::take(&mut lot.service.gone));
         let mut bundle = lot.service.bundle.take();
         let step_graph = lot.service.next_step_graph.take();
         let graph = lot.service.next_service_graph.take();
@@ -6559,6 +6605,7 @@ impl FrameConductor {
         }
         // Requests of consumers, or leases dropped, waited for this image.
         self.consumer_news |= stage.consumers_leaving
+            || stage.tracks_gone
             || self
                 .consumer_hall
                 .waiting
