@@ -57,7 +57,8 @@ pub fn described(arch: &str, names: &[&str], on: &[&str], debug: bool) -> Value 
 
 /// The processes `listing` holds, written as the listing of `ps` the stop of a tree reads on a
 /// Unix other than Linux (`pid=,ppid=,pgid=,lstart=`: on each line the number, the parent, the
-/// group, and the start, all the rest of the line): what a test of a stop reads instead of the machine.
+/// group, and the start, all the rest of the line): what a test of a stop reads instead of the
+/// machine.
 pub fn process_list(listing: &str) -> Result<ProcessList, String> {
     ProcessList::from_listing(listing)
 }

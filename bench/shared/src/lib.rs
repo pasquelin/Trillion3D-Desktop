@@ -2775,9 +2775,9 @@ impl ProcessList {
 
     /// The processes `listing` holds, written as the listing of `ps` with `LINEAGE_COLUMNS`: on
     /// each line the number, the parent, the group, and the start, all the rest of the line, its
-    /// words joined by one space: what [`ProcessList::read`] reads of the machine on a Unix other than
-    /// Linux, or a test of a stop instead (`test_support::process_list`, behind the barriers of
-    /// the aids of the tests).
+    /// words joined by one space: what [`ProcessList::read`] reads of the machine on a Unix other
+    /// than Linux, or a test of a stop instead (`test_support::process_list`, behind the barriers
+    /// of the aids of the tests).
     #[cfg(any(
         test,
         not(any(windows, target_os = "linux")),
