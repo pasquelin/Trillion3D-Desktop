@@ -1287,6 +1287,37 @@ fn a_document_saved_halfway_is_not_saved_once_whole() -> Outcome {
     Ok(())
 }
 
+/// A group whose second document cannot be undone at all, closed meanwhile: the failure names the
+/// first, undone by the same run.
+#[test]
+fn a_group_undo_that_fails_at_once_names_the_documents_before() -> Outcome {
+    let (mut store, mut documents, first) = one_document_open();
+    let second = document(1);
+    open(&mut documents, second);
+    let group = StepGroup::Batch(BatchId(1));
+    for id in [first, second] {
+        let edit = crate::tests::SetValue {
+            before: 0,
+            after: 5,
+        };
+        store.record(&scope(1, group), id, Box::new(edit))?;
+    }
+    assert!(documents.close(second).is_some());
+    let failed = store
+        .undo(
+            first,
+            UndoRequest::Group(group),
+            &mut documents,
+            TickIndex(0),
+        )
+        .err()
+        .ok_or("the closed document")?;
+    assert_eq!(failed.code(), codes::NOT_FOUND);
+    assert_eq!(failed.steps, [(first, StepNumber(1))]);
+    assert_eq!(failed.halfway, None);
+    Ok(())
+}
+
 /// A document saved whole is saved again once a step that failed halfway was undone then redone.
 #[test]
 fn a_document_saved_whole_is_saved_again_once_whole() -> Outcome {
