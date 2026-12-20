@@ -129,9 +129,9 @@ impl World {
     ///
     /// The table of the writers stays in the world, borrowed for writing, while the commands
     /// run. A command that reaches the table again finds it lent: a call that needs it is
-    /// refused as `Busy` (a rekey says that a change waits); a call that only reports on it or tidies it passes it by
-    /// (`sent_commands_pending` says none waits; the bytes held count none of the lanes, and a
-    /// trim gives none back).
+    /// refused as `Busy` (a rekey says that a change waits); a call that only reports on it or
+    /// tidies it passes it by (`sent_commands_pending` says none waits; the bytes held count
+    /// none of the lanes, and a trim gives none back).
     /// Whatever way the drain ends, a command that panics included, the mark `sent` of every
     /// writer is cleared, and each writer whose changes are applied has its lanes emptied and
     /// is at rest; a writer whose changes still wait keeps its lanes for its point of

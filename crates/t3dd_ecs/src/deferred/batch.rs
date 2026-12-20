@@ -296,13 +296,42 @@ impl BatchProgress {
     }
 }
 
-/// Reserved handles of batches dropped, on their way back to their world: one list per batch, no
-/// lock, from any thread.
-pub(crate) type Abandoned = BoundedQueue<Vec<EntityHandle>>;
+/// Fixed (structure): the lists of handles that wait in an `Abandoned`. A batch dropped past
+/// them joins a list that waits already: nothing is lost, whatever their number.
+const LISTS_ABANDONED_MAX: NonZeroUsize = NonZeroUsize::MIN.saturating_add(63);
 
-/// Fixed (structure): the batches dropped before their end that a world takes back between two
-/// steps. A batch dropped past them keeps its handles reserved, said in the journal.
-pub(crate) const BATCHES_ABANDONED_MAX: NonZeroUsize = NonZeroUsize::MIN.saturating_add(63);
+/// Reserved handles of batches dropped, on their way back to their world, given from any thread
+/// without a lock.
+pub(crate) struct Abandoned(BoundedQueue<Vec<EntityHandle>>);
+
+impl Abandoned {
+    pub(crate) fn new() -> Self {
+        Self(BoundedQueue::new(LISTS_ABANDONED_MAX))
+    }
+
+    /// Gives `handles`; when the queue is full, a list that waits is taken out and given with
+    /// them, in its place.
+    pub(crate) fn give(&self, mut handles: Vec<EntityHandle>) {
+        while let Err(refused) = self.0.push(handles) {
+            handles = refused;
+            if let Some(mut waiting) = self.0.pop() {
+                handles.append(&mut waiting);
+            }
+        }
+    }
+
+    /// Every handle that waits, in the order of the handles, never that of the drops, which the
+    /// threads decide: what the world gives out next is the same on every machine. Empty,
+    /// nothing allocated, when none waits.
+    pub(crate) fn take(&self) -> Vec<EntityHandle> {
+        let mut handles = Vec::new();
+        while let Some(mut waiting) = self.0.pop() {
+            handles.append(&mut waiting);
+        }
+        handles.sort_unstable();
+        handles
+    }
+}
 
 /// Entities to create in bulk, under a budget (`World::apply_creation_batch`). Dropped between
 /// its first application and its end, it gives the handles reserved for its rows not applied
@@ -365,16 +394,8 @@ impl Drop for CreationBatch {
                 handles.append(&mut section.handles);
             }
         }
-        if !handles.is_empty()
-            && let Err(lost) = world.push(handles)
-        {
-            t3dd_journal::journal!(
-                warn,
-                crate::CHANNEL,
-                "a creation batch dropped before its end keeps its {} handles reserved: {} batches dropped wait already for the next step; give each up with cancel_creation_batch",
-                lost.len(),
-                BATCHES_ABANDONED_MAX.get()
-            );
+        if !handles.is_empty() {
+            world.give(handles);
         }
     }
 }
@@ -939,7 +960,7 @@ impl World {
         if !same_types {
             return Err(EcsError::WrongType);
         }
-        self.take_abandoned()?;
+        self.take_abandoned();
         // Every check first, before anything changes.
         for section in &mut batch.sections {
             let mut lengths = section.columns.iter().map(|column| column.len());

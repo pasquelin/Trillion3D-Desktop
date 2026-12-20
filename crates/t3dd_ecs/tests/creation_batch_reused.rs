@@ -337,6 +337,66 @@ fn a_batch_dropped_before_its_end_leaves_no_handle_reserved() -> Outcome {
     Ok(())
 }
 
+/// A world that applies one row per step, and the keys of its types.
+fn one_row_world() -> Outcome<(World, Keys)> {
+    let mut rules = test_rules();
+    rules.world_batch_rows_per_step = 1;
+    let mut types = TypeRegistry::new();
+    types.declare(&REUSED);
+    let world = World::new(&types.freeze()?, &rules)?;
+    let keys = Keys::of(&world)?;
+    Ok((world, keys))
+}
+
+/// Batches cut after their first row, `count` of them, each holding handles of its own.
+fn cut_batches(world: &mut World, keys: &Keys, count: usize) -> Outcome<Vec<CreationBatch>> {
+    let mut batches = Vec::new();
+    for _ in 0..count {
+        let mut batch = CreationBatch::new(world.types());
+        fill(&mut batch, keys, 2)?;
+        world.apply_creation_batch(&mut batch, BatchOrigin::World)?;
+        batches.push(batch);
+    }
+    Ok(batches)
+}
+
+/// Whatever the number of batches dropped between two steps, no handle stays reserved.
+#[test]
+fn many_batches_dropped_at_once_leave_no_handle_reserved() -> Outcome {
+    // Fixed (test): more than the lists that wait in the world.
+    const DROPPED: usize = 200;
+    let (mut world, keys) = one_row_world()?;
+    let batches = cut_batches(&mut world, &keys, DROPPED)?;
+    assert!(world.status()?.reserved > 0);
+    drop(batches);
+    let time = track::next(&world);
+    track::track_step(&mut world, time)?;
+    assert_eq!(world.status()?.reserved, 0);
+    Ok(())
+}
+
+/// The handles given out after two batches were dropped are the same in whatever order the
+/// threads dropped them.
+#[test]
+fn the_order_of_the_drops_changes_no_handle_given_after() -> Outcome {
+    let mut given = Vec::new();
+    for reversed in [false, true] {
+        let (mut world, keys) = one_row_world()?;
+        let mut batches = cut_batches(&mut world, &keys, 3)?;
+        if reversed {
+            batches.reverse();
+        }
+        drop(batches);
+        let time = track::next(&world);
+        track::track_step(&mut world, time)?;
+        let mut handles = [EntityHandle::DANGLING; 6];
+        world.reserve_entities(&mut handles)?;
+        given.push(handles);
+    }
+    assert_eq!(given[0], given[1]);
+    Ok(())
+}
+
 /// A row held by two groups counts once in the bounds of a step, in the first: a batch whose
 /// rows hold within the bound is applied in one call.
 #[test]

@@ -69,11 +69,11 @@ const RANK_IDENTITY_REFUSED: usize = 6;
 /// Fixed (format): the rank of `world.types_reloaded`.
 const RANK_TYPES_RELOADED: usize = 7;
 
-/// The topics found in one registry: its address and its generation say it, so that a world
+/// The topics found in one registry: its number and its generation say it, so that a world
 /// told to another registry looks them up again.
 #[derive(Clone, Copy, Debug)]
 struct FoundTopics {
-    registry: usize,
+    registry: u64,
     generation: u64,
     topics: [Option<TopicId>; TOPICS],
 }
@@ -157,14 +157,16 @@ fn log_topic(kind: StructureKind) -> Option<usize> {
 impl Told {
     /// The topics of `registry`: those found already when it is the registry told to last.
     fn topics(&mut self, registry: &Registry) -> [Option<TopicId>; TOPICS] {
-        let at = core::ptr::from_ref(registry).addr();
+        let number = registry.number();
         let generation = registry.generation();
         match self.found {
-            Some(found) if found.registry == at && found.generation == generation => found.topics,
+            Some(found) if found.registry == number && found.generation == generation => {
+                found.topics
+            }
             _ => {
                 let topics = TOPIC_DECLS.map(|decl| registry.topic(decl.name));
                 self.found = Some(FoundTopics {
-                    registry: at,
+                    registry: number,
                     generation,
                     topics,
                 });
@@ -282,7 +284,8 @@ impl World {
     }
 
     /// `entity.reparented`: the rows whose link to their parent changed in the window, found
-    /// by their marks; nothing read when the version of `spatial.parent` did not pass the
+    /// by their marks, as many as a list read from its first version gives: a window opened one
+    /// version earlier (a write again) counts the rows of that version said before too; nothing read when the version of `spatial.parent` did not pass the
     /// version `said` and the type was not written again since it was said.
     fn tell_reparented(
         &mut self,
@@ -540,6 +543,65 @@ mod tests {
             world.tell_structure(&registry, TrackId::MAIN, TickIndex(0)),
             0
         );
+        Ok(())
+    }
+
+    /// A registry made where another one was, of the same generation, is another registry: its
+    /// topics are looked up again. Fault caught: the ranks of the first told in the second.
+    #[test]
+    fn a_registry_made_in_the_place_of_another_is_looked_up_again() -> Outcome {
+        let (world, first) = bench()?;
+        // The topics of the world in another order than in the first.
+        let second = t3dd_command::test_support::test_registry(
+            &[&crate::commands::SET, &t3dd_command::CORE_SET],
+            Vec::new(),
+        )?;
+        let of = |registry: &Registry| TOPIC_DECLS.map(|decl| registry.topic(decl.name));
+        let (before, after) = (of(&first), of(&second));
+        assert_ne!(
+            before, after,
+            "the two registries must number the topics otherwise"
+        );
+        assert_eq!(first.generation(), second.generation());
+        let mut told = world.told;
+        let mut place = first;
+        let at = core::ptr::from_ref(&place).addr();
+        assert_eq!(told.topics(&place), before);
+        place = second;
+        assert_eq!(core::ptr::from_ref(&place).addr(), at);
+        assert_eq!(told.topics(&place), after);
+        Ok(())
+    }
+
+    /// A track paused reparents twice at one version: the second event counts the rows its own
+    /// window names, those a list read from its first version gives, the first row included.
+    #[test]
+    fn reparented_counts_the_rows_of_the_window_it_names() -> Outcome {
+        let (mut world, registry) = bench()?;
+        let (topic, mut sorter) = reader(&registry, RANK_REPARENTED)?;
+        step(&mut world)?;
+        let root = spawn(&mut world, None)?;
+        world.tell_structure(&registry, TrackId::MAIN, TickIndex(0));
+        let key = world
+            .types()
+            .key_of_decl(ParentLink::DECL)
+            .ok_or("the link")?;
+        let mut last = 0;
+        for count in [1, 2] {
+            spawn(&mut world, Some(root))?;
+            world.tell_structure(&registry, TrackId::MAIN, TickIndex(0));
+            let (events, read) = said(&registry, &mut sorter, topic, last);
+            last = read;
+            let [[from, to, rows, ..]] = events[..] else {
+                return Err("one event per telling".into());
+            };
+            assert_eq!((rows, to), (count, world.version().0));
+            let mut listed = 0;
+            world
+                .changed_rows(key, crate::change::WorldVersion(from))
+                .for_each(&mut |_, _| listed += 1)?;
+            assert_eq!(rows, listed);
+        }
         Ok(())
     }
 

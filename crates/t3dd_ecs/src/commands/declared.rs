@@ -542,7 +542,7 @@ mod set {
     /// Entities changed parent since the last boundary that said so.
     ///
     /// `{from, to, count, first, last, 0}`: the rows whose link to the parent changed in the
-    /// window; `entity.list {with: ["spatial.parent"], changed_since: from}` gives each.
+    /// window, which may name again the rows of its first version (a track paused); `entity.list {with: ["spatial.parent"], changed_since: from}` gives each.
     #[event_topic(name = "entity.reparented")]
     pub type EntityReparented;
 

@@ -762,17 +762,18 @@ impl<D: RowAccess, F: RowFilter> Drop for Query<'_, D, F> {
 /// Chunks borrowed to be written, whose end is noted when they are let go: what a closure wrote
 /// before it panicked counts as what it wrote to its end, so that the version of its type rises
 /// with the marks of its rows.
-struct Held<'c, C> {
+struct Held<'c, C, E: Fn(&C, u64, usize, &mut u64)> {
     chunks: C,
     /// The version written.
     version: u64,
     /// The types changed, one bit per rank.
     changed: &'c mut u64,
-    /// The end of the access (`RowAccess::finish`, `row_finish`).
-    finish: fn(&C, u64, usize, &mut u64),
+    /// The end of the access (`RowAccess::finish`, `row_finish`): its own type, so that a walk
+    /// calls it directly, once per chunk.
+    finish: E,
 }
 
-impl<C> Drop for Held<'_, C> {
+impl<C, E: Fn(&C, u64, usize, &mut u64)> Drop for Held<'_, C, E> {
     fn drop(&mut self) {
         (self.finish)(&self.chunks, self.version, 0, self.changed);
     }

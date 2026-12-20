@@ -735,7 +735,7 @@ impl World {
         if step.start.0 <= self.version || step.end.0 <= step.start.0 {
             return Err(EcsError::VersionOutOfStep);
         }
-        self.take_abandoned()?;
+        self.take_abandoned();
         self.cells.log.exclusive()?.open_step(
             step.start.0,
             self.log_window,
@@ -1230,6 +1230,8 @@ pub(crate) fn next_test_time(world: &World) -> StepTime {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     /// A rank no graph compiles is refused wherever a table holds a place per rank, and makes
     /// none: the types and the resources a node writes, a graph, the nodes that ran.
     #[test]
@@ -1249,8 +1251,6 @@ mod tests {
         assert_eq!(graph.add_node_writes(past, &[], &[]), Err(EcsError::Full));
         world.declare_node_writes(NodeRank(MOST_NODES - 1), &[])
     }
-
-    use super::*;
 
     fn key(index: u16) -> ComponentKey {
         ComponentKey(index)

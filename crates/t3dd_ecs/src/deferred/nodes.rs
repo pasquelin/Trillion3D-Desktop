@@ -426,11 +426,14 @@ impl World {
     /// all the same is read by `last_apply_report`.
     pub fn write_queued_now(&mut self) -> Result<ApplyReport, EcsError> {
         self.apply.last = ApplyReport::default();
-        self.end_application(false)?;
+        let left = self.end_application(false)?;
         let planned = self.plan_application();
         let ended = self.end_application(false);
+        // Written again: an observer that called this function left the report of its own call.
+        let done = left.merged(ended.as_ref().copied().unwrap_or_default());
+        self.apply.last = done;
         planned?;
-        ended.map(|_| self.apply.last)
+        ended.map(|_| done)
     }
 
     /// What the last call of `write_queued_now` applied, the applications it ended included:

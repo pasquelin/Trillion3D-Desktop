@@ -32,7 +32,7 @@ use crate::change::log::{LOG_ACCOUNT, LastRemoval, StructureLog, is_removal};
 use crate::change::step::{NodeWrites, RunVersions};
 use crate::change::{VersionRange, WorldVersion};
 use crate::deferred::AuthorityCheck;
-use crate::deferred::batch::{Abandoned, BATCHES_ABANDONED_MAX, batch_budget_of};
+use crate::deferred::batch::{Abandoned, batch_budget_of};
 use crate::deferred::hooks::{Hooks, IndexFate, SinkTarget};
 use crate::deferred::lanes::{DeferredCells, RekeyedDeferred};
 use crate::deferred::plan::{ApplyRoom, ApplyState, MovedEntities};
@@ -686,9 +686,7 @@ impl WorldCells {
     }
 
     /// Whether the nodes of the step `trim` give back the chunks of their stores: a trim is asked
-    /// and memory given back returns to the system. The first two reads of their plan; with the
-    /// stores the nodes ended, what tells `World::trim_after_store_nodes` to leave the stores of
-    /// columns to them.
+    /// and memory given back returns to the system. The first two reads of their plan.
     pub(crate) fn store_nodes_trim(&self) -> bool {
         self.trim_requested.load(Ordering::Relaxed)
             && self.returns_to_system.load(Ordering::Relaxed)
@@ -1191,7 +1189,7 @@ impl World {
             settings_version: AtomicU64::new(0),
             trimmed_by_nodes: AtomicU64::new(0),
             trims: AtomicU64::new(0),
-            abandoned: Arc::new(Abandoned::new(BATCHES_ABANDONED_MAX)),
+            abandoned: Arc::new(Abandoned::new()),
             trim_requested: AtomicBool::new(false),
             tally: WorldTally::new(rules.chunk_rule_read_the_cache()),
             apply_held: AtomicU64::new(0),
@@ -1362,11 +1360,19 @@ impl World {
     fn call_observers(&mut self, call: impl FnOnce(&mut Self, &mut [Registered], &mut usize)) {
         let mut observers = mem::take(&mut self.observers);
         let mut told = self.notices.open();
-        let called = catch_unwind(AssertUnwindSafe(|| call(self, &mut observers, &mut told)));
-        self.notices.tell(&mut observers, &mut told);
-        self.notices.close();
+        let called = catch_unwind(AssertUnwindSafe(|| {
+            call(self, &mut observers, &mut told);
+            self.notices.tell(&mut observers, &mut told);
+        }));
+        let own = observers.len();
         observers.append(&mut self.observers);
         self.observers = observers;
+        if called.is_err() {
+            // The new keys given before the panic, in the notice it stopped.
+            let own = self.observers.get_mut(..own).unwrap_or_default();
+            self.notices.tell(own, &mut told);
+        }
+        self.notices.close();
         if let Err(panic) = called {
             resume_unwind(panic);
         }
@@ -1554,12 +1560,13 @@ impl World {
     }
 
     /// Gives back the handles of the creation batches dropped with rows not applied, as
-    /// `cancel_creation_batch` would have: one look when there is none.
-    pub(crate) fn take_abandoned(&mut self) -> Result<(), EcsError> {
-        while let Some(handles) = self.cells.abandoned.pop() {
-            self.cancel_reserved(&handles)?;
+    /// `cancel_creation_batch` would have: one look when there is none. While the entities
+    /// are read elsewhere they wait for the next call: a step opens all the same.
+    pub(crate) fn take_abandoned(&mut self) {
+        let handles = self.cells.abandoned.take();
+        if !handles.is_empty() && self.cancel_reserved(&handles).is_err() {
+            self.cells.abandoned.give(handles);
         }
-        Ok(())
     }
 
     /// Whether `entity` is a live entity of the world.
@@ -5565,6 +5572,24 @@ mod tests {
         wider.apply_batch_budget_fraction = 0.5;
         world.apply_rules(&wider)?;
         assert_eq!(world.batch_budget, budget_at(half, 0.5));
+        Ok(())
+    }
+
+    /// Handles of a batch dropped, met while a share reads the entities: they wait, whole, for the
+    /// next call.
+    #[test]
+    fn handles_abandoned_wait_for_the_entities_read_elsewhere() -> Result<(), EcsError> {
+        let mut world = move_world()?;
+        let mut handles = [EntityHandle::DANGLING; 3];
+        world.reserve_entities(&mut handles)?;
+        world.cells.abandoned.give(handles.to_vec());
+        let cells = Arc::clone(&world.cells);
+        let reading = cells.entities()?;
+        world.take_abandoned();
+        drop(reading);
+        assert_eq!(world.status()?.reserved, 3);
+        world.take_abandoned();
+        assert_eq!(world.status()?.reserved, 0);
         Ok(())
     }
 

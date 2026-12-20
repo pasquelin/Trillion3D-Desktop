@@ -158,6 +158,11 @@ impl FrozenEvents {
         self.table.rank_of(TypeId::of::<E>()).map(EventKey)
     }
 
+    /// The descriptions of the declarations, in order.
+    pub(crate) fn descs(&self) -> impl Iterator<Item = &'static TypeDesc> + '_ {
+        self.table.decls().map(Declared::desc)
+    }
+
     /// The declaration of the type of `key`.
     pub fn decl(&self, key: EventKey) -> Option<&'static EventDecl> {
         self.table.decl(key.index())

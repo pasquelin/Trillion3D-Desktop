@@ -169,6 +169,22 @@ fn removals_in(records: &[StructureRecord]) -> usize {
     records.iter().filter(|record| is_removal(record)).count()
 }
 
+/// Makes the place of `more` records in `ring`: one compare when it has it. `Full` when the
+/// memory refuses it, or when `refused` says that it would.
+fn reserve_in(
+    ring: &mut VecDeque<StructureRecord>,
+    more: usize,
+    refused: bool,
+) -> Result<(), EcsError> {
+    if ring.capacity() - ring.len() >= more {
+        return Ok(());
+    }
+    if refused {
+        return Err(EcsError::Full);
+    }
+    ring.try_reserve(more).map_err(|_| EcsError::Full)
+}
+
 /// The version of the last removal the log was given, in a word of the storage read without
 /// borrowing the log: a reader of the removals with nothing after its version returns at once
 /// (docs/design/ecs.md amendment 31 point 45). Written by the exclusive code once the records
@@ -567,41 +583,42 @@ impl StructureLog {
         if self.segments.len() < self.segments.capacity() {
             return Ok(());
         }
-        #[cfg(test)]
-        if self.refused {
+        if self.refuses() {
             return Err(EcsError::Full);
         }
         self.segments.try_reserve(1).map_err(|_| EcsError::Full)
     }
 
-    /// Makes the place of `records` in the two rings, and of their segment when they start one
-    /// (`starts`): all of it before any is written, so that a refusal (`Full`) leaves the log as
-    /// it was. The removals are counted only where their ring may lack the place of as many.
-    fn reserve_append(
-        &mut self,
-        records: &[StructureRecord],
-        starts: bool,
-    ) -> Result<(), EcsError> {
-        let free = |ring: &VecDeque<StructureRecord>| ring.capacity() - ring.len();
-        let removals = if records.len() > free(&self.removals) {
-            removals_in(records)
-        } else {
-            0
-        };
+    /// Writes `records` in the two rings at the node `node` of their segment, in one walk: each
+    /// in the first, a removal in the second too; returns the count of the removals. `Full` when
+    /// the memory refuses a place: the two rings then hold what they held.
+    fn write_records(&mut self, records: &[StructureRecord], node: u32) -> Result<usize, EcsError> {
+        let refuses = self.refuses();
+        reserve_in(&mut self.records, records.len(), refuses)?;
+        let held = (self.records.len(), self.removals.len());
+        for record in records {
+            let record = record.at_node(node);
+            self.records.push_back(record);
+            if is_removal(&record) {
+                if let Err(refused) = reserve_in(&mut self.removals, 1, refuses) {
+                    self.records.truncate(held.0);
+                    self.removals.truncate(held.1);
+                    return Err(refused);
+                }
+                self.removals.push_back(record);
+            }
+        }
+        Ok(self.removals.len() - held.1)
+    }
+
+    /// Whether a test has the memory refuse all growth.
+    fn refuses(&self) -> bool {
         #[cfg(test)]
-        if self.refused && (records.len() > free(&self.records) || removals > free(&self.removals))
         {
-            return Err(EcsError::Full);
+            self.refused
         }
-        self.records
-            .try_reserve(records.len())
-            .and_then(|()| self.removals.try_reserve(removals))
-            .map_err(|_| EcsError::Full)?;
-        if starts {
-            self.reserve_segment()
-        } else {
-            Ok(())
-        }
+        #[cfg(not(test))]
+        false
     }
 
     /// Lets the oldest segment go: its versions are lost, its room kept.
@@ -673,10 +690,21 @@ impl StructureLog {
             }
             self.make_room([records.len(), removals], bytes, most);
         }
-        if let Err(refused) = self.reserve_append(records, !fits) {
-            self.count();
-            return Err(refused);
-        }
+        // The segment they start, put in the table once they are written: a refusal of the memory
+        // leaves the log as it was.
+        let base = match self.segments.back() {
+            Some(last) if fits => last.base,
+            _ => version,
+        };
+        let node = t3dd_base::saturated_u32_of(version.saturating_sub(base));
+        let place = if fits { Ok(()) } else { self.reserve_segment() };
+        let written = match place.and_then(|()| self.write_records(records, node)) {
+            Ok(written) => written,
+            Err(refused) => {
+                self.count();
+                return Err(refused);
+            }
+        };
         if !fits {
             self.segments.push_back(Segment {
                 base: version,
@@ -688,17 +716,6 @@ impl StructureLog {
         let Some(last) = self.segments.back_mut() else {
             return Ok(given > 0);
         };
-        let node = t3dd_base::saturated_u32_of(version.saturating_sub(last.base));
-        // One walk writes both rings: each record in the first, a removal in the second too.
-        let mut written = 0_usize;
-        for record in records {
-            let record = record.at_node(node);
-            self.records.push_back(record);
-            if is_removal(&record) {
-                self.removals.push_back(record);
-                written += 1;
-            }
-        }
         last.len = last.len.saturating_add(records.len());
         last.removals = last.removals.saturating_add(written);
         self.promised = self.promised.saturating_sub(records.len());
@@ -796,8 +813,7 @@ impl StructureLog {
             bytes,
             records: core::array::from_fn(|at| room[at].saturating_sub(least[at])),
         });
-        #[cfg(test)]
-        if self.refused {
+        if self.refuses() {
             return;
         }
         set_room(&mut self.records, room[changes]);
@@ -1206,6 +1222,24 @@ mod tests {
             assert_eq!(log.append(12, &many, bound), Ok(true));
             assert_eq!(log.removals.len(), many.len() + 1);
         }
+        Ok(())
+    }
+
+    /// A removal whose ring the memory refuses to grow, met once records are written already:
+    /// they are taken back from both rings.
+    #[test]
+    fn a_removal_the_memory_refuses_takes_back_the_records_written() -> Outcome {
+        let mut log = log("test.ecs.log.refused_removal")?;
+        log.open_step(10, 2, u64::MAX);
+        log.append(11, &[record()], None)?;
+        log.records.reserve(100);
+        log.refused = true;
+        assert_eq!(log.removals.capacity(), 0);
+        assert_eq!(log.append(12, &mixed(6, 0, 3), None), Err(EcsError::Full));
+        assert_eq!((log.records.len(), log.removals.len()), (1, 0));
+        assert!(!log.any_in(step_versions(12, 1)));
+        log.refused = false;
+        assert_eq!(log.append(12, &mixed(6, 0, 3), None), Ok(true));
         Ok(())
     }
 

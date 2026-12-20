@@ -108,8 +108,8 @@ impl World {
     /// (`World::apply_rules`, judged first, nothing applied by half); a set whose copy the
     /// world does not hold keeps what its rules say. `Ok(None)` when no set of its own
     /// changed; `Busy`, the delta left unapplied, while the copies are read elsewhere (a delta is
-    /// applied in the node of the boundary, where no task reads them). Nothing allocated, but the room of a window of the log that grows, made at the
-    /// boundary by `World::apply_rules`.
+    /// applied in the node of the boundary, where no task reads them). Nothing allocated, but the
+    /// room of a window of the log that grows, made at the boundary by `World::apply_rules`.
     pub fn apply_settings_delta(
         &mut self,
         delta: &mut TrackDelta,

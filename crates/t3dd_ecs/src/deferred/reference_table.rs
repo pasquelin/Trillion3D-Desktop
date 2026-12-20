@@ -319,8 +319,8 @@ impl ReferenceTable {
     /// (`ecs.reflect_path_too_long`) when a type holds a reference that no path can name by the
     /// shape of its types alone, more than `FIELD_PATH_BYTES` bytes away (docs/design/ecs.md
     /// amendment 42 point (g)), said in the journal with its name. Refused too
-    /// (`ecs.declaration_refused`) when a part is described wrong by a reflection written by
-    /// hand (`Reached::fault`). Never during a step.
+    /// (`ecs.declaration_refused`) when a part of a component, of a resource or of an event is
+    /// described wrong by a reflection written by hand (`Reached::fault`). Never during a step.
     pub(crate) fn of(types: &FrozenTypes) -> Result<Self, EcsError> {
         #[cfg(test)]
         TABLES_MADE.set(TABLES_MADE.get().saturating_add(1));
@@ -328,7 +328,10 @@ impl ReferenceTable {
             .keys()
             .map(|key| types.decl(key).ok().map(|decl| decl.desc))
             .collect();
-        let reached = Reached::of(tops.iter().flatten().copied());
+        // The resources and the events in the same walk: a part described wrong is refused in
+        // them too, and two types of one identity are met whatever the kinds that hold them.
+        let others = types.resources().descs().chain(types.events().descs());
+        let reached = Reached::of(tops.iter().flatten().copied().chain(others));
         if let Some((desc, reason)) = reached.fault {
             return Err(EcsError::DeclarationRefused {
                 ty: desc.stable_name,

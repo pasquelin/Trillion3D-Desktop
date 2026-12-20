@@ -7,7 +7,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use t3dd_base::test_support::Outcome;
 use t3dd_ecs::{
     AppliedFrom, Component, ComponentDecl, ComponentSet, EcsError, StructureObserver,
-    StructureRecord, World,
+    StructureRecord, World, WriterId,
 };
 use t3dd_reflect::Reflect;
 
@@ -144,6 +144,44 @@ fn an_observer_that_panics_takes_nothing_from_the_report() -> Outcome {
         let report = world.last_apply_report();
         assert_eq!((report.created, report.destroyed), (created, 1));
     }
+    Ok(())
+}
+
+/// An observer that applies what waits, at its first call.
+struct AppliesMore {
+    writer: Option<WriterId>,
+}
+
+impl StructureObserver for AppliesMore {
+    fn applied(&mut self, world: &mut World, _: &[StructureRecord], _: &AppliedFrom) {
+        if let Some(writer) = self.writer.take() {
+            let wrote = world.begin_writes(writer, 1).and_then(|_| {
+                world.write_deferred(writer, 0, 0, &mut |deferred| {
+                    for x in [3.0, 4.0] {
+                        deferred.create(&mut Bundle::at(x));
+                    }
+                })
+            });
+            assert!(wrote.is_ok(), "{wrote:?}");
+            assert_eq!(world.write_queued_now().map(|report| report.created), Ok(2));
+        }
+    }
+}
+
+/// An observer that applies changes of its own in a notice leaves the report of the call it
+/// answers as it was: each call says what it applied.
+#[test]
+fn an_observer_that_applies_changes_leaves_the_report_of_its_caller() -> Outcome {
+    let (mut world, _, writers) = deferred_world(4096, 2, 1)?;
+    world.add_structure_observer(Box::new(AppliesMore {
+        writer: Some(writers[1]),
+    }));
+    world.begin_writes(writers[0], 1)?;
+    world.write_deferred(writers[0], 0, 0, &mut |deferred| {
+        deferred.create(&mut Bundle::at(1.0));
+    })?;
+    assert_eq!(world.write_queued_now()?.created, 1);
+    assert_eq!(world.last_apply_report().created, 1);
     Ok(())
 }
 

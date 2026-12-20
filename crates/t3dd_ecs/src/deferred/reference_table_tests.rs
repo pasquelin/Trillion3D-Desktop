@@ -12,8 +12,9 @@ use crate::entity::EntityHandle;
 use crate::registry::error::EcsError;
 use crate::test_support::{test_world, types_of};
 use crate::{
-    BatchOrigin, Component, ComponentDecl, ComponentKey, ComponentSet, CreationBatch, ExtractMode,
-    ExtractSelection, FrozenTypes, ReflectedValues, SystemId, TypeRegistry, World,
+    BatchOrigin, Component, ComponentDecl, ComponentKey, ComponentSet, CreationBatch, EventDecl,
+    ExtractMode, ExtractSelection, FrozenTypes, ReflectedValues, ResourceDecl, ResourceSet,
+    SystemId, TypeRegistry, World,
 };
 
 /// A part several types share, without a reference.
@@ -147,6 +148,55 @@ fn a_part_described_wrong_is_refused_at_the_freeze() {
         refused(&BOTH),
         Some("table.borrower" | "table.common")
     ));
+}
+
+/// A value of a resource or of an event that holds the handle of the game, two parts deep.
+#[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+#[reflect(name = "table.deep_odd")]
+struct DeepOdd {
+    held: HoldsOdd,
+}
+
+/// A value of a resource that holds the number that borrows the identity of `Common`.
+#[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+#[reflect(name = "table.holds_borrower")]
+struct HoldsBorrower {
+    borrower: Borrower,
+}
+
+/// The parts of the resources and of the events are judged as those of the components, at any
+/// depth, and against them: a component of one, a resource of the other, of one identity.
+#[test]
+fn a_part_described_wrong_is_refused_in_a_resource_and_in_an_event() {
+    static ODD_HELD: ResourceDecl = ResourceDecl::of::<DeepOdd>();
+    static ODD_SAID: EventDecl = EventDecl::of::<DeepOdd>();
+    static BORROWER_HELD: ResourceDecl = ResourceDecl::of::<HoldsBorrower>();
+    const fn set(
+        resources: &'static [&'static ResourceDecl],
+        events: &'static [&'static EventDecl],
+    ) -> ResourceSet {
+        ResourceSet {
+            module: "table",
+            resources,
+            events,
+        }
+    }
+    static SETS: [ResourceSet; 3] = [
+        set(&[&ODD_HELD], &[]),
+        set(&[], &[&ODD_SAID]),
+        set(&[&BORROWER_HELD], &[]),
+    ];
+    let refused = SETS.each_ref().map(|set| {
+        let mut registry = TypeRegistry::new();
+        registry.declare(&SHARED_TYPES);
+        registry.declare_resources(set);
+        match registry.freeze().err() {
+            Some(EcsError::DeclarationRefused { ty, .. }) => ty,
+            other => panic!("{other:?}"),
+        }
+    });
+    assert_eq!(refused[..2], ["table.odd"; 2]);
+    assert!(["table.borrower", "table.common"].contains(&refused[2]));
 }
 
 /// Where a reference may be held: in a variant.
@@ -896,13 +946,15 @@ fn a_creation_of_many_refused_counts_once() -> Result<(), EcsError> {
     Ok(())
 }
 
-/// The descriptions the types of a freeze reach, by the identity of their types, each once,
-/// the references left out: what `Reached::of` walks.
+/// The descriptions the types of a freeze reach, its resources and its events included, by the
+/// identity of their types, each once, the references left out: what `Reached::of` walks.
 fn distinct_descriptions(types: &FrozenTypes) -> u64 {
     let mut seen = std::collections::HashSet::new();
     let mut ahead: Vec<&'static t3dd_reflect::TypeDesc> = types
         .keys()
         .filter_map(|key| types.decl(key).ok().map(|decl| decl.desc))
+        .chain(types.resources().descs())
+        .chain(types.events().descs())
         .collect();
     while let Some(desc) = ahead.pop() {
         if super::values::is_reference(desc) || !seen.insert(desc.identity) {
