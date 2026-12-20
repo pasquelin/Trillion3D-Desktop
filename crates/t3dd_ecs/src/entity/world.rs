@@ -921,17 +921,40 @@ impl Notices {
         }
     }
 
-    /// Tells `observers` the new keys given past the `told` first, and returns them.
-    fn tell(&self, observers: &mut [Registered], told: &mut usize) -> &[KeyMap] {
+    /// Tells `observers` the new keys given past the `told` first, and returns them; the first
+    /// panic of an observer once each was told.
+    fn tell(
+        &self,
+        observers: &mut [Registered],
+        told: &mut usize,
+    ) -> Result<&[KeyMap], PanicPayload> {
         let maps = self.maps.get(*told..).unwrap_or_default();
         *told = self.maps.len();
-        for map in maps {
-            for registered in observers.iter_mut() {
-                registered.observer.rekeyed(map);
+        for (at, map) in maps.iter().enumerate() {
+            if let Err(panic) = tell_keys(observers, map) {
+                // The maps after it are told all the same; a later panic is dropped for the first.
+                for map in maps.get(at + 1..).unwrap_or_default() {
+                    let _ = tell_keys(observers, map);
+                }
+                return Err(panic);
             }
         }
-        maps
+        Ok(maps)
     }
+}
+
+/// What a panic carries to the caller that resumes it.
+type PanicPayload = Box<dyn Any + Send>;
+
+/// Gives `map`, new keys, to every one of `observers`, whatever one of them does: an observer
+/// that panics never leaves the others at the old keys. The first panic, to resume.
+fn tell_keys(observers: &mut [Registered], map: &KeyMap) -> Result<(), PanicPayload> {
+    let mut outcome = Ok(());
+    for registered in observers {
+        let told = catch_unwind(AssertUnwindSafe(|| registered.observer.rekeyed(map)));
+        outcome = outcome.and(told);
+    }
+    outcome
 }
 
 /// Where an entity is: its archetype, its chunk and its row in the chunk.
@@ -1339,10 +1362,15 @@ impl World {
                     registered.observer.applied(world, &records, &from);
                 }
                 // Those after it read the records at the keys the types have now.
-                for map in world.notices.tell(observers, told) {
-                    for record in records.to_mut() {
-                        *record = record.rekeyed(map);
+                match world.notices.tell(observers, told) {
+                    Ok(maps) => {
+                        for map in maps {
+                            for record in records.to_mut() {
+                                *record = record.rekeyed(map);
+                            }
+                        }
                     }
+                    Err(panic) => resume_unwind(panic),
                 }
             }
             world.give_moves(observers);
@@ -1356,24 +1384,24 @@ impl World {
     /// Calls `call` with the observers, set aside from the world for the time of the notice so
     /// that each may change it, and with the count of the new keys they know (`Notices::tell`).
     /// They come back before those registered meanwhile, whether an observer panicked or not: a
-    /// panic stops one notice, never the observers of the world.
+    /// panic stops one notice, never the observers of the world. So does the report of the
+    /// caller (`last_apply_report`), which an observer that applies changes of its own replaced.
     fn call_observers(&mut self, call: impl FnOnce(&mut Self, &mut [Registered], &mut usize)) {
         let mut observers = mem::take(&mut self.observers);
+        let applied = self.apply.last;
         let mut told = self.notices.open();
         let called = catch_unwind(AssertUnwindSafe(|| {
             call(self, &mut observers, &mut told);
-            self.notices.tell(&mut observers, &mut told);
         }));
+        self.apply.last = applied;
         let own = observers.len();
         observers.append(&mut self.observers);
         self.observers = observers;
-        if called.is_err() {
-            // The new keys given before the panic, in the notice it stopped.
-            let own = self.observers.get_mut(..own).unwrap_or_default();
-            self.notices.tell(own, &mut told);
-        }
+        // The new keys given since the last told, those of a notice a panic stopped included.
+        let own = self.observers.get_mut(..own).unwrap_or_default();
+        let last_keys = self.notices.tell(own, &mut told).map(|_| ());
         self.notices.close();
-        if let Err(panic) = called {
+        if let Err(panic) = called.and(last_keys) {
             resume_unwind(panic);
         }
     }
@@ -4842,9 +4870,7 @@ impl World {
             .apply_steps_bytes
             .store(self.apply.steps_held(), Ordering::Relaxed);
         self.note_apply_held();
-        for registered in &mut self.observers {
-            registered.observer.rekeyed(&map);
-        }
+        let told = tell_keys(&mut self.observers, &map);
         self.notices.rekeyed(&map);
         // The rules of the links follow their copy at the new keys; the copies read elsewhere,
         // which the service of a reload never meets, leave the rules the types declare.
@@ -4855,6 +4881,10 @@ impl World {
                 "{}: the rules of the links were not taken from their setting after the new keys: each keeps the rule its type declares",
                 refused.code().as_str()
             );
+        }
+        // Every observer told and the world whole at its new keys: a panic of one goes on.
+        if let Err(panic) = told {
+            resume_unwind(panic);
         }
         let (types_kept, types_added, types_forgotten) = map.counts();
         Ok(RekeyReport {
@@ -5843,7 +5873,7 @@ mod tests {
                 reason: RekeyRefusal::DeferredPending,
             })
         );
-        world.end_application(false)?;
+        world.end_application(crate::deferred::plan::Ending::Boundary)?;
         world.rekey(&types)?;
         Ok(())
     }

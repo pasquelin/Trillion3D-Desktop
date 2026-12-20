@@ -16,6 +16,7 @@ use atomic_refcell::AtomicRefMut;
 use t3dd_command::{SentCommandSink, SystemSendable, run_sent};
 
 use crate::deferred::lanes::{DeferredCells, Op, WriterTable, round};
+use crate::deferred::plan::Ending;
 use crate::entity::world::World;
 use crate::registry::error::EcsError;
 
@@ -154,7 +155,7 @@ impl World {
             Ok(_) => {}
             Err(_) => return Err(EcsError::Busy),
         }
-        self.end_application(false)?;
+        self.end_application(Ending::Boundary)?;
         // A command reaches the whole world: the table, left in place, is borrowed through a
         // second handle of the cells, which leaves `&mut self` to the commands; the round ends
         // when the guard drops.

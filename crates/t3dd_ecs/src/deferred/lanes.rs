@@ -15,6 +15,7 @@ use t3dd_base::{FieldPath, RawHandle};
 use t3dd_tasks::BlockOutput;
 
 use crate::deferred::hooks::SystemId;
+use crate::deferred::plan::Ending;
 use crate::deferred::sent::SentQueue;
 use crate::deferred::values::{ValueQueue, raise_room};
 use crate::deferred::writer::QueryFilter;
@@ -1187,7 +1188,7 @@ impl World {
     /// of the commands sent runs, which holds the table of the writers, it leaves the drain to
     /// drop them as it ends (`DeferredCells::drop_owed`).
     pub(crate) fn drop_deferred(&mut self) {
-        if self.end_application(true).is_err() {
+        if self.end_application(Ending::Abandoned).is_err() {
             t3dd_journal::journal!(
                 error,
                 crate::CHANNEL,

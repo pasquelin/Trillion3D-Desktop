@@ -1949,6 +1949,58 @@ mod tests {
         Ok(())
     }
 
+    /// An observer that panics each time it is given new keys.
+    struct PanicsOnKeys;
+
+    impl StructureObserver for PanicsOnKeys {
+        fn applied(&mut self, _: &mut World, _: &[StructureRecord], _: &AppliedFrom) {}
+
+        fn rekeyed(&mut self, _: &crate::KeyMap) {
+            panic!("an observer of the test panics at its new keys");
+        }
+    }
+
+    /// The first observer panics when it is given new keys, in a notice and out of one: those
+    /// after it are given them all the same, and the panic reaches the caller.
+    #[test]
+    fn an_observer_that_panics_at_its_new_keys_leaves_none_at_the_old() -> Result<(), EcsError> {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        let small = [&PASS_TYPES, &IDLE_TYPES];
+        let mut world = world_of_sets(&small)?;
+        let key = |types: &FrozenTypes| types.key_of_decl(Spot::DECL).ok_or(EcsError::NoComponent);
+        let spot = key(world.types())?;
+        let entity = world.create_now(&mut crate::test_support::Nothing)?;
+        let larger = types_of(&[&EARLY_TYPES, &PASS_TYPES, &IDLE_TYPES])?;
+        let moved = key(&larger)?;
+        assert_ne!(spot, moved, "the key of the type must change");
+        let (right, done) = (
+            std::sync::Arc::new(core::sync::atomic::AtomicU32::new(0)),
+            std::sync::Arc::default(),
+        );
+        world.add_structure_observer(Box::new(PanicsOnKeys));
+        world.add_structure_observer(Box::new(KeepsAKey {
+            key: spot,
+            right: std::sync::Arc::clone(&right),
+        }));
+        world.add_structure_observer(Box::new(Rekeys {
+            next: Some(larger),
+            done,
+        }));
+        let caught = catch_unwind(AssertUnwindSafe(|| {
+            world.insert_now(entity, Spot::default())
+        }));
+        assert!(caught.is_err(), "the panic reaches the caller");
+        world.remove_now(entity, moved)?;
+        assert_eq!(right.load(Ordering::Acquire), 2);
+        // Out of a notice.
+        let before = types_of(&small)?;
+        let caught = catch_unwind(AssertUnwindSafe(|| world.rekey(&before)));
+        assert!(caught.is_err(), "the panic reaches the caller");
+        world.insert_now(entity, Spot::default())?;
+        assert_eq!(right.load(Ordering::Acquire), 3);
+        Ok(())
+    }
+
     /// A type of a module declared before the others, so that its arrival moves their keys.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
     #[reflect(name = "aaa.early")]

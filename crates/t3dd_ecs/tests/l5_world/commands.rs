@@ -380,6 +380,41 @@ fn a_step_abandoned_by_a_sent_command_drops_all_that_waits() -> Outcome {
     Ok(())
 }
 
+/// An application a call left unfinished, ended by the boundary or by the step abandoned, is no
+/// part of the report of that call.
+#[test]
+fn an_application_ended_elsewhere_is_no_part_of_the_last_report() -> Outcome {
+    let registry = registry()?;
+    let mut sink = sink(&registry)?;
+    for abandoned in [false, true] {
+        let (mut world, writers) = scored()?;
+        world.create_now(&mut Bundle::at(0.0))?;
+        let share = world.storage_binding()?.share();
+        let position = crate::support::type_key::<crate::support::Position>(&world)?;
+        if abandoned {
+            let step = t3dd_ecs::test_support::step_versions(world.version().0 + 1, 4);
+            world.open_step(step, crate::track::next(&world))?;
+        }
+        world.begin_writes(writers[0], 1)?;
+        world.write_deferred(writers[0], 0, 0, &mut |deferred| {
+            deferred.create(&mut Bundle::at(1.0));
+            deferred.send::<game::AddDigitCommand>(DigitArgs { digit: 1 });
+        })?;
+        {
+            let _reading = share.read_store(position)?;
+            assert_eq!(world.write_queued_now().err(), Some(EcsError::Busy));
+        }
+        if abandoned {
+            world.abandon_step();
+        } else {
+            assert!(world.drain_sent_commands(&mut sink)?);
+        }
+        assert_eq!(world.status()?.entities, 2, "the application ended");
+        assert_eq!(world.last_apply_report().created, 0, "{abandoned}");
+    }
+    Ok(())
+}
+
 #[test]
 fn a_trim_counts_only_what_it_gives_back_of_the_lanes() -> Outcome {
     let registry = registry()?;

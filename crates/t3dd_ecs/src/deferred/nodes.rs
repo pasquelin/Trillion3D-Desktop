@@ -21,7 +21,7 @@ use t3dd_tasks::{
 
 use crate::change::WorldVersion;
 use crate::deferred::AuthorityCheck;
-use crate::deferred::plan::ApplyReport;
+use crate::deferred::plan::{ApplyReport, Ending};
 use crate::entity::world::{StorageBinding, StorageShare, World, WorldId};
 use crate::registry::ComponentKey;
 use crate::registry::error::{EcsError, codes};
@@ -426,19 +426,19 @@ impl World {
     /// all the same is read by `last_apply_report`.
     pub fn write_queued_now(&mut self) -> Result<ApplyReport, EcsError> {
         self.apply.last = ApplyReport::default();
-        let left = self.end_application(false)?;
+        self.end_application(Ending::Queued)?;
         let planned = self.plan_application();
-        let ended = self.end_application(false);
-        // Written again: an observer that called this function left the report of its own call.
-        let done = left.merged(ended.as_ref().copied().unwrap_or_default());
-        self.apply.last = done;
+        let ended = self.end_application(Ending::Queued);
         planned?;
-        ended.map(|_| done)
+        ended.map(|_| self.apply.last)
     }
 
     /// What the last call of `write_queued_now` applied, the applications it ended included:
     /// also after a call that ended in an error (a plan stopped on its way) or in the panic of
-    /// an observer, whose report is otherwise lost.
+    /// an observer, whose report is otherwise lost. An application ended elsewhere (a boundary
+    /// that runs the commands sent, a step abandoned) is no part of it, and a call an observer
+    /// makes in a notice is said to that observer alone: the report of before comes back with the
+    /// end of the notice, in a panic too.
     pub fn last_apply_report(&self) -> &ApplyReport {
         &self.apply.last
     }

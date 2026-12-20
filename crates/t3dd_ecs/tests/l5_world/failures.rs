@@ -185,6 +185,26 @@ fn an_observer_that_applies_changes_leaves_the_report_of_its_caller() -> Outcome
     Ok(())
 }
 
+/// An observer applies changes of its own, then the next one panics: the report read after it is
+/// that of the caller, not that of the observer.
+#[test]
+fn a_panic_after_an_observer_that_applies_leaves_the_report_of_the_caller() -> Outcome {
+    let (mut world, _, writers) = deferred_world(4096, 2, 1)?;
+    world.add_structure_observer(Box::new(AppliesMore {
+        writer: Some(writers[1]),
+    }));
+    world.add_structure_observer(Box::new(PanicsAt { at: 0, calls: 0 }));
+    world.begin_writes(writers[0], 1)?;
+    world.write_deferred(writers[0], 0, 0, &mut |deferred| {
+        deferred.create(&mut Bundle::at(1.0));
+    })?;
+    let caught = catch_unwind(AssertUnwindSafe(|| world.write_queued_now()));
+    assert!(caught.is_err(), "the panic reaches the caller");
+    assert_eq!(world.last_apply_report().created, 1);
+    assert_eq!(world.status()?.entities, 3);
+    Ok(())
+}
+
 /// A value that does not copy: declared by `ComponentDecl::of`, the default.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
 #[reflect(name = "game.unique")]
