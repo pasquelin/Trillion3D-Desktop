@@ -25,8 +25,8 @@ public-deps = ["t3dd_base", "t3dd_command"]
 [features]
 # The transport itself (`001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md`, point 3): the launch, the tree, the reading of the error
 # stream and the surface of point 4. Without an option, the wait without reaping (Unix) and the
-# search of a program in the path alone, which `xtask` takes: neither the federation of
-# `t3dd_command` nor, under Windows, `process-wrap`.
+# search of a program in the path alone, without the federation of `t3dd_command`; `xtask` takes
+# them with the option `held` alone, so under Windows it builds `process-wrap`.
 default = ["provider"]
 provider = ["dep:t3dd_base", "dep:t3dd_command", "t3dd_command/federation", "dep:t3dd_journal", "dep:process-wrap", "rustix/event", "rustix/net"]
 # The one-shot launches of a program, `ToolRuns` (`007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md`, point 8): over the same tree and
