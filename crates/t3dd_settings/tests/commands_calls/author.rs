@@ -1635,6 +1635,77 @@ fn a_known_file_is_known_under_another_case() -> Outcome {
     Ok(())
 }
 
+/// A known file checked or compared under another case is read as its own source, under the path
+/// the registry knows, its storage answering at once or later. Fault seen failing: the files were
+/// read as the session, and the sections and the values of their kind refused.
+#[test]
+fn a_known_file_under_another_case_is_read_as_its_source() -> Outcome {
+    for later in [false, true] {
+        for known in [
+            crate::host::project_file_text(),
+            crate::host::file_text(crate::host::settings_file!(platform "small")),
+            crate::host::file_text(crate::host::settings_file!(profiles "tier")),
+        ] {
+            let mut host = shaped();
+            host.storage.ignore_case(true);
+            let path = known.replace("settings/", "SETTINGS/");
+            let id = StoragePath::parse(&known).ok_or("a path")?;
+            // The storage in memory holds one text per spelling: the same under both, as a disk
+            // that ignores the case gives it.
+            let text = host.file(&id).ok_or("the text")?;
+            host.put(&StoragePath::parse(&path).ok_or("a path")?, &text);
+            let run = |host: &mut Host, name: &str, args: &str| {
+                if later {
+                    host.run_later(name, args)
+                } else {
+                    host.run(name, args)
+                }
+            };
+            let check = run(
+                &mut host,
+                FileCheckCommand::NAME,
+                &crate::host::path_args(&path),
+            );
+            assert_eq!(check.status, Status::Done, "{check:?}");
+            let findings = &check
+                .result_as::<CheckResult>()
+                .ok_or("the findings")?
+                .findings;
+            assert!(findings.is_empty(), "{path}: {findings:?}");
+            let diff = run(
+                &mut host,
+                DiffCommand::NAME,
+                &format!(r#"{{"a":{{"file":"{path}"}},"b":{{"file":"{known}"}}}}"#),
+            );
+            let diff = diff.result_as::<DiffResult>().ok_or("the differences")?;
+            assert!(diff.refused.is_empty(), "{path}: {:?}", diff.refused);
+            assert!(
+                diff.differences.is_empty(),
+                "{path}: {:?}",
+                diff.differences
+            );
+            // A finding names the file as the registry does.
+            host.put(&id, "format = ");
+            let check = run(
+                &mut host,
+                FileCheckCommand::NAME,
+                &crate::host::path_args(&path),
+            );
+            let check = check.result_as::<CheckResult>().ok_or("the findings")?;
+            let named: Vec<&str> = check
+                .findings
+                .iter()
+                .map(|finding| finding.file.as_str())
+                .collect();
+            assert!(
+                !named.is_empty() && named.iter().all(|file| *file == known),
+                "{known}: {named:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Another program writes the file of a platform while it is removed: its text stays, with the
 /// order that lists the platform, under `command.conflict`; or it was read, and goes with its
 /// copy kept. Fault seen failing: the text was removed, and the answer was `Done`.

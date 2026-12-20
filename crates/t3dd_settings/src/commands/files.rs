@@ -23,8 +23,8 @@ use crate::commands::answer::{
     settings_file_error,
 };
 use crate::commands::edit::{
-    AuthorWork, FileChange, FileWork, FileWriter, project_path_fits, replace_unchanged,
-    storage_path, stored,
+    AuthorWork, FileChange, FileWork, FileWriter, place_of_same, project_path_fits,
+    replace_unchanged, storage_path, stored,
 };
 use crate::commands::forms::{
     CheckResult, ConflictRow, DiffArgs, DiffResult, DiffSide, ExportArgs, ExportInclude,
@@ -107,34 +107,68 @@ pub(crate) fn file_format(
     }
 }
 
-/// What a job reads a file with: the settings `setting.*` of the moment, and the source each
-/// file feeds.
+/// A file a call names, for the job that reads it.
+#[derive(Clone)]
+pub(crate) struct NamedFile {
+    /// The source it is read as, unless it is one of `known`.
+    layer: FileLayer,
+    path: StoragePath,
+    /// The files the registry reads, each with its source, when it knows `path` by no text: one
+    /// of them may be this very file, written another way, which the job asks the storage.
+    known: Vec<(FileLayer, StoragePath)>,
+}
+
+impl NamedFile {
+    /// The file `path` read as the source the registry gives it (`layer_of`), whatever the
+    /// spelling of `path`.
+    fn of(registry: &SettingsRegistry, path: StoragePath, place: Option<&UserFilePlace>) -> Self {
+        match known_layer(registry, &path, place) {
+            Some(layer) => Self::read_as(layer, path),
+            None => Self {
+                layer: layer_of_place(&path),
+                path,
+                known: files_read(registry, place),
+            },
+        }
+    }
+
+    /// The file `path` read as `layer`, whatever the registry knows of it.
+    fn read_as(layer: FileLayer, path: StoragePath) -> Self {
+        Self {
+            layer,
+            path,
+            known: Vec::new(),
+        }
+    }
+
+    /// The source and the path to read it by: those of the file the registry reads, when the
+    /// storage says it is this one.
+    fn recognized(
+        mut self,
+        ctx: &mut JobCtx<'_>,
+    ) -> Result<(FileLayer, StoragePath), CommandError> {
+        let (layers, paths): (Vec<FileLayer>, Vec<StoragePath>) = self.known.drain(..).unzip();
+        Ok(place_of_same(ctx, &self.path, &paths)?
+            .and_then(|at| layers.into_iter().zip(paths).nth(at))
+            .unwrap_or((self.layer, self.path)))
+    }
+}
+
+/// What a job reads a file with: the settings `setting.*` of the moment, and the file, when the
+/// work does not hold it elsewhere.
 #[derive(Default)]
 pub(crate) struct FileRead {
-    paths: Vec<(FileLayer, StoragePath)>,
+    file: Option<NamedFile>,
     own: RegistrySettings,
     limits: FileLimits,
 }
 
 impl FileRead {
-    /// The reading of `paths` with the settings of `service`, each read as `imposed`, or, with
-    /// none, as the source the registry gives it (`layer_of`).
-    fn of(
-        service: &SettingsService,
-        paths: Vec<StoragePath>,
-        place: Option<&UserFilePlace>,
-        imposed: Option<FileLayer>,
-    ) -> Self {
-        let registry = service.registry();
+    /// The reading of `file` with the settings of `service`.
+    fn of(service: &SettingsService, file: Option<NamedFile>) -> Self {
         Self {
-            paths: paths
-                .into_iter()
-                .map(|path| {
-                    let layer = imposed.unwrap_or_else(|| layer_of(registry, &path, place));
-                    (layer, path)
-                })
-                .collect(),
-            own: registry.registry_settings().clone(),
+            file,
+            own: service.registry().registry_settings().clone(),
             limits: service.file_settings().file_limits(),
         }
     }
@@ -159,12 +193,23 @@ pub(crate) fn all_projects_path_admitted(
 /// (`settings/project.toml`, the project; `settings/platforms/<name>.toml`, a platform;
 /// `settings/profiles/<name>.toml`, the profiles of the project; a `.json`, the player);
 /// a file of no known place is read as the session (`001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`,
-/// point 1). The writes of the author and the checks read a file by this one rule.
-pub(crate) fn layer_of(
+/// point 1). The writes of the author and the checks read a file by this one rule. It compares
+/// texts alone: another spelling of a known path is asked of the storage by the job
+/// ([`NamedFile`], `AuthorWork::or_known`).
+fn layer_of(
     registry: &SettingsRegistry,
     path: &StoragePath,
     place: Option<&UserFilePlace>,
 ) -> FileLayer {
+    known_layer(registry, path, place).unwrap_or_else(|| layer_of_place(path))
+}
+
+/// The source of the file `path` when the registry reads it under this very text.
+fn known_layer(
+    registry: &SettingsRegistry,
+    path: &StoragePath,
+    place: Option<&UserFilePlace>,
+) -> Option<FileLayer> {
     let held = author_files(registry).find(|(_, snapshot)| {
         snapshot
             .origin
@@ -172,16 +217,16 @@ pub(crate) fn layer_of(
             .is_some_and(|origin| names_path(&origin.path, path))
     });
     if let Some((layer, _)) = held {
-        return layer;
+        return Some(layer);
     }
     // The file for all the projects, by the path its setting names, whatever the profile of
     // the host: a call that names it on a host without that source is refused, never read as
     // another file (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, point 5).
     if crate::commands::edit::is_all_projects_path(registry, path) {
-        return FileLayer::AllProjects;
+        return Some(FileLayer::AllProjects);
     }
     if place.is_some_and(|place| place.file() == path) {
-        return FileLayer::User;
+        return Some(FileLayer::User);
     }
     // A file of a user profile: the one the registry read for it, or the one of its place.
     for context in &registry.users {
@@ -195,9 +240,37 @@ pub(crate) fn layer_of(
                     .and_then(|place| place.profile_file(id))
                     .is_some_and(|file| file == *path))
         {
-            return FileLayer::UserProfile(id);
+            return Some(FileLayer::UserProfile(id));
         }
     }
+    None
+}
+
+/// The files the registry reads, each with the source it feeds: those `known_layer` knows.
+fn files_read(
+    registry: &SettingsRegistry,
+    place: Option<&UserFilePlace>,
+) -> Vec<(FileLayer, StoragePath)> {
+    let mut files: Vec<(FileLayer, StoragePath)> = author_files(registry)
+        .filter_map(|(layer, snapshot)| Some((layer, path_of(snapshot)?)))
+        .collect();
+    if let Ok(path) = crate::commands::edit::all_projects_place(registry) {
+        files.push((FileLayer::AllProjects, path));
+    }
+    if let Some(place) = place {
+        files.push((FileLayer::User, place.file().clone()));
+    }
+    for context in &registry.users {
+        if let crate::registry::ContextName::User(id) = context.name {
+            let path = path_of(&context.own).or_else(|| place?.profile_file(id));
+            files.extend(path.map(|path| (FileLayer::UserProfile(id), path)));
+        }
+    }
+    files
+}
+
+/// The source of a file the registry does not read, by its folder alone (`layer_of`).
+fn layer_of_place(path: &StoragePath) -> FileLayer {
     let relative = path.relative.as_str();
     if path.root == t3dd_command::StorageRoot::Project {
         if relative == crate::PROJECT_FILE {
@@ -446,12 +519,8 @@ pub(crate) fn import_prepare(
         let read = ctx
             .with_module_state::<SettingsService, _>(|service| {
                 all_projects_path_admitted(service.registry(), &path)?;
-                Ok::<_, CommandError>(FileRead::of(
-                    service,
-                    vec![path],
-                    None,
-                    Some(FileLayer::Session),
-                ))
+                let file = NamedFile::read_as(FileLayer::Session, path);
+                Ok::<_, CommandError>(FileRead::of(service, Some(file)))
             })
             .map_err(|_| no_service())??;
         return Ok(Prepared::Job(Box::new(ImportRead {
@@ -511,7 +580,7 @@ pub(crate) fn import_run(
     let (path, limits) = ctx
         .handed()
         .and_then(|handed| handed.downcast_ref::<ImportRead>())
-        .and_then(|import| Some((import.read.paths.first()?.1.clone(), import.read.limits)))
+        .and_then(|import| Some((import.read.file.as_ref()?.path.clone(), import.read.limits)))
         .ok_or_else(internal)?;
     let text = read_answered(ctx, &path, &limits)?;
     // A dry run answers its plan: the file read (an unreadable one, or one of no known
@@ -617,7 +686,7 @@ pub(crate) enum Side {
     /// Values read now.
     Values(Vec<(String, String)>),
     /// A file, read by the job as the source it feeds.
-    File(FileLayer, StoragePath),
+    File(NamedFile),
 }
 
 /// The values of a source of the registry, by name.
@@ -705,7 +774,7 @@ fn side_of(
     if let Some(file) = &side.file {
         let path = storage_path(file)?;
         all_projects_path_admitted(registry, &path)?;
-        return Ok(Side::File(layer_of(registry, &path, place), path));
+        return Ok(Side::File(NamedFile::of(registry, path, place)));
     }
     if let Some(source) = &side.source {
         return Ok(Side::Values(source_values(registry, source)?));
@@ -751,7 +820,7 @@ pub(crate) fn diff_prepare(
             let b = side_of(service.registry(), &args.b, place.as_ref())?;
             // What a file is read with, only when a side is one.
             let read = if matches!(a, Side::File(..)) || matches!(b, Side::File(..)) {
-                FileRead::of(service, Vec::new(), None, None)
+                FileRead::of(service, None)
             } else {
                 FileRead::default()
             };
@@ -775,8 +844,8 @@ pub(crate) fn diff_prepare(
     })
 }
 
-/// The text of a file read, as the job reads it before parsing.
-type ReadText = Option<crate::file::SettingsText>;
+/// A file read, as the job reads it before parsing: its source, its path and its text.
+type ReadFile = Option<(FileLayer, StoragePath, crate::file::SettingsText)>;
 
 /// The values of a side compared, by name, as text.
 type SideValues = Vec<(String, String)>;
@@ -860,21 +929,23 @@ pub(crate) fn diff_run(
     ctx: &mut JobCtx<'_>,
 ) -> Result<JobStep, CommandError> {
     let index = catalog(ctx.registry())?.index();
-    let (paths, limits) = ctx
+    let (files, limits) = ctx
         .handed()
         .and_then(|handed| handed.downcast_ref::<DiffWork>())
         .map(|work| {
-            let path = |side: &Side| match side {
-                Side::File(_, path) => Some(path.clone()),
+            let file = |side: &Side| match side {
+                Side::File(file) => Some(file.clone()),
                 Side::Values(_) => None,
             };
-            ([path(&work.a), path(&work.b)], work.read.limits)
+            ([file(&work.a), file(&work.b)], work.read.limits)
         })
         .ok_or_else(internal)?;
-    let mut texts: [ReadText; DIFF_SIDES] = [None, None];
-    for (text, path) in texts.iter_mut().zip(&paths) {
-        if let Some(path) = path {
-            *text = Some(read_answered(ctx, path, &limits)?);
+    let mut texts: [ReadFile; DIFF_SIDES] = [None, None];
+    for (text, file) in texts.iter_mut().zip(files) {
+        if let Some(file) = file {
+            let (layer, path) = file.recognized(ctx)?;
+            let read = read_answered(ctx, &path, &limits)?;
+            *text = Some((layer, path, read));
         }
     }
     let DiffWork { a, b, read } = ctx
@@ -884,9 +955,9 @@ pub(crate) fn diff_run(
     let read: &FileRead = read;
     let mut refused = Vec::new();
     // Every read is answered: no step runs again, the values given move out of the work.
-    let mut side = |side: &mut Side, text: &ReadText| match (side, text) {
+    let mut side = |side: &mut Side, text: &ReadFile| match (side, text) {
         (Side::Values(values), _) => Ok(core::mem::take(values)),
-        (Side::File(layer, path), Some(text)) => {
+        (Side::File(_), Some((layer, path, text))) => {
             let (values, errors) = file_values(*layer, path, text, read, index)?;
             refused.extend(errors);
             Ok(values)
@@ -917,7 +988,8 @@ pub(crate) fn check_prepare(
         let read = ctx
             .with_module_state::<SettingsService, _>(|service| {
                 all_projects_path_admitted(service.registry(), &path)?;
-                Ok::<_, CommandError>(FileRead::of(service, vec![path], place.as_ref(), None))
+                let file = NamedFile::of(service.registry(), path, place.as_ref());
+                Ok::<_, CommandError>(FileRead::of(service, Some(file)))
             })
             .map_err(|_| no_service())??;
         return Ok(Prepared::Job(Box::new(read)));
@@ -968,11 +1040,12 @@ pub(crate) fn check_run(
     ctx: &mut JobCtx<'_>,
 ) -> Result<JobStep, CommandError> {
     let index = catalog(ctx.registry())?.index();
-    let ((layer, path), limits) = ctx
+    let (named, limits) = ctx
         .handed()
         .and_then(|handed| handed.downcast_ref::<FileRead>())
-        .and_then(|read| Some((read.paths.first()?.clone(), read.limits)))
+        .and_then(|read| Some((read.file.clone()?, read.limits)))
         .ok_or_else(internal)?;
+    let (layer, path) = named.recognized(ctx)?;
     let file = path.to_text();
     // Read here, not by `read_answered`: a text that cannot be read is a finding of the check,
     // not a refusal of the call; only a file that is not there, or a storage that answers later,
@@ -1455,7 +1528,7 @@ impl MachineWork {
             profile: registry.profile,
             derived: registry.derived_facts.clone(),
             files,
-            read: FileRead::of(service, Vec::new(), None, None),
+            read: FileRead::of(service, None),
         }
     }
 }

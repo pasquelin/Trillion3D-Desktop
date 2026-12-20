@@ -210,9 +210,9 @@ with `out`): one of its three versions (`base`, `ours` or `theirs`), under any n
 or another file. If the disk fails while `setting.platform.remove` runs, the file of the platform
 and the project file come back together.
 
-`setting.file.reload` and `setting.file.migrate` know a file of the project under any spelling
-the disk takes for it: another case, where the disk ignores it, or a symbolic link. The engine
-asks the disk; it never assumes that the disk ignores the case.
+`setting.file.reload`, `setting.file.migrate`, `setting.file.check` and `setting.diff` know a file
+the engine reads under any spelling the disk takes for it: another case, where the disk ignores
+it, or a symbolic link. The engine asks the disk; it never assumes that the disk ignores the case.
 
 A setting per key has one name per key: the key takes the place of the `*` of its declared
 name, at the end (`journal.level.*` gives `"journal.level.render"`) or in the
@@ -235,7 +235,8 @@ filled in with the key. A default that follows a rule reads a family by its pref
 - `--set name=value` sets a value in the session; `name@world=value` aims at one world.
 - `--settings-file path.toml` or `path.json` reads a file into the session.
 - `--fact name=value` replaces a fact of the machine, to try another kind of machine;
-  `name=null` takes it away. The levels of the cores, `cpu.levels`, are written as an array of
+  `name=null` takes it away. `cpu.quota` is a share of the available hardware threads, between 0
+  and 1, not a count of processors: 0.5 allows half of them. The levels of the cores, `cpu.levels`, are written as an array of
   objects, each with `name`, `available`, `max`, `l1d_bytes`, `l2_bytes` and `cores_per_l2`,
   and optionally `threads_per_core`, `available_cores` and `frame_workers`.
   `available` and `max` count hardware threads. `threads_per_core` says how many of them each

@@ -117,9 +117,9 @@ fn topology_of_facts(view: &FactView<'_>) -> Option<CpuTopology> {
         .filter(|share| *share > 0.0 && *share < 1.0)
         .map(|share| {
             // Summed without overflow, whatever a fact given by hand says.
-            let units = levels
-                .iter()
-                .fold(0_u32, |units, level| units.saturating_add(level.available));
+            let units = levels.iter().fold(0_u32, |units, level| {
+                units.saturating_add(level.units_in_use())
+            });
             super::quota_of(f64::from(units) * share)
         });
     CpuTopology::from_description(&description).ok()
@@ -3248,6 +3248,16 @@ mod tests {
         );
         assert_eq!(participants_max_rule(&view), SettingValue::Unsigned(12));
         assert!(plan.frame >= 1);
+    }
+
+    /// The share of the quota is taken of the units in use, those the levels are described with.
+    /// Fault seen failing: a level said with more units available than it has gave half of the
+    /// units said, so no limit at all.
+    #[test]
+    fn a_quota_is_a_share_of_the_units_in_use() {
+        let halved =
+            facts(vec![level("all", 16, 8)], "linux").with(CPU_QUOTA, FactValue::Float(0.5));
+        assert_eq!(plan_of_facts(&FactView::of_facts(&halved, READS)).units, 4);
     }
 
     #[test]

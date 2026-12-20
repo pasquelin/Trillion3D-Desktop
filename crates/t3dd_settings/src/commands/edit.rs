@@ -621,18 +621,7 @@ fn recognized(ctx: &mut JobCtx<'_>) -> Result<(), CommandError> {
     };
     let asked = asked.clone();
     let paths: Vec<StoragePath> = known.iter().map(|known| known.path.clone()).collect();
-    let mut found = None;
-    for (at, path) in paths.iter().enumerate() {
-        match ctx.files().same_file(&asked, path) {
-            Ok(true) => {
-                found = Some(at);
-                break;
-            }
-            Err(error) if error.waiting => return Err(stored(error)),
-            // A file the storage cannot look at is not known as this one.
-            _ => {}
-        }
-    }
+    let found = place_of_same(ctx, &asked, &paths)?;
     let work = handed_work(ctx.handed())?;
     if let Some(at) = found
         && let Some((_, known)) = &mut work.asked
@@ -644,6 +633,25 @@ fn recognized(ctx: &mut JobCtx<'_>) -> Result<(), CommandError> {
         return Err(no_file_read(&asked.to_text()));
     }
     Ok(())
+}
+
+/// The place, among `paths`, of the one that names the very file `asked` does, as the storage
+/// says it (`StorageOp::SameFile`): the one question every command asks of a path the registry
+/// does not know by its text.
+pub(crate) fn place_of_same(
+    ctx: &mut JobCtx<'_>,
+    asked: &StoragePath,
+    paths: &[StoragePath],
+) -> Result<Option<usize>, CommandError> {
+    for (at, path) in paths.iter().enumerate() {
+        match ctx.files().same_file(asked, path) {
+            Ok(true) => return Ok(Some(at)),
+            Err(error) if error.waiting => return Err(stored(error)),
+            // A file the storage cannot look at is not known as this one.
+            _ => {}
+        }
+    }
+    Ok(None)
 }
 
 /// The refusal of a path that names no file the registry reads.

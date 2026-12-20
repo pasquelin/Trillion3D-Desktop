@@ -1834,15 +1834,16 @@ fn put_removed_back(
         return failure;
     }
     for file in files {
-        let Some(copy) = &file.backup else {
-            continue;
-        };
         // Still there, or written again by another program: nothing to put back.
-        let put = match storage.exists(&file.path) {
-            Ok(true) => continue,
-            Ok(false) => put_copy_back(storage, &file.path, copy, sync),
-            Err(error) if error.waiting => Err(error),
-            Err(error) => Err(kept_in(error, copy)),
+        let put = match (storage.exists(&file.path), &file.backup) {
+            (Ok(true), _) => continue,
+            (Ok(false), Some(copy)) => put_copy_back(storage, &file.path, copy, sync),
+            (Ok(false), None) => Err(StorageError::failed(
+                &file.path,
+                "removed, and no copy of it was kept".to_owned(),
+            )),
+            (Err(error), Some(copy)) => Err(kept_in(error, copy)),
+            (Err(error), None) => Err(error),
         };
         let Err(error) = put else {
             continue;
@@ -3559,6 +3560,31 @@ mod tests {
             let copies = copies_of(&mut StorageCalls::immediate(&storage), file)?;
             assert!(copies.is_empty(), "the copy is the file again: {copies:?}");
         }
+        Ok(())
+    }
+
+    /// A removal asked to keep no copy has nothing to put back: its error says which file is
+    /// gone. Fault seen failing: the error was that of the sync alone, the file gone in silence.
+    #[test]
+    fn a_file_removed_without_a_copy_is_named_when_the_removal_fails() -> Outcome {
+        let storage = MemoryStorage::new();
+        let a = path("scenes/a.toml")?;
+        storage.write(&a, b"text").map_err(io)?;
+        storage.fail_folder_sync(Some(a.folder()));
+        let removed = remove_files(
+            &mut StorageCalls::immediate(&storage),
+            &[&a],
+            &PersistOptions {
+                keeps_copies: false,
+                ..options(PersistSync::Full, None)
+            },
+        );
+        let said = removed.err().ok_or("the removal fails")?.to_string();
+        assert!(said.contains("failure of test"), "{said}");
+        assert!(
+            said.contains(&format!("not put back: {}", a.to_text())),
+            "{said}"
+        );
         Ok(())
     }
 
