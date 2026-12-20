@@ -404,6 +404,10 @@ fn is_loss_mark(record: &EventRecord) -> bool {
     record.tick == LOSS_MARK
 }
 
+/// Fixed (structure): the counts of a mark of losses, as a sequence lock counts: odd while it is
+/// pushed, even once it is.
+const COUNTS_PER_MARK: u64 = 2;
+
 /// The marks of losses of a topic, as `TopicState::marks` counts them: the sorter, its one
 /// writer, makes it odd before it pushes a mark in the ring and even once it did (the count of
 /// a sequence lock), so that a subscription knows whether the last one is before its birth.
@@ -413,22 +417,22 @@ struct MarkCount(u64);
 impl MarkCount {
     /// The count while the mark numbered `mark` is pushed.
     const fn pushing(mark: u64) -> Self {
-        Self(2 * mark - 1)
+        Self(COUNTS_PER_MARK * mark - 1)
     }
 
     /// The count once the mark numbered `mark` is in the ring.
     const fn pushed(mark: u64) -> Self {
-        Self(2 * mark)
+        Self(COUNTS_PER_MARK * mark)
     }
 
     /// The number of the last mark, in the ring or on its way there.
     const fn last(self) -> u64 {
-        self.0.div_ceil(2)
+        self.0.div_ceil(COUNTS_PER_MARK)
     }
 
     /// Whether the last mark is on its way to the ring.
     const fn is_pushing(self) -> bool {
-        !self.0.is_multiple_of(2)
+        !self.0.is_multiple_of(COUNTS_PER_MARK)
     }
 }
 

@@ -439,8 +439,8 @@ pub(crate) fn put_restarted_after<T>(
 ) {
     for stretch in sorted.chunk_by_mut(together) {
         let gap = stretch
-            .windows(2)
-            .position(|pair| may_restart(seq(&pair[0]), seq(&pair[1])));
+            .array_windows()
+            .position(|[first, second]| may_restart(seq(first), seq(second)));
         if let Some(last_low) = gap {
             stretch.rotate_left(last_low + 1);
         }
