@@ -170,14 +170,26 @@ pub(crate) fn resolved<T: Reflect + Clone + Default>(
         .unwrap_or_default()
 }
 
-/// Whether a source other than the declared default gives `name`: a rule of the scheduler is
-/// then replaced by the value of the author.
+/// Whether the scheduler takes the running value of `name` as it is, in place of its own rule: a
+/// source other than the declared default gives it, or gives the one that waits to replace it at a
+/// reload; or a limit of the device brought the value of the rule within its bounds, which the
+/// rule of the scheduler does not know. An entry `auto` leaves it to the rule.
 pub(crate) fn authored(registry: &SettingsRegistry, name: &str) -> bool {
+    let Lookup::Found { key, .. } = registry.decl_index().lookup(name) else {
+        return false;
+    };
+    let written = |at: Position| !(matches!(at, Position::Default { .. }) || at.by_rule());
+    registry
+        .running_from(key, Address::Common)
+        .is_some_and(|(running, clamped)| clamped || written(running))
+        || registry.position(key, Address::Common).is_some_and(written)
+}
+
+/// Whether the running value of `name` comes from the rule of its setting, never because it
+/// equals what the rule gives.
+pub(crate) fn by_rule(registry: &SettingsRegistry, name: &str) -> bool {
     match registry.decl_index().lookup(name) {
-        Lookup::Found { key, .. } => !matches!(
-            registry.position(key, Address::Common),
-            Some(Position::Default { .. }) | None
-        ),
+        Lookup::Found { key, .. } => registry.running_by_rule(key, Address::Common) == Some(true),
         Lookup::ModuleAbsent(_) | Lookup::Unknown => false,
     }
 }

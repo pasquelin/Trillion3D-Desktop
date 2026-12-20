@@ -73,10 +73,15 @@ pub struct EcsRules {
     /// `ecs.chunk.target_bytes`: the target size of a chunk, in bytes, where it comes from
     /// said by its form: `None` leaves it to the rule, which the world runs on its facts, on
     /// `chunk_l1_fraction` and on the first-level cache read or, unread, on
-    /// `chunk_unread_l1d_bytes` (`with_rules`, `chunk_target`): what a host gives when the registry
-    /// says the value it resolved is the rule's (its provenance), so that a fallback is said as
-    /// one; `Some` a size given, an author's (`from_settings`).
+    /// `chunk_unread_l1d_bytes` (`with_rules`, `chunk_target`), unless the registry ran it
+    /// already (`chunk_ruled_bytes`): what a host gives when the registry says the value it
+    /// resolved is the rule's (its provenance), so that a fallback is said as one; `Some` a size
+    /// given, an author's (`from_settings`), even when the rule gives the same.
     pub chunk_target_bytes: Option<u32>,
+    /// The size the registry resolved by the rule of `ecs.chunk.target_bytes`, the limits of the
+    /// platform applied: read only while `chunk_target_bytes` is left to the rule, and `None`
+    /// when the world runs the rule itself (`chunk_size_by_rule`).
+    pub chunk_ruled_bytes: Option<u32>,
     /// `ecs.chunk.l1_fraction`: the share of the first-level cache a chunk aims at.
     pub chunk_l1_fraction: f64,
     /// `ecs.chunk.min_rows`.
@@ -136,6 +141,7 @@ impl EcsRules {
         } = values;
         Self {
             chunk_target_bytes: Some(chunk.target_bytes),
+            chunk_ruled_bytes: None,
             chunk_l1_fraction: chunk.l1_fraction,
             chunk_min_rows: chunk.min_rows,
             chunk_max_rows: chunk.max_rows,
@@ -154,6 +160,27 @@ impl EcsRules {
             events_retention_steps: events.retention_steps,
             authority_check: authority.check,
             facts,
+        }
+    }
+
+    /// These rules, the size of a chunk they give said to come from its rule: what a host calls
+    /// on the values of a registry that says so (`SettingsRegistry::running_by_rule`,
+    /// `PublishedCopies::by_rule`). The size stays the one resolved.
+    #[must_use]
+    pub fn chunk_size_by_rule(self) -> Self {
+        Self {
+            chunk_target_bytes: None,
+            chunk_ruled_bytes: self.chunk_size_resolved(),
+            ..self
+        }
+    }
+
+    /// The size of a chunk these rules hold, given or resolved by the registry; `None` when the
+    /// world runs the rule.
+    const fn chunk_size_resolved(&self) -> Option<u32> {
+        match self.chunk_target_bytes {
+            Some(given) => Some(given),
+            None => self.chunk_ruled_bytes,
         }
     }
 
@@ -194,10 +221,11 @@ impl EcsRules {
         })
     }
 
-    /// The target size of a chunk: the value set, taken as it is, or the rule on
+    /// The target size of a chunk: the value set or resolved by the registry, taken as it is,
+    /// or the rule on
     /// `chunk_l1_fraction` and the first-level cache read, which never goes under the page read.
     pub fn chunk_target(&self) -> u32 {
-        self.chunk_target_bytes.unwrap_or_else(|| {
+        self.chunk_size_resolved().unwrap_or_else(|| {
             chunk_target_bytes_rule(
                 self.chunk_l1_fraction,
                 self.facts.l1d_bytes,
@@ -218,7 +246,8 @@ impl EcsRules {
         // Every field named, so that a field added to the rules stops the compilation until it
         // is judged here: the mode of authority is a choice without a range.
         let Self {
-            chunk_target_bytes,
+            chunk_target_bytes: _,
+            chunk_ruled_bytes: _,
             chunk_l1_fraction,
             chunk_min_rows,
             chunk_max_rows,
@@ -239,7 +268,7 @@ impl EcsRules {
             facts,
         } = *self;
         facts.check()?;
-        if let Some(target) = chunk_target_bytes {
+        if let Some(target) = self.chunk_size_resolved() {
             narrow(
                 EcsChunkSettings::TARGET_BYTES,
                 target,
@@ -609,7 +638,13 @@ impl RuleField {
     fn differs(self, old: &EcsRules, new: &EcsRules) -> bool {
         let real = |a: f64, b: f64| a.to_bits() != b.to_bits();
         match self {
-            Self::ChunkTargetBytes => old.chunk_target_bytes != new.chunk_target_bytes,
+            // The size, never where it comes from: the same size, given now or left to the rule,
+            // moves nothing. Two sizes the world rules itself move by the inputs of the rule,
+            // each a field of its own.
+            Self::ChunkTargetBytes => {
+                (old.chunk_size_resolved().is_some() || new.chunk_size_resolved().is_some())
+                    && old.chunk_target() != new.chunk_target()
+            }
             Self::ChunkL1Fraction => real(old.chunk_l1_fraction, new.chunk_l1_fraction),
             Self::ChunkMinRows => old.chunk_min_rows != new.chunk_min_rows,
             Self::ChunkMaxRows => old.chunk_max_rows != new.chunk_max_rows,
@@ -1431,6 +1466,7 @@ mod tests {
         // to the rules stops the compilation here until its variant is written.
         let EcsRules {
             chunk_target_bytes: _,
+            chunk_ruled_bytes: _,
             chunk_l1_fraction: _,
             chunk_min_rows: _,
             chunk_max_rows: _,

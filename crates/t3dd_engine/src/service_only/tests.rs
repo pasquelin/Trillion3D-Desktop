@@ -6,6 +6,7 @@ use std::sync::{Arc, Weak};
 
 use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
 use t3dd_base::{NanoDuration, Nanos, TickIndex, TrackId};
+use t3dd_collections::ContentHash;
 use t3dd_command::test_support::{
     Heard, envelope_json, interface_person, interface_person_numbered,
 };
@@ -13,11 +14,15 @@ use t3dd_command::{
     CallRequest, CallSource, CallTicket, EVENT_PAYLOAD_WORDS, InvocationId, OutboundWaker,
     Registry, Status, TopicId,
 };
-use t3dd_settings::{EntryValue, FactSet, FactValue, RegistrySettings, SettingValue, Source};
+use t3dd_settings::test_support::{common_value, file_origin, file_with_values};
+use t3dd_settings::{
+    EntryValue, FactSet, FactValue, FileLayer, FileOrigin, RegistrySettings, SettingValue,
+    SettingsEntry, Source, SourceSnapshot, prepare_source,
+};
 use t3dd_tasks::ServiceClass;
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
-use super::test_host::{TestHost, host, host_of};
+use super::test_host::{TestHost, host, host_of, host_on_project};
 use super::{ServiceOnlyLoop, StepWait};
 use crate::boot::RunningHost;
 use crate::boot::facts::topology_facts;
@@ -133,6 +138,92 @@ fn a_refusal_of_the_scheduler_keeps_the_reading_of_the_pressure() {
     assert!(report.changed);
     assert_eq!(frame_workers(host), FRAME_WORKERS, "the scheduler refused");
     assert!(host.service_loop().next_pressure_reading().is_some());
+}
+
+/// What the command `name`, without arguments, answers in its field of JSON pointer `field`.
+fn shown(host: &RunningHost, name: &str, field: &str) -> serde_json::Value {
+    let answer = t3dd_command::test_support::answer_json(
+        host.commands(),
+        &mut interface_person(),
+        CallRequest::json(name, "{}"),
+    )
+    .unwrap_or_else(|| panic!("{name} answers at once"));
+    assert_eq!(answer["status"], "done", "{answer}");
+    let shown = answer["result"].pointer(field);
+    shown
+        .cloned()
+        .unwrap_or_else(|| panic!("no {field}: {answer}"))
+}
+
+/// The file of the platform `test`.
+const PLATFORM_FILE: &str = "settings/platforms/test.toml";
+
+/// The files of a project that lists the platform `test`, whose own file gives nothing.
+const PROJECT_OF_A_PLATFORM: [(&str, &str); 2] = [
+    (
+        t3dd_settings::PROJECT_FILE,
+        "format = \"t3dd.settings.v1\"\n[platforms]\norder = [\"test\"]\n",
+    ),
+    (PLATFORM_FILE, "format = \"t3dd.settings.v1\"\n"),
+];
+
+/// Swaps in the file of the platform `test`, which the project lists, giving `values`, in place
+/// of `held`: what the file holds now.
+fn swap_platform_file(
+    host: &mut RunningHost,
+    held: &SourceSnapshot,
+    values: &[(&str, SettingValue)],
+) -> SourceSnapshot {
+    let index = host.settings().decl_index();
+    let platform = t3dd_base::test_support::name_key("test");
+    let origin = FileOrigin {
+        content: ContentHash::of(&values.len().to_le_bytes()),
+        ..file_origin(FileLayer::Platform(platform), PLATFORM_FILE)
+    };
+    let prepared = prepare_source(held, file_with_values(index, origin, values));
+    let now = prepared.snapshot.clone();
+    let pushed = host
+        .settings_service()
+        .push(SettingsEntry::SwapSource(Box::new(prepared)));
+    assert!(pushed.is_ok(), "the file is pushed");
+    now
+}
+
+/// The value a setting runs at, written as it is in a file, then taken out of it: the value
+/// never moves, and the command that shows where it comes from says each origin at once, whether
+/// the default is fixed or given by a rule.
+#[test]
+fn a_value_written_at_its_default_shows_its_origin() {
+    let mut test = host_on_project(
+        &PROJECT_OF_A_PLATFORM,
+        &[TWO_LEVELS, "--fact=cpu.level_ratio=2.0"],
+    );
+    let host = &mut test.host;
+    let mut held = SourceSnapshot::default();
+    for (name, (command, field), written) in [
+        (
+            t3dd_tasks::TaskPreparationSettings::IN_PLAY_MODE_NAME,
+            ("task.preparation.status", "/in_play_mode_source"),
+            "setting",
+        ),
+        (
+            t3dd_tasks::TaskThrottleSettings::LEVEL_RATIO_NAME,
+            ("task.topology.get", "/probe/level_ratio_source"),
+            "project",
+        ),
+    ] {
+        let by_default = shown(host, command, field);
+        assert_ne!(by_default, written, "{name}");
+        let runs =
+            common_value(host.settings(), name).unwrap_or_else(|| panic!("{name} is declared"));
+        held = swap_platform_file(host, &held, &[(name, runs.clone())]);
+        host.service_loop().lot();
+        assert_eq!(common_value(host.settings(), name), Some(runs), "{name}");
+        assert_eq!(shown(host, command, field), written, "{name}, written");
+        held = swap_platform_file(host, &held, &[]);
+        host.service_loop().lot();
+        assert_eq!(shown(host, command, field), by_default, "{name}, taken out");
+    }
 }
 
 /// Marks the machine of `host` as read again with many slower cores, whose service workers do not

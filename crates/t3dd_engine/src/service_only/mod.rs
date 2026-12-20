@@ -597,8 +597,10 @@ impl ServiceOnlyLoop {
         self.state.changed_lots.fetch_add(1, Ordering::Relaxed);
         let registry = self.lent.service.registry();
         let mut parts = ChangedParts::default();
-        for (set, _fields, values) in registry.changed_sets() {
+        for set in registry.marked_decls() {
             parts.mark(set);
+        }
+        for (set, _fields, values) in registry.changed_sets() {
             if let Some(rank) = rank_of(&self.host_sets, set)
                 && let Some(follower) = self.state.followers.get(rank).and_then(|slot| slot.get())
             {

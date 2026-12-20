@@ -107,6 +107,45 @@ n'existe pas d'autre chemin d'écriture (REG-4), et un système de simulation n'
 (§3.10). `t3dd_settings` ne dépend pas de `t3dd_ecs` : la publication passe par le trait
 `SettingsPublisher`, que le monde implémente.
 
+**L'origine d'une valeur publiée.** Une copie dit aussi, pour chaque champ, si sa valeur vient
+de la règle du réglage (`PublishedCopies::by_rule`, `sets_with_origin`).
+
+- Une valeur vient de la règle quand son défaut est une règle, ou quand une source écrit
+  `auto` (`Position::by_rule`). Une valeur écrite ne vient jamais de la règle, même égale.
+- Un lecteur lit cette origine. Il ne la devine jamais en comparant deux valeurs.
+- Quand l'origine change et que la valeur reste, la version porte l'origine seule
+  (`TrackDelta::moves_values` rend alors `false`). Aucun champ n'est marqué changé, aucun
+  événement `setting.changed` ne part, la version de la copie ne monte pas, rien ne se recharge.
+- Une origine seule s'applique tout de suite, même pour un réglage qui attend un rechargement.
+  Quand une autre valeur attend, la copie garde l'origine de la valeur en cours
+  (`SettingsRegistry::running_by_rule`) ; le rechargement publie la valeur et son origine.
+- Une valeur écrite égale à celle que la règle faisait attendre n'attend plus, quand son réglage
+  prend effet tout de suite : elle entre en vigueur à la frontière suivante.
+- L'ordonnanceur lit aussi l'origine de la valeur en cours (`SettingsRegistry::running_from`). Il
+  garde sa propre règle pour un défaut et pour `auto`. Il prend la valeur en cours du registre dans
+  trois cas : une source l'écrit, une source écrit celle qui attend, une limite de l'appareil la borne.
+- Le cœur apprend aussi une origine qui change seule, même quand le défaut est une valeur fixe.
+  La passe donne le rang du jeu dans `take_changed_sets`, une seule fois. `changed_set` ne rend rien
+  pour ce rang : aucun module n'est prévenu. `set_decl` et `marked_decls` nomment le jeu.
+- Le cœur relit alors les réglages de ce jeu. `task.preparation.status` et `task.topology.get`
+  montrent donc la bonne origine dès le lot suivant.
+- Le cœur croit les rangs qu'il reçoit, jamais les champs marqués. Un lot passé sans l'hôte lui est
+  redit plus tard, quand une autre passe a déjà baissé ces marques.
+- Un réglage par clé a une origine par clé. Son champ ne la porte pas dans les copies ;
+  `setting.get` la dit.
+- L'application d'une origine n'alloue rien et ne prend aucun verrou.
+
+Technique vérifiée (DEC-313, 2026-12-20) : WPF range la source d'une valeur à part de la valeur
+(`ValueSource.BaseValueSource`), et son rappel de changement suit la valeur effective
+(`PropertyChangedCallback`). Sources : <https://learn.microsoft.com/en-us/dotnet/api/system.windows.valuesource>,
+<https://learn.microsoft.com/en-us/dotnet/api/system.windows.propertychangedcallback>. Nous
+publions en plus le changement de source seul, pour que le monde ne garde pas une origine périmée.
+
+Contre-exemple : Firefox retire la valeur d'une personne quand elle égale le défaut, sauf pour une
+préférence « sticky ». Sa documentation demande elle-même une notion claire de « retour au défaut ».
+Source : <https://firefox-source-docs.mozilla.org/modules/libpref/index.html>. Nous gardons donc
+l'origine écrite, et `auto` ou un effacement rend la valeur à la règle.
+
 Ajouts de DEC-136 (§3.17), esquisses :
 
 ```rust

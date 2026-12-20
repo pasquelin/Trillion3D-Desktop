@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{HostKind, HostProfile};
 use t3dd_command::{MemoryStorage, StorageBackend, StorageRoot};
+use t3dd_settings::test_support::{project_path, put_text};
 
 use crate::boot::{HostLaunch, ProgramCommands, RunningHost, start_on};
 use crate::settings::memory::MemoryPressureSettings;
@@ -50,8 +51,22 @@ pub(crate) fn host(more: &[&str]) -> TestHost {
 
 /// `host`, whose program adds `program`.
 pub(crate) fn host_of(program: ProgramCommands, more: &[&str]) -> TestHost {
+    host_started(program, MemoryStorage::new(), more)
+}
+
+/// `host`, its project holding `settings`: the path of each file in the project, and its text.
+pub(crate) fn host_on_project(settings: &[(&str, &str)], more: &[&str]) -> TestHost {
+    let files = MemoryStorage::new();
+    for (path, text) in settings {
+        put_text(&files, &project_path(path), text);
+    }
+    host_started(ProgramCommands::NONE, files, more)
+}
+
+/// A host on `files`, whose program adds `program`.
+fn host_started(program: ProgramCommands, files: MemoryStorage, more: &[&str]) -> TestHost {
     let alone = ONE_AT_A_TIME.locked();
-    let files = Arc::new(MemoryStorage::new());
+    let files = Arc::new(files);
     FILES.with(|held| *held.borrow_mut() = Some(Arc::clone(&files)));
     let mut arguments = vec![String::from("--project=/t3dd-test/project")];
     arguments.extend(user_fact_arguments(std::path::Path::new("/t3dd-test")));

@@ -21,7 +21,7 @@ pub enum PublishTarget {
     User(UserProfileId),
 }
 
-/// One changed field.
+/// One changed field: its value, or its origin alone.
 #[derive(Clone, Debug)]
 struct DeltaEntry {
     set_rank: u32,
@@ -29,7 +29,10 @@ struct DeltaEntry {
     field: FieldIndex,
     /// For a setting per key: the rank of its key.
     key: Option<u32>,
-    value: SettingValue,
+    /// The new value; `None` when the value stays and its origin alone moved.
+    value: Option<SettingValue>,
+    /// Whether the value comes from the rule of the setting.
+    by_rule: bool,
 }
 
 /// What one target applies of a version: the changed fields of each set, grouped by set.
@@ -72,7 +75,7 @@ impl TrackDelta {
         set_rank: usize,
         set: &'static SettingSetDecl,
         (field, key): (FieldIndex, Option<u32>),
-        value: SettingValue,
+        (value, by_rule): (Option<SettingValue>, bool),
     ) {
         self.entries.push(DeltaEntry {
             set_rank: t3dd_base::saturated_u32(set_rank),
@@ -80,6 +83,7 @@ impl TrackDelta {
             field,
             key,
             value,
+            by_rule,
         });
     }
 
@@ -103,8 +107,8 @@ impl TrackDelta {
     /// Empties the buffer; the texts and lists it holds (the former values of the copies)
     /// go to `released`, to be freed off the frame.
     pub(crate) fn drain_values(&mut self, released: &mut Vec<SettingValue>) {
-        for entry in self.entries.drain(..) {
-            crate::registry::release_into(entry.value, released);
+        for value in self.entries.drain(..).filter_map(|entry| entry.value) {
+            crate::registry::release_into(value, released);
         }
         self.runs.clear();
     }
@@ -125,7 +129,7 @@ impl TrackDelta {
         self.at
     }
 
-    /// The count of changed fields.
+    /// The count of changed fields, those whose origin alone moved included.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -140,6 +144,20 @@ impl TrackDelta {
         self.runs.len()
     }
 
+    /// The entries of the `run`-th set with changed fields.
+    fn run(&self, run: usize) -> &[DeltaEntry] {
+        self.runs
+            .get(run)
+            .and_then(|&(start, end)| self.entries.get(start..end))
+            .unwrap_or_default()
+    }
+
+    /// Whether the `run`-th set holds a value that moved: otherwise only the origin of its
+    /// values did, and nothing that follows its values has anything to read again.
+    pub fn moves_values(&self, run: usize) -> bool {
+        self.run(run).iter().any(|entry| entry.value.is_some())
+    }
+
     /// The rank in the registry of the `run`-th set with changed fields: where an owner that
     /// keeps its copies by that rank finds the copy to apply it to, without a search.
     pub fn set_rank(&self, run: usize) -> Option<usize> {
@@ -150,7 +168,7 @@ impl TrackDelta {
     }
 
     /// The value of the key of rank `key` of the setting per key at `field` of the set `set`;
-    /// with `None`, that of the field itself.
+    /// with `None`, that of the field itself. `None` when this buffer moves no such value.
     pub fn value_of_key(
         &self,
         set: &'static SettingSetDecl,
@@ -160,11 +178,12 @@ impl TrackDelta {
         self.entries
             .iter()
             .find(|entry| core::ptr::eq(entry.set, set) && entry.field == field && entry.key == key)
-            .map(|entry| &entry.value)
+            .and_then(|entry| entry.value.as_ref())
     }
 
     /// Applies the `run`-th set to `target`, its published copy: each changed field is moved
-    /// in, its former value moved out into this buffer, and its bit marked in `changed`.
+    /// in, its former value moved out into this buffer, and its bit marked in `changed`; a
+    /// field whose origin alone moved is neither written nor marked.
     /// No allocation for a scalar, a text or a list; a key of a setting per key is written in
     /// place, its setting sized at the freeze.
     pub fn apply_set(
@@ -177,9 +196,12 @@ impl TrackDelta {
             return Ok(());
         };
         for entry in self.entries.get_mut(start..end).into_iter().flatten() {
+            let Some(value) = &mut entry.value else {
+                continue;
+            };
             match entry.key.and_then(|key| usize::try_from(key).ok()) {
-                Some(key) => target.write_keyed(entry.field, key, &entry.value)?,
-                None => target.swap(entry.field, &mut entry.value)?,
+                Some(key) => target.write_keyed(entry.field, key, value)?,
+                None => target.swap(entry.field, value)?,
             }
             changed.mark(entry.field);
         }
@@ -245,6 +267,10 @@ pub struct PublishedCopies {
     /// that rank, without a search. A set the context does not receive has no copy.
     sets: Vec<Option<Box<dyn SettingSetValue>>>,
     changed: Vec<FieldBits>,
+    /// The fields of each copy whose value comes from the rule of their setting
+    /// (`Position::by_rule`): a state, kept from one buffer to the next, never a change. A
+    /// setting per key has an origin per key, which its one bit cannot say: it stays clear.
+    by_rule: Vec<FieldBits>,
     /// The rank of the copy of each set, by the address of its declaration
     /// (`SettingSetDecl::address`), made as the copies are placed: a reader that names a set finds its copy without a search.
     ranks: FastMap<usize, usize>,
@@ -310,13 +336,20 @@ impl PublishedCopies {
         }
     }
 
-    /// Places the copy of the set of rank `rank`, none of its fields marked.
-    pub(crate) fn push(&mut self, rank: usize, copy: Box<dyn SettingSetValue>) {
+    /// Places the copy of the set of rank `rank`, none of its fields marked changed, the
+    /// fields `by_rule` given by their rules.
+    pub(crate) fn push(&mut self, rank: usize, copy: Box<dyn SettingSetValue>, by_rule: FieldBits) {
         while self.sets.len() <= rank {
             self.sets.push(None);
             self.changed.push(FieldBits::for_fields(0));
+            self.by_rule.push(FieldBits::for_fields(0));
         }
-        if let (Some(slot), Some(changed)) = (self.sets.get_mut(rank), self.changed.get_mut(rank)) {
+        if let (Some(slot), Some(changed), Some(held_by_rule)) = (
+            self.sets.get_mut(rank),
+            self.changed.get_mut(rank),
+            self.by_rule.get_mut(rank),
+        ) {
+            *held_by_rule = by_rule;
             *changed = FieldBits::for_fields(copy.decl().settings.len());
             self.ranks.insert(copy.decl().address(), rank);
             *slot = Some(copy);
@@ -328,6 +361,21 @@ impl PublishedCopies {
     /// The copies, one per set received.
     pub fn sets(&self) -> impl Iterator<Item = &dyn SettingSetValue> {
         self.sets.iter().flatten().map(|copy| &**copy)
+    }
+
+    /// The copies, one per set received, each with its fields whose value comes from the rule
+    /// of their setting: what tells a value written from the same value given by the rule.
+    pub fn sets_with_origin(&self) -> impl Iterator<Item = (&dyn SettingSetValue, &FieldBits)> {
+        self.sets
+            .iter()
+            .zip(&self.by_rule)
+            .filter_map(|(copy, by_rule)| Some((copy.as_deref()?, by_rule)))
+    }
+
+    /// The fields of `set` whose value comes from the rule of their setting; the field of a
+    /// setting per key is never among them.
+    pub fn by_rule(&self, set: &'static SettingSetDecl) -> Option<&FieldBits> {
+        self.by_rule.get(self.rank_of(set)?)
     }
 
     /// Takes the copies, indexed by the rank of their set in the registry, the rank
@@ -358,7 +406,8 @@ impl PublishedCopies {
         Some((self.sets.get(at)?.as_deref()?, self.changed.get(at)?))
     }
 
-    /// Applies the `run`-th set of `delta` to its copy and marks its changed fields, the
+    /// Applies the `run`-th set of `delta` to its copy, keeps the origin of each field it
+    /// holds, and marks its changed fields (a field whose origin alone moved is none), the
     /// fields written before a refusal included; the rank of the set and its declaration, or
     /// the refusal; `None` when no copy holds that set. Without allocation: the room of the
     /// sets changed was reserved as the copies were placed.
@@ -368,10 +417,16 @@ impl PublishedCopies {
         run: usize,
     ) -> Option<(usize, Result<&'static SettingSetDecl, KindMismatch>)> {
         let at = delta.set_rank(run)?;
-        let (Some(Some(copy)), Some(changed)) = (self.sets.get_mut(at), self.changed.get_mut(at))
-        else {
+        let (Some(Some(copy)), Some(changed), Some(by_rule)) = (
+            self.sets.get_mut(at),
+            self.changed.get_mut(at),
+            self.by_rule.get_mut(at),
+        ) else {
             return None;
         };
+        for entry in delta.run(run).iter().filter(|entry| entry.key.is_none()) {
+            by_rule.put(entry.field, entry.by_rule);
+        }
         let was_clear = changed.is_clear();
         let applied = delta.apply_set(run, &mut **copy, changed);
         // A set marked for the first time since the last clearing.
@@ -480,7 +535,7 @@ mod tests {
     fn copies(count: usize) -> PublishedCopies {
         let mut copies = PublishedCopies::default();
         for rank in 0..count {
-            copies.push(rank, copy_of(ProbeSettings::DECL));
+            copies.push(rank, copy_of(ProbeSettings::DECL), FieldBits::for_fields(1));
         }
         copies
     }
@@ -494,7 +549,7 @@ mod tests {
                 rank,
                 set,
                 (FieldIndex(0), None),
-                SettingValue::Unsigned(value),
+                (Some(SettingValue::Unsigned(value)), false),
             );
         }
         delta.finish();
@@ -510,8 +565,8 @@ mod tests {
     /// 5, changed to 9 by a buffer.
     fn two_copies_apart() -> PublishedCopies {
         let mut copies = PublishedCopies::default();
-        copies.push(2, copy_of(ProbeSettings::DECL));
-        copies.push(5, copy_of(OtherSettings::DECL));
+        copies.push(2, copy_of(ProbeSettings::DECL), FieldBits::for_fields(1));
+        copies.push(5, copy_of(OtherSettings::DECL), FieldBits::for_fields(1));
         copies.apply_delta(&mut delta_of(OtherSettings::DECL, &[5], 9));
         copies
     }

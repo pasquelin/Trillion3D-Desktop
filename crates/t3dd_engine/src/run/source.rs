@@ -2120,13 +2120,14 @@ mod tests {
             let mut out = VersionOut::new();
             let _applied = registry.apply_entry(1, entry, &mut out);
             let _version = registry.close_pass(&mut out);
-            let ranks: Vec<usize> = (0..registry.set_count())
-                .filter(|rank| registry.changed_set(*rank).is_some())
-                .collect();
-            if ranks.is_empty() {
+            if out.changed_sets.is_empty() {
                 return false;
             }
-            t3dd_module::CoreSettingsSink::sets_changed(&mut self.sink, &ranks, registry);
+            t3dd_module::CoreSettingsSink::sets_changed(
+                &mut self.sink,
+                &out.changed_sets,
+                registry,
+            );
             true
         }
     }
@@ -3202,6 +3203,36 @@ mod tests {
         // The same system again: the method unchanged, no new wait.
         harness.facts(other_os);
         assert_eq!(harness.services.wait_change(), None, "the same wait");
+    }
+
+    /// A value written as its default gives it moves no value: the scheduler is still given its
+    /// configuration again, which says who writes it. A set told once its bits are those of a
+    /// later pass — the one of a lot that came without the host — is taken too.
+    #[test]
+    fn the_scheduler_is_told_of_an_origin_and_of_a_set_told_late() {
+        use t3dd_module::CoreSettingsSink;
+        let mut harness = harness();
+        let name = t3dd_tasks::TaskPreparationSettings::IN_PLAY_MODE_NAME;
+        let registry = harness.settings.registry();
+        let runs = t3dd_settings::test_support::common_value(registry, name);
+        let off = runs.unwrap_or_else(|| panic!("{name} is declared"));
+        let write =
+            t3dd_settings::test_support::project_swap(registry.decl_index(), &[(name, off)], 1);
+        let _former = harness.sink.task_values.take();
+        assert!(harness.pass(write), "the set is told");
+        let config = harness.sink.task_values.take();
+        assert_eq!(
+            config.map(|config| config.preparation.in_play_mode_written),
+            Some(true)
+        );
+        // A later pass, of another set: the bits of `task.*` are down.
+        harness.write_post_retry(SHORT_RETRY_US);
+        let _former = harness.sink.task_values.take();
+        let registry = harness.settings.registry();
+        assert_eq!(registry.changed_sets().count(), 1);
+        let every: Vec<usize> = (0..registry.set_count()).collect();
+        harness.sink.sets_changed(&every, registry);
+        assert!(harness.sink.task_values.take().is_some());
     }
 
     /// `engine.post_retry_us` written while the host runs, by the path of a pass of the settings:

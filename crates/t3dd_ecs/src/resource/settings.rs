@@ -64,16 +64,18 @@ impl SettingsCopies {
     }
 
     /// Writes the `run`-th set of `delta` into its copy, marks its changed fields and, when
-    /// it is written whole, raises its version to `version`. The declaration of the set
-    /// written; `None` when the world holds no copy of it. Without allocation.
+    /// it is written whole with a value that `moved`, raises its version to `version`: an origin
+    /// that moves alone wakes no reader. The declaration of the set written; `None` when the
+    /// world holds no copy of it. Without allocation.
     fn write_run(
         &mut self,
         delta: &mut TrackDelta,
-        run: usize,
+        (run, moved): (usize, bool),
         version: u64,
     ) -> Option<Result<&'static SettingSetDecl, KindMismatch>> {
         let (at, written) = self.copies.apply_run(delta, run)?;
-        if written.is_ok()
+        if moved
+            && written.is_ok()
             && let Some(at_version) = self.versions.get_mut(at)
         {
             *at_version = version;
@@ -140,16 +142,18 @@ impl World {
         let mut applied = false;
         let mut own_changed = false;
         for run in 0..delta.set_count() {
-            match copies.write_run(delta, run, self.version) {
+            let moved = delta.moves_values(run);
+            match copies.write_run(delta, (run, moved), self.version) {
                 None => {}
                 Some(Ok(decl)) => {
-                    applied = true;
+                    // An origin alone concerns the rules of the world only, which say it.
+                    applied |= moved;
                     let address = decl.address();
                     own_changed |= EcsSettings::SETS
                         .iter()
                         .any(|&own| own.address() == address);
                     for (&(socle, _), changed) in SOCLE_SETTINGS.iter().zip(&mut *socle_changed) {
-                        *changed |= socle.address() == address;
+                        *changed |= moved && socle.address() == address;
                     }
                 }
                 // A set refused (a value out of the bounds of this build): said, never lost
@@ -171,7 +175,12 @@ impl World {
         if !own_changed {
             return Ok(None);
         }
-        EcsSettings::rules_of_copies(&self.given, self.rules.facts, copies.copies.sets()).map(Some)
+        EcsSettings::rules_of_copies(
+            &self.given,
+            self.rules.facts,
+            copies.copies.sets_with_origin(),
+        )
+        .map(Some)
     }
 }
 
@@ -426,7 +435,8 @@ mod tests {
         let mut world = SettingsCopies::from_published(copies, 1);
         let mut delta = delta_of(&mut registry, track, &[FirstSettings::DECL], 6)?;
         for run in 0..delta.set_count() {
-            let written = world.write_run(&mut delta, run, 9);
+            let moved = delta.moves_values(run);
+            let written = world.write_run(&mut delta, (run, moved), 9);
             assert!(matches!(written, Some(Ok(decl)) if core::ptr::eq(decl, FirstSettings::DECL)));
         }
         let version_of = |set| {
