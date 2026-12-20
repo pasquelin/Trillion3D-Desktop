@@ -23,7 +23,7 @@ use crate::history::{FRAME_HISTORY, HistoryWaits};
 use crate::publish::{KeptLanes, PublishFeed, PublishReserves, TrimBytes};
 use crate::ring::{FrameRing, FrameSlot};
 use crate::settings::{FrameServiceSettings, read_copy, trim_keep_permille};
-use crate::step::{CLOCK_RELOADS, ClockWaits, StepBindRefused, lot_of};
+use crate::step::{CLOCK_RELOADS, ClockWaits, StepBindRefused, give_ends, lot_of, play_calls};
 use crate::track::GROUP_TRACKS;
 
 /// Node S1, the intake of the settings service: the lot begins and its budget is read, the
@@ -559,18 +559,51 @@ fn trim_slots(
     bytes
 }
 
+/// The head node, before every other: in the lot that follows a lot of service that failed, the
+/// answers node S6 gives otherwise (`answer_calls`), since this one may fail before it too. In any
+/// other lot, one test of a flag.
+pub(crate) struct ServiceAnswers;
+
+impl ExclusiveTask for ServiceAnswers {
+    fn run(
+        &self,
+        _ctx: &TaskContext<'_>,
+        input: &mut dyn RunInput,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        let lot = lot_of(input)?;
+        if lot.service.answers_first {
+            answer_calls(lot)?;
+        }
+        Ok(ExclusiveOutcome::Continue)
+    }
+}
+
+/// The ends of the calls of control the conductor posted given back (`give_ends`), with the calls
+/// that wait for the track when its slot of steps is empty (`play_calls`), which count one in the
+/// progress of the lot.
+fn answer_calls(lot: &mut TrackLot) -> Result<(), TaskFault> {
+    if lot.service.plays_calls {
+        play_calls(lot)?;
+        lot.service.progress = lot.service.progress.saturating_add(1);
+    } else {
+        give_ends(lot);
+    }
+    Ok(())
+}
+
 /// Node S6, the binding and the end of the lot, out of a step: the reload of the clock the lot
-/// carries (the facts of the step given to the world, `World::apply_step_facts`, then the ring
-/// of the new `max_pending_ticks` reserved); the mode of
+/// carries (the facts of the step given to the world, `World::apply_step_facts`, then the ring of
+/// the new `max_pending_ticks` reserved); the graph of steps refused before let go; the mode of
 /// authority the graphs of the bundle were compiled for set on the world, then those graphs
 /// bound, for the conductor to install on the return of the lot; the costs of the propagation
-/// given when they changed, or taken back when `costs` is `None`; the mode of authority
-/// the world waits for noted; the deadline of the lot, which the conductor keeps in its sleep:
-/// the nearer of the deadline of the settings service and the due of the modules node S3 posed
-/// (`MainServiceLoad::modules_due`). A lot without a reload, graphs nor costs pays three tests
-/// of an `Option`, one comparison, and the comparison of two `Option`. The last node of the graph.
-/// Adds to the progress of the lot the graphs it bound, one for a reload of the clock taken and
-/// one for the costs given or taken back.
+/// given when they changed, or taken back when `costs` is `None`; the answers of the calls
+/// (`answer_calls`), unless the head node gave them; the mode of authority
+/// the world waits for noted; the deadline of the lot, which the conductor keeps in its sleep: the
+/// nearer of the deadline of the settings service and the due of the modules node S3 posed
+/// (`MainServiceLoad::modules_due`). A lot without an end, calls, a reload, graphs nor costs pays
+/// two tests of a flag, five of an `Option`, one comparison, and the comparison of two `Option`.
+/// The last node of the graph. Adds to the progress of the lot the graphs it bound, one for calls
+/// played, one for a reload of the clock taken and one for the costs given or taken back.
 pub(crate) struct ServiceEnd;
 
 impl ExclusiveTask for ServiceEnd {
@@ -628,6 +661,8 @@ impl ExclusiveTask for ServiceEnd {
         {
             served.progress = served.progress.saturating_add(1);
         }
+        // Bound to the world, it would refuse the mode of the graphs below.
+        drop(served.superseded_graph.take());
         let ServiceLoad {
             bundle,
             next_step_graph,
@@ -660,6 +695,15 @@ impl ExclusiveTask for ServiceEnd {
         {
             served.progress = served.progress.saturating_add(1);
         }
+        // After the graphs: a call that asks to play is judged on the one this lot brings.
+        if !served.answers_first {
+            answer_calls(lot)?;
+        }
+        let TrackLot {
+            world,
+            service: served,
+            ..
+        } = lot;
         served.authority_waiting = world.authority_check_waiting();
         if let Some(load) = served.main.as_deref_mut() {
             let settings = load.settings.as_deref().and_then(SettingsService::next_due);

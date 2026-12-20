@@ -49,6 +49,9 @@ pub(crate) struct LaneFamily<T> {
     lanes: Vec<FrameBuffer<T>>,
     used: usize,
     grown: u64,
+    /// The lane opened last to be written by hand (`lane_of_step`): never one a writer's case was
+    /// exchanged against.
+    by_hand: Option<usize>,
 }
 
 impl<T> Default for LaneFamily<T> {
@@ -57,6 +60,7 @@ impl<T> Default for LaneFamily<T> {
             lanes: Vec::new(),
             used: 0,
             grown: 0,
+            by_hand: None,
         }
     }
 }
@@ -204,27 +208,33 @@ impl<T> LaneFamily<T> {
             .reserve_exact(lanes.saturating_sub(self.lanes.len()));
     }
 
-    /// The last lane of the step whose lanes start at `start`, opened when the step holds none
-    /// yet: the next lane kept, emptied, or past the highest mark a lane made under `account`,
-    /// counted (`grown`). What a module that writes a channel by hand fills
-    /// (`SlotChannels::lane_mut`).
+    /// The lane written by hand of the step whose lanes start at `start`, opened the first time in
+    /// the step: the next lane kept, emptied, or past the highest mark a lane made under `account`,
+    /// counted (`grown`). A lane of its own, at the rank it was opened at: what the writers of the
+    /// same step handed over is never written into, nor put out of its order. What a module that
+    /// writes a channel by hand fills (`SlotChannels::lane_mut`).
     pub(crate) fn lane_of_step(
         &mut self,
         start: usize,
         account: MemoryAccount,
     ) -> Option<&mut FrameBuffer<T>> {
-        if self.used <= start {
-            if let Some(lane) = self.lanes.get_mut(self.used) {
-                lane.recycle();
-                self.used += 1;
-            } else {
-                // Past the highest mark: the lane made is empty already.
-                self.exchange(&mut FrameBuffer::new(account, 0));
+        let open = self.by_hand.filter(|at| (start..self.used).contains(at));
+        let at = match open {
+            Some(at) => at,
+            None => {
+                let at = self.used;
+                if let Some(lane) = self.lanes.get_mut(at) {
+                    lane.recycle();
+                    self.used += 1;
+                } else {
+                    // Past the highest mark: the lane made is empty already.
+                    self.exchange(&mut FrameBuffer::new(account, 0));
+                }
+                self.by_hand = Some(at);
+                at
             }
-        }
-        self.used
-            .checked_sub(1)
-            .and_then(|at| self.lanes.get_mut(at))
+        };
+        self.lanes.get_mut(at)
     }
 
     /// Exchanges the vector of the lanes against `lanes`, the lanes of a slot before, emptied,
@@ -272,6 +282,7 @@ impl<T> LaneFamily<T> {
     #[inline]
     pub(crate) fn restart(&mut self) {
         self.used = 0;
+        self.by_hand = None;
     }
 
     /// Empties every lane and gives back its capacity above what `share` keeps; returns the

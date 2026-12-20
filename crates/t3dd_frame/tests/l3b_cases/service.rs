@@ -439,7 +439,8 @@ fn main_service_overrunning(
         }
         Ok(ExclusiveOutcome::Continue)
     };
-    service_with_node(rig, template, 1, true, run)
+    // After the head node and the intake, which dates the budget.
+    service_with_node(rig, template, 2, true, run)
 }
 
 #[test]
@@ -874,6 +875,45 @@ fn a_play_slice_changed_in_play_takes_effect_at_the_next_boundary() {
             "the new slice in force at the boundary"
         );
         assert_eq!(rig.conductor.wait_precision().method, WaitMethod::Park);
+    });
+}
+
+/// A slice of 0, or a timer slack past its bounds, changed in play is refused whole: told to the
+/// facade, the slice in force and the wait as they were. A slice of 0 taken would have the
+/// conductor play for ever without playing a task.
+#[test]
+fn a_slice_or_a_slack_out_of_its_bounds_is_refused_in_play() {
+    within(|| {
+        let (mut rig, main, _) = two_tracks(|_| {}, None);
+        let slice = rig.conductor.play_slice_in_force();
+        let slack = rig.conductor.timer_slack_in_force();
+        let refused = [
+            FrameWaitSettings {
+                play_slice_us: 0,
+                ..FrameWaitSettings::default()
+            },
+            FrameWaitSettings {
+                play_slice_us: NEW_SLICE_US,
+                timer_slack_ns: u32::MAX,
+                ..FrameWaitSettings::default()
+            },
+        ];
+        for wait in refused {
+            let mut facade = WaitFacade {
+                change: Some(WaitChange {
+                    wait,
+                    helpers: FrameWaitHelperSettings::default(),
+                }),
+                refused: 0,
+            };
+            let start = rig.conductor.time();
+            rig.ask_service(main);
+            rig.settle_with(&mut facade, start);
+            assert!(facade.change.is_none(), "the change was asked");
+            assert_eq!(facade.refused, 1, "the refusal told once");
+            assert_eq!(rig.conductor.play_slice_in_force(), slice);
+            assert_eq!(rig.conductor.timer_slack_in_force(), slack);
+        }
     });
 }
 

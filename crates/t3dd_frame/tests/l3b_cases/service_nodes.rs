@@ -50,6 +50,7 @@ fn added_service_nodes_take_their_place() {
         assert_eq!(
             names,
             [
+                "frame.service.answers",
                 "frame.service.settings_intake",
                 "frame.service.settings_publication",
                 "frame.service.hooks",
@@ -70,7 +71,7 @@ fn added_service_nodes_take_their_place() {
             assert_eq!(node.origin, NodeOrigin::Template);
             assert!(node.presence.is_none());
         }
-        // Out of the main track, the nodes before the trim are at the head.
+        // Out of the main track, the nodes before the trim follow the head node.
         let track = ServiceTemplate::track();
         assert!(!track.is_main());
         let spec = with_four(track).assemble();
@@ -78,6 +79,7 @@ fn added_service_nodes_take_their_place() {
         assert_eq!(
             names,
             [
+                "frame.service.answers",
                 "added.rank_0",
                 "added.rank_1",
                 "added.rank_1_later",

@@ -369,9 +369,10 @@ impl StepTemplate {
         let mut layout = vec![FamilyNodes::default(); families.len()];
         let mut placed_by_pass: Vec<Vec<u32>> = vec![Vec::new(); families.len()];
         let mut pass_lists = PassLists::default();
-        // The last node placed of each system, by its place in `systems`, and the places of the
-        // nodes that are not systems: what a constraint reads, never a walk of every node.
-        let mut last_node: Vec<Option<usize>> = vec![None; systems.len()];
+        // The last node placed of each system, by its place in `systems` (for a system left out,
+        // the nodes it was to follow), and the places of the nodes that are not systems: what a
+        // constraint reads, never a walk of every node.
+        let mut last_nodes: Vec<Vec<usize>> = vec![Vec::new(); systems.len()];
         let mut foreign: Vec<usize> = Vec::new();
         let mut written_ranks: Vec<u32> = Vec::new();
         let mut publication = Publication::of(target.types, id, publish, publish_cases)
@@ -424,7 +425,7 @@ impl StepTemplate {
                 placed_by_pass: &mut placed_by_pass,
                 pass_lists: &mut pass_lists,
                 written_ranks: &mut written_ranks,
-                last_node: &mut last_node,
+                last_nodes: &mut last_nodes,
                 foreign: &foreign,
                 after_reads: reads_node.filter(|_| phase == PhaseName::Simulate),
                 host: &host,
@@ -868,8 +869,10 @@ struct Placing<'p, 't> {
     /// The lists of the passes of a unit, lent to each unit in turn.
     pass_lists: &'p mut PassLists,
     written_ranks: &'p mut Vec<u32>,
-    /// The last node placed of each system, by its place.
-    last_node: &'p mut [Option<usize>],
+    /// The nodes a system ordered after each system follows, by its place: its last node placed;
+    /// for a system the graph leaves out, the nodes it was to follow itself, so that the systems
+    /// on its two sides keep their order. Empty before it is placed.
+    last_nodes: &'p mut [Vec<usize>],
     /// The places of the nodes that are not systems, placed before.
     foreign: &'p [usize],
     /// The place of node 2, which every system of the phase follows: the systems of `simulate`
@@ -901,6 +904,45 @@ impl Placing<'_, '_> {
         }
         *self.pass_lists = PassLists { before, this };
         Ok(())
+    }
+
+    /// The nodes the system at `place` follows, in their order, once each: those at `after`, and
+    /// those its constraints with the systems placed before it name, all edges forward, each to
+    /// the last node placed of the name: « after S » follows the last pass of S, and in a family
+    /// the member B of a pass follows the member A of the same pass. « After M », M a module,
+    /// follows every system of M placed in its phase; « before M » puts every system of M of its
+    /// phase after it. A system the graph leaves out passes on the nodes it was to follow. Made
+    /// once, at the assembly, each edge by one read of the last nodes of a system.
+    fn followed_by(&self, place: usize, after: &[usize]) -> Vec<usize> {
+        let index = self.index;
+        let system = &index.systems[place];
+        let phase = PhaseName::of_system(system.decl.phase);
+        let mut followed = after.to_vec();
+        for constraint in system.decl.order {
+            let SystemOrder::After(other) = *constraint else {
+                continue;
+            };
+            let named = index.named(other);
+            if named.is_empty() {
+                // A node of the template by its name: the few nodes that are not systems.
+                let nodes = &self.spec.nodes;
+                followed.extend(
+                    self.foreign
+                        .iter()
+                        .rev()
+                        .find(|&&at| nodes.get(at).is_some_and(|placed| placed.name == other)),
+                );
+            }
+            for &aimed in named.iter().chain(index.of_module_in(other, phase)) {
+                followed.extend_from_slice(&self.last_nodes[aimed]);
+            }
+        }
+        for &other in index.preceding(place) {
+            followed.extend_from_slice(&self.last_nodes[other]);
+        }
+        followed.sort_unstable();
+        followed.dedup();
+        followed
     }
 
     /// Builds the system at `place` for its pass `pass` of `passes` at the next rank of the graph and
@@ -940,9 +982,14 @@ impl Placing<'_, '_> {
             .add(rank, system.decl, &built)
             .map_err(|error| errors::of_system(error, system.decl.name))?;
         self.awake.note(&built, system.presence.as_ref());
+        let followed = self.followed_by(place, after);
         if built.left_out() {
-            // No node, so no rank: the writers of its parameters never run.
+            // No node, so no rank: the writers of its parameters never run. What follows it
+            // follows what it was to follow.
             self.host.take_back(mark);
+            if let Some(last) = self.last_nodes.get_mut(place) {
+                *last = followed;
+            }
             return Ok(None);
         }
         let mut node = built.into_node_spec();
@@ -950,43 +997,8 @@ impl Placing<'_, '_> {
             on_world(&mut node);
         }
         node.presence.clone_from(&system.presence);
-        // Its constraints with the systems placed before it, all edges forward, each to the
-        // last node placed of the name: « after S » follows the last pass of S, and in a family
-        // the member B of a pass follows the member A of the same pass. « After M », M a module,
-        // follows every system of M placed in its phase; « before M » puts every system of M of
-        // its phase after it. Made once, at the assembly, each edge by one read of the last node
-        // of a system.
-        let phase = PhaseName::of_system(system.decl.phase);
-        let last = &*self.last_node;
-        for constraint in system.decl.order {
-            let SystemOrder::After(other) = *constraint else {
-                continue;
-            };
-            let named = index.named(other);
-            if named.is_empty() {
-                // A node of the template by its name: the few nodes that are not systems.
-                let spec = &*self.spec;
-                if let Some(&at) = self.foreign.iter().rev().find(|&&at| {
-                    spec.nodes
-                        .get(at)
-                        .is_some_and(|placed| placed.name == other)
-                }) {
-                    node.order.push(OrderConstraint::After(at));
-                }
-            }
-            for &aimed in named.iter().chain(index.of_module_in(other, phase)) {
-                if let Some(at) = last[aimed] {
-                    node.order.push(OrderConstraint::After(at));
-                }
-            }
-        }
-        for &other in index.preceding(place) {
-            if let Some(at) = last[other] {
-                node.order.push(OrderConstraint::After(at));
-            }
-        }
         node.order
-            .extend(after.iter().map(|&at| OrderConstraint::After(at)));
+            .extend(followed.iter().map(|&at| OrderConstraint::After(at)));
         if let Some(reads) = self.after_reads {
             node.order.push(OrderConstraint::After(reads));
         }
@@ -1021,8 +1033,9 @@ impl Placing<'_, '_> {
             self.written_ranks.push(rank.0);
         }
         self.spec.nodes.push(node);
-        if let Some(last) = self.last_node.get_mut(place) {
-            *last = Some(at);
+        if let Some(last) = self.last_nodes.get_mut(place) {
+            last.clear();
+            last.push(at);
         }
         Ok(Some(at))
     }

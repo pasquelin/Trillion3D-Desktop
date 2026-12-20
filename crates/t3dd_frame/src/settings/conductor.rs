@@ -377,6 +377,18 @@ pub struct FrameOutputSettings {
               sources = "project, session", writer = author,
               takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
     pub hidden_after_periods: u32,
+    /// The new names of output stages the conductor puts in the table of names of the process at
+    /// most: a name never leaves that table while the process lives, and a module may add and
+    /// remove stages of new names without end. Past it, a stage of a new name is added all the
+    /// same, its name not said: empty in `frame.status`, missing in `frame.output_added`, counted
+    /// there (`stage_names_not_kept`), and the first one said in the journal. A name the table
+    /// knows already is never counted.
+    #[reflect(range(1..=1_048_576), unit = "count(names)")]
+    #[setting(default = 65_536, machine = none,
+              origin = "reasoning: a guard against names without end, as many as the places of the output stages, so that a stage in every place keeps its name",
+              sources = "project", writer = author,
+              takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
+    pub names_limit: u32,
 }
 
 /// The settings `frame.output.*` of the board of the outputs (`OutputBoard`): its places of
@@ -667,7 +679,7 @@ mod tests {
             }
         }
         assert_eq!(
-            at_start, 10,
+            at_start, 11,
             "the settings the conductor reads when it is made"
         );
         assert_eq!(

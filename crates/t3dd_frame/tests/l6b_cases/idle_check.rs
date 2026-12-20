@@ -169,3 +169,37 @@ fn a_check_on_a_group_plays_the_group_together() {
         assert_eq!(answer.error_code(), Some(control_codes::NOT_PAUSED));
     });
 }
+
+/// A track that leaves its group during a check, then is checked in a new group: the answer says
+/// what the new steps found alone. Fault caught: the check of the first group kept on the track,
+/// its notes answered by the next one.
+#[test]
+fn a_check_keeps_nothing_of_the_group_the_track_left() {
+    within(|| {
+        let mut bench = Bench::new();
+        let first = bench.track_with("l6b.check.left.first", true, &[]);
+        let second = bench.track_with("l6b.check.left.second", true, &[]);
+        let group = bench.group(&[first, second], None);
+        let cut = bench.call(first, FrameIdleCheckCommand::NAME, r#"{"ticks":1000}"#);
+        assert_eq!(bench.first_answer(cut).status, Status::Pending);
+        bench.steps_of_time(8);
+        assert!(bench.rig.conductor.dissolve_group(group).is_some());
+        assert_failed(
+            &bench.final_answer(cut),
+            control_codes::CONTROL_GROUP_CHANGED,
+        );
+        bench.steps_of_time(4);
+        let from = bench.steps(first).min(bench.steps(second));
+        assert!(from > 4);
+        bench.group(&[first, second], None);
+        let call = bench.call(
+            first,
+            FrameIdleCheckCommand::NAME,
+            &format!(r#"{{"ticks":{TICKS}}}"#),
+        );
+        let answer = bench.final_answer(call);
+        assert_eq!(answer.status, Status::Done, "{answer:?}");
+        let found = result_of::<IdleCheckResult>(&answer).would_sleep_from;
+        assert!(found.is_some_and(|tick| tick >= from), "{found:?} < {from}");
+    });
+}

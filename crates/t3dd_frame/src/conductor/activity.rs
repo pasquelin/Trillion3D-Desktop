@@ -239,22 +239,82 @@ impl Place {
             .map(|word| (names, word))
     }
 
-    /// Its names (holder, module) and the word of its taking, if it stands taken: the word read
-    /// first, a place in writing skipped, its names not yet its own; the names belong to the
-    /// taking of that word only if it still stands after them, the same epoch (its holds may
-    /// have moved meanwhile).
-    #[inline]
-    fn standing_names(&self) -> Option<((u32, u32), u64)> {
-        let word = self.word.load(Ordering::Acquire);
-        if !standing(word) {
-            return None;
+    /// What a taking wrote in the place (its holder, its module, when it was taken) and the word
+    /// of that taking, if it stands taken: the word read first, a place in writing skipped, its
+    /// names not yet its own; what is read belongs to the taking of that word only if it still
+    /// stands after, the same epoch (its holds may have moved meanwhile). Given back or taken
+    /// again meanwhile, it is read again: each turn is a taking or a giving back another thread
+    /// ended, never a wait.
+    fn standing_taking(&self) -> Option<(Taking, u64)> {
+        let mut word = self.word.load(Ordering::Acquire);
+        while standing(word) {
+            #[cfg(test)]
+            tests::meanwhile(tests::Point::PlaceRead);
+            let taking = Taking {
+                holder: self.holder.load(Ordering::Acquire),
+                module: self.module.load(Ordering::Acquire),
+                since: Nanos(self.since.load(Ordering::Acquire)),
+            };
+            let after = self.word.load(Ordering::Acquire);
+            if standing(after) && epoch_of(after) == epoch_of(word) {
+                return Some((taking, word));
+            }
+            word = after;
         }
-        let names = (
-            self.holder.load(Ordering::Acquire),
-            self.module.load(Ordering::Acquire),
-        );
-        let after = self.word.load(Ordering::Acquire);
-        (standing(after) && epoch_of(after) == epoch_of(word)).then_some((names, word))
+        None
+    }
+}
+
+/// What one taking of a place wrote in it, read whole (`Place::standing_taking`).
+struct Taking {
+    /// The name of its holder, interned, plus one.
+    holder: u32,
+    /// The name of its module, interned, plus one.
+    module: u32,
+    /// When it was taken, on the clock of the board.
+    since: Nanos,
+}
+
+impl Taking {
+    /// Whether it is the taking of `holder` of `module` (interned, plus one).
+    #[inline]
+    fn is_of(&self, holder: u32, module: u32) -> bool {
+        (self.holder, self.module) == (holder, module)
+    }
+}
+
+/// A count of what happened to the stage that holds a place, in one word with the generation of
+/// that stage (its high half): what a thread counts for a stage that left meanwhile is never
+/// counted to the stage that took its place again.
+#[derive(Debug)]
+struct StageCount(AtomicU64);
+
+impl StageCount {
+    /// Nothing counted, for the stage of `generation`.
+    const fn word(generation: u32) -> u64 {
+        (generation as u64) << u32::BITS
+    }
+
+    /// Starts again from nothing for the stage of `generation`: by the conductor alone, before
+    /// that stage holds the place.
+    fn restart(&self, generation: u32) {
+        self.0.store(Self::word(generation), Ordering::Release);
+    }
+
+    /// Counts one more for the stage of `generation`, up to the most the count holds; nothing once
+    /// another generation is counted.
+    fn raise(&self, generation: u32) {
+        let _ = self
+            .0
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |word| {
+                let same = word & !COUNT_MASK == Self::word(generation);
+                (same && word & COUNT_MASK < COUNT_MASK).then(|| word + 1)
+            });
+    }
+
+    /// The count.
+    fn read(&self) -> u64 {
+        count_of(self.0.load(Ordering::Acquire))
     }
 }
 
@@ -269,10 +329,10 @@ struct StageActivity {
     life: AtomicU64,
     places: Box<[Place]>,
     /// The places refused at the bound.
-    refused: AtomicU64,
+    refused: StageCount,
     /// The clears of a place (`frame.output.activity.clear`), each counted once whatever the
     /// holds it cleared.
-    resets: AtomicU64,
+    resets: StageCount,
 }
 
 impl StageActivity {
@@ -281,8 +341,8 @@ impl StageActivity {
             total: CacheAligned(AtomicU64::new(0)),
             life: AtomicU64::new(0),
             places: (0..places).map(|_| Place::new()).collect(),
-            refused: AtomicU64::new(0),
-            resets: AtomicU64::new(0),
+            refused: StageCount(AtomicU64::new(StageCount::word(0))),
+            resets: StageCount(AtomicU64::new(StageCount::word(0))),
         }
     }
 
@@ -290,6 +350,49 @@ impl StageActivity {
     #[inline]
     fn bound(&self) -> u32 {
         t3dd_base::saturated_u32(self.places.len())
+    }
+
+    /// What `frame.output.activity.list` says of the stage, of place `place`, at `now`: each place
+    /// taken read whole.
+    fn view(&self, place: usize, now: Nanos) -> StageActivityView {
+        let places = self
+            .places
+            .iter()
+            .filter_map(|held| {
+                let (taking, word) = held.standing_taking()?;
+                Some(PlaceView {
+                    holder: text_of(taking.holder),
+                    module: text_of(taking.module),
+                    holds: count_of(word),
+                    since_ns: now.saturating_since(taking.since).0,
+                    generation: generation_of(word),
+                })
+            })
+            .collect();
+        StageActivityView {
+            output: t3dd_base::saturated_u16(place),
+            total: self.total.load(Ordering::Acquire),
+            bound: self.bound(),
+            refused: self.refused.read(),
+            resets: self.resets.read(),
+            places,
+        }
+    }
+
+    /// What `read` says of the stage that holds the place, and the generation of that stage: read
+    /// again when the stage left meanwhile, what was read being of two stages. `None` when no stage
+    /// holds the place.
+    fn of_one_stage<T>(&self, mut read: impl FnMut() -> T) -> Option<(T, u32)> {
+        let mut life = self.life.load(Ordering::Acquire);
+        while life & PLACE_HELD != 0 {
+            let generation = place_generation(life);
+            let said = read();
+            life = self.life.load(Ordering::Acquire);
+            if held_by(life, generation) {
+                return Some((said, generation));
+            }
+        }
+        None
     }
 
     /// Whether the stage of generation `generation` still holds the place, read in the one total
@@ -576,11 +679,10 @@ impl Board {
     fn give_place_back(&self, place: u16) -> Option<(u32, u32)> {
         let activity = self.stage(usize::from(place))?;
         let generation = place_generation(activity.life.load(Ordering::Acquire));
-        activity
-            .life
-            .store(u64::from(generation.wrapping_add(1)), Ordering::SeqCst);
-        activity.refused.store(0, Ordering::Relaxed);
-        activity.resets.store(0, Ordering::Relaxed);
+        let next = generation.wrapping_add(1);
+        activity.life.store(u64::from(next), Ordering::SeqCst);
+        activity.refused.restart(next);
+        activity.resets.restart(next);
         for (at, held) in activity.places.iter().enumerate() {
             let word = held.word.load(Ordering::SeqCst);
             if standing(word) {
@@ -923,34 +1025,10 @@ impl OutputBoard {
             let Some(activity) = self.board.stage(place) else {
                 continue;
             };
-            if activity.life.load(Ordering::Acquire) & PLACE_HELD == 0 {
-                // A place no stage holds: nothing to say.
-                continue;
+            // A place no stage holds: nothing to say.
+            if let Some((view, _)) = activity.of_one_stage(|| activity.view(place, now)) {
+                views.push(view);
             }
-            let places = activity
-                .places
-                .iter()
-                .filter_map(|held| {
-                    let word = held.word.load(Ordering::Acquire);
-                    standing(word).then(|| PlaceView {
-                        holder: text_of(held.holder.load(Ordering::Acquire)),
-                        module: text_of(held.module.load(Ordering::Acquire)),
-                        holds: count_of(word),
-                        since_ns: now
-                            .saturating_since(Nanos(held.since.load(Ordering::Acquire)))
-                            .0,
-                        generation: generation_of(word),
-                    })
-                })
-                .collect();
-            views.push(StageActivityView {
-                output: t3dd_base::saturated_u16(place),
-                total: activity.total.load(Ordering::Acquire),
-                bound: activity.bound(),
-                refused: activity.refused.load(Ordering::Acquire),
-                resets: activity.resets.load(Ordering::Acquire),
-                places,
-            });
         }
         views
     }
@@ -968,8 +1046,8 @@ impl OutputBoard {
         module: &str,
         holder: &str,
     ) -> Result<u64, FrameError> {
-        let (_, place, _) = self.place_of(output, module, holder)?;
-        Ok(count_of(place.word.load(Ordering::Acquire)))
+        let found = self.place_of(output, module, holder)?;
+        Ok(count_of(found.place.word.load(Ordering::Acquire)))
     }
 
     /// Clears the holds of the place of `holder` of `module` on `output`
@@ -986,27 +1064,37 @@ impl OutputBoard {
         holder: &str,
     ) -> Result<u64, FrameError> {
         let stage = output.to_raw();
-        let (activity, place, epoch) = self.place_of(output, module, holder)?;
-        let (names, word) = place
-            .swap_taking(epoch, cleared)
-            // Given back, or taken again by another, since it was found: not the place named.
-            .ok_or_else(|| unknown_holder(output))?;
-        let holds = count_of(word);
-        self.board.lower_total(stage, activity, holds);
-        activity.resets.fetch_add(1, Ordering::Relaxed);
-        self.board
-            .released(stage, names, holds, ReleaseCause::Command);
-        Ok(holds)
+        loop {
+            let FoundPlace {
+                activity,
+                generation,
+                place,
+                epoch,
+            } = self.place_of(output, module, holder)?;
+            #[cfg(test)]
+            tests::meanwhile(tests::Point::PlaceFound);
+            // Given back since it was found: the holder may have taken a place again, this one or
+            // another. Searched again; it is unknown only once no place has its names.
+            let Some((names, word)) = place.swap_taking(epoch, cleared) else {
+                continue;
+            };
+            let holds = count_of(word);
+            self.board.lower_total(stage, activity, holds);
+            activity.resets.raise(generation);
+            self.board
+                .released(stage, names, holds, ReleaseCause::Command);
+            return Ok(holds);
+        }
     }
 
-    /// The stage `output`, its taken place whose holder is `holder` of `module`, and the epoch of
-    /// that taking: a reset acts only on that taking.
+    /// The taken place of the stage `output` whose holder is `holder` of `module`, of one stage
+    /// whole: a reset acts only on that taking, and is counted to that stage alone.
     fn place_of(
         &self,
         output: OutputId,
         module: &str,
         holder: &str,
-    ) -> Result<(&StageActivity, &Place, u64), FrameError> {
+    ) -> Result<FoundPlace<'_>, FrameError> {
         let activity = self
             .board
             .stage(usize::from(output.to_raw()))
@@ -1017,15 +1105,35 @@ impl OutputBoard {
                 .ok_or_else(|| unknown_holder(output))
         };
         let (holder, module) = (name_of(holder)?, name_of(module)?);
-        activity
-            .places
-            .iter()
-            .find_map(|place| {
-                let (names, word) = place.standing_names()?;
-                (names == (holder, module)).then_some((activity, place, epoch_of(word)))
+        let search = || {
+            activity.places.iter().find_map(|place| {
+                let (taking, word) = place.standing_taking()?;
+                taking
+                    .is_of(holder, module)
+                    .then_some((place, epoch_of(word)))
             })
-            .ok_or_else(|| unknown_holder(output))
+        };
+        match activity.of_one_stage(search) {
+            Some((Some((place, epoch)), generation)) => Ok(FoundPlace {
+                activity,
+                generation,
+                place,
+                epoch,
+            }),
+            Some((None, _)) | None => Err(unknown_holder(output)),
+        }
     }
+}
+
+/// The place of a holder, as a search found it (`OutputBoard::place_of`).
+struct FoundPlace<'b> {
+    /// The activity of its stage.
+    activity: &'b StageActivity,
+    /// The generation of that stage.
+    generation: u32,
+    place: &'b Place,
+    /// The epoch of its taking.
+    epoch: u64,
 }
 
 /// One stage, as `frame.output.activity.list` reads it.
@@ -1131,8 +1239,8 @@ impl OutputActivity {
         let holder_name = interned(holder)?.raw().saturating_add(1);
         let named_already = activity.places.iter().any(|place| {
             place
-                .standing_names()
-                .is_some_and(|(names, _)| names == (holder_name, self.module))
+                .standing_taking()
+                .is_some_and(|(taking, _)| taking.is_of(holder_name, self.module))
         });
         if named_already {
             return Err(holder_taken(stage));
@@ -1186,7 +1294,9 @@ impl OutputActivity {
         if !activity.holds_generation(self.generation) {
             return Err(super::errors::unknown_output(self.stage));
         }
-        activity.refused.fetch_add(1, Ordering::Relaxed);
+        #[cfg(test)]
+        tests::meanwhile(tests::Point::Refused);
+        activity.refused.raise(self.generation);
         let said = self
             .board
             .module_rank(self.module, false)
@@ -2080,6 +2190,174 @@ mod tests {
         })?;
         assert!(board.board.held_by_module().is_empty());
         assert_eq!(board.activity_total(0), 0);
+        Ok(())
+    }
+
+    /// Where another thread may act in the middle of a read of the board: what a test plays there.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub(super) enum Point {
+        /// A place seen taken, its names not read yet.
+        PlaceRead,
+        /// The place of a holder found, its holds not cleared yet.
+        PlaceFound,
+        /// A place refused at the bound, not counted yet.
+        Refused,
+    }
+
+    /// What a test plays once at a point.
+    type Meanwhile = Option<(Point, Box<dyn FnOnce()>)>;
+
+    thread_local! {
+        /// What the test of this thread plays at its point, once.
+        static MEANWHILE: core::cell::RefCell<Meanwhile> = const { core::cell::RefCell::new(None) };
+    }
+
+    /// Plays what the test asked at `point`, once.
+    pub(super) fn meanwhile(point: Point) {
+        let due = MEANWHILE.with_borrow_mut(|play| play.take_if(|(at, _)| *at == point));
+        if let Some((_, play)) = due {
+            play();
+        }
+    }
+
+    /// Asks `play` to be played the next time this thread reaches `point`.
+    fn play_at(point: Point, play: impl FnOnce() + 'static) {
+        MEANWHILE.set(Some((point, Box::new(play))));
+    }
+
+    /// Whether what the test asked was played.
+    fn played() -> bool {
+        MEANWHILE.with_borrow(Option::is_none)
+    }
+
+    /// The one row of the list of `board` and its one place taken.
+    fn the_place(board: &OutputBoard) -> PlaceView {
+        let mut rows = board.list(None);
+        assert_eq!(rows.len(), 1);
+        let Some(place) = rows.pop().and_then(|mut row| row.places.pop()) else {
+            panic!("one place taken");
+        };
+        place
+    }
+
+    /// A place given back and taken again by another module while the list reads it: the row says
+    /// one taking whole, never the holds of one under the names of the other.
+    #[test]
+    fn a_place_taken_again_under_the_list_is_read_whole() -> Result<(), FrameError> {
+        let board = board(1);
+        let first = board.output_activity(OutputId(0), 0, ModuleName("frame_test.before"))?;
+        let second = board.output_activity(OutputId(0), 0, ModuleName("frame_test.after"))?;
+        let key = first.register("before")?;
+        let hold = key.hold();
+        let kept = std::rc::Rc::new(core::cell::RefCell::new(None));
+        let keep = std::rc::Rc::clone(&kept);
+        play_at(Point::PlaceRead, move || {
+            drop((hold, key));
+            keep.replace(second.register("after").ok());
+        });
+        let place = the_place(&board);
+        assert!(played() && kept.borrow().is_some());
+        assert_eq!(
+            (place.module, place.holder, place.holds),
+            ("frame_test.after", "after", 0)
+        );
+        Ok(())
+    }
+
+    /// A stage that leaves while the list reads its places: nothing is said of it.
+    #[test]
+    fn a_stage_gone_under_the_list_is_not_listed() -> Result<(), FrameError> {
+        let board = Arc::new(board(1));
+        let activity = board.output_activity(OutputId(0), 0, ModuleName("frame_test.left"))?;
+        let key = activity.register("left")?;
+        let gone = Arc::clone(&board);
+        play_at(Point::PlaceRead, move || {
+            let _ = gone.give_place_back(0);
+        });
+        assert!(board.list(None).is_empty());
+        assert!(played());
+        drop(key);
+        Ok(())
+    }
+
+    /// A holder whose place is given back and taken again while a clear looks for it: the clear
+    /// clears its new place; it is unknown only when it holds none.
+    #[test]
+    fn a_clear_finds_a_holder_that_took_its_place_again() -> Result<(), FrameError> {
+        const MODULE: &str = "frame_test.again";
+        let board = board(2);
+        let activity = board.output_activity(OutputId(0), 0, ModuleName(MODULE))?;
+        let key = activity.register("view")?;
+        let kept = std::rc::Rc::new(core::cell::RefCell::new(None));
+        let keep = std::rc::Rc::clone(&kept);
+        let again = activity.clone();
+        play_at(Point::PlaceFound, move || {
+            drop(key);
+            let key = again.register("view").ok();
+            let hold = key.as_ref().map(ActivityKey::hold);
+            keep.replace(key.zip(hold));
+        });
+        assert_eq!(board.reset(OutputId(0), MODULE, "view")?, 1);
+        assert!(played());
+        assert_eq!(board.list(None)[0].resets, 1);
+        let last = kept.take();
+        play_at(Point::PlaceFound, move || drop(last));
+        let Err(error) = board.reset(OutputId(0), MODULE, "view") else {
+            panic!("no place has this holder any more");
+        };
+        assert!(played());
+        assert_eq!(error.code, codes::UNKNOWN_ACTIVITY_HOLDER);
+        Ok(())
+    }
+
+    /// A stage that leaves while a clear looks for a holder, its places not given back yet: the
+    /// clear finds none, and counts none to the stage that takes the place next.
+    #[test]
+    fn a_clear_under_a_stage_that_leaves_is_not_counted_to_the_next() -> Result<(), FrameError> {
+        const MODULE: &str = "frame_test.leaving";
+        let board = Arc::new(board(1));
+        let activity = board.output_activity(OutputId(0), 0, ModuleName(MODULE))?;
+        let key = activity.register("view")?;
+        let leaving = Arc::clone(&board);
+        // What `Board::give_place_back` writes first, before it gives the places back.
+        play_at(Point::PlaceRead, move || {
+            if let Some(stage) = leaving.board.stage(0) {
+                stage.life.store(1, Ordering::SeqCst);
+                stage.resets.restart(1);
+            }
+        });
+        let cleared = board.reset(OutputId(0), MODULE, "view");
+        assert!(played());
+        assert_eq!(
+            cleared.map_err(|error| error.code),
+            Err(codes::UNKNOWN_ACTIVITY_HOLDER)
+        );
+        assert_eq!(
+            board.board.stage(0).map(|stage| stage.resets.read()),
+            Some(0)
+        );
+        drop(key);
+        Ok(())
+    }
+
+    /// A stage that leaves as a module is refused a place, its place taken again by another stage
+    /// before the refusal is counted: the new stage counts none.
+    #[test]
+    fn a_refusal_of_a_stage_gone_is_not_counted_to_the_next() -> Result<(), FrameError> {
+        let board = Arc::new(board(1));
+        let activity = board.output_activity(OutputId(0), 0, ModuleName("frame_test.late"))?;
+        let key = activity.register("kept")?;
+        assert!(activity.register("refused").is_err());
+        assert_eq!(board.list(None)[0].refused, 1, "counted to its own stage");
+        let moved = Arc::clone(&board);
+        play_at(Point::Refused, move || {
+            let _ = moved.give_place_back(0);
+            let _ = moved.take_place(None, Some(0));
+        });
+        assert!(activity.register("late").is_err());
+        assert!(played());
+        assert_eq!(board.list(None)[0].refused, 0);
+        drop(key);
         Ok(())
     }
 }

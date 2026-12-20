@@ -10,8 +10,8 @@
 //! then the step mode asked (spec 343, precision 21), written once more; the
 //! form of the conductor gained the time of its last cycle (`cycle_ns`, amendment 14 point 137
 //! (d)), written once more, then the name of the phase master asked (point 135, amendment 69
-//! point 11), written once more; the form of a stage gained its name (point 137 (c)), written
-//! once more.
+//! point 11), written once more; then the names of stages not kept, written once more; the form of a
+//! stage gained its name (point 137 (c)), written once more, and says since why it may be empty.
 
 use t3dd_command::test_support::written_as_kept;
 
@@ -96,6 +96,7 @@ fn the_conductor_is_answered_as_before() -> Result<(), String> {
                 service_lots_idle: 40,
                 stages_added: 41,
                 stages_removed: 42,
+                stage_names_not_kept: 48,
             },
             stage_requests_refused: 43,
             stage_requests_cancelled: 44,

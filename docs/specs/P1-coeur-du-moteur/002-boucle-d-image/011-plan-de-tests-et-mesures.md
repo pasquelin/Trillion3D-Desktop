@@ -193,6 +193,7 @@ d'essai, les réglages de projet de l'exemple et un script de rejeu.
 | `frame.service.fail_retry_ms` | track | `the_wait_after_a_failed_lot_follows_its_settings` (`tests/l3b_cases/history_reload.rs`, A69.21) |
 | `frame.service.fail_retry_max_ms` | track | `the_wait_after_a_failed_lot_follows_its_settings` (`tests/l3b_cases/history_reload.rs`, A69.21) |
 | `frame.output.activity_holders_max` | output | `a_stage_takes_its_places_of_activity_from_its_copies` (`tests/slot_consumers.rs`, A69.21) |
+| `frame.output.names_limit` | output | `stages_of_new_names_never_fill_the_table_of_names` (`src/conductor/cycle.rs`, A67.14) |
 | `frame.consumers.max_per_stage` | output | `a_stage_takes_its_most_consumers_from_its_copies` (`tests/slot_consumers.rs`, A69.21) |
 | `frame.consumers.max_channels` | output | `a_stage_takes_the_channels_of_a_consumer_from_its_copies` (`tests/slot_consumers.rs`, A69.21) |
 | `frame.consumers.reserve_margin_images` | output | `a_stage_takes_the_margin_of_a_reserve_from_its_copies` (`tests/slot_consumers.rs`, A69.21) |

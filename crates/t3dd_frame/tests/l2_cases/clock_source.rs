@@ -7,11 +7,13 @@ use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
 
+use t3dd_base::ModuleName;
 use t3dd_frame::clock::ClockMode;
 use t3dd_frame::clock_source::ClockSourceKind;
 use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT};
+use t3dd_tasks::{OwnedReport, TaskOwner};
 
-use crate::l2_common::source::{FILM, cycle_until, external, pose_source};
+use crate::l2_common::source::{FILM, cycle_until, external, pose_source, pose_source_of};
 use crate::l2_common::{Probe, Rig, idle_service, wait_for, within};
 
 /// The real time between two beats of the sources of these tests.
@@ -40,6 +42,43 @@ fn external_clock_drives_steps() {
         assert_eq!(source.given.load(Ordering::Acquire), 48);
         assert_eq!(rig.track_clock(track).dropped().events, 0);
         source.beating.store(false, Ordering::Release);
+    });
+}
+
+/// The thread of a source a module gives is the module's: what closes the module asks it to end,
+/// and the tracks fall back to real time; a source of the host stays its own.
+#[test]
+fn the_source_of_a_module_ends_with_the_module() {
+    within(|| {
+        let mut rig = Rig::new(2, &external());
+        let probe = Arc::new(Probe::default());
+        let service = idle_service(&rig.scheduler);
+        let track = rig.add_track("l2.film_module", FILM, false, &probe, service);
+        let owner = TaskOwner {
+            module: ModuleName("frame_test.sync"),
+            instance: 1,
+        };
+        let source = pose_source_of(&mut rig, Some(owner), BEAT, u64::MAX);
+        cycle_until(&mut rig, |rig| {
+            rig.conductor
+                .clock_source()
+                .is_some_and(|state| state.beats >= 10)
+        });
+        let opener = rig.scheduler.task_opener();
+        let alive = || opener.threads_alive(owner.module, owner.instance + 1);
+        assert_eq!(alive(), 1, "opened for the module");
+        let mut report = OwnedReport::default();
+        opener.close_owned(owner, &mut report);
+        assert_eq!(report.threads_asked, 1);
+        wait_for("the thread of the source ended", || alive() == 0);
+        let given = source.given.load(Ordering::Acquire);
+        cycle_until(&mut rig, |rig| {
+            rig.track_clock(track).mode() == ClockMode::Realtime
+        });
+        assert_eq!(source.given.load(Ordering::Acquire), given);
+        // Posed by the host: the thread is no module's.
+        let _host = pose_source(&mut rig, BEAT, u64::MAX);
+        assert_eq!(alive(), 0);
     });
 }
 

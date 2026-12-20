@@ -28,8 +28,8 @@ pub use consumers::{
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub use control::ControlReads;
 pub(crate) use control::{
-    ControlAsk, ControlEnd, ControlFailure, ControlFinish, ControlOrder, MemberSteps, StepHold,
-    apply_order, errors as control_errors, stepped, view_of,
+    ControlAsk, ControlEnd, ControlFailure, ControlFinish, ControlOrder, Fault, MemberSteps,
+    StepHold, apply_order, errors as control_errors, stepped, view_of,
 };
 /// What the tests of a lot write in the cell of control, as the conductor writes it.
 #[cfg(test)]

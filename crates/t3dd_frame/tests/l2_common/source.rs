@@ -12,7 +12,7 @@ use t3dd_collections::SpscRing;
 use t3dd_frame::clock::ClockMode;
 use t3dd_frame::clock_source::{ClockSourceKind, ExternalClockSource, ExternalTick};
 use t3dd_frame::conductor::{FrameSettings, TrackClockSettings, WakeHandle};
-use t3dd_tasks::DedicatedContext;
+use t3dd_tasks::{DedicatedContext, TaskOwner};
 
 use super::Rig;
 
@@ -89,6 +89,16 @@ pub struct PosedSource {
 /// Poses on the conductor of `rig` a source of the tests, beating every `period` of real time
 /// up to `limit` beats: what the test holds of it.
 pub fn pose_source(rig: &mut Rig, period: Duration, limit: u64) -> PosedSource {
+    pose_source_of(rig, None, period, limit)
+}
+
+/// Poses a source as `pose_source` does, of the life `owner` of a module.
+pub fn pose_source_of(
+    rig: &mut Rig,
+    owner: Option<TaskOwner>,
+    period: Duration,
+    limit: u64,
+) -> PosedSource {
     let posed = PosedSource {
         beating: Arc::new(AtomicBool::new(true)),
         given: Arc::new(AtomicU64::new(0)),
@@ -103,7 +113,7 @@ pub fn pose_source(rig: &mut Rig, period: Duration, limit: u64) -> PosedSource {
     };
     if let Err(error) = rig
         .conductor
-        .set_clock_source(&rig.scheduler, Box::new(source))
+        .set_clock_source(&rig.scheduler, owner, Box::new(source))
     {
         panic!("{error}");
     }

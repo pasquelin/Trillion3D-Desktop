@@ -110,6 +110,8 @@ pub struct FrameSettings {
     /// `frame.output.hidden_after_periods`: the periods of its own, at least two, a stage that
     /// may skip goes without being shown, beside `hidden_after_ms`, before it counts as hidden.
     pub hidden_after_periods: u32,
+    /// `frame.output.names_limit`: the new names of stages put in the table of names at most.
+    pub output_names_limit: u32,
     /// `frame.pacing.markers`.
     pub pacing_markers: bool,
     /// `frame.wait.precision_window`: the wakes over which the
@@ -289,6 +291,22 @@ pub(crate) fn within<T: AsDetail>(
     }
 }
 
+/// The slice of the play (`frame.wait.play_slice_us`) and the timer slack
+/// (`frame.wait.timer_slack_ns`) within their bounds: when a conductor is made, and at each change
+/// in play.
+pub(super) fn check_play(slice_us: u32, slack_ns: u32) -> Result<(), FrameError> {
+    within(
+        FrameWaitSettings::PLAY_SLICE_US,
+        slice_us,
+        &FrameWaitSettings::PLAY_SLICE_US_RANGE,
+    )?;
+    within(
+        FrameWaitSettings::TIMER_SLACK_NS,
+        slack_ns,
+        &FrameWaitSettings::TIMER_SLACK_NS_RANGE,
+    )
+}
+
 /// A count of the conductor of `setting` within `range`, declared in a narrower width.
 fn count_within<T: Copy + Into<u64>>(
     setting: SettingRef,
@@ -370,6 +388,7 @@ impl FrameSettings {
             phase_master: sets.output.phase_master,
             hidden_after_ms: sets.output.hidden_after_ms,
             hidden_after_periods: sets.output.hidden_after_periods,
+            output_names_limit: sets.output.names_limit,
             pacing_markers: sets.pacing.markers,
             wait_precision_window: wide_count(sets.wait.precision_window),
             wait_helper_slice_ms: sets.wait.helper_slice_ms,
@@ -484,6 +503,11 @@ impl FrameSettings {
             self.hidden_after_periods,
             &FrameOutputSettings::HIDDEN_AFTER_PERIODS_RANGE,
         )?;
+        within(
+            FrameOutputSettings::NAMES_LIMIT,
+            self.output_names_limit,
+            &FrameOutputSettings::NAMES_LIMIT_RANGE,
+        )?;
         count_within(
             FrameWaitSettings::PRECISION_WINDOW,
             self.wait_precision_window,
@@ -494,16 +518,7 @@ impl FrameSettings {
             self.wait_helper_slice_ms,
             &FrameWaitSettings::HELPER_SLICE_MS_RANGE,
         )?;
-        within(
-            FrameWaitSettings::PLAY_SLICE_US,
-            self.wait_play_slice_us,
-            &FrameWaitSettings::PLAY_SLICE_US_RANGE,
-        )?;
-        within(
-            FrameWaitSettings::TIMER_SLACK_NS,
-            self.wait_timer_slack_ns,
-            &FrameWaitSettings::TIMER_SLACK_NS_RANGE,
-        )?;
+        check_play(self.wait_play_slice_us, self.wait_timer_slack_ns)?;
         if !room_within_limit(wide(self.tracks_initial), wide(self.tracks_limit)) {
             return Err(initial_above_limit(self.tracks_initial, self.tracks_limit));
         }

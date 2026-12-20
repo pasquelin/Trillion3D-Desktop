@@ -46,7 +46,8 @@ use super::trial::{
 use super::world_value;
 use crate::l2_common::facts::{named_session_write, registry_of, test_rules};
 use crate::l2_common::{
-    Rig, STEP_120, cycle_with, service_lots, spec, wait_for, within, within_alone,
+    Rig, STEP_120, ServiceScript, cycle_with, main_graph, main_service, service_lots, spec,
+    wait_for, within, within_alone,
 };
 
 /// Fixed (test): the lots of service, each bringing a birth, after the switch to lockstep.
@@ -110,6 +111,19 @@ impl ServiceSource for Facade {
 }
 
 impl Facade {
+    /// A facade of the main track `main`, with nothing to hand.
+    fn of(main: TrackId) -> Self {
+        Self {
+            main,
+            births: Vec::new(),
+            removals: Vec::new(),
+            removed: Vec::new(),
+            graphs: None,
+            back: Vec::new(),
+            installed: Vec::new(),
+        }
+    }
+
     /// The removals that came back, in the order they came.
     fn removals_back(&self) -> impl Iterator<Item = &TrackRemoval> {
         self.back.iter().flat_map(|bundle| &bundle.removals)
@@ -128,7 +142,16 @@ fn main_rig_of(
     commands: fn(Option<MonotonicClock>) -> Registry,
     settings: SettingsRegistry,
 ) -> (Rig, Facade, Arc<Registry>) {
-    let mut rig = Rig::new(2, &FrameSettings::default());
+    main_rig_at(&FrameSettings::default(), commands, settings)
+}
+
+/// A conductor as `main_rig_of` makes it, run at `frame`.
+fn main_rig_at(
+    frame: &FrameSettings,
+    commands: fn(Option<MonotonicClock>) -> Registry,
+    settings: SettingsRegistry,
+) -> (Rig, Facade, Arc<Registry>) {
+    let mut rig = Rig::new(2, frame);
     // The registry on the clock of the scheduler, as the facade builds it.
     let registry = Arc::new(commands(Some(rig.scheduler.clock())));
     let template = ServiceTemplate::main(Arc::clone(&registry));
@@ -147,15 +170,7 @@ fn main_rig_of(
     install_born(&mut rig, &mut settings, main, "main");
     rig.conductor
         .set_settings_service(main_settings(&registry, settings));
-    let mut facade = Facade {
-        main,
-        births: Vec::new(),
-        removals: Vec::new(),
-        removed: Vec::new(),
-        graphs: None,
-        back: Vec::new(),
-        installed: Vec::new(),
-    };
+    let mut facade = Facade::of(main);
     // A first lot of service applies the value written.
     rig.ask_service(main);
     let start = rig.conductor.time();
@@ -915,6 +930,122 @@ fn a_place_removed_is_born_again() {
         assert_eq!(rig.conductor.tracks().len(), 2);
         assert_eq!(rig.conductor.track_steps(track), Some(0));
         assert_eq!(rig.conductor.status().events.births, 2);
+    });
+}
+
+/// A track the host adds between a removal and the next lot of service of the main track never
+/// takes the place of the track removed: that lot takes the values of this place out of the
+/// registry, and would take those of the track added. The place is given again once it did.
+#[test]
+fn a_track_added_never_takes_a_place_not_yet_emptied() {
+    within(|| {
+        let (mut rig, mut facade, track) = born();
+        let start = rig.conductor.time();
+        facade.removals.push(TrackRemoval::new(track));
+        // Removed at this cycle: the lot that takes its values out is not home yet.
+        wait_for("the track removed", || {
+            cycle_with(&mut rig.conductor, &rig.scheduler, &mut facade, start);
+            !facade.removed.is_empty()
+        });
+        assert_eq!(facade.removed, vec![track]);
+        let add = |rig: &mut Rig, name: &'static str| {
+            let service = service_graph(rig, ServiceTemplate::track());
+            add_served_track(rig, name, &[], false, service).0
+        };
+        let beside = add(&mut rig, "l3b.added_beside");
+        assert_ne!(beside, track, "the place is not emptied yet");
+        rig.settle_with(&mut facade, start.saturating_add(NanoDuration(STEP_120)));
+        assert!(!holds_values_of(&mut rig, track), "taken out");
+        assert_eq!(add(&mut rig, "l3b.added_again"), track);
+    });
+}
+
+/// The table at its limit of tracks, one removed leaves room for another at once, its values not
+/// taken out yet: the host adds a track, at a place of its own, and it plays. Fault caught: the
+/// track refused until the next lot of service of the main track.
+#[test]
+fn a_track_removed_leaves_room_at_once_at_the_limit() {
+    within(|| {
+        let settings = FrameSettings {
+            tracks_initial: 2,
+            tracks_limit: 2,
+            ..FrameSettings::default()
+        };
+        let (mut rig, mut facade, _) =
+            main_rig_at(&settings, tally_commands_on, registry_of(&SETS));
+        let add = |rig: &mut Rig, name: &'static str| {
+            let service = service_graph(rig, ServiceTemplate::track());
+            add_served_track(rig, name, &[StepSystem::core(&SECOND)], false, service).0
+        };
+        let gone = add(&mut rig, "l3b.limit_gone");
+        let start = rig.conductor.time();
+        rig.settle_with(&mut facade, start);
+        facade.removals.push(TrackRemoval::new(gone));
+        // Removed at this cycle: the lot that takes its values out is not home yet.
+        wait_for("the track removed", || {
+            cycle_with(&mut rig.conductor, &rig.scheduler, &mut facade, start);
+            !facade.removed.is_empty()
+        });
+        let added = add(&mut rig, "l3b.limit_added");
+        assert_ne!(added, gone, "the place is not emptied yet");
+        assert_eq!(rig.conductor.tracks().len(), settings.tracks_limit);
+        for step in 1..=4 {
+            let at = start.saturating_add(NanoDuration(step * STEP_120));
+            rig.settle_with(&mut facade, at);
+        }
+        assert!(rig.conductor.track_steps(added) > Some(0), "it plays");
+    });
+}
+
+/// A lot of service of the main track that comes back leaves held the places still to empty: that
+/// of a track removed while the lot was out, then that of a track whose values it carried and did
+/// not take out, as a lot that fails. Fault caught: the places held forgotten at the return of
+/// the lot, a track added taking one whose values are still in the registry.
+#[test]
+fn a_place_stays_held_until_a_lot_took_its_values_out() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let registry = Arc::new(tally_commands_on(Some(rig.scheduler.clock())));
+        // A main graph that takes nothing out, held while the test says so.
+        let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
+        let service = main_graph(main_service(&rig.scheduler, &script));
+        let (main, _) = add_served_track(&mut rig, "l3b.held_main", &[], false, service);
+        let settings = Box::new(test_settings_service(registry_of(&SETS)));
+        rig.conductor
+            .set_settings_service(main_settings(&registry, settings));
+        let mut facade = Facade::of(main);
+        let add = |rig: &mut Rig, name: &'static str| {
+            let service = service_graph(rig, ServiceTemplate::track());
+            add_served_track(rig, name, &[], false, service).0
+        };
+        let gone = add(&mut rig, "l3b.held_gone");
+        let start = rig.conductor.time();
+        rig.settle_with(&mut facade, start);
+        // Removed while the lot that accepted its removal is out.
+        let mut held = Lift::holding(&script.hold);
+        facade.removals.push(TrackRemoval::new(gone));
+        wait_for("the track removed", || {
+            cycle_with(&mut rig.conductor, &rig.scheduler, &mut facade, start);
+            !facade.removed.is_empty()
+        });
+        assert_eq!(facade.removed, vec![gone]);
+        for (name, left) in [
+            ("l3b.held_beside", "removed while the lot was out"),
+            ("l3b.held_after", "carried by the lot, not taken out"),
+        ] {
+            assert!(rig.conductor.in_flight_of(main), "the lot is out");
+            let lots = service_lots(&rig, main);
+            drop(held);
+            rig.wait_lots_back("the lot back");
+            // Taken back at the next cycle; the lot of service after it leaves, held.
+            held = Lift::holding(&script.hold);
+            wait_for("the next lot of service out", || {
+                cycle_with(&mut rig.conductor, &rig.scheduler, &mut facade, start);
+                service_lots(&rig, main) > lots
+            });
+            assert_ne!(add(&mut rig, name), gone, "{left}");
+        }
+        drop(held);
     });
 }
 

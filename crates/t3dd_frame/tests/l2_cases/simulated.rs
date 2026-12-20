@@ -159,7 +159,9 @@ fn long_images_in_simulated_time(stages: Stages) {
 /// each try, whatever its settings: in simulated time, the recording's slots never run out.
 #[test]
 fn a_stage_of_every_step_skips_nothing_in_simulated_time() {
-    within(|| super::assert_every_step_kept(every_step_in_simulated_time));
+    within(|| {
+        assert_eq!(super::every_step_kept(every_step_in_simulated_time), Ok(()));
+    });
 }
 
 /// A try of `recorded` with `settings`, its recording's images held `LONG_CYCLES` cycles: the

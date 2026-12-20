@@ -107,8 +107,17 @@ struct BeatOrigin {
 struct ExternalBeats {
     source: Rate,
     origin: Option<BeatOrigin>,
+    /// The rank of the last beat, counted by the track: beats the source's own numbers say were
+    /// missed are counted in it, and a number that goes back never lowers it.
     last: u64,
-    seen: u64,
+    /// The image number the last beat stands at in the source's own count: the number it gave,
+    /// or, for a beat without one, the number after the beat before. `None` until the source
+    /// gives one.
+    number: Option<u64>,
+    /// What the rounding up of the time dropped counted past it, in parts of a nanosecond over the
+    /// numerator of the source's rate: taken from the next drop, so that the sum of the drops
+    /// never drifts from the time of the source.
+    drop_over: u32,
     /// The simulated instant the last beat reached, and the last step due at it under the
     /// rate anchor: kept at a fixed step, computed by `refresh` once after a burst of beats
     /// (`TrackClock::settle_beats`) and when time is dropped in the external mode
@@ -136,7 +145,8 @@ impl ExternalBeats {
             source,
             origin: None,
             last: 0,
-            seen: 0,
+            number: None,
+            drop_over: 0,
             reached: None,
             last_due: None,
             unsettled: false,
@@ -155,14 +165,52 @@ impl ExternalBeats {
         let since = self.last.saturating_sub(origin.beat);
         let source = self.source;
         let floor = source.instant_ns(since);
-        // Exact below 2¹²⁶: `floor × num ≤ since × 10⁹ × den`, with `since < 2⁶⁴`,
-        // `10⁹ < 2³⁰` and `den < 2³²`. One more nanosecond when the span is not whole.
-        let whole = floor * u128::from(source.num())
-            == u128::from(since) * u128::from(NS_PER_SECOND) * u128::from(source.den());
+        // Exact: `floor × num` is at most the parts. One more nanosecond when the span is not
+        // whole.
+        let whole = floor * u128::from(source.num()) == self.parts_since(origin);
         let span = floor + u128::from(!whole);
         Some(SimInstant(
             u64::try_from(u128::from(origin.sim.0) + span).unwrap_or(u64::MAX),
         ))
+    }
+
+    /// Whether the last beat reached `at`, as `reached_now` rounds it: one comparison, without its
+    /// division. False before the first beat.
+    fn reach(&self, at: SimInstant) -> bool {
+        let Some(origin) = self.origin else {
+            return false;
+        };
+        let Some(before) = at.0.saturating_sub(origin.sim.0).checked_sub(1) else {
+            return true;
+        };
+        // A span rounded up reaches a whole count when it passes the one before.
+        self.parts_since(origin) > u128::from(before) * u128::from(self.source.num())
+    }
+
+    /// The time from `origin` to the last beat, in parts of a nanosecond over the numerator of the
+    /// source's rate: whole, below 2¹²⁶ (`since < 2⁶⁴`, `10⁹ < 2³⁰`, `den < 2³²`).
+    #[inline]
+    fn parts_since(&self, origin: BeatOrigin) -> u128 {
+        u128::from(self.last.saturating_sub(origin.beat))
+            * u128::from(NS_PER_SECOND)
+            * u128::from(self.source.den())
+    }
+
+    /// The time of the source from the start of `next`, the first step not begun, to the last
+    /// beat: the lag a drop gives up, rounded up as `reached_now` rounds it, less what the drops
+    /// before counted past theirs (`drop_over`). The sum of the drops is the time of the source
+    /// rounded up once, where a span rounded up at each drop would add a nanosecond a drop.
+    fn take_lag(&mut self, next: SimInstant) -> u64 {
+        let Some(origin) = self.origin else {
+            return 0;
+        };
+        let num = u128::from(self.source.num());
+        let (parts, over) = (self.parts_since(origin), u128::from(self.drop_over));
+        let span = parts.saturating_sub(over).div_ceil(num);
+        // Under `num`, which is 32 bits wide.
+        self.drop_over = u32::try_from(span * num + over - parts).unwrap_or(0);
+        let reached = u128::from(origin.sim.0) + span;
+        u64::try_from(reached.saturating_sub(u128::from(next.0))).unwrap_or(u64::MAX)
     }
 
     /// Computes again the instant reached and the last step due at it, under `anchor`: after
@@ -212,6 +260,13 @@ pub struct TrackClock {
     substeps: u32,
     external: Option<ExternalBeats>,
     dropped: DropTotals,
+    /// The output held a step due since the last lot of steps left: the lag grew while no lot
+    /// could start, whatever place the output has given back since.
+    held_by_output: bool,
+    /// The real instant the variable step planned and not yet played lasts from: where the real
+    /// anchor goes back to when its lot plays no step, so that the time it covered is the next
+    /// step's. None once the step is played, and after a new anchor.
+    planned_from: Option<Nanos>,
 }
 
 impl TrackClock {
@@ -236,6 +291,8 @@ impl TrackClock {
             substeps: settings.lockstep_substeps,
             external: None,
             dropped: DropTotals::default(),
+            held_by_output: false,
+            planned_from: None,
         }
     }
 
@@ -377,6 +434,8 @@ impl TrackClock {
         };
         // The next step is the anchor's: due at `now`, without a division.
         self.next_due_at = now;
+        self.held_by_output = false;
+        self.planned_from = None;
         if let Some(beats) = &mut self.external {
             beats.forget_origin();
         }
@@ -393,6 +452,14 @@ impl TrackClock {
         {
             beats.refresh(self.anchor);
         }
+    }
+
+    /// The output holds a step due: no place for it, so no lot leaves. Were the lag to pass
+    /// `max_backlog_ticks` before a lot of steps leaves, the output is its cause, even when it gave
+    /// a place back just before.
+    #[inline]
+    pub(crate) fn hold_by_output(&mut self) {
+        self.held_by_output = true;
     }
 
     /// Plans the next lot at real instant `now`, with `pending` steps published and not yet
@@ -412,6 +479,7 @@ impl TrackClock {
                 plan.ticks = 1;
                 plan.variable_ns = Some(duration);
                 plan.step = SimStep::of_duration(duration);
+                self.planned_from = Some(self.real.real);
                 self.real.real = now;
                 self.refresh_next_due();
             }
@@ -441,37 +509,33 @@ impl TrackClock {
             return plan;
         };
         let mut backlog = (last.0 - self.next.0).saturating_add(1);
+        self.held_by_output |= room == 0;
         if backlog > u64::from(self.limits.max_backlog_ticks) {
-            plan.dropped = Some(self.drop_lag(backlog, room, now, reached));
+            plan.dropped = Some(self.drop_lag(backlog, now, reached));
             backlog = 1;
         }
         plan.ticks = t3dd_base::saturated_u32_of(backlog).min(most);
+        // A lot leaves: the lag after it starts again; none, the output still holds the step.
+        self.held_by_output = room == 0;
         plan
     }
 
     /// Drops the lag of `backlog` steps due: counted, then a new anchor so that
     /// the next step is due now (at the current beat, under an external source).
     /// `reached` is the instant the last beat of the source reached, in the external mode.
-    fn drop_lag(
-        &mut self,
-        backlog: u64,
-        room: u32,
-        now: Nanos,
-        reached: Option<SimInstant>,
-    ) -> TimeDropped {
+    fn drop_lag(&mut self, backlog: u64, now: Nanos, reached: Option<SimInstant>) -> TimeDropped {
         // The lag of the first step not begun, taken before the new anchor: driven by a source, in
         // the source's time, whatever real time passed or the track's speed; otherwise in real
         // time.
-        let lag = match reached {
-            Some(reached) => reached
-                .0
-                .saturating_sub(tick_start(self.anchor, self.next).0),
-            None => now.0.saturating_sub(self.next_due_at.0),
+        let next = tick_start(self.anchor, self.next);
+        let lag = match (reached, &mut self.external) {
+            (Some(_), Some(beats)) => beats.take_lag(next),
+            _ => now.0.saturating_sub(self.next_due_at.0),
         };
         let dropped = TimeDropped {
             ticks: backlog - 1,
             real_ns: lag,
-            cause: if room == 0 {
+            cause: if self.held_by_output {
                 DropCause::OutputLate
             } else {
                 DropCause::SimulationLate
@@ -540,13 +604,24 @@ impl TrackClock {
 
     /// Takes back a lot of `plan` that played `completed` of its steps (fewer when a pause
     /// ended it at a boundary): the step after the last played is the next one. After a
-    /// variable step, the anchor moves to the end of that step.
+    /// variable step, the anchor moves to the end of that step; a variable step not played gives
+    /// back the real time it was to cover, unless a new anchor was set meanwhile.
     pub fn complete_lot(&mut self, plan: &LotPlan, completed: u32) {
         let done = completed.min(plan.ticks);
+        let planned_from = self.planned_from.take();
         if done == 0 {
+            // A variable step planned and not played: the real time it covered is not lost, the
+            // next one lasts it too.
+            if plan.variable_ns.is_some()
+                && let Some(from) = planned_from
+            {
+                self.real.real = from;
+                self.refresh_next_due();
+            }
             return;
         }
         self.next = TickIndex(plan.first.0.saturating_add(u64::from(done)));
+        self.held_by_output = false;
         if plan.variable_ns.is_some() {
             let end = plan.clock(done - 1).end;
             self.anchor = RateAnchor {
@@ -627,29 +702,41 @@ impl TrackClock {
         self.external = Some(ExternalBeats::new(source));
     }
 
-    /// A beat of the external source: its image number when the source gives one, its rank
-    /// among the beats otherwise. The first beat after an anchor is the one the next step is
-    /// due at; the steps due at a later beat follow from its distance to that one and the
-    /// source's rate, exactly. A source whose image number goes back (a source restarted,
-    /// a number that wrapped) starts again from that beat: the next step is due at it.
+    /// A beat of the external source: the images its number says passed since the beat before when
+    /// the source gives numbers, the beat after that one otherwise; a source may number some of
+    /// its beats only, a beat without a number standing at the number after the last. The first
+    /// beat after an anchor is the one the next step is due at; the steps due at a later beat
+    /// follow from its distance to that one and the source's rate, exactly. A source whose image
+    /// number goes back (a source restarted, a number that wrapped) starts again from that beat:
+    /// the next step is due at it, and the steps due before it and not begun yet stay due.
     ///
     /// Recorded only: a caller settles the burst by `settle_beats` after its last beat, which
     /// computes once what it reached. A read made before computes the value itself and keeps
     /// nothing: right, but computed again at each read.
     pub fn external_beat(&mut self, image: Option<u64>) {
+        let (anchor, next) = (self.anchor, self.next);
         let Some(beats) = &mut self.external else {
             return;
         };
-        let index = image.unwrap_or(beats.seen);
-        if beats.origin.is_none() || index < beats.last {
-            // The start of the origin's step, computed only when the origin moves.
+        let expected = beats.number.map(|number| number.saturating_add(1));
+        let (passed, went_back) = match (image, beats.number) {
+            (Some(image), Some(number)) if image >= number => (image - number, false),
+            (Some(_), Some(_)) => (1, true),
+            // No number to compare: the beat after the last.
+            _ => (1, false),
+        };
+        // The start of the next step, computed only where the origin may move. Steps due before a
+        // source went back stay due: its origin moves only when none waits.
+        let start = (beats.origin.is_none() || went_back).then(|| tick_start(anchor, next));
+        let moved = start.filter(|&start| !beats.reach(start));
+        beats.last = beats.last.saturating_add(passed);
+        beats.number = image.or(expected);
+        if let Some(sim) = moved {
             beats.origin = Some(BeatOrigin {
-                sim: tick_start(self.anchor, self.next),
-                beat: index,
+                sim,
+                beat: beats.last,
             });
         }
-        beats.seen = beats.seen.saturating_add(1);
-        beats.last = index;
         beats.unsettled = true;
     }
 }
@@ -801,6 +888,135 @@ mod tests {
             SimClock::of_tick(clock.anchor(), TickIndex(4)).start,
             SimInstant(start + 8_333_333)
         );
+    }
+
+    /// A variable step planned whose lot plays no step, outside a pause: the real time it was to
+    /// cover is the next step's, never lost; a new anchor set meanwhile is kept.
+    #[test]
+    fn a_variable_step_not_played_keeps_its_time() {
+        let rate = Rate::whole(120);
+        let mut clock = TrackClock::new(
+            rate,
+            StepMode::Variable,
+            settings(ClockMode::Realtime, rate),
+            Nanos(0),
+        );
+        let given_up = clock.plan_lot(Nanos(5_000_000), 0);
+        clock.complete_lot(&given_up, 0);
+        let plan = clock.plan_lot(Nanos(9_000_000), 0);
+        assert_eq!(plan.variable_ns, Some(9_000_000));
+        // Anchored again while the lot is out, as at a resume: what it covered is not given back.
+        clock.re_anchor(Nanos(20_000_000));
+        clock.complete_lot(&plan, 0);
+        let plan = clock.plan_lot(Nanos(23_000_000), 0);
+        assert_eq!(plan.variable_ns, Some(3_000_000));
+    }
+
+    /// The output held the steps due until the lag passed the limit, and gave a place back just
+    /// before the lot is planned: the output is the cause all the same. Held then let go in time,
+    /// a later lag is the simulation's.
+    #[test]
+    fn a_place_given_back_late_leaves_the_cause_to_the_output() {
+        let rate = Rate::whole(120);
+        let clock = TrackClock::new(
+            rate,
+            StepMode::Fixed,
+            settings(ClockMode::Realtime, rate),
+            Nanos(0),
+        );
+        let full = clock.limits().max_pending_ticks;
+        let cause = |clock: &mut TrackClock, now: u64| {
+            let dropped = clock.plan_lot(Nanos(now), 0).dropped;
+            dropped.map(|dropped| dropped.cause)
+        };
+        let mut pending = clock;
+        assert_eq!(pending.plan_lot(Nanos(0), full).ticks, 0);
+        assert_eq!(
+            cause(&mut pending, NS_PER_SECOND),
+            Some(DropCause::OutputLate)
+        );
+        let mut without_slot = clock;
+        without_slot.hold_by_output();
+        assert_eq!(
+            cause(&mut without_slot, NS_PER_SECOND),
+            Some(DropCause::OutputLate)
+        );
+        let mut let_go = clock;
+        assert_eq!(let_go.plan_lot(Nanos(0), full).ticks, 0);
+        let plan = let_go.plan_lot(Nanos(0), 0);
+        let_go.complete_lot(&plan, plan.ticks);
+        assert_eq!(
+            cause(&mut let_go, NS_PER_SECOND),
+            Some(DropCause::SimulationLate)
+        );
+    }
+
+    /// A source that numbers some of its beats only: each beat counts once, and the images its
+    /// numbers say passed are counted, whichever beats carry them.
+    #[test]
+    fn beats_numbered_now_and_then_count_once() {
+        let rate = Rate::whole(120);
+        let mut clock = external_clock(rate);
+        clock.set_external_source(rate);
+        let images = [
+            (None, 1),
+            (None, 1),
+            (Some(1_001), 1),
+            (None, 1),
+            (None, 1),
+            (Some(1_004), 1),
+            // Two images missed, said by the number.
+            (Some(1_007), 3),
+            (None, 1),
+            (Some(1_008), 0),
+        ];
+        for (at, (image, due)) in images.into_iter().enumerate() {
+            clock.external_beat(image);
+            let plan = clock.plan_lot(Nanos(0), 0);
+            assert_eq!(plan.ticks, due, "beat {at}, {image:?}");
+            assert_eq!(plan.dropped, None, "beat {at}, {image:?}");
+            clock.complete_lot(&plan, plan.ticks);
+        }
+    }
+
+    /// A source whose number goes back while steps wait: the steps due stay due, and the beat
+    /// that went back makes one more.
+    #[test]
+    fn a_source_that_goes_back_loses_no_step_due() {
+        let rate = Rate::whole(120);
+        let mut clock = external_clock(rate);
+        clock.set_external_source(rate);
+        for image in [1_000, 1_001, 1_002, 5] {
+            clock.external_beat(Some(image));
+        }
+        let plan = clock.plan_lot(Nanos(0), 0);
+        assert_eq!((plan.ticks, plan.dropped), (4, None));
+    }
+
+    /// The time dropped under a source whose beats are no whole count of nanoseconds apart: the
+    /// sum of the drops is the time of the source, without a nanosecond more at each.
+    #[test]
+    fn the_time_dropped_under_a_source_never_drifts() {
+        const DROPS: u64 = 1_000;
+        let rate = Rate::whole(120);
+        // A third of a nanosecond over at each beat.
+        let source = Rate::whole(60);
+        let mut clock = external_clock(rate);
+        clock.set_external_source(source);
+        let past = u64::from(clock.limits().max_backlog_ticks);
+        clock.external_beat(None);
+        for _ in 0..DROPS {
+            for _ in 0..past {
+                clock.external_beat(None);
+            }
+            let plan = clock.plan_lot(Nanos(0), 0);
+            // The lot refused: the next step stays the first, and each drop starts at its start.
+            assert!(plan.dropped.is_some());
+        }
+        // The time of the source, rounded up once.
+        let parts = u128::from(DROPS * past) * u128::from(NS_PER_SECOND);
+        let exact = parts.div_ceil(u128::from(source.num()));
+        assert_eq!(u128::from(clock.dropped().real_ns), exact);
     }
 
     #[test]

@@ -351,9 +351,10 @@ impl SlotChannels {
         Some(kept)
     }
 
-    /// The last lane of the blocks of `channel` in the step under way, to write by hand: opened
-    /// the first time in a step, the next lane of the family emptied, or made past its highest
-    /// mark; `None` for a channel of another type.
+    /// The lane of the blocks of `channel` written by hand in the step under way: opened the first
+    /// time in a step, the next lane of the family emptied, or made past its highest mark; `None`
+    /// for a channel of another type. A lane of its own: a step may write the same channel by hand
+    /// and by its writers (`ChannelOut`), whose blocks keep their order and their lanes.
     pub fn lane_mut<T: Copy + Send + 'static>(
         &mut self,
         channel: PublishChannel<T>,
@@ -547,6 +548,41 @@ mod tests {
         slot.restart();
         assert!(values_of(slot.lane(bones)).is_empty());
         assert_eq!(registry.len(), 2);
+    }
+
+    /// A step that writes a channel by its writers and by hand: what is written by hand goes in a
+    /// lane of its own, never in the lane of a writer, each kept at the place it was opened at;
+    /// the same in the steps after, and in a slot taken again.
+    #[test]
+    fn a_lane_by_hand_is_never_a_lane_of_a_writer() {
+        let bones = crate::test_support::test_channel("test.frame.channel_by_hand");
+        let mut slot = SlotChannels::new(2);
+        let by_writer = |slot: &mut SlotChannels, value: u32| {
+            let mut case = FrameBuffer::new(bones.account, 1);
+            case.push(value);
+            if let Some(lanes) = slot.lanes_mut(bones) {
+                lanes.blocks.exchange(&mut case);
+            }
+        };
+        let by_hand = |slot: &mut SlotChannels, value: u32| {
+            if let Some(lane) = slot.lane_mut(bones) {
+                lane.push(value);
+            }
+        };
+        for _ in 0..2 {
+            by_writer(&mut slot, 1);
+            by_hand(&mut slot, 2);
+            by_writer(&mut slot, 3);
+            by_hand(&mut slot, 4);
+            slot.close_step();
+            by_writer(&mut slot, 5);
+            by_writer(&mut slot, 6);
+            by_hand(&mut slot, 7);
+            slot.close_step();
+            assert_eq!(values_of(slot.of_step(bones, 0)), [1, 2, 4, 3]);
+            assert_eq!(values_of(slot.of_step(bones, 1)), [5, 6, 7]);
+            slot.restart();
+        }
     }
 
     /// Lanes taken leave the slot empty families of the same type, their index saying the steps

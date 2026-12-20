@@ -30,7 +30,12 @@ const SLOT_STEPS: usize = 8;
 /// A slot of the steps `first ..` whose display sets published `steps[i]` at step
 /// `first + i`.
 fn slot_of(first: u64, steps: &[Vec<TransformRecord>]) -> FrameSlot {
-    let mut slot = FrameSlot::new(TrackId::MAIN, SLOT_STEPS);
+    slot_holding(SLOT_STEPS, first, steps)
+}
+
+/// A slot as `slot_of` makes it, of a track whose `frame.pipeline.max_pending_ticks` is `most`.
+fn slot_holding(most: usize, first: u64, steps: &[Vec<TransformRecord>]) -> FrameSlot {
+    let mut slot = FrameSlot::new(TrackId::MAIN, most);
     slot.restart(TickIndex(first));
     let mut case = FrameBuffer::new(account(), 0);
     for (at, records) in steps.iter().enumerate() {
@@ -135,6 +140,71 @@ fn by_instance(out: &[InterpolatedTransform], entities: usize) -> Vec<[f64; 3]> 
         seen[transform.instance as usize] = transform.position.to_array();
     }
     seen
+}
+
+/// Steps published while no image is sampled (a stage hidden): what is queued stays within a
+/// bound, whatever time passes, and the image sampled after shows the truth of the last step.
+#[test]
+fn steps_without_an_image_never_pile_up() {
+    const STEPS: usize = 20_000;
+    const ENTITIES: usize = 2;
+    let mut draw = Draws::new(0x16);
+    let truth = Truth::drawn(&mut draw, STEPS, ENTITIES);
+    let mut interpolation = CpuInterpolation::new(TrackId::MAIN, account(), ENTITIES, SLOT_STEPS);
+    let mut late = 0;
+    for first in (0..STEPS).step_by(SLOT_STEPS) {
+        let last = (first + SLOT_STEPS).min(STEPS);
+        let steps: Vec<_> = (first..last).map(|k| truth.published(k)).collect();
+        let slot = slot_of(first as u64, &steps);
+        let allocated = allocations_of!(|| interpolation.apply(&slot));
+        if first > STEPS / 2 {
+            late += allocated;
+        }
+    }
+    assert_eq!(late, 0, "no room more once bounded");
+    let mut out = FrameBuffer::new(account(), ENTITIES);
+    let end = DisplayInstant {
+        tau: SimInstant(STEPS as u64 * STEP),
+        fraction: 0.0,
+    };
+    interpolation.sample(end, InterpolationMode::Interpolate, &mut out);
+    for (entity, position) in by_instance(&out, ENTITIES).iter().enumerate() {
+        assert_eq!(*position, truth.at(entity, end.tau.0, STEPS));
+    }
+}
+
+/// Without an image, the steps queued stay within the `frame.pipeline.max_pending_ticks` of the
+/// track, not the highest the setting allows; the setting changed in play, lowered then raised,
+/// moves the bound with the first slot that says it, and the images after are exact.
+#[test]
+fn the_queue_without_an_image_follows_the_steps_pending_in_force() {
+    const ENTITIES: usize = 2;
+    const STEPS: usize = 96;
+    let mut draw = Draws::new(0x17);
+    let truth = Truth::drawn(&mut draw, STEPS, ENTITIES);
+    let mut interpolation = CpuInterpolation::new(TrackId::MAIN, account(), ENTITIES, SLOT_STEPS);
+    let mut first = 0;
+    for most in [SLOT_STEPS, 2, SLOT_STEPS + 4] {
+        for _ in 0..STEPS / 3 {
+            let steps = [truth.published(first)];
+            interpolation.apply(&slot_holding(most, first as u64, &steps));
+            first += 1;
+        }
+        // From the start of the step last applied to the end of the newest queued.
+        let kept = interpolation.kept().map(|(from, to)| to.0 - from.0);
+        assert_eq!(kept, Some((most as u64 + 1) * STEP), "{most} steps pending");
+    }
+    // The oldest instant an image may still ask is exact.
+    let tau = (first - SLOT_STEPS - 4) as u64 * STEP;
+    let mut out = FrameBuffer::new(account(), ENTITIES);
+    let at = DisplayInstant {
+        tau: SimInstant(tau),
+        fraction: 0.0,
+    };
+    interpolation.sample(at, InterpolationMode::Interpolate, &mut out);
+    for (entity, position) in by_instance(&out, ENTITIES).iter().enumerate() {
+        assert_eq!(*position, truth.at(entity, tau, first));
+    }
 }
 
 #[test]

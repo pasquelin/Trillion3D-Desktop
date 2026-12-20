@@ -9,17 +9,17 @@
 //! Cost: nothing without a group under a control (an empty list, an empty field per track). A
 //! hold lives in a list whose room is reserved when a track is added: no allocation in a cycle.
 
-use t3dd_base::{ErrorCode, NS_PER_MS, Nanos, TickIndex, TrackId};
+use t3dd_base::{NS_PER_MS, Nanos, TickIndex, TrackId};
 use t3dd_collections::InlineVec;
 use t3dd_command::{CommandError, HeldCall, InvocationId};
 use t3dd_tasks::RunInput;
 
-use super::{FrameConductor, entry_in, next_track};
+use super::{FrameConductor, LotKind, entry_in, next_track};
 use crate::clock::{ClockMode, Due};
 use crate::commands::{
-    ControlAsk, ControlEnd, ControlFailure, ControlFinish, ControlOrder, HoldWord,
-    LOOP_HELD_PLACES, MemberFact, MemberFacts, MemberSteps, TrackHold, Waited, control_errors,
-    stepped,
+    ControlAsk, ControlEnd, ControlFailure, ControlFinish, ControlOrder, Fault, HoldWord,
+    LOOP_HELD_PLACES, MemberFact, MemberFacts, MemberSteps, TrackControl, TrackHold, Waited,
+    control_errors, stepped,
 };
 use crate::conductor::TrackLot;
 use crate::track::{
@@ -39,7 +39,7 @@ pub(super) struct MemberHold {
     /// Paused by a fault of one of its lots, and not played since (point 155 (a)).
     pub(super) faulted: bool,
     /// The code of that fault; none for a lot ended inside a step without one.
-    pub(super) fault: Option<ErrorCode>,
+    pub(super) fault: Option<Fault>,
     /// Its next lot of service runs the check of its group (node S0, point 153).
     pub(super) checks: bool,
     /// The steps its group plays are those of a `frame.idle.check` (`frame.md` amendment 66
@@ -48,6 +48,16 @@ pub(super) struct MemberHold {
     /// The ends of the calls it received that the hold posted: moved into its cell when its lot
     /// of no step leaves (point 156 (c)).
     pub(super) finishes: InlineVec<ControlFinish, LOOP_HELD_PLACES>,
+}
+
+impl MemberHold {
+    /// The ends a hold posted, in their order, moved into the cell `control` of the track, for the
+    /// lot that leaves to give back.
+    pub(super) fn hand_ends(&mut self, control: &mut TrackControl) {
+        while let Some(finish) = self.finishes.remove(0) {
+            control.post(finish);
+        }
+    }
 }
 
 /// A call whose answer a hold keeps: the track that received it, its receipt, what it asked,
@@ -94,7 +104,7 @@ enum HoldKind {
     Failing {
         track: TrackId,
         tick: TickIndex,
-        fault: Option<ErrorCode>,
+        fault: Option<Fault>,
     },
 }
 
@@ -144,6 +154,16 @@ impl FrameConductor {
         }
     }
 
+    /// A lot of `track`, held, that played steps came back: the hold that counts it advanced. A
+    /// lot that plays none says nothing of a hold that waits.
+    pub(super) fn hold_advanced(&mut self, track: TrackId) {
+        if let Some(place) = self.hold_of(track)
+            && let Some(hold) = self.holds.get_mut(place)
+        {
+            hold.quiet_since = None;
+        }
+    }
+
     /// A lot of `track`, of a group or counted by a hold, came back at `now`: a fault noted and
     /// the hold made to fail, the track paused at the step its hold stops it at, the order the
     /// lot carried judged, and the hold moved on.
@@ -151,7 +171,7 @@ impl FrameConductor {
         &mut self,
         track: TrackId,
         order: Option<ControlOrder>,
-        (failed, fault): (bool, Option<ErrorCode>),
+        (failed, fault): (bool, Option<Fault>),
         now: Nanos,
     ) {
         let Some((state, next)) = self
@@ -163,12 +183,6 @@ impl FrameConductor {
         };
         let paused = matches!(state, TrackState::Paused { .. });
         let mut reached = false;
-        // A lot of a held track came back: the hold advanced.
-        if let Some(place) = self.hold_of(track)
-            && let Some(hold) = self.holds.get_mut(place)
-        {
-            hold.quiet_since = None;
-        }
         if let Some(member) = self.member(track) {
             if failed {
                 member.faulted = true;
@@ -196,6 +210,30 @@ impl FrameConductor {
         }
         if let Some(place) = self.hold_of(track) {
             self.advance(place, now);
+        }
+    }
+
+    /// A lot of service of `track` came back at `now` with the order a call left at its node S6, or
+    /// failed, or left the track paused, its graph of steps refused, without the check of its
+    /// group: judged as a lot of steps, for a track of a group or counted by a hold. Any other says
+    /// nothing to a hold: it plays no step, and a hold stops and plays its track while it is out
+    /// (`step_flight_end`).
+    pub(super) fn group_service_back(
+        &mut self,
+        track: TrackId,
+        order: Option<ControlOrder>,
+        (failed, fault): (bool, Option<Fault>),
+        now: Nanos,
+    ) {
+        let grouped = self
+            .tracks
+            .get(track)
+            .is_some_and(|sim| sim.group().is_some());
+        let counted = self
+            .member(track)
+            .is_some_and(|member| member.held || member.stop.is_some());
+        if grouped || counted {
+            self.group_lot_back(track, order, (failed, fault), now);
         }
     }
 
@@ -359,18 +397,25 @@ impl FrameConductor {
     }
 
     /// What `track`, counted by a hold, waits for when it is what will not come, none otherwise:
-    /// at home, no lot in flight, and either paused (it waits for the others) or waiting for an image no stage will
-    /// draw, a beat with no source, or a place of its ring no image will free. A
-    /// wait for the hour of a step never stalls: the clock brings it, at any time scale.
+    /// paused, it waits for the others; its slot of steps empty, whatever lot of service tries to
+    /// fill it; or an image no stage will draw, a beat with no source, or a place of its ring no
+    /// image will free. Only a lot of steps in flight moves it: one that plays none (its service,
+    /// its settings, its calls) changes nothing to what it waits for. A wait for the hour of a step
+    /// never stalls: the clock brings it, at any time scale.
     fn waits_on(&self, track: TrackId) -> Option<Waited> {
         let (Some(entry), Some(sim)) = (self.entry(track), self.tracks.get(track)) else {
             return None;
         };
-        if entry.flight.is_some() {
+        let steps_out = entry
+            .flight
+            .as_ref()
+            .is_some_and(|flight| flight.plan.ticks > 0);
+        if steps_out {
             return None;
         }
         match sim.state {
             TrackState::Paused { .. } => Some(Waited::Paused),
+            _ if entry.step_retired => Some(Waited::Graph),
             TrackState::Asleep { .. } => None,
             TrackState::Awake if entry.blocked != super::Blocked::No => {
                 (self.held_stages == 0).then_some(Waited::Place)
@@ -534,7 +579,7 @@ impl FrameConductor {
         track: TrackId,
         lent: GroupLent,
         verdict: Option<Result<(), FrameError>>,
-        (failed, fault): (bool, Option<ErrorCode>),
+        (failed, fault): (bool, Option<Fault>),
         now: Nanos,
     ) {
         self.give_group_back(track, lent, false);
@@ -611,6 +656,20 @@ impl FrameConductor {
         }
         let all = steps.len() == members.len();
         let stall = order.stall_after_ms;
+        // A track whose graph of steps the scheduler refuses cannot play: nor can its group.
+        if order.ask != ControlAsk::Pause
+            && let Some(refused) = members.iter().find_map(|member| {
+                let code = self.entry(*member)?.step_refusal()?;
+                Some((*member, self.next_of(*member), Some(Fault::Graph(code))))
+            })
+        {
+            if let Some(receipt) = receipt {
+                let facts = self.member_facts(&members, &[]);
+                let end = lot_failed(&receipt, refused, facts, refused.1);
+                self.post_end(&receipt, end);
+            }
+            return;
+        }
         match order.ask {
             ControlAsk::Pause if all => {
                 let paused_at = self.paused_at(track).unwrap_or(TickIndex(0));
@@ -730,7 +789,7 @@ impl FrameConductor {
                 }
                 for kept in hold.receipts.iter() {
                     let next = self.first_unplanned(kept.track, now);
-                    let end = steps_end(kept, from, next, true, hold.realigned_from);
+                    let end = steps_end(kept, from, next, hold.realigned_from);
                     self.post_end(kept, end);
                 }
                 let resumed_at = self.next_of(track);
@@ -848,7 +907,7 @@ impl FrameConductor {
                     for receipt in hold.receipts.iter() {
                         let end = match receipt.ask {
                             ControlAsk::Step { .. } | ControlAsk::IdleCheck { .. } => {
-                                steps_end(receipt, receipt.from, at, true, MemberSteps::default())
+                                steps_end(receipt, receipt.from, at, hold.realigned_from)
                             }
                             _ => ControlEnd::Paused {
                                 paused_at: at,
@@ -865,7 +924,7 @@ impl FrameConductor {
             HoldKind::Stepping { from, until } if all_at(self, Some(until)) => {
                 let hold = self.end_hold(place);
                 for receipt in hold.receipts.iter() {
-                    let end = steps_end(receipt, from, until, false, hold.realigned_from);
+                    let end = steps_end(receipt, from, until, hold.realigned_from);
                     self.post_end(receipt, end);
                 }
             }
@@ -955,7 +1014,7 @@ impl FrameConductor {
     fn fail_hold(
         &mut self,
         place: usize,
-        (track, tick, fault): (TrackId, TickIndex, Option<ErrorCode>),
+        (track, tick, fault): (TrackId, TickIndex, Option<Fault>),
         now: Nanos,
     ) {
         let Some(hold) = self.holds.get_mut(place) else {
@@ -1022,6 +1081,7 @@ impl FrameConductor {
                 }
                 if let Some(held) = self.member(member) {
                     held.held = false;
+                    held.idle_check = false;
                 }
                 self.stop_member(member, None, now);
             }
@@ -1062,22 +1122,14 @@ impl FrameConductor {
     }
 
     /// `track`, counted by a hold, stops at `at`, or at its first step not planned (`None`): a
-    /// lot in flight finishes, never cut; a track at home pauses there or plays up to it; a
-    /// track paused before `at` plays again up to it, a fault included.
+    /// lot of steps in flight finishes, never cut; a track without one, a lot of service out or
+    /// not, pauses there or plays up to it; a track paused before `at` plays again up to it, a
+    /// fault included, a lot of no step out or not.
     fn stop_member(&mut self, track: TrackId, at: Option<TickIndex>, now: Nanos) {
-        let flight = entry_in(&mut self.entries, track)
-            .and_then(|entry| entry.flight.as_ref().map(|flight| flight.plan.end()));
+        let flight = self.step_flight_end(track);
         let Some(state) = self.tracks.get(track).map(|sim| sim.state) else {
             return;
         };
-        if let Some(end) = flight {
-            if !matches!(state, TrackState::Paused { .. })
-                && let Some(held) = self.member(track)
-            {
-                held.stop = Some(at.unwrap_or(end));
-            }
-            return;
-        }
         if let TrackState::Paused { at: paused } = state {
             if let Some(at) = at
                 && paused < at
@@ -1090,22 +1142,45 @@ impl FrameConductor {
             }
             return;
         }
+        if let Some(end) = flight {
+            if let Some(held) = self.member(track) {
+                held.stop = Some(at.unwrap_or(end));
+            }
+            return;
+        }
         let next = self.first_unplanned(track, now);
         let stop = at.unwrap_or(next);
-        if next >= stop {
+        let reached = next >= stop;
+        if let Some(held) = self.member(track) {
+            // Reached, no stop is left: the track, played again, would pause there by itself.
+            held.stop = (!reached).then_some(stop);
+        }
+        if reached {
             self.set_paused(track, true, now);
-        } else if let Some(held) = self.member(track) {
-            held.stop = Some(stop);
         }
     }
 
-    /// The first step `track` has not planned: the end of the plan of a lot in flight; else its
-    /// next step, an asleep track woken first, its slept steps counted (point 151).
+    /// The steps of a `frame.step` that `track` played alone end as it enters a group: at its first
+    /// step not planned, where it pauses, the call answered. Nothing for a track without any.
+    pub(super) fn end_alone_steps(&mut self, track: TrackId, now: Nanos) {
+        let at = self.planned_end(track);
+        let Some(ended) = entry_in(&mut self.entries, track).and_then(|entry| entry.hold.take())
+        else {
+            return;
+        };
+        self.alone_holds = self.alone_holds.saturating_sub(1);
+        self.steps_end(track, Some(at));
+        if let Some(finish) = ended.end(at, at < ended.until) {
+            self.post_finish(track, finish);
+        }
+        self.stop_member(track, None, now);
+    }
+
+    /// The first step `track` has not planned: the end of the plan of a lot of steps in flight;
+    /// else its next step, an asleep track woken first, its slept steps counted (point 151): a
+    /// lot of service may be out, never one of steps, while it sleeps.
     fn first_unplanned(&mut self, track: TrackId, now: Nanos) -> TickIndex {
-        let in_flight =
-            entry_in(&mut self.entries, track).is_some_and(|entry| entry.flight.is_some());
-        if !in_flight
-            && let Some(sim) = self.tracks.get_mut(track)
+        if let Some(sim) = self.tracks.get_mut(track)
             && matches!(sim.state, TrackState::Asleep { .. })
         {
             self.rest.wake(sim, now);
@@ -1286,12 +1361,18 @@ impl FrameConductor {
             })
     }
 
-    /// The first step `track` has not planned, read without waking it: the end of its lot in
-    /// flight, or the step it is paused at, or its next step.
-    fn planned_end(&mut self, track: TrackId) -> TickIndex {
-        entry_in(&mut self.entries, track)
-            .and_then(|entry| entry.flight.as_ref().map(|flight| flight.plan.end()))
+    /// The first step `track` has not planned, read without waking it: the end of its lot of
+    /// steps in flight, or the step it is paused at, or its next step.
+    fn planned_end(&self, track: TrackId) -> TickIndex {
+        self.step_flight_end(track)
             .unwrap_or_else(|| self.next_of(track))
+    }
+
+    /// The end of the plan of the lot of steps of `track` in flight; none for a lot of service,
+    /// which plans no step: the track pauses, plays again or wakes while it is out.
+    fn step_flight_end(&self, track: TrackId) -> Option<TickIndex> {
+        let flight = self.entry(track)?.flight.as_ref()?;
+        (flight.kind == LotKind::Step).then(|| flight.plan.end())
     }
 
     /// The steps of a control `track` played end at its first step not planned
@@ -1317,20 +1398,22 @@ impl FrameConductor {
 
 /// The end of the steps `receipt` asked, played from `from` up to `next`: those of a
 /// `frame.idle.check` say the steps checked, its notes added by node 1 from the cell of the
-/// track that received it; those of a `frame.step`, the steps played.
+/// track that received it; those of a `frame.step`, the steps played. Cut short when fewer than
+/// asked: a pause or a resume that comes once the last step is planned cuts none.
 fn steps_end(
     receipt: &Receipt,
     from: TickIndex,
     next: TickIndex,
-    cut_short: bool,
     realigned_from: MemberSteps,
 ) -> ControlEnd {
+    let played = next.0.saturating_sub(from.0);
     match receipt.ask {
-        ControlAsk::IdleCheck { .. } => ControlEnd::IdleChecked {
-            ticks_played: next.0.saturating_sub(from.0),
-            cut_short,
+        ControlAsk::IdleCheck { ticks } => ControlEnd::IdleChecked {
+            ticks_played: played,
+            cut_short: played < ticks,
         },
-        _ => stepped(from, next, cut_short, realigned_from),
+        ControlAsk::Step { steps } => stepped(from, next, played < steps, realigned_from),
+        ControlAsk::Pause | ControlAsk::Resume => stepped(from, next, false, realigned_from),
     }
 }
 
@@ -1351,7 +1434,7 @@ fn steps_of(receipt: &Receipt, next: TickIndex) -> Option<u64> {
 /// group as `members` says it, the steps it played counted up to `next`.
 fn lot_failed(
     receipt: &Receipt,
-    (track, tick, fault): (TrackId, TickIndex, Option<ErrorCode>),
+    (track, tick, fault): (TrackId, TickIndex, Option<Fault>),
     members: MemberFacts,
     next: TickIndex,
 ) -> ControlEnd {

@@ -11,9 +11,12 @@ use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_until};
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
+use t3dd_frame::clock::{ClockMode, DropCause, StepMode};
 use t3dd_frame::conductor::{
-    ConductorDrive, FrameSettings, LockstepPhase, MAIN_OUTPUT, TrackClockSettings, codes,
+    ConductorDrive, FrameSettings, LockstepPhase, MAIN_OUTPUT, TrackClockSettings, TrackGraphs,
+    codes,
 };
+use t3dd_frame::service::ServiceGraph;
 use t3dd_frame::track::TrackState;
 use t3dd_settings::PublishTarget;
 use t3dd_tasks::{
@@ -26,7 +29,8 @@ use crate::l2_common::settings::TrialSettings;
 use crate::l2_common::source::lockstep;
 use crate::l2_common::{
     ImageProbe, MS, Probe, Rig, STEP_120, ServiceScript, config, graph_of, idle_service,
-    images_made, main_service, overlap, settle_but_held, wait_for, within,
+    images_made, main_graph, main_service, overlap, settle_but_held, spec, step_graph, wait_for,
+    within, world,
 };
 
 #[test]
@@ -1345,7 +1349,7 @@ fn refused_image_is_tried_again(
 }
 
 /// The period of an image given to the scheduler falls back on the shortest step of the tracks
-/// when no stage has a cadence and the main track is gone: an image of a master in lockstep,
+/// when no stage has a cadence and no track is the main one: an image of a master in lockstep,
 /// refused by a full queue, still has a deadline to be tried again by.
 #[test]
 fn in_lockstep_a_refused_image_of_a_master_without_cadence_gives_a_deadline() {
@@ -1354,12 +1358,24 @@ fn in_lockstep_a_refused_image_of_a_master_without_cadence_gives_a_deadline() {
         let settings = lockstep(1);
         let mut rig = Rig::with(&config, &settings, ConductorDrive::Owned);
         let probe = Arc::new(Probe::default());
-        let service = idle_service(&rig.scheduler);
-        let main = rig.add_track("l2.gone", Rate::whole(120), false, &probe, service);
-        let service = idle_service(&rig.scheduler);
-        let track = rig.add_track("l2.left", Rate::whole(120), false, &probe, service);
-        // The main track leaves the table: no step of a main track to fall back on.
-        assert!(rig.conductor.tracks_mut().remove(main).is_some());
+        // Its graph of service is not the main one: no step of a main track to fall back on.
+        let graphs = TrackGraphs {
+            step: step_graph(&rig.scheduler, &probe),
+            service: ServiceGraph {
+                main: false,
+                ..main_graph(idle_service(&rig.scheduler))
+            },
+            more: Vec::new(),
+        };
+        let spec = spec("l2.no_main", Rate::whole(120), StepMode::Fixed, false);
+        let track = match rig
+            .conductor
+            .add_track(&rig.scheduler, spec, world(), graphs)
+        {
+            Ok(track) => track,
+            Err(error) => panic!("the track is added: {error}"),
+        };
+        assert_eq!(rig.conductor.main_track(), None);
         let start = rig.conductor.time();
         let (images, mut master) = rig.image_stage(60, start);
         master.rateless = true;
@@ -1477,6 +1493,54 @@ fn the_period_follows_a_new_main_track() {
         rig.settle(start);
         assert!(probe.count_of(first) >= 1, "a lot back");
         assert_eq!(period(&rig), Some(step_of(&rig, second)));
+    });
+}
+
+/// A stage holds every slot of a track until its lag passes `frame.sim.max_backlog_ticks`, and
+/// gives one back just before the lag is dropped: the output is the cause said, never the
+/// simulation. In real time the master leaves the steps a slot: the slots are all held as the
+/// track leaves lockstep. Fault caught: a lot held for want of a slot not told to the clock.
+#[test]
+fn a_slot_given_back_just_before_the_drop_leaves_the_cause_to_the_output() {
+    within(|| {
+        let mut rig = Rig::new(2, &lockstep(1));
+        let probe = Arc::new(Probe::default());
+        let service = idle_service(&rig.scheduler);
+        let main = rig.add_track("l2.slot_late", Rate::whole(120), false, &probe, service);
+        let start = rig.conductor.time();
+        // A second stage that shows every step, stopped: every slot the master read waits for it.
+        let _ = rig.add_image_stage(MAIN_OUTPUT, 60, start);
+        let (_, mut recording) = rig.image_stage(120, start);
+        recording.every_step = true;
+        let stalled = Arc::clone(&recording.stalled);
+        stalled.store(true, Ordering::Release);
+        rig.add_stage(name_key("recording"), recording);
+        let now = rig.fill_ring(main, start, 4);
+        rig.sim_mut(main).clock.set_mode(ClockMode::Realtime, now);
+        rig.settle(now);
+        let takes = |rig: &Rig| {
+            let next = rig.track_clock(main).next_tick();
+            let ring = rig.conductor.ring(main);
+            ring.is_some_and(|ring| ring.can_take_for_steps(next))
+        };
+        assert!(!takes(&rig), "every slot held");
+        assert_eq!(rig.conductor.status().holds.pending_blocked, 0);
+        assert!(rig.conductor.status().holds.slot_blocked > 0);
+        // The stage draws again; its image comes back after the cycle, its slots with it.
+        stalled.store(false, Ordering::Release);
+        rig.cycle_then_back(now);
+        assert!(!takes(&rig), "no slot back before the next cycle");
+        assert_eq!(rig.track_clock(main).dropped().events, 0);
+        // A second later, past the backlog: the slots come back and the lot leaves.
+        let late = now.saturating_add(NanoDuration(t3dd_base::NS_PER_SECOND));
+        rig.cycle_then_back(late);
+        rig.cycle(late);
+        assert_eq!(rig.track_clock(main).dropped().events, 1);
+        let dropped = rig.home_lot(main).plan.dropped;
+        assert_eq!(
+            dropped.map(|dropped| dropped.cause),
+            Some(DropCause::OutputLate)
+        );
     });
 }
 
