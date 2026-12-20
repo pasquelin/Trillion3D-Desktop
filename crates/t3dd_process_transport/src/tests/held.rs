@@ -106,7 +106,7 @@ fn a_launcher_stopped_by_a_signal_ends_its_tree() -> Outcome {
     if launched_as_launcher()? {
         return Ok(());
     }
-    for signal in [Signal::INT, Signal::TERM, Signal::HUP] {
+    for signal in [Signal::INT, Signal::TERM, Signal::HUP, Signal::QUIT] {
         // One this test runs with ignored stays ignored by its launcher, which then never ends.
         if t3dd_unix_signal_disposition::is_ignored(signal.as_raw())? {
             continue;

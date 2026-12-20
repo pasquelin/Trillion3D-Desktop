@@ -23,8 +23,9 @@
 //! (`TreeHeld::launch_held`): a timed build of the tooling.
 //!
 //! Without an option, only the wait without reaping (`wait_for_end_unreaped`, under Unix) and the
-//! search of a program in the path (`programs_on_path`, `007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md`, point 11) are built, which
-//! the tooling takes.
+//! search of a program in the path (`programs_on_path`, `007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md`,
+//! point 11) are built. The tooling takes the option `held`, whose tree waits without reaping by
+//! `TreeHeld::wait_unreaped`.
 //!
 //! A crate of the tools (`kind = "tool"`): no game links it.
 
