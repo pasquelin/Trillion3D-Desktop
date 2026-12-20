@@ -953,6 +953,52 @@ fn a_topic_named_twice_is_counted_once() -> Outcome {
     Ok(())
 }
 
+/// The refusal of a subscription says what its own check read, whatever the settings become
+/// after: never a setting read again.
+#[test]
+fn a_refused_subscription_says_what_its_check_read() -> Outcome {
+    use crate::events::SubscribeRefusal;
+    let mut values = settings();
+    values.event_max_subscriptions = 1;
+    let registry = registry_with(&values, host(true), |_| Ok(()))?;
+    let (free, full) = (
+        topic(&registry, "job.progress")?,
+        topic(&registry, "job.finished")?,
+    );
+    let asked =
+        |topics: &[crate::events::TopicId]| registry.subscribe_as(SourceId::live(9), None, topics);
+    assert!(asked(&[full]).is_ok());
+    assert_eq!(
+        asked(&[free, full]),
+        Err(SubscribeRefusal::Full {
+            topic: full,
+            max: 1
+        })
+    );
+    assert_eq!(registry.subscribers(free), 0, "refused whole");
+    Ok(())
+}
+
+/// A connection dropped by its host without its end keeps no place of a topic: the next
+/// subscription gives its own back, and those of no other.
+#[test]
+fn a_source_dropped_without_its_end_keeps_no_subscription() -> Outcome {
+    let mut values = settings();
+    values.event_max_subscriptions = 2;
+    let registry = registry_with(&values, host(true), |_| Ok(()))?;
+    let finished = topic(&registry, "job.finished")?;
+    let (mut kept, mut dropped) = (observer(2), observer(3));
+    subscribe_by_call(&registry, &mut kept, FINISHED_TOPICS)?;
+    subscribe_by_call(&registry, &mut dropped, FINISHED_TOPICS)?;
+    assert_eq!(registry.subscribers(finished), 2);
+    drop(dropped);
+    subscribe_by_call(&registry, &mut observer(4), FINISHED_TOPICS)?;
+    assert_eq!(registry.subscribers(finished), 2);
+    registry.end_source(&mut kept);
+    assert_eq!(registry.subscribers(finished), 1);
+    Ok(())
+}
+
 /// A subscription refused at a bound names the setting that refused it and its value in the
 /// details of its envelope, for the places of a topic (`event.max_subscriptions`) as for those
 /// of a connection (`event.max_source_subscriptions`): a surface says which bound to raise

@@ -3,7 +3,8 @@
 //! names, every step of the gate included, and answers that command's envelope.
 //! `command.run_batch` applies up to `command.batch_max_steps` calls at one boundary, the
 //! one of the track of its envelope, in order; a step cites the result of an earlier one by
-//! `{"$step": n, "pointer": "/p"}`. Atomic, it is all or nothing: one undo step per
+//! `{"$step": n, "pointer": "/p"}`; an object of the caller that holds the key `$step` itself is
+//! written with `$$step`, read back as `$step`. Atomic, it is all or nothing: one undo step per
 //! document touched, tied by the identity of the batch, and a failure undoes the steps
 //! already applied. Not a language: no loop, no condition, no variable.
 
@@ -34,6 +35,11 @@ pub const RUN_BATCH: &str = "command.run_batch";
 
 /// The key of a reference to the result of an earlier step.
 const STEP_KEY: &str = "$step";
+
+/// What a key written before `STEP_KEY` escapes it, once for each: `$$step` is the key `$step`
+/// of the arguments, `$$$step` the key `$$step`; the doubled dollar of the formats that read a
+/// `$` (https://docs.docker.com/reference/compose-file/interpolation/).
+const STEP_ESCAPE: char = '$';
 
 /// The key of the JSON pointer of a reference.
 const POINTER_KEY: &str = "pointer";
@@ -148,7 +154,8 @@ pub struct BatchStep {
     #[reflect(length(1..=crate::commands::NAME_ARG_MAX_BYTES))]
     pub name: String,
     /// Its arguments, a JSON object; a value `{"$step": n, "pointer": "/p"}` cites
-    /// the result of the step `n`, before this one.
+    /// the result of the step `n`, before this one; a key `$step` of the arguments
+    /// themselves is written `$$step`.
     pub args: String,
 }
 
@@ -428,17 +435,41 @@ pub(crate) fn check_batch(
     }
     let mut confirm = false;
     for (number, step) in args.steps.iter().enumerate() {
-        confirm |= check_step(registry, step, grants, args.atomic)
+        confirm |= check_step(registry, (number, step), grants, args.atomic)
             .map_err(|error| at_step(number, &error))?;
+    }
+    let held = t3dd_base::saturated_u32(args.steps.len());
+    if let Some(past) = args.returned.iter().find(|number| **number >= held) {
+        return Err(built(
+            codes::INVALID_ARGUMENTS,
+            format!("`return` asks the result of step {past}; the batch holds {held}, from 0"),
+        ));
     }
     Ok(confirm)
 }
 
-/// The check of one step: a command a batch may hold, granted to the caller, its arguments
-/// read when they cite no earlier step.
+/// The check that each step of a batch is available now on `track`, the one it applies on.
+pub(crate) fn check_steps_available(
+    registry: &Registry,
+    args: &dyn Reflect,
+    track: TrackId,
+) -> Result<(), CommandError> {
+    let args = value_as::<BatchArgs>(args).ok_or_else(crate::gate::internal)?;
+    for (number, step) in args.steps.iter().enumerate() {
+        if let Some(decl) = registry.find(&step.name).and_then(|id| registry.decl(id)) {
+            registry
+                .check_available(decl, track, crate::ids::InvocationId::NONE)
+                .map_err(|error| at_step(number, &error))?;
+        }
+    }
+    Ok(())
+}
+
+/// The check of the step `number`: a command a batch may hold, granted to the caller, its
+/// references to steps before it, its arguments read when it has none.
 fn check_step(
     registry: &Registry,
-    step: &BatchStep,
+    (number, step): (usize, &BatchStep),
     grants: Grants,
     atomic: bool,
 ) -> Result<bool, CommandError> {
@@ -484,9 +515,16 @@ fn check_step(
         return Err(not_a_step(decl.name));
     }
     let confirm = registry.admit(id, decl, grants, true)?;
-    registry.check_available(decl, TrackId::MAIN, crate::ids::InvocationId::NONE)?;
-    if !step.args.contains(STEP_KEY) {
-        crate::gate::read_args(decl, &step.args)?;
+    let mut cites = false;
+    let text = cited_args(step, &mut |cited, _pointer| {
+        cites = true;
+        if cited >= number {
+            return Err(dangling(CITED_TOO_LATE));
+        }
+        Ok(Value::Null)
+    })?;
+    if !cites {
+        crate::gate::read_args(decl, &text)?;
     }
     Ok(confirm)
 }
@@ -589,14 +627,15 @@ fn run_step(
         .find(&step.name)
         .and_then(|id| registry.decl(id))
         .ok_or_else(|| registry.unknown(&step.name))?;
-    let text = if step.args.contains(STEP_KEY) {
-        let mut value: Value = serde_json::from_str(&step.args)
-            .map_err(|error| built(codes::INVALID_ARGUMENTS, error.to_string()))?;
-        cite(&mut value, results)?;
-        Cow::Owned(value.to_string())
-    } else {
-        Cow::Borrowed(step.args.as_str())
-    };
+    let text = cited_args(step, &mut |cited, pointer| {
+        results
+            .get(cited)
+            .and_then(Option::as_ref)
+            .ok_or_else(|| dangling(CITED_TOO_LATE))?
+            .pointer(pointer)
+            .cloned()
+            .ok_or_else(|| dangling("the pointer names nothing in the result cited"))
+    })?;
     let args = crate::gate::read_args(decl, &text)?;
     let mut result = (decl
         .result
@@ -669,30 +708,67 @@ fn run_step(
     Ok((applied, value))
 }
 
-/// Replaces every reference `{"$step": n, "pointer": "/p"}` of `value` by the value it cites.
-fn cite(value: &mut Value, results: &[Option<Value>]) -> Result<(), CommandError> {
+/// The refusal of a reference to a step that gave no result before this one.
+const CITED_TOO_LATE: &str = "the step cited did not run before, or failed";
+
+/// What a reference gives, from the number of the step it cites and its JSON pointer.
+type Cited<'a> = &'a mut dyn FnMut(usize, &str) -> Result<Value, CommandError>;
+
+/// The text of the arguments of `step`, each reference replaced by what `cited` gives for it and
+/// each key that escapes `$step` read back: the text itself when it holds neither.
+fn cited_args<'s>(step: &'s BatchStep, cited: Cited<'_>) -> Result<Cow<'s, str>, CommandError> {
+    if !step.args.contains(STEP_KEY) {
+        return Ok(Cow::Borrowed(step.args.as_str()));
+    }
+    let mut value: Value = serde_json::from_str(&step.args)
+        .map_err(|error| built(codes::INVALID_ARGUMENTS, error.to_string()))?;
+    cite(&mut value, cited)?;
+    Ok(Cow::Owned(value.to_string()))
+}
+
+/// Replaces every reference `{"$step": n, "pointer": "/p"}` of `value` by what `cited` gives,
+/// never read again for a reference, and reads back every key that escapes `$step`. An object
+/// that holds `$step` and is no such reference is refused: a value of the caller escapes that key.
+fn cite(value: &mut Value, cited: Cited<'_>) -> Result<(), CommandError> {
     match value {
         Value::Object(map) if map.contains_key(STEP_KEY) => {
             let step = map
                 .get(STEP_KEY)
                 .and_then(Value::as_u64)
-                .and_then(|step| usize::try_from(step).ok())
-                .ok_or_else(|| dangling("the number of the step is not a number"))?;
-            let pointer = map.get(POINTER_KEY).and_then(Value::as_str).unwrap_or("");
-            let cited = results
-                .get(step)
-                .and_then(Option::as_ref)
-                .ok_or_else(|| dangling("the step cited did not run before, or failed"))?
-                .pointer(pointer)
-                .ok_or_else(|| dangling("the pointer names nothing in the result cited"))?
-                .clone();
-            *value = cited;
+                .and_then(|step| usize::try_from(step).ok());
+            let pointer = map.get(POINTER_KEY).map_or(Some(""), Value::as_str);
+            let others = map.len() - 1 - usize::from(map.contains_key(POINTER_KEY));
+            let (Some(step), Some(pointer), 0) = (step, pointer, others) else {
+                return Err(dangling(
+                    "a reference is `{\"$step\": number, \"pointer\": text}` alone; a key `$step` of the arguments themselves is written `$$step`",
+                ));
+            };
+            *value = cited(step, pointer)?;
             Ok(())
         }
-        Value::Object(map) => map.values_mut().try_for_each(|inner| cite(inner, results)),
-        Value::Array(items) => items.iter_mut().try_for_each(|inner| cite(inner, results)),
+        Value::Object(map) => {
+            if map.keys().any(|key| escaped_step(key).is_some()) {
+                *map = core::mem::take(map)
+                    .into_iter()
+                    .map(|(key, inner)| {
+                        let read = escaped_step(&key).map(str::to_owned);
+                        (read.unwrap_or(key), inner)
+                    })
+                    .collect();
+            }
+            map.values_mut().try_for_each(|inner| cite(inner, cited))
+        }
+        Value::Array(items) => items.iter_mut().try_for_each(|inner| cite(inner, cited)),
         _ => Ok(()),
     }
+}
+
+/// The key `key` stands for when it escapes `$step`: itself less one `$`; `None` for any other.
+fn escaped_step(key: &str) -> Option<&str> {
+    let read = key.strip_prefix(STEP_ESCAPE)?;
+    (read.trim_start_matches(STEP_ESCAPE) == STEP_KEY.trim_start_matches(STEP_ESCAPE)
+        && read.starts_with(STEP_ESCAPE))
+    .then_some(read)
 }
 
 /// A reference that names nothing.

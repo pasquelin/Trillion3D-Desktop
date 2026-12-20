@@ -1573,60 +1573,51 @@ mod declared {
             ));
         }
         let topics = topics_of(registry, &args.topics)?;
-        let subscription = registry.subscribe(source.id(), &topics).ok_or_else(|| {
-            // Its reason, read on the refusal only: a ring of no place, or the topic full.
-            let ring = LiveSettings::get(&registry.live.event_ring_capacity);
-            if crate::registry::capacity(ring).is_none() {
-                return built(
+        let life = std::sync::Arc::clone(source.life.get_or_insert_default());
+        let subscription = registry
+            .subscribe_as(source.id(), Some(&life), &topics)
+            .map_err(|refusal| match refusal {
+                crate::events::SubscribeRefusal::NoRing { capacity } => built(
                     codes::UNAVAILABLE,
                     crate::settings::out_of_range_text(
                         "event.ring_capacity",
-                        ring,
+                        capacity,
                         crate::settings::bounds::EVENT_RING_CAPACITY_LEAST,
                         crate::settings::bounds::EVENT_RING_CAPACITY_MOST,
                     ),
-                );
-            }
-            // The topic full, the setting and its value, in the text and in the details, as the
-            // bound of a connection gives them: a surface names what refused (MCP, `-32602`).
-            let most = LiveSettings::get(&registry.live.event_max_subscriptions);
-            topic_full(registry, &topics, most)
-        })?;
+                ),
+                crate::events::SubscribeRefusal::Full { topic, max } => {
+                    topic_full(registry, topic, max)
+                }
+                crate::events::SubscribeRefusal::Unknown => crate::gate::internal(),
+            })?;
         source.subscriptions.push(subscription);
         out.subscription = subscription.0;
         Ok(Applied::Done)
     }
 
-    /// The refusal of a subscription one of whose `topics` holds `most` subscriptions already
-    /// (`event.max_subscriptions`): the topic found full, named in the text and in the details
-    /// (`topic`) with the setting and its value; built on the refusal only, off the frame. A
-    /// place given back between the refusal and this look leaves none full: no topic is named
-    /// then (the text says one was full), never one that was not.
-    fn topic_full(
-        registry: &Registry,
-        topics: &[crate::events::TopicId],
-        most: u32,
-    ) -> CommandError {
-        let full = topics
-            .iter()
-            .filter_map(|topic| registry.topic_decl(*topic))
-            .find(|(_, held)| *held >= most)
-            .map(|(decl, _)| decl.name);
-        let setting = "event.max_subscriptions";
-        let mut details = vec![
-            ("setting", t3dd_base::BuiltDetail::Text(setting.to_owned())),
-            ("most", t3dd_base::BuiltDetail::Unsigned(u64::from(most))),
-        ];
-        let text = match full {
-            Some(full) => {
-                details.push(("topic", t3dd_base::BuiltDetail::Text(full.to_owned())));
-                format!("the topic {full} holds {most} subscriptions, the most {setting} allows")
-            }
-            None => format!(
-                "a topic asked was full, at {most} subscriptions, the most {setting} allows"
-            ),
+    /// The refusal of a subscription to `topic`, found with `most` subscriptions already, the most
+    /// the setting `event.max_subscriptions` allowed then: the topic, the setting and its value in
+    /// the text and in the details, as the bound of a connection gives them, so that a surface
+    /// names what refused (MCP, `-32602`). Built on the refusal only, off the frame.
+    fn topic_full(registry: &Registry, topic: crate::events::TopicId, most: u32) -> CommandError {
+        let Some((decl, _)) = registry.topic_decl(topic) else {
+            return crate::gate::internal();
         };
-        CommandError::built(codes::LIMIT_EXCEEDED, &crate::error::BUILT, text, details)
+        let setting = "event.max_subscriptions";
+        CommandError::built(
+            codes::LIMIT_EXCEEDED,
+            &crate::error::BUILT,
+            format!(
+                "the topic {} holds {most} subscriptions, the most {setting} allows",
+                decl.name
+            ),
+            vec![
+                ("setting", t3dd_base::BuiltDetail::Text(setting.to_owned())),
+                ("most", t3dd_base::BuiltDetail::Unsigned(u64::from(most))),
+                ("topic", t3dd_base::BuiltDetail::Text(decl.name.to_owned())),
+            ],
+        )
     }
 
     /// What `event.subscribe` would change. The plan refuses a subscription of no topic, as the

@@ -695,6 +695,9 @@ pub struct CallSource {
     /// The bytes the answers kept take.
     pub(crate) request_keys_held: u64,
     pub(crate) subscriptions: Vec<crate::events::SubscriptionId>,
+    /// What its subscriptions watch: gone with the source, a source dropped without its end
+    /// keeps no place of a topic. Made at its first subscription.
+    pub(crate) life: Option<crate::events::SourceLife>,
     pub(crate) waits: Vec<crate::jobs::Waiting>,
     /// The nearest deadline of `waits`, for an endpoint that asked for it.
     pub(crate) nearest: Option<crate::jobs::NearestWait>,
@@ -748,6 +751,7 @@ impl CallSource {
             request_keys_held: 0,
             keys_follow_settings: false,
             subscriptions: Vec::new(),
+            life: None,
             waits: Vec::new(),
             nearest: None,
             nearest_advanced: false,

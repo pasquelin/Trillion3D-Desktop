@@ -293,10 +293,26 @@ pub(crate) struct EventHub {
     pub(crate) reads_after: AtomicU64,
 }
 
+/// What a connection holds as long as it lives, and drops with it: its subscriptions watch it.
+pub(crate) type SourceLife = std::sync::Arc<()>;
+
+/// Why a subscription was refused, as its check read it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum SubscribeRefusal {
+    /// The setting `event.ring_capacity`, at `capacity`, gives a ring no place.
+    NoRing { capacity: u32 },
+    /// `topic` holds `max` subscriptions already (`event.max_subscriptions`).
+    Full { topic: TopicId, max: u32 },
+    /// A topic this registry does not know, or its table lost to a panic.
+    Unknown,
+}
+
 /// One subscription.
 struct Subscription {
     id: SubscriptionId,
     source: SourceId,
+    /// What its connection holds as long as it lives, for one made by a call of it.
+    life: Option<std::sync::Weak<()>>,
     topics: Vec<TopicId>,
     /// Per topic: the number in its ring read last.
     cursors: Vec<u64>,
@@ -984,15 +1000,41 @@ impl Registry {
     /// `event.max_subscriptions` already, or when `event.ring_capacity` is 0: a ring of no
     /// place is never made.
     pub fn subscribe(&self, source: SourceId, topics: &[TopicId]) -> Option<SubscriptionId> {
+        self.subscribe_as(source, None, topics).ok()
+    }
+
+    /// `subscribe`, with why it was refused, and `life`, what its connection drops when it goes:
+    /// a subscription whose connection was dropped without its end (`end_source`) is given back
+    /// by the next one made, whoever makes it, so that none holds a place for ever.
+    pub(crate) fn subscribe_as(
+        &self,
+        source: SourceId,
+        life: Option<&SourceLife>,
+        topics: &[TopicId],
+    ) -> Result<SubscriptionId, SubscribeRefusal> {
         let max = LiveSettings::get(&self.live.event_max_subscriptions);
         // The places of the queue and of the ring of a topic, converted once here: 0 refuses
         // the subscription, never raised to one place.
-        let places = capacity(LiveSettings::get(&self.live.event_ring_capacity))?;
-        let mut table = self.events.subscriptions.lock().ok()?;
+        let ring = LiveSettings::get(&self.live.event_ring_capacity);
+        let places = capacity(ring).ok_or(SubscribeRefusal::NoRing { capacity: ring })?;
+        let mut table = self
+            .events
+            .subscriptions
+            .lock()
+            .map_err(|_| SubscribeRefusal::Unknown)?;
+        self.end_where(&mut table, |held| {
+            held.life
+                .as_ref()
+                .is_some_and(|life| life.strong_count() == 0)
+        });
         for topic in topics {
-            let state = self.events.topics.get(usize::from(topic.0))?;
+            let state = self
+                .events
+                .topics
+                .get(usize::from(topic.0))
+                .ok_or(SubscribeRefusal::Unknown)?;
             if state.subscriptions.load(Ordering::Acquire) >= max {
-                return None;
+                return Err(SubscribeRefusal::Full { topic: *topic, max });
             }
         }
         let mut cursors = Vec::with_capacity(topics.len());
@@ -1022,16 +1064,22 @@ impl Registry {
         table.push(Subscription {
             id,
             source,
+            life: life.map(std::sync::Arc::downgrade),
             topics: topics.to_vec(),
             cursors,
             losses,
             marks,
         });
-        Some(id)
+        Ok(id)
     }
 
-    /// Ends the subscription `id` of `source`: refused for another source's.
-    pub fn unsubscribe(&self, source: SourceId, id: SubscriptionId) -> Result<(), CommandError> {
+    /// Ends the subscription `id` of `source`: refused for another source's. The source's own list
+    /// keeps its number: `event.unsubscribe` takes it out.
+    pub(crate) fn unsubscribe(
+        &self,
+        source: SourceId,
+        id: SubscriptionId,
+    ) -> Result<(), CommandError> {
         let mut table = self
             .events
             .subscriptions
@@ -1074,17 +1122,18 @@ impl Registry {
         self.end_owed_endings();
     }
 
-    /// Ends every subscription of `source`: what the end of a connection does.
-    pub fn end_subscriptions(&self, source: SourceId) {
-        let Ok(mut table) = self.events.subscriptions.lock() else {
-            return;
-        };
-        let (ended, kept): (Vec<Subscription>, Vec<Subscription>) = core::mem::take(&mut *table)
-            .into_iter()
-            .partition(|subscription| subscription.source == source);
-        *table = kept;
-        for subscription in ended {
-            self.release_topics(source, &subscription.topics, &table);
+    /// Ends every subscription of `source`: what the end of a connection does (`end_source`).
+    pub(crate) fn end_subscriptions(&self, source: SourceId) {
+        if let Ok(mut table) = self.events.subscriptions.lock() {
+            self.end_where(&mut table, |held| held.source == source);
+        }
+    }
+
+    /// Ends each subscription of `table` that `ends` says; nothing allocated when none does.
+    fn end_where(&self, table: &mut Vec<Subscription>, ends: impl Fn(&Subscription) -> bool) {
+        while let Some(rank) = table.iter().position(&ends) {
+            let gone = table.swap_remove(rank);
+            self.release_topics(gone.source, &gone.topics, table);
         }
     }
 

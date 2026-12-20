@@ -118,6 +118,108 @@ fn batch_cites_earlier_step_and_returns_only_requested() -> Outcome {
     Ok(())
 }
 
+/// The refusal of the batch `steps` by the gate.
+fn refused_batch(registry: &Registry, steps: &str) -> Outcome<String> {
+    let refused = called_at_once(registry, &mut interface(), RUN_BATCH, steps)?;
+    assert_eq!(refused.status, Status::Failed, "{refused:?}");
+    Ok(format!(
+        "{}: {}",
+        refused.error_code_text().ok_or("a code")?,
+        refused.error_text().ok_or("a reason")?
+    ))
+}
+
+/// A key `$step` of the arguments of the caller is never read as a reference: escaped, it is
+/// given as it is; not escaped, the gate says how to write it. A reference to a step not before
+/// it, and a result asked of no step, are refused by the gate, before anything applies.
+#[test]
+fn a_batch_tells_a_reference_from_a_key_of_the_caller() -> Outcome {
+    let registry = registry()?;
+    let _track = Track::open(&registry, TrackId::MAIN)?;
+    for (args, why) in [
+        (
+            r#"{"value":{"$step":0,"pointer":"/value","unit":"m"}}"#,
+            "$$step",
+        ),
+        (r#"{"value":{"$step":"zero"}}"#, "$$step"),
+        (r#"{"value":{"$step":0,"pointer":7}}"#, "$$step"),
+        (r#"{"value":{"$step":1}}"#, "did not run before"),
+    ] {
+        let steps = format!(
+            r#"{{"steps":[{{"name":"demo.set","args":{{"value":4}}}},{{"name":"demo.set","args":{args}}}]}}"#
+        );
+        let refused = refused_batch(&registry, &steps)?;
+        assert!(
+            refused.starts_with(codes::REF_DANGLING.as_str()) && refused.contains(why),
+            "{args}: {refused}"
+        );
+    }
+    // Escaped, the key is the caller's: the reader of the command judges it, at the gate.
+    let steps = r#"{"steps":[{"name":"demo.set","args":{"value":4,"$$step":0}}]}"#;
+    let refused = refused_batch(&registry, steps)?;
+    assert!(
+        refused.starts_with(codes::INVALID_ARGUMENTS.as_str()) && refused.contains("$step"),
+        "{refused}"
+    );
+    let steps = r#"{"return":[0,2],"steps":[{"name":"demo.set","args":{"value":4}}]}"#;
+    let refused = refused_batch(&registry, steps)?;
+    assert!(refused.contains("step 2"), "{refused}");
+    Ok(())
+}
+
+/// A step available on one track only.
+fn off_the_main_track(ctx: &ObserveCtx<'_>) -> Result<(), CommandError> {
+    if ctx.site.track == TrackId::MAIN {
+        return Err(CommandError::new(
+            codes::UNAVAILABLE,
+            t3dd_base::message!("not on the main track"),
+        ));
+    }
+    Ok(())
+}
+
+static PROBE_ELSEWHERE: CommandDecl = CommandDecl::new(
+    "gi.get",
+    "Read what is selected, off the main track.",
+    desc!(crate::commands::NoArgs),
+    desc!(ValueResult),
+    Entry::Observe(demo_get),
+)
+.examples(ONE)
+.available(off_the_main_track);
+static ELSEWHERE_SET: CommandSet = CommandSet {
+    module: Some(ModuleName("gi")),
+    commands: &[&PROBE_ELSEWHERE],
+    topics: &[],
+};
+
+/// The steps of a batch are available or not on the track of the batch.
+#[test]
+fn a_batch_reads_what_is_available_on_its_own_track() -> Outcome {
+    let registry = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&ELSEWHERE_SET).map(|_| ())
+    })?;
+    let other = TrackId::from_raw(1);
+    let _main = Track::open(&registry, TrackId::MAIN)?;
+    let _other = Track::open(&registry, other)?;
+    let steps = r#"{"steps":[{"name":"gi.get","args":{}}]}"#;
+    let refused = refused_batch(&registry, steps)?;
+    assert!(
+        refused.starts_with(codes::UNAVAILABLE.as_str()) && refused.contains("step 0"),
+        "{refused}"
+    );
+    let queued = registry.call(
+        &mut interface(),
+        CallRequest::json(RUN_BATCH, steps).on(other),
+    );
+    assert!(
+        matches!(queued, CallTicket::Queued(_)),
+        "{:?}",
+        queued.ready()
+    );
+    Ok(())
+}
+
 #[test]
 fn batch_checks_each_step_against_the_caller() -> Outcome {
     let registry = registry()?;
