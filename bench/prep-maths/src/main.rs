@@ -120,7 +120,8 @@ const PARTIAL_OUTPUTS: [(&[&str], &str); 1] = [(
     &[ROTATION_LOOP],
     bench_runner::result_file!("P1", "-rotation"),
 )];
-/// The result file of a measure of any other part of the loops.
+/// The result file of a measure of any other part of the loops, or of every loop in some of the
+/// variants only.
 const OTHER_PARTIAL_OUTPUT: &str = bench_runner::result_file!("P1", "-partial");
 
 /// The program the bench runs and measures, as `ps` names it.
@@ -324,10 +325,12 @@ fn chosen_loops(lookup: bench_runner::Lookup) -> Result<Option<Vec<&'static str>
     Ok((chosen.len() < fields::LOOP_NAMES.len()).then_some(chosen))
 }
 
-/// The result file of a measure of `loops` (`None`: every loop).
-fn output_of_loops(loops: Option<&[&str]>) -> &'static str {
+/// The result file of a measure of `loops` (`None`: every loop), in every variant or in some only
+/// (`every_variant`): the whole name is the one of every loop in every variant.
+fn output_of(loops: Option<&[&str]>, every_variant: bool) -> &'static str {
     match loops {
-        None => FULL_OUTPUT,
+        None if every_variant => FULL_OUTPUT,
+        None => OTHER_PARTIAL_OUTPUT,
         Some(part) => PARTIAL_OUTPUTS
             .iter()
             .find(|(names, _)| *names == part)
@@ -361,9 +364,11 @@ impl Bench for PrepMaths {
         programs: &[KERNELS_PROGRAM],
     }
 
-    /// Read after the settings: the loops measured choose the file.
+    /// Read after the settings: the loops and the variants measured choose the file.
     fn default_output(&self) -> &'static str {
-        output_of_loops(self.params.as_ref().and_then(|p| p.loops.as_deref()))
+        self.params.as_ref().map_or(FULL_OUTPUT, |p| {
+            output_of(p.loops.as_deref(), p.variants.len() == VARIANTS.len())
+        })
     }
 
     fn full_output(&self) -> &'static str {
@@ -412,8 +417,11 @@ impl Bench for PrepMaths {
             }
             Err(_) => {}
         }
-        std::os::unix::fs::symlink(motor.join(PACKAGE), &link)
-            .map_err(bench_runner::failed_on(&link))?;
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(motor.join(PACKAGE), &link);
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_dir(motor.join(PACKAGE), &link);
+        linked.map_err(bench_runner::failed_on(&link))?;
 
         let wanted = [
             fields::GLAM,
@@ -916,12 +924,14 @@ mod tests {
         assert!(chosen_loops(&|_: &str| Ok(None)).is_ok_and(|l| l.is_none()));
         assert!(loops("M4").is_err());
         assert!(loops("").is_err());
-        assert_eq!(output_of_loops(None), FULL_OUTPUT);
+        assert_eq!(output_of(None, true), FULL_OUTPUT);
+        // Some variants only are no more the whole than some loops only.
+        assert_eq!(output_of(None, false), OTHER_PARTIAL_OUTPUT);
         assert_eq!(
-            output_of_loops(Some(&["M4-rotate"])),
+            output_of(Some(&["M4-rotate"]), false),
             "bench/resultats/P1/prep-maths-rotation.json"
         );
-        assert_eq!(output_of_loops(Some(&["M1", "M8"])), OTHER_PARTIAL_OUTPUT);
+        assert_eq!(output_of(Some(&["M1", "M8"]), true), OTHER_PARTIAL_OUTPUT);
         let files: Vec<&str> = PARTIAL_OUTPUTS.iter().map(|(_, f)| *f).collect();
         assert!(!files.contains(&FULL_OUTPUT) && !files.contains(&OTHER_PARTIAL_OUTPUT));
     }

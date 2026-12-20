@@ -66,8 +66,9 @@ mod fields;
 
 use bench_runner::{
     Bench, CheckedBuild, Context, CpuLevel, PINNED_RELEASE, Resolved, RunFolder, Stop,
-    TimedProgram, bench_folder, known_names_in, mode_setting, named_level, noise_rule_text,
-    recorded_versions, setting_text, sorted_wholes_setting, text_in, whole_setting,
+    TimedProgram, VariantOutput, bench_folder, chosen_part, known_names_in, mode_setting,
+    named_level, noise_rule_text, recorded_versions, setting_text, sorted_wholes_setting, text_in,
+    whole_setting,
 };
 use forms::FORMS;
 use serde_json::{Map, Value, json};
@@ -118,6 +119,18 @@ const PARTS: [&str; 7] = [
     fields::MERGE,
     fields::DURABLE,
 ];
+
+/// The result file: the published one when the whole bench is measured, otherwise named after what
+/// is measured ([`variant_parts`]).
+static OUTPUT: VariantOutput = VariantOutput::new(bench_runner::result_file!("P1"));
+
+/// What the result file of a measure of `parts` adds to the published name: nothing when every part
+/// runs, else the parts run, in the order of [`PARTS`].
+fn variant_parts(parts: &[&str]) -> Vec<String> {
+    chosen_part(&PARTS, &|part| parts.contains(&part))
+        .into_iter()
+        .collect()
+}
 
 /// The settings of the bench, as read.
 struct Params {
@@ -430,12 +443,13 @@ impl Runner<'_> {
 
 impl Bench for PrepSceneFormats {
     bench_runner::bench_identity! {
-        default_output: bench_runner::result_file!("P1"),
+        variant_output: OUTPUT,
         programs: &[PROGRAM],
     }
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
         let p = read_params(root, trial)?;
+        OUTPUT.name(&variant_parts(&p.parts));
         let written = json!({
             "parts": p.parts,
             fields::SIZES: p.sizes,
@@ -1039,6 +1053,22 @@ fn peak_runs(runner: &Runner, p: &Params, n: u64, case: &str) -> Result<Value, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_choice_of_parts_never_takes_the_published_name() {
+        assert!(variant_parts(&PARTS).is_empty());
+        OUTPUT.name(&variant_parts(&[fields::READ, fields::MERGE]));
+        let bench = PrepSceneFormats::default();
+        assert_eq!(
+            bench.default_output(),
+            "bench/resultats/P1/prep-scene-formats-read-merge.json"
+        );
+        // The name of the whole is the one refused to a part.
+        assert_eq!(
+            bench.full_output(),
+            "bench/resultats/P1/prep-scene-formats.json"
+        );
+    }
     use bench_runner::test_support::{self, pinned_profile_mismatch, toolchain_mismatch};
 
     #[test]

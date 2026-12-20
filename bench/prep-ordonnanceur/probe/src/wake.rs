@@ -562,14 +562,34 @@ pub fn until_started(
     started: &AtomicUsize,
     loading: &std::thread::ScopedJoinHandle<'_, ()>,
 ) -> bool {
-    while started.load(Ordering::Acquire) < threads {
-        if loading.is_finished() {
-            // Read again: the last threads may have counted themselves since the line above.
-            return started.load(Ordering::Acquire) >= threads;
+    loop {
+        let reached = reached(
+            threads,
+            || started.load(Ordering::Acquire),
+            || loading.is_finished(),
+        );
+        if let Some(reached) = reached {
+            return reached;
         }
         std::thread::yield_now();
     }
-    true
+}
+
+/// One look of [`until_started`]: whether the `threads` threads are all in `count`, or never will
+/// be, the load `ended`; `None` while neither is known.
+fn reached(
+    threads: usize,
+    mut count: impl FnMut() -> usize,
+    ended: impl FnOnce() -> bool,
+) -> Option<bool> {
+    if count() >= threads {
+        Some(true)
+    } else if ended() {
+        // Read again: the last threads may have counted themselves since the line above.
+        Some(count() >= threads)
+    } else {
+        None
+    }
 }
 
 /// The load of B4 on a busy machine, for `seconds` (the bench's command stops it sooner).
@@ -587,6 +607,20 @@ pub fn burn(args: &Args) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Threads that count themselves between the count and the look at the end of the load are
+    /// counted: the load that ended had started them all.
+    #[test]
+    fn the_last_threads_of_a_load_that_ended_are_counted() {
+        let mut counts = [1, 2].into_iter();
+        assert_eq!(
+            reached(2, || counts.next().unwrap_or(0), || true),
+            Some(true)
+        );
+        assert_eq!(reached(2, || 1, || true), Some(false));
+        assert_eq!(reached(2, || 1, || false), None);
+        assert_eq!(reached(2, || 2, || false), Some(true));
+    }
 
     #[test]
     fn a_load_that_ended_is_not_waited_for() {

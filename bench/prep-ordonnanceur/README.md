@@ -844,7 +844,8 @@ résultat ; aucune n'écrase un résultat publié (le côté machine refuse un r
 réglage `RUN` les nomme : `calm`, `bridled-utility`, `bridled-background`, `low-power-on-mains`
 (et `main`, `low-power`, `second-pass` ; `auto`, le défaut, déduit la course des parties comme
 avant : E2 seule, la basse consommation ; les seules parties de la seconde passe, la seconde
-passe ; sinon la mesure principale). Une course nommée prend ses parties quand `PARTS` n'est pas
+passe ; sinon la mesure principale, dont le résultat prend le nom de ses parties s'il en manque
+une : `prep-ordonnanceur-C-D.json`). Une course nommée prend ses parties quand `PARTS` n'est pas
 posé ; une mesure (pas un essai) refuse d'autres parties que les siennes, `main` comprise quand
 elle est nommée (`auto` garde les parties demandées). `RUN` prend un seul nom.
 

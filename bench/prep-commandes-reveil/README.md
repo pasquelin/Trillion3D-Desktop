@@ -240,7 +240,7 @@ Ce que le résultat en écrit (`result.rules`), sans trancher à la place du des
 | Réglage | Défaut | Rôle |
 |---------|--------|------|
 | `T3DD_PREP_REVEIL_SERIES` | `paced,contention,control,counting,rest` | séries lancées : `paced`, les réveils cadencés (charges de `T3DD_PREP_REVEIL_LOADS`) ; `contention`, la série de contention (builds chronométré et qui compte) ; `control`, les séries de contrôle sur cœurs libres ; `control-saturated`, les séries de contrôle sur cœurs saturés ; `counting`, le build qui compte les allocations ; `rest`, les formes au repos. Le défaut est la mesure publiée, sans `control-saturated` ; un autre choix nomme le résultat d'après lui. Une série de contrôle demande les réveils cadencés de sa charge : sans eux, elle ne tourne pas, et le résultat dit pourquoi |
-| `T3DD_PREP_REVEIL_CANDIDATES` | `A1,B1,C1,C2,C3,T` | candidates |
+| `T3DD_PREP_REVEIL_CANDIDATES` | `A1,B1,C1,C2,C3,T` | candidates ; une partie des candidates, des charges ou des formes au repos s'ajoute au nom du résultat, comme les séries |
 | `T3DD_PREP_REVEIL_RATES` | `60,120,1000` | réveils par seconde |
 | `T3DD_PREP_REVEIL_WAKES` | `10000` | réveils chronométrés par série (candidate, cadence, charge), sur tous les lancements ; au moins 100 hors essai |
 | `T3DD_PREP_REVEIL_WARMUP` | `100` | réveils non chronométrés avant chaque série de chaque lancement |

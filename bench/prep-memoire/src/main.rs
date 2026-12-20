@@ -45,8 +45,8 @@ use purge::{MIMALLOC_PREFIX, PURGE_DELAY_VARIABLE, PURGE_DELAY_ZERO};
 
 use bench_runner::{
     Bench, CheckedBuild, Context, CpuLevel, Gap, PINNED_RELEASE, Replays, SplitMix64, Stop,
-    TimedProgram, named_level, noise_gap, noise_rule_text_with_the_clock, noise_threshold,
-    quantile, setting_text, text_in,
+    TimedProgram, VariantOutput, chosen_part, named_level, noise_gap,
+    noise_rule_text_with_the_clock, noise_threshold, quantile, setting_text, text_in,
 };
 use bucket::bucket_value;
 use serde_json::{Map, Value, json};
@@ -215,9 +215,12 @@ const ALL_A5_MODES: [&str; 4] = [
 /// the order is, not a setting.
 const PASS_MIX: u64 = 0x2545_F491_4F6C_DD1D;
 
-/// The result of the first measure, and of the complements (`--output` writes elsewhere).
-const FIRST_OUTPUT: &str = bench_runner::result_file!("P1");
-const COMPLEMENTS_OUTPUT: &str = bench_runner::result_file!("P1", "-suite");
+/// The result of the first measure, and of the complements (`--output` writes elsewhere): the
+/// published file of each when it is whole, otherwise named after what is measured
+/// ([`Params::variant_parts`]).
+static FIRST_OUTPUT: VariantOutput = VariantOutput::new(bench_runner::result_file!("P1"));
+static COMPLEMENTS_OUTPUT: VariantOutput =
+    VariantOutput::new(bench_runner::result_file!("P1", "-suite"));
 
 /// The candidate of A3 and A4 in a launch of the mode `purge-zero`: the build's allocator and
 /// the suffix of `kernels/src/global.rs` (`PURGE_ZERO_SUFFIX`).
@@ -780,12 +783,33 @@ impl Params {
         !self.complements.is_empty()
     }
     /// The result file, relative to the root, when `--output` is not given.
-    fn output(&self) -> &'static str {
+    fn output(&self) -> &'static VariantOutput {
         if self.complements() {
-            COMPLEMENTS_OUTPUT
+            &COMPLEMENTS_OUTPUT
         } else {
-            FIRST_OUTPUT
+            &FIRST_OUTPUT
         }
+    }
+    /// What the result file adds to the published name: the complement alone, when one is left out;
+    /// in the first measure, the builds, the parts, and the modes of A5 when it runs, each when some
+    /// are left out.
+    fn variant_parts(&self) -> Vec<String> {
+        if self.complements() {
+            return chosen_part(&COMPLEMENTS, &|name| self.chose(name))
+                .into_iter()
+                .collect();
+        }
+        let builds: Vec<&str> = VARIANTS.iter().map(|v| v.name).collect();
+        let built = |name: &str| self.variants.iter().any(|v| v.name == name);
+        let modes = |name: &str| !self.has(fields::A5) || self.a5_modes.contains(&name);
+        [
+            chosen_part(&builds, &built),
+            chosen_part(&ALL_PARTS, &|part| self.has(part)),
+            chosen_part(&A5_MODES, &modes),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     }
     fn chose(&self, complement: &str) -> bool {
         self.complements.contains(&complement)
@@ -1553,11 +1577,22 @@ impl Bench for PrepMemoire {
 
     fn default_output(&self) -> &'static str {
         // Asked after the settings are read: the complements write a result of their own.
-        self.params.as_ref().map_or(FIRST_OUTPUT, Params::output)
+        self.params
+            .as_ref()
+            .map_or(&FIRST_OUTPUT, Params::output)
+            .get()
+    }
+
+    fn full_output(&self) -> &'static str {
+        self.params
+            .as_ref()
+            .map_or(&FIRST_OUTPUT, Params::output)
+            .published()
     }
 
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
         let p = read_params(&setting_text, trial)?;
+        p.output().name(&p.variant_parts());
         let recorded = bench_runner::build_environment_or_stop(
             changes_the_allocators_build,
             situates_the_allocators_build,
@@ -1581,7 +1616,7 @@ impl Bench for PrepMemoire {
         );
         written.insert("complements".into(), json!(p.complements));
         // The file of a measure without `--output`: a trial, or `--output`, writes elsewhere.
-        written.insert("default_output".into(), json!(p.output()));
+        written.insert("default_output".into(), json!(p.output().get()));
         written.insert("cpu".into(), json!(bench_runner::PREPARATORY_CPU_LEVEL));
         written.insert("build_environment".into(), Value::Object(recorded));
         self.params = Some(p);
@@ -3321,6 +3356,38 @@ mod tests {
     }
 
     #[test]
+    fn a_choice_of_builds_parts_or_modes_never_takes_the_published_name() {
+        let named = |table: &[(&str, &str)]| {
+            read_params(&lookup(table), false)
+                .ok()
+                .map(|p| p.variant_parts())
+        };
+        let parts = |list: &[&str]| Some(list.iter().map(|p| (*p).to_owned()).collect());
+        assert_eq!(named(&[]), parts(&[]));
+        assert_eq!(named(&[(PARTS_VAR, "D2,A1")]), parts(&["A1-D2"]));
+        assert_eq!(named(&[(VARIANTS_VAR, "mimalloc3")]), parts(&["mimalloc3"]));
+        assert_eq!(named(&[(A5_MODES_VAR, "idle")]), parts(&["idle"]));
+        // The modes of A5 change nothing of a measure without it.
+        assert_eq!(
+            named(&[(PARTS_VAR, "A1"), (A5_MODES_VAR, "idle")]),
+            parts(&["A1"])
+        );
+        // A part keeps the whole name refused to it.
+        let part = PrepMemoire {
+            params: read_params(&lookup(&[(PARTS_VAR, "A1")]), false).ok(),
+            ..PrepMemoire::default()
+        };
+        if let Some(p) = &part.params {
+            p.output().name(&p.variant_parts());
+        }
+        assert_eq!(
+            part.default_output(),
+            "bench/resultats/P1/prep-memoire-A1.json"
+        );
+        assert_eq!(part.full_output(), "bench/resultats/P1/prep-memoire.json");
+    }
+
+    #[test]
     fn the_defaults_are_read_and_bad_settings_refused() {
         let p = read_params(&lookup(&[]), false);
         assert!(p.is_ok());
@@ -3810,7 +3877,8 @@ mod tests {
             ["mimalloc3", "mimalloc2"]
         );
         assert_eq!(p.parts, ["A1", "A2", "A3", "A4", "A5"]);
-        assert_eq!(p.output(), COMPLEMENTS_OUTPUT);
+        assert_eq!(p.output().published(), COMPLEMENTS_OUTPUT.published());
+        assert!(p.variant_parts().is_empty());
         assert_eq!(p.values["a1_sizes"], json!([16, 64, 256, 512, 1024, 4096]));
         assert_eq!(p.values["a1_batches"], json!([100, 1000, 10_000]));
         assert_eq!(
@@ -3823,7 +3891,7 @@ mod tests {
             panic!("defaults refused");
         };
         assert!(!first.complements());
-        assert_eq!(first.output(), FIRST_OUTPUT);
+        assert_eq!(first.output().published(), FIRST_OUTPUT.published());
         assert_eq!(first.values["a1_batches"], json!([1000]));
         assert_eq!(first.values["a1_sizes"], json!([16, 64, 256, 1024]));
         // One complement alone.
@@ -3834,6 +3902,7 @@ mod tests {
             panic!("q-a2 refused");
         };
         assert_eq!(versions.parts, ["A1", "A2", "A5"]);
+        assert_eq!(versions.variant_parts(), ["q-a2"]);
         assert_eq!(versions.modes_of(&VARIANTS[1]), ["idle", "active"]);
         let Some(memory) = only("q-a3-bis") else {
             panic!("q-a3-bis refused");

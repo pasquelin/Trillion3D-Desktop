@@ -295,8 +295,7 @@ ramène le temps à 152 octets.
   un test vérifie qu'elles sont celles du manifeste ; toutes sauf `strip`, qui retire les
   symboles une fois le programme construit et ne change aucune instruction (le test la saute).
   Sans instrumentation (DEC-094). La commande refuse (sortie 2) une variable qui changerait le
-  build derrière ces `--config` (`RUSTFLAGS`, `RUSTC` et ses enveloppes, toute `CARGO_BUILD_*`,
-  `CARGO_PROFILE_*`, `CARGO_TARGET_*`, `CARGO_UNSTABLE_*`…) et relève celles qui le situent ;
+  build derrière ces `--config` et relève celles qui le situent (`bench/shared/README.md`, « Les listes de variables, communes avec `xtask` ») ;
   les deux listes sont celles de `bench-runner`, les seules, que `xtask` prend aussi, et
   les variables relevées sont écrites triées par nom. Après le build, le
   programme dit pour quoi il a été compilé (`--describe`), et le lancement s'arrête en disant

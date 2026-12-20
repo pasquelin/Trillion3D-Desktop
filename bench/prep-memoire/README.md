@@ -472,7 +472,8 @@ machine calme ou son contrôle le sont aussi (voir « Machine au repos »). Les 
 s'appliquent (échantillons, tours, lancements, tailles…), avec leurs défauts, sauf deux listes qui
 ont un défaut à elles dans les compléments (`T3DD_PREP_MEMOIRE_A1_SIZES`,
 `T3DD_PREP_MEMOIRE_A1_BATCH`, voir « Réglages »). Le résultat va dans
-`bench/resultats/P1/prep-memoire-suite.json` par défaut.
+`bench/resultats/P1/prep-memoire-suite.json` par défaut (`prep-memoire-suite-q-a2.json` pour
+`q-a2` seul, de même pour `q-a3-bis`).
 
 **Machine au repos.** La règle de Q-A2 ne se lit que sur une mesure au calme (DEC-129), et les
 compléments la demandent (`machine_at_rest: true`). Une mesure des compléments (hors `--trial`)
@@ -678,9 +679,7 @@ relevé de A5 (il ne se ferait jamais).
   le résultat (`result.builds[].described`).
 - **Environnement.** À chaque lancement, essai compris, avant le verrou et le premier
   build, la commande refuse (sortie 2) une variable qui changerait un build ou un
-  allocateur : celles de `prep-maths` (`RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `RUSTC` et
-  ses enveloppes, `RUSTC_BOOTSTRAP`, `CARGO_INCREMENTAL`, toute `CARGO_BUILD_*`,
-  `CARGO_PROFILE_*`, `CARGO_TARGET_*`, `CARGO_UNSTABLE_*`) ; les outils C et leurs options
+  allocateur : celles que refuse tout banc (`bench/shared/README.md`, « Les listes de variables, communes avec `xtask` ») ; les outils C et leurs options
   (`AR`, `ARFLAGS`, `RANLIB`, `CC`, `CFLAGS`, `CXX`, `CXXFLAGS`, `CPPFLAGS`, `LDFLAGS`,
   `EXTRA_CFLAGS`, `EXTRA_LDFLAGS`, `CPATH`, `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH`,
   `LIBRARY_PATH`, `CMAKE`, les `TARGET_*` de `cc` (`TARGET_CC`, `TARGET_CXX`,
@@ -845,7 +844,7 @@ donne séparée par des virgules.
 | Réglage | Défaut | Rôle |
 |---------|--------|------|
 | `T3DD_PREP_MEMOIRE_COMPLEMENTS` | aucun : la première mesure, entière | compléments à mesurer, parmi `q-a2` et `q-a3-bis` (voir « Les deux compléments ») ; posé, `T3DD_PREP_MEMOIRE_VARIANTS`, `_PARTS` et `_A5_MODES` sont refusés |
-| `T3DD_PREP_MEMOIRE_VARIANTS` | les huit | builds à construire et lancer |
+| `T3DD_PREP_MEMOIRE_VARIANTS` | les huit | builds à construire et lancer ; une partie des builds, des parties ou des modes de A5 nomme le résultat d'après elle (`prep-memoire-mimalloc3-A1.json`), jamais `prep-memoire.json` |
 | `T3DD_PREP_MEMOIRE_PARTS` | toutes | parties (`A1`…`A6`, `B`, `C`, `D1`, `D2`, `E`, `F`, `G`) ; `A5` lance les processus neufs, qui relèvent A5 et A6 ; `A6` sans `A5`, des processus neufs qui ne relèvent que A6 ; une liste qu'aucun build choisi ne lance est refusée |
 | `T3DD_PREP_MEMOIRE_RUNS` | 3 | passes : chaque lancement de chaque build une fois par passe ; au plus `A5_PROCESSES` et `D1_MONOTONY_PROCESSES`, et `RUNS × ROUNDS` au plus `SAMPLES`, `A3_CYCLES`, `B_FRAMES` et `B_COUNT_FRAMES`, chacun seulement si une partie qui l'emploie tourne |
 | `T3DD_PREP_MEMOIRE_LAUNCH_PAUSE_MS` | 2000 | pause avant chaque lancement, sauf avant un processus neuf qui en suit un autre, en ms |

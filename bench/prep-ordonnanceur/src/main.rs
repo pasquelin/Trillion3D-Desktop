@@ -50,8 +50,8 @@ mod rules;
 mod weight;
 
 use bench_runner::{
-    Bench, CheckedBuild, Context, SplitMix64, Stop, TimedProgram, named_level, recorded_versions,
-    text_in,
+    Bench, CheckedBuild, Context, SplitMix64, Stop, TimedProgram, VariantOutput, chosen_part,
+    named_level, recorded_versions, text_in,
 };
 use params::{PREFIX, Params, Run};
 use serde_json::{Map, Value, json};
@@ -105,6 +105,9 @@ fn main() -> ExitCode {
 }
 
 const MAIN_OUTPUT: &str = bench_runner::result_file!("P1");
+/// The result of the main run: [`MAIN_OUTPUT`] when it runs every part of the main measure,
+/// otherwise named after the parts run ([`main_variant_parts`]).
+static MAIN_RESULT: VariantOutput = VariantOutput::new(MAIN_OUTPUT);
 /// The result of the remeasure on a calm machine, and the reference of the speed probe.
 const CALM_OUTPUT: &str = bench_runner::result_file!("P1", "-calme");
 /// The result of the second half of part E, the low power mode on (E2 alone), beside the main one.
@@ -137,10 +140,22 @@ fn run_command(run: Run) -> String {
     }
 }
 
+/// What the result file of the main run adds to the published name: nothing when `parts` has every
+/// part of the main measure, with parts of the second pass or not; else the parts run.
+fn main_variant_parts(parts: &[&str]) -> Vec<String> {
+    let whole: Vec<&str> = params::parts_of(Run::Main)
+        .split(bench_runner::LIST_SEPARATOR)
+        .collect();
+    chosen_part(&whole, &|part| parts.contains(&part))
+        .map(|_| parts.join("-"))
+        .into_iter()
+        .collect()
+}
+
 /// The result of `run`: each remeasure has its own.
 fn run_output(run: Run) -> &'static str {
     match run {
-        Run::Main => MAIN_OUTPUT,
+        Run::Main => MAIN_RESULT.get(),
         Run::LowPower => LOW_POWER_OUTPUT,
         Run::SecondPass => SECOND_PASS_OUTPUT,
         Run::Calm => CALM_OUTPUT,
@@ -1207,6 +1222,11 @@ impl Bench for PrepOrdonnanceur {
         run_output(self.run_asked())
     }
 
+    /// The main result, whatever the run: no other run and no part of the main one takes its name.
+    fn full_output(&self) -> &'static str {
+        MAIN_OUTPUT
+    }
+
     /// What the run sets before, then the line of the tool.
     fn launch(&self) -> String {
         format!(
@@ -1218,6 +1238,9 @@ impl Bench for PrepOrdonnanceur {
 
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
         let p = params::read(trial)?;
+        if p.run() == Run::Main {
+            MAIN_RESULT.name(&main_variant_parts(&p.names(params::PARTS_SETTING)));
+        }
         let recorded = bench_runner::rust_build_environment_or_stop()?;
         let mut written = p.to_json();
         written["build_environment"] = json!(recorded);
@@ -1602,11 +1625,23 @@ mod tests {
         let bench = |parts: &str| bench_with(false, params::PARTS_SETTING, parts);
         let second = bench("C4,C5,D2nd");
         assert_eq!(second.default_output(), SECOND_PASS_OUTPUT);
+        // The name of the main result is refused to every other run.
+        assert_eq!(second.full_output(), MAIN_OUTPUT);
         assert_eq!(second.launch(), second_pass);
-        // With parts of the first pass, one run, the main result.
-        let together = bench("C,C4,C5,D,D2nd");
+        // With every part of the first pass, one run, the main result; with some, its own.
+        let together = bench("A,A5,B,B4,C,C4,C5,D,D2nd,E,F");
         assert_eq!(together.default_output(), MAIN_OUTPUT);
+        assert_eq!(together.full_output(), MAIN_OUTPUT);
         assert_eq!(together.launch(), launch_of(Run::Main));
+        let named = |bench: &PrepOrdonnanceur| {
+            let parts = bench
+                .params
+                .as_ref()
+                .map(|p| p.names(params::PARTS_SETTING));
+            main_variant_parts(&parts.unwrap_or_default())
+        };
+        assert!(named(&together).is_empty());
+        assert_eq!(named(&bench("C,C4,C5,D,D2nd")), ["C-C4-C5-D-D2nd"]);
         assert_eq!(bench("E2").default_output(), LOW_POWER_OUTPUT);
         assert_ne!(SECOND_PASS_OUTPUT, MAIN_OUTPUT);
     }

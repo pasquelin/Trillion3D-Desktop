@@ -316,12 +316,9 @@ affines de glam.
   la copie principale du dépôt, dont Cargo lit aussi le fichier, identique. Le profil
   donne bien `-C lto=fat -C codegen-units=1 -C panic=abort -C opt-level=3`.
   **À chaque lancement**, essai compris, la commande refuse (sortie 2), avant le verrou et
-  le premier build, une variable qui changerait un build derrière ces `--config`
-  (`RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `RUSTC`, ses enveloppes, `RUSTC_BOOTSTRAP`,
-  `CARGO_INCREMENTAL`, et toute `CARGO_BUILD_*`, `CARGO_PROFILE_*`, `CARGO_TARGET_*`,
-  `CARGO_UNSTABLE_*`) ; elle relève celles qui situent un build (`CARGO_HOME`,
-  `DEVELOPER_DIR`, `MACOSX_DEPLOYMENT_TARGET`, `SDKROOT`, `RUSTUP_TOOLCHAIN`, `CI`) dans
-  `bench_settings.build_environment`, triées par nom. Les deux listes sont celles de
+  le premier build, une variable qui changerait un build derrière ces `--config` ; elle relève
+  celles qui situent un build dans `bench_settings.build_environment`, triées par nom. Les deux
+  listes, et ce qu'elles laissent passer, sont écrites dans `bench/shared/README.md`, « Les listes de variables, communes avec `xtask` » : celles de
   `bench-runner` (`bench_runner::changes_a_build`, `bench_runner::situates_a_build`, lues
   par `bench_runner::build_environment_or_stop`), les seules : `xtask` les prend aussi, aucune copie
   n'est tenue à côté. Après chaque build, elle
@@ -566,7 +563,7 @@ résultat (`environment`), les valeurs effectives aussi (`bench_settings`, `sett
 | `T3DD_PREP_MATHS_SAMPLE_MS` | `20` | durée minimale d'un échantillon, en ms ; au moins 1 |
 | `T3DD_PREP_MATHS_WARMUP_MS` | `300` | échauffement de chaque cas et taille dans chaque lancement, en ms ; au moins 1 |
 | `T3DD_PREP_MATHS_SEED` | `20261117` | graine des données et de l'ordre des échantillons |
-| `T3DD_PREP_MATHS_VARIANTS` | les trois | variantes à construire et à lancer |
+| `T3DD_PREP_MATHS_VARIANTS` | les trois | variantes à construire et à lancer ; toutes les boucles dans une partie des variantes s'écrivent par défaut dans `prep-maths-partial.json` |
 | `T3DD_PREP_MATHS_LOOPS` | les douze | boucles à mesurer, par nom (`M1`, `M4-rotate`…), séparées par des virgules, dans l'ordre de la demande quel que soit l'ordre donné ; un nom inconnu est refusé. Une partie des boucles écrit par défaut dans son propre fichier, jamais dans `prep-maths.json` : `prep-maths-rotation.json` pour `M4-rotate` seule, `prep-maths-partial.json` pour toute autre partie |
 | `T3DD_TRILLION3D_MOTOR` | `Trillion3D-Motor` à côté de la copie principale | dépôt de Trillion3D |
 | `T3DD_BENCH_*` | voir `bench/shared/README.md` | verrou, refus, pause, attente, relevés |

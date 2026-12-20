@@ -66,8 +66,8 @@ mod series_ids;
 mod fields;
 
 use bench_runner::{
-    Bench, Context, ONE_STEP_FACTOR, Stop, VariantOutput, noise_rule_text_with_the_clock,
-    setting_text, whole_setting,
+    Bench, Context, ONE_STEP_FACTOR, Stop, VariantOutput, chosen_part,
+    noise_rule_text_with_the_clock, setting_text, whole_setting,
 };
 use candidates::CANDIDATES;
 use fields::{IDLE, SATURATED};
@@ -133,9 +133,32 @@ const CONTROL_WHEN_ALWAYS: &str = "always";
 static OUTPUT: VariantOutput = VariantOutput::new(bench_runner::result_file!("P1"));
 
 /// What the result file of a measure adds to the published name: nothing with the default series
-/// (in any order); otherwise the series run, in the order of [`SERIES`], so that a measure again
-/// never takes the name of the published one.
-fn variant_parts(series: &[String]) -> Vec<String> {
+/// (in any order); otherwise the series run, in the order of [`SERIES`]; then the candidates, the
+/// loads and the forms at rest, each when some are left out; so that a measure again never takes
+/// the name of the published one.
+fn variant_parts(
+    series: &[String],
+    candidates: &[String],
+    loads: &[String],
+    rest_forms: &[String],
+) -> Vec<String> {
+    let mut out = series_parts(series);
+    for (all, chosen) in [
+        (&CANDIDATES[..], candidates),
+        (&LOADS, loads),
+        (&REST_FORMS, rest_forms),
+    ] {
+        out.extend(chosen_part(all, &|name| chosen.iter().any(|c| c == name)));
+    }
+    out
+}
+
+/// The loads of the paced wakes, and the forms at rest: the defaults of their settings.
+const LOADS: [&str; 2] = [IDLE, SATURATED];
+const REST_FORMS: [&str; 4] = ["a", "b", "c", fields::T];
+
+/// The series run, when they are not the default ones.
+fn series_parts(series: &[String]) -> Vec<String> {
     let run: Vec<&str> = SERIES
         .into_iter()
         .filter(|known| series.iter().any(|s| s == *known))
@@ -348,8 +371,8 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         warmup: whole_setting("T3DD_PREP_REVEIL_WARMUP", 100, 1)?,
         loads: list_setting(
             "T3DD_PREP_REVEIL_LOADS",
-            "idle,saturated",
-            &[IDLE, SATURATED],
+            &LOADS.join(bench_runner::LIST_SEPARATOR),
+            &LOADS,
             EmptyList::Refused,
         )?,
         load_threads,
@@ -381,8 +404,8 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         )?,
         rest_forms: list_setting(
             "T3DD_PREP_REVEIL_REST_FORMS",
-            "a,b,c,t",
-            &["a", "b", "c", fields::T],
+            &REST_FORMS.join(bench_runner::LIST_SEPARATOR),
+            &REST_FORMS,
             EmptyList::Refused,
         )?,
         rest_connections,
@@ -495,7 +518,12 @@ impl Bench for PrepCommandesReveil {
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
         let p = read_params(root, trial)?;
         let level = Level::read(root)?;
-        OUTPUT.name(&variant_parts(&p.series));
+        OUTPUT.name(&variant_parts(
+            &p.series,
+            &p.candidates,
+            &p.loads,
+            &p.rest_forms,
+        ));
         let mut written = json!({
             fields::SERIES: p.series,
             fields::CANDIDATES: p.candidates,
@@ -1702,9 +1730,23 @@ mod tests {
 
     #[test]
     fn a_choice_of_series_never_takes_the_published_name() {
-        let parts = |list: &[&str]| {
-            variant_parts(&list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>())
-        };
+        let owned = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let whole = (owned(&CANDIDATES), owned(&LOADS), owned(&REST_FORMS));
+        let parts = |list: &[&str]| variant_parts(&owned(list), &whole.0, &whole.1, &whole.2);
+        let series = owned(&DEFAULT_SERIES);
+        let one = |all: &[&str]| owned(&all[..1]);
+        assert_eq!(
+            variant_parts(&series, &one(&CANDIDATES), &whole.1, &whole.2),
+            one(&CANDIDATES)
+        );
+        assert_eq!(
+            variant_parts(&series, &whole.0, &one(&LOADS), &whole.2),
+            one(&LOADS)
+        );
+        assert_eq!(
+            variant_parts(&series, &whole.0, &whole.1, &one(&REST_FORMS)),
+            one(&REST_FORMS)
+        );
         assert!(parts(&DEFAULT_SERIES).is_empty());
         assert!(parts(&[REST, COUNTING_SERIES, CONTROL, CONTENTION, PACED]).is_empty());
         assert_eq!(

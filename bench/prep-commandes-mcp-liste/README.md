@@ -198,7 +198,7 @@ Ce que le résultat en écrit (`result.rules`) :
 
 | Réglage | Défaut | Rôle |
 |---------|--------|------|
-| `T3DD_PREP_MCP_LISTE_SERVERS` | `rmcp,bytes,serialize` | serveurs : `rmcp`, le plan B, le témoin sérialisé à la requête ; `rmcp` et au moins un témoin |
+| `T3DD_PREP_MCP_LISTE_SERVERS` | `rmcp,bytes,serialize` | serveurs : `rmcp`, le plan B, le témoin sérialisé à la requête ; `rmcp` et au moins un témoin. Une partie des serveurs, des transports ou des requêtes nomme le résultat d'après elle, jamais `prep-commandes-mcp-liste.json` |
 | `T3DD_PREP_MCP_LISTE_TRANSPORTS` | `stdio,http` | transports |
 | `T3DD_PREP_MCP_LISTE_TOOLS` | `50,500,2000` | outils des catalogues (plus l'outil d'écho) |
 | `T3DD_PREP_MCP_LISTE_KINDS` | `page,cursor,full,call` | requêtes |

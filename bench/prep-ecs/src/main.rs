@@ -632,6 +632,17 @@ fn main() -> ExitCode {
     bench_runner::main(&mut PrepEcs::default())
 }
 
+/// Why the output of the launch `name` is not read, from its exit status (`code`, and `status` as
+/// the system says it); `None` when it is read: 0, or 1, a case that failed its check, the output
+/// written. After any other failure the output is missing or cut (a full disk).
+fn launch_failure(name: &str, code: Option<i32>, status: &str) -> Option<String> {
+    (!matches!(code, Some(0 | 1))).then(|| {
+        format!(
+            "the launch {name} failed ({status}); its output, if any, is not read; what it said is on the error output above (prep-ecs-loops: …)"
+        )
+    })
+}
+
 impl PrepEcs {
     fn params(&self) -> Result<&Params, Stop> {
         bench_runner::read_before(&self.params, bench_runner::THE_SETTINGS)
@@ -672,12 +683,8 @@ impl PrepEcs {
             .arg(&output)
             .status()
             .map_err(bench_runner::not_run(LOOPS_NAME))?;
-        // 1: a case failed its check, the output written; after any other failure the output is
-        // missing or cut (a full disk): it is not read.
-        if !status.success() && status.code() != Some(1) {
-            return Err(Stop::Failed(format!(
-                "the launch {name} failed ({status}); its output, if any, is not read; what it said is on the error output above (prep-ecs-loops: …)"
-            )));
+        if let Some(why) = launch_failure(name, status.code(), &status.to_string()) {
+            return Err(Stop::Failed(why));
         }
         bench_runner::read_json(&output).map_err(Stop::Failed)
     }
@@ -968,6 +975,19 @@ impl PrepEcs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The output of a launch whose cases failed their check is read; after any other failure, the
+    /// message says it is not, without saying there is none.
+    #[test]
+    fn a_launch_that_failed_says_its_output_is_not_read() {
+        assert_eq!(launch_failure("a1", Some(0), "exit status: 0"), None);
+        assert_eq!(launch_failure("a1", Some(1), "exit status: 1"), None);
+        for (code, status) in [(Some(2), "exit status: 2"), (None, "signal: 9")] {
+            let why = launch_failure("a1", code, status).unwrap_or_default();
+            assert!(why.contains(status), "{why}");
+            assert!(why.contains("its output, if any, is not read"), "{why}");
+        }
+    }
     use bench_runner::test_support::{self, pinned_profile_mismatch};
 
     #[test]

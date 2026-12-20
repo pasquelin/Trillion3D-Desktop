@@ -135,7 +135,7 @@ Ce que le résultat en écrit (`result.rules`) :
 
 | Réglage | Défaut | Rôle |
 |---------|--------|------|
-| `T3DD_PREP_COMPILATION_LEAVES` | les 17 feuilles | feuilles mesurées, par leur nom sans `leaf-` |
+| `T3DD_PREP_COMPILATION_LEAVES` | les 17 feuilles | feuilles mesurées, par leur nom sans `leaf-` ; une partie des feuilles, ou des feuilles pesées, nomme le résultat d'après elle, jamais `prep-commandes-compilation.json` |
 | `T3DD_PREP_COMPILATION_TRIALS` | `5` | essais mesurés de chaque build |
 | `T3DD_PREP_COMPILATION_WARMUP_TRIALS` | `1` | essais d'échauffement de chaque build, faits d'abord, jetés de toute statistique (seule la règle (c) les lit, pour refuser une taille qui bouge), publiés à part ; au moins 1 |
 | `T3DD_PREP_COMPILATION_RULE_MIN_TRIALS` | `3` | essais de chaque feuille dont la règle (a) a besoin ; en dessous, elle dit `not measured` ; au moins 2 ; si `T3DD_PREP_COMPILATION_TRIALS` est en dessous, le banc le dit au départ par un avertissement (il fait tous ses builds, et la règle (a) ne peut dire que `not measured`) |

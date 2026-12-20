@@ -404,7 +404,7 @@ Variables d'environnement, lues avant tout build ; un réglage incompris arrête
 
 | Variable | Défaut (mesure / essai) | Rôle |
 |----------|-------------------------|------|
-| `T3DD_PREP_SCENE_FORMATS_PARTS` | toutes | parties lancées, parmi `read,peak,parallel,floats,write,merge,durable` ; quel que soit l'ordre donné, elles tournent dans celui-ci : la mémoire de `kdl` (dès que `read` ou `peak` est choisie), `peak`, `read`, `parallel`, `floats`, `write`, `merge`, `durable` |
+| `T3DD_PREP_SCENE_FORMATS_PARTS` | toutes | parties lancées (une partie d'entre elles nomme le résultat d'après elles : `prep-scene-formats-read-merge.json`), parmi `read,peak,parallel,floats,write,merge,durable` ; quel que soit l'ordre donné, elles tournent dans celui-ci : la mémoire de `kdl` (dès que `read` ou `peak` est choisie), `peak`, `read`, `parallel`, `floats`, `write`, `merge`, `durable` |
 | `T3DD_PREP_SCENE_FORMATS_SIZES` | `10000,100000,1000000` / `1000,5000` | tailles des fichiers de scène ; la plus grande sert à Q-SC2, Q-SC3, Q-SC4 (fichier entier) et Q-SC7 |
 | `T3DD_PREP_SCENE_FORMATS_SAMPLES` | 15 / 2 | échantillons par cas ; au moins 10 pour une mesure |
 | `T3DD_PREP_SCENE_FORMATS_RUNS` | 3 / 2 | lancements de Q-SC1 par build, à tour de rôle ; au plus les échantillons |

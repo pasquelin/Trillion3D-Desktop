@@ -49,7 +49,9 @@ mod resources;
 #[path = "../timed/src/fields.rs"]
 mod fields;
 
-use bench_runner::{Bench, Context, Gap, Stop, VariantOutput, noise_rule_text, whole_setting};
+use bench_runner::{
+    Bench, Context, Gap, Stop, VariantOutput, chosen_part, noise_rule_text, whole_setting,
+};
 use prep_commandes_common::{
     self as common, Build, EmptyList, Level, Scratch, choice_setting, list_setting, metric,
     numbers_setting,
@@ -92,20 +94,27 @@ const TRANSPORT_READ: &str = "the verdicts (a) and (c) read the socket of the Un
 static OUTPUT: VariantOutput = VariantOutput::new(bench_runner::result_file!("P1"));
 
 /// What the result file of a measure adds to the published name: nothing when every form runs;
-/// otherwise the forms run, in the order of [`FORMS`] (`a` for form A alone), so that a measure
-/// again never takes the name of the published one.
-fn variant_parts(forms: &[String]) -> Vec<String> {
-    if FORMS.iter().all(|f| forms.iter().any(|g| g == f)) {
-        return Vec::new();
+/// otherwise the forms run, in the order of [`FORMS`] (`a` for form A alone), then the transports
+/// when one is left out, so that a measure again never takes the name of the published one.
+fn variant_parts(forms: &[String], transports: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    if !FORMS.iter().all(|f| forms.iter().any(|g| g == f)) {
+        out.push(
+            FORMS
+                .iter()
+                .filter(|f| forms.iter().any(|g| g == *f))
+                .copied()
+                .collect(),
+        );
     }
-    vec![
-        FORMS
-            .iter()
-            .filter(|f| forms.iter().any(|g| g == *f))
-            .copied()
-            .collect(),
-    ]
+    out.extend(chosen_part(&TRANSPORTS, &|name| {
+        transports.iter().any(|t| t == name)
+    }));
+    out
 }
+
+/// The transports of the bench, the default of their setting.
+const TRANSPORTS: [&str; 2] = [fields::UNIX, fields::TCP];
 
 /// The settings of the bench, as read.
 struct Params {
@@ -234,8 +243,8 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         )?,
         transports: list_setting(
             "T3DD_PREP_SOCKET_TRANSPORTS",
-            "unix,tcp",
-            &[fields::UNIX, fields::TCP],
+            &TRANSPORTS.join(bench_runner::LIST_SEPARATOR),
+            &TRANSPORTS,
             EmptyList::Refused,
         )?,
         sizes,
@@ -276,7 +285,7 @@ impl Bench for PrepCommandesSocket {
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
         let p = read_params(root, trial)?;
         let level = Level::read(root)?;
-        OUTPUT.name(&variant_parts(&p.forms));
+        OUTPUT.name(&variant_parts(&p.forms, &p.transports));
         let mut written = json!({
             fields::FORMS: p.forms,
             fields::TRANSPORTS: p.transports,
@@ -952,12 +961,12 @@ mod tests {
 
     #[test]
     fn a_choice_of_forms_never_takes_the_published_name() {
-        let parts = |list: &[&str]| {
-            variant_parts(&list.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>())
-        };
+        let owned = |list: &[&str]| list.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>();
+        let parts = |list: &[&str]| variant_parts(&owned(list), &owned(&TRANSPORTS));
         assert!(parts(&["c", "a", "b"]).is_empty());
         assert_eq!(parts(&["a"]), ["a"]);
         assert_eq!(parts(&["c", "a"]), ["ac"]);
+        assert_eq!(variant_parts(&owned(&FORMS), &owned(&["tcp"])), ["tcp"]);
         assert_eq!(
             bench_runner::variant_name(OUTPUT.get(), &parts(&["a"])),
             "bench/resultats/P1/prep-commandes-socket-a.json"
