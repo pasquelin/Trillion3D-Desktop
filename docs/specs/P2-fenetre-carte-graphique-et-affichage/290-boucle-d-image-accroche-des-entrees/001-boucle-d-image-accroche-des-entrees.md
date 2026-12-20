@@ -9,7 +9,7 @@
 Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md`
 
 - **Lot** : `frame-accroche-entrees`
-- **Design** : `002-boucle-d-image/003-graphe-d-un-pas.md` A13.111 (le point d'accroche), 112 (le marqueur) et 114 (où tourne le conducteur), demandés par `presentation.md` §13.6
+- **Design** : `002-boucle-d-image` A13.111 (le point d'accroche), 112 (le marqueur) et 114 (où tourne le conducteur), demandés par `presentation.md` §13.6
 - **Fichiers accordés en plus de la ligne du design** : dans `crates/t3dd_frame` : le point d'accroche au début du nœud 1 (`BoundarySampler::sample`, absent sans le module des entrées), les types `InputSinceBoundary` et `LateInputValue`, le marqueur `PacingMarker::InputSample` ; fichiers à fixer à son départ, avec l'amendement
 - **État** : **pas lancé** : attend la porte de P1 (code d'une crate de P1) ; avant `frame-presentation-tardive`, `entrees-L2` et les lots de `presentation.md` qui lisent les entrées tardives ; après la fusion du quatrième temps d'`entrees-L1` (`presentation.md` amendement [`008-les-arrets-de-l-auteur-de-entrees-l1-et-de-sa-conformite`](../011-affichage-a-l-ecran-et-latence/amendements/008-les-arrets-de-l-auteur-de-entrees-l1-et-de-sa-conformite.md) point 103 (e))
 
