@@ -375,7 +375,8 @@ impl WorldBirths {
 
     /// The name a track born under `name` shows. A name the process does not know yet is written
     /// in the table of names for good, even if its birth is refused later, and counts among those
-    /// the births may give; one it knows does not. The first one refused is said in the journal, with the setting that bounds them.
+    /// the births may give; one it knows does not. The first one refused is said in the journal,
+    /// with the setting that bounds them.
     fn shown(&mut self, name: Option<NameKey>) -> Result<NameId, ErrorCode> {
         let Some(name) = name else {
             return Ok(self.unnamed);
