@@ -3396,6 +3396,24 @@ mod native {
             }
         }
 
+        /// The refusal of a write, a rename onto or a removal of the file `path` of the project
+        /// when it leads out of the folder of the project by a link ([`Self::out_of_project`]).
+        /// `replace_files` and `remove_files` ask it first; it is asked again here for every other
+        /// change of a file of the project (a copy put back, a write resumed or rolled back), and
+        /// for a link made meanwhile.
+        fn refuse_out_of_project(&self, path: &StoragePath) -> Result<(), StorageError> {
+            match self.out_of_project(path)? {
+                Some(place) => Err(StorageError::failed(
+                    path,
+                    format!(
+                        "it leads by a link to {}, out of the folder of the project",
+                        place.display()
+                    ),
+                )),
+                None => Ok(()),
+            }
+        }
+
         /// Renames `from` onto `target`, the file a link names, then syncs the folder of `target`
         /// when `sync`: the writer knows the folder of the link alone.
         fn onto_target(&self, from: &Path, target: &Path, sync: bool) -> Result<(), StorageError> {
@@ -3515,6 +3533,7 @@ mod native {
         }
 
         fn write(&self, path: &StoragePath, bytes: &[u8], sync: bool) -> Result<(), StorageError> {
+            self.refuse_out_of_project(path)?;
             let real = self.path(path)?;
             make_parent(&real, sync)?;
             let mut file = File::create(&real).map_err(|failure| error(&real, &failure))?;
@@ -3532,18 +3551,7 @@ mod native {
             to: &StoragePath,
             sync: bool,
         ) -> Result<(), StorageError> {
-            // A write never leaves the project by a link: asked first by `replace_files`, asked
-            // again here for any other rename onto a file of the project (a copy put back, a
-            // write resumed), and for a link made meanwhile.
-            if let Some(place) = self.out_of_project(to)? {
-                return Err(StorageError::failed(
-                    to,
-                    format!(
-                        "it leads by a link to {}, out of the folder of the project",
-                        place.display()
-                    ),
-                ));
-            }
+            self.refuse_out_of_project(to)?;
             let (from, to) = (self.path(from)?, self.path(to)?);
             // The folder of a file put in place by its temporary is there already; another rename
             // into a new folder is synced by its caller (`sync_folder`).
@@ -3555,6 +3563,7 @@ mod native {
         }
 
         fn remove(&self, path: &StoragePath) -> Result<(), StorageError> {
+            self.refuse_out_of_project(path)?;
             let real = self.path(path)?;
             match fs::remove_file(&real) {
                 Ok(()) => Ok(()),
@@ -5027,6 +5036,38 @@ mod tests {
         assert!(refused.to_string().contains(&file.to_text()), "{refused}");
         assert_eq!(std::fs::read(away.join("mine.toml"))?, b"mine");
         assert!(!backup.exists(), "nothing kept, no record");
+        Ok(())
+    }
+
+    /// The native storage refuses a write or a removal of a file of the project that leads out of
+    /// the folder of the project by a link, as it refuses a rename onto it: the roll back of a
+    /// resumed write, which writes and removes, never reaches a file of the person. Fault seen
+    /// failing: the write changed the file out of the project, and the removal removed it.
+    #[cfg(unix)]
+    #[test]
+    fn the_native_storage_writes_and_removes_nothing_out_of_the_project() -> Outcome {
+        let folder = TestFolder::new("t3dd-persist-link-native");
+        let (project, away) = (folder.path().join("project"), folder.path().join("away"));
+        for made in [&project, &away] {
+            std::fs::create_dir_all(made)?;
+        }
+        std::fs::write(away.join("mine.toml"), b"mine")?;
+        std::os::unix::fs::symlink(&away, project.join("profiles"))?;
+        let storage = NativeFiles::new(vec![(StorageRoot::Project, project.clone())]);
+        let mut calls = StorageCalls::immediate(&storage);
+        let file = path("profiles/mine.toml")?;
+        let written = calls.write(&file, b"two", false);
+        assert!(written.is_err(), "{written:?}");
+        assert_eq!(std::fs::read(away.join("mine.toml"))?, b"mine");
+        let removed = calls.remove(&file);
+        assert!(removed.is_err(), "{removed:?}");
+        assert_eq!(std::fs::read(away.join("mine.toml"))?, b"mine");
+        // Within the project, both still work.
+        let inside = path("inside.toml")?;
+        calls.write(&inside, b"one", false).map_err(io)?;
+        assert_eq!(std::fs::read(project.join("inside.toml"))?, b"one");
+        calls.remove(&inside).map_err(io)?;
+        assert!(!project.join("inside.toml").exists());
         Ok(())
     }
 
