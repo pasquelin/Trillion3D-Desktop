@@ -4668,7 +4668,7 @@ mod tests {
 
     /// The names new to the process the births give are bounded (`engine.track_names`): one past
     /// the bound is refused by its code, and never written in the table of names; a name known
-    /// already is given all the same.
+    /// already is given all the same. The journal says the first refusal, and no other.
     #[test]
     fn a_new_name_past_the_bound_is_refused_and_never_kept() {
         let mut harness = harness();
@@ -4681,10 +4681,21 @@ mod tests {
             birth.place = Some(OTHER);
         });
         assert!(t3dd_collections::find_name(first).is_some());
-        // Two births asked, the first under one new name more, the second under one known.
+        let before = t3dd_journal::newest_sequence();
+        // Three births asked, two under one new name more, the last under one known.
         assert!(harness.asks().ask(None, Some(name_key(past))).is_some());
+        let again = "births_bound_again";
+        assert!(harness.asks().ask(None, Some(name_key(again))).is_some());
         harness.born_asked(None, Some(name_key("born")), |_untouched| {});
         assert_eq!(t3dd_collections::find_name(past), None, "never kept");
+        assert_eq!(t3dd_collections::find_name(again), None, "never kept");
+        assert!(t3dd_journal::test_support::settle_within(
+            t3dd_base::test_support::TEST_WAIT_LIMIT
+        ));
+        let said =
+            |text| t3dd_journal::test_support::count_after(before, Some(crate::CHANNEL), text).0;
+        let setting = crate::settings::foundation::EngineSettings::TRACK_NAMES_NAME;
+        assert_eq!((said(past), said(setting)), (1, 1), "said once");
         let told: Vec<_> = heard_words(&mut heard, &commands)
             .into_iter()
             .map(|words| (words[1], words[2]))
@@ -4693,6 +4704,7 @@ mod tests {
             told,
             vec![
                 (u64::from(OTHER.to_raw()), 0),
+                (u64::MAX, code_head(Some(TRACK_NAMES_FULL))),
                 (u64::MAX, code_head(Some(TRACK_NAMES_FULL)))
             ]
         );

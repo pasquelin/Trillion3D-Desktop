@@ -28,6 +28,7 @@ use t3dd_module::{ModuleBoard, ModuleDemand, ModuleHost};
 use super::source::RecipeCompiler;
 use crate::engine_commands::tracks::codes::{TRACK_NAME_TAKEN, TRACK_NAMES_FULL};
 use crate::engine_commands::tracks::{CLOSED, OPENED, OpenAsk, TrackAsks};
+use crate::settings::foundation::EngineSettings;
 
 /// Fixed (structure): one preparation of a birth in flight, its end in one place.
 const ONE_PREPARATION: core::num::NonZeroUsize = core::num::NonZeroUsize::MIN;
@@ -143,6 +144,9 @@ pub(crate) struct WorldBirths {
     /// The names new to the process the births may still give (`engine.track_names`): the table
     /// of names keeps each for the process.
     names_left: u32,
+    /// Whether the journal said that a new name was refused for want of one left: once in the life
+    /// of a host.
+    names_full_said: bool,
     /// The birth taken from the asks whose preparation was not posted: a post refused for a
     /// while keeps it for the next.
     waiting: Option<OpenAsk>,
@@ -179,6 +183,7 @@ impl WorldBirths {
             main_name,
             unnamed,
             names_left,
+            names_full_said: false,
             waiting: None,
             preparing: None,
             names: Vec::new(),
@@ -370,7 +375,7 @@ impl WorldBirths {
 
     /// The name a track born under `name` shows. A name the process does not know yet is written
     /// in the table of names for good, and counts among those the births may give; one it knows
-    /// does not.
+    /// does not. The first one refused is said in the journal, with the setting that bounds them.
     fn shown(&mut self, name: Option<NameKey>) -> Result<NameId, ErrorCode> {
         let Some(name) = name else {
             return Ok(self.unnamed);
@@ -378,7 +383,18 @@ impl WorldBirths {
         if let Some(known) = t3dd_collections::find_name(name.as_str()) {
             return Ok(known);
         }
-        let left = self.names_left.checked_sub(1).ok_or(TRACK_NAMES_FULL)?;
+        let Some(left) = self.names_left.checked_sub(1) else {
+            if !std::mem::replace(&mut self.names_full_said, true) {
+                t3dd_journal::journal!(
+                    warn,
+                    crate::CHANNEL,
+                    "the track asked under the new name {} is refused: the births gave every new name {} allows, and the next ones are refused without a word here",
+                    name.as_str(),
+                    EngineSettings::TRACK_NAMES_NAME
+                );
+            }
+            return Err(TRACK_NAMES_FULL);
+        };
         let shown = t3dd_collections::intern(name.as_str()).map_err(|refused| refused.code())?;
         self.names_left = left;
         Ok(shown)

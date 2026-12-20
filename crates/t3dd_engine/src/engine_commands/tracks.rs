@@ -175,7 +175,9 @@ mod set {
     /// mode of the main track. `rate_hz` gives its steps per second, within the bounds of
     /// `frame.sim.rate_hz` (refused at once otherwise); without it, the rate of the main track.
     /// `name` gives the name its settings are resolved under; a name a living track holds is
-    /// refused (`world.track_name_taken`, said by the event); without it, no name. Answers at
+    /// refused (`world.track_name_taken`, said by the event), and so is a name new to the process
+    /// once the births gave as many as `engine.track_names` (`world.track_names_full`, said by the
+    /// event): no track is ever born without the name asked; without it, no name. Answers at
     /// once with the number of the birth; `world.track.opened` says the track born, or the
     /// refusal and its code. A world born runs no system of a module.
     #[command(
