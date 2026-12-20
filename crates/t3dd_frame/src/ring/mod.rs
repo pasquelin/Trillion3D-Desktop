@@ -3222,9 +3222,16 @@ mod tests {
         let counted = t3dd_base::test_support::allocations_of!(|| {
             image_into(&mut ring, 0, &mut out);
         });
-        assert_eq!(waiting_firsts(&ring), [0], "every slot joined into the oldest");
         assert_eq!(
-            ring.waiting.iter().map(|waiting| waiting.slot.steps.len()).sum::<usize>(),
+            waiting_firsts(&ring),
+            [0],
+            "every slot joined into the oldest"
+        );
+        assert_eq!(
+            ring.waiting
+                .iter()
+                .map(|waiting| waiting.slot.steps.len())
+                .sum::<usize>(),
             33,
             "no step folded"
         );
