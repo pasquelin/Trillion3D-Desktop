@@ -9,7 +9,7 @@ use t3dd_settings::{
     SettingsPublisher, SettingsRegistry, SettingsVersion, Source, VersionOut,
 };
 
-use crate::{builder, freeze, key, main_delta, run, set, write_in};
+use crate::{builder, dry_runs, freeze, key, main_delta, run, set, write_in};
 
 /// A seed, and two sizes its rule gives.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -32,6 +32,19 @@ pub struct OriginSettings {
               sources = "project, session", writer = player,
               takes_effect = reload(resource("origin"), reason = "a test"))]
     pub kept: u32,
+    /// A size by a rule that reads the one taken at a reload, itself taken at once.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = derived(the_size_kept, reads = ["origin.kept"]), origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub follower: u32,
+}
+
+/// The rule of the size that follows `origin.kept`.
+fn the_size_kept(view: &FactView<'_>) -> SettingValue {
+    let kept = view
+        .setting("origin.kept")
+        .and_then(SettingValue::as_unsigned);
+    SettingValue::Unsigned(kept.unwrap_or_default())
 }
 
 /// The rule of both sizes.
@@ -45,6 +58,7 @@ fn twice_the_seed(view: &FactView<'_>) -> SettingValue {
 
 const SIZE: &str = "origin.size";
 const KEPT: &str = "origin.kept";
+const FOLLOWER: &str = "origin.follower";
 
 /// A registry that holds the set, and the copies of the main world born of it.
 fn born() -> (SettingsRegistry, PublishedCopies) {
@@ -216,6 +230,28 @@ fn a_value_that_waits_leaves_the_origin_of_the_one_that_runs() {
     let (_, version, _) = run(&mut registry, vec![reloaded], 0);
     apply(&mut copies, version);
     assert_eq!(said(&copies, OriginSettings::KEPT), (Some(12), false, true));
+}
+
+/// A value its rule makes wait for a setting it reads runs at once when a person writes that
+/// same value: what is written waits for nothing.
+#[test]
+fn a_value_written_equal_to_the_one_its_rule_makes_wait_runs_at_once() {
+    let (mut registry, mut copies) = born();
+    let entry = set(KEPT, SettingValue::Unsigned(12));
+    let (_, version, _) = run(&mut registry, vec![entry], 0);
+    assert!(version.is_none(), "both wait for the reload");
+    let source = Source::Session;
+    for tried in dry_runs(&mut registry, source, FOLLOWER, SettingValue::Unsigned(12)) {
+        assert_eq!(tried.map(|outcome| outcome.pending), Ok(None));
+    }
+    let entry = set(FOLLOWER, SettingValue::Unsigned(12));
+    let (_, version, _) = run(&mut registry, vec![entry], 0);
+    apply(&mut copies, version);
+    assert_eq!(
+        said(&copies, OriginSettings::FOLLOWER),
+        (Some(12), false, true)
+    );
+    assert_eq!(said(&copies, OriginSettings::KEPT), (Some(10), true, false));
 }
 
 #[test]

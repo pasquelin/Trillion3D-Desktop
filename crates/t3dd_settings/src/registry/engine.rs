@@ -2477,7 +2477,8 @@ impl SettingsRegistry {
                 WaitAfter::Begins(target) => now.map(|now| Some((target, now.value.clone()))),
             }
         } else {
-            None
+            now.is_some_and(|now| self.leaves_wait(key, ctx, (now.position, after.position)))
+                .then_some(None)
         };
         let mut outcome = self.outcome((key, ctx, set), written, changed, after, source);
         if let Some(waits) = waits {
@@ -3787,10 +3788,10 @@ impl SettingsRegistry {
                 held.changes = held.changes.wrapping_add(1);
             }
             let previous_position = held.position;
+            let previous_from = (previous_position, held.clamped);
             held.position = fresh.position;
             held.clamped = fresh.clamped;
-            let was_by_rule = previous_position.by_rule();
-            let origin_moved = was_by_rule != held.position.by_rule();
+            let origin_moved = previous_position.by_rule() != held.position.by_rule();
             let newly_out_of_bounds = fresh.derived_clamped && !held.derived_clamped;
             held.derived_clamped = fresh.derived_clamped;
             let moved = held.position != previous_position;
@@ -3858,8 +3859,10 @@ impl SettingsRegistry {
             {
                 self.stop_following(ctx);
             }
-            if value_changed {
-                self.settle_running(key, ctx, (previous, was_by_rule, invocation), out);
+            // Written to the value its rule made wait for a setting it reads, it waits for
+            // nothing any more: it runs at once.
+            if value_changed || self.leaves_wait(key, ctx, (previous_position, fresh.position)) {
+                self.settle_running(key, ctx, (previous, previous_from, invocation), out);
             } else {
                 release_into(previous, &mut out.released_values);
                 // The same value, given by the rule now or no longer: the origin of what runs
@@ -3928,7 +3931,7 @@ impl SettingsRegistry {
         &mut self,
         key: SettingKey,
         ctx: Ctx,
-        (previous, previous_by_rule, invocation): (SettingValue, bool, u64),
+        (previous, previous_from, invocation): (SettingValue, (Position, bool), u64),
         out: &mut VersionOut,
     ) {
         let Some(after) = self.resolved_at(key, ctx) else {
@@ -3961,7 +3964,7 @@ impl SettingsRegistry {
                 release_into(previous, &mut out.released_values);
                 if decided == WaitAfter::Ends {
                     self.touch(key, ctx);
-                } else if by_rule != pending.running_by_rule {
+                } else if by_rule != pending.running_from.0.by_rule() {
                     // Back to the value that runs, given from elsewhere: its origin alone.
                     self.touch_origin(key, ctx);
                 }
@@ -3979,7 +3982,7 @@ impl SettingsRegistry {
                     key,
                     ctx,
                     running: previous,
-                    running_by_rule: previous_by_rule,
+                    running_from: previous_from,
                     target,
                 });
             }
@@ -4055,6 +4058,20 @@ impl SettingsRegistry {
     /// Whether the value of `key` in `ctx` waits for a reload.
     fn waits(&self, key: SettingKey, ctx: Ctx) -> bool {
         crate::registry::waiting(&self.pending, key, ctx).is_some()
+    }
+
+    /// Whether the value of `key` in `ctx`, which stays but goes from the position `before` to
+    /// `after`, waits for a target it has no more to wait for: the one of a setting its rule
+    /// read.
+    fn leaves_wait(
+        &self,
+        key: SettingKey,
+        ctx: Ctx,
+        (before, after): (Position, Position),
+    ) -> bool {
+        before.by_rule() != after.by_rule()
+            && self.waits(key, ctx)
+            && self.effect_for(key, ctx, Some(after)).is_none()
     }
 
     /// Lists `key` in `ctx` among what the pass publishes: its value when `value_moved`, or its

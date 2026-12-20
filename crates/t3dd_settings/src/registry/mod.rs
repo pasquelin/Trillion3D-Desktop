@@ -227,8 +227,9 @@ pub(crate) struct Pending {
     pub(crate) key: SettingKey,
     pub(crate) ctx: Ctx,
     pub(crate) running: SettingValue,
-    /// Whether the value that runs comes from the rule (`Position::by_rule`).
-    pub(crate) running_by_rule: bool,
+    /// Where the value that runs comes from, and whether a limit of the device brought it
+    /// within its bounds.
+    pub(crate) running_from: (Position, bool),
     pub(crate) target: ReloadTarget,
 }
 
@@ -481,6 +482,14 @@ impl SettingsRegistry {
     pub fn running_by_rule(&self, key: SettingKey, address: Address) -> Option<bool> {
         let ctx = self.context_of(address)?;
         self.running_by_rule_at(key, self.ctx_for(key, ctx))
+    }
+
+    /// Where the running value of `key` for `address` comes from, and whether a limit of the
+    /// device brought it within its bounds: for a value that waits for a reload, those of the
+    /// one it will replace.
+    pub fn running_from(&self, key: SettingKey, address: Address) -> Option<(Position, bool)> {
+        let ctx = self.context_of(address)?;
+        self.running_from_at(key, self.ctx_for(key, ctx))
     }
 
     /// The facts the registry holds.
@@ -790,10 +799,18 @@ impl SettingsRegistry {
 
     /// Whether the running value of `key` in `ctx` comes from its rule.
     pub(crate) fn running_by_rule_at(&self, key: SettingKey, ctx: Ctx) -> Option<bool> {
+        self.running_from_at(key, ctx)
+            .map(|(position, _)| position.by_rule())
+    }
+
+    /// Where the running value of `key` in `ctx` comes from, and whether a limit bounds it.
+    fn running_from_at(&self, key: SettingKey, ctx: Ctx) -> Option<(Position, bool)> {
         let resolved = self.resolved_at(key, ctx)?;
         Some(
             waiting(&self.pending, key, ctx)
-                .map_or(resolved.position.by_rule(), |held| held.running_by_rule),
+                .map_or((resolved.position, resolved.clamped), |held| {
+                    held.running_from
+                }),
         )
     }
 

@@ -214,7 +214,9 @@ fn in_play_copy(
 #[cfg(test)]
 mod tests {
     use t3dd_base::test_support::Outcome;
-    use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, ModuleName, MonotonicClock};
+    use t3dd_base::{
+        EngineError, HostKind, HostProfile, HostSet, ModuleName, MonotonicClock, NameKey,
+    };
     use t3dd_ecs::settings::EcsChunkSettings;
     use t3dd_ecs::{Component, ComponentDecl, ComponentSet, EcsRules};
     use t3dd_module::test_support::host_values;
@@ -222,9 +224,12 @@ mod tests {
         ModuleDeclarations, ModuleDefinition, ModuleHost, PrepareContext, PreparedModule,
         PresentModule,
     };
-    use t3dd_settings::test_support::{common_value, named_write, registry_of_sets};
+    use t3dd_settings::test_support::{
+        common_value, file_origin, named_write, project_file, registry_of_sets,
+    };
     use t3dd_settings::{
-        EntryValue, FactSet, SettingValue, SettingsBatch, SettingsBuilder, Source, VersionOut,
+        EntryValue, FactSet, FileLayer, FileLimit, FilePosition, Lookup, ParsedSettingsFile,
+        SettingValue, SettingsBatch, SettingsBuilder, Source, VersionOut,
     };
     use t3dd_tasks::TaskSettings;
     use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
@@ -482,6 +487,69 @@ mod tests {
         };
         assert!(write(EntryValue::Value(ruled)));
         assert!(!write(EntryValue::Auto));
+        Ok(())
+    }
+
+    /// A value written that runs, given back to the rule, still runs until the host starts again:
+    /// the scheduler keeps it until then, never its own rule.
+    #[test]
+    fn a_setting_given_back_to_the_rule_stays_authored_until_the_reload() -> Outcome {
+        let name = TaskSettings::MAX_PARTICIPANTS_NAME;
+        let most = *TaskSettings::MAX_PARTICIPANTS_RANGE.end();
+        let written = SettingValue::Unsigned(u64::from(most));
+        let mut builder = SettingsBuilder::new(&[], HostKind::Tool, HostProfile::Development);
+        t3dd_tasks::declare_sets(&mut builder)?;
+        let file = project_file(builder.decl_index(), &[(name, written.clone())]);
+        builder.add_source_file(file);
+        let (mut registry, _) = builder.freeze()?;
+        assert!(crate::settings::authored(&registry, name));
+        let mut batch = SettingsBatch::new();
+        batch.push(1, named_write(Source::Session, name, EntryValue::Auto));
+        registry.apply_batch(&mut batch, &mut VersionOut::new());
+        assert_ne!(common_value(&registry, name), Some(written));
+        assert!(crate::settings::authored(&registry, name));
+        Ok(())
+    }
+
+    /// A limit of the device under the value of the rule holds in the scheduler too: it takes
+    /// the value brought within it, never its own rule, which does not know the limit.
+    #[test]
+    fn a_rule_a_limit_of_the_device_bounds_is_taken_bounded() -> Outcome {
+        let named = || -> Result<SettingsBuilder, t3dd_settings::SettingsError> {
+            let mut builder = SettingsBuilder::new(&[], HostKind::Tool, HostProfile::Development);
+            t3dd_tasks::declare_sets(&mut builder)?;
+            Ok(builder)
+        };
+        let (free, _) = named()?.freeze()?;
+        let name = TaskSettings::GLOBAL_QUEUE_SLOTS_NAME;
+        assert!(!crate::settings::authored(&free, name));
+        let ruled = common_value(&free, name)
+            .and_then(|value| value.as_unsigned())
+            .ok_or("the count of the rule")?;
+        let Lookup::Found { key, .. } = free.decl_index().lookup(name) else {
+            return Err("the setting is declared".into());
+        };
+        let device = NameKey::new("handheld")?;
+        let mut project =
+            ParsedSettingsFile::new(file_origin(FileLayer::Project, t3dd_settings::PROJECT_FILE));
+        project.platform_order = Some(vec![device]);
+        let mut platform = ParsedSettingsFile::new(file_origin(
+            FileLayer::Platform(device),
+            "settings/platforms/handheld.toml",
+        ));
+        let least = SettingValue::Unsigned(ruled / 2);
+        platform.limits = vec![FileLimit {
+            key,
+            min: None,
+            max: Some(least.clone()),
+            at: FilePosition::default(),
+        }];
+        let mut bounded = named()?;
+        bounded.add_source_file(project);
+        bounded.add_source_file(platform);
+        let (bounded, _) = bounded.freeze()?;
+        assert_eq!(common_value(&bounded, name), Some(least));
+        assert!(crate::settings::authored(&bounded, name));
         Ok(())
     }
 }

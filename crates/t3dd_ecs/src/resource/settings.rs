@@ -64,16 +64,15 @@ impl SettingsCopies {
     }
 
     /// Writes the `run`-th set of `delta` into its copy, marks its changed fields and, when
-    /// it is written whole with a value that moved, raises its version to `version`: an origin
+    /// it is written whole with a value that `moved`, raises its version to `version`: an origin
     /// that moves alone wakes no reader. The declaration of the set written; `None` when the
     /// world holds no copy of it. Without allocation.
     fn write_run(
         &mut self,
         delta: &mut TrackDelta,
-        run: usize,
+        (run, moved): (usize, bool),
         version: u64,
     ) -> Option<Result<&'static SettingSetDecl, KindMismatch>> {
-        let moved = delta.moves_values(run);
         let (at, written) = self.copies.apply_run(delta, run)?;
         if moved
             && written.is_ok()
@@ -143,11 +142,11 @@ impl World {
         let mut applied = false;
         let mut own_changed = false;
         for run in 0..delta.set_count() {
-            match copies.write_run(delta, run, self.version) {
+            let moved = delta.moves_values(run);
+            match copies.write_run(delta, (run, moved), self.version) {
                 None => {}
                 Some(Ok(decl)) => {
                     // An origin alone concerns the rules of the world only, which say it.
-                    let moved = delta.moves_values(run);
                     applied |= moved;
                     let address = decl.address();
                     own_changed |= EcsSettings::SETS
@@ -436,7 +435,8 @@ mod tests {
         let mut world = SettingsCopies::from_published(copies, 1);
         let mut delta = delta_of(&mut registry, track, &[FirstSettings::DECL], 6)?;
         for run in 0..delta.set_count() {
-            let written = world.write_run(&mut delta, run, 9);
+            let moved = delta.moves_values(run);
+            let written = world.write_run(&mut delta, (run, moved), 9);
             assert!(matches!(written, Some(Ok(decl)) if core::ptr::eq(decl, FirstSettings::DECL)));
         }
         let version_of = |set| {

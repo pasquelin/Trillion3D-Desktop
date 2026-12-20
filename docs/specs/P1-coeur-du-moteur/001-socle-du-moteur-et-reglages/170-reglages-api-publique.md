@@ -119,6 +119,11 @@ de la règle du réglage (`PublishedCopies::by_rule`, `sets_with_origin`).
 - Une origine seule s'applique tout de suite, même pour un réglage qui attend un rechargement.
   Quand une autre valeur attend, la copie garde l'origine de la valeur en cours
   (`SettingsRegistry::running_by_rule`) ; le rechargement publie la valeur et son origine.
+- Une valeur écrite égale à celle que la règle faisait attendre n'attend plus, quand son réglage
+  prend effet tout de suite : elle entre en vigueur à la frontière suivante.
+- L'ordonnanceur lit aussi l'origine de la valeur en cours (`SettingsRegistry::running_from`). Il
+  garde sa propre règle pour un défaut et pour `auto`. Il prend la valeur en cours du registre dans
+  trois cas : une source l'écrit, une source écrit celle qui attend, une limite de l'appareil la borne.
 - Un réglage par clé a une origine par clé. Son champ ne la porte pas dans les copies ;
   `setting.get` la dit.
 - L'application d'une origine n'alloue rien et ne prend aucun verrou.
@@ -128,6 +133,11 @@ Technique vérifiée (DEC-313, 2026-12-20) : WPF range la source d'une valeur à
 (`PropertyChangedCallback`). Sources : <https://learn.microsoft.com/en-us/dotnet/api/system.windows.valuesource>,
 <https://learn.microsoft.com/en-us/dotnet/api/system.windows.propertychangedcallback>. Nous
 publions en plus le changement de source seul, pour que le monde ne garde pas une origine périmée.
+
+Contre-exemple : Firefox retire la valeur d'une personne quand elle égale le défaut, sauf pour une
+préférence « sticky ». Sa documentation demande elle-même une notion claire de « retour au défaut ».
+Source : <https://firefox-source-docs.mozilla.org/modules/libpref/index.html>. Nous gardons donc
+l'origine écrite, et `auto` ou un effacement rend la valeur à la règle.
 
 Ajouts de DEC-136 (§3.17), esquisses :
 
