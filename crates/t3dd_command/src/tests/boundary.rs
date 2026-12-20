@@ -1008,23 +1008,32 @@ fn long_edit(
     Ok(Applied::Done)
 }
 
-static LONG_EDIT: CommandDecl = CommandDecl::new(
-    "demo.long.set",
-    "Edit many objects until the budget of the boundary is spent.",
-    desc!(crate::commands::NoArgs),
-    desc!(ValueResult),
-    Entry::Edit(long_edit),
-)
-.plan(plan)
-.undo(crate::decl::UndoKind::Step)
-.examples(&[Example {
-    args: "{}",
-    result: None,
-}]);
+/// An edit of many objects under the name `name`, said to end at one boundary.
+const fn reads_the_deadline(name: &'static str) -> CommandDecl {
+    CommandDecl::new(
+        name,
+        "Edit many objects until the budget of the boundary is spent.",
+        desc!(crate::commands::NoArgs),
+        desc!(ValueResult),
+        Entry::Edit(long_edit),
+    )
+    .plan(plan)
+    .undo(crate::decl::UndoKind::Step)
+    .examples(&[Example {
+        args: "{}",
+        result: None,
+    }])
+}
+
+/// The long edit, said to take several boundaries.
+static LONG_EDIT: CommandDecl = reads_the_deadline("demo.long.set").takes_several_boundaries();
+
+/// The same edit, said to end at one boundary all the same.
+static UNSAID_LONG_EDIT: CommandDecl = reads_the_deadline("demo.unsaid.set");
 
 static LONG_SET_OF: CommandSet = CommandSet {
     module: Some(ModuleName("demo")),
-    commands: &[&LONG_EDIT],
+    commands: &[&LONG_EDIT, &UNSAID_LONG_EDIT],
     topics: &[],
 };
 
@@ -1121,15 +1130,16 @@ fn assert_stops_at_the_deadline(
 }
 
 /// An edit reads that the budget of its boundary is spent; without a budget, never. A step of a
-/// batch, which ends at the boundary of the batch, never reads it: it runs to its end. Faults
-/// caught: the deadline not handed to the call; handed to a step of a batch, which would stop
-/// halfway, then be refused for going on, its effect left.
+/// batch, which ends at the boundary of the batch, never reads it: an edit said to end at one
+/// boundary that reads it all the same runs to its end. Faults caught: the deadline not handed to
+/// the call; handed to a step of a batch, which would stop halfway, then be refused for going on,
+/// its effect left.
 #[test]
 fn edit_reads_the_deadline_of_its_boundary() -> Outcome {
     assert_stops_at_the_deadline(("demo.long.set", "{}"), true, |_, answer| {
         Ok(answer.result_as::<ValueResult>().ok_or("a result")?.value)
     })?;
-    let steps = r#"{"steps":[{"name":"demo.long.set","args":{}}]}"#;
+    let steps = r#"{"steps":[{"name":"demo.unsaid.set","args":{}}]}"#;
     assert_stops_at_the_deadline(("command.run_batch", steps), false, |_, answer| {
         let result = answer
             .result_as::<crate::batch::BatchResult>()
@@ -1153,5 +1163,52 @@ fn undo_reads_the_deadline_of_its_boundary() -> Outcome {
             Ok(test_document(access)?.value)
         })?;
     }
+    Ok(())
+}
+
+/// A batch refuses an edit said to take several boundaries before any effect, all or nothing or
+/// not, and says to call it alone; a short edit stays a step of the same batch. Fault caught: the
+/// long edit run in the boundary of the batch, to its end or stopped halfway.
+#[test]
+fn a_batch_refuses_a_long_edit_before_any_effect() -> Outcome {
+    let registry = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&LONG_SET_OF).map(|_| ())
+    })?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    let document = open_document(&mut track)?;
+    let mut source = interface();
+    let value = |track: &mut Track| -> Outcome<i64> {
+        let documents = track.world.resource::<OpenDocuments>().ok_or("documents")?;
+        Ok(test_document(documents.get_mut(document).ok_or("the document")?)?.value)
+    };
+    let long = r#"{"name":"demo.long.set","args":{}}"#;
+    let short = |value: i64| {
+        format!(r#"{{"name":"demo.set_value","args":{{"document":"{document}","value":{value}}}}}"#)
+    };
+    let steps = format!(r#"{{"steps":[{long},{}]}}"#, short(3));
+    let request = CallRequest::json(crate::RUN_BATCH, &steps);
+    let answer = call_on_track(&registry, &mut track, &mut source, request)?;
+    let result = answer
+        .result_as::<crate::batch::BatchResult>()
+        .ok_or("a result")?;
+    assert_eq!(result.status, "partial", "{result:?}");
+    assert_eq!(result.steps[0].status, "failed", "{result:?}");
+    let said = &result.steps[0].message;
+    assert!(
+        said.contains("call demo.long.set alone, out of the batch"),
+        "{said}"
+    );
+    assert_eq!(result.steps[1].status, "done", "{result:?}");
+    assert_eq!(value(&mut track)?, 3, "the short edit is a step");
+    let steps = format!(r#"{{"atomic":true,"steps":[{},{long}]}}"#, short(4));
+    let request = CallRequest::json(crate::RUN_BATCH, &steps);
+    let answer = call_on_track(&registry, &mut track, &mut source, request)?;
+    assert_eq!(answer.status, Status::Failed, "{answer:?}");
+    let said = answer.error_text().ok_or("a reason")?;
+    assert!(
+        said.contains("call demo.long.set alone, out of the batch"),
+        "{said}"
+    );
+    assert_eq!(value(&mut track)?, 3, "all or nothing");
     Ok(())
 }

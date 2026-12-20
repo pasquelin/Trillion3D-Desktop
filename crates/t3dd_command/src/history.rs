@@ -110,7 +110,11 @@ impl<'a> UndoCall<'a> {
                 .into_iter()
                 .any(|step| step.entry.takes_several_boundaries())
         {
-            return Err(too_long_in_batch().into());
+            return Err(crate::batch::too_long_in_batch(
+                "this undo or redo",
+                "history.undo or history.redo",
+            )
+            .into());
         }
         Ok(())
     }
@@ -1572,16 +1576,6 @@ pub(crate) fn sliced() -> CommandError {
     CommandError::new(
         codes::INVALID_STATE,
         t3dd_base::message!("an undo or a redo of this document goes on over several steps; call again after it ends"; hint_command = "history.list"),
-    )
-}
-
-/// The refusal, before any effect, of a step of a batch that takes several boundaries.
-fn too_long_in_batch() -> CommandError {
-    CommandError::new(
-        codes::INVALID_ARGUMENTS,
-        t3dd_base::message!(
-            "this undo or redo takes several steps of the engine and a batch ends at one: nothing was undone or redone; call history.undo or history.redo alone, out of the batch"
-        ),
     )
 }
 

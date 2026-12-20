@@ -541,6 +541,12 @@ pub struct CommandDecl {
     /// The kind of gesture of an `edit` command with a `phase` argument (`begin`,
     /// `update`, `end`), which opens, feeds and closes one step.
     pub gesture: Option<&'static str>,
+    /// Whether an `edit` command may take several boundaries: whether it reads
+    /// `EditCtx::past_deadline` and goes on at the next boundary. Said before any effect: a batch
+    /// refuses such a step, which ends at the boundary of the batch, and says to call it alone. An
+    /// edit that cannot know says `true`, the safe side. One that says `false` and reads the
+    /// deadline runs to its end at the boundary of a batch.
+    pub takes_several_boundaries: bool,
     /// The rank of a background job.
     pub priority: JobPriority,
     /// Whether a background job pauses and resumes.
@@ -602,6 +608,7 @@ impl CommandDecl {
             play: PlayKind::None,
             play_rate: 0,
             gesture: None,
+            takes_several_boundaries: false,
             priority: JobPriority::Normal,
             resumable: Resumable::None,
             since: 1,
@@ -626,6 +633,14 @@ impl CommandDecl {
     pub const fn destructive(self) -> Self {
         Self {
             destructive: true,
+            ..self
+        }
+    }
+
+    /// An edit that may take several boundaries: see [`CommandDecl::takes_several_boundaries`].
+    pub const fn takes_several_boundaries(self) -> Self {
+        Self {
+            takes_several_boundaries: true,
             ..self
         }
     }

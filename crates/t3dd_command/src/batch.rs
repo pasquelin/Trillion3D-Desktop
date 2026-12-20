@@ -544,6 +544,19 @@ fn not_a_step(name: &str) -> CommandError {
     )
 }
 
+/// The refusal, before any effect, of a step of a batch that takes several boundaries, while a
+/// batch ends at one: `what` is the step, `alone` the command to call alone, out of the batch.
+pub(crate) fn too_long_in_batch(what: &str, alone: &str) -> CommandError {
+    CommandError::new(
+        codes::INVALID_ARGUMENTS,
+        t3dd_base::message!(
+            "{what} takes several steps of the engine and a batch ends at one: nothing was changed; call {alone} alone, out of the batch",
+            what = what,
+            alone = alone
+        ),
+    )
+}
+
 /// An error of a step, said with its number.
 fn at_step(number: usize, error: &CommandError) -> CommandError {
     // The field at fault and the advice to retry stay.
@@ -633,6 +646,9 @@ fn run_step(
         .find(&step.name)
         .and_then(|id| registry.decl(id))
         .ok_or_else(|| registry.unknown(&step.name))?;
+    if decl.takes_several_boundaries {
+        return Err(too_long_in_batch(decl.name, decl.name));
+    }
     let text = cited_args(step, &mut |cited, pointer| {
         results
             .get(cited)
@@ -658,8 +674,9 @@ fn run_step(
         .default_value
         .ok_or_else(crate::gate::internal)?)();
     let mut warnings = Warnings::default();
-    // No deadline: a step of a batch ends at the boundary of the batch, so an edit that would stop
-    // at the deadline and go on at the next boundary runs to its end instead.
+    // No deadline: a step of a batch ends at the boundary of the batch. An edit that says it may
+    // take several boundaries is refused above; one that says no and reads the deadline anyway
+    // runs to its end, never stopped halfway then refused.
     let site = CallSite::plain(
         registry,
         ctx.site.track,

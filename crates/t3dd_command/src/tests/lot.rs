@@ -3619,18 +3619,38 @@ static CONTROL_OF_CONNECTION: CommandDecl = CommandDecl {
     .plan(plan)
 };
 
+/// A control said to take several boundaries: refused, the mark is an edit's (`commandes.md`
+/// §3.7.2).
+static CONTROL_OF_SEVERAL_BOUNDARIES: CommandDecl = CommandDecl::new(
+    "gi.set",
+    "Set a value, said to take several boundaries.",
+    desc!(ValueArgs),
+    desc!(ValueResult),
+    Entry::Control(demo_set),
+)
+.examples(&[Example {
+    args: "{\"value\":1}",
+    result: None,
+}])
+.plan(plan)
+.takes_several_boundaries();
+
 /// The marks of what a command does stand in their class: an observation is never destructive
 /// (`commandes.md` §3.9.2); elsewhere, the refusal of `destructive` off an
 /// external command by `check_decl` stays until the lot `commandes-destruction-annulable`
-/// (commandes.md §3.9.2); `connection_state` stands on an observation alone.
+/// (commandes.md §3.9.2); `connection_state` stands on an observation alone; several boundaries
+/// on an edit alone.
 #[test]
 fn the_marks_of_what_a_command_does_stand_in_their_class() {
     static DESTRUCTIVE_READ_OF: CommandSet = gi_set(&[&DESTRUCTIVE_READ], &[]);
     static CONTROL_OF_CONNECTION_OF: CommandSet = gi_set(&[&CONTROL_OF_CONNECTION], &[]);
+    static CONTROL_OF_SEVERAL_BOUNDARIES_OF: CommandSet =
+        gi_set(&[&CONTROL_OF_SEVERAL_BOUNDARIES], &[]);
     for (set, said) in [
         (&DESTRUCTIVE_SET_OF, "destructive"),
         (&DESTRUCTIVE_READ_OF, "destructive"),
         (&CONTROL_OF_CONNECTION_OF, "state of its connection"),
+        (&CONTROL_OF_SEVERAL_BOUNDARIES_OF, "several boundaries"),
     ] {
         let name = set.commands[0].name;
         let refused = registry_with(&settings(), host(true), |builder| {
