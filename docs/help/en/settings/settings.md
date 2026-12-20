@@ -207,7 +207,12 @@ cannot be put back, the others still are. The answer is then the error of the st
 each file not put back and the kept copy that holds its text. The same rule holds for a file that a
 command removes (`setting.platform.remove`), and for the file a merge writes (`setting.file.merge`
 with `out`): one of its three versions (`base`, `ours` or `theirs`), under any name of that file,
-or another file.
+or another file. If the disk fails while `setting.platform.remove` runs, the file of the platform
+and the project file come back together.
+
+`setting.file.reload` and `setting.file.migrate` know a file of the project under any spelling
+the disk takes for it: another case, where the disk ignores it, or a symbolic link. The engine
+asks the disk; it never assumes that the disk ignores the case.
 
 A setting per key has one name per key: the key takes the place of the `*` of its declared
 name, at the end (`journal.level.*` gives `"journal.level.render"`) or in the

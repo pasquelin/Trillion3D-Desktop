@@ -41,7 +41,7 @@ use t3dd_base::{ErrorCode, NameKey};
 use t3dd_collections::ContentHash;
 #[cfg(feature = "author-files")]
 use t3dd_command::PersistCtx;
-use t3dd_command::persist::{put_by_temporary, temporary_name};
+use t3dd_command::persist::{kept_in, put_copy_back};
 use t3dd_command::{
     Applied, CommandError, ControlCtx, EditCtx, FileWrite, InvocationId, JobCtx, JobState, JobStep,
     ObserveCtx, PersistSync, Plan, Prepared, RemovedFiles, StorageCalls, StorageError, StoragePath,
@@ -291,12 +291,25 @@ fn keys_of(snapshot: &SourceSnapshot) -> Vec<SettingKey> {
     keys
 }
 
+/// A file the registry reads, that a call may name by a path written another way: the job asks
+/// the storage, never S2, which reads no disk.
+struct KnownFile {
+    /// Its path, as the registry holds it; kept once its work is taken, so that a step run again
+    /// asks the storage the same questions in the same order.
+    path: StoragePath,
+    /// What the call does to it, when it is the one named; none once taken.
+    work: Option<FileWork>,
+}
+
 /// What a work on the files carries from its preparation to its job and to its end applied:
 /// the compiler (none in a dry run), the files, what the job made.
 #[derive(Default)]
 pub(crate) struct AuthorWork {
     compiler: Option<ProfileCompiler>,
     files: Vec<FileWork>,
+    /// The path a call names and the registry does not know under this spelling, with the files
+    /// it reads: the job takes the one of them that is this very file (`recognized`).
+    asked: Option<(StoragePath, Vec<KnownFile>)>,
     own: RegistrySettings,
     limits: FileLimits,
     /// The schema a new file of the author names on its first line, in the project.
@@ -338,6 +351,28 @@ impl AuthorWork {
                 .then(|| settings.schema_path.clone()),
             ..Self::default()
         }
+    }
+
+    /// The same work, whose path `asked` may name one of `known`, the files the registry reads,
+    /// written another way: that file then takes the place of those of the work.
+    pub(crate) fn or_known(mut self, asked: StoragePath, known: Vec<FileWork>) -> Self {
+        let known = known
+            .into_iter()
+            .map(|work| KnownFile {
+                path: work.path.clone(),
+                work: Some(work),
+            })
+            .collect();
+        self.asked = Some((asked, known));
+        self
+    }
+
+    /// Every file the work may touch: its own, then those its path may name.
+    fn every_file(&mut self) -> impl Iterator<Item = &mut FileWork> {
+        let known = self.asked.iter_mut().flat_map(|(_, known)| known);
+        self.files
+            .iter_mut()
+            .chain(known.filter_map(|known| known.work.as_mut()))
     }
 
     /// The settings the call writes, and what it fills of them (`Aim`).
@@ -509,14 +544,20 @@ pub(crate) fn prepare(
             if !cfg!(feature = "author-files") && work.files.iter().any(FileWork::is_author_file) {
                 return Err(author_files_absent());
             }
-            if work.files.iter().all(FileWork::is_idle) {
+            if work.every_file().all(|file| file.is_idle()) {
                 return Ok((None, work.warnings));
             }
             if !dry_run {
                 // A file of the player is held while the work runs on it, as a write of it is
                 // (`001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`, point 3); held elsewhere, the call
                 // waits.
-                for profile in work.files.iter().filter_map(FileWork::player_file) {
+                let mut players: Vec<Option<UserProfileId>> = Vec::new();
+                for profile in work.every_file().filter_map(|file| file.player_file()) {
+                    if !players.contains(&profile) {
+                        players.push(profile);
+                    }
+                }
+                for profile in players {
                     if !service.hold_user_file(profile) {
                         // Stopped before its work starts: each file let go as it was, a
                         // write stopped for good left stopped.
@@ -569,6 +610,48 @@ fn handed_work(
 pub(crate) fn run(result: &mut FileWritten, ctx: &mut JobCtx<'_>) -> Result<JobStep, CommandError> {
     let index = catalog(ctx.registry())?.index();
     run_work(index, result, ctx)
+}
+
+/// Takes, for the work, the file the registry reads that its path names written another way:
+/// the storage says which, by the identity of the file (`StorageOp::SameFile`), so that nothing
+/// is supposed of the case of its names. Refused when the work then holds no file.
+fn recognized(ctx: &mut JobCtx<'_>) -> Result<(), CommandError> {
+    let Some((asked, known)) = &handed_work(ctx.handed())?.asked else {
+        return Ok(());
+    };
+    let asked = asked.clone();
+    let paths: Vec<StoragePath> = known.iter().map(|known| known.path.clone()).collect();
+    let mut found = None;
+    for (at, path) in paths.iter().enumerate() {
+        match ctx.files().same_file(&asked, path) {
+            Ok(true) => {
+                found = Some(at);
+                break;
+            }
+            Err(error) if error.waiting => return Err(stored(error)),
+            // A file the storage cannot look at is not known as this one.
+            _ => {}
+        }
+    }
+    let work = handed_work(ctx.handed())?;
+    if let Some(at) = found
+        && let Some((_, known)) = &mut work.asked
+        && let Some(file) = known.get_mut(at).and_then(|known| known.work.take())
+    {
+        work.files = vec![file];
+    }
+    if work.files.is_empty() {
+        return Err(no_file_read(&asked.to_text()));
+    }
+    Ok(())
+}
+
+/// The refusal of a path that names no file the registry reads.
+pub(crate) fn no_file_read(path: &str) -> CommandError {
+    failure(
+        t3dd_command::codes::NOT_FOUND,
+        format!("{path}: no file the registry reads; setting.file.list lists them"),
+    )
 }
 
 /// The edits of a file of the author applied to `read`, or a new file made of them.
@@ -719,6 +802,7 @@ fn run_work(
     result: &mut FileWritten,
     ctx: &mut JobCtx<'_>,
 ) -> Result<JobStep, CommandError> {
+    recognized(ctx)?;
     let work = handed_work(ctx.handed())?;
     let paths: Vec<StoragePath> = work.files.iter().map(|file| file.path.clone()).collect();
     let limits = work.limits;
@@ -989,7 +1073,7 @@ impl FileWriter for PersistCtx<'_> {
 /// condition of its content, so two moments, each very short, stay out of sight: a program that
 /// puts another file under the name between the keeping of the copy and the rename of the same
 /// batch, and one that does so between the reading of the file and its putting back
-/// ([`put_back`]).
+/// ([`put_copy_back`]).
 ///
 /// A kept copy that cannot be read leaves the write unjudged: the call is refused, and every file
 /// put back too. A file that cannot be put back leaves the others put back all the same: the answer
@@ -1052,10 +1136,6 @@ fn remove_unchanged(
     touched.extend(touched_by_write(ctx, written)?);
     Err(undo(ctx, refusal, &touched))
 }
-
-/// Fixed (format): what begins, before the number of its copy, the batch named by the temporary
-/// of a file put back.
-const BACK: &str = "back-";
 
 /// A file a call wrote or removed: what the call left there and the version it found.
 struct Touched {
@@ -1135,70 +1215,29 @@ impl Touched {
         let now = match storage.read(&self.path) {
             Ok(now) => Some(ContentHash::of(&now)),
             Err(error) if error.not_found => None,
-            Err(error) => return Err(self.kept_in(error)),
+            Err(error) => return Err(self.named_copy(error)),
         };
         if now != self.left {
             return Ok(());
         }
-        let Some(Former { copy, bytes }) = &self.former else {
+        let Some(Former { copy, .. }) = &self.former else {
             storage.remove(&self.path)?;
-            return self.folder_synced(storage, sync);
+            if sync {
+                // Removed, it stays so after a cut of the power.
+                storage.sync_folder(&self.path.folder())?;
+            }
+            return Ok(());
         };
-        match storage.rename(copy, &self.path) {
-            // The reserve lies on another disk, which no rename crosses: the bytes are written
-            // aside, then renamed, so that the file is never seen half written; the copy stays.
-            Err(error) if !error.waiting => {
-                let Ok(bytes) = bytes else {
-                    return Err(self.kept_in(error));
-                };
-                // Not the temporary of the batch itself, written once already in this call: the
-                // number of the copy names this one, which the next write of the file removes
-                // if a cut leaves it.
-                let name = temporary_name(
-                    self.path.file_name(),
-                    &format!("{BACK}{}", copy.file_name()),
-                );
-                let Some(aside) = self.path.sibling(&name) else {
-                    return Err(self.kept_in(error));
-                };
-                let file = FileWrite {
-                    path: &self.path,
-                    bytes,
-                };
-                put_by_temporary(storage, &file, &aside, (sync, None))
-                    .map_err(|error| self.kept_in(error))
-            }
-            renamed => {
-                renamed?;
-                self.folder_synced(storage, sync)
-            }
-        }
+        put_copy_back(storage, &self.path, copy, sync)
     }
 
-    /// The folder of the file synced, when `sync`: the file put back, or removed, stays so after
-    /// a cut of the power.
-    fn folder_synced(
-        &self,
-        storage: &mut StorageCalls<'_>,
-        sync: bool,
-    ) -> Result<(), StorageError> {
-        if sync {
-            storage.sync_folder(&self.path.folder())?;
+    /// `error`, which left the file as the call made it, naming the copy that keeps the text it
+    /// had.
+    fn named_copy(&self, error: StorageError) -> StorageError {
+        match &self.former {
+            Some(former) => kept_in(error, &former.copy),
+            None => error,
         }
-        Ok(())
-    }
-
-    /// `error`, which left the file as the call made it, naming the copy that keeps the text the
-    /// call replaced.
-    fn kept_in(&self, mut error: StorageError) -> StorageError {
-        if let Some(Former { copy, .. }) = self.former.as_ref().filter(|_| !error.waiting) {
-            error.cause = format!(
-                "{}; the text it replaced is kept in {}",
-                error.cause,
-                copy.to_text()
-            );
-        }
-        error
     }
 }
 
@@ -1344,7 +1383,7 @@ pub(crate) fn apply(
                 }
             }
             // The values compared to leave to be freed off the frame.
-            for file in &mut work.files {
+            for file in work.every_file() {
                 if let Some(held) = file.held_source.take() {
                     service.release_source(held);
                 }
@@ -1886,7 +1925,7 @@ mod tests {
                 }
                 StorageOp::Rename { from, to }
                     if (from.root != to.root && !self.one_disk)
-                        || (from.file_name().contains(super::BACK)
+                        || (from.file_name().contains(t3dd_command::persist::BACK)
                             && Some(to.file_name()) == self.refused) =>
                 {
                     Some(*to)
@@ -2128,7 +2167,7 @@ mod tests {
             after: None,
         };
         let error = format!("{:?}", refused(&mut writer, &[&path]));
-        assert!(error.contains("the text it replaced is kept in"), "{error}");
+        assert!(error.contains("the text it had is kept in"), "{error}");
     }
 
     /// A copy that cannot be read stops neither the judgment nor the putting back of the other

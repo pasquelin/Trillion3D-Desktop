@@ -314,6 +314,16 @@ code `setting.file_format_unknown`, dont le message nomme le fichier et les deux
 admises (le moteur ne devine pas un format au contenu). Un jeu livré, qui n'a que le lecteur
 JSON (§3.11), refuse un fichier `.toml` de la même façon, avec `setting.author_files_absent`.
 
+**Un fichier a un seul nom pour le registre.** `setting.file.reload` et `setting.file.migrate`
+reconnaissent un fichier lu par le registre, même écrit autrement (autre casse, lien
+symbolique). S2 compare seulement les textes. Pour un chemin qu'aucun texte ne reconnaît, la
+tâche de fond demande au disque si les deux chemins nomment le même fichier
+(`StorageOp::SameFile`). Le moteur ne suppose jamais que le disque ignore la casse : sous
+Windows et Linux, c'est un choix de chaque dossier. Le disque répond par le chemin résolu, puis,
+sous Unix, par le numéro de périphérique et le numéro de fichier d'un fichier à un seul nom. Deux
+liens durs restent deux fichiers : écrire l'un laisse l'autre. La commande travaille et répond
+ensuite sous le chemin que le registre connaît.
+
 ### 3.13 Les réglages de build
 
 Un réglage de build reste un réglage : déclaré, décrit, borné, lisible par commande ; sa

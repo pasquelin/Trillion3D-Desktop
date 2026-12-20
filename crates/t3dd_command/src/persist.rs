@@ -257,6 +257,15 @@ pub enum StorageOp<'a> {
     Remove(&'a StoragePath),
     /// Whether a file exists.
     Exists(&'a StoragePath),
+    /// Whether two paths name one file that exists, as the storage sees its names: another case
+    /// where it ignores it, a symbolic link. Asked of the storage, never supposed of a system:
+    /// one machine may mix folders that ignore the case and folders that do not.
+    SameFile {
+        /// A path.
+        one: &'a StoragePath,
+        /// The other one.
+        other: &'a StoragePath,
+    },
     /// Whether the folder of a root exists: a logical path never names a root whole. Something
     /// there that is no folder is an error, never an absence.
     RootExists(StorageRoot),
@@ -287,7 +296,7 @@ pub enum StorageAnswer {
     Bytes(Vec<u8>),
     /// Done.
     Done,
-    /// Whether the file exists, or whether its lock was free.
+    /// Whether the file exists, whether two paths name it, or whether its lock was free.
     Flag(bool),
     /// The names of a folder.
     Names(Vec<String>),
@@ -699,6 +708,18 @@ impl<'a> StorageCalls<'a> {
         }
     }
 
+    /// Whether `one` and `other` name one file that exists (`StorageOp::SameFile`).
+    pub fn same_file(
+        &mut self,
+        one: &StoragePath,
+        other: &StoragePath,
+    ) -> Result<bool, StorageError> {
+        match self.run(StorageOp::SameFile { one, other })? {
+            StorageAnswer::Flag(flag) => Ok(flag),
+            answer => Err(unexpected(one, &answer)),
+        }
+    }
+
     /// Whether the folder of `root` exists: a root not given has none; something there that is
     /// no folder is an error, which says it.
     pub fn root_exists(&mut self, root: StorageRoot) -> Result<bool, StorageError> {
@@ -903,6 +924,7 @@ impl StorageOp<'_> {
             Self::Read(_)
             | Self::ReadAtMost { .. }
             | Self::Exists(_)
+            | Self::SameFile { .. }
             | Self::RootExists(_)
             | Self::List(_)
             | Self::ListFolders(_) => None,
@@ -1497,7 +1519,7 @@ fn resume_record(
                 storage.remove(&line.temp).map_err(io)?;
             }
         }
-        sync_parents(storage, record.lines.iter().map(|line| &line.path), sync)?;
+        sync_parents(storage, record.lines.iter().map(|line| &line.path), sync).map_err(io)?;
         remove_record(storage, &record_file)?;
         return Ok(outcome(ResumeKind::Completed));
     }
@@ -1535,7 +1557,7 @@ fn sync_parents<'a>(
     storage: &mut StorageCalls<'_>,
     paths: impl Iterator<Item = &'a StoragePath>,
     sync: bool,
-) -> Result<(), CommandError> {
+) -> Result<(), StorageError> {
     if !sync {
         return Ok(());
     }
@@ -1547,7 +1569,7 @@ fn sync_parents<'a>(
         }
     }
     for folder in folders {
-        storage.sync_folder(&folder).map_err(io)?;
+        storage.sync_folder(&folder)?;
     }
     Ok(())
 }
@@ -1732,7 +1754,8 @@ pub struct RemovedFiles {
 /// copy, never the file gone without its copy. The oldest copies past `persist.backups_kept`
 /// go once every file is removed. A path that holds no file is passed over; a path given twice
 /// is removed once. A removal that keeps no copy (`keeps_copies` false) leaves none, and touches
-/// none kept before.
+/// none kept before. A removal that fails on the way, the sync of a folder included, puts back
+/// what it removed; the error names each file it could not put back, with its kept copy.
 pub fn remove_files(
     storage: &mut StorageCalls<'_>,
     paths: &[&StoragePath],
@@ -1771,12 +1794,12 @@ pub fn remove_files(
         storage,
         removed.files.iter().filter_map(|file| file.backup.as_ref()),
         sync,
-    )?;
+    )
+    .map_err(io)?;
     // 2. The files removed, then their folders.
-    for file in &removed.files {
-        storage.remove(&file.path).map_err(io)?;
+    if let Err(failure) = remove_each(storage, &removed.files, sync) {
+        return Err(io(put_removed_back(storage, &removed.files, sync, failure)));
     }
-    sync_parents(storage, removed.files.iter().map(|file| &file.path), sync)?;
     // 3. The oldest copies: the removal holds, a copy left is said, never a failure.
     for old in dropped_copies {
         if storage.remove(&old).is_err() {
@@ -1784,6 +1807,115 @@ pub fn remove_files(
         }
     }
     Ok(removed)
+}
+
+/// The files removed, then their folders synced when `sync`.
+fn remove_each(
+    storage: &mut StorageCalls<'_>,
+    files: &[RemovedFile],
+    sync: bool,
+) -> Result<(), StorageError> {
+    for file in files {
+        storage.remove(&file.path)?;
+    }
+    sync_parents(storage, files.iter().map(|file| &file.path), sync)
+}
+
+/// Puts back each of `files` a removal that failed took away, by its kept copy, and gives back
+/// `failure`, the error of the removal: it names each file that could not be put back and the
+/// copy that keeps it. A wait on the storage is given back as it is.
+fn put_removed_back(
+    storage: &mut StorageCalls<'_>,
+    files: &[RemovedFile],
+    sync: bool,
+    mut failure: StorageError,
+) -> StorageError {
+    if failure.waiting {
+        return failure;
+    }
+    for file in files {
+        let Some(copy) = &file.backup else {
+            continue;
+        };
+        // Still there, or written again by another program: nothing to put back.
+        let put = match storage.exists(&file.path) {
+            Ok(true) => continue,
+            Ok(false) => put_copy_back(storage, &file.path, copy, sync),
+            Err(error) if error.waiting => Err(error),
+            Err(error) => Err(kept_in(error, copy)),
+        };
+        let Err(error) = put else {
+            continue;
+        };
+        if error.waiting {
+            return error;
+        }
+        // Put back, its folder not synced, as it was when the removal failed: it is there.
+        match storage.exists(&file.path) {
+            Ok(true) => {}
+            Err(error) if error.waiting => return error,
+            _ => {
+                failure.cause = format!(
+                    "{}; not put back: {}: {}",
+                    failure.cause,
+                    file.path.to_text(),
+                    error.cause
+                );
+            }
+        }
+    }
+    failure
+}
+
+/// Fixed (format): what begins, before the number of its copy, the batch named by the temporary
+/// of a file put back.
+pub const BACK: &str = "back-";
+
+/// Puts `path` back as its kept copy `copy` holds it: the copy renamed onto it, the very file it
+/// was; or, where the reserve lies on another disk, which no rename crosses, its bytes written
+/// aside then renamed, so that the file is never seen half written, the copy kept. The folder is
+/// synced when `sync`. An error that leaves the copy where it is names it.
+pub fn put_copy_back(
+    storage: &mut StorageCalls<'_>,
+    path: &StoragePath,
+    copy: &StoragePath,
+    sync: bool,
+) -> Result<(), StorageError> {
+    let failure = match storage.rename(copy, path) {
+        Ok(()) if sync => return storage.sync_folder(&path.folder()),
+        Ok(()) => return Ok(()),
+        Err(failure) if failure.waiting => return Err(failure),
+        Err(failure) => failure,
+    };
+    let bytes = match storage.read(copy) {
+        Ok(bytes) => bytes,
+        Err(error) if error.waiting => return Err(error),
+        Err(_) => return Err(kept_in(failure, copy)),
+    };
+    // Not the temporary of the batch itself, written once already in this call: the number of
+    // the copy names this one, which the next write of the file removes if a cut leaves it.
+    let name = temporary_name(path.file_name(), &format!("{BACK}{}", copy.file_name()));
+    let Some(aside) = path.sibling(&name) else {
+        return Err(kept_in(failure, copy));
+    };
+    let file = FileWrite {
+        path,
+        bytes: &bytes,
+    };
+    put_by_temporary(storage, &file, &aside, (sync, None)).map_err(|error| kept_in(error, copy))
+}
+
+/// `error`, which left a file as a call made it, naming the copy that keeps the text the file
+/// had before; a wait on the storage names none.
+pub fn kept_in(mut error: StorageError, copy: &StoragePath) -> StorageError {
+    if !error.waiting {
+        error.cause = format!(
+            "{}; the text it had is kept in {}",
+            error.cause,
+            copy.to_text()
+        );
+    }
+    error
 }
 
 /// Writes `files` in one batch, keeping the previous versions (docs/design/commandes.md
@@ -1891,7 +2023,8 @@ pub fn replace_files(
             .iter()
             .flat_map(|line| core::iter::once(&line.temp).chain(line.copy.as_ref())),
         sync,
-    )?;
+    )
+    .map_err(io)?;
     if sync && let Some(folder) = pending_folder() {
         storage.sync_folder(&folder).map_err(io)?;
     }
@@ -1905,7 +2038,7 @@ pub fn replace_files(
             return Ok(written);
         }
     }
-    sync_parents(storage, record.lines.iter().map(|line| &line.path), sync)?;
+    sync_parents(storage, record.lines.iter().map(|line| &line.path), sync).map_err(io)?;
     if options.cut == Some(CutPoint::AfterLastRename) {
         return Ok(written);
     }
@@ -2096,6 +2229,10 @@ struct TestLevers {
     locks_tried: AtomicU64,
     /// The removals of the files whose names end so fail (`""` for all).
     fail_removes: Mutex<Option<String>>,
+    /// The folder whose synchronisation fails (`fail_folder_sync`).
+    fail_folder_sync: Mutex<Option<StoragePath>>,
+    /// Two names that differ by their case alone name one file (`ignore_case`).
+    ignore_case: AtomicBool,
     /// The last ticket given to an operation that answers later.
     next_ticket: AtomicU64,
     /// Operations begun later: their ticket, wake, and answer or operation, until released.
@@ -2319,6 +2456,21 @@ impl MemoryStorage {
         }
     }
 
+    /// Makes the synchronisation of `folder` fail (`None`: none fails).
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn fail_folder_sync(&self, folder: Option<StoragePath>) {
+        if let Ok(mut failing) = self.levers.fail_folder_sync.lock() {
+            *failing = folder;
+        }
+    }
+
+    /// Answers, asked whether two paths name one file, as a disk that ignores the case of the
+    /// names.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn ignore_case(&self, ignore: bool) {
+        self.levers.ignore_case.store(ignore, Ordering::Relaxed);
+    }
+
     /// Holds the lock of `path` as another writer would, for the tests of orphans.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn hold_lock(&self, path: &StoragePath) {
@@ -2347,6 +2499,9 @@ impl MemoryStorage {
             }
             StorageOp::Remove(path) => self.remove(path).map(|()| StorageAnswer::Done),
             StorageOp::Exists(path) => Ok(StorageAnswer::Flag(self.exists(path))),
+            StorageOp::SameFile { one, other } => {
+                Ok(StorageAnswer::Flag(self.same_file(one, other)))
+            }
             // Every root of a storage in memory is there: it holds its files, no folder.
             StorageOp::RootExists(_) => Ok(StorageAnswer::Flag(true)),
             StorageOp::List(folder) => {
@@ -2372,8 +2527,41 @@ impl MemoryStorage {
                 let bytes = self.read(from)?;
                 self.write(to, &bytes).map(|()| StorageAnswer::Done)
             }
-            StorageOp::SyncFolder(_) => Ok(StorageAnswer::Done),
+            StorageOp::SyncFolder(folder) => self.sync_folder(folder).map(|()| StorageAnswer::Done),
         }
+    }
+
+    /// Syncs nothing: no file here outlives the process.
+    #[cfg(not(any(test, all(feature = "test-support", debug_assertions))))]
+    fn sync_folder(&self, _folder: &StoragePath) -> Result<(), StorageError> {
+        Ok(())
+    }
+
+    /// Syncs nothing, or fails for the folder `fail_folder_sync` names.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    fn sync_folder(&self, folder: &StoragePath) -> Result<(), StorageError> {
+        let failing = self.levers.fail_folder_sync.lock();
+        if failing.is_ok_and(|failing| failing.as_ref() == Some(folder)) {
+            return Err(StorageError::failed(folder, "failure of test".to_owned()));
+        }
+        Ok(())
+    }
+
+    /// Whether the two paths name one file that exists: names told apart by their case.
+    #[cfg(not(any(test, all(feature = "test-support", debug_assertions))))]
+    fn same_file(&self, one: &StoragePath, other: &StoragePath) -> bool {
+        one == other && self.exists(one)
+    }
+
+    /// Whether the two paths name one file that exists: names told apart by their case, unless
+    /// `ignore_case` says otherwise.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    fn same_file(&self, one: &StoragePath, other: &StoragePath) -> bool {
+        let same = one == other
+            || (self.levers.ignore_case.load(Ordering::Relaxed)
+                && one.root == other.root
+                && one.relative.to_lowercase() == other.relative.to_lowercase());
+        same && (self.exists(one) || self.exists(other))
     }
 
     /// Whether the removal of `path` fails, as `fail_removes_ending` asked.
@@ -2485,6 +2673,10 @@ enum OwnedOp {
     },
     Remove(StoragePath),
     Exists(StoragePath),
+    SameFile {
+        one: StoragePath,
+        other: StoragePath,
+    },
     RootExists(StorageRoot),
     List(StoragePath),
     ListFolders(StoragePath),
@@ -2517,6 +2709,10 @@ impl OwnedOp {
             },
             StorageOp::Remove(path) => Self::Remove(path.clone()),
             StorageOp::Exists(path) => Self::Exists(path.clone()),
+            StorageOp::SameFile { one, other } => Self::SameFile {
+                one: one.clone(),
+                other: other.clone(),
+            },
             StorageOp::RootExists(root) => Self::RootExists(root),
             StorageOp::List(folder) => Self::List(folder.clone()),
             StorageOp::ListFolders(folder) => Self::ListFolders(folder.clone()),
@@ -2545,6 +2741,7 @@ impl OwnedOp {
             Self::Rename { from, to } => StorageOp::Rename { from, to },
             Self::Remove(path) => StorageOp::Remove(path),
             Self::Exists(path) => StorageOp::Exists(path),
+            Self::SameFile { one, other } => StorageOp::SameFile { one, other },
             Self::RootExists(root) => StorageOp::RootExists(*root),
             Self::List(folder) => StorageOp::List(folder),
             Self::ListFolders(folder) => StorageOp::ListFolders(folder),
@@ -2787,6 +2984,38 @@ mod native {
         }
     }
 
+    /// The path `real` resolved by the system: its links followed, and each name as the disk
+    /// holds it where the system says it; none when no file is there.
+    fn resolved(real: &Path) -> Result<Option<PathBuf>, StorageError> {
+        match fs::canonicalize(real) {
+            Ok(resolved) => Ok(Some(resolved)),
+            Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(failure) => Err(error(real, &failure)),
+        }
+    }
+
+    /// Whether two resolved paths name one file that has one name alone: the same device and the
+    /// same number, with a single link. Linux gives a name as it was asked, not as the disk
+    /// holds it, so that two cases of it stay two texts in a folder that ignores the case. A file
+    /// of several names (hard links) is left apart: writing one of them leaves the others.
+    #[cfg(unix)]
+    fn one_name(one: &Path, other: &Path) -> Result<bool, StorageError> {
+        use std::os::unix::fs::MetadataExt;
+        let facts = |path: &Path| {
+            fs::metadata(path)
+                .map(|facts| (facts.dev(), facts.ino(), facts.nlink()))
+                .map_err(|failure| error(path, &failure))
+        };
+        let (first, second) = (facts(one)?, facts(other)?);
+        Ok(first == second && first.2 == 1)
+    }
+
+    /// Elsewhere the system resolves a path to the names of the disk: the paths compared say all.
+    #[cfg(not(unix))]
+    fn one_name(_one: &Path, _other: &Path) -> Result<bool, StorageError> {
+        Ok(false)
+    }
+
     /// A lock on an open file, released when the file closes.
     struct FileLock {
         _file: File,
@@ -3001,6 +3230,9 @@ mod native {
                 }
                 StorageOp::Remove(path) => self.remove(path).map(|()| StorageAnswer::Done),
                 StorageOp::Exists(path) => Ok(StorageAnswer::Flag(self.exists(path))),
+                StorageOp::SameFile { one, other } => {
+                    self.same_file(one, other).map(StorageAnswer::Flag)
+                }
                 StorageOp::RootExists(root) => self.root_exists(root).map(StorageAnswer::Flag),
                 StorageOp::List(folder) => self.list(folder).map(StorageAnswer::Names),
                 StorageOp::ListFolders(folder) => {
@@ -3023,6 +3255,17 @@ mod native {
                     self.sync_folder(folder).map(|()| StorageAnswer::Done)
                 }
             }
+        }
+
+        /// Whether the two paths name one file that exists: one path once resolved by the
+        /// system, which gives each name as the disk holds it (macOS, Windows), or one file of a
+        /// single name (`one_name`).
+        fn same_file(&self, one: &StoragePath, other: &StoragePath) -> Result<bool, StorageError> {
+            let (one, other) = (self.path(one)?, self.path(other)?);
+            let (Some(one), Some(other)) = (resolved(&one)?, resolved(&other)?) else {
+                return Ok(false);
+            };
+            Ok(one == other || one_name(&one, &other)?)
         }
 
         fn read(&self, path: &StoragePath) -> Result<Vec<u8>, StorageError> {
@@ -3289,6 +3532,91 @@ mod tests {
             assert_eq!(copies.len(), 2);
             assert_eq!(read_now(storage.as_ref(), &copies[1])?, b"two");
         }
+        Ok(())
+    }
+
+    /// The sync of a folder that fails once its files are removed: each comes back from its kept
+    /// copy, and the error is that of the sync. Fault seen failing: the files stayed removed, and
+    /// the error did not say where their copies are.
+    #[test]
+    fn a_removal_whose_folder_is_not_synced_comes_back() -> Outcome {
+        let storage = MemoryStorage::new();
+        let (a, b) = (path("scenes/a.toml")?, path("scenes/b.toml")?);
+        for file in [&a, &b] {
+            storage.write(file, file.relative.as_bytes()).map_err(io)?;
+        }
+        storage.fail_folder_sync(Some(a.folder()));
+        let removed = remove_files(
+            &mut StorageCalls::immediate(&storage),
+            &[&a, &b],
+            &options(PersistSync::Full, None),
+        );
+        let said = removed.err().ok_or("the removal fails")?.to_string();
+        assert!(said.contains("failure of test"), "{said}");
+        assert!(!said.contains("not put back"), "{said}");
+        for file in [&a, &b] {
+            assert_eq!(read_now(&storage, file)?, file.relative.as_bytes());
+            let copies = copies_of(&mut StorageCalls::immediate(&storage), file)?;
+            assert!(copies.is_empty(), "the copy is the file again: {copies:?}");
+        }
+        Ok(())
+    }
+
+    /// A removal that fails and whose file cannot be put back names its kept copy.
+    #[test]
+    fn a_file_removed_and_not_put_back_is_named_with_its_copy() -> Outcome {
+        let storage = MemoryStorage::new();
+        let a = path("scenes/a.toml")?;
+        storage.write(&a, b"text").map_err(io)?;
+        storage.fail_folder_sync(Some(a.folder()));
+        // The one write left is the kept copy: nothing is renamed nor written after it.
+        storage.fail_writes_after(1);
+        let removed = remove_files(
+            &mut StorageCalls::immediate(&storage),
+            &[&a],
+            &options(PersistSync::Full, None),
+        );
+        let said = removed.err().ok_or("the removal fails")?.to_string();
+        let copies = copies_of(&mut StorageCalls::immediate(&storage), &a)?;
+        let [copy] = &copies[..] else {
+            return Err("one copy is kept".into());
+        };
+        assert!(said.contains(&a.to_text()), "{said}");
+        assert!(said.contains(&copy.to_text()), "{said}");
+        Ok(())
+    }
+
+    /// The disk says whether two paths name one file: the same path, another case where the disk
+    /// ignores it, a symbolic link. A hard link is another file, whose writing leaves the first
+    /// one; a path of no file names none.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_disk_says_whether_two_paths_name_one_file() -> Outcome {
+        let folder = TestFolder::new("t3dd-same-file");
+        let root = folder.path().join("project");
+        let native = NativeFiles::new(vec![(StorageRoot::Project, root.clone())]);
+        let mut calls = StorageCalls::immediate(&native);
+        let known = path("settings/project.toml")?;
+        calls.write(&known, b"text", false).map_err(io)?;
+        assert!(calls.same_file(&known, &known).map_err(io)?);
+        for other in ["settings/PROJECT.toml", "SETTINGS/project.toml"] {
+            // Read of the disk, never supposed: the only file there answers to this name, or not.
+            let ignored = root.join(other).exists();
+            let same = calls.same_file(&path(other)?, &known).map_err(io)?;
+            assert_eq!(same, ignored, "{other}");
+        }
+        #[cfg(unix)]
+        {
+            let link = path("settings/link.toml")?;
+            std::os::unix::fs::symlink("project.toml", root.join(&link.relative))?;
+            assert!(calls.same_file(&link, &known).map_err(io)?);
+        }
+        let hard = path("settings/hard.toml")?;
+        std::fs::hard_link(root.join(&known.relative), root.join(&hard.relative))?;
+        assert!(!calls.same_file(&hard, &known).map_err(io)?);
+        let absent = path("settings/absent.toml")?;
+        assert!(!calls.same_file(&absent, &known).map_err(io)?);
+        assert!(!calls.same_file(&absent, &absent).map_err(io)?);
         Ok(())
     }
 

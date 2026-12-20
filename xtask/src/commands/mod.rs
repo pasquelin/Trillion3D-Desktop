@@ -243,7 +243,8 @@ fn root_of(op: &StorageOp<'_>) -> StorageRoot {
         | StorageOp::ReadAtMost { path, .. }
         | StorageOp::Write { path, .. }
         | StorageOp::Rename { from: path, .. }
-        | StorageOp::LinkOrCopy { from: path, .. } => path.root,
+        | StorageOp::LinkOrCopy { from: path, .. }
+        | StorageOp::SameFile { one: path, .. } => path.root,
         StorageOp::RootExists(root) => *root,
     }
 }

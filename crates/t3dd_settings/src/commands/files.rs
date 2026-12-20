@@ -1277,19 +1277,20 @@ pub(crate) fn reload_work(
         all_projects_path_admitted(service.registry(), wanted)?;
     }
     let files = known_files(service, place, wanted.as_ref());
-    if let Some(path) = &args.path
-        && files.is_empty()
-    {
-        return Err(failure(
-            t3dd_command::codes::NOT_FOUND,
-            format!("{path}: no file the registry reads; setting.file.list lists them"),
-        ));
+    let Some(wanted) = wanted.filter(|_| files.is_empty()) else {
+        return Ok(AuthorWork::new(service, files));
+    };
+    // Known under no such spelling: one of the files may be this very one, which the job asks
+    // the storage.
+    let known = known_files(service, place, None);
+    if known.is_empty() {
+        return Err(crate::commands::edit::no_file_read(&wanted.to_text()));
     }
-    Ok(AuthorWork::new(service, files))
+    Ok(AuthorWork::new(service, files).or_known(wanted, known))
 }
 
 /// `setting.file.migrate`, prepared at S2: the file migrated; taken in by the registry when it
-/// reads it.
+/// reads it, under this spelling of its path or another one, which the job asks the storage.
 pub(crate) fn migrate_work(
     service: &mut SettingsService,
     args: &PathArgs,
@@ -1298,17 +1299,17 @@ pub(crate) fn migrate_work(
     let path = storage_path(args.path.as_deref().unwrap_or_default())?;
     all_projects_path_admitted(service.registry(), &path)?;
     let known = known_files(service, place, Some(&path)).into_iter().next();
-    let file = match known {
-        Some(mut file) => {
-            file.change = FileChange::Migrate;
-            file
-        }
-        None => {
-            let layer = layer_of(service.registry(), &path, place);
-            FileWork::of(layer, path, None, FileChange::Migrate).unswapped()
-        }
-    };
-    Ok(AuthorWork::new(service, vec![file]))
+    if let Some(mut file) = known {
+        file.change = FileChange::Migrate;
+        return Ok(AuthorWork::new(service, vec![file]));
+    }
+    let mut known = known_files(service, place, None);
+    for file in &mut known {
+        file.change = FileChange::Migrate;
+    }
+    let layer = layer_of(service.registry(), &path, place);
+    let file = FileWork::of(layer, path.clone(), None, FileChange::Migrate).unswapped();
+    Ok(AuthorWork::new(service, vec![file]).or_known(path, known))
 }
 
 /// The place of the files of the player the facade published.
