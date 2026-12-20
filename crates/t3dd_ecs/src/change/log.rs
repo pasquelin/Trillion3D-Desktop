@@ -145,6 +145,19 @@ pub(crate) struct LogPosition {
     pub(crate) rank: u32,
 }
 
+/// How far a reader read the records the log was given, whatever their versions: the next one it
+/// wants, and the losses it knows (`WorldCells::log_mark`). Counted from the making of the log, so
+/// that a record read is never read twice, nor one lost said twice, while the version stays.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct LogMark {
+    /// The records written in the log before the next one wanted, those let go since included.
+    pub(crate) records: u64,
+    /// The applications too large for the bound it knows (`StructureLog::shortened`).
+    pub(crate) shortened: u64,
+    /// The applications the log did not take it knows (`WorldCells::log_refusals`).
+    pub(crate) refused: u64,
+}
+
 /// What a read of the log found besides its records.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct LogRead {
@@ -162,6 +175,11 @@ pub(crate) fn is_removal(record: &StructureRecord) -> bool {
         record.kind(),
         StructureKind::Destroy | StructureKind::Remove
     )
+}
+
+/// A count of records, as a `LogMark` holds it.
+fn count_of(records: usize) -> u64 {
+    u64::try_from(records).unwrap_or(u64::MAX)
 }
 
 /// The removals among `records`.
@@ -274,6 +292,10 @@ pub(crate) struct StructureLog {
     windows: Vec<(LogReaderId, u32)>,
     /// The versions under this one are lost.
     lost_until: u64,
+    /// The records written then let go, since the log was made.
+    gone: u64,
+    /// The applications too large for the bound, whose oldest records were never written.
+    shortened: u64,
     /// The steps whose segment passed the bound alone, counted when each ends: the log is
     /// only read then, shared.
     oversized: AtomicU64,
@@ -316,6 +338,8 @@ impl StructureLog {
             steps: 0,
             windows: Vec::new(),
             lost_until: 0,
+            gone: 0,
+            shortened: 0,
             oversized: AtomicU64::new(0),
             promised: 0,
             promised_removals: 0,
@@ -629,7 +653,9 @@ impl StructureLog {
         if oldest.step {
             self.steps -= 1;
         }
-        self.records.drain(..oldest.len.min(self.records.len()));
+        let cut = oldest.len.min(self.records.len());
+        self.records.drain(..cut);
+        self.let_go(cut);
         self.removals
             .drain(..oldest.removals.min(self.removals.len()));
         // A segment goes only while another is kept after it: the versions lost end where the
@@ -637,6 +663,11 @@ impl StructureLog {
         // once said is never withdrawn.
         let next = self.segments.front().map_or(oldest.base, |next| next.base);
         self.lost_until = self.lost_until.max(next);
+    }
+
+    /// Counts `cut` records let go, the oldest of the ring.
+    fn let_go(&mut self, cut: usize) {
+        self.gone = self.gone.saturating_add(count_of(cut));
     }
 
     /// Appends the records of one application, made at `version`: in the segment of the step
@@ -681,6 +712,7 @@ impl StructureLog {
                 records = records.get(records.len() - kept..).unwrap_or_default();
                 removals = removals_in(records);
                 self.lost_until = self.lost_until.max(version.saturating_add(1));
+                self.shortened = self.shortened.saturating_add(1);
             }
             let mark = if fits { 0 } else { size_of::<Segment>() };
             let incoming = bytes_of(records.len().saturating_add(removals), RECORD_BYTES)
@@ -886,6 +918,7 @@ impl StructureLog {
             self.removals.drain(..cut_removals);
             segment.len -= cut;
             segment.removals -= cut_removals;
+            self.let_go(cut);
             self.lost_until = self.lost_until.max(version.saturating_add(1));
         }
     }
@@ -915,26 +948,47 @@ impl StructureLog {
             .is_some_and(|version| version >= range.start.0)
     }
 
-    /// The position just past the last record the log holds at `version`, the newest version
-    /// it holds: where a reader that read every record up to now goes on from, the records a
-    /// boundary adds later at the same version included. Two searches by halves in the last
-    /// segment, no record walked.
-    pub(crate) fn end_at(&self, version: u64) -> LogPosition {
-        let ring = Ring::Changes;
-        let records = self.ring(ring);
-        let rank = self.segments.back().map_or(0, |segment| {
-            let first = records.len().saturating_sub(segment.len_in(ring));
-            let start = match version.checked_sub(1) {
-                Some(since) => self.first_after(ring, segment, first, since),
-                None => first,
-            };
-            self.first_after(ring, segment, first, version)
-                .saturating_sub(start)
-        });
-        LogPosition {
-            version: WorldVersion(version),
-            rank: t3dd_base::saturated_u32(rank),
+    /// The mark of a reader that read every record up to now and knows `refused` applications
+    /// the log did not take.
+    pub(crate) fn mark(&self, refused: u64) -> LogMark {
+        LogMark {
+            records: self.gone.saturating_add(count_of(self.records.len())),
+            shortened: self.shortened,
+            refused,
         }
+    }
+
+    /// Calls `f` with each record written since `mark`, in the order of the log, with its
+    /// version, until `f` answers `false`. Whether records given to the log since were lost:
+    /// let go before they were read, or never written. The first segment is found from the
+    /// newest: the cost is the records given and the segments they are in, whatever was read
+    /// before.
+    pub(crate) fn read_past(
+        &self,
+        mark: LogMark,
+        f: &mut dyn FnMut(WorldVersion, &StructureRecord) -> bool,
+    ) -> bool {
+        let lost = mark.records < self.gone || mark.shortened < self.shortened;
+        let first = usize::try_from(mark.records.saturating_sub(self.gone)).unwrap_or(usize::MAX);
+        let mut start = self.segments.len();
+        let mut begin = self.records.len();
+        for segment in self.segments.iter().rev() {
+            if begin <= first {
+                break;
+            }
+            start -= 1;
+            begin = begin.saturating_sub(segment.len);
+        }
+        for segment in self.segments.range(start..) {
+            let end = begin.saturating_add(segment.len);
+            for record in self.records.range(first.max(begin)..end) {
+                if !f(WorldVersion(segment.version_of(record)), record) {
+                    return lost;
+                }
+            }
+            begin = end;
+        }
+        lost
     }
 
     /// One of the two rings.
@@ -1225,6 +1279,41 @@ mod tests {
             assert_eq!(log.append(12, &many, bound), Ok(true));
             assert_eq!(log.removals.len(), many.len() + 1);
         }
+        Ok(())
+    }
+
+    /// A reader goes on from its mark at one version: each record once, a loss said once, and one
+    /// of records it had read already never.
+    #[test]
+    fn a_mark_reads_each_record_once_and_says_a_loss_once() -> Outcome {
+        let mut log = log("test.ecs.log.mark")?;
+        let bound = Some(bytes_of(4, RECORD_BYTES) + bytes_of(1, size_of::<Segment>()));
+        let mut mark = LogMark::default();
+        let mut read = |log: &StructureLog| {
+            let mut records = 0;
+            let lost = log.read_past(mark, &mut |version, _| {
+                assert_eq!(version.0, 7);
+                records += 1;
+                true
+            });
+            mark = log.mark(0);
+            (records, lost)
+        };
+        log.append(7, &[record(); 4], bound)?;
+        assert_eq!(read(&log), (4, false));
+        // The records read make room for these.
+        log.append(7, &[record(); 3], bound)?;
+        assert_eq!(read(&log), (3, false));
+        // Two applications, the first let go in part before it is read.
+        log.append(7, &[record(); 3], bound)?;
+        log.append(7, &[record(); 3], bound)?;
+        assert_eq!(read(&log), (4, true));
+        assert_eq!(read(&log), (0, false));
+        // One larger than the bound: its oldest records never written.
+        log.append(7, &[record(); 5], bound)?;
+        assert_eq!(read(&log), (4, true));
+        log.append(7, &[record()], bound)?;
+        assert_eq!(read(&log), (1, false));
         Ok(())
     }
 

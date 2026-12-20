@@ -14,7 +14,7 @@ use t3dd_base::{AtomicRate, RateAnchor, SimInstant, TickIndex, tick_start};
 use t3dd_collections::BitSet;
 use t3dd_tasks::{MOST_NODES, NodeRank};
 
-use crate::change::log::{LogPosition, LogRead, LogReaderId, Ring};
+use crate::change::log::{LogMark, LogPosition, LogRead, LogReaderId, Ring};
 use crate::change::{VersionRange, WorldVersion};
 use crate::entity::observer::StructureRecord;
 use crate::entity::world::{StorageShare, World, WorldCells};
@@ -1184,6 +1184,27 @@ impl WorldCells {
     ) -> Result<LogRead, EcsError> {
         let read = self.log.shared()?.read_from_while(at, f);
         Ok(self.with_unwritten(at.version, read))
+    }
+
+    /// The mark of a reader that read every record of the structure log up to now.
+    pub(crate) fn log_mark(&self) -> Result<LogMark, EcsError> {
+        let log = self.log.shared()?;
+        Ok(log.mark(self.log_refusals.load(Ordering::Acquire)))
+    }
+
+    /// The records of the structure log written since `mark` (`StructureLog::read_past`), and
+    /// whether some given since were lost, those it could not take included; a loss is counted.
+    pub(crate) fn log_past(
+        &self,
+        mark: LogMark,
+        f: &mut dyn FnMut(WorldVersion, &StructureRecord) -> bool,
+    ) -> Result<bool, EcsError> {
+        let refused = mark.refused < self.log_refusals.load(Ordering::Acquire);
+        let lost = self.log.shared()?.read_past(mark, f) || refused;
+        if lost {
+            self.log_gaps.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(lost)
     }
 
     /// `read`, from the version `from`, with the versions the log could not take while it was

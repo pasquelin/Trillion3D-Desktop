@@ -1472,8 +1472,22 @@ fn apply_row<const COMPANIONS: bool>(
         refuse_row(section, row_index, position)?;
         return Ok(RowDone::ValueRefused);
     }
-    let new_row = change.allocate_row(span.archetype, span.columns, group, handle)?;
+    let allocated = change.allocate_row(span.archetype, span.columns, group, handle);
     let section = sections.get_mut(span.index).ok_or(EcsError::NoSuchRow)?;
+    let new_row = match allocated {
+        Ok(row) => row,
+        Err(error) => {
+            // The handle taken for this try alone goes back: the next call takes another, and
+            // one reserved in advance stays with its row.
+            if !span.reserved {
+                cells.entities_mut()?.release(handle)?;
+                if let Some(slot) = section.handles.get_mut(row_index) {
+                    *slot = EntityHandle::DANGLING;
+                }
+            }
+            return Err(error);
+        }
+    };
     let Section {
         columns,
         placing,

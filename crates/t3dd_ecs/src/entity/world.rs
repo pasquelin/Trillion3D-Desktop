@@ -193,6 +193,9 @@ pub(crate) struct WorldCells {
     /// The versions under this one may miss records the log could not take while it was read
     /// elsewhere: a gap for a reader older than it, never a silence.
     pub(crate) log_unwritten_until: AtomicU64,
+    /// The applications whose records the log could not take: what a reader that goes on from
+    /// its mark (`LogMark`) compares, so that each loss is said once while the version stays.
+    pub(crate) log_refusals: AtomicU64,
     /// The versions of the step open, or of the boundary out of a step: what a run of a share
     /// is checked against.
     pub(crate) run_versions: RunVersions,
@@ -1200,6 +1203,7 @@ impl World {
             last_removal: LastRemoval::default(),
             log_gaps: AtomicU64::new(0),
             log_unwritten_until: AtomicU64::new(0),
+            log_refusals: AtomicU64::new(0),
             run_versions: RunVersions::new(),
             shares: AtomicU32::new(0),
             upkeep_shares: AtomicU32::new(0),
@@ -1339,6 +1343,7 @@ impl World {
                 self.cells
                     .log_unwritten_until
                     .fetch_max(self.version.saturating_add(1), Ordering::AcqRel);
+                self.cells.log_refusals.fetch_add(1, Ordering::AcqRel);
                 if records.iter().any(is_removal) {
                     self.cells.last_removal.note(self.version);
                 }

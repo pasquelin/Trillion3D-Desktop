@@ -42,6 +42,10 @@ fn world() -> Result<World, EcsError> {
     types.declare(&REUSED);
     let mut rules = test_rules();
     rules.log_max_bytes = *t3dd_ecs::settings::EcsLogSettings::MAX_BYTES_RANGE.start();
+    // A step as long as the bound of a whole test: a batch held up by a loaded machine never passes
+    // its part of the step, whose warning allocates its line.
+    rules.facts.step_nanos = u64::try_from(t3dd_base::test_support::TEST_WAIT_LIMIT.as_nanos())
+        .map_err(|_| EcsError::Full)?;
     World::new(&types.freeze()?, &rules)
 }
 
@@ -347,6 +351,34 @@ fn cut_batches(world: &mut World, keys: &Keys, count: usize) -> Outcome<Vec<Crea
         batches.push(batch);
     }
     Ok(batches)
+}
+
+/// A row whose column is read elsewhere waits for the next call: the handle taken for it goes
+/// back, none stays reserved without a holder.
+#[test]
+fn a_row_that_waits_for_its_column_keeps_no_handle() -> Outcome {
+    let (mut world, keys) = one_row_world()?;
+    let mut batch = CreationBatch::new(world.types());
+    let counts = batch.section(&[keys.count])?;
+    push_counts(&mut batch, counts, &keys, 2)?;
+    batch.group(&[(counts, 0, 1)])?;
+    batch.group(&[(counts, 1, 1)])?;
+    // The first row applied, the second left for the next call.
+    world.apply_creation_batch(&mut batch, BatchOrigin::World)?;
+    let share = world.storage_binding()?.share();
+    {
+        let _reading = share.read_store(keys.count)?;
+        let refused = world.apply_creation_batch(&mut batch, BatchOrigin::World);
+        assert_eq!(refused.err(), Some(EcsError::Busy));
+    }
+    assert_eq!(world.status()?.reserved, 0);
+    assert!(
+        world
+            .apply_creation_batch(&mut batch, BatchOrigin::World)?
+            .done()
+    );
+    assert_eq!((world.status()?.entities, world.status()?.reserved), (2, 0));
+    Ok(())
 }
 
 /// Whatever the number of batches dropped between two steps, no handle stays reserved.
