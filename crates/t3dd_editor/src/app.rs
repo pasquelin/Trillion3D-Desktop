@@ -38,6 +38,7 @@ use crate::editor_windows::{self, Asked, EditorWindow};
 use crate::events_log::EventsLog;
 use crate::hand::{Hand, Pressed};
 use crate::input;
+use crate::kept_files::{KeptEnd, KeptFiles, RecentFile};
 use crate::labels::{self, Label, Language};
 use crate::navigation::{Flight, Gesture as CameraGesture, ViewButton};
 use crate::opening::{self, Opening};
@@ -46,7 +47,7 @@ use crate::panes::{Pane, PaneKind, Place};
 use crate::picker::{PickerOwner, PickerWindow};
 use crate::presenter::{self, Changed, Gpu, Presenter, ScreenOf, screen_period_ms};
 use crate::readout::{self, Readout};
-use crate::scene_thread::{ClosingFiles, NotGiven, RescueEnd, end_rescue};
+use crate::scene_thread::{ClosingFiles, NO_ANSWER, NotGiven, RescueEnd, begin_rescue};
 #[cfg(feature = "self-test")]
 use crate::selftest::SelfTest;
 use crate::session::{Host, PanelId, PanelZone, SCROLL_PLACES, Session, WindowKind};
@@ -1437,6 +1438,8 @@ struct Running {
     /// The file of the projects opened, written as they change; none where no preferences are
     /// kept (the self-test, a snapshot).
     recent_file: Option<RecentFile>,
+    /// The files of the preferences given to be written, off the images.
+    kept_files: KeptFiles,
     /// The entity whose colour a field of the properties changes as it goes, and its colour before,
     /// while it does.
     colour_before: Option<(EntityHandle, crate::command::Rgb)>,
@@ -2532,7 +2535,7 @@ impl Running {
         }
         if due.is_some() {
             if let Some(file) = self.recent_file.as_mut() {
-                file.follow(self.session.recent_projects_shown());
+                file.follow(self.session.recent_projects_shown(), &mut self.kept_files);
             }
             self.follow_project();
             self.follow_documents();
@@ -4087,7 +4090,11 @@ impl Running {
         {
             return;
         }
-        rescue.offered = None;
+        // Its lock is a file: let go off the images.
+        if let Some(offer) = rescue.offered.take() {
+            let job = crate::scene_file::Job::ReleaseRescue(Box::new(offer));
+            self.give_scene_job(job, Label::RescueAskTitle);
+        }
         let job = crate::scene_file::Job::FindRescue {
             folder,
             project,
@@ -4333,7 +4340,8 @@ impl Running {
                     self.scene_saved(id, (path, point), written);
                 }
                 crate::scene_file::Answer::RescueFound(found) => self.rescue_found(*found),
-                crate::scene_file::Answer::RescueKept(why) => {
+                crate::scene_file::Answer::RescueRemoved(Ok(())) => {}
+                crate::scene_file::Answer::RescueRemoved(Err(why)) => {
                     eprintln!("t3dd-editor: a rescue copy is not removed: {why}");
                     self.events
                         .fact(format_args!("rescue copy not removed: {why}"));
@@ -9817,6 +9825,7 @@ impl App {
             project_asked: false,
             project_box: None,
             recent_file,
+            kept_files: KeptFiles::default(),
             colour_before: None,
             picker: None,
             picker_front: false,
@@ -11697,7 +11706,10 @@ impl App {
         }
         self.finished = true;
         let Some(mut running) = self.running.take() else {
-            self.events.close();
+            // Never opened: no settings of the session to read.
+            let most = crate::settings::SceneFileSettings::RESCUE_WAIT_MOST_MS_DEFAULT;
+            self.events
+                .close(Instant::now() + Duration::from_millis(most.into()));
             return;
         };
         // The folder of a project being read is let go, never waited for: its answer finds no one
@@ -11714,7 +11726,9 @@ impl App {
             })
         };
         let files = std::mem::take(&mut running.scenes);
-        let until = ClosingFiles::begin(&mut running.session, files, start.clone());
+        // One limit for every wait of the close, what the window waited for the disk comprised.
+        let began = running.leaves.began().unwrap_or_else(Instant::now);
+        let limits = ClosingFiles::begin(&mut running.session, (files, began), start.clone());
         // The last boundaries of the main track first (`001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md`, point 6 (iv)): the calls
         // of a terminal or an agent still waiting are played on the session, a panel opened among
         // them, before the layout and the preferences are written; what still waits past the bound
@@ -11734,42 +11748,41 @@ impl App {
         }
         // Every saving asked is written or refused before the window goes, those given before the
         // close too; an opening is read by nobody. A refusal is said, whatever closed the editor.
-        for refused in ClosingFiles::finish(&mut running.session) {
+        let refused = ClosingFiles::finish(&mut running.session);
+        for refused in &refused {
             let (path, why) = (refused.path.display(), &refused.why);
             eprintln!("t3dd-editor: the scene is not written as the editor closes: {path} {why}");
             running
                 .events
                 .fact(format_args!("the scene is not written: {path} {why}"));
         }
-        // The changes not saved of an editor that failed are kept in a rescue copy, within the
-        // same wait.
-        let failed = self.failure.is_some();
-        if let Some(end) = end_rescue(&mut running.session, failed, start, until) {
-            tell_rescue(&end, &mut running.events);
-        }
+        // The changes no file holds, the editor failed or a saving not finished, are kept in a
+        // rescue copy, written while the rest ends.
+        let lost = (self.failure.is_some(), refused.as_slice());
+        let rescue = begin_rescue(&mut running.session, lost, start);
         // The layout and the shortcuts kept for the next session, where the person's preferences
         // lie.
         if let Some(path) = self.preferences_file(crate::layout::FILE_NAME) {
             let editor = &running.session.editor;
             let open = editor.panels_kept();
             let words = crate::layout::written(&editor.kept().layout, &open, editor.kept().readout);
-            keep_file(&path, &words, "the layout", &mut running.events);
+            running.kept_files.keep(&path, words, "the layout");
         }
         if let Some(path) = self.preferences_file(command::SHORTCUTS_FILE) {
             let words = running.session.shortcuts.written();
-            keep_file(&path, &words, "the shortcuts", &mut running.events);
+            running.kept_files.keep(&path, words, "the shortcuts");
         }
-        // The projects opened: the last change written off the images, waited for here.
         if let Some(file) = running.recent_file.as_mut() {
-            file.follow(running.session.recent_projects_shown());
-            file.finish();
+            let projects = running.session.recent_projects_shown();
+            file.follow(projects, &mut running.kept_files);
         }
         // The host of the engine stopped in its order: what the files of the person wait for is
         // written before it returns (`engine.stop.user_files_budget_ms`). The main track the
         // session holds is let go first (`001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md`, point 6 (iv)): played on no world
         // while the window waits, what it asked of the host crosses it (docs/design/editeur.md,
         // step 3); then it is closed, before the host is told to stop.
-        let host_wait = self.options.host_wait();
+        let left = || limits.files.saturating_duration_since(Instant::now());
+        let host_wait = self.options.host_wait().min(left());
         let host_link = &mut running.host_link;
         let bound = running
             .host
@@ -11777,7 +11790,8 @@ impl App {
                 session
                     .settings
                     .stop_wait(host_link.as_mut(), host_wait, &mut || host.play_alone())
-            });
+            })
+            .min(left());
         let mut ended = running
             .host_link
             .take()
@@ -11785,13 +11799,24 @@ impl App {
         // A host that was still starting when the editor stopped waiting for it ends too, within
         // the same bound.
         if let Some(end) = running.host_end.take() {
-            ended &= end.bounded(bound).finish();
+            ended &= end.bounded(bound.min(left())).finish();
         }
         if !ended {
             running.events.fact(format_args!(
                 "the host of the engine did not end within {} ms: left to the end of the program",
                 bound.as_millis()
             ));
+        }
+        // What was written meanwhile, waited for no longer than the limit of the whole close.
+        let rescue = rescue.and_then(|begun| match begun {
+            Ok(under_way) => under_way.end(limits.files),
+            Err(end) => Some(end),
+        });
+        if let Some(end) = rescue {
+            tell_rescue(&end, &mut running.events);
+        }
+        for end in running.kept_files.finish(limits.files) {
+            tell_kept(&end, &mut running.events);
         }
         #[cfg(feature = "self-test")]
         if self.self_test.is_some() && !self.self_test_passed && self.failure.is_none() {
@@ -11939,10 +11964,10 @@ impl App {
         } = running;
         let sent = presenter.sent();
         match presenter.close_keeping_times(&mut gpu) {
-            Ok(kept) => write_kept_times(&mut events, &kept, sent),
+            Ok(kept) => write_kept_times((&mut events, limits.journal), &kept, sent),
             Err(message) => eprintln!("t3dd-editor: {message}"),
         }
-        events.close();
+        events.close(limits.journal);
         drop(gpu);
     }
 }
@@ -11962,7 +11987,7 @@ fn tell_rescue(end: &RescueEnd, events: &mut EventsLog) {
             }
         }
         RescueEnd::Unanswered(copy) => format!(
-            "the rescue copy is not written: {}: the disk did not answer in time",
+            "the rescue copy is not written: {}: {NO_ANSWER}",
             copy.display()
         ),
         RescueEnd::Removed(Ok(())) => {
@@ -11973,6 +11998,22 @@ fn tell_rescue(end: &RescueEnd, events: &mut EventsLog) {
     };
     eprintln!("t3dd-editor: {said}");
     events.fact(format_args!("{said}"));
+}
+
+/// Says in the journal of the events what came of a file of the preferences as the editor closed;
+/// one not written, on the stream of errors too.
+fn tell_kept(end: &KeptEnd, events: &mut EventsLog) {
+    let (what, path) = (end.what, end.path.display());
+    let why = match &end.written {
+        Some(Ok(())) => {
+            events.fact(format_args!("{what} kept in {path}"));
+            return;
+        }
+        Some(Err(why)) => why.as_str(),
+        None => NO_ANSWER,
+    };
+    eprintln!("t3dd-editor: {what} not kept in {path}: {why}");
+    events.fact(format_args!("{what} not kept in {path}: {why}"));
 }
 
 /// Fixed (structure): the steps of `--sweep` come back every two: a row of the tree and the next,
@@ -11988,26 +12029,39 @@ const KEPT_TIMES: usize = 72_000;
 /// Writes the journal of the images of the main window into `events`, at its end: what it sent to
 /// the GPU, then each time the screen showed one of its images (seconds of the clock of the
 /// display, « shown », or « not shown » when a later image showed first or the time is estimated),
-/// and the times lost past the room kept.
-fn write_kept_times(events: &mut EventsLog, kept: &presenter::KeptTimes, sent: presenter::Sent) {
-    events.fact_at_closing(format_args!(
-        "images: {} handed over, {} bytes sent to the GPU in all",
-        sent.images, sent.bytes
-    ));
+/// and the times lost past the room kept; waits for the disk until `until` at the latest.
+fn write_kept_times(
+    (events, until): (&mut EventsLog, Instant),
+    kept: &presenter::KeptTimes,
+    sent: presenter::Sent,
+) {
+    events.fact_at_closing(
+        until,
+        format_args!(
+            "images: {} handed over, {} bytes sent to the GPU in all",
+            sent.images, sent.bytes
+        ),
+    );
     for (seconds, shown) in &kept.times {
         // An image not shown: a later one showed first, or its time is estimated.
         if *shown {
-            events.fact_at_closing(format_args!("screen: image shown at {seconds:.6} s"));
+            events.fact_at_closing(until, format_args!("screen: image shown at {seconds:.6} s"));
         } else {
-            events.fact_at_closing(format_args!("screen: image not shown at {seconds:.6} s"));
+            events.fact_at_closing(
+                until,
+                format_args!("screen: image not shown at {seconds:.6} s"),
+            );
         }
     }
-    events.fact_at_closing(format_args!(
-        "screen: {} times kept, {} lost past the room kept, {} lost by the surface",
-        kept.times.len(),
-        kept.lost,
-        kept.surface_lost
-    ));
+    events.fact_at_closing(
+        until,
+        format_args!(
+            "screen: {} times kept, {} lost past the room kept, {} lost by the surface",
+            kept.times.len(),
+            kept.lost,
+            kept.surface_lost
+        ),
+    );
 }
 
 /// What the tooltip of the pointer is read from: the window of settings and whether the pointer
@@ -12924,10 +12978,7 @@ impl ApplicationHandler<Wake> for App {
         let mut closing = None;
         if let Some(running) = self.running.as_mut() {
             let files = running.session.settings.followed().scene_file.now();
-            let wait = closing::Wait {
-                notice: Duration::from_millis(files.close_notice_ms.into()),
-                most: Duration::from_millis(files.close_wait_most_ms.into()),
-            };
+            let wait = closing::Wait::of(files);
             let mut turn = running.closing_turn(event_loop);
             #[cfg(feature = "self-test")]
             {
@@ -13660,15 +13711,6 @@ impl App {
     }
 }
 
-/// Writes `words` in the file at `path`, where the person's preferences lie, its folder made if
-/// need be: the events log says so, the stream of errors why not (`what` names it).
-fn keep_file(path: &std::path::Path, words: &str, what: &str, events: &mut EventsLog) {
-    match write_whole(path, words) {
-        Ok(()) => events.fact(format_args!("{what} kept in {}", path.display())),
-        Err(error) => eprintln!("t3dd-editor: {what} not kept: {error}"),
-    }
-}
-
 /// Lets `world` go on a thread of its own: a large world takes a while to end, never during an
 /// image.
 fn end_world(world: Swarm) {
@@ -13688,89 +13730,6 @@ fn scene_walk(session: &Session) -> panels::SceneWalk {
     panels::SceneWalk {
         most_listed: most(settings.most_listed),
         most_walked: most(settings.most_walked),
-    }
-}
-
-/// Fixed (structure): what the file a file of the person's preferences is written into first is
-/// named, beside it: its name, then this.
-const WRITTEN_AFTER: &str = ".writing";
-
-/// Writes `words` in the file at `path`, its folder made if need be, whole or not at all: into a
-/// file beside it first ([`WRITTEN_AFTER`]), then renamed over it, so that a close cut short
-/// never leaves half a file. **The one writing** of a file of the person's preferences.
-fn write_whole(path: &std::path::Path, words: &str) -> std::io::Result<()> {
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder)?;
-    }
-    let mut beside = path.as_os_str().to_owned();
-    beside.push(WRITTEN_AFTER);
-    let beside = std::path::PathBuf::from(beside);
-    std::fs::write(&beside, words)?;
-    std::fs::rename(&beside, path)
-}
-
-/// Fixed (structure): the name of the thread that writes the file of the projects opened.
-const RECENT_WRITER: &str = "recent-projects-writer";
-
-/// The file of the projects opened, written off the images on a thread of its own each time they
-/// change ([`crate::session::RECENT_PROJECTS_FILE`]): the projects it was last given, and the
-/// thread that writes, started at the first change. At the close, the thread writes what it was
-/// given and is joined.
-struct RecentFile {
-    path: std::path::PathBuf,
-    given: Vec<String>,
-    writer: Option<(std::sync::mpsc::Sender<String>, std::thread::JoinHandle<()>)>,
-}
-
-impl RecentFile {
-    /// The file at `path`, holding `projects` as read at the opening.
-    fn new(path: std::path::PathBuf, projects: &[String]) -> Self {
-        Self {
-            path,
-            given: projects.to_vec(),
-            writer: None,
-        }
-    }
-
-    /// Gives the writer `projects` when they changed since: written off the images.
-    fn follow(&mut self, projects: &[String]) {
-        if self.given == projects {
-            return;
-        }
-        self.given.clear();
-        self.given.extend_from_slice(projects);
-        let words = crate::session::recent_projects_written(projects);
-        if self.writer.is_none() {
-            let (give, given) = std::sync::mpsc::channel::<String>();
-            let path = self.path.clone();
-            let thread = std::thread::Builder::new()
-                .name(RECENT_WRITER.to_owned())
-                .spawn(move || {
-                    while let Ok(words) = given.recv() {
-                        if let Err(error) = write_whole(&path, &words) {
-                            eprintln!("t3dd-editor: the recent projects not kept: {error}");
-                        }
-                    }
-                });
-            match thread {
-                Ok(thread) => self.writer = Some((give, thread)),
-                Err(error) => {
-                    eprintln!("t3dd-editor: the recent projects not kept: {error}");
-                    return;
-                }
-            }
-        }
-        if let Some((give, _)) = &self.writer {
-            let _ = give.send(words);
-        }
-    }
-
-    /// At the close: what it was given is written, the thread joined.
-    fn finish(&mut self) {
-        if let Some((give, thread)) = self.writer.take() {
-            drop(give);
-            let _ = thread.join();
-        }
     }
 }
 
@@ -14516,7 +14475,7 @@ mod tests {
             widgets::Mods::NONE.with_command(true),
         );
         assert!(given.set(Action::Undo, 0, command::Held::Given(Some(undo_u))));
-        keep_file(&path, &given.written(), "the shortcuts", &mut events);
+        assert!(crate::kept_files::write_whole(&path, &given.written()).is_ok());
         let mut log = Log::new(command::LOG_ROOM);
         let mut shortcuts = command::Shortcuts::new();
         let french = Language::French;
@@ -14565,7 +14524,7 @@ mod tests {
         // Put aside, whole: the close writes the file again, never over what the person kept.
         let aside = put_aside(&path);
         assert!(!path.exists(), "moved");
-        keep_file(&path, &shortcuts.written(), "the shortcuts", &mut events);
+        assert!(crate::kept_files::write_whole(&path, &shortcuts.written()).is_ok());
         let read_aside = std::fs::read_to_string(&aside);
         assert_eq!(read_aside.ok().as_deref(), Some(later), "kept aside");
         // No file: the defaults, said nowhere.

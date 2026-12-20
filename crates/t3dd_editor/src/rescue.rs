@@ -252,10 +252,12 @@ pub(crate) fn find(folder: &Path, project: &Path, most_bytes: u64) -> Found {
         if !same_folder(&head.project, project) {
             continue;
         }
-        let as_saved = head
-            .file
-            .as_deref()
-            .is_some_and(|file| std::fs::read(file).is_ok_and(|saved| saved == text.as_bytes()));
+        let as_saved = head.file.as_deref().is_some_and(|file| {
+            bytes_of(file, most_bytes)
+                .ok()
+                .and_then(|saved| String::from_utf8(saved).ok())
+                .is_some_and(|saved| same_scene(&saved, &text))
+        });
         let offer = Offer {
             changed: head.file.as_deref().and_then(Stamp::of) != head.stamp,
             copy,
@@ -274,6 +276,30 @@ pub(crate) fn find(folder: &Path, project: &Path, most_bytes: u64) -> Found {
         break;
     }
     found
+}
+
+/// Whether the texts `one` and `other` hold the same scene: the same but for the identity of their
+/// document, in their heads. A saving into another file gives it one of its own: finished after
+/// the editor left, it holds what the copy does under another identity.
+fn same_scene(one: &str, other: &str) -> bool {
+    around_identity(one) == around_identity(other)
+}
+
+/// Fixed (format): how the line of the identity of a document begins in the text of a scene.
+const IDENTITY_LINE: &str = "id = ";
+
+/// The text `text` of a scene before and after the line of the identity of its document, in its
+/// head: the whole of it, then nothing, when it has none.
+fn around_identity(text: &str) -> (&str, &str) {
+    let head_end = text.find("\n[").unwrap_or(text.len());
+    let mut at = 0;
+    for line in text[..head_end].split_inclusive('\n') {
+        if line.starts_with(IDENTITY_LINE) {
+            return (&text[..at], &text[at + line.len()..]);
+        }
+        at += line.len();
+    }
+    (text, "")
 }
 
 /// Whether `path` names a rescue copy, not a temporary of its writing.

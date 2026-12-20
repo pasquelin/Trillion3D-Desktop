@@ -84,6 +84,9 @@ mod handoff;
 mod history;
 #[cfg(target_os = "macos")]
 mod input;
+// The files of the person's preferences, written off the images and at the close.
+#[cfg(target_os = "macos")]
+mod kept_files;
 #[cfg(target_os = "macos")]
 mod labels;
 #[cfg(target_os = "macos")]

@@ -713,8 +713,10 @@ pub(crate) enum Job {
         project: PathBuf,
         most_bytes: u64,
     },
-    /// Remove a rescue copy restored and saved, or refused. Answered only when it cannot be.
+    /// Remove a rescue copy restored and saved, or refused.
     RemoveRescue(Box<crate::rescue::Offer>),
+    /// Let a rescue copy go, kept for another editor: its lock is a file too. Nothing is answered.
+    ReleaseRescue(Box<crate::rescue::Offer>),
 }
 
 /// A rescue copy to write: where, the entities of the scene and the names given, the identity of a
@@ -726,7 +728,8 @@ pub(crate) struct RescueJob {
     pub(crate) key: StableId,
     pub(crate) project: PathBuf,
     pub(crate) file: Option<PathBuf>,
-    /// The file the scene was opened from, and the most bytes it is read with.
+    /// The file the document is read from, and the most bytes it is read with: not `file`, when the
+    /// saving that names it did not finish.
     pub(crate) opened_from: Option<(PathBuf, u64)>,
     /// The copy the scene was restored from, read in place of that file.
     pub(crate) restored: Option<(PathBuf, u64)>,
@@ -791,8 +794,8 @@ pub(crate) enum Answer {
     Rescued(Rescued),
     /// What the search for a rescue copy found.
     RescueFound(Box<crate::rescue::Found>),
-    /// A rescue copy could not be removed, and why.
-    RescueKept(String),
+    /// Whether a rescue copy is removed, else why not.
+    RescueRemoved(Result<(), String>),
 }
 
 /// The thread that reads and writes the files of the scenes, off the images, one job after the
@@ -912,9 +915,22 @@ impl SceneFiles {
         answers
     }
 
+    /// Lets go of the thread once every job it was given is done, at `until` at the latest: its
+    /// answers, in their order. Never joined, as [`Self::end`].
+    pub(crate) fn done(mut self, until: Instant) -> Vec<Answer> {
+        self.jobs = None;
+        let mut answers = Vec::new();
+        // None: the thread ended, or the wait is over.
+        while let Some(answer) = self.wait(until) {
+            answers.push(answer);
+        }
+        self.thread = None;
+        answers
+    }
+
     /// The next answer of the thread, waited for until `until`; none past it, or once the thread
     /// ended.
-    pub(crate) fn wait(&self, until: Instant) -> Option<Answer> {
+    fn wait(&self, until: Instant) -> Option<Answer> {
         let left = until.saturating_duration_since(Instant::now());
         self.answers.recv_timeout(left).ok()
     }
@@ -1053,7 +1069,11 @@ fn run(keeper: &mut SceneKeeper, job: Job) -> Option<Answer> {
             let found = crate::rescue::find(&folder, &project, most_bytes);
             Answer::RescueFound(Box::new(found))
         }
-        Job::RemoveRescue(offer) => Answer::RescueKept(offer.remove().err()?),
+        Job::RemoveRescue(offer) => Answer::RescueRemoved(offer.remove()),
+        Job::ReleaseRescue(offer) => {
+            drop(offer);
+            return None;
+        }
     })
 }
 
@@ -1095,7 +1115,11 @@ fn refused(job: Job, why: String) -> Option<Answer> {
             let found = crate::rescue::find(&folder, &project, most_bytes);
             Answer::RescueFound(Box::new(found))
         }
-        Job::RemoveRescue(offer) => Answer::RescueKept(offer.remove().err()?),
+        Job::RemoveRescue(offer) => Answer::RescueRemoved(offer.remove()),
+        Job::ReleaseRescue(offer) => {
+            drop(offer);
+            return None;
+        }
     })
 }
 

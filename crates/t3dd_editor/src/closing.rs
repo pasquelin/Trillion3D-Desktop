@@ -10,6 +10,7 @@ use t3dd_command::InvocationId;
 
 use crate::asks::Keep;
 use crate::history::Point;
+use crate::settings::SceneFileSettings;
 
 /// What closes a scene with changes not saved, held while the person is asked (and, once she
 /// asked to save, until the saving is written): the editor quits, a tab closes, another scene
@@ -162,6 +163,65 @@ pub(crate) struct Now {
 pub(crate) struct Wait {
     pub(crate) notice: Duration,
     pub(crate) most: Duration,
+}
+
+impl Wait {
+    /// That of `settings`: what the last files of the close are given is kept apart
+    /// ([`CloseLimits`]).
+    pub(crate) fn of(settings: &SceneFileSettings) -> Self {
+        let (most, last) = spans(settings);
+        Self {
+            notice: Duration::from_millis(settings.close_notice_ms.into()),
+            most: most.saturating_sub(last),
+        }
+    }
+}
+
+/// The longest a close waits for the disk in all, and the last part of it, kept for what is written
+/// as the editor ends.
+fn spans(settings: &SceneFileSettings) -> (Duration, Duration) {
+    let most = Duration::from_millis(settings.close_wait_most_ms.into());
+    let last = Duration::from_millis(settings.rescue_wait_most_ms.into());
+    (most, last.min(most))
+}
+
+/// Fixed (structure): the share of the last part of the close kept for the journal of the events
+/// alone, which says what the others came to: an eighth.
+const JOURNAL_SHARE: u32 = 8;
+
+/// Until when the close of the editor waits for each of its files: one limit for the whole close,
+/// never one wait after another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CloseLimits {
+    /// The savings; none when they are not waited for.
+    pub(crate) savings: Option<Instant>,
+    /// What is written as the editor ends: the rescue copy, the preferences, the files of the
+    /// engine, all at the same time.
+    pub(crate) files: Instant,
+    /// The journal of the events, the last.
+    pub(crate) journal: Instant,
+}
+
+impl CloseLimits {
+    /// Those of the end of the editor at `now`, whose close began to wait for the disk at `began`,
+    /// asked `unwaited` or not. What is written at the end always has its part.
+    pub(crate) fn of(
+        settings: &SceneFileSettings,
+        (began, now): (Instant, Instant),
+        unwaited: bool,
+    ) -> Self {
+        let (most, last) = spans(settings);
+        let journal = if unwaited {
+            now + last
+        } else {
+            (began + most).max(now + last)
+        };
+        Self {
+            savings: (!unwaited).then(|| journal - last),
+            files: journal - last / JOURNAL_SHARE,
+            journal,
+        }
+    }
 }
 
 /// What the window does next.
@@ -393,6 +453,11 @@ impl Leaves {
         self.ask(Leaving::QuitUnwaited);
         self.told = true;
         Some(last)
+    }
+
+    /// When the close began to wait for the disk, if it waited up to now.
+    pub(crate) fn began(&self) -> Option<Instant> {
+        self.since
     }
 
     /// Whether the close waited for the disk as long as it may at `at`, followed there

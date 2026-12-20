@@ -7,6 +7,7 @@ use crate::swarm::{EntityValues, test_id};
 use crate::test_kit::{HostTestFolder, until};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::time::Duration;
 
 /// An opening of the scene of `path` (none: the example), `forgetting` the changes or not.
 fn opening(path: Option<&Path>, forgetting: bool) -> Job {
@@ -224,7 +225,9 @@ fn a_saving_asked_as_the_editor_closes_is_written() {
             !session.editor.scene.save_asked.is_empty()
         }));
         session.editor.scene.open_asked = Some(None);
-        ClosingFiles::begin(&mut session, thread, || SceneFiles::start(|| {}));
+        ClosingFiles::begin(&mut session, (thread, Instant::now()), || {
+            SceneFiles::start(|| {})
+        });
         assert_eq!(ClosingFiles::finish(&mut session), []);
         assert!(session.editor.scene.open_asked.is_none());
         assert!(path.is_file(), "{name}: the saving is lost");
@@ -247,9 +250,11 @@ fn a_saving_asked_as_the_editor_closes_is_answered_by_what_came_of_it() {
     let written = folder.project().join("Hall.scene.toml");
     let refused = unwritable(&folder);
     let (mut host, mut session) = crate::test_kit::opened(0);
-    ClosingFiles::begin(&mut session, SceneThread::default(), || {
-        SceneFiles::start(|| {})
-    });
+    ClosingFiles::begin(
+        &mut session,
+        (SceneThread::default(), Instant::now()),
+        || SceneFiles::start(|| {}),
+    );
     let mut saved = |path: &Path| {
         let args = serde_json::json!({ "path": path }).to_string();
         let mut answer = host.call_json("editor.scene.save_as", &args);
@@ -295,7 +300,9 @@ fn a_saving_given_before_the_close_and_refused_is_told() {
             .is_ok()
     );
     session.editor.scene.saving = 1;
-    ClosingFiles::begin(&mut session, thread, || SceneFiles::start(|| {}));
+    ClosingFiles::begin(&mut session, (thread, Instant::now()), || {
+        SceneFiles::start(|| {})
+    });
     let told = ClosingFiles::finish(&mut session);
     assert_eq!(told.len(), 1);
     assert_eq!((told[0].id, &told[0].path), (1, &path));
@@ -303,7 +310,9 @@ fn a_saving_given_before_the_close_and_refused_is_told() {
     let (gone, release) = given(vec![opening(None, false), saving(1, &path)]);
     ended(&gone, &release);
     session.editor.scene.saving = 1;
-    ClosingFiles::begin(&mut session, gone, || SceneFiles::start(|| {}));
+    ClosingFiles::begin(&mut session, (gone, Instant::now()), || {
+        SceneFiles::start(|| {})
+    });
     let told = ClosingFiles::finish(&mut session);
     assert_eq!(told.len(), 1, "a saving lost with its thread");
     assert_eq!(session.editor.scene.saving, 0);
@@ -400,7 +409,9 @@ fn a_close_that_waits_for_none_ends_and_tells_what_is_not_written() {
         let _ = release.send(());
         waited
     });
-    ClosingFiles::begin(&mut session, held, || panic!("no thread is started"));
+    ClosingFiles::begin(&mut session, (held, Instant::now()), || {
+        panic!("no thread is started")
+    });
     let told = ClosingFiles::finish(&mut session);
     drop(closed);
     assert!(
@@ -428,7 +439,9 @@ fn a_saving_lost_with_its_thread_at_the_close_is_told_to_its_caller() {
     let (_host, mut session) = crate::test_kit::opened(0);
     session.editor.scene.saving = 1;
     session.editor.scene.last_save = Some((7, path.clone()));
-    ClosingFiles::begin(&mut session, gone, || SceneFiles::start(|| {}));
+    ClosingFiles::begin(&mut session, (gone, Instant::now()), || {
+        SceneFiles::start(|| {})
+    });
     assert!(ClosingFiles::write_now(&mut session, 7).is_some());
     let told = ClosingFiles::finish(&mut session);
     assert_eq!(told.len(), 1, "said once");
@@ -549,9 +562,16 @@ fn a_close_ends_past_the_longest_wait_for_the_disk() {
         let _ = release.send(());
         waited
     });
-    let until = ClosingFiles::begin(&mut session, held, || panic!("no thread is started"));
+    let last = crate::settings::SceneFileSettings::RESCUE_WAIT_MOST_MS_NAME;
+    assert_eq!(session.set_setting(last, "10"), Ok(()));
+    let limits = ClosingFiles::begin(&mut session, (held, Instant::now()), || {
+        panic!("no thread is started")
+    });
     let told = ClosingFiles::finish(&mut session);
-    assert!(Instant::now() >= until, "the disk is given its time");
+    assert!(
+        limits.savings.is_some_and(|until| Instant::now() >= until),
+        "the disk is given its time"
+    );
     assert_eq!(crate::test_kit::text_of(&path), "as it was");
     drop(closed);
     assert!(
@@ -564,6 +584,11 @@ fn a_close_ends_past_the_longest_wait_for_the_disk() {
 
 /// A session on the project of `folder`, its rescue copies beside it, the scene changed.
 fn changed_in(folder: &HostTestFolder) -> Session {
+    changed(folder).1
+}
+
+/// [`changed_in`], with the registry of its commands.
+fn changed(folder: &HostTestFolder) -> (crate::session::Host, Session) {
     let (mut host, mut session) = crate::test_kit::opened(0);
     session.editor.scene.in_project(folder.project());
     session.editor.rescue.folder = Some(folder.project().join("rescue"));
@@ -572,12 +597,25 @@ fn changed_in(folder: &HostTestFolder) -> Session {
         host.boundary(&mut session);
         session.editor.history.unsaved()
     }));
-    session
+    (host, session)
 }
 
 /// The time a test leaves to the disk.
 fn later() -> Instant {
     Instant::now() + Duration::from_secs(60)
+}
+
+/// The rescue copies of `session` ended at once, `failed` or not, no saving refused.
+fn end_rescue(
+    session: &mut Session,
+    failed: bool,
+    start: impl FnOnce() -> std::io::Result<SceneFiles>,
+    until: Instant,
+) -> Option<RescueEnd> {
+    match begin_rescue(session, (failed, &[]), start)? {
+        Ok(begun) => begun.end(until),
+        Err(end) => Some(end),
+    }
 }
 
 /// The copy found of a scene of `session`, held.
@@ -665,7 +703,13 @@ fn a_rescue_copy_not_written_is_told() {
     let folder = HostTestFolder::new(None);
     let mut session = changed_in(&folder);
     let (release, released) = channel();
-    let ended = end_rescue(&mut session, true, || failing(released), Instant::now());
+    // Held after another job, as by a disk.
+    let silent = || {
+        let files = failing(released)?;
+        assert!(files.give(opening(None, false)).is_ok());
+        Ok(files)
+    };
+    let ended = end_rescue(&mut session, true, silent, Instant::now());
     assert!(matches!(ended, Some(RescueEnd::Unanswered(_))), "{ended:?}");
     drop(release);
     let file = folder.project().join("a-file");
@@ -696,6 +740,7 @@ fn a_restored_copy_goes_only_when_nothing_is_left_to_lose() {
     session.editor.rescue.restored = found(&session);
     assert!(end_rescue(&mut session, false, start, later()).is_none());
     assert!(first.copy.is_file(), "not saved: kept");
+    session.editor.rescue.restored = found(&session);
     let Some(RescueEnd::Written(second)) = end_rescue(&mut session, true, start, later()) else {
         panic!("a copy is written");
     };
@@ -708,6 +753,7 @@ fn a_restored_copy_goes_only_when_nothing_is_left_to_lose() {
         unwaited: true,
     };
     session.editor.close = Some(close);
+    session.editor.rescue.restored = found(&session);
     assert!(end_rescue(&mut session, false, start, later()).is_none());
     assert!(
         first.copy.is_file(),
@@ -715,10 +761,84 @@ fn a_restored_copy_goes_only_when_nothing_is_left_to_lose() {
     );
     close.unwaited = false;
     session.editor.close = Some(close);
+    session.editor.rescue.restored = found(&session);
     let ended = end_rescue(&mut session, false, start, later());
     assert!(
         matches!(ended, Some(RescueEnd::Removed(Ok(())))),
         "{ended:?}"
     );
     assert!(!first.copy.exists());
+}
+
+/// A close that leaves a saving to a silent disk, at its limit or asked without waiting, keeps the
+/// scene in a rescue copy: offered while the saving is not finished, and never once it is, though
+/// the file then holds an identity of its own. The fault: the scene was in no file; or a scene
+/// saved was offered again.
+#[test]
+fn a_saving_left_to_the_disk_is_kept_in_a_rescue_copy_until_it_finishes() {
+    for limit in [false, true] {
+        let folder = HostTestFolder::new(None);
+        let path = folder.project().join("Hall.scene.toml");
+        let (mut host, mut session) = changed(&folder);
+        for name in [
+            crate::settings::SceneFileSettings::CLOSE_WAIT_MOST_MS_NAME,
+            crate::settings::SceneFileSettings::RESCUE_WAIT_MOST_MS_NAME,
+        ] {
+            assert_eq!(session.set_setting(name, "0"), Ok(()));
+        }
+        let args = serde_json::json!({ "path": path }).to_string();
+        let _answer = host.call_json("editor.scene.save_as", &args);
+        assert!(until(|| {
+            host.boundary(&mut session);
+            !session.editor.scene.save_asked.is_empty()
+        }));
+        // Held after another job, as by a disk, then released: the saving is written late.
+        let (release, released) = channel::<()>();
+        let silent = move || {
+            let released = Mutex::new(Some(released));
+            SceneFiles::start(move || {
+                let first = released.lock().ok().and_then(|mut held| held.take());
+                if let Some(released) = first {
+                    let _ = released.recv();
+                }
+            })
+        };
+        let mut thread = SceneThread::default();
+        assert!(thread.give(opening(None, false), silent).is_ok());
+        let Some(ask) = session.editor.scene.save_asked.pop() else {
+            panic!("a saving is asked");
+        };
+        let job = thread.save_job(&mut session, ask);
+        let none = || -> std::io::Result<SceneFiles> { panic!("no thread is started") };
+        assert!(thread.give(job, none).is_ok());
+        session.editor.scene.saving = 1;
+        session.editor.close = (!limit).then(|| crate::closing::CloseCall {
+            by: t3dd_command::InvocationId::NONE,
+            forgets: Some(session.editor.history.point()),
+            unwaited: true,
+        });
+        let _limits = ClosingFiles::begin(&mut session, (thread, Instant::now()), none);
+        let refused = ClosingFiles::finish(&mut session);
+        assert!(refused.len() == 1 && refused[0].unfinished, "{refused:?}");
+        let begun = begin_rescue(&mut session, (false, &refused), || SceneFiles::start(|| {}));
+        let Some(Ok(begun)) = begun else {
+            panic!("a copy is written");
+        };
+        let Some(RescueEnd::Written(rescued)) = begun.end(later()) else {
+            panic!("the copy is answered");
+        };
+        assert_eq!((rescued.written, rescued.partial), (Ok(()), None));
+        let offer = found(&session);
+        assert!(
+            offer.is_some_and(|offer| offer.file.as_ref() == Some(&path)),
+            "offered: the file was never written"
+        );
+        assert!(release.send(()).is_ok());
+        assert!(until(|| path.is_file()), "the disk writes it late");
+        assert!(
+            found(&session).is_none(),
+            "saved after all: nothing to restore"
+        );
+        assert!(!rescued.copy.exists());
+    }
 }

@@ -491,6 +491,33 @@ fn a_wait_too_long_closes_the_editor() {
     }
 }
 
+/// One limit for the whole close: a close that waited in the window has what is left of it, the end
+/// always its last part, and a close asked without waiting that part alone. The fault: the window
+/// waited, then the end waited as long again.
+#[test]
+fn the_waits_of_a_close_share_one_limit() {
+    let settings = SceneFileSettings {
+        close_wait_most_ms: 30_000,
+        rescue_wait_most_ms: 8_000,
+        ..SceneFileSettings::default()
+    };
+    let secs = Duration::from_secs;
+    assert_eq!(Wait::of(&settings).most, secs(22));
+    let began = Instant::now();
+    let at =
+        |waited: Duration, unwaited| CloseLimits::of(&settings, (began, began + waited), unwaited);
+    let failed = at(Duration::ZERO, false);
+    assert_eq!(failed.savings, Some(began + secs(22)));
+    assert_eq!(failed.files, began + secs(29));
+    assert_eq!(failed.journal, began + secs(30));
+    assert_eq!(at(secs(10), false), failed, "what the window waited counts");
+    let unwaited = at(secs(3), true);
+    assert_eq!(unwaited.savings, None);
+    assert_eq!(unwaited.journal, began + secs(11));
+    // The limit of the window passed: the end has its last part, and no more.
+    assert_eq!(at(secs(22), true).journal, began + secs(30));
+}
+
 /// « Wait » begins the longest wait again, from the answer. The fault: the editor closed while the
 /// person had just asked it to wait.
 #[test]

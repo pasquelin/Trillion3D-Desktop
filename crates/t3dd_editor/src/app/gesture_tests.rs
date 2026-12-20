@@ -97,7 +97,7 @@ fn a_camera_drag_allocates_nothing_per_image() -> Result<(), String> {
             }
         }
     }
-    events.close();
+    events.close(Instant::now() + t3dd_base::test_support::TEST_WAIT_LIMIT);
     let written = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
     assert!(
         written.contains("editor.camera.move applied"),

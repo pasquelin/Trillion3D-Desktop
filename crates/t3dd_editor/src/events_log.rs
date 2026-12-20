@@ -20,7 +20,7 @@ use std::io::Write as _;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
@@ -74,7 +74,8 @@ struct Open {
     started: Instant,
     out: SyncSender<Message>,
     free: Receiver<Room>,
-    writer: Option<JoinHandle<()>>,
+    /// Its thread, and what is disconnected once that thread ends.
+    writer: Option<(JoinHandle<()>, Receiver<()>)>,
     moves: Option<Moves>,
     /// The lines lost since the last one written, every room out.
     lost: u64,
@@ -139,16 +140,20 @@ impl EventsLog {
         for _ in 0..LINES {
             let _ = given_back.try_send(Box::new(StackText::new()));
         }
+        let (ends, ended) = sync_channel::<()>(0);
         let writer = std::thread::Builder::new()
             .name("events-log".to_owned())
-            .spawn(move || write_lines(&lines, &given_back, &mut file))
+            .spawn(move || {
+                let _ends = ends;
+                write_lines(&lines, &given_back, &mut file);
+            })
             .map_err(|error| format!("the thread of the journal of the events: {error}"))?;
         Ok(Self {
             open: Some(Open {
                 started,
                 out,
                 free,
-                writer: Some(writer),
+                writer: Some((writer, ended)),
                 moves: None,
                 lost: 0,
                 spare: None,
@@ -177,10 +182,10 @@ impl EventsLog {
         self.fact_with(fact, RoomWait::Never);
     }
 
-    /// Writes `fact` at the closing, waiting for a room if every one is out: for the journal of the
-    /// images, written whole at the end, never during an image.
-    pub(crate) fn fact_at_closing(&mut self, fact: fmt::Arguments<'_>) {
-        self.fact_with(fact, RoomWait::UntilFree);
+    /// Writes `fact` at the closing, waiting for a room if every one is out, until `until` at the
+    /// latest: for the journal of the images, written whole at the end, never during an image.
+    pub(crate) fn fact_at_closing(&mut self, until: Instant, fact: fmt::Arguments<'_>) {
+        self.fact_with(fact, RoomWait::Until(until));
     }
 
     /// Writes `fact`, after the run of moves it ends, if one, waiting for a room as `wait` says.
@@ -217,21 +222,27 @@ impl EventsLog {
     }
 
     /// Ends the journal: the run of moves not yet written, then the end; waits for its thread to
-    /// have written every line (at the closing, never during an image).
-    pub(crate) fn close(&mut self) {
+    /// have written every line (at the closing, never during an image), until `until` at the latest:
+    /// a disk that answers no more does not hold the close, its thread left to the end of the
+    /// program, and said.
+    pub(crate) fn close(&mut self, until: Instant) {
         let Some(mut open) = self.open.take() else {
             return;
         };
-        end_moves(&mut open, RoomWait::UntilFree);
-        send(
-            &mut open,
-            format_args!("journal closed"),
-            RoomWait::UntilFree,
-        );
+        let wait = RoomWait::Until(until);
+        end_moves(&mut open, wait);
+        send(&mut open, format_args!("journal closed"), wait);
         // At the closing, the end waits for a place if it must: every line is written before it.
-        let _ = open.out.send(Message::End);
-        if let Some(writer) = open.writer.take() {
-            let _ = writer.join();
+        let _ = hand(&open.out, Message::End, wait);
+        if let Some((writer, ended)) = open.writer.take() {
+            let left = until.saturating_duration_since(Instant::now());
+            if ended.recv_timeout(left) == Err(RecvTimeoutError::Disconnected) {
+                let _ = writer.join();
+            } else {
+                eprintln!(
+                    "t3dd-editor: the journal of the events is not whole: its disk did not answer in time"
+                );
+            }
         }
     }
 }
@@ -241,8 +252,8 @@ impl EventsLog {
 enum RoomWait {
     /// It does not: the line is counted lost. While the editor runs.
     Never,
-    /// It does: at the closing only.
-    UntilFree,
+    /// It does, until then at the latest: at the closing only.
+    Until(Instant),
 }
 
 /// Writes the run of moves not yet written, if one, waiting for a room as `wait` says.
@@ -255,18 +266,21 @@ fn end_moves(open: &mut Open, wait: RoomWait) {
 
 /// Writes `fact` into a free room of the ring of `open`, the milliseconds since the opening first,
 /// and hands it to the thread of the journal. Every room out, the line is counted lost, and the
-/// next line written says how many were; waiting `UntilFree`, it waits for a room instead, and
+/// next line written says how many were; waiting `Until` a time, it waits for a room instead, and
 /// the line is lost with the thread of the journal gone (its disk failed). While the editor runs,
 /// the hand-over to the thread never waits ([`write_into`]): a line it cannot take is kept spare;
 /// at the closing, it waits for a place, so that the last lines are written.
 ///
 /// Cost: one receive, the line written into its room, one send. No allocation; no wait unless
-/// `UntilFree`.
+/// `Until`.
 #[inline]
 fn send(open: &mut Open, fact: fmt::Arguments<'_>, wait: RoomWait) {
     let room = open.spare.take().or_else(|| match wait {
         RoomWait::Never => open.free.try_recv().ok(),
-        RoomWait::UntilFree => open.free.recv().ok(),
+        RoomWait::Until(until) => {
+            let left = until.saturating_duration_since(Instant::now());
+            open.free.recv_timeout(left).ok()
+        }
     });
     match room {
         Some(room) => write_into(open, room, fact, wait),
@@ -278,7 +292,7 @@ fn send(open: &mut Open, fact: fmt::Arguments<'_>, wait: RoomWait) {
 /// thread of the journal; the way of the lines full, it waits for a place as `wait` says (at the
 /// closing only).
 ///
-/// Cost: the line written into its room, one send. No allocation; no wait unless `UntilFree`.
+/// Cost: the line written into its room, one send. No allocation; no wait unless `Until`.
 fn write_into(open: &mut Open, mut room: Room, fact: fmt::Arguments<'_>, wait: RoomWait) {
     *room = StackText::new();
     let ms = since(open.started);
@@ -301,18 +315,7 @@ fn write_into(open: &mut Open, mut room: Room, fact: fmt::Arguments<'_>, wait: R
     let left = (LINE_BYTES - 1).saturating_sub(room.as_str().len());
     let _ = write!(Within(&mut room, left), "{ms:>10.1} {fact}");
     let _ = room.write_str("\n");
-    let refused = match wait {
-        RoomWait::Never => match open.out.try_send(Message::Line(room)) {
-            Err(TrySendError::Full(message) | TrySendError::Disconnected(message)) => Some(message),
-            Ok(()) => None,
-        },
-        RoomWait::UntilFree => open
-            .out
-            .send(Message::Line(room))
-            .err()
-            .map(|error| error.0),
-    };
-    if let Some(Message::Line(room)) = refused {
+    if let Err(Message::Line(room)) = hand(&open.out, Message::Line(room), wait) {
         // The way of the lines full, or its thread ended (its disk failed): the line is lost, its
         // room kept, and what it said was lost is counted again for the next line.
         open.spare = Some(room);
@@ -321,6 +324,29 @@ fn write_into(open: &mut Open, mut room: Room, fact: fmt::Arguments<'_>, wait: R
     } else {
         // Handed over: what it says was lost is told.
         open.lost = 0;
+    }
+}
+
+/// Fixed (structure): how long the closing rests between two tries to hand a line over, the way
+/// full: the standard channel sends with no limit, or not at all.
+const PLACE_REST: std::time::Duration = std::time::Duration::from_millis(1);
+
+/// Hands `message` to the thread of the journal by `out`; the way full, waits for a place as `wait`
+/// says. Given back when it could not be handed over.
+fn hand(out: &SyncSender<Message>, mut message: Message, wait: RoomWait) -> Result<(), Message> {
+    loop {
+        message = match (out.try_send(message), wait) {
+            (Ok(()), _) => return Ok(()),
+            (Err(TrySendError::Full(message)), RoomWait::Until(until))
+                if Instant::now() < until =>
+            {
+                message
+            }
+            (Err(TrySendError::Full(message) | TrySendError::Disconnected(message)), _) => {
+                return Err(message);
+            }
+        };
+        std::thread::sleep(PLACE_REST);
     }
 }
 
@@ -393,17 +419,56 @@ impl fmt::Display for RunOf {
 mod tests {
     use super::*;
 
+    /// A time the disk of a test always has enough of.
+    fn later() -> Instant {
+        Instant::now() + t3dd_base::test_support::TEST_WAIT_LIMIT
+    }
+
+    /// A disk that answers no more holds the close no longer than its limit. The fault: the close
+    /// joined the thread of the journal, for ever. The disk is a pipe of the system opened and
+    /// never read, its room full (`mkfifo`, a tool of Unix alone).
+    #[cfg(unix)]
+    #[test]
+    fn a_silent_disk_does_not_hold_the_close_of_the_journal() -> Result<(), String> {
+        let folder = t3dd_base::test_support::TestFolder::new("events-silent");
+        let pipe = folder.path().join("events.txt");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.is_ok_and(|made| made.success()), "the pipe is made");
+        let read = pipe.clone();
+        let reader = std::thread::spawn(move || File::open(read));
+        let mut log = EventsLog::open(Some(&pipe), Instant::now())?;
+        let Ok(Ok(unread)) = reader.join() else {
+            panic!("the pipe is opened");
+        };
+        // Every room of the ring, far more than a pipe holds.
+        let long = "x".repeat(LINE_BYTES);
+        for _ in 0..LINES {
+            log.fact(format_args!("{}", long.as_str()));
+        }
+        let (closed, close) = sync_channel(1);
+        std::thread::spawn(move || {
+            log.close(Instant::now() + std::time::Duration::from_millis(50));
+            let _ = closed.send(());
+        });
+        let done = close.recv_timeout(t3dd_base::test_support::TEST_WAIT_LIMIT);
+        // Let go, the pipe refuses the line held: the thread ends, whatever came.
+        drop(unread);
+        assert!(done.is_ok(), "the close waited for the disk");
+        Ok(())
+    }
+
     #[test]
     fn off_it_writes_nothing_and_allocates_nothing() {
         let mut log = EventsLog::off();
         let tap = log.tap();
+        let opened = Instant::now();
         let counted = allocation_counter::measure(|| {
             for step in 0..100 {
                 log.moved("main", (f64::from(step), 2.0));
                 log.fact(format_args!("main: button {step} pressed"));
                 tap.row_given("0.4");
             }
-            log.close();
+            log.close(opened);
         });
         assert_eq!(counted.count_total, 0, "{counted:?}");
         assert!(!log.on());
@@ -422,7 +487,7 @@ mod tests {
         log.moved("menu", (7.0, 8.0));
         log.fact(format_args!("menu: button Left pressed"));
         tap.row_given("0.4");
-        log.close();
+        log.close(later());
         let written = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
         // Each line: the milliseconds since the opening, then the fact.
         let split: Vec<(&str, &str)> = written
@@ -465,7 +530,7 @@ mod tests {
                 tap.row_given("0.4");
             }
         });
-        log.close();
+        log.close(later());
         let written = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
         assert_eq!(counted.count_total, 0, "{counted:?}");
         // Each line cut to its room, its end of line kept.
@@ -548,7 +613,7 @@ mod tests {
         send(
             &mut open,
             format_args!("journal closed"),
-            RoomWait::UntilFree,
+            RoomWait::Until(later()),
         );
         assert!(open.spare.is_none() && open.lost == 0, "{open:?}");
         let Ok((true, Ok(Message::Line(room)))) = reader.join() else {

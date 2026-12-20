@@ -308,11 +308,17 @@ measure and are never saved.
   waits is never forgotten: the editor asks again before it closes.
   It waits `editor.scene_file.close_wait_most_ms` at most (30 seconds by default; Wait begins it
   again), then closes without the disk and writes each saving not finished in its journal of the
-  events. The file of the scene holds all of what it held, or all of the new scene. A change made
+  events. That limit is for the whole close. Its last part, `editor.scene_file.rescue_wait_most_ms`
+  (8 seconds by default), is kept for what the editor writes as it ends: the rescue copy, your
+  layout, your shortcuts, the projects opened. Close without waiting waits for that part alone.
+  The file of the scene holds all of what it held, or all of the new scene. A change made
   after the last saving asked is never dropped: the editor asks about it instead.
 - **Rescue copy**: when the display of the main window fails, the editor must close. If the scene
   has changes not saved, it first writes a copy of the scene in the folder `rescue`, beside your
-  preferences, never in the project; the file of the scene is not touched. The next time you open
+  preferences, never in the project; the file of the scene is not touched. It does the same when it
+  closes before a saving is finished. If the disk finishes that saving after all, the copy is
+  removed and you are not asked.
+  The next time you open
   the project, it asks: Restore, Delete the Copy or Later. It says so when the file of the scene
   changed since the copy. A scene restored is marked as changed, and the copy stays until you save
   it. A damaged copy is never offered: it is put aside, its name ending in `.unread`, and the log
@@ -320,7 +326,7 @@ measure and are never saved.
 - **A secondary window that fails** (the settings, a panel taken out, a menu): it closes alone, and
   the log says which and why. Open it again to get a new one.
 
-The settings: `editor.scene_file.durable`, `.ask_on_close`, `.close_notice_ms`, `.close_wait_most_ms`, `.most_listed`, `.most_walked` (the
+The settings: `editor.scene_file.durable`, `.ask_on_close`, `.close_notice_ms`, `.close_wait_most_ms`, `.rescue_wait_most_ms`, `.most_listed`, `.most_walked` (the
 entries the walk of a project visits at most; each folder it reaches is read whole and sorted
 first, so that the cut is the same on every machine, and no folder is read past it), `.most_bytes` (a larger
 file is refused, never read) and `.open_at_start`, on the page « General » of the window of

@@ -5,9 +5,11 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use crate::closing::of_saving;
+use t3dd_base::StableId;
+
+use crate::closing::{CloseLimits, of_saving};
 use crate::scene_file::{Answer, Job, RescueJob, Rescued, SceneFiles};
 use crate::session::{SaveAsk, Session};
 
@@ -115,7 +117,12 @@ impl SceneThread {
                 Err(NotGiven::NoThread(why)) => why,
                 Err(NotGiven::Gone(_)) => String::new(),
             };
-            refused.push(SaveRefused { id, path, why });
+            refused.push(SaveRefused {
+                id,
+                path,
+                why,
+                unfinished: false,
+            });
         }
         refused
     }
@@ -257,6 +264,8 @@ pub(crate) struct SaveRefused {
     pub(crate) id: u64,
     pub(crate) path: PathBuf,
     pub(crate) why: String,
+    /// Whether it was given and not answered: the disk may still write it.
+    pub(crate) unfinished: bool,
 }
 
 /// The files of the scenes while the editor closes and nothing can keep it open: a saving asked is
@@ -281,22 +290,23 @@ impl std::fmt::Debug for ClosingFiles {
 
 impl ClosingFiles {
     /// The close of `session` begins: its savings are written by `files`, or by threads started by
-    /// `start`, and waited for until the time given back
-    /// (`editor.scene_file.close_wait_most_ms` from now).
+    /// `start`, and waited for within the limits given back, those of a close that began to wait
+    /// for the disk at `began`.
     pub(crate) fn begin(
         session: &mut Session,
-        files: SceneThread,
+        (files, began): (SceneThread, Instant),
         start: impl Fn() -> std::io::Result<SceneFiles> + Send + 'static,
-    ) -> Instant {
-        let most = session.settings.followed().scene_file.now();
-        let until = Instant::now() + Duration::from_millis(most.close_wait_most_ms.into());
+    ) -> CloseLimits {
+        let settings = session.settings.followed().scene_file.now();
+        let unwaited = session.editor.close.is_some_and(|call| call.unwaited);
+        let limits = CloseLimits::of(settings, (began, Instant::now()), unwaited);
         session.editor.scene.at_close = Some(Mutex::new(Self {
             files,
             start: Box::new(start),
             refused: Vec::new(),
-            until: (!session.editor.close.is_some_and(|call| call.unwaited)).then_some(until),
+            until: limits.savings,
         }));
-        until
+        limits
     }
 
     /// That of `session`, taken out of it, if it closes.
@@ -342,6 +352,7 @@ impl ClosingFiles {
                     id: ask.id,
                     path: ask.path,
                     why: UNWAITED.to_owned(),
+                    unfinished: true,
                 }));
         }
         for answer in self.files.end(self.until) {
@@ -357,7 +368,12 @@ impl ClosingFiles {
             let scene = &mut session.editor.scene;
             scene.saving = scene.saving.saturating_sub(1);
             if let Err(why) = written {
-                self.refused.push(SaveRefused { id, path, why });
+                self.refused.push(SaveRefused {
+                    id,
+                    path,
+                    why,
+                    unfinished: false,
+                });
             } else {
                 session.editor.saved(id, &path, point);
             }
@@ -374,7 +390,12 @@ impl ClosingFiles {
         };
         for (id, path) in self.files.given.drain(..) {
             let why = unanswered.to_owned();
-            self.refused.push(SaveRefused { id, path, why });
+            self.refused.push(SaveRefused {
+                id,
+                path,
+                why,
+                unfinished: !unanswered.is_empty(),
+            });
         }
     }
 }
@@ -382,7 +403,7 @@ impl ClosingFiles {
 /// What became of the rescue copies as the editor closed.
 #[derive(Debug)]
 pub(crate) enum RescueEnd {
-    /// The scene had changes not saved as the editor failed: what came of their copy.
+    /// The scene had changes no file holds as the editor closed: what came of their copy.
     Written(Rescued),
     /// The copy asked was not answered in time: its file holds nothing, or all of it.
     Unanswered(PathBuf),
@@ -390,65 +411,147 @@ pub(crate) enum RescueEnd {
     Removed(Result<(), String>),
 }
 
-/// The rescue copies as `session` closes, its savings ended ([`ClosingFiles::finish`]): the editor
-/// `failed` with changes not saved, their copy is written by a thread of its own started by
-/// `start`, waited for until `until`; the copy restored goes when its scene is saved, or when the
-/// person forgets its changes. A saving not waited for may be lost: the copy stays. None when there
-/// is nothing to do.
-pub(crate) fn end_rescue(
+/// The rescue copies of an editor that closes, under way on a thread of their own.
+pub(crate) struct RescueEnding {
+    files: SceneFiles,
+    asked: RescueAsked,
+}
+
+/// What is asked of that thread, by the file of the copy.
+enum RescueAsked {
+    Write(PathBuf),
+    Remove(PathBuf),
+    /// Only copies let go.
+    Nothing,
+}
+
+/// Begins to end the rescue copies as `session` closes, its savings ended
+/// ([`ClosingFiles::finish`]), on a thread started by `start`: `failed`, or with savings `refused`,
+/// the changes the scene still has are in no file, and their copy is written; else the copy it was
+/// restored from goes when the scene is saved, or when the person forgets its changes. The copies
+/// kept are let go. None when there is nothing to do; `Err` with what is told when the thread
+/// cannot do it.
+pub(crate) fn begin_rescue(
     session: &mut Session,
-    failed: bool,
+    (failed, refused): (bool, &[SaveRefused]),
     start: impl FnOnce() -> std::io::Result<SceneFiles>,
-    until: Instant,
-) -> Option<RescueEnd> {
+) -> Option<Result<RescueEnding, RescueEnd>> {
     let editor = &session.editor;
     let unsaved = editor.history.unsaved();
     let forgotten = editor
         .close
         .is_some_and(|call| !call.unwaited && call.forgets == Some(editor.history.point()));
-    if !(failed && unsaved) {
-        let restored = session.editor.rescue.done(unsaved && !forgotten)?;
-        return Some(RescueEnd::Removed(restored.remove()));
+    let mut jobs = Vec::new();
+    let mut asked = RescueAsked::Nothing;
+    if unsaved && (failed || !refused.is_empty()) {
+        let key = session.ids.next();
+        if let Some(copy) = session.editor.rescue.target(key) {
+            match rescue_job(session, (&copy, key), refused) {
+                Ok(job) => jobs.push(job),
+                Err(why) => return Some(Err(not_written(copy, why))),
+            }
+            asked = RescueAsked::Write(copy);
+        }
+    } else if let Some(done) = session.editor.rescue.done(unsaved && !forgotten) {
+        asked = RescueAsked::Remove(done.copy.clone());
+        jobs.push(Job::RemoveRescue(Box::new(done)));
     }
-    let key = session.ids.next();
-    let copy = session.editor.rescue.target(key)?;
-    let not_written = |why: String| {
-        Some(RescueEnd::Written(Rescued {
-            copy: copy.clone(),
-            partial: None,
-            written: Err(why),
-        }))
+    let rescue = &mut session.editor.rescue;
+    let kept = [rescue.restored.take(), rescue.offered.take()];
+    let released = kept.into_iter().flatten().map(Box::new);
+    jobs.extend(released.map(Job::ReleaseRescue));
+    if jobs.is_empty() {
+        return None;
+    }
+    let files = match start() {
+        Ok(files) => files,
+        Err(error) => return asked.lost(error.to_string()).map(Err),
     };
-    let mut values = Vec::new();
-    if let Err(why) = session.swarm.still_values(&mut values) {
-        return not_written(why);
+    for job in jobs {
+        if files.give(job).is_err() {
+            return asked.lost(String::new()).map(Err);
+        }
     }
+    Some(Ok(RescueEnding { files, asked }))
+}
+
+/// The job that writes at `copy` the rescue copy of the scene of `session`, `key` the identity of a
+/// document made for it. Its file is the one its last saving not finished was to write, if one:
+/// finished after all, that file holds what the copy does, and the copy is never offered.
+fn rescue_job(
+    session: &mut Session,
+    (copy, key): (&Path, StableId),
+    refused: &[SaveRefused],
+) -> Result<Job, String> {
+    let mut values = Vec::new();
+    session.swarm.still_values(&mut values)?;
     let most_bytes = session.settings.followed().scene_file.now().most_bytes;
     let editor = &session.editor;
-    let restored = editor.rescue.restored.as_ref();
-    let file = editor.scene.file.clone();
-    let job = Job::Rescue(Box::new(RescueJob {
-        copy: copy.clone(),
+    let opened = editor.scene.file.as_ref();
+    let aimed = refused
+        .iter()
+        .filter(|refused| refused.unfinished)
+        .max_by_key(|refused| refused.id);
+    Ok(Job::Rescue(Box::new(RescueJob {
+        copy: copy.to_path_buf(),
         values,
         given: session.names.all().to_vec(),
         key,
         project: editor.scene.project.clone(),
-        opened_from: file.clone().map(|file| (file, most_bytes)),
-        file,
-        restored: restored.map(|offer| (offer.copy.clone(), most_bytes)),
-    }));
-    let files = match start() {
-        Ok(files) => files,
-        Err(error) => return not_written(error.to_string()),
-    };
-    if files.give(job).is_err() {
-        return not_written(String::new());
-    }
-    match files.wait(until) {
-        Some(Answer::Rescued(rescued)) => Some(RescueEnd::Written(rescued)),
-        _ => Some(RescueEnd::Unanswered(copy)),
+        file: aimed.map(|refused| &refused.path).or(opened).cloned(),
+        opened_from: opened.map(|file| (file.clone(), most_bytes)),
+        restored: editor
+            .rescue
+            .restored
+            .as_ref()
+            .map(|offer| (offer.copy.clone(), most_bytes)),
+    })))
+}
+
+/// The copy `copy` not written, and why.
+fn not_written(copy: PathBuf, why: String) -> RescueEnd {
+    RescueEnd::Written(Rescued {
+        copy,
+        partial: None,
+        written: Err(why),
+    })
+}
+
+impl RescueAsked {
+    /// What is told of it when no thread did it, and why; nothing when nothing was asked.
+    fn lost(self, why: String) -> Option<RescueEnd> {
+        match self {
+            Self::Write(copy) => Some(not_written(copy, why)),
+            Self::Remove(copy) => Some(RescueEnd::Removed(Err(format!(
+                "{}: {why}",
+                copy.display()
+            )))),
+            Self::Nothing => None,
+        }
     }
 }
+
+impl RescueEnding {
+    /// What came of the copies, waited for until `until` at the latest.
+    pub(crate) fn end(self, until: Instant) -> Option<RescueEnd> {
+        let answered = self
+            .files
+            .done(until)
+            .into_iter()
+            .find_map(|answer| match answer {
+                Answer::Rescued(rescued) => Some(RescueEnd::Written(rescued)),
+                Answer::RescueRemoved(removed) => Some(RescueEnd::Removed(removed)),
+                _ => None,
+            });
+        answered.or_else(|| match self.asked {
+            RescueAsked::Write(copy) => Some(RescueEnd::Unanswered(copy)),
+            asked => asked.lost(NO_ANSWER.to_owned()),
+        })
+    }
+}
+
+/// Why a file is not known written: the disk did not answer in time.
+pub(crate) const NO_ANSWER: &str = "the disk did not answer in time";
 
 #[cfg(test)]
 mod tests;

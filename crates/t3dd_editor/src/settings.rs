@@ -417,8 +417,8 @@ pub(crate) struct SceneFileSettings {
               scope = user, sources = "user, session", writer = player)]
     pub(crate) close_notice_ms: u32,
 
-    /// The longest the editor that closes waits for the disk: past it, it closes without waiting,
-    /// says in the journal of the events each saving not finished, and the file of the scene holds
+    /// The longest the editor that closes waits for the disk, all its waits together, the last of
+    /// them `rescue_wait_most_ms` comprised: past it, it closes without waiting, says in the journal of the events each saving not finished, and the file of the scene holds
     /// all of what it held or all of what is written. A change made after the last saving asked is
     /// asked about instead. Zero waits for nothing.
     #[reflect(range(0..=3_600_000), unit = "ms", editor(title = "Longest wait for the disk when closing", category = "general"))]
@@ -426,6 +426,15 @@ pub(crate) struct SceneFileSettings {
               origin = "reasoning: the choice of the maintainer, far longer than a saving on a disk that answers, and an editor that always closes",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) close_wait_most_ms: u32,
+
+    /// The last part of `close_wait_most_ms`, kept for what the editor writes as it ends: the
+    /// rescue copy of a scene whose saving did not finish, the preferences, the files of the
+    /// engine. It is all a close asked « without waiting » waits for.
+    #[reflect(range(0..=600_000), unit = "ms", editor(title = "Wait for the last files when closing", category = "general"))]
+    #[setting(default = 8_000, machine = none,
+              origin = "reasoning: more than the default stop of the engine host (5 s and its margin of 2 s), written at the same time",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) rescue_wait_most_ms: u32,
 
     /// The most files of scenes the file browser lists in a project: the walk of its folders
     /// stops there.
