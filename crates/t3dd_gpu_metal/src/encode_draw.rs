@@ -44,10 +44,14 @@ use crate::memory::NO_RING;
 use crate::pipeline::{PipelinePose, RenderPose};
 use crate::table::{Native, widen};
 
-// For the tests: the render passes split by a cut, by the encodings of this thread.
+// For the tests: the cut given to the boundary at each split of a render pass, by the encodings of
+// this thread; and whether the next pass opened again is refused, once.
 #[cfg(test)]
 std::thread_local! {
-    pub(crate) static SPLITS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+    pub(crate) static SPLITS: core::cell::RefCell<Vec<bridge::Cut>> =
+        const { core::cell::RefCell::new(Vec::new()) };
+    pub(crate) static REFUSE_REOPENING: core::cell::Cell<bool> =
+        const { core::cell::Cell::new(false) };
 }
 
 /// Fixed (structure): the bit of the second word of a render pass that says it goes on from the
@@ -189,8 +193,9 @@ impl<'r> TapeEncoding<'r> {
     }
 
     /// Keeps `cut`, recorded inside the open render pass, for the end of the pass: the boundary
-    /// writes no cut inside a render pass. Its stages before and after are widened to the whole
-    /// pass, which orders more, never less, for the passes that follow.
+    /// writes no cut inside a render pass. Its stages, before and after, are already widened to
+    /// their sorts of pass, which orders more, never less; it waits for the render passes only if it
+    /// was recorded so: a split adds them, its next part alone needs them.
     pub(crate) fn hold_cut(&mut self, cut: bridge::Cut) {
         self.held_cut = Some(match self.held_cut {
             Some(held) => bridge::Cut {
@@ -513,7 +518,9 @@ impl MetalDevice {
     }
 
     /// Ends the open render pass, writes the cut that holds its next draw back from those before,
-    /// and opens the pass again on what it stored, what the tape posed posed again. Refused, the
+    /// and opens the pass again on what it stored, what the tape posed posed again. Whatever the cut
+    /// recorded waits for, the next part waits for the render passes too: it loads the targets the
+    /// part before stores. Refused, the
     /// rest of the tape is skipped by the refusal: no draw runs unordered, or on targets lost.
     #[cold]
     fn split_render_pass(
@@ -522,8 +529,6 @@ impl MetalDevice {
         batch: &mut bridge::NativeBatch,
         state: &mut TapeEncoding<'_>,
     ) -> Result<(), SkippedCommand> {
-        #[cfg(test)]
-        SPLITS.with(|splits| splits.set(splits.get() + 1));
         let split = self.reopen_render_pass(handles, batch, state);
         if let Err(refused) = split {
             state.refused = Some(refused);
@@ -540,14 +545,19 @@ impl MetalDevice {
     ) -> Result<(), SkippedCommand> {
         batch.end_render();
         state.pass = OpenPass::None;
-        if let Some(held) = state.held_cut {
-            let cut = bridge::Cut {
-                after: PassKinds::RENDER,
-                ..held
-            };
-            batch.cut(self.bridge(), &cut).map_err(skip)?;
-        }
+        let recorded = state.held_cut.map_or(PassKinds::NONE, |held| held.before);
+        let cut = bridge::Cut {
+            before: recorded.with(PassKinds::RENDER),
+            after: PassKinds::RENDER,
+        };
+        #[cfg(test)]
+        SPLITS.with_borrow_mut(|splits| splits.push(cut));
+        batch.cut(self.bridge(), &cut).map_err(skip)?;
         state.draws_released();
+        #[cfg(test)]
+        if REFUSE_REOPENING.take() {
+            return Err(skip(bridge::BridgeError::PathBlocked));
+        }
         // Kept at the opening of the pass: absent only with it.
         let words = state.begin.ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
         self.begin_render(handles, words, batch, state)?;
