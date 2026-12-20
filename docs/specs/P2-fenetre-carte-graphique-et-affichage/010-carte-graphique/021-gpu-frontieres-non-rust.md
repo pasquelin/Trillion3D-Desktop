@@ -219,7 +219,7 @@ frame, ni au point de service.
        ni `Clone`, ni `Send`, et ne rend jamais d'`Arc`. Une lecture meurt donc avant la fermeture
        du jeton (la soumission ou la destruction du lot), donc avant la clôture de son époque.
        Le dernier compte d'un objet ne peut tomber que dans le `store(None)` du point de
-       service, jamais sur un worker de frame. **Ce qui le prouve** (amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md), ligne 13) :
+       service, jamais sur un worker de frame. **Ce qui le prouve** (amendement 2, ligne 13) :
        aucune fonction publique de la frontière ne rend une `NativeRead` (le type est
        `pub(crate)`), et sa durée de vie est liée au jeton par la signature de `read` ;
        l'argument est écrit ici, au lieu d'un essai de compilation refusée, qu'un doctest ne

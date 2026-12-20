@@ -236,7 +236,7 @@ plusieurs valeurs ». Chaque file native a son événement partagé ; **armer** 
 notification de cet événement à cette valeur (`notify(_:atValue:block:)`, macOS 10.14, iOS 12,
 A13), avec un bloc **créé une fois par file, à l'ouverture**, et repris à chaque armement.
 Seul le fil de veille arme une notification et possède les blocs : `SubmitTask` lui passe les
-valeurs à armer par `arm_wake` (amendement [`001-les-neuf-reponses-du-mainteneur-aux-questions-du-13-4`](amendements/001-les-neuf-reponses-du-mainteneur-aux-questions-du-13-4.md), ligne 29). Le bloc s'exécute sur la file de
+valeurs à armer par `arm_wake` (amendement 1, ligne 29). Le bloc s'exécute sur la file de
 distribution d'un écouteur que la frontière crée (un fil du
 système, pas le nôtre, listé au §5) ; il ne fait que poser un drapeau atomique, réveiller le
 fil de veille et, en dernier geste, rendre le compte des notifications en vol (ci-dessous,

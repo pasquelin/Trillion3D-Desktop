@@ -30,7 +30,7 @@ lot ne possède, et disent leur propre règle (amendement [`013-le-balayage-de-l
   accordé par le amendement [`013-le-balayage-de-la-colonne-destructrice-du-9`](amendements/013-le-balayage-de-la-colonne-destructrice-du-9.md) point 4) ;
 - `Cargo.lock`, que Cargo réécrit quand un lot ajoute ou change une dépendance : touché par ce
   lot, jamais à la main, sur autant de lignes que Cargo en réécrit (hors de la tête de cette liste :
-  un fichier du workspace, pas d'une ligne ; amendement [`013-le-balayage-de-la-colonne-destructrice-du-9`](amendements/013-le-balayage-de-la-colonne-destructrice-du-9.md) point 4) ;
+  un fichier du workspace, pas d'une ligne ; amendement 13 point 4) ;
 - pour la partie présentation de `bench/scene-immobile-gpu` (banc de `gpu.md`), une ligne `mod`
   dans le fichier du lot de `gpu.md` qui possède ce banc.
 Chaque lot qui **crée une crate** ajoute en plus sa ligne dans `tools/crates.tsv` (DEC-226 ;

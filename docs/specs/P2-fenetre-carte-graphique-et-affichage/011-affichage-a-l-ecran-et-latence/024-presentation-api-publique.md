@@ -131,14 +131,14 @@ pub trait TimingSource: Send {                                 // one per output
 pub struct PacingClock;                                        // implements frame.md's PresentationClock
 pub struct PresentStage;                                       // implements frame.md's OutputStage
 impl OutputStage for PresentStage {                             // frame.md §4 with its amendments 8 and 9 (as coded in t3dd_frame)
-    fn image_due(&mut self, now: Nanos) -> Option<ImageRequest>;  // Some at every refresh the start flag and the in-flight bound allow while the signal runs; redraw when a request is held, or at the refresh due for a dated one; what is new is judged by the conductor (`002-boucle-d-image/005-scene-immobile-et-latence.md` A22.2 et A22.10; amendments 10 and 11)
+    fn image_due(&mut self, now: Nanos) -> Option<ImageRequest>;  // Some at every refresh the start flag and the in-flight bound allow while the signal runs; redraw when a request is held, or at the refresh due for a dated one; what is new is judged by the conductor (`002-boucle-d-image` A22.2 et A22.10; amendments 10 and 11)
     fn next_due(&self) -> Option<Nanos>;                          // None: the present thread wakes the conductor itself (WakeHandle)
     fn rate(&self) -> Option<Rate>;                               // None for a window (its cadence is the PresentationClock's); frame.output.rate_hz for an offscreen output
     fn graph(&self) -> GraphSlot;                                 // the image's graph; before render-graph.md, the minimal one of presentation-L1 (copy, SubmitTask, the notice node), posed by PresentStage itself
     fn image_done(&mut self, report: &ImageReport, copies: &PublishedCopies);   // hands the image's times to the present thread's prediction; rereads redraw
-    fn system_image_requested(&mut self);                         // `002-boucle-d-image/005-scene-immobile-et-latence.md` A13.91: sets a plain bool, read by the next image_due
-    fn system_image_requested_at(&mut self, display_at: Nanos);   // `002-boucle-d-image/005-scene-immobile-et-latence.md` A22.10 (c): keeps the nearest time, in its state and in the state word; served at the first refresh with V >= display_at - period / 2 (amendment 11)
-    fn rest(&mut self, resting: bool);                            // `002-boucle-d-image/005-scene-immobile-et-latence.md` A22.10 (a): writes the state word (resting, nearest dated time), then unparks the present thread (amendment 11)
+    fn system_image_requested(&mut self);                         // `002-boucle-d-image` A13.91: sets a plain bool, read by the next image_due
+    fn system_image_requested_at(&mut self, display_at: Nanos);   // `002-boucle-d-image` A22.10 (c): keeps the nearest time, in its state and in the state word; served at the first refresh with V >= display_at - period / 2 (amendment 11)
+    fn rest(&mut self, resting: bool);                            // `002-boucle-d-image` A22.10 (a): writes the state word (resting, nearest dated time), then unparks the present thread (amendment 11)
 }
 pub struct OutputStateWord { /* one per output, atomic: resting or not, the nearest dated time; written by PresentStage only, read by the present thread after each return and by the main thread when it applies the link's pause */ }   // amendment 11
 pub struct ImageSubmitted { pub image: FrameIndex, pub output: TextureId, pub compose: Option<CommandTape>, pub submit_value: TimelinePoint }

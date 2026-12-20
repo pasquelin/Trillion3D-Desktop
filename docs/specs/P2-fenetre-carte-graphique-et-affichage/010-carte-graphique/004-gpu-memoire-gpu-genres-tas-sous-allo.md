@@ -48,10 +48,10 @@ atteinte, lue sur le compteur de sa file dans l'appareil, sinon rend `RegionOutc
 attendre et sans rien changer (P32 ; ouverte : `RegionOutcome::Opened` ; amendement [`006-le-defaut-qui-a-arrete-la-seconde-moitie-de-metal-pont-l1`](amendements/006-le-defaut-qui-a-arrete-la-seconde-moitie-de-metal-pont-l1.md)) ;
 `upload_slice(&self, region, bytes) -> Result<UploadSlice<'_>, UploadFull>` compte d'abord la tranche vivante dans le mot de sa région (une comparaison-échange qui ne réussit que sur une région ouverte ; amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md), lignes 110, 116 et 162), puis la prend par
 **une comparaison-échange** sur la position de la région, qui n'avance que si la tranche tient
-(`gpu.upload_full` sinon, la position inchangée et le compte redescendu) ; la fin de la tranche redescend le compte : trois écritures atomiques par tranche, sans message, allocation ni verrou ; chaque région tient sa ligne de cache (`CachePadded`, amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md), ligne 162) ; elle rend un `UploadSlice` (`bytes(&mut self) ->
+(`gpu.upload_full` sinon, la position inchangée et le compte redescendu) ; la fin de la tranche redescend le compte : trois écritures atomiques par tranche, sans message, allocation ni verrou ; chaque région tient sa ligne de cache (`CachePadded`, amendement 10, ligne 162) ; elle rend un `UploadSlice` (`bytes(&mut self) ->
 &mut [MaybeUninit<u8>]`, `offset(&self) -> u64`, son décalage dans le tampon) d'octets **non
 initialisés** (un tampon placé n'est pas remis à zéro, et la fiche de `contents()` ne dit rien du
-contenu de départ, lue le 2026-11-28), alignée sur `UPLOAD_SLICE_ALIGNMENT` (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), ligne
+contenu de départ, lue le 2026-11-28), alignée sur `UPLOAD_SLICE_ALIGNMENT` (amendement 8, ligne
 7 : la plus stricte des contraintes d'une **source** de copie, pour qu'une tranche soit la source de
 toute copie : `APPLE_BUFFER_COPY_ALIGNMENT`, 4 octets, d'un tampon vers un tampon, et, d'un tampon
 vers une texture, un décalage multiple de la taille d'un pixel, ou d'un bloc pour un format
@@ -100,7 +100,7 @@ inchangée n'envoie rien. Une zone que l'image ne tient pas part en morceaux, su
 allouée ; Direct3D 12 : `QueryVideoMemoryInfo` et sa notification ; Vulkan :
 `VK_EXT_memory_budget` si présent), par la fonction F25 de la frontière, au point de service
 (et sur l'avis de Direct3D 12, qui réveille le point de service ; Vulkan et Metal n'ont pas
-d'avis : une lecture par point de service, une requête au pilote), et se publie (`gpu.memory.budget_bytes`, republié par le point de service du module à chaque budget neuf lu, second temps de `gpu-L2`, amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 191). La pression
+d'avis : une lecture par point de service, une requête au pilote), et se publie (`gpu.memory.budget_bytes`, republié par le point de service du module à chaque budget neuf lu, second temps de `gpu-L2`, amendement 10 ligne 191). La pression
 (`normal`, `warning`, `critical`) se classe par deux seuils réglables ; elle émet
 `gpu.memory.pressure_changed` (déclaré et émis quand `modules-garde` est fusionné ; d'ici là, la pression se lit dans `gpu.memory.status` ; amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 192) ; à `critical`, le point de service rend les blocs de tas vides.
 Direct3D 12 : l'éviction ne vise que des tas que leur propriétaire a marqués « évinçables »

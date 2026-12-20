@@ -49,7 +49,7 @@ Chaque `LAT-F#` a sa réponse au §7 (seconde table).
 | Exigence ou question | Prise en compte |
 |----------------------|-----------------|
 | `Q-6` où vit l'acquisition, quel fil peut l'attendre | `gpu.md` §3.20 la sort de l'encodage ; ce design choisit le fil : le **fil de présentation** de chaque fenêtre (§3.6), qui seul peut attendre, borné (§3.13) |
-| `P-12` délai réel d'attente d'une image, nombre d'images en vol, mode non bloquant | délai : borné et mesuré (§3.13) ; images en vol : §3.12 ; Metal : par le lien d'affichage, qui donne l'image prête au lieu de l'attendre (§3.13 ; offert par `gpu.md` §3.20, `002-boucle-d-image/001-frame-sommaire-et-validation.md` A1 ligne 11) |
+| `P-12` délai réel d'attente d'une image, nombre d'images en vol, mode non bloquant | délai : borné et mesuré (§3.13) ; images en vol : §3.12 ; Metal : par le lien d'affichage, qui donne l'image prête au lieu de l'attendre (§3.13 ; offert par `gpu.md` §3.20, `002-boucle-d-image` A1 ligne 11) |
 | `CL-4`, `CL-5` attentes qui bloquent un fil de l'image | aucune attente sur un fil de l'image : acquisition et présentation sur le fil de présentation (§3.6) |
 
 ### Ce que `gpu.md` §13.6 demande à ce design
@@ -82,7 +82,7 @@ Chaque `LAT-F#` a sa réponse au §7 (seconde table).
 | §3.7 nœud 1 (d) : les entrées datées du pas, déjà changées en actions de jeu avant la frontière ; l'état brut des appareils posé pour l'affichage | §3.10 : changées en commandes de jeu **à** la frontière, au tout début du nœud 1, pour que l'âge soit le plus petit ; la forme exacte demande un point d'accroche au début du nœud 1 (demande au §13.6) |
 | §3.16 point 6 : `PacingMarkers`, posés toujours, auxquels se branchent les outils des fabricants | §3.14, §3.15 ; un marqueur de plus est demandé (`InputSample`, §13.6) ; les jalons propres au jeu vivent dans nos marqueurs (`present.milestone.add`), l'énumération de `frame.md` restant fermée |
 | §3.17 point 6 : visée relue au dernier instant, envoyée comme commande datée sur le pas affiché | §3.10, §3.11 |
-| §4 : `InputSinceBoundary` « de P2 » | dans `t3dd_frame` (esquisse au §4, demande 1 du §13.6), codé par le lot `frame-accroche-entrees` de P2 ; `LatePresentation`, qui le reçoit, s'écrit ensuite par `frame-presentation-tardive` (`002-boucle-d-image/004-point-de-service-et-publication.md` A13.95 (f)) ; `t3dd_input` le remplit (`InputGlance`, §4) |
+| §4 : `InputSinceBoundary` « de P2 » | dans `t3dd_frame` (esquisse au §4, demande 1 du §13.6), codé par le lot `frame-accroche-entrees` de P2 ; `LatePresentation`, qui le reçoit, s'écrit ensuite par `frame-presentation-tardive` (`002-boucle-d-image` A13.95 (f)) ; `t3dd_input` le remplit (`InputGlance`, §4) |
 
 ### Ce que le brief et les études verrouillées imposent ici
 
