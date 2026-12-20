@@ -1198,3 +1198,11 @@ Questionnaire sur `docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-
 **Question.** Quand traite-t-on les issues des bugs ?
 
 **Décision.** Le mainteneur : « si un bug on fait une issue pour ne jamais l'oublier puis on la traite en priorité ». L'issue se crée dès que le bug est vu. Les issues `bug` passent avant la spec suivante du tableau. Cette règle remplace l'ordre de DEC-371 (les issues après la base).
+
+## DEC-374 — une fenêtre en retard garde deux états (2026-12-20)
+
+**Question.** Que garde le moteur pour une fenêtre en retard : chaque pas (16 au plus), ou les deux derniers états ?
+
+**Décision.** Le mainteneur : « fais aussi bien que unreal ». L'app de référence remplace la valeur qui attend par la neuve et n'a pas de copie par pas. Le moteur garde donc les deux derniers états de chaque entité. La fenêtre en retard rejoint l'état récent, sans montrer les positions intermédiaires.
+
+**Limites de la fusion.** Les créations, les suppressions et les événements passent tous, dans leur ordre. Un étage qui montre chaque pas (enregistrement vidéo) les reçoit tous. Une fenêtre lente ne ralentit jamais la simulation.

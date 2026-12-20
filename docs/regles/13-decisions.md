@@ -416,6 +416,7 @@ Une ligne par décision, rangées par époque, dans l'ordre. Pour une décision 
 - **DEC-371** : 2026-12-20, le mainteneur : `A-FAIRE-DANS-L-ORDRE.md` est un tableau, une ligne par spec, faite ou non. Les bugs vont dans les issues GitHub (ordre : DEC-373). Détail : archive.
 - **DEC-372** : 2026-12-20, le mainteneur : une spec faite perd sa ligne dans `A-FAIRE-DANS-L-ORDRE.md`, au lieu d'une coche, pour économiser les tokens. Remplace la coche de DEC-371. Détail : archive.
 - **DEC-373** : 2026-12-20, le mainteneur : un bug vu a aussitôt son issue, pour ne jamais l'oublier, puis il passe en priorité, avant la spec suivante. Remplace l'ordre de DEC-371. Détail : archive.
+- **DEC-374** : 2026-12-20, le mainteneur : une fenêtre en retard rejoint l'état récent. Le moteur garde les deux derniers états de chaque entité, pas une copie par pas. Un enregistrement vidéo garde chaque pas ; aucun événement ne se perd. Détail : archive.
 
 ## Décisions de préparation
 
