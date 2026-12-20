@@ -24,7 +24,7 @@ pub use settings::{
     TaskPreparationSettings, TaskPrimingSettings, TaskRuleSettings, TaskServiceSettings,
     TaskSettingSets, TaskSettings, TaskSpinCalibrationSettings, TaskSpinRatioSettings,
     TaskSpinSettings, TaskStackSettings, TaskStealSettings, TaskTestSettings, TaskThreadsSettings,
-    TaskThrottleSettings, TaskTimerSettings, TaskTopologySettings, declare_sets,
+    TaskThrottleSettings, TaskTimerSettings, TaskTopologySettings, declare_sets, machine_of_levels,
     service_class_rule,
 };
 pub(crate) use settings::{CONDUCTOR_PLAYER_PLACES, TIMEKEEPER_PLACES};

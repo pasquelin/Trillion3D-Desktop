@@ -14,10 +14,7 @@ use t3dd_settings::fact_names::{
     USER_CACHE_DIR, USER_CONFIG_DIR, USER_DATA_DIR, USER_RUNTIME_DIR,
 };
 use t3dd_settings::{CpuLevel, FactSet, FactValue};
-use t3dd_topology::{
-    AbsentFact, CpuTopology, EnergyState, LevelDescription, ThermalLevel, TopologyDescription,
-    TopologyFact,
-};
+use t3dd_topology::{AbsentFact, CpuTopology, EnergyState, ThermalLevel, TopologyFact};
 use t3dd_user_folders::UserFolders;
 
 // The names `t3dd_topology`, below the settings, gives the facts it reads and says absent,
@@ -67,6 +64,14 @@ fn folder(path: Option<&std::path::Path>) -> FactValue {
 /// The levels of `topology` as the fact `cpu.levels`, each with the frame workers
 /// `frame_workers` gives it by its rank in `CpuTopology::levels` (0 where it gives none).
 fn levels_of(topology: &CpuTopology, frame_workers: &[u32]) -> FactValue {
+    // A system that does not tell threads from cores says neither: 0, not said.
+    let told = |count: u32| {
+        if topology.hardware_threads_told() {
+            count
+        } else {
+            0
+        }
+    };
     let levels: Vec<CpuLevel> = topology
         .levels()
         .iter()
@@ -79,6 +84,8 @@ fn levels_of(topology: &CpuTopology, frame_workers: &[u32]) -> FactValue {
                 l1d_bytes: u64::from(level.l1d_bytes),
                 l2_bytes: level.l2_bytes,
                 cores_per_l2: u32::from(level.cores_per_l2),
+                threads_per_core: told(u32::from(level.threads_per_core)),
+                available_cores: told(u32::from(level.cores_permitted)),
                 frame_workers: frame_workers.get(rank).copied().unwrap_or(0),
             })
         })
@@ -304,18 +311,21 @@ pub fn given_topology(
             level.name.as_str()
         ));
     }
-    let described: Vec<LevelDescription> = levels
-        .iter()
-        .map(|level| LevelDescription {
-            cores: t3dd_base::saturated_u16_of_u32(level.available),
-            cores_max: t3dd_base::saturated_u16_of_u32(level.max),
-            cores_per_l2: t3dd_base::saturated_u16_of_u32(level.cores_per_l2),
-            l1d_bytes: t3dd_base::saturated_u32_of(level.l1d_bytes),
-            l2_bytes: level.l2_bytes,
-            ..LevelDescription::cores(level.name.as_str(), u16::MAX)
-        })
-        .collect();
-    let mut given = TopologyDescription::of_levels(described, read.line_bytes(), read.page_bytes());
+    if let Some(level) = levels.iter().find(|level| level.available > level.max) {
+        return Err(format!(
+            "the fact {CPU_LEVELS} given says {} units available of the {} of the level `{}`",
+            level.available,
+            level.max,
+            level.name.as_str()
+        ));
+    }
+    let Some(mut given) =
+        t3dd_tasks::machine_of_levels(levels, read.line_bytes(), read.page_bytes())
+    else {
+        return Err(format!(
+            "the fact {CPU_LEVELS} given has more units than a machine numbers"
+        ));
+    };
     let quota = TopologyFact::Quota;
     given
         .absent
@@ -465,6 +475,47 @@ mod tests {
         );
     }
 
+    /// A machine whose cores have two threads, some closed to the process: the levels its facts
+    /// say, given back, describe the same cores and units. Fault seen failing: each unit given
+    /// back was a core of its own.
+    #[test]
+    fn levels_said_and_given_back_keep_their_cores() {
+        let mut description = TopologyDescription::of_levels(
+            vec![
+                LevelDescription::cores("fast", CORES).with_threads(2),
+                LevelDescription::cores("slow", CORES),
+            ],
+            LINE_AND_PAGE.0,
+            LINE_AND_PAGE.1,
+        );
+        // One thread of each of the three first cores, then the whole of the fourth; two slow
+        // cores of the four.
+        description.allowed = Some([0, 2, 4, 6, 7, 8, 9].into_iter().collect());
+        let read = CpuTopology::from_description(&description)
+            .unwrap_or_else(|refused| panic!("the machine of the test: {refused}"));
+        let mut facts = FactSet::new();
+        super::topology_facts(&mut facts, &read);
+        let given = super::given_topology(facts.get(CPU_LEVELS), &read);
+        let Ok(Some(given)) = given else {
+            panic!("the levels said are taken back: {given:?}");
+        };
+        let counted = |topology: &CpuTopology| -> Vec<(u16, u16, u8)> {
+            topology
+                .levels()
+                .iter()
+                .map(|level| {
+                    (
+                        level.cores_permitted,
+                        level.units_permitted,
+                        level.threads_per_core,
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(counted(&read), [(4, 5, 2), (2, 2, 1)]);
+        assert_eq!(counted(&given), counted(&read));
+    }
+
     /// Two levels given under one name are refused when the facts given are read: the frame
     /// workers the engine writes go to the level of their name.
     #[test]
@@ -477,6 +528,8 @@ mod tests {
             l1d_bytes: 0,
             l2_bytes: 0,
             cores_per_l2: 0,
+            threads_per_core: 0,
+            available_cores: 0,
             frame_workers: 0,
         };
         let twice = FactValue::Levels(Box::new([level("fast"), level("fast")]));

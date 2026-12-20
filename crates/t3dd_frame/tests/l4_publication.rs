@@ -414,6 +414,8 @@ fn levels(fast: u32, most: u32) -> FactValue {
         l1d_bytes: 65_536,
         l2_bytes: 4_194_304,
         cores_per_l2: 4,
+        threads_per_core: 0,
+        available_cores: 0,
         frame_workers: 0,
     };
     FactValue::Levels(vec![level("fast", fast, most), level("slow", 4, 4)].into_boxed_slice())

@@ -767,6 +767,8 @@ mod tests {
             l1d_bytes,
             l2_bytes: 16 * MIB,
             cores_per_l2: 4,
+            threads_per_core: 0,
+            available_cores: 0,
             frame_workers: 0,
         })
     }

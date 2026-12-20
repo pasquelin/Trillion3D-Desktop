@@ -50,8 +50,8 @@ pub struct FieldBits;   // changed fields of one set, cleared at the next step 1
 // facts (DEC-105)
 pub struct FactSet;     // typed facts, levels of any count, each with its provider and whether it can change
 pub struct FactView<'f>;   // what a derived rule reads; test builds check it reads only its declared facts
-pub struct CpuLevel { pub name: NameKey, pub available: u32, pub max: u32, pub l1d_bytes: u64, pub l2_bytes: u64, pub cores_per_l2: u32 }   // one level of cpu.levels, from the fastest
-impl CpuLevel { #[inline] pub fn units_in_use(&self) -> u32; }   // the least of available and max: the one test of a level in use (amendment 22 point 11)
+pub struct CpuLevel { pub name: NameKey, pub available: u32, pub max: u32, pub l1d_bytes: u64, pub l2_bytes: u64, pub cores_per_l2: u32, pub threads_per_core: u32, pub available_cores: u32, pub frame_workers: u32 }   // one level of cpu.levels, from the fastest
+impl CpuLevel { #[inline] pub fn units_in_use(&self) -> u32; pub fn fewest_cores_in_use(&self) -> u32; pub fn cores_in_use(&self) -> u32; }   // the least of available and max: the one test of a level in use (amendment 22 point 11)
 
 // building, before the first frame (the façade)
 pub struct SettingsBuilder;

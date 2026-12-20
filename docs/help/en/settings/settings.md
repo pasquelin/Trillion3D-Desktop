@@ -232,7 +232,12 @@ filled in with the key. A default that follows a rule reads a family by its pref
 - `--fact name=value` replaces a fact of the machine, to try another kind of machine;
   `name=null` takes it away. The levels of the cores, `cpu.levels`, are written as an array of
   objects, each with `name`, `available`, `max`, `l1d_bytes`, `l2_bytes` and `cores_per_l2`,
-  and optionally `frame_workers`, the workers of the frame loop on that level (at most `max`).
+  and optionally `threads_per_core`, `available_cores` and `frame_workers`.
+  `available` and `max` count hardware threads. `threads_per_core` says how many of them each
+  core of that level has; each level says its own. Left out, each one counts as a core.
+  `available_cores` says on how many cores the `available` ones lie; left out, it is the fewest
+  cores that hold them. `frame_workers` gives the workers of the frame loop on that level (at
+  most `max`).
   In a host that runs the frame loop, the engine writes `frame_workers` itself, from the workers
   its scheduler placed on each level, at the start and whenever they change; levels given
   without `frame_workers` (or with 0 on every level) are filled this way, on the levels given.
@@ -240,8 +245,9 @@ filled in with the key. A default that follows a rule reads a family by its pref
   writes them over. Two levels given under one name are refused (`engine.fact_invalid`). Levels
   given are never read again from the machine (`task.topology.reread` answers `asked: false`):
   `--fact 'cpu.levels=[{"name": "big", "available": 4, "max": 4, "l1d_bytes": 65536,
-  "l2_bytes": 4194304, "cores_per_l2": 4, "frame_workers": 3}]'`. `setting.fact.list` gives
-  each fact in the form `--fact` reads, `frame_workers` included: given back to `--fact`, it
+  "l2_bytes": 4194304, "cores_per_l2": 4, "threads_per_core": 1, "frame_workers": 3}]'`.
+  `setting.fact.list` gives
+  each fact in the form `--fact` reads, the optional fields included: given back to `--fact`, it
   gives the same fact.
 
 ## User profiles

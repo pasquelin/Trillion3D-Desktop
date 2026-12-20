@@ -1281,6 +1281,8 @@ mod tests {
             l1d_bytes: l1d,
             l2_bytes: l2,
             cores_per_l2: cores,
+            threads_per_core: 0,
+            available_cores: 0,
             frame_workers: 0,
         };
         facts.set(CPU_LEVELS, FactValue::Levels(Box::new([level])));
