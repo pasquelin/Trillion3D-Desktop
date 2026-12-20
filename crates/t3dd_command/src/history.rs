@@ -1199,7 +1199,6 @@ fn run_slices(
     first: u32,
     slices: bool,
 ) -> Result<Option<u32>, CommandError> {
-    let most = t3dd_base::saturated_u32(bytes);
     let mut ctx = UndoCtx { tick, slice: first };
     loop {
         if slice(&mut ctx)? == UndoProgress::Done {

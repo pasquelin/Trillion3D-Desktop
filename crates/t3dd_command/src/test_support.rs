@@ -42,22 +42,25 @@ use crate::{
 pub mod surface_modules;
 
 /// Fixed (test): the number of the person at a terminal whose calls the tests make
-/// ([`local_person`]). The sources of the aids take the last numbers of the live sources
-/// (`crate::ids::LIVE_SOURCES_END`): `Registry::take_source_number` counts up from 1, so it
-/// reaches them, but only after about two billion sources, which no test takes (the one test of
-/// its last numbers brings a registry of its own near them, and calls no aid): short of that, a
-/// source of an aid is not one the registry gave (a host takes 1 for its saves and 2 for the
+/// ([`local_person`]). The sources of the aids take the numbers just under `AIDS_END`, the middle
+/// of the numbers: a registry gives them from 1 up to its live sources and from the last down to
+/// its replays, so it reaches them, but only after about two billion of either, which no test
+/// takes (the one test of its last numbers brings a registry of its own near its end, and calls
+/// no aid): short of that, a source of an aid is not one the registry gave (a host takes 1 for its saves and 2 for the
 /// agent of its server), nor is it read as a local source. Each aid has its own number.
-const TERMINAL_PERSON: u32 = crate::ids::LIVE_SOURCES_END - 1;
+const TERMINAL_PERSON: u32 = AIDS_END - 1;
+
+/// Fixed (test): the sources of the aids take the numbers under this one.
+const AIDS_END: u32 = 1 << (u32::BITS - 1);
 
 /// Fixed (test): the number of the person at the interface whose calls the tests make
 /// ([`interface_person`]), below [`TERMINAL_PERSON`] for the same reason.
-const INTERFACE_PERSON: u32 = crate::ids::LIVE_SOURCES_END - 2;
+const INTERFACE_PERSON: u32 = AIDS_END - 2;
 
 /// Fixed (test): the source a test subscribes to the topics it hears ([`Heard::of`], and the
 /// [`listen`] of a test on the registry of a host), below `INTERFACE_PERSON` for the same
 /// reason.
-pub const TEST_LISTENER: SourceId = SourceId::live(crate::ids::LIVE_SOURCES_END - 3);
+pub const TEST_LISTENER: SourceId = SourceId::live(AIDS_END - 3);
 
 /// The phrases of the refusals the keys of request make that a copy, even reworded, keeps: one
 /// per refusal, in the order of [`refusals_written_again`], each checked against its text.

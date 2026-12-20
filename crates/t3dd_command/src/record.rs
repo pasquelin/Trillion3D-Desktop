@@ -1506,14 +1506,14 @@ impl ScriptRun {
     /// share their source, and the end of one (`end`) would take the requests of the other out.
     /// Nor is it the number of a replay ended whose mark of end is still owed: that mark frees
     /// every place of its number, and an answer of the new replay would take one off the old
-    /// wait. At the simplest, a number is never taken again while the registry lives.
+    /// wait. The registry gives it (`Registry::take_source_number`), once in its life.
     ///
     /// The host that drives it calls `take_approved` at each step and `end` when it lets it go,
     /// whatever the end: without them, a call a person approved keeps its place in the table of
     /// confirmations. One nobody approved leaves it by itself at its time.
     pub fn new(script: Script, run: u32, grants: Grants, stop_on_error: bool) -> Self {
         Self {
-            source: CallSource::replay(run, REPLAYED_SOURCE, grants),
+            source: CallSource::replay(run, grants),
             script,
             next: 0,
             start: None,

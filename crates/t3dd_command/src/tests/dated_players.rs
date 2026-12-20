@@ -533,14 +533,13 @@ fn two_changes_of_a_step_apply_in_one_order() -> Outcome {
     Ok(())
 }
 
-/// Fault posed: the changes of a source sorted by the value of their numbers → the change after
-/// the last number applies first, and takes the player of the one before it.
+/// The numbers of the changes one source dates, `given` in this order, in the order they apply;
+/// with the passes that put numbers started again after the last ones.
 #[cfg(feature = "paired-tracks")]
 fn order_applied(given: &[u32]) -> Outcome<(Vec<u32>, u64)> {
     let registry = registry()?;
     let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let given = [u32::MAX - 1, u32::MAX, 0, 1];
-    for seq in given {
+    for &seq in given {
         let source = crate::ids::SourceId::live(7);
         let dated = DatedPlayerChange {
             call: InvocationId { source, seq },

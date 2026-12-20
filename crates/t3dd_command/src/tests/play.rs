@@ -71,7 +71,7 @@ fn two_sources_one_player_keep_all_actions() -> Outcome {
     assert_eq!(track.world.value, 200);
     // A script replayed twice: two derived sources, never duplicates of each other.
     for run in [1, 2] {
-        let mut replay = CallSource::replay(run, SourceId::live(3), Grants::interface());
+        let mut replay = CallSource::replay(run, Grants::interface());
         for seq in 0..10 {
             let stamp = RecordedStamp {
                 player: PLAYER_0,
@@ -90,7 +90,7 @@ fn two_sources_one_player_keep_all_actions() -> Outcome {
 fn play_duplicates_of_a_script_apply_once() -> Outcome {
     let registry = registry()?;
     let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let mut replay = CallSource::replay(1, SourceId::live(3), Grants::interface());
+    let mut replay = CallSource::replay(1, Grants::interface());
     for _ in 0..2 {
         let stamp = RecordedStamp {
             player: PLAYER_0,
@@ -664,7 +664,7 @@ fn recorded_stamp_only_from_a_replay_and_never_the_world() -> Outcome {
     let refused = request_at_once(&registry, &mut ui, move_stamped(stamp(PLAYER_0)))?;
     assert_eq!(refused.error_code(), Some(codes::PERMISSION_DENIED));
     // A replay never plays as the world.
-    let mut replay = CallSource::replay(1, SourceId::live(3), Grants::interface());
+    let mut replay = CallSource::replay(1, Grants::interface());
     let refused = request_at_once(&registry, &mut replay, move_stamped(stamp(PlayerId::WORLD)))?;
     assert_eq!(refused.error_code(), Some(codes::UNKNOWN_PLAYER));
     // A script that carries the world's number is refused at its reading.

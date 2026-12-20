@@ -1020,6 +1020,7 @@ fn the_steps_after_a_clear_or_a_restore_find_their_room() -> Outcome {
 /// Past `most` runs it panics: a test without the bound fails instead of running for ever.
 struct Sliced {
     runs: std::sync::atomic::AtomicU32,
+    ends_at: Option<u32>,
     most: u32,
 }
 
@@ -1033,18 +1034,22 @@ impl Sliced {
     }
 
     fn run(&self) -> Result<UndoProgress, CommandError> {
-        let runs = self.runs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let runs = 1 + self.runs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         assert!(runs <= self.most, "an entry without an end runs for ever");
-        Ok(UndoProgress::Continue)
+        Ok(if self.ends_at == Some(runs) {
+            UndoProgress::Done
+        } else {
+            UndoProgress::Continue
+        })
     }
 }
 
-impl UndoEntry for Endless {
+impl UndoEntry for Sliced {
     fn label(&self) -> &'static str {
         "demo.set_value"
     }
     fn bytes(&self) -> usize {
-        8
+        0
     }
     fn keys(&self) -> &[ChangeKey] {
         &[]
@@ -1084,25 +1089,19 @@ fn few_slices() -> (HistoryStore, OpenDocuments, DocumentId, u32) {
 
 #[test]
 fn an_entry_that_never_ends_fails_its_step() -> Outcome {
-    let endless = || {
-        Box::new(Endless {
-            runs: 0.into(),
-            most: 100,
-        })
-    };
     // The rollback of a batch, every slice at once.
-    let (mut store, mut documents, id) = one_document_open();
+    let (mut store, mut documents, id, most) = few_slices();
     let batch = scope(1, StepGroup::Batch(BatchId(1)));
-    store.record(&batch, id, endless())?;
+    store.record(&batch, id, Sliced::new(None, most))?;
     let failed = store.rollback_scope(&batch, &mut documents);
     assert_eq!(
         failed.err().map(|error| error.code()),
         Some(codes::STEP_FAILED)
     );
     // An undo, one slice per boundary: it ends too, and no longer holds its document.
-    let (mut store, mut documents, id) = one_document_open();
-    store.record(&scope(1, StepGroup::Call), id, endless())?;
-    let mut boundaries = 0;
+    let (mut store, mut documents, id, most) = few_slices();
+    store.record(&scope(1, StepGroup::Call), id, Sliced::new(None, most))?;
+    let mut boundaries = 1;
     let failed = loop {
         match store.undo(id, UndoRequest::Last, &mut documents, TickIndex(0)) {
             Ok(outcome) => assert!(outcome.unfinished),
@@ -1110,7 +1109,7 @@ fn an_entry_that_never_ends_fails_its_step() -> Outcome {
         }
         boundaries += 1;
     };
-    assert_eq!((failed.code(), boundaries), (codes::STEP_FAILED, 8));
+    assert_eq!((failed.code(), boundaries), (codes::STEP_FAILED, most));
     assert!(!store.is_sliced(id));
     Ok(())
 }

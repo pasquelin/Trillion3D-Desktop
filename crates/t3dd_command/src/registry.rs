@@ -755,8 +755,6 @@ pub(crate) struct Counters {
     pub(crate) lost_jobs: AtomicU64,
     /// The groups drawn, batches and gestures alike: one number names one group.
     pub(crate) groups: AtomicU64,
-    /// The replays of scripts drawn: the number of the next run.
-    pub(crate) script_runs: AtomicU32,
     /// The invocations given to jobs started where no caller's source is at hand.
     job_invocations: AtomicU32,
     /// The answers to a local source let go because the generation of its place ended: its
@@ -987,9 +985,12 @@ pub struct Registry {
     /// The one source of identities of the session: each track takes a range of it at its
     /// birth (§3.8.4).
     pub(crate) session_ids: std::sync::Mutex<t3dd_base::IdSource>,
-    /// The last number given to a live source (`take_source_number`), 0 before the first:
-    /// the one authority on these numbers. Moved once per source, never by a frame.
-    source_numbers: AtomicU32,
+    /// The one authority on the numbers of the live sources and of the replays of
+    /// `script.run`, in one word: the low half, the last number given to a live source
+    /// (`take_source_number`), 0 before the first; the high half, how many were given to
+    /// replays (`take_replay_number`), from the last one down. Moved once per source and per
+    /// replay, never by a frame.
+    source_numbers: AtomicU64,
     /// The places of the local sources, `command.local.sources_max` of them, made at the freeze
     /// (commandes.md §3.5.1).
     pub(crate) local_places: Arc<LocalPlaces>,
@@ -1607,7 +1608,7 @@ impl RegistryBuilder {
                 t3dd_base::IdSource::new(self.host.session_seed, 0)
                     .map_err(|error| refused(codes::DECLARATION_INVALID, error.to_string()))?,
             ),
-            source_numbers: AtomicU32::new(0),
+            source_numbers: AtomicU64::new(0),
             local_places: Arc::new(LocalPlaces::new(
                 self.settings
                     .local_sources_max
@@ -1808,12 +1809,21 @@ static REGISTRY_NUMBERS: AtomicU64 = AtomicU64::new(1);
 /// session at its birth (a track does not create 2⁴⁰ objects).
 const TRACK_ID_RANGE: u64 = 1 << 40;
 
-/// Fixed (structure): the numbers of the live sources stop below those of the calls of a replay,
-/// themselves below the range of the local sources and the reserved sources, so that a source
-/// taken is never taken for one of these (commandes.md §3.5.1).
-const SOURCE_NUMBERS_END: u32 = crate::ids::LIVE_SOURCES_END;
+/// Fixed (structure): the numbers of the live sources and of the replays stop below the range of
+/// the local sources, itself below the lowest number the reserved sources hold, so that a source
+/// taken is never taken for a local source nor for a reserved one (commandes.md §3.5.1). The live
+/// sources take them from 1 up, the replays from the last one down: neither has a share of its
+/// own, and the numbers are spent only when the two meet (two stacks in one table, Knuth, The
+/// Art of Computer Programming, vol. 1, §2.2.2).
+const SOURCE_NUMBERS_END: u32 = crate::ids::LOCAL_SOURCE_FIRST;
 
-const _: () = assert!(SOURCE_NUMBERS_END < crate::ids::LOCAL_SOURCE_FIRST);
+const _: () = assert!(SOURCE_NUMBERS_END < crate::ids::SourceId::SYSTEM.number);
+
+/// The lowest number given to a replay, `source_numbers` read as `word`: the numbers of the live
+/// sources stay below it.
+const fn replays_from(word: u64) -> u32 {
+    SOURCE_NUMBERS_END - t3dd_base::high_half(word)
+}
 
 /// The key of a declaration: its address, the same for its life.
 pub(crate) fn decl_key(decl: &'static CommandDecl) -> usize {
@@ -1830,7 +1840,8 @@ impl Registry {
 
     /// The number of a new live source (a connection at its first greeting, a source of
     /// the facade), never given twice in the life of the registry: the first is 1, 0 is
-    /// never given, and none reaches the numbers of the reserved sources. `None` once the
+    /// never given, and none reaches the numbers of the reserved sources nor of a replay. A host
+    /// that drives a `ScriptRun` itself takes its number here too. `None` once the
     /// numbers are spent, and at every call after: the count never starts again from 0.
     /// The caller then refuses what needed the source: a connection receives
     /// `command.limit_exceeded`.
@@ -1843,12 +1854,38 @@ impl Registry {
         // Relaxed: the update of the one word alone keeps two takes apart; nothing else is
         // published through it.
         self.source_numbers
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
-                last.checked_add(1)
-                    .filter(|number| *number < SOURCE_NUMBERS_END)
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |word| {
+                let number = t3dd_base::low_half(word) + 1;
+                (number < replays_from(word))
+                    .then(|| t3dd_base::word_of_halves(number, t3dd_base::high_half(word)))
             })
             .ok()
-            .map(|last| last + 1)
+            .map(|word| t3dd_base::low_half(word) + 1)
+    }
+
+    /// The number of a new replay of `script.run`, given once in the life of the registry, to it
+    /// alone: no live source ever has it. From the last number down; `None` once the numbers are
+    /// spent, as `take_source_number`.
+    pub(crate) fn take_replay_number(&self) -> Option<u32> {
+        self.source_numbers
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |word| {
+                let number = replays_from(word) - 1;
+                (number > t3dd_base::low_half(word)).then(|| {
+                    t3dd_base::word_of_halves(
+                        t3dd_base::low_half(word),
+                        t3dd_base::high_half(word) + 1,
+                    )
+                })
+            })
+            .ok()
+            .map(|word| replays_from(word) - 1)
+    }
+
+    /// Whether `run` is the number of a replay of `script.run`, never that of a live source (0)
+    /// nor of a replay a host drives: one atomic read. Who holds the number of a replay reads a
+    /// count that holds it: the number came to it after it was given.
+    pub(crate) fn is_script_run(&self, run: u32) -> bool {
+        run >= replays_from(self.source_numbers.load(Ordering::Relaxed))
     }
 
     /// The command of a declaration, by its address.
@@ -3801,26 +3838,40 @@ mod tests {
         // takes): exactly the numbers left are given, each once, none of a reserved source,
         // and none ever after.
         let nearly_spent = registry()?;
-        let last_before_race = SOURCE_NUMBERS_END - 1 - LEFT_AT_THE_END;
+        let end = crate::ids::LOCAL_SOURCE_FIRST;
+        let last_before_race = end - 1 - LEFT_AT_THE_END;
         nearly_spent
             .source_numbers
-            .store(last_before_race, Ordering::Relaxed);
+            .store(u64::from(last_before_race), Ordering::Relaxed);
+        // Two of them go to replays, the last ones; the live sources take all the others.
+        let replays = [end - 1, end - 2];
+        assert_eq!(nearly_spent.take_replay_number(), Some(replays[0]));
+        assert_eq!(nearly_spent.take_replay_number(), Some(replays[1]));
         let mut taken = race(&nearly_spent)?;
         taken.sort_unstable();
         assert_eq!(
             taken,
-            (last_before_race + 1..SOURCE_NUMBERS_END).collect::<Vec<_>>(),
+            (last_before_race + 1..replays[1]).collect::<Vec<_>>(),
             "the numbers left, each once, then none"
         );
+        let spent = nearly_spent.source_numbers.load(Ordering::Relaxed);
         assert!(
-            race(&nearly_spent)?.is_empty(),
-            "spent, none is given again"
+            race(&nearly_spent)?.is_empty() && nearly_spent.take_replay_number().is_none(),
+            "spent, none is given again, to a source nor to a replay"
         );
         assert_eq!(
             nearly_spent.source_numbers.load(Ordering::Relaxed),
-            SOURCE_NUMBERS_END - 1,
+            spent,
             "spent, the count never moves again"
         );
+        // Which of them are replays of `script.run`.
+        for run in replays {
+            assert!(nearly_spent.is_script_run(run));
+        }
+        for other in [0, 1, replays[1] - 1] {
+            assert!(!nearly_spent.is_script_run(other));
+        }
+        assert!(!fresh.is_script_run(replays[0]), "none given there");
         Ok(())
     }
 

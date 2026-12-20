@@ -31,6 +31,6 @@ Constantes gardées en dur, et pourquoi chacune ne peut pas être un réglage :
 | forme du point d'entrée (§3.1.1) | celle que la mesure retient | un choix de construction, pas de fonctionnement : garder les trois formes pour les choisir par réglage ferait peser les trois dans chaque jeu, contre le but même du choix |
 
 Les constantes que `013-commandes-reglages.md` §9.4 fait entrer à ce tableau (`EVENT_PAYLOAD_WORDS`,
-`COPY_DIGITS`, `TRACK_ID_RANGE`, `SCRIPT_RUN_BASE`, `SCHEMA_DEPTH_MAX`, `PATH_SEARCH_DEPTH_MAX`) se
+`COPY_DIGITS`, `TRACK_ID_RANGE`, `SCHEMA_DEPTH_MAX`, `PATH_SEARCH_DEPTH_MAX`) se
 lisent dans le code, chacune avec sa sorte et sa raison : leur valeur n'est pas recopiée ici.
 

@@ -22,10 +22,6 @@ use crate::record::{REPLAYED_SOURCE, Script, ScriptLine, ScriptRun};
 use crate::registry::Registry;
 use crate::settings::LiveSettings;
 
-/// Fixed (structure): the first number of the replays `script.run` draws, the upper half of
-/// their numbers: below it, those a host draws itself.
-const SCRIPT_RUN_BASE: u32 = 1 << 31;
-
 /// The replays of `script.run` running, and the answers of their calls not yet read; the
 /// marks of end the replays ended still owe their tracks.
 #[derive(Default)]
@@ -99,10 +95,10 @@ impl ScriptInboxes {
         self.active.fetch_sub(1, Ordering::AcqRel);
     }
 
-    /// What `read` gives of the open inbox of the replay `run`: `None`, without the lock, for a
-    /// number no replay of `script.run` draws, or when none runs.
+    /// What `read` gives of the open inbox of the replay `run`: `None`, without the lock,
+    /// for a live source, or when none runs.
     fn of_run<R>(&self, run: u32, read: impl FnOnce(&mut ScriptInbox) -> R) -> Option<R> {
-        if run < SCRIPT_RUN_BASE || self.active.load(Ordering::Acquire) == 0 {
+        if run == 0 || self.active.load(Ordering::Acquire) == 0 {
             return None;
         }
         let mut inboxes = self.inboxes.lock().ok()?;
@@ -194,7 +190,7 @@ impl Registry {
         // The answer to a game action of a replay ended may be the last its track waited
         // for before the mark of that end.
         let plays = run != 0 && envelope.stamp.is_some();
-        if run < SCRIPT_RUN_BASE {
+        if !self.is_script_run(run) {
             if plays {
                 self.answered_after_end(run, envelope.track, envelope.invocation);
             }
@@ -937,12 +933,12 @@ pub(crate) fn script_run(
             return Err(at_line(line, &error));
         }
         let grants = replay_grants(registry, &script, caller, confirmed)?;
-        let number = SCRIPT_RUN_BASE
-            + registry
-                .counters
-                .script_runs
-                .fetch_add(1, Ordering::Relaxed)
-                % SCRIPT_RUN_BASE;
+        let number = registry.take_replay_number().ok_or_else(|| {
+            CommandError::new(
+                codes::LIMIT_EXCEEDED,
+                t3dd_base::message!("the numbers of the sources and of the replays of this host are spent: start it again"),
+            )
+        })?;
         let stop_on_error = args
             .stop_on_error
             .unwrap_or_else(|| registry.live.script_stop_on_error.load(Ordering::Relaxed));

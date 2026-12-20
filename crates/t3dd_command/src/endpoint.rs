@@ -772,18 +772,20 @@ impl CallSource {
         )
     }
 
-    /// A source that replays a script: its numbers are the derived source of the replay.
-    /// `run` is never given twice in the life of the registry: a second replay under the same
-    /// number would be taken for the first, its actions for duplicates.
-    pub fn replay(run: u32, recorded: SourceId, grants: Grants) -> Self {
+    /// The source every call of the replay `run` comes from; the source a game action was
+    /// recorded from stays in its stamp. `run` comes from the registry
+    /// (`Registry::take_source_number`), so it is never given twice in its life, nor to a live
+    /// source: a second replay under the same number would be taken for the first, its actions
+    /// for duplicates.
+    pub fn replay(run: u32, grants: Grants) -> Self {
         let mut source = Self::new(
-            recorded.number,
+            crate::record::REPLAYED_SOURCE.number,
             CallOrigin::Script,
             grants.without_approve(),
             (AuthorKind::Person, 0),
             false,
         );
-        source.id = SourceId::replay(run, recorded);
+        source.id = SourceId::replay(run, crate::record::REPLAYED_SOURCE);
         source
     }
 

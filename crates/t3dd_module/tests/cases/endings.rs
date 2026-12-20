@@ -95,18 +95,12 @@ fn enable_answers_when_installed() -> Outcome {
 /// one: the event carries the whole invocation, the turn of replay of its source included.
 #[test]
 fn a_replayed_switch_ends_on_its_event() -> Outcome {
-    let replayed = CallSource::replay(
-        REPLAY_RUN,
-        SourceId::live(REPLAYED_SOURCE),
-        Grants::NONE.grant_all(),
-    );
+    let replayed = CallSource::replay(REPLAY_RUN, Grants::NONE.grant_all());
     answers_when_installed(replayed)
 }
 
-/// Fixed (structure): the turn of replay and the recorded source of the replayed calls.
+/// Fixed (structure): the turn of replay of the replayed calls.
 const REPLAY_RUN: u32 = 3;
-/// See `REPLAY_RUN`.
-const REPLAYED_SOURCE: u32 = 2;
 
 /// `module.enable` called from `source` answers once the module is installed, `done`, the module
 /// switched on and its state read again, at the event of its end, which carries its whole
