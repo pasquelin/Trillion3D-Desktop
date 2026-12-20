@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HasErrorCode as _, ModuleName, MonotonicClock, Nanos};
+use t3dd_command::EventPayload;
 use t3dd_ecs::{Resource, ResourceSet};
 use t3dd_module::{
     BackgroundDone, BackgroundTicket, HeldResource, JobTraits, ModuleDeclarations,
@@ -231,49 +232,53 @@ impl Running {
     /// when no one listens.
     fn say(&self, said: Said) {
         let emitters = &self.emitters;
-        let (emitter, output, first, second) = match said {
-            Said::Compiled { output, passes } => (&emitters.compiled, output, u64::from(passes), 0),
-            Said::Refused { output, error } => {
-                let code = error.code();
-                let rank = crate::codes::LIST
-                    .codes
-                    .iter()
-                    .position(|known| **known == code)
-                    .map_or(0, |rank| {
-                        u64::try_from(rank).map_or(u64::MAX, |rank| rank + 1)
-                    });
-                (&emitters.failed, output, rank, 0)
-            }
-            Said::Skipped {
-                output,
-                passes,
-                faults,
-            } => (&emitters.skipped, output, passes, faults),
-            Said::ImportLost { output, imports } => (&emitters.import_lost, output, imports, 0),
-            Said::Unused {
-                output,
-                position,
-                rank,
-            } => (
-                &emitters.unused,
-                output,
-                u64::from(position),
-                u64::from(rank),
-            ),
-            Said::Switched {
-                output,
-                position,
-                off,
-            } => (
-                &emitters.switched,
-                output,
-                u64::from(position),
-                u64::from(off),
-            ),
+        let emitter = match &said {
+            Said::Compiled { .. } => &emitters.compiled,
+            Said::Refused { .. } => &emitters.failed,
+            Said::Skipped { .. } => &emitters.skipped,
+            Said::ImportLost { .. } => &emitters.import_lost,
+            Said::Unused { .. } => &emitters.unused,
+            Said::Switched { .. } => &emitters.switched,
         };
-        let (slot, generation) = RenderGraphs::words(output);
-        let _ = emitter.emit([slot, generation, first, second, 0, 0]);
+        let _ = emitter.emit(event_words(said));
     }
+}
+
+/// The words of the event that says `said`: its output (its slot, its generation), then what
+/// the event declares, the words left zero.
+fn event_words(said: Said) -> EventPayload {
+    let (output, first, second) = match said {
+        Said::Compiled { output, passes } => (output, u64::from(passes), 0),
+        Said::Refused { output, error } => {
+            let code = error.code();
+            let rank = crate::codes::LIST
+                .codes
+                .iter()
+                .position(|known| **known == code)
+                .map_or(0, |rank| {
+                    u64::try_from(rank).map_or(u64::MAX, |rank| rank + 1)
+                });
+            (output, rank, 0)
+        }
+        Said::Skipped {
+            output,
+            passes,
+            faults,
+        } => (output, passes, faults),
+        Said::ImportLost { output, imports } => (output, imports, 0),
+        Said::Unused {
+            output,
+            position,
+            rank,
+        } => (output, u64::from(position), u64::from(rank)),
+        Said::Switched {
+            output,
+            position,
+            off,
+        } => (output, u64::from(position), u64::from(off)),
+    };
+    let (slot, generation) = RenderGraphs::words(output);
+    [slot, generation, first, second, 0, 0]
 }
 
 impl RunningModule for Running {
@@ -371,7 +376,8 @@ impl RunningModule for Running {
 mod tests {
     use t3dd_module::ModuleDefinition;
 
-    use super::MODULE;
+    use super::{MODULE, event_words};
+    use crate::graphs::Said;
 
     /// The module declares its settings, its codes, its state and its commands, twice the same.
     /// Fault seen failing: a declaration that refuses a set of settings of the module.
@@ -379,5 +385,19 @@ mod tests {
     fn the_module_declares_itself() {
         assert!(MODULE.declare().is_ok());
         assert!(MODULE.declare().is_ok());
+    }
+
+    /// `render_graph.pass_skipped` says the output, the passes skipped, then the passes at fault.
+    /// Fault seen failing: the count of the passes at fault left zero.
+    #[test]
+    fn pass_skipped_says_the_skips_then_the_faults() {
+        let output = crate::graphs_tests::Opened::new(1).id;
+        let said = Said::Skipped {
+            output,
+            passes: 2,
+            faults: 3,
+        };
+        let (slot, generation) = crate::graphs::RenderGraphs::words(output);
+        assert_eq!(event_words(said), [slot, generation, 2, 3, 0, 0]);
     }
 }

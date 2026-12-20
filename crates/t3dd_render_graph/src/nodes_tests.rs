@@ -949,6 +949,135 @@ fn a_pass_at_fault_says_its_name_and_its_code() {
     assert_eq!(image.counts.faults.load(Ordering::Relaxed), 3);
 }
 
+/// `a_list_of_tapes_full_is_a_fault_of_its_pass`: a pass whose tapes are more than the list of an
+/// image holds (`gpu.tape.tapes_per_image`) is at fault by `gpu.tape_full`, and its image is lost.
+/// Fault seen failing: the tapes past the list let go, the image submitted without them.
+#[test]
+fn a_list_of_tapes_full_is_a_fault_of_its_pass() {
+    /// Fixed (test): the fewest tapes of an image the settings take.
+    const PLACE: u32 = 16;
+    let mut options = t3dd_gpu::DeviceOptions::default();
+    options.tapes.tape.tapes_per_image = PLACE;
+    options.tapes.tape.max_growth_factor = 1;
+    let (_scheduler, device) = reference_with(&options);
+    let (set, objects) = long_pass(&device, 4_096);
+    let claims = Arc::default();
+    let image = output_image_of(&device, set, &objects, claims, CutsMode::Coarse, PLACE * 2);
+    image.set_switches(WITHOUT_KEPT);
+    let _ = play(&image, &device, false);
+    assert_eq!(image.take_fault(), None, "in one unit");
+    let _ = play(&image, &device, false);
+    assert!(image.unit_count() > PLACE, "{} units", image.unit_count());
+    assert_eq!(
+        image.take_fault(),
+        Some(crate::nodes::PassFault {
+            pass: name_key("long"),
+            code: t3dd_gpu::codes::TAPE_FULL,
+        })
+    );
+    assert_eq!(image.counts.images_lost.load(Ordering::Relaxed), 1);
+}
+
+/// A kept tape the plan took back and the gathering no longer finds puts its pass at fault by
+/// `render_graph.kept_tape_missing`; the next image records it again. Fault seen failing: the pass
+/// lost without its name nor a code.
+#[test]
+fn a_kept_tape_missing_says_its_pass() {
+    let (_scheduler, device) = reference();
+    let (image, _) = faulting_clear(&device);
+    image.set_switches(SWITCHES);
+    // Kept by the first image, its list given back by the second.
+    for _ in 0..2 {
+        let _ = play(&image, &device, false);
+    }
+    open_upload_regions(&device);
+    assert_eq!(image.plan(None), ExclusiveOutcome::Continue);
+    assert_eq!(image.unit_count(), 0, "its tape is taken back");
+    image.lose_taken_back();
+    assert_eq!(image.gather(), ExclusiveOutcome::EndRun);
+    assert_eq!(
+        image.take_fault(),
+        Some(crate::nodes::PassFault {
+            pass: name_key("clear"),
+            code: crate::codes::KEPT_TAPE_MISSING,
+        })
+    );
+    let _ = play(&image, &device, false);
+    assert_eq!(image.unit_count(), 1, "recorded again");
+    assert_eq!(image.take_fault(), None);
+}
+
+/// A copy from the upload ring, stamped all the same.
+struct NamesRing(t3dd_gpu::BufferId);
+
+impl PassRecord for NamesRing {
+    fn stamp(&self, _image: &ImageFacts) -> Stamp {
+        Stamp(1)
+    }
+
+    fn record(
+        &self,
+        ctx: &mut PassContext<'_>,
+        _items: core::ops::Range<u32>,
+    ) -> Result<(), RecordFault> {
+        ctx.recorder().copy_buffer(&t3dd_gpu::BufferCopy {
+            from: t3dd_gpu::BufferRange {
+                buffer: t3dd_gpu::BufferRef::Upload,
+                offset: 0,
+                bytes: 16,
+            },
+            to: self.0,
+            to_offset: 0,
+        });
+        Ok(())
+    }
+}
+
+/// A tape the card refuses to keep puts its pass at fault by the code of the refusal, counted.
+/// Fault seen failing: the refusal counted alone, the pass lost without its name nor a code.
+#[test]
+fn a_tape_refused_to_be_kept_says_its_pass() {
+    let (_scheduler, device) = reference();
+    let (mut builder, out, objects, _) = versioned_window(&device);
+    let (from, index) = target(&device);
+    let source = builder.import_texture(
+        name_key("source"),
+        ImportedTexture::Fixed {
+            texture: from,
+            version: VersionCell::new(),
+        },
+        Use::Sampled(ReadStage::Fragment),
+        Use::Sampled(ReadStage::Fragment),
+    );
+    let CardObject::Buffer { buffer, .. } = buffer(&device) else {
+        panic!("a buffer");
+    };
+    copy_pass(
+        &mut builder,
+        "send",
+        source,
+        out,
+        Box::new(NamesRing(buffer)),
+    );
+    let source = vec![CardObject::Texture {
+        texture: from,
+        index,
+    }];
+    let objects = [objects, source];
+    let set = declared(builder);
+    let image = output_image(&device, set, &objects, Arc::default(), CutsMode::Precise);
+    let _ = play(&image, &device, false);
+    assert_eq!(
+        image.take_fault(),
+        Some(crate::nodes::PassFault {
+            pass: name_key("send"),
+            code: t3dd_gpu::codes::KEPT_TAPE_NAMES_UPLOAD_RING,
+        })
+    );
+    assert_eq!(image.counts.keep_refused.load(Ordering::Relaxed), 1);
+    assert_eq!(image.counts.faults.load(Ordering::Relaxed), 1);
+}
+
 /// A long pass whose items record the ranges they were given.
 struct Ranges(Arc<Mutex<Vec<(u32, u32)>>>);
 

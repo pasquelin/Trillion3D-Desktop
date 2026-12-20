@@ -145,5 +145,8 @@ pub mod codes {
         pub PASS_OVER_DECLARED = "render_graph.pass_over_declared";
         /// A pass the form in place does not hold or did not bind: a fault of the graph itself.
         pub PASS_UNBOUND = "render_graph.pass_unbound";
+        /// The plan took the kept tape of a pass back and the gathering no longer found it: a fault
+        /// of the graph itself. The pass is recorded again at the next image.
+        pub KEPT_TAPE_MISSING = "render_graph.kept_tape_missing";
     }
 }

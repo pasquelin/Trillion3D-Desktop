@@ -136,7 +136,8 @@ it, the image is lost and the image before stays on the screen.
 `render_graph.stats.read` says what went wrong: `faults` counts the passes at fault,
 `last_fault_pass` names the last one noted, and `last_fault_code` says why. For example,
 `gpu.tape_full` says that the commands of the image do not fit: raise `gpu.tape.commands_per_image`
-or `gpu.tape.tapes_per_image`.
+or `gpu.tape.tapes_per_image`. `gpu.kept_tape_names_upload_ring` says that a pass declared unchanged
+sends new data at each image: give it no stamp.
 
 A pass that declares more images and buffers than the whole place of a list is refused before any
 image, with `render_graph.pass_over_declared`: the graph in place stays, and `render_graph.status`
