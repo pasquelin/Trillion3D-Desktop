@@ -1112,6 +1112,65 @@ fn a_pass_at_fault_is_said_with_its_code() {
     assert_eq!(facts.and_then(|facts| facts.last_fault), Some(noted));
 }
 
+/// A clear of a window by a pass at fault at each image, declared the same at each call.
+pub(crate) fn at_fault(window: TextureId, version: &VersionCell) -> PassSet {
+    let (mut builder, out) = fixed_window(window, version.clone());
+    let faults = crate::nodes_tests::Faults {
+        fault: Arc::new(core::sync::atomic::AtomicBool::new(true)),
+    };
+    clear_pass(&mut builder, "clear", out, Box::new(faults));
+    declared(builder)
+}
+
+/// What the images of a form did since the last point of service is said by the point of service
+/// that replaces them, for the code of a pass taken alone as for a form compiled again: the passes
+/// at fault counted, the last one named. Fault seen failing: the old image replaced before it was
+/// read, its fault never said.
+#[test]
+fn a_fault_of_the_image_replaced_is_said() {
+    for code_alone in [true, false] {
+        let mut opened = Opened::new(PLACES);
+        let id = opened.id;
+        let (mut me, slot) = attached_with_slot(&opened.scheduler);
+        let version = VersionCell::new();
+        let window = target(&opened.device).0;
+        opened.deposit_set(id, at_fault(window, &version));
+        opened.compile_once();
+        opened.take_into(slot);
+        run_once(&mut me, slot);
+        let _: Vec<_> = opened.graphs.take_said().collect();
+        // The same declarations: their code alone is taken. Others: another form.
+        opened.deposit_set(
+            id,
+            if code_alone {
+                at_fault(window, &version)
+            } else {
+                opened.scene(1_000)
+            },
+        );
+        let report = opened.serve(0);
+        assert_eq!(
+            (report.codes_taken, report.compiled),
+            (u32::from(code_alone), u32::from(!code_alone))
+        );
+        let said: Vec<_> = opened.graphs.take_said().collect();
+        assert!(
+            said.contains(&crate::graphs::Said::Skipped {
+                output: id,
+                passes: 0,
+                faults: 1
+            }),
+            "the code alone: {code_alone}: {said:?}"
+        );
+        let facts = opened.graphs.output_facts(id);
+        let noted = crate::nodes::PassFault {
+            pass: name_key("clear"),
+            code: crate::codes::UNKNOWN_RESOURCE,
+        };
+        assert_eq!(facts.and_then(|facts| facts.last_fault), Some(noted));
+    }
+}
+
 /// A pass that declares more than the whole place of a list is refused with its form, at the
 /// point of service, by its name; the images have no form that would lose them all. Fault seen
 /// failing: the form made, its pass skipped by the card at every image.

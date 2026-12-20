@@ -1295,32 +1295,7 @@ impl RenderGraphs {
             let Some(output) = output.as_mut() else {
                 continue;
             };
-            let Some(image) = &output.image else {
-                continue;
-            };
-            let id = id_at(&self.generations, slot);
-            let skipped = image.counts.skipped.load(Ordering::Relaxed);
-            let faults = image.counts.faults.load(Ordering::Relaxed);
-            if skipped > output.skipped_said || faults > output.faults_said {
-                self.said.push(Said::Skipped {
-                    output: id,
-                    passes: skipped.saturating_sub(output.skipped_said),
-                    faults: faults.saturating_sub(output.faults_said),
-                });
-            }
-            output.skipped_said = skipped;
-            output.faults_said = faults;
-            if let Some(fault) = image.take_fault() {
-                output.last_fault = Some(fault);
-            }
-            let lost = image.counts.imports_lost.load(Ordering::Relaxed);
-            if lost > 0 && !output.lost_said {
-                self.said.push(Said::ImportLost {
-                    output: id,
-                    imports: lost,
-                });
-            }
-            output.lost_said = lost > 0;
+            watch_image(output, id_at(&self.generations, slot), &mut self.said);
         }
     }
 
@@ -2157,16 +2132,15 @@ impl RenderGraphs {
         );
         let graph = image_graph(compiler, &image, output.hooks.as_ref(), self.module)
             .map_err(|code| RenderGraphError::Refused { code })?;
+        let id = id_at(&self.generations, slot);
         let output = self
             .outputs
             .get_mut(slot)
             .and_then(Option::as_mut)
             .ok_or(RenderGraphError::UnknownOutput)?;
         let passes = image.form().passes.len();
-        output.image = Some(image);
+        replace_image(output, id, image, &mut self.said);
         output.ready = Some(graph);
-        output.skipped_said = 0;
-        output.faults_said = 0;
         output.unused = vec![UnusedWatch::NotRecorded; passes];
         Ok(true)
     }
@@ -2295,6 +2269,7 @@ impl RenderGraphs {
             }
         };
         let passes = image.form().passes.len();
+        let id = id_at(&self.generations, slot);
         let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) else {
             return Err(RenderGraphError::UnknownOutput);
         };
@@ -2312,12 +2287,10 @@ impl RenderGraphs {
         } else if scope == ArenaScope::Device {
             retire_heaps(output, Vec::new());
         }
-        output.image = Some(image);
+        replace_image(output, id, image, &mut self.said);
         output.ready = Some(graph);
         output.image_content = words[CONTENT_WORD];
         output.form_words = Some(words);
-        output.skipped_said = 0;
-        output.faults_said = 0;
         output.failed = None;
         // The wait of a capacity too large begins again from a form of another capacity only: a
         // form bound again, or of the same capacity, keeps it, so that steady changes never keep
@@ -2684,6 +2657,50 @@ pub(crate) fn open_upload_regions(device: &GpuDevice) {
     for region in 0..device.upload_ring().regions() {
         let _ = device.begin_upload_region(region);
     }
+}
+
+/// Notes what the images of the form in place of `output`, named `id`, did since the last time: the
+/// passes skipped, those at fault and why, an import lost.
+fn watch_image(output: &mut Output, id: RenderOutputId, said: &mut Vec<Said>) {
+    let Some(image) = &output.image else {
+        return;
+    };
+    let skipped = image.counts.skipped.load(Ordering::Relaxed);
+    let faults = image.counts.faults.load(Ordering::Relaxed);
+    if skipped > output.skipped_said || faults > output.faults_said {
+        said.push(Said::Skipped {
+            output: id,
+            passes: skipped.saturating_sub(output.skipped_said),
+            faults: faults.saturating_sub(output.faults_said),
+        });
+    }
+    output.skipped_said = skipped;
+    output.faults_said = faults;
+    if let Some(fault) = image.take_fault() {
+        output.last_fault = Some(fault);
+    }
+    let lost = image.counts.imports_lost.load(Ordering::Relaxed);
+    if lost > 0 && !output.lost_said {
+        said.push(Said::ImportLost {
+            output: id,
+            imports: lost,
+        });
+    }
+    output.lost_said = lost > 0;
+}
+
+/// Puts `image` in place of the one of `output`, named `id`, once what the images of the old one
+/// did is noted: its counts and its fault go with it. The new one is said from zero.
+fn replace_image(
+    output: &mut Output,
+    id: RenderOutputId,
+    image: Arc<OutputImage>,
+    said: &mut Vec<Said>,
+) {
+    watch_image(output, id, said);
+    output.image = Some(image);
+    output.skipped_said = 0;
+    output.faults_said = 0;
 }
 
 /// Gives back the heaps `heaps` on `device`.
