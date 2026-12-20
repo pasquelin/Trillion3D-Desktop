@@ -119,7 +119,7 @@ fn run_part(context: &Context, part: &str, params: &Value) -> Result<Value, Stop
 
 impl Bench for PrepTime {
     bench_runner::bench_identity! {
-        default_output: OUTPUT.get(),
+        variant_output: OUTPUT,
         programs: &[TIMED_PROGRAM],
     }
 

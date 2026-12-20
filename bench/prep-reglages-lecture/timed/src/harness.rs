@@ -471,7 +471,8 @@ mod tests {
                 let writer = scope
                     .spawn(|| write_on_a_thread(&sources, form, Schedule::Continuous, 1, &stop));
                 let (x, mut y) = ([1.0_f32], [0.0_f32]);
-                while y[0] != WRITTEN[1] {
+                // A writer that stopped writes nothing more: its end, not the wait, is then read.
+                while y[0] != WRITTEN[1] && !writer.is_finished() {
                     sources.pass(form, &x, &mut y);
                     thread::yield_now();
                 }

@@ -1141,7 +1141,8 @@ fn check_floors(p: &Params, trial: bool) -> Result<(), Stop> {
     // A total split between the launches, then between the rounds of a launch, leaves at least
     // one to each; the processes, at least one to each launch.
     let runs = p.whole("runs");
-    let runs_rounds = runs * p.whole(fields::ROUNDS);
+    // Past 64 bits, more than any total: refused below, like every total too small.
+    let runs_rounds = runs.saturating_mul(p.whole(fields::ROUNDS));
     for (variable, key, least, concerned) in [
         (
             SAMPLES_VAR,
@@ -1177,7 +1178,8 @@ fn check_floors(p: &Params, trial: bool) -> Result<(), Stop> {
         (
             D1_MONOTONY_CALLS_VAR,
             fields::D1_MONOTONY_CALLS,
-            p.whole("d1_monotony_processes") * p.whole(fields::D1_MONOTONY_THREADS),
+            p.whole("d1_monotony_processes")
+                .saturating_mul(p.whole(fields::D1_MONOTONY_THREADS)),
             runs_any(&[fields::D1]),
         ),
     ] {
@@ -3339,6 +3341,12 @@ mod tests {
             &[("T3DD_PREP_MEMOIRE_D1_MONOTONY_PROCESSES", "9")],
             &[("T3DD_PREP_MEMOIRE_A3_CYCLES", "5")],
             &[("T3DD_PREP_MEMOIRE_B_FRAMES", "5")],
+            // A product past 64 bits: refused, never read as the small number it wraps to.
+            &[
+                ("T3DD_PREP_MEMOIRE_PARTS", "A1"),
+                ("T3DD_PREP_MEMOIRE_RUNS", "9223372036854775808"),
+                ("T3DD_PREP_MEMOIRE_ROUNDS", "2"),
+            ],
             // A5 would allocate no whole block.
             &[
                 ("T3DD_PREP_MEMOIRE_A5_BYTES", "65535"),
