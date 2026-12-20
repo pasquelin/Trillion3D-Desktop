@@ -153,8 +153,8 @@ pub struct FrameSlot {
     /// tries again once the room moved.
     room_tried: Option<u64>,
     /// The round of the last launch that set room apart in the room of the joins for the joins
-    /// into it (`FrameRing::ready_joins`), 0 for none: it goes with the slot, waiting or out in an
-    /// image, so that the room stays while the slot may still be joined into (`lend_room`).
+    /// into it, or into a slot joined into it (`FrameRing::ready_joins`), 0 for none: it goes
+    /// with the slot, waiting or out in an image, so that the room stays while the slot may still be joined into (`lend_room`).
     joins_round: u64,
     /// Boxed: what the steps published stays in place when the slot moves from owner to owner
     /// at each lot and image; the slot itself moves in a few words (its track, its first step,
@@ -547,6 +547,8 @@ impl FrameSlot {
         if let Some(at) = newer.last_changed {
             self.last_changed = Some(held.saturating_add(at));
         }
+        // The joins set apart for `newer` now come into this one.
+        self.joins_round = self.joins_round.max(newer.joins_round);
         newer.restart(newer.end);
     }
 
@@ -1181,8 +1183,8 @@ impl FrameRing {
 
     /// Lends to `into`, the empty room of the lot of service that trims, what the room of the joins
     /// holds past the vectors the last launch set apart for the joins under way (`lend_pool`).
-    /// Those stay while a slot they were set apart for waits or is out in an image of a stage
-    /// before its late view (`FrameSlot::joins_round`), so that the images may join it while the
+    /// Those stay while a slot they were set apart for, or one it was joined into, waits or is out
+    /// in an image (`FrameSlot::joins_round`), so that the images may join it while the
     /// lot is out, and no join grows a vector at the return of an image (A38.2 (h)). Once no such
     /// slot is left, no join is left: the whole room goes. Its worker gives it all back below the
     /// whole share (`JoinRoom::trim`). At the launch of that lot, on the conductor, a walk of the
@@ -3139,6 +3141,33 @@ mod tests {
                 .iter()
                 .all(|waiting| waiting.slot.steps.capacity() == 32),
             "the join took the vector set apart, grew none"
+        );
+        ring.take_back_room(&mut lent);
+    }
+
+    /// The slot a launch set room apart for, joined into an older one before its own join: the
+    /// older takes its round, and the room set apart stays while the lot of service trims.
+    #[test]
+    fn a_slot_joined_gives_its_round_to_the_older() {
+        let mut ring = ring_of(4, SKIPPING);
+        for first in 0..2 {
+            publish_written(&mut ring, first, 1);
+            assert_eq!(image(&mut ring, 0), [first]);
+        }
+        assert_eq!(waiting_firsts(&ring), [0, 1], "two steps wait: not joined");
+        ring.ready_joins(TickIndex(30), &mut PublishReserves::default());
+        publish_written(&mut ring, 2, 1);
+        assert_eq!(image(&mut ring, 0), [2]);
+        assert_eq!(
+            waiting_firsts(&ring),
+            [0],
+            "the three slots joined into the oldest"
+        );
+        let mut lent = JoinRoom::default();
+        ring.lend_room(&mut lent);
+        assert!(
+            ring.room.steps.iter().any(|room| room.capacity() >= 29),
+            "the room set apart stays for the next joins into the oldest"
         );
         ring.take_back_room(&mut lent);
     }
