@@ -735,9 +735,9 @@ fn a_main_track_held_for_its_service_never_holds_the_image_back() {
     });
 }
 
-/// A lot that will write no step takes no slot and takes none back (`frame.md` amendment 9,
-/// point 29): with every slot of the paused track waiting for a stage that may skip, its lot of
-/// settings alone leaves the ring as it was, and that stage skips nothing.
+/// A lot that will write no step takes no slot (`frame.md` amendment 9, point 29): with the slots
+/// of the paused track waiting for a stage that may skip, joined for it, its lot of settings alone
+/// leaves the ring as it was, free slots included, and that stage skips no more steps.
 #[test]
 fn a_lot_of_settings_alone_takes_no_slot() {
     within(|| {
@@ -769,7 +769,7 @@ fn a_lot_of_settings_alone_takes_no_slot() {
         rig.play_steps(start, 1, 10);
         let mut now = start.0 + 10 * STEP_120;
         let _ = rig.sim_mut(track).pause(Nanos(now));
-        // The master reads what is left for it: every slot then waits for the second stage.
+        // The master reads what is left for it: the slots it read wait for the second stage.
         now += STEP_120;
         rig.settle(Nanos(now));
         let before = ring(&rig);

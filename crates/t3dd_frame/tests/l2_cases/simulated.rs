@@ -74,8 +74,8 @@ impl<'a> Long<'a> {
 
 /// An image longer than the period of its stage never delays the steps (`frame.md`
 /// amendment 9, points 23, 27, 28, 29 and 30; DEC-069), in simulated time: at every cycle the
-/// lot of the step due leaves, at that cycle; never blocked for want of a slot; the master
-/// never skips a step; a second stage, long, skips steps rather than hold the track.
+/// lot of the step due leaves, at that cycle; never blocked for want of a slot; a master in time
+/// never skips a step; a long stage, the master included, skips steps rather than hold the track.
 #[test]
 fn long_images_never_delay_the_steps_in_simulated_time() {
     within(|| {
@@ -145,6 +145,14 @@ fn long_images_in_simulated_time(stages: Stages) {
         );
         // The second stage, long, skipped steps rather than hold the track; counted.
         let skipped = wall.and_then(|wall| rig.conductor.steps_skipped(wall));
+        assert!(
+            skipped.is_some_and(|skipped| skipped > 0),
+            "{stages:?}: {skipped:?} steps skipped"
+        );
+    }
+    if stages == Stages::MasterLong {
+        // The master, long, skipped steps rather than hold the track; counted.
+        let skipped = rig.conductor.steps_skipped(master);
         assert!(
             skipped.is_some_and(|skipped| skipped > 0),
             "{stages:?}: {skipped:?} steps skipped"

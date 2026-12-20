@@ -1498,20 +1498,18 @@ impl FrameRing {
         }
         *passed = true;
         self.any_passed = true;
-        // A slot moved on takes back its place in the order of the steps, or leaves: none before
-        // `from` waits for the stage, so each search goes on from the last one.
-        let mut from = 0;
+        // A slot moved on takes back its place in the order of the steps, or leaves. Each search
+        // starts again from the oldest: the slots it joins at the next stage (`gather`) may bring
+        // one that still waits for this stage down before the place of the last. None moved on
+        // waits for it again (`Passing::onward` steps over a passed stage), so the walk ends.
         while let Some(at) = self
             .waiting
             .iter()
-            .skip(from)
             .position(|waiting| waiting.stage == stage)
-            .map(|found| found + from)
         {
             if let Some(waiting) = self.waiting.remove(at) {
                 self.wait_from(waiting.slot, (stage, waiting.read), news_only);
             }
-            from = at;
         }
     }
 
@@ -2548,6 +2546,27 @@ mod tests {
         publish_marked(&mut ring, 2, false);
         image(&mut ring, 0);
         assert_eq!(waiting_stages(&ring), vec![(0, 2), (1, 2), (2, 1)]);
+    }
+
+    /// A hidden view lets every slot that waited for it go on, even when the slots it moves on are
+    /// joined at the next view and those after them come down in the line (`gather`).
+    #[test]
+    fn a_passed_stage_lets_every_slot_go_on_through_a_join() {
+        let mut ring = ring_of(6, TWO_SKIPPING);
+        // Two slots read by the first view wait for the second, two wait for the first.
+        for first in [0, 1] {
+            publish_marked(&mut ring, first, false);
+            image(&mut ring, 0);
+            image(&mut ring, 1);
+        }
+        for first in [2, 3] {
+            publish_marked(&mut ring, first, false);
+            image(&mut ring, 0);
+        }
+        assert_eq!(waiting_stages(&ring), vec![(0, 2), (1, 2), (2, 1), (3, 1)]);
+        ring.pass_stage(1, &[]);
+        assert!(!ring.has_for(1), "{:?}", waiting_stages(&ring));
+        assert_eq!(waiting_stages(&ring), vec![(0, 2)]);
     }
 
     /// A slot that passes a passed stage gives its copies of the settings of the render to the

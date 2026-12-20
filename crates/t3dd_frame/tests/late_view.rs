@@ -1,4 +1,4 @@
-//! A window late on its track joins its recent state (`docs/design/frame.md` §3.9): the two last
+//! A window late on its track joins its recent state (the frame loop spec, point 3.9): the two last
 //! states of each entity are kept for it, never one per step; creations, removals and the events
 //! of the channels all reach it, once, in their order; a stage that shows every step receives each
 //! of them; and the steps never wait for it.
@@ -655,6 +655,7 @@ fn only_a_late_window_has_records_published_again() {
         let (late, gaps) = records_published(delay, true);
         println!("records published in {delay} steps: {in_time} in time, {late} late");
         assert!(gaps > 0);
+        assert!(late > in_time, "the late window has its changes said again: {late}");
         // At most the changes since the window last read, at each step.
         assert!(late <= 24 * 25 / 2 + 24, "{late}");
     });
