@@ -7,17 +7,19 @@
 
 #[cfg(unix)]
 mod unix;
-#[cfg(all(windows, feature = "provider"))]
+#[cfg(windows)]
 mod windows;
 
 #[cfg(unix)]
-pub(crate) use unix::TreeHeld;
+pub use unix::TreeHeld;
 #[cfg(all(unix, feature = "runs"))]
 pub(crate) use unix::is_reaped_elsewhere;
 #[cfg(all(unix, feature = "provider"))]
 pub(crate) use unix::{Leader, LeaderEnd};
+#[cfg(windows)]
+pub use windows::TreeHeld;
 #[cfg(all(windows, feature = "provider"))]
-pub(crate) use windows::{Leader, LeaderEnd, TreeHeld};
+pub(crate) use windows::{Leader, LeaderEnd};
 
 #[cfg(feature = "provider")]
 use std::process::ChildStderr;

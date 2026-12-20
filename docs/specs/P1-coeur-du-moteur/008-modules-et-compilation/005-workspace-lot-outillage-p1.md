@@ -324,6 +324,73 @@ workspace, `bench-runner` garde ses variables `T3DD_BENCH_*` comme moyen de les 
 sont les mêmes réglages, mêmes noms de fond et mêmes défauts, lus par son `main` ; la série
 les reçoit du registre.
 
+**L'arrêt d'un essai au temps limite : le build a un groupe de processus à lui** (issue #9,
+2026-12-20). Cette règle remplace le choix d'avant, qui laissait le build dans le groupe de la
+série pour que Ctrl-C l'atteigne. Elle fait foi devant les anciennes précisions de l'arrêt
+d'un essai.
+
+- **Pourquoi.** Un processus dont le parent a fini passe au premier processus du système
+  (`launchd` sous macOS, `init` ou un « subreaper » sous Linux). La lecture par parent le
+  perdait : il n'était ni gelé ni arrêté. Son groupe de processus, lui, ne change pas.
+- **Sous Unix.** Le build est lancé à la tête d'un groupe à lui (`CommandExt::process_group(0)`),
+  par `t3dd_process_transport::TreeHeld::launch_held` (option `held`). `TreeHeld` est le seul
+  type de l'arbre sous Unix : l'arbre d'un appel du transport et celui d'un lancement ponctuel le
+  prennent aussi, avec le cas d'un chef ramassé par un autre (`ECHILD`). `bench_runner::ProcessList`
+  lit le groupe de chaque processus (colonne `pgid` de `ps`, champ 5 `pgrp` de `/proc/<pid>/stat`).
+  `tree_below` part de la racine et de tous les membres du groupe qu'elle mène, puis suit les
+  parents. Les gels confirmés de l'arrêt ne changent pas. À la fin, quand le build reçoit la fin,
+  le groupe entier la reçoit aussi : ce qu'aucune lecture n'a montré finit avec lui.
+- **Aucun autre programme visé.** Le numéro du groupe est celui du build. Il reste à lui tant que
+  le build n'est pas ramassé : l'outil attend sa fin sans le ramasser. Le groupe sort de la liste
+  des groupes tenus avant ce ramassage ; ensuite, aucun signal ne part vers lui. Un verrou
+  empoisonné par une panique ne lance plus rien et n'envoie plus aucun signal.
+- **Ctrl-C atteint toujours le build : la série le transmet.** Le terminal n'envoie plus Ctrl-C au
+  groupe du build. La série écoute `SIGINT`, `SIGTERM`, `SIGHUP` et `SIGQUIT` : chacun arrête
+  chaque groupe tenu, puis agit sur la série par son action par défaut. Un signal que le lanceur
+  de la série ignore (`nohup`) reste ignoré. `SIGTSTP` (Ctrl-Z) gèle le groupe ; la reprise de la
+  série le reprend. Un `SIGTERM` envoyé à la série seule arrête maintenant le build aussi.
+- **Sous Windows.** Le build est lancé dans un objet de tâche (`process-wrap`, déjà prise par
+  `t3dd_process_transport`) ; ses processus y entrent d'eux-mêmes. `TreeHeld` y est aussi le seul
+  type de l'arbre ; `src/job.rs` écrit une fois le lancement dans un objet. L'arrêt finit l'objet
+  après les tours de `taskkill`. La fermeture de l'objet finit ce qui y reste, donc aussi quand la
+  série s'arrête. **Cette partie est écrite sans essai sur la machine de mesure** (macOS) : elle
+  se compile pour Windows sans alerte (`cargo check --target x86_64-pc-windows-msvc`, option
+  `held`), aucun essai n'y a tourné.
+- **L'option `held`** de `t3dd_process_transport` est éteinte par défaut ; `xtask` la prend. Elle
+  ajoute `signal-hook` et `t3dd_unix_signal_disposition` sous Unix, `process-wrap` sous Windows,
+  toutes déjà dans l'espace de travail. Sans elle, rien ne change pour le transport.
+- **Sources, lues le 2026-12-20.** `setpgid(2)` de Linux : un enfant de `fork` hérite du groupe,
+  et `execve` le garde (https://man7.org/linux/man-pages/man2/setpgid.2.html) ; `kill(2)` de
+  Linux (https://man7.org/linux/man-pages/man2/kill.2.html) et de POSIX
+  (https://pubs.opengroup.org/onlinepubs/9799919799/functions/kill.html) : un numéro négatif vise
+  le groupe ; `proc_pid_stat(5)`, champ 5 `pgrp`
+  (https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html) ; les pages `setpgid(2)` et
+  `kill(2)` de macOS, lues sur la machine ; `CommandExt::process_group`
+  (https://doc.rust-lang.org/std/os/unix/process/trait.CommandExt.html) ; les objets de tâche
+  de Windows (https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects).
+- **Façons écartées.** Le groupe sans relais des signaux : Ctrl-C n'atteindrait plus le build.
+  Lire la liste sans lancer de programme (`sysinfo`) : une dépendance de plus pour
+  `bench_runner`, que chaque banc prend par son chemin.
+- **Limites.**
+  - Une série arrêtée de force (`SIGKILL`) laisse son build sous Unix.
+  - Un processus qui a quitté le groupe et dont le parent a fini n'est plus trouvé.
+  - Quand le système refuse l'attente sans ramasser, le build est ramassé d'abord : un signal
+    reçu ensuite n'atteint plus son groupe.
+  - Sous Windows, un processus créé par `Win32_Process.Create` n'entre pas dans l'objet ; un
+    programme laissé par un build fini est arrêté avec l'objet.
+  - **Le numéro repris reste une limite ouverte, réduite.** Les gels et la fin visent encore
+    chaque processus lu par son numéro. Entre la lecture qui confirme et le signal, un processus
+    confirmé dont le parent n'est pas gelé peut finir et voir son numéro redonné. Seul un
+    descripteur de processus fermerait cette fenêtre. La fin envoyée au groupe, elle, ne vise
+    jamais un autre programme : le numéro du groupe est tenu.
+  - **Les enfants repris par le système : corrigée** par ce groupe.
+- **Essais.** `a_process_whose_parent_ended_stays_in_the_tree_of_its_group` (`bench/shared`) ;
+  `a_build_past_its_limit_is_stopped_with_what_it_started` (`xtask`, avec un processus dont le
+  parent a fini, et le build hors du groupe de l'outil) ; dans `t3dd_process_transport` :
+  `the_end_of_a_tree_reaches_a_program_whose_parent_ended`, `a_tree_taken_back_gets_no_signal`,
+  `a_launcher_stopped_by_a_signal_ends_its_tree`,
+  `a_launcher_frozen_freezes_its_tree_and_resumed_resumes_it`. Chacun tombe sans sa correction.
+
 **Tests.** Les tests de `bench-runner` passent dans le workspace ; une série d'essai de bout
 en bout sur un workspace d'essai, avec un faux `cargo` qui enregistre ce qu'il reçoit
 (statut, fichiers, journal, commande reçue) : la méthode de comparaison de P0 (§13,
@@ -712,8 +779,9 @@ n'est inscrit dans `commandes.md`. Un refus rend le code général `unavailable`
 avec la raison dans `details.reason` (`machine_locked`, `compiler_running`, `tree_changed`,
 `result_exists`, `results_dir_seen_by_git`, `load_unreadable`). Un processus interrompu par
 un signal (Ctrl-C, arrêt) ne rend aucun statut de l'outil : c'est le système qui le pose
-(128 plus le numéro du signal, 130 pour Ctrl-C dans un shell) ; aucun gestionnaire de signal
-n'est posé, et le verrou par fichier est rendu par le système (§15.5). `measure.sh`
+(128 plus le numéro du signal, 130 pour Ctrl-C dans un shell). Dès son premier build mesuré, la série
+écoute ces signaux : elle arrête chaque groupe de build tenu, puis joue l'action par défaut du
+signal, qui la finit avec ce même statut (§15.5). Le verrou par fichier est rendu par le système. `measure.sh`
 choisissait 129, 130 et 143 lui-même : ces statuts partent avec lui.
 
 Ce qui ne peut pas être exposé : rien. Les points d'entrée de processus (`cargo xtask

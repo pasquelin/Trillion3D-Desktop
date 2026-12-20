@@ -5,17 +5,17 @@ use std::io;
 use std::process::{Child, Command, ExitStatus};
 
 /// A program launched; nothing holds what it starts on this system.
-pub struct HeldTree {
+pub struct TreeHeld {
     leader: Child,
 }
 
-impl HeldTree {
+impl TreeHeld {
     /// Launches `command`.
     ///
     /// # Errors
     ///
     /// The launch refused by the system.
-    pub fn launch(mut command: Command) -> io::Result<Self> {
+    pub fn launch_held(mut command: Command) -> io::Result<Self> {
         command.spawn().map(|leader| Self { leader })
     }
 

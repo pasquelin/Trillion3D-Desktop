@@ -2812,7 +2812,7 @@ impl ProcessList {
     /// The process `root`, every process of the group it leads, and every process they started, at
     /// any depth, each with its start: what to stop to stop a command with what it started. A
     /// process whose parent ended, given by the system to its first process, is no descendant of
-    /// `root` any more; launched in a group of its own (`t3dd_process_transport::HeldTree`),
+    /// `root` any more; launched in a group of its own (`t3dd_process_transport::TreeHeld`),
     /// `root` still counts it by that group. Empty when `root` is not listed.
     pub fn tree_below(&self, root: u32) -> BTreeSet<ProcessStart> {
         let tree = tree_below(&self.members, root);

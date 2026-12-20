@@ -20,7 +20,7 @@
 //! leader and with its owner, its end seen by one thread for every end.
 //!
 //! The option `held` adds a program launched once and waited for by its caller, its whole tree held
-//! (`HeldTree`): a timed build of the tooling.
+//! (`TreeHeld::launch_held`): a timed build of the tooling.
 //!
 //! Without an option, only the wait without reaping (`wait_for_end_unreaped`, under Unix) and the
 //! search of a program in the path (`programs_on_path`, `007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md`, point 11) are built, which
@@ -38,7 +38,11 @@ mod job;
 mod stream;
 #[cfg(feature = "provider")]
 mod transport;
-#[cfg(any(feature = "provider", all(unix, feature = "runs")))]
+#[cfg(any(
+    feature = "provider",
+    all(unix, feature = "runs"),
+    all(feature = "held", any(unix, windows))
+))]
 mod tree;
 #[cfg(any(unix, all(windows, feature = "provider")))]
 mod wait;
@@ -59,7 +63,7 @@ pub use bounds::{
 #[cfg(all(feature = "runs", any(unix, windows)))]
 pub use bounds::{RUN_DEADLINE_MOST, RUNS_IN_FLIGHT_LEAST, RUNS_IN_FLIGHT_MOST};
 #[cfg(feature = "held")]
-pub use held::{HeldTree, TreeEnder};
+pub use held::{TreeEnder, TreeHeld};
 pub use path_search::programs_on_path;
 #[cfg(all(feature = "runs", any(unix, windows)))]
 pub use runs::{

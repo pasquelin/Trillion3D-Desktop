@@ -1,30 +1,44 @@
 //! The tree of a call under Windows: the child created suspended, put in a job object that
 //! permits no breakaway and kills all its processes when its last handle closes, then resumed
-//! (`process-wrap`); its descendants enter the job by themselves.
+//! (`process-wrap`); its descendants enter the job by themselves. Under the option `held`, the
+//! same tree launched once for a caller that waits for its leader.
 
 use std::io;
 use std::process::{Command, ExitStatus};
 
 use process_wrap::std::{ChildWrapper, JobObjectChild, JobObjectHandle};
 
+#[cfg(feature = "provider")]
 use super::Launched;
 use crate::job::{TREE_STOPPED_EXIT_CODE, launched_in_a_job};
 
 /// What the waiting thread waits for: the wrapped child itself, given back with its end.
+#[cfg(feature = "provider")]
 pub(crate) type Leader = Box<JobObjectChild>;
 
 /// What the waiting thread gives back at the end of the leader: the wrapped child, and the status
 /// of the leader.
+#[cfg(feature = "provider")]
 pub(crate) type LeaderEnd = (Box<JobObjectChild>, io::Result<ExitStatus>);
 
 /// A tree in flight: a copy of the handle of its job, kept by the thread of the transport.
 /// Holding it keeps the job open: it is given back at the reaping. Its destruction terminates
 /// the job, so that a thread that falls leaves no process of its tree.
-pub(crate) struct TreeHeld {
+///
+/// Launched by [`TreeHeld::launch_held`] (option `held`), it holds its leader too, which its
+/// caller waits for; the console still reaches the whole job.
+pub struct TreeHeld {
     /// The copy of the handle of the job; `None` once given back.
     job: Option<JobObjectHandle>,
+    /// The leader of a tree launched held, waited for by its caller; none for a call, whose
+    /// leader the waiting thread holds.
+    #[cfg(feature = "held")]
+    leader: Option<Box<JobObjectChild>>,
+    /// The number of the leader, which Windows gives no other process while its handle is held.
+    #[cfg(feature = "held")]
+    id: u32,
     /// The steps of the tree, in their order, for the tests.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "provider"))]
     pub(crate) probe: Option<std::sync::Arc<crate::tests::probe::Probe>>,
 }
 
@@ -35,11 +49,16 @@ impl TreeHeld {
     ///
     /// The launch refused by the system (the program missing), a child that is not held by its
     /// job, or a child without its pipe: killed then.
+    #[cfg(feature = "provider")]
     pub(crate) fn launch(command: Command) -> io::Result<Launched> {
         let mut leader = launched_in_a_job(command)?;
         let stderr = leader.stderr().take();
         let tree = Self {
             job: Some(leader.job_handle().clone()),
+            #[cfg(feature = "held")]
+            leader: None,
+            #[cfg(feature = "held")]
+            id: leader.id(),
             #[cfg(test)]
             probe: None,
         };
@@ -57,10 +76,56 @@ impl TreeHeld {
         })
     }
 
+    /// Launches `command` in a job of its own, its streams as `command` says, for a caller that
+    /// waits for its leader.
+    ///
+    /// # Errors
+    ///
+    /// The launch refused by the system, or a child its job does not hold, ended then.
+    #[cfg(feature = "held")]
+    pub fn launch_held(command: Command) -> io::Result<Self> {
+        let leader = launched_in_a_job(command)?;
+        Ok(Self {
+            job: Some(leader.job_handle().clone()),
+            id: leader.id(),
+            leader: Some(leader),
+            #[cfg(all(test, feature = "provider"))]
+            probe: None,
+        })
+    }
+
+    /// The number of the leader.
+    #[cfg(feature = "held")]
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// What ends the whole job from another thread.
+    #[cfg(feature = "held")]
+    pub fn ender(&self) -> crate::TreeEnder {
+        crate::TreeEnder::of(self.job.clone())
+    }
+
+    /// Waits for the end of the leader alone, on its handle, never for the whole job: its number
+    /// stays its own while the handle is held.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of the system to wait, or the tree of a call, whose leader is not here.
+    #[cfg(feature = "held")]
+    pub fn take_back(&mut self) -> io::Result<ExitStatus> {
+        match &mut self.leader {
+            Some(leader) => leader.inner_mut().wait(),
+            None => Err(io::Error::other(
+                "the leader of this tree is held elsewhere",
+            )),
+        }
+    }
+
     /// Terminates every process of the job, while its handle is kept.
     pub(crate) fn last_signal(&self) {
         if let Some(job) = &self.job {
-            #[cfg(test)]
+            #[cfg(all(test, feature = "provider"))]
             if let Some(probe) = &self.probe {
                 probe.step(crate::tests::probe::TreeStep::Signalled);
             }
@@ -76,6 +141,7 @@ impl TreeHeld {
     /// # Errors
     ///
     /// The refusal of the system to wait for the leader.
+    #[cfg(feature = "provider")]
     pub(crate) fn reap(&mut self, end: LeaderEnd) -> io::Result<ExitStatus> {
         let (child, status) = end;
         drop(child);
@@ -89,12 +155,14 @@ impl TreeHeld {
     /// # Errors
     ///
     /// `reason`, always: no status was read.
+    #[cfg(feature = "provider")]
     pub(crate) fn reap_lost(&mut self, reason: io::Error) -> io::Result<ExitStatus> {
         self.give_job_back();
         Err(reason)
     }
 
     /// Gives the copy of the handle of the job back, once.
+    #[cfg(feature = "provider")]
     fn give_job_back(&mut self) {
         if self.job.take().is_some() {
             #[cfg(test)]

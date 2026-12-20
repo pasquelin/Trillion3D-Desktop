@@ -1,9 +1,9 @@
 //! The tree of a call or of a one-shot launch under Unix: the child in a group of its own,
 //! numbered by the child (`process_group(0)`), its signals sent to the group only while the leader
-//! is not reaped.
+//! is not reaped. Under the option `held`, the same tree launched once for a caller that waits for
+//! it, the signals that stop this process relayed to its group (`crate::held`).
 
 use std::io;
-use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus};
 
 use rustix::process::{Pid, Signal, kill_process_group};
@@ -21,12 +21,19 @@ pub(crate) type LeaderEnd = io::Result<()>;
 
 /// A tree in flight: its leader, not reaped while the group is signalled. Its destruction sends
 /// the last signal and reaps, so that a thread that falls leaves no process of its tree.
-pub(crate) struct TreeHeld {
+///
+/// Launched by [`TreeHeld::launch_held`] (option `held`), its group also ends, then freezes and
+/// resumes, with this process when a signal of the terminal or of the system stops it.
+pub struct TreeHeld {
     /// The leader; its number is the number of the group.
     leader: Child,
     /// Whether the leader is still this tree's: once reaped, by it or by another, the group is
     /// forgotten.
     state: LeaderState,
+    /// Whether the signals that stop this process reach the group: its number is listed by
+    /// `crate::held` until the leader is reaped.
+    #[cfg(feature = "held")]
+    relayed: bool,
     /// The steps of the tree, in their order, for the tests of the transport.
     #[cfg(all(test, feature = "provider"))]
     pub(crate) probe: Option<std::sync::Arc<crate::tests::probe::Probe>>,
@@ -50,14 +57,72 @@ impl TreeHeld {
     /// # Errors
     ///
     /// The launch refused by the system (the program missing, a folder that is not one).
+    #[cfg(any(feature = "provider", feature = "runs"))]
     pub(crate) fn launch_alone(mut command: Command) -> io::Result<Self> {
-        let leader = command.process_group(0).spawn()?;
-        Ok(Self {
+        use std::os::unix::process::CommandExt as _;
+        Ok(Self::of_leader(command.process_group(0).spawn()?))
+    }
+
+    /// The tree led by `leader`, just launched in a group of its own.
+    fn of_leader(leader: Child) -> Self {
+        Self {
             leader,
             state: LeaderState::Held,
+            #[cfg(feature = "held")]
+            relayed: false,
             #[cfg(all(test, feature = "provider"))]
             probe: None,
-        })
+        }
+    }
+
+    /// Launches `command` in a group of its own, its streams as `command` says, for a caller that
+    /// waits for it: the signals that stop this process (`SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT`)
+    /// end the group first, `SIGTSTP` freezes it and the resumption resumes it, until the leader is
+    /// taken back.
+    ///
+    /// # Errors
+    ///
+    /// The launch refused by the system, or the signals of this process not listened to: nothing
+    /// runs whose tree could outlive a stop of this process.
+    #[cfg(feature = "held")]
+    pub fn launch_held(command: Command) -> io::Result<Self> {
+        let mut tree = Self::of_leader(crate::held::spawn_relayed(command)?);
+        tree.relayed = true;
+        Ok(tree)
+    }
+
+    /// The number of the leader, which is the number of its group.
+    #[cfg(feature = "held")]
+    pub fn id(&self) -> u32 {
+        self.leader.id()
+    }
+
+    /// What ends the whole group from another thread, while its leader is not taken back.
+    #[cfg(feature = "held")]
+    pub fn ender(&self) -> crate::TreeEnder {
+        crate::TreeEnder::of(self.leader())
+    }
+
+    /// Waits for the end of the leader without taking it back ([`crate::wait_for_end_unreaped`]):
+    /// its number, and its group's, stay its own.
+    ///
+    /// # Errors
+    ///
+    /// The error of the system when it refuses to wait so.
+    #[cfg(feature = "held")]
+    pub fn wait_unreaped(&self, stopped_look: std::time::Duration) -> io::Result<()> {
+        crate::wait_for_end_unreaped(&self.leader, stopped_look)
+    }
+
+    /// Takes the leader back, waiting for its end: its group is held no longer, and what the
+    /// leader left running in it goes on.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of the system to wait, or a leader reaped by another (`ECHILD`).
+    #[cfg(feature = "held")]
+    pub fn take_back(&mut self) -> io::Result<ExitStatus> {
+        self.reap(Ok(()))
     }
 
     /// Launches `command` in a group of its own, its error stream in a pipe.
@@ -141,6 +206,8 @@ impl TreeHeld {
                 }));
             }
             LeaderState::Held => {
+                // Before the reaping, which frees the number of the group.
+                self.let_go();
                 let status = self.leader.wait().inspect_err(|error| {
                     if is_reaped_elsewhere(error) {
                         self.state = LeaderState::ReapedElsewhere;
@@ -178,6 +245,15 @@ impl TreeHeld {
         }
     }
 
+    /// Lists the group no longer among those the signals of this process reach: done before the
+    /// leader is reaped, after which its number may be another's.
+    fn let_go(&mut self) {
+        #[cfg(feature = "held")]
+        if std::mem::take(&mut self.relayed) {
+            crate::held::let_go(self.leader());
+        }
+    }
+
     /// Whether the leader is still this tree's: not reaped, by it or by another.
     fn held(&self) -> bool {
         matches!(self.state, LeaderState::Held)
@@ -194,6 +270,7 @@ impl TreeHeld {
     #[cfg(feature = "runs")]
     pub(crate) fn reap_unread(&mut self, error: io::Error) -> io::Result<ExitStatus> {
         if is_reaped_elsewhere(&error) {
+            self.let_go();
             self.state = LeaderState::ReapedElsewhere;
             return Err(error);
         }

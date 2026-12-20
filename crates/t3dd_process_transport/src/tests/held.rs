@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 
 use super::{Outcome, STATE_LOOK, TrialDir, wait_until};
-use crate::HeldTree;
+use crate::TreeHeld;
 
 /// Fixed (test): the variable that makes the test binary the launcher of a tree, and names its
 /// folder.
@@ -69,7 +69,7 @@ impl Drop for Orphan {
 #[test]
 fn the_end_of_a_tree_reaches_a_program_whose_parent_ended() -> Outcome {
     let folder = TrialDir::made()?;
-    let mut tree = HeldTree::launch(stand_in(&folder.0))?;
+    let mut tree = TreeHeld::launch_held(stand_in(&folder.0))?;
     let orphan = Orphan::said_in(&folder.0)?;
     assert!(orphan.runs());
     assert!(tree.ender().end_all());
@@ -85,7 +85,7 @@ fn the_end_of_a_tree_reaches_a_program_whose_parent_ended() -> Outcome {
 #[test]
 fn a_tree_taken_back_gets_no_signal() -> Outcome {
     let folder = TrialDir::made()?;
-    let mut tree = HeldTree::launch(stand_in(&folder.0))?;
+    let mut tree = TreeHeld::launch_held(stand_in(&folder.0))?;
     let ender = tree.ender();
     let orphan = Orphan::said_in(&folder.0)?;
     let leader = i32::try_from(tree.id()).ok().and_then(Pid::from_raw);
@@ -158,7 +158,7 @@ fn launched_as_launcher() -> Outcome<bool> {
     let Some(folder) = std::env::var_os(LAUNCHER_FOLDER) else {
         return Ok(false);
     };
-    let mut tree = HeldTree::launch(stand_in(Path::new(&folder)))?;
+    let mut tree = TreeHeld::launch_held(stand_in(Path::new(&folder)))?;
     tree.wait_unreaped(STATE_LOOK)?;
     tree.take_back()?;
     Ok(true)

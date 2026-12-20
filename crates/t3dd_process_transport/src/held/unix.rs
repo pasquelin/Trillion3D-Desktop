@@ -2,9 +2,8 @@
 
 use std::io;
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, ExitStatus};
+use std::process::{Child, Command};
 use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
 
 use rustix::process::{Pid, Signal, kill_process_group};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP};
@@ -97,95 +96,41 @@ fn pass_on(signal: i32) {
     }
 }
 
-/// A program launched as the leader of a group of its own, and that group. Its destruction, before
-/// it is taken back, ends the whole group and takes the leader back.
-pub struct HeldTree {
-    leader: Child,
-    taken_back: bool,
+/// Launches `command` as the leader of a group of its own, listed among the groups held: under the
+/// lock from before the launch, so that a signal that comes meanwhile waits, then finds the group.
+///
+/// # Errors
+///
+/// The launch refused by the system, or the signals of the launcher not listened to.
+pub(crate) fn spawn_relayed(mut command: Command) -> io::Result<Child> {
+    let mut held = held().ok_or_else(|| {
+        io::Error::other("the groups held were left by a panic: no tree is launched")
+    })?;
+    held.listen()?;
+    let leader = command.process_group(0).spawn()?;
+    held.groups.push(Pid::from_child(&leader));
+    Ok(leader)
 }
 
-impl HeldTree {
-    /// Launches `command` as the leader of a group of its own.
-    ///
-    /// # Errors
-    ///
-    /// The launch refused by the system, or the signals of the launcher not listened to: nothing
-    /// runs whose tree could outlive a stop of the launcher.
-    pub fn launch(mut command: Command) -> io::Result<Self> {
-        // Under the lock from before the launch: a signal that comes meanwhile waits, then finds
-        // the group.
-        let mut held = held().ok_or_else(|| {
-            io::Error::other("the groups held were left by a panic: no tree is launched")
-        })?;
-        held.listen()?;
-        let leader = command.process_group(0).spawn()?;
-        held.groups.push(Pid::from_child(&leader));
-        Ok(Self {
-            leader,
-            taken_back: false,
-        })
-    }
-
-    /// The number of the leader, which is the number of its group.
-    pub fn id(&self) -> u32 {
-        self.leader.id()
-    }
-
-    /// What ends the whole group from another thread.
-    pub fn ender(&self) -> TreeEnder {
-        TreeEnder {
-            group: Pid::from_child(&self.leader),
-        }
-    }
-
-    /// Waits for the end of the leader without taking it back ([`crate::wait_for_end_unreaped`]):
-    /// its number, and its group's, stay its own.
-    ///
-    /// # Errors
-    ///
-    /// The error of the system when it refuses to wait so.
-    pub fn wait_unreaped(&self, stopped_look: Duration) -> io::Result<()> {
-        crate::wait_for_end_unreaped(&self.leader, stopped_look)
-    }
-
-    /// Takes the leader back, waiting for its end: its group is held no longer, and what the
-    /// leader left running in it goes on.
-    ///
-    /// # Errors
-    ///
-    /// The refusal of the system to wait.
-    pub fn take_back(&mut self) -> io::Result<ExitStatus> {
-        self.forget_group();
-        self.leader.wait()
-    }
-
-    /// Holds the group no longer: no signal goes to its number any more.
-    fn forget_group(&mut self) {
-        self.taken_back = true;
-        let group = Pid::from_child(&self.leader);
-        if let Some(mut held) = held() {
-            held.groups.retain(|held| *held != group);
-        }
+/// Lists `group` no longer among the groups held: no signal goes to its number any more.
+pub(crate) fn let_go(group: Pid) {
+    if let Some(mut held) = held() {
+        held.groups.retain(|listed| *listed != group);
     }
 }
 
-impl Drop for HeldTree {
-    fn drop(&mut self) {
-        if !self.taken_back {
-            let _ended = self.ender().end_all();
-            // A destruction has no one to tell of a refusal to wait.
-            let _status = self.take_back();
-        }
-    }
-}
-
-/// Ends the whole group of a [`HeldTree`].
+/// Ends the whole group of a [`crate::TreeHeld`] launched held.
 #[derive(Clone, Copy, Debug)]
 pub struct TreeEnder {
     group: Pid,
 }
 
 impl TreeEnder {
+    /// What ends the group `group`.
+    pub(crate) fn of(group: Pid) -> Self {
+        Self { group }
+    }
+
     /// Ends every process of the group at once, those whose parent ended included, while its
     /// leader is not taken back; nothing after. Whether the end was sent to the group.
     pub fn end_all(&self) -> bool {

@@ -21,9 +21,13 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(any(unix, windows))]
+pub use crate::tree::TreeHeld;
 #[cfg(not(any(unix, windows)))]
-pub use other::{HeldTree, TreeEnder};
+pub use other::{TreeEnder, TreeHeld};
 #[cfg(unix)]
-pub use unix::{HeldTree, TreeEnder};
+pub use unix::TreeEnder;
+#[cfg(unix)]
+pub(crate) use unix::{let_go, spawn_relayed};
 #[cfg(windows)]
-pub use windows::{HeldTree, TreeEnder};
+pub use windows::TreeEnder;

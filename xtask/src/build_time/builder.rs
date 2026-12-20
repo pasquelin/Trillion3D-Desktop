@@ -27,7 +27,7 @@ use bench_runner::{ProcessList, ProcessStart};
 #[cfg(unix)]
 use rustix::process::Signal;
 use serde_json::Value;
-use t3dd_process_transport::HeldTree;
+use t3dd_process_transport::TreeHeld;
 
 /// The option of Cargo that names the target directory: the measure sets it, and refuses it
 /// among the arguments of the measured build.
@@ -231,7 +231,7 @@ impl Builder<'_> {
     /// Runs `command` to its end, its error stream sent to the log of `step`, and returns
     /// how long it ran, with that log. With a `limit`, a command that runs longer is stopped, with what it
     /// started, and gives no figure. The command runs in a tree of its own
-    /// (`t3dd_process_transport::HeldTree`), ended whole when a signal stops the tool.
+    /// (`t3dd_process_transport::TreeHeld`), ended whole when a signal stops the tool.
     ///
     /// The clock is read right before the command starts and right after it ends. The
     /// tool sleeps in between: it reads nothing from the command while it runs, and the
@@ -243,7 +243,7 @@ impl Builder<'_> {
         let mut told = Command::new(command.get_program());
         told.args(command.get_args());
         let start = Instant::now();
-        let child = HeldTree::launch(command);
+        let child = TreeHeld::launch_held(command);
         let tries = Tries {
             attempts: self.options.stop_reads,
             pause: self.options.stop_read_pause,
@@ -481,7 +481,7 @@ type SendSignal<'a> = &'a mut dyn FnMut(Signal, &[u32]) -> BTreeSet<u32>;
 
 /// Stops the process `id` and every process it started, at any depth (the compilers Cargo
 /// runs), one whose parent ended included: it stays in the group of processes the build leads
-/// (`t3dd_process_transport::HeldTree`), by which the list of processes still gives it to the tree
+/// (`t3dd_process_transport::TreeHeld`), by which the list of processes still gives it to the tree
 /// (`bench_runner::ProcessList::tree_below`). The process `id` is frozen at once, before anything
 /// is read, so that it starts nothing more while the list is read; each process read is frozen in
 /// turn, and the tree read again until it holds no new one (a frozen process starts no other),
@@ -760,7 +760,7 @@ fn stop(
 /// whether it was stopped, and when it ended, read before the watch of the limit is joined.
 ///
 /// Under Unix, the end of the build is waited for without taking it back by the one wait of the
-/// repository (`t3dd_process_transport::HeldTree::wait_unreaped`), which on macOS, where the system
+/// repository (`t3dd_process_transport::TreeHeld::wait_unreaped`), which on macOS, where the system
 /// answers for a frozen child too, looks again after `frozen_poll` (`dev.build_time.frozen_poll_ms`)
 /// while the stop holds the build frozen; then the thread that stops it is told, it is joined, and
 /// only then is the build taken back: its number, and that of its group, are its own during the
@@ -768,7 +768,7 @@ fn stop(
 /// system cannot wait so, the build is taken back first, as on Windows, where the tool holds the
 /// build open and its number is its own anyway.
 fn wait_within(
-    mut build: HeldTree,
+    mut build: TreeHeld,
     limit: Option<Duration>,
     tries: Tries,
     rounds: NonZeroU32,
