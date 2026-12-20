@@ -53,7 +53,7 @@ pub const ADMITTED_SCRIPTS: &[&str] = &["tools/check.sh"];
 
 /// The extensions of the C and C++ files, refused anywhere in the repository, in any case
 /// (docs/regles/04-stack-imposee.md, "Langage"): sources, headers and the bodies a header takes
-/// in, the units of a module of C++, and the dialects of C++ for the cards.
+/// in, the units of a module of C++, and the dialects of C++ for the cards (DEC-368).
 // One group a line, each after its comment, as below.
 #[rustfmt::skip]
 pub const C_EXTENSIONS: &[&str] = &[

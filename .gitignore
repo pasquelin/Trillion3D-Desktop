@@ -33,6 +33,13 @@
 /.claude/bugs-a-corriger/
 /.claude/scheduled_tasks.json
 /.claude/scheduled_tasks.lock
+/.claude/routines/.state/
+/.claude/checkpoints/
+/.claude/mailbox/
+/.claude/agent-registry.json
+/.claude/agent-memory-local
+/.claude/first-run
+/.claude/assistant-daemon-state.json
 
 # Fichier provisoire d'un générateur de l'outil (xtask), renommé à la fin de son écriture
 *.md.t3dd-new
