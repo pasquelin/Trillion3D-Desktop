@@ -510,6 +510,8 @@ fn the_waits_of_a_close_share_one_limit() {
     assert_eq!(failed.savings, Some(began + secs(22)));
     assert_eq!(failed.files, began + secs(29));
     assert_eq!(failed.journal, began + secs(30));
+    // The graphics card never past the limit, the journal still able to say it.
+    assert!(failed.files < failed.graphics && failed.graphics < failed.journal);
     assert_eq!(at(secs(10), false), failed, "what the window waited counts");
     let unwaited = at(secs(3), true);
     assert_eq!(unwaited.savings, None);

@@ -27,8 +27,8 @@
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use core::time::Duration;
-use std::sync::Arc;
 use std::sync::mpsc::SyncSender;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use objc2::rc::Retained;
@@ -535,6 +535,7 @@ fn open_on_system(
             close_wait: options.close_wait,
             stop_origin: Instant::now(),
             stop_noted: AtomicU64::new(0),
+            close_by: OnceLock::new(),
             close_step: options.close_step,
             watch,
             heap_home,
@@ -595,6 +596,9 @@ pub struct BridgeDevice {
     /// The instant of the stop (`note_stop`): the nanoseconds since `stop_origin`, plus one; 0
     /// for none. The first note wins.
     stop_noted: AtomicU64,
+    /// The instant its destruction waits until at the latest (`close_by`), under `close_wait`. The
+    /// first one given wins.
+    close_by: OnceLock<Instant>,
     /// The sleep of its destruction between two reads of the notifications in flight.
     close_step: Duration,
     /// What it holds of its watcher, for its destruction.
@@ -914,6 +918,23 @@ impl BridgeDevice {
             Ordering::Relaxed,
             Ordering::Relaxed,
         );
+    }
+
+    /// The destruction waits until `until` at the latest, and never longer than `close_wait` allows:
+    /// the limit of a close that holds more than this device. Once: the first limit wins. From any
+    /// thread, without an allocation.
+    pub fn close_by(&self, until: Instant) {
+        // Refused, a limit is already given: it stays.
+        let _ = self.close_by.set(until);
+    }
+
+    /// Until when the destruction waits: `close_wait` from its start, or the limit given if it
+    /// comes first; none past what the clock counts.
+    fn close_deadline(&self) -> Option<Instant> {
+        // By `checked_add`, as `Watcher::wait` computes its own: past what the clock counts, the
+        // wait has no end, never a panic.
+        let own = self.close_start().checked_add(self.close_wait);
+        own.into_iter().chain(self.close_by.get().copied()).min()
     }
 
     /// The instant the destruction counts `close_wait` from: the stop noted, else now.
@@ -1322,9 +1343,7 @@ impl Drop for BridgeDevice {
         self.pools.close();
         #[cfg(test)]
         self.pools.wait_begins();
-        // By `checked_add`, as `Watcher::wait` computes its own: past what the clock counts, the
-        // wait has no end, never a panic.
-        let deadline = self.close_start().checked_add(self.close_wait);
+        let deadline = self.close_deadline();
         let done = self.wait_all_done(deadline)
             && self.close_steps_done(deadline, |deadline| {
                 self.watch
@@ -4189,6 +4208,15 @@ pub(crate) mod tests {
             noted_twice <= step + SLACK,
             "a second note does not push the deadline: {noted_twice:?}"
         );
+        let (limited, kept) = close_held(&|device| {
+            device.close_by(Instant::now());
+            device.close_by(Instant::now() + CLOSE_WAIT);
+        });
+        assert!(
+            limited <= step + SLACK,
+            "the limit of the close, the first one given: {limited:?}"
+        );
+        assert!(kept > 0, "what the GPU still reads is kept and counted");
         let (unnoted, _) = close_held(&|_| {});
         // The wait of an event counts whole milliseconds: it may end within one of its bound.
         let whole = Duration::from_millis(1);

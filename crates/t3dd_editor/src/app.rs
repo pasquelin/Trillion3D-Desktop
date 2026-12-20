@@ -11980,7 +11980,7 @@ impl App {
         );
         // Every window closed by its own end: its thread ends, its surface with it, and what it
         // holds on the device is let go, before the device ends.
-        running.gpu.closes_by(limits.journal);
+        running.gpu.closes_by(limits.graphics);
         let panes = running
             .settings_pane
             .take()

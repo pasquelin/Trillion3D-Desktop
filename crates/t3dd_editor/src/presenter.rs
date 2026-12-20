@@ -736,8 +736,10 @@ impl Gpu {
         self.changed_most = usize::try_from(most).unwrap_or(usize::MAX);
     }
 
-    /// The editor closes: the threads of presentation are waited for until `until` at the latest.
+    /// The editor closes: the threads of presentation, then the end of the device, are waited for
+    /// until `until` at the latest.
     pub(crate) fn closes_by(&mut self, until: Instant) {
+        self.device.close_by(until);
         self.end_by = Some(until);
     }
 

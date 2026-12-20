@@ -313,7 +313,8 @@ measure and are never saved.
   layout, your shortcuts, the projects opened, the stop of the engine. It follows
   `engine.stop.user_files_budget_ms` and `editor.engine_host.stop_margin_ms` by itself; if you write
   it lower than they need, the log says so. Close without waiting waits for that part alone. A
-  graphics card that answers no more does not hold the close either: the journal says it.
+  graphics card that answers no more never holds the close past the same limit: the journal says
+  it. `editor.present.close_wait_ms` can only make that wait shorter.
   The file of the scene holds all of what it held, or all of the new scene. A change made
   after the last saving asked is never dropped: the editor asks about it instead.
 - **Rescue copy**: when the display of the main window fails, the editor must close. If the scene
