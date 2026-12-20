@@ -44,7 +44,8 @@ pub use consumer::{
 };
 pub(crate) use consumer::{FeedEntry, NotTaken, Package, Taking};
 pub(crate) use join_room::{
-    PublicationRoom, RoomPool, fit_from, give_room_back, hold_in, trim_pool,
+    PublicationRoom, RoomPool, fit_from, give_room_back, hold_in, lend_pool, take_back_pool,
+    trim_pool,
 };
 #[cfg(test)]
 pub(crate) use lanes::LaneReserve;

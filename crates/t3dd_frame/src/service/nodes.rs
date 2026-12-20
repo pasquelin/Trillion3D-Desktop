@@ -547,10 +547,10 @@ fn trim_world(world: &mut World) -> u64 {
 /// makes is made here, off the steps; those the slots give up are left in `gone`, those of the
 /// reserve wait in it (`PublishReserves::take_gone`). `after_peak`: the reserve comes down to what
 /// the window of the conductor saw, even with no slot free. None lent otherwise — memory never
-/// returns to the system here. The room of the joins lent with the slots,
-/// `room`, gives back what it holds past the same share (`JoinRoom::trim`), its vectors given up
-/// left in `gone` too. The bytes given back, by the slots, the room of the joins and the reserve,
-/// and made.
+/// returns to the system here. The room of the joins lent with the slots, `room`, takes what the
+/// vectors of the slots hold past their own (`FrameSlot::give_room_to`), then gives back what it
+/// holds past the same share (`JoinRoom::trim`), its vectors given up left in `gone` too. The
+/// bytes given back, by the slots, the room of the joins and the reserve, and made.
 fn trim_slots(
     world: &World,
     (slots, room): (&mut [FrameSlot], &mut JoinRoom),
@@ -558,8 +558,8 @@ fn trim_slots(
     feed: Option<&PublishFeed>,
 ) -> TrimBytes {
     let keep = trim_keep_permille(world);
-    let joins = u64::try_from(room.trim(keep, reserves, gone)).unwrap_or(u64::MAX);
     if slots.is_empty() && !after_peak {
+        let joins = u64::try_from(room.trim(keep, gone)).unwrap_or(u64::MAX);
         return TrimBytes {
             freed: joins,
             made: 0,
@@ -574,6 +574,13 @@ fn trim_slots(
         given.saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX))
     });
     let mut bytes = reserves.trim(kept, (keep, after_peak), slots, feed);
+    // The slots trimmed, their lanes brought to the reserve: what their vectors hold past their
+    // own goes to the room of the joins, which then gives back what passes the share kept.
+    let make = keep < t3dd_base::PERMILLE_U32;
+    for slot in slots.iter_mut() {
+        slot.give_room_to(room, make);
+    }
+    let joins = u64::try_from(room.trim(keep, gone)).unwrap_or(u64::MAX);
     bytes.freed = bytes.freed.saturating_add(given).saturating_add(joins);
     bytes
 }

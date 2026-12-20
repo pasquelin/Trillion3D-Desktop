@@ -10,7 +10,7 @@ use core::any::Any;
 use t3dd_alloc::MemoryAccount;
 
 use super::channel::{ChannelFamilies, KeptLane, PublishChannel, SlotChannels};
-use super::join_room::{ChannelRoom, PublicationRoom, hold_in};
+use super::join_room::{ChannelRoom, ChannelRoomOf, PublicationRoom, hold_in};
 use super::lanes::{GoneLanes, KeptLanes, LaneReserve, TrimBytes, WindowBytes};
 use crate::ring::FrameSlot;
 
@@ -107,19 +107,9 @@ pub(crate) trait ChannelReserve: Any + Send {
         &self,
         kept: &KeptLane,
         steps: usize,
-        rooms: &mut Vec<Option<Box<dyn Any + Send>>>,
+        rooms: &mut Vec<Option<Box<dyn ChannelRoomOf>>>,
         at: (usize, u64),
     );
-
-    /// Gives back what the room of the joins of the channel, `room`, a `ChannelRoom` of its type,
-    /// holds past `keep_permille` thousandths of its vectors (`ChannelRoom::trim`), those given up
-    /// left in `gone`; the bytes given back. On the worker of the lot of service that trims.
-    fn trim_join_room(
-        &self,
-        room: &mut (dyn Any + Send),
-        keep_permille: u32,
-        gone: &mut GoneLanes,
-    ) -> usize;
 
     /// The end of a step that wrote the channel in `kept`: the marks raised, the lanes made for
     /// `spare_steps` steps and the families of the slots that miss them. Whether the room or the
@@ -191,7 +181,7 @@ impl<T: Copy + Send + 'static> ChannelReserve for ChannelReserves<T> {
         &self,
         kept: &KeptLane,
         steps: usize,
-        rooms: &mut Vec<Option<Box<dyn Any + Send>>>,
+        rooms: &mut Vec<Option<Box<dyn ChannelRoomOf>>>,
         (rank, round): (usize, u64),
     ) {
         let Some(families) = kept.families::<T>() else {
@@ -208,9 +198,8 @@ impl<T: Copy + Send + 'static> ChannelReserve for ChannelReserves<T> {
         let Some(place) = rooms.get_mut(rank) else {
             return;
         };
-        let room: &mut dyn Any =
-            &mut **place.get_or_insert_with(|| Box::new(ChannelRoom::<T>::default()));
-        if let Some(room) = room.downcast_mut::<ChannelRoom<T>>() {
+        let room = place.get_or_insert_with(|| Box::new(ChannelRoom::<T>::default()));
+        if let Some(room) = room.as_any_mut().downcast_mut::<ChannelRoom<T>>() {
             if let Some(total) = head {
                 hold_in(&mut room.head, total, 1, round);
             }
@@ -218,17 +207,6 @@ impl<T: Copy + Send + 'static> ChannelReserve for ChannelReserves<T> {
                 hold_in(&mut room.blocks, total, 1, round);
             }
         }
-    }
-
-    fn trim_join_room(
-        &self,
-        room: &mut (dyn Any + Send),
-        keep_permille: u32,
-        gone: &mut GoneLanes,
-    ) -> usize {
-        let room: &mut dyn Any = room;
-        room.downcast_mut::<ChannelRoom<T>>()
-            .map_or(0, |room| room.trim(keep_permille, gone))
     }
 
     fn end_step(&mut self, kept: &mut KeptLane, spare_steps: usize) -> bool {
@@ -425,25 +403,6 @@ impl ChannelsReserve {
             reserve.hold_join_room(kept, steps, &mut room.channels, (rank, room.round));
         }
         hold_in(&mut room.ends, total.next_power_of_two(), short, room.round);
-    }
-
-    /// Gives back what the room of the joins of each channel, by rank among `rooms`, holds past
-    /// `keep_permille` thousandths of its vectors (`ChannelReserve::trim_join_room`), those given
-    /// up left in `gone`; the bytes given back. On the worker of the lot of service that trims.
-    pub(crate) fn trim_join_room(
-        &self,
-        rooms: &mut [Option<Box<dyn Any + Send>>],
-        keep_permille: u32,
-        gone: &mut GoneLanes,
-    ) -> usize {
-        let mut given = 0_usize;
-        for (rank, room) in rooms.iter_mut().enumerate() {
-            if let (Some(room), Some(Some(reserve))) = (room.as_mut(), self.channels.get(rank)) {
-                given =
-                    given.saturating_add(reserve.trim_join_room(&mut **room, keep_permille, gone));
-            }
-        }
-        given
     }
 
     /// The reserves of `channel`, made the first time a step writes it; `None` for a channel of

@@ -57,7 +57,7 @@ use t3dd_tasks::{
 
 use super::channel_out::ChannelRounds;
 use super::channel_reserve::ChannelsReserve;
-use super::join_room::{PublicationRoom, hold_in, trim_pool};
+use super::join_room::{PublicationRoom, hold_in};
 use super::lanes::{
     GoneLanes, KeptLanes, LaneReserve, Reserved, SlotPublication, TrimBytes, WindowBytes,
 };
@@ -380,25 +380,6 @@ impl PublishReserves {
         }
         self.channels
             .hold_join_room(publication.channels_mut(), steps, room);
-    }
-
-    /// Gives back what `room` holds past `keep_permille` thousandths of its vectors, pool by pool
-    /// (`trim_pool`), those of each channel by its reserve, which knows their type
-    /// (`ChannelsReserve::trim_join_room`). On the worker of the lot of service that trims
-    /// (`JoinRoom::trim`): the vectors given up wait in `gone`. The bytes given back.
-    pub(crate) fn trim_join_room(
-        &self,
-        room: &mut PublicationRoom,
-        keep_permille: u32,
-        gone: &mut GoneLanes,
-    ) -> usize {
-        trim_pool(&mut room.transforms, keep_permille, gone)
-            .saturating_add(trim_pool(&mut room.sets, keep_permille, gone))
-            .saturating_add(trim_pool(&mut room.ends, keep_permille, gone))
-            .saturating_add(
-                self.channels
-                    .trim_join_room(&mut room.channels, keep_permille, gone),
-            )
     }
 
     /// Whether the memory it keeps is to be watched: a mark rose, or a slot held lanes of a peak
