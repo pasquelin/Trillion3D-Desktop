@@ -536,3 +536,32 @@ fn a_rescue_copy_is_restored_and_removed_by_the_commands() {
     assert_eq!(code(&mut session, restore, r#"{"discard": true}"#), None);
     assert!(copy.is_file(), "the window does it, off the images");
 }
+
+/// A saving and a restoring asked together: the saving goes first, and nothing edits nor opens a
+/// scene that the copy is about to replace. The fault: the copy was read first, and the saving wrote
+/// the scene of before into its document; or an edit made meanwhile was lost without a word.
+#[test]
+fn a_saving_goes_before_the_restoring_asked_with_it() {
+    use crate::session::FilesAsk;
+    let folder = crate::test_kit::HostTestFolder::new(None);
+    let project = folder.project();
+    let (mut host, mut session) = opened_in(&project);
+    let copies = project.join("rescue");
+    let written = crate::rescue::write(&copies.join("a.rescue"), (&project, None), "a scene");
+    assert_eq!(written, Ok(()));
+    session.editor.rescue.offered = crate::rescue::find(&copies, &project, u64::MAX).offer;
+    let mut code = |name: &str, json: &str| code_of((&mut host, &mut session), name, json);
+    assert_eq!(code("editor.entity.create", "{}"), None);
+    let hall = r#"{"path": "Hall.scene.toml"}"#;
+    assert_eq!(code("editor.scene.save_as", hall), None);
+    let restore = "editor.rescue.restore";
+    assert_eq!(code(restore, r#"{"discard": true}"#), None);
+    assert_eq!(code("editor.entity.create", "{}"), Some(codes::MAKING));
+    let open = r#"{"path": "Hall.scene.toml", "discard": true}"#;
+    assert_eq!(code("editor.scene.open", open), Some(codes::MAKING));
+    let asked = session.editor.take_files_asked();
+    assert!(
+        matches!(asked[..], [FilesAsk::Save(_), FilesAsk::Rescue]),
+        "{asked:?}"
+    );
+}

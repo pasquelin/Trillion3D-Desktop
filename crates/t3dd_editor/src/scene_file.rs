@@ -321,7 +321,8 @@ impl SceneKeeper {
     }
 
     /// Makes `read`, the scene of `file` (none: a rescue copy of a scene never saved), the keeper's
-    /// document (its entities taken already, to make its world): the names given in them, the remarks of the reading and the boxes it counts.
+    /// document (its entities taken already, to make its world): the names given in them, the
+    /// remarks of the reading and the boxes it counts.
     pub(crate) fn adopt(
         &mut self,
         read: ReadScene,

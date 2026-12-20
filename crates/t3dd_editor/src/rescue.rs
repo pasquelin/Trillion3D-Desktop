@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use t3dd_collections::ContentHash;
 
+use crate::kept_files::with_end;
 use crate::scene_file::write_whole;
 
 /// Fixed (format): the folder of the rescue copies, beside the preferences of the person.
@@ -28,6 +29,9 @@ const FIRST_LINE: &str = "trillion3d-editor-rescue 1";
 /// Fixed (format): the most bytes the head of a copy takes, its two paths among them: a copy is
 /// read up to the largest scene read and this.
 const HEAD_MOST_BYTES: u64 = 64 * 1024;
+
+/// Fixed (format): the line of a copy that holds its head, after its first line and its hash.
+const HEAD_LINE: usize = 2;
 
 /// What a file was when a copy was written: when it was last written, since 1970, and its size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,8 +82,12 @@ fn written(head: &Head, text: &str) -> String {
     format!("{FIRST_LINE}\n{hash}\n{hashed}")
 }
 
-/// The head and the text of the copy `bytes`, or why it is damaged.
-fn read(bytes: Vec<u8>) -> Result<(Head, String), String> {
+/// The head and the text of the copy `bytes`, of `most_bytes` of scene at most, or why it does not
+/// read.
+fn read(bytes: Vec<u8>, most_bytes: u64) -> Result<(Head, String), String> {
+    if u64::try_from(bytes.len()).is_ok_and(|bytes| bytes > room(most_bytes)) {
+        return Err("it is larger than editor.scene_file.most_bytes".to_owned());
+    }
     let cut = || "it is cut".to_owned();
     let whole = String::from_utf8(bytes).map_err(|error| error.to_string())?;
     let (first, rest) = whole.split_once('\n').ok_or_else(cut)?;
@@ -111,13 +119,27 @@ fn read(bytes: Vec<u8>) -> Result<(Head, String), String> {
     Ok((read, text.to_owned()))
 }
 
+/// The most bytes a copy of `most_bytes` of scene takes, its head comprised.
+fn room(most_bytes: u64) -> u64 {
+    most_bytes.saturating_add(HEAD_MOST_BYTES)
+}
+
+/// The project the copy at `path` names in its head, nothing past the head read; none when the head
+/// does not read.
+fn project_of(path: &Path) -> Option<PathBuf> {
+    let head = bytes_of(path, 0).ok()?;
+    let line = head.split(|byte| *byte == b'\n').nth(HEAD_LINE)?;
+    let head: serde_json::Value = serde_json::from_slice(line).ok()?;
+    head["project"].as_str().map(PathBuf::from)
+}
+
 /// The bytes of the copy at `path`, up to `most_bytes` of scene and its head.
 fn bytes_of(path: &Path, most_bytes: u64) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     let mut bytes = Vec::new();
-    // One byte past the most: a copy too large is then cut, which its hash says.
+    // One byte past the most: a copy too large is then known as such ([`read`]).
     std::fs::File::open(path)?
-        .take(most_bytes.saturating_add(HEAD_MOST_BYTES).saturating_add(1))
+        .take(room(most_bytes).saturating_add(1))
         .read_to_end(&mut bytes)?;
     Ok(bytes)
 }
@@ -126,7 +148,7 @@ fn bytes_of(path: &Path, most_bytes: u64) -> std::io::Result<Vec<u8>> {
 pub(crate) fn text_of(path: &Path, most_bytes: u64) -> Result<String, String> {
     bytes_of(path, most_bytes)
         .map_err(|error| error.to_string())
-        .and_then(read)
+        .and_then(|bytes| read(bytes, most_bytes))
         .map(|(_, text)| text)
         .map_err(|why| format!("{}: {why}", path.display()))
 }
@@ -200,13 +222,6 @@ impl Drop for Held {
     }
 }
 
-/// `path` with `end` after its name.
-fn with_end(path: &Path, end: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(end);
-    PathBuf::from(name)
-}
-
 /// What a search for a copy found: the one to offer, and what is to be told: the copies damaged
 /// and put aside, or that could not be read, each with why.
 #[derive(Debug, Default)]
@@ -231,6 +246,10 @@ pub(crate) fn find(folder: &Path, project: &Path, most_bytes: u64) -> Found {
         .collect();
     copies.sort_unstable_by(|one, other| other.cmp(one));
     for (_, copy) in copies {
+        // Another project's is left alone, not even held: its own editor may look for it now.
+        if project_of(&copy).is_some_and(|of| !same_folder(&of, project)) {
+            continue;
+        }
         // Held, then read: an editor that just removed it leaves nothing to read.
         let Some(held) = Held::take(&copy) else {
             continue;
@@ -243,7 +262,7 @@ pub(crate) fn find(folder: &Path, project: &Path, most_bytes: u64) -> Found {
                 continue;
             }
         };
-        let (head, text) = match read(bytes) {
+        let (head, text) = match read(bytes, most_bytes) {
             Ok(read) => read,
             Err(why) => {
                 let aside = crate::app::put_aside(&copy);

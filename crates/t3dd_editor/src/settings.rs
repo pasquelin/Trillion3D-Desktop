@@ -382,7 +382,7 @@ pub(crate) struct ProjectSettings {
 }
 
 /// `editor.scene_file.rescue_wait_most_ms`: what the longest stop of the engine host needs as the
-/// editor closes ([`crate::closing::last_needed`]).
+/// editor closes ([`crate::closing::last_needed_ms`]).
 fn last_files_wait_ms(view: &FactView<'_>) -> SettingValue {
     let budget = view.setting_u32_or(
         StopSettings::USER_FILES_BUDGET_MS_NAME,
@@ -434,9 +434,10 @@ pub(crate) struct SceneFileSettings {
     pub(crate) close_notice_ms: u32,
 
     /// The longest the editor that closes waits for the disk, all its waits together, the last of
-    /// them `rescue_wait_most_ms` comprised: past it, it closes without waiting, says in the journal of the events each saving not finished, and the file of the scene holds
-    /// all of what it held or all of what is written. A change made after the last saving asked is
-    /// asked about instead. Zero waits for nothing.
+    /// them `rescue_wait_most_ms` comprised: past it, it closes without waiting, says in
+    /// the journal of the events each saving not finished, and the file of the scene holds all of
+    /// what it held or all of what is written. A change made after the last saving asked is asked
+    /// about instead. Zero waits for nothing.
     #[reflect(range(0..=3_600_000), unit = "ms", editor(title = "Longest wait for the disk when closing", category = "general"))]
     #[setting(default = 30_000, machine = none,
               origin = "reasoning: the choice of the maintainer, far longer than a saving on a disk that answers, and an editor that always closes",

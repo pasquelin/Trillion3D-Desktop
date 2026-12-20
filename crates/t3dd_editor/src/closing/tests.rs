@@ -724,3 +724,16 @@ fn the_last_scene_asked_opens_and_a_quit_stays() {
     assert_eq!(open("Attic").over(Some(Leaving::Quit)), Leaving::Quit);
     assert_eq!(Leaving::Quit.over(None), Leaving::Quit);
 }
+
+/// The last part of the close too short is said once for each values, and read only when a setting
+/// changed. The fault: the log said it at each turn of the loop.
+#[test]
+fn a_last_part_too_short_is_said_once() {
+    let mut last = LastFiles::default();
+    let short = Some((3_000, 8_000));
+    assert_eq!(last.told((0, 0, 0), || short), short, "from the opening");
+    assert_eq!(last.told((0, 0, 0), || panic!("no setting changed")), None);
+    assert_eq!(last.told((1, 0, 0), || short), None, "the same");
+    assert_eq!(last.told((1, 1, 0), || None), None, "long enough");
+    assert_eq!(last.told((1, 1, 1), || short), short, "too short again");
+}

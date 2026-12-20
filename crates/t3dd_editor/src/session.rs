@@ -397,6 +397,19 @@ pub(crate) struct SaveAsk {
     pub(crate) point: crate::history::Point,
 }
 
+/// What the commands asked of the files of the scenes ([`Editor::take_files_asked`]).
+#[derive(Debug)]
+pub(crate) enum FilesAsk {
+    Save(SaveAsk),
+    /// What is asked of the rescue copies ([`crate::rescue::Rescue`]).
+    Rescue,
+    /// The scene of `path` opened (none: the example), the changes of the one shown forgotten or not.
+    Open {
+        path: Option<std::path::PathBuf>,
+        forgetting: bool,
+    },
+}
+
 impl SceneDocument {
     /// The scene of example, no file, the project not read yet.
     fn example() -> Self {
@@ -672,8 +685,26 @@ impl Editor {
     /// earlier in the same image (made at its end), which the commands that edit it refuse. The
     /// one rule what greys their controls reads.
     pub(crate) fn edits_refused(&self) -> Option<crate::labels::Label> {
-        (self.making.is_some() || self.asked_world.is_some() || self.scene.open_asked.is_some())
-            .then_some(crate::labels::Label::RefusedMaking)
+        (self.making.is_some()
+            || self.asked_world.is_some()
+            || self.scene.open_asked.is_some()
+            || self.rescue.asked == Some(crate::rescue::Asked::Restore))
+        .then_some(crate::labels::Label::RefusedMaking)
+    }
+
+    /// What the commands asked of the files of the scenes, taken, in the order it is given to their
+    /// thread: the savings first, of the scene as it stood, before another takes its place.
+    pub(crate) fn take_files_asked(&mut self) -> Vec<FilesAsk> {
+        let saves = std::mem::take(&mut self.scene.save_asked);
+        let mut asked: Vec<FilesAsk> = saves.into_iter().map(FilesAsk::Save).collect();
+        if self.rescue.asked.is_some() || self.rescue.search {
+            asked.push(FilesAsk::Rescue);
+        }
+        if let Some(path) = self.scene.open_asked.take() {
+            let forgetting = std::mem::take(&mut self.scene.forgetting);
+            asked.push(FilesAsk::Open { path, forgetting });
+        }
+        asked
     }
 
     /// The editor at the opening, its history keeping `depth` edits.

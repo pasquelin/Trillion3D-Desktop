@@ -50,7 +50,7 @@ use crate::readout::{self, Readout};
 use crate::scene_thread::{ClosingFiles, NO_ANSWER, NotGiven, RescueEnd, begin_rescue};
 #[cfg(feature = "self-test")]
 use crate::selftest::SelfTest;
-use crate::session::{Host, PanelId, PanelZone, SCROLL_PLACES, Session, WindowKind};
+use crate::session::{FilesAsk, Host, PanelId, PanelZone, SCROLL_PLACES, Session, WindowKind};
 use crate::shell::{self, FrameState};
 use crate::space::{self, Shot, Space};
 use crate::surfaces::{Owner, SurfaceHost};
@@ -1367,9 +1367,8 @@ struct Running {
     live_versions: (u64, u64),
     /// The versions of the settings of the history and of the presentation taken last.
     kept_versions: (u64, u64),
-    /// The versions of the settings the last part of the close was last judged with, and what was
-    /// said of it ([`Running::follow_last_files`]).
-    last_files: ((u64, u64, u64), Option<(u64, u64)>),
+    /// What was said of the last part of the close ([`Running::follow_last_files`]).
+    last_files: closing::LastFiles,
     /// The least size of the window it holds, as the chart gave it last
     /// (`editor.chart.window_least_*`); none for the self-test, which holds none.
     least_size: Option<(f64, f64)>,
@@ -2965,15 +2964,9 @@ impl Running {
             followed.engine_host.version(),
             settings.version(),
         );
-        if std::mem::replace(&mut self.last_files.0, versions) == versions {
-            return;
-        }
-        let stop = settings.stop_bound_now();
-        let short = closing::last_too_short(followed.scene_file.now(), stop);
-        if std::mem::replace(&mut self.last_files.1, short) == short {
-            return;
-        }
-        let Some((given, needed)) = short else {
+        let short =
+            || closing::last_too_short(followed.scene_file.now(), settings.stop_bound_now());
+        let Some((given, needed)) = self.last_files.told(versions, short) else {
             return;
         };
         let said = format!("{given} ms < {needed} ms");
@@ -4056,34 +4049,33 @@ impl Running {
     }
 
     /// Gives the thread of the files of the scenes what the commands asked: the savings first,
-    /// in their order, then the opening (none: the scene of example again). While a scene opens,
+    /// in their order, then what is asked of a rescue copy, then the opening (none: the scene of
+    /// example again: [`crate::session::Editor::take_files_asked`]). While a scene opens,
     /// its edits are refused, as while a world is made. What closes the scene once saved is tied
     /// to its saving by the answer of its call ([`Self::follow_window_call`]).
     fn follow_scene(&mut self) {
-        self.follow_rescue();
-        let scene = &self.session.editor.scene;
-        if scene.open_asked.is_none() && scene.save_asked.is_empty() {
-            return;
-        }
-        let saves = std::mem::take(&mut self.session.editor.scene.save_asked);
-        for ask in saves {
-            let id = ask.id;
-            let job = self.scenes.save_job(&mut self.session, ask);
-            if self.give_scene_job(job, Label::Save) {
-                self.session.editor.scene.saving += 1;
-            } else {
-                self.session.editor.save_refused();
-                self.save_ended(id);
-            }
-        }
-        if let Some(path) = self.session.editor.scene.open_asked.take() {
-            let forgetting = std::mem::take(&mut self.session.editor.scene.forgetting);
-            let reading = path.is_some();
-            // A forgetting that cannot read the file again comes back to the scene of example,
-            // as a reading that fails does ([`Self::scene_opened`]): no change asked to be
-            // forgotten stays.
-            if !self.open_scene(path, forgetting) && forgetting && reading {
-                self.open_scene(None, false);
+        for asked in self.session.editor.take_files_asked() {
+            match asked {
+                FilesAsk::Save(ask) => {
+                    let id = ask.id;
+                    let job = self.scenes.save_job(&mut self.session, ask);
+                    if self.give_scene_job(job, Label::Save) {
+                        self.session.editor.scene.saving += 1;
+                    } else {
+                        self.session.editor.save_refused();
+                        self.save_ended(id);
+                    }
+                }
+                FilesAsk::Rescue => self.follow_rescue(),
+                FilesAsk::Open { path, forgetting } => {
+                    let reading = path.is_some();
+                    // A forgetting that cannot read the file again comes back to the scene of
+                    // example, as a reading that fails does ([`Self::scene_opened`]): no change
+                    // asked to be forgotten stays.
+                    if !self.open_scene(path, forgetting) && forgetting && reading {
+                        self.open_scene(None, false);
+                    }
+                }
             }
         }
     }
@@ -4134,14 +4126,14 @@ impl Running {
         // Its lock is a file: let go off the images.
         if let Some(offer) = rescue.offered.take() {
             let job = crate::scene_file::Job::ReleaseRescue(Box::new(offer));
-            self.give_scene_job(job, Label::RescueAskTitle);
+            self.give_scene_job(job, Label::RescueRestore);
         }
         let job = crate::scene_file::Job::FindRescue {
             folder,
             project,
             most_bytes,
         };
-        self.give_scene_job(job, Label::RescueAskTitle);
+        self.give_scene_job(job, Label::RescueRestore);
     }
 
     /// Removes the rescue copy `offer`, off the images.
@@ -9722,7 +9714,7 @@ impl App {
             navigation_version,
             live_versions: live_versions(followed),
             kept_versions: kept_versions(followed),
-            last_files: Default::default(),
+            last_files: closing::LastFiles::default(),
             least_size: (!self.options.self_testing()).then_some(least),
             adapter_name: adapter.name,
             layer: made.layer,
@@ -13786,9 +13778,7 @@ const UNREAD_AFTER: &str = ".unread";
 
 /// Where the file at `path` is put when it cannot be read: beside it ([`UNREAD_AFTER`]).
 pub(crate) fn put_aside(path: &std::path::Path) -> std::path::PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(UNREAD_AFTER);
-    std::path::PathBuf::from(name)
+    crate::kept_files::with_end(path, UNREAD_AFTER)
 }
 
 /// What the file kept at `path` says, as `read` reads it (`what` names it in the events log). No

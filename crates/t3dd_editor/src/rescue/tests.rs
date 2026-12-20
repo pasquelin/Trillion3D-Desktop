@@ -156,3 +156,34 @@ fn a_copy_is_asked_about_once_and_kept_until_the_scene_is_saved() {
     assert!(followed.done(false).is_some());
     assert!(Rescue::default().target(id).is_none(), "no folder, no copy");
 }
+
+/// A copy of another project is left as it lies, read no further than its head and never held: its
+/// own editor finds it at the same time. The fault: each search held, and read whole, the copies of
+/// every project, and the editor of their project was offered none.
+#[test]
+fn a_copy_of_another_project_is_read_no_further_than_its_head() {
+    let folder = HostTestFolder::new(None);
+    let (rescue, project) = folders(&folder);
+    let other = project.join("Other");
+    let copy = copied(&rescue, "a", &other, None);
+    let cut = std::fs::read(&copy).map(|whole| std::fs::write(&copy, &whole[..whole.len() - 3]));
+    assert!(matches!(cut, Ok(Ok(()))));
+    assert!(find(&rescue, &project, u64::MAX).damaged.is_empty());
+    assert!(copy.is_file(), "left to its project");
+    assert_eq!(find(&rescue, &other, u64::MAX).damaged.len(), 1);
+}
+
+/// A copy larger than the scenes read says so. The fault: it was said damaged.
+#[test]
+fn a_copy_too_large_says_why_it_is_not_offered() {
+    let folder = HostTestFolder::new(None);
+    let (rescue, project) = folders(&folder);
+    let copy = rescue.join(format!("a{EXTENSION}"));
+    let Ok(head) = usize::try_from(HEAD_MOST_BYTES) else {
+        panic!("a short head");
+    };
+    assert_eq!(write(&copy, (&project, None), &"x".repeat(head)), Ok(()));
+    let found = find(&rescue, &project, 0);
+    assert!(found.offer.is_none() && found.damaged.len() == 1);
+    assert!(found.damaged[0].1.contains("most_bytes"), "{found:?}");
+}

@@ -1842,8 +1842,9 @@ pub mod commands {
         kept_or_forgotten(editor, discard)
     }
 
-    /// The rescue copy offered: the one the editor wrote of a scene as its display failed.
+    /// The rescue copy offered.
     ///
+    /// The one the editor wrote of a scene with changes not saved, as it had to close.
     /// Refused when there is none on this project (`editor.no_rescue`).
     #[command(name = "editor.rescue.get", effect = observe, errors(codes::NO_RESCUE),
               example(args = "{}"))]

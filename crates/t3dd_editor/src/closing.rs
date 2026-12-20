@@ -207,6 +207,33 @@ pub(crate) fn last_too_short(settings: &SceneFileSettings, stop: Duration) -> Op
     (given < needed).then_some((given, needed))
 }
 
+/// The last part of the close too short for the stop of the engine, said once for each values.
+#[derive(Debug, Default)]
+pub(crate) struct LastFiles {
+    /// The versions of the settings it was last judged with; none before the first time.
+    versions: Option<(u64, u64, u64)>,
+    said: Option<(u64, u64)>,
+}
+
+impl LastFiles {
+    /// What is to be said now of `short` ([`last_too_short`]), read only when the settings, at
+    /// `versions`, changed: nothing when it is long enough, or when the same was said.
+    pub(crate) fn told(
+        &mut self,
+        versions: (u64, u64, u64),
+        short: impl FnOnce() -> Option<(u64, u64)>,
+    ) -> Option<(u64, u64)> {
+        if self.versions.replace(versions) == Some(versions) {
+            return None;
+        }
+        let short = short();
+        if std::mem::replace(&mut self.said, short) == short {
+            return None;
+        }
+        short
+    }
+}
+
 /// Fixed (structure): the share of the last part of the close kept for the journal of the events
 /// alone, which says what the others came to: an eighth.
 const JOURNAL_SHARE: u32 = 8;

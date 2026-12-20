@@ -14,6 +14,13 @@ const WRITTEN_AFTER: &str = ".writing";
 /// Fixed (structure): the name of the thread that writes the files of the preferences.
 const WRITER: &str = "preferences-writer";
 
+/// `path` with `end` after its name: a file beside it.
+pub(crate) fn with_end(path: &Path, end: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(end);
+    PathBuf::from(name)
+}
+
 /// Writes `words` in the file at `path`, its folder made if need be, whole or not at all: into a
 /// file beside it first ([`WRITTEN_AFTER`]), then renamed over it, so that a close cut short
 /// never leaves half a file. **The one writing** of a file of the person's preferences.
@@ -21,9 +28,7 @@ pub(crate) fn write_whole(path: &Path, words: &str) -> std::io::Result<()> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    let mut beside = path.as_os_str().to_owned();
-    beside.push(WRITTEN_AFTER);
-    let beside = PathBuf::from(beside);
+    let beside = with_end(path, WRITTEN_AFTER);
     std::fs::write(&beside, words)?;
     std::fs::rename(&beside, path)
 }
