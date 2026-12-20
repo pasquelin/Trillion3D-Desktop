@@ -246,7 +246,8 @@ pub enum StorageOp<'a> {
         /// Whether the file is synced.
         sync: bool,
     },
-    /// Renames `from` onto `to`, replacing it.
+    /// Renames `from` onto `to`, replacing it. A `to` that is a symbolic link stays one: the
+    /// file it names is replaced.
     Rename {
         /// The file renamed.
         from: &'a StoragePath,
@@ -3017,6 +3018,47 @@ mod native {
         Ok(false)
     }
 
+    /// The file the symbolic link `real` names; none when `real` is no link, or when its target is
+    /// not there: the link is then replaced as a file is.
+    fn target_of_link(real: &Path) -> Result<Option<PathBuf>, StorageError> {
+        if fs::symlink_metadata(real).is_ok_and(|found| found.is_symlink()) {
+            resolved(real)
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Renames `from` onto `target`, the file a link names, then syncs the folder of `target`:
+    /// the writer knows the folder of the link alone.
+    fn onto_target(from: &Path, target: &Path) -> Result<(), StorageError> {
+        match fs::rename(from, target) {
+            Ok(()) => {}
+            Err(failure) if failure.kind() == std::io::ErrorKind::CrossesDevices => {
+                copied_onto(from, target)?;
+            }
+            Err(failure) => return Err(error(from, &failure)),
+        }
+        target.parent().map_or(Ok(()), sync_entries)
+    }
+
+    /// Puts `from` onto `target`, on another disk, which no rename crosses: its bytes written and
+    /// synced beside `target`, then renamed onto it, so that it is never seen half written; then
+    /// `from` removed.
+    pub(super) fn copied_onto(from: &Path, target: &Path) -> Result<(), StorageError> {
+        let aside = aside_of(target);
+        let copied = File::open(from).and_then(|mut read| {
+            let mut made = File::create_new(&aside)?;
+            std::io::copy(&mut read, &mut made)?;
+            made.sync_all()?;
+            fs::rename(&aside, target)
+        });
+        if let Err(failure) = copied {
+            let _ = fs::remove_file(&aside);
+            return Err(error(target, &failure));
+        }
+        fs::remove_file(from).map_err(|failure| error(from, &failure))
+    }
+
     /// A lock on an open file, released when the file closes.
     struct FileLock {
         _file: File,
@@ -3309,7 +3351,10 @@ mod native {
             // The folder of a file put in place by its temporary is there already; another rename
             // into a new folder is synced by its caller (`sync_folder`).
             make_parent(&to, false)?;
-            fs::rename(&from, &to).map_err(|failure| error(&from, &failure))
+            match target_of_link(&to)? {
+                Some(target) => onto_target(&from, &target),
+                None => fs::rename(&from, &to).map_err(|failure| error(&from, &failure)),
+            }
         }
 
         fn remove(&self, path: &StoragePath) -> Result<(), StorageError> {
@@ -4615,6 +4660,7 @@ mod tests {
             ("absolute.toml", project.join("target.toml")),
         ];
         for (name, target) in &targets {
+            std::fs::write(project.join("target.toml"), b"one")?;
             std::os::unix::fs::symlink(target, project.join(name))?;
             let file = path(name)?;
             let write = [FileWrite {
@@ -4628,6 +4674,72 @@ mod tests {
             let copy = copies_of(&mut calls, &path(name)?)?.pop().ok_or("a copy")?;
             assert_eq!(calls.read(&copy).map_err(io)?, b"one", "{name}");
         }
+        Ok(())
+    }
+
+    /// A file written that is a symbolic link stays one, and the file it names takes the text,
+    /// in the project or out of it; its kept copy put back goes the same way. Fault seen failing:
+    /// the link became a file, and its target kept the old text.
+    #[cfg(unix)]
+    #[test]
+    fn a_symbolic_link_written_stays_a_link_and_its_target_is_written() -> Outcome {
+        let folder = TestFolder::new("t3dd-persist-link-kept");
+        let (project, shared) = (folder.path().join("project"), folder.path().join("shared"));
+        std::fs::create_dir_all(&project)?;
+        std::fs::create_dir_all(&shared)?;
+        let storage = NativeFiles::new(vec![
+            (StorageRoot::Project, project.clone()),
+            (StorageRoot::Backup, folder.path().join("backup")),
+        ]);
+        let mut calls = StorageCalls::immediate(&storage);
+        for (name, target) in [
+            ("inside.toml", project.join("target.toml")),
+            ("outside.toml", shared.join("target.toml")),
+        ] {
+            let link = project.join(name);
+            let is_link = || std::fs::symlink_metadata(&link).is_ok_and(|found| found.is_symlink());
+            std::fs::write(&target, b"one")?;
+            std::os::unix::fs::symlink(&target, &link)?;
+            let file = path(name)?;
+            let write = [FileWrite {
+                path: &file,
+                bytes: b"two",
+            }];
+            replace_files(&mut calls, &write, &options(PersistSync::Full, None))?;
+            assert!(is_link(), "{name}: the link became a file");
+            assert_eq!(std::fs::read(&target)?, b"two", "{name}");
+            let copy = copies_of(&mut calls, &file)?.pop().ok_or("a copy")?;
+            put_copy_back(&mut calls, &file, &copy, true).map_err(io)?;
+            assert!(is_link(), "{name}: put back over the link");
+            assert_eq!(std::fs::read(&target)?, b"one", "{name}");
+        }
+        // Its target gone, a link names no file: the one written takes its place.
+        std::fs::remove_file(shared.join("target.toml"))?;
+        let file = path("outside.toml")?;
+        let write = [FileWrite {
+            path: &file,
+            bytes: b"new",
+        }];
+        replace_files(&mut calls, &write, &options(PersistSync::None, None))?;
+        assert_eq!(std::fs::read(project.join("outside.toml"))?, b"new");
+        Ok(())
+    }
+
+    /// A file put onto the target of a link on another disk, which no rename crosses: the target
+    /// takes its bytes, and nothing stays beside it nor at its old place.
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn a_file_put_on_another_disk_leaves_nothing_behind() -> Outcome {
+        let folder = TestFolder::new("t3dd-persist-other-disk");
+        let (here, there) = (folder.path().join("here"), folder.path().join("there"));
+        std::fs::create_dir_all(&here)?;
+        std::fs::create_dir_all(&there)?;
+        std::fs::write(here.join("made"), b"two")?;
+        std::fs::write(there.join("target"), b"one")?;
+        native::copied_onto(&here.join("made"), &there.join("target")).map_err(io)?;
+        assert_eq!(std::fs::read(there.join("target"))?, b"two");
+        assert_eq!(std::fs::read_dir(&here)?.count(), 0);
+        assert_eq!(std::fs::read_dir(&there)?.count(), 1);
         Ok(())
     }
 

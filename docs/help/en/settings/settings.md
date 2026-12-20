@@ -213,6 +213,8 @@ and the project file come back together.
 `setting.file.reload`, `setting.file.migrate`, `setting.file.check` and `setting.diff` know a file
 the engine reads under any spelling the disk takes for it: another case, where the disk ignores
 it, or a symbolic link. The engine asks the disk; it never assumes that the disk ignores the case.
+The argument `file` of `setting.profile.create` and `setting.profile.set` follows the same rule. A
+settings file that is a symbolic link stays a link: a write changes the file that it names.
 
 A setting per key has one name per key: the key takes the place of the `*` of its declared
 name, at the end (`journal.level.*` gives `"journal.level.render"`) or in the

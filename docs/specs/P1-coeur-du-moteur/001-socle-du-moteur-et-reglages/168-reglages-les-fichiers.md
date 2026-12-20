@@ -324,6 +324,17 @@ sous Unix, par le numéro de périphérique et le numéro de fichier d'un fichie
 liens durs restent deux fichiers : écrire l'un laisse l'autre. La commande travaille et répond
 ensuite sous le chemin que le registre connaît.
 
+`setting.profile.create` et `setting.profile.set` suivent la même règle pour leur argument `file`.
+Un profil écrit dans un fichier déjà lu va dans ce fichier : un fichier n'est jamais deux sources.
+
+Un hôte sans le fichier commun à tous les projets refuse ce fichier sous tous ses noms. La tâche de
+fond le demande au disque avant toute lecture : `setting.file.reload`, `setting.file.migrate`,
+`setting.file.check`, `setting.import` et `setting.diff` répondent `setting.all_projects_absent`.
+
+**Un lien symbolique reste un lien.** Quand un fichier de réglages est un lien, une écriture ou une
+migration change le fichier que le lien nomme. Le lien n'est jamais remplacé par un fichier, sauf si
+sa cible n'existe pas.
+
 ### 3.13 Les réglages de build
 
 Un réglage de build reste un réglage : déclaré, décrit, borné, lisible par commande ; sa

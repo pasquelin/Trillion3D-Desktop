@@ -301,15 +301,70 @@ struct KnownFile {
     work: Option<FileWork>,
 }
 
+/// A path a call names and the registry does not know under this spelling, which the job asks the
+/// storage.
+struct AskedPath {
+    path: StoragePath,
+    /// The files the registry reads that it may name.
+    known: Vec<KnownFile>,
+    /// The file it must not be, on a host without its source.
+    absent: Option<AbsentSource>,
+}
+
+/// The file for all the projects on a host without that source, with the refusal of a call that
+/// names it: nothing of it is read, written nor swapped (`docs/design/reglages.md`,
+/// `001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, points 5 and 8).
+#[derive(Clone)]
+pub(crate) struct AbsentSource {
+    path: StoragePath,
+    refusal: CommandError,
+}
+
+impl AbsentSource {
+    /// Refuses `path` when its text is the one of that file (`setting.all_projects_absent`, after
+    /// `setting.author_files_absent` in a build without the files of the author). Any other text
+    /// may name it too: the file is given, for the job to ask the storage (`is_not`); none on a
+    /// host that has the source, or whose setting names no file.
+    pub(crate) fn of(
+        registry: &SettingsRegistry,
+        path: &StoragePath,
+    ) -> Result<Option<Self>, CommandError> {
+        let text = all_projects_text(registry);
+        let Some(file) = crate::commands::declared::all_projects_path(text) else {
+            return Ok(None);
+        };
+        match all_projects_place(registry) {
+            Ok(_) => Ok(None),
+            Err(refusal) if file == *path => Err(refusal),
+            Err(refusal) => Ok(Some(Self {
+                path: file,
+                refusal,
+            })),
+        }
+    }
+
+    /// Refuses `asked` when the storage says it is this file, written another way.
+    pub(crate) fn is_not(
+        &self,
+        ctx: &mut JobCtx<'_>,
+        asked: &StoragePath,
+    ) -> Result<(), CommandError> {
+        match place_of_same(ctx, asked, core::slice::from_ref(&self.path))? {
+            Some(_) => Err(self.refusal.clone()),
+            None => Ok(()),
+        }
+    }
+}
+
 /// What a work on the files carries from its preparation to its job and to its end applied:
 /// the compiler (none in a dry run), the files, what the job made.
 #[derive(Default)]
 pub(crate) struct AuthorWork {
     compiler: Option<ProfileCompiler>,
     files: Vec<FileWork>,
-    /// The path a call names and the registry does not know under this spelling, with the files
-    /// it reads: the job takes the one of them that is this very file (`recognized`).
-    asked: Option<(StoragePath, Vec<KnownFile>)>,
+    /// The path the registry does not know under this spelling: the job takes the one of the
+    /// files it reads that is this very file (`recognized`).
+    asked: Option<AskedPath>,
     own: RegistrySettings,
     limits: FileLimits,
     /// The schema a new file of the author names on its first line, in the project.
@@ -354,8 +409,14 @@ impl AuthorWork {
     }
 
     /// The same work, whose path `asked` may name one of `known`, the files the registry reads,
-    /// written another way: that file then takes the place of those of the work.
-    pub(crate) fn or_known(mut self, asked: StoragePath, known: Vec<FileWork>) -> Self {
+    /// written another way: that file then takes the place of the one of the work, and what the
+    /// call does to it. It is refused when it is `absent`.
+    pub(crate) fn or_known(
+        mut self,
+        asked: StoragePath,
+        known: Vec<FileWork>,
+        absent: Option<AbsentSource>,
+    ) -> Self {
         let known = known
             .into_iter()
             .map(|work| KnownFile {
@@ -363,13 +424,17 @@ impl AuthorWork {
                 work: Some(work),
             })
             .collect();
-        self.asked = Some((asked, known));
+        self.asked = Some(AskedPath {
+            path: asked,
+            known,
+            absent,
+        });
         self
     }
 
     /// Every file the work may touch: its own, then those its path may name.
     fn every_file(&mut self) -> impl Iterator<Item = &mut FileWork> {
-        let known = self.asked.iter_mut().flat_map(|(_, known)| known);
+        let known = self.asked.iter_mut().flat_map(|asked| &mut asked.known);
         self.files
             .iter_mut()
             .chain(known.filter_map(|known| known.work.as_mut()))
@@ -616,17 +681,28 @@ pub(crate) fn run(result: &mut FileWritten, ctx: &mut JobCtx<'_>) -> Result<JobS
 /// the storage says which, by the identity of the file (`StorageOp::SameFile`), so that nothing
 /// is supposed of the case of its names. Refused when the work then holds no file.
 fn recognized(ctx: &mut JobCtx<'_>) -> Result<(), CommandError> {
-    let Some((asked, known)) = &handed_work(ctx.handed())?.asked else {
+    let Some(AskedPath {
+        path,
+        known,
+        absent,
+    }) = &handed_work(ctx.handed())?.asked
+    else {
         return Ok(());
     };
-    let asked = asked.clone();
+    let (asked, absent) = (path.clone(), absent.clone());
     let paths: Vec<StoragePath> = known.iter().map(|known| known.path.clone()).collect();
+    if let Some(absent) = absent {
+        absent.is_not(ctx, &asked)?;
+    }
     let found = place_of_same(ctx, &asked, &paths)?;
     let work = handed_work(ctx.handed())?;
     if let Some(at) = found
-        && let Some((_, known)) = &mut work.asked
-        && let Some(file) = known.get_mut(at).and_then(|known| known.work.take())
+        && let Some(asked) = &mut work.asked
+        && let Some(mut file) = asked.known.get_mut(at).and_then(|known| known.work.take())
     {
+        if let Some(named) = work.files.pop() {
+            file.change = named.change;
+        }
         work.files = vec![file];
     }
     if work.files.is_empty() {

@@ -1706,6 +1706,45 @@ fn a_known_file_under_another_case_is_read_as_its_source() -> Outcome {
     Ok(())
 }
 
+/// A profile written in a file the registry reads, named under another case, goes into that file
+/// where the disk ignores the case: the file never becomes a second source. Where the disk tells
+/// the cases apart, it is a new file. Fault seen failing: a second file of profiles was read.
+#[test]
+fn a_profile_written_under_another_case_goes_into_the_file_known() -> Outcome {
+    let known = project_path(crate::host::settings_file!(profiles "tier"));
+    let other = StoragePath::parse(&known.to_text().replace("tier", "TIER")).ok_or("a path")?;
+    // A profile made, and a profile of the engine replaced in the project.
+    for (name, profile) in [
+        (ProfileCreateCommand::NAME, "top"),
+        (ProfileSetCommand::NAME, "ultra"),
+    ] {
+        for (ignored, later) in [(false, false), (true, false), (true, true)] {
+            let mut host = shaped();
+            host.storage.ignore_case(ignored);
+            let args = json!({
+                "selector": "calls.tier",
+                "profile": profile,
+                "file": other.to_text(),
+                "values": [{"name": "calls.detail", "value": "7"}],
+            })
+            .to_string();
+            let answer = if later {
+                host.run_later(name, &args)
+            } else {
+                host.run(name, &args)
+            };
+            assert_eq!(answer.status, Status::Done, "{name}: {answer:?}");
+            let table = format!(".{profile}]");
+            let holds = |host: &Host, path: &StoragePath| {
+                host.file(path).is_some_and(|text| text.contains(&table))
+            };
+            assert_eq!(holds(&host, &known), ignored, "{name}");
+            assert_eq!(host.file(&other).is_some(), !ignored, "{name}");
+        }
+    }
+    Ok(())
+}
+
 /// Another program writes the file of a platform while it is removed: its text stays, with the
 /// order that lists the platform, under `command.conflict`; or it was read, and goes with its
 /// copy kept. Fault seen failing: the text was removed, and the answer was `Done`.

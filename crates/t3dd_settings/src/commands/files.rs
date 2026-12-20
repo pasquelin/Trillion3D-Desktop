@@ -23,7 +23,7 @@ use crate::commands::answer::{
     settings_file_error,
 };
 use crate::commands::edit::{
-    AuthorWork, FileChange, FileWork, FileWriter, place_of_same, project_path_fits,
+    AbsentSource, AuthorWork, FileChange, FileWork, FileWriter, place_of_same, project_path_fits,
     replace_unchanged, storage_path, stored,
 };
 use crate::commands::forms::{
@@ -116,37 +116,54 @@ pub(crate) struct NamedFile {
     /// The files the registry reads, each with its source, when it knows `path` by no text: one
     /// of them may be this very file, written another way, which the job asks the storage.
     known: Vec<(FileLayer, StoragePath)>,
+    /// The file for all the projects on a host without it, which this one must not be.
+    absent: Option<AbsentSource>,
 }
 
 impl NamedFile {
     /// The file `path` read as the source the registry gives it (`layer_of`), whatever the
-    /// spelling of `path`.
-    fn of(registry: &SettingsRegistry, path: StoragePath, place: Option<&UserFilePlace>) -> Self {
-        match known_layer(registry, &path, place) {
-            Some(layer) => Self::read_as(layer, path),
-            None => Self {
-                layer: layer_of_place(&path),
-                path,
-                known: files_read(registry, place),
-            },
-        }
+    /// spelling of `path`. Refused when it is the file of a source this host has not
+    /// (`AbsentSource`).
+    fn of(
+        registry: &SettingsRegistry,
+        path: StoragePath,
+        place: Option<&UserFilePlace>,
+    ) -> Result<Self, CommandError> {
+        let (layer, known) = match known_layer(registry, &path, place) {
+            Some(layer) => (layer, Vec::new()),
+            None => (layer_of_place(&path), files_read(registry, place)),
+        };
+        Ok(Self {
+            known,
+            ..Self::read_as(registry, layer, path)?
+        })
     }
 
-    /// The file `path` read as `layer`, whatever the registry knows of it.
-    fn read_as(layer: FileLayer, path: StoragePath) -> Self {
-        Self {
+    /// The file `path` read as `layer`, whatever the registry knows of it; refused as by
+    /// [`NamedFile::of`].
+    fn read_as(
+        registry: &SettingsRegistry,
+        layer: FileLayer,
+        path: StoragePath,
+    ) -> Result<Self, CommandError> {
+        Ok(Self {
+            absent: AbsentSource::of(registry, &path)?,
             layer,
             path,
             known: Vec::new(),
-        }
+        })
     }
 
     /// The source and the path to read it by: those of the file the registry reads, when the
-    /// storage says it is this one.
+    /// storage says it is this one. Refused, nothing read, when the storage says it is the file
+    /// of a source this host has not.
     fn recognized(
         mut self,
         ctx: &mut JobCtx<'_>,
     ) -> Result<(FileLayer, StoragePath), CommandError> {
+        if let Some(absent) = &self.absent {
+            absent.is_not(ctx, &self.path)?;
+        }
         let (layers, paths): (Vec<FileLayer>, Vec<StoragePath>) = self.known.drain(..).unzip();
         Ok(place_of_same(ctx, &self.path, &paths)?
             .and_then(|at| layers.into_iter().zip(paths).nth(at))
@@ -172,20 +189,6 @@ impl FileRead {
             limits: service.file_settings().file_limits(),
         }
     }
-}
-
-/// Refuses a call that names, by `path`, the file for all the projects on a host without that
-/// source (`setting.all_projects_absent`, after `setting.author_files_absent` in a build without
-/// the files of the author): nothing is read nor swapped (`docs/design/reglages.md`,
-/// `001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, points 5 and 8). Any other path passes.
-pub(crate) fn all_projects_path_admitted(
-    registry: &SettingsRegistry,
-    path: &StoragePath,
-) -> Result<(), CommandError> {
-    if crate::commands::edit::is_all_projects_path(registry, path) {
-        crate::commands::edit::all_projects_place(registry)?;
-    }
-    Ok(())
 }
 
 /// The source the file `path` feeds: the one the registry gives it when it reads it (a file of
@@ -518,8 +521,7 @@ pub(crate) fn import_prepare(
         // An import poses in the session whatever the file is: it is read as the session.
         let read = ctx
             .with_module_state::<SettingsService, _>(|service| {
-                all_projects_path_admitted(service.registry(), &path)?;
-                let file = NamedFile::read_as(FileLayer::Session, path);
+                let file = NamedFile::read_as(service.registry(), FileLayer::Session, path)?;
                 Ok::<_, CommandError>(FileRead::of(service, Some(file)))
             })
             .map_err(|_| no_service())??;
@@ -577,11 +579,12 @@ pub(crate) fn import_run(
     ctx: &mut JobCtx<'_>,
 ) -> Result<JobStep, CommandError> {
     let index = catalog(ctx.registry())?.index();
-    let (path, limits) = ctx
+    let (named, limits) = ctx
         .handed()
         .and_then(|handed| handed.downcast_ref::<ImportRead>())
-        .and_then(|import| Some((import.read.file.as_ref()?.path.clone(), import.read.limits)))
+        .and_then(|import| Some((import.read.file.clone()?, import.read.limits)))
         .ok_or_else(internal)?;
+    let (_, path) = named.recognized(ctx)?;
     let text = read_answered(ctx, &path, &limits)?;
     // A dry run answers its plan: the file read (an unreadable one, or one of no known
     // format, refuses the call), nothing prepared, nothing counted.
@@ -773,8 +776,7 @@ fn side_of(
 ) -> Result<Side, CommandError> {
     if let Some(file) = &side.file {
         let path = storage_path(file)?;
-        all_projects_path_admitted(registry, &path)?;
-        return Ok(Side::File(NamedFile::of(registry, path, place)));
+        return Ok(Side::File(NamedFile::of(registry, path, place)?));
     }
     if let Some(source) = &side.source {
         return Ok(Side::Values(source_values(registry, source)?));
@@ -987,8 +989,7 @@ pub(crate) fn check_prepare(
         let place = published_place(ctx);
         let read = ctx
             .with_module_state::<SettingsService, _>(|service| {
-                all_projects_path_admitted(service.registry(), &path)?;
-                let file = NamedFile::of(service.registry(), path, place.as_ref());
+                let file = NamedFile::of(service.registry(), path, place.as_ref())?;
                 Ok::<_, CommandError>(FileRead::of(service, Some(file)))
             })
             .map_err(|_| no_service())??;
@@ -1346,9 +1347,10 @@ pub(crate) fn reload_work(
     // A user profile that never had a file is not read: its starting values stay, and the
     // write due makes its file (`001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`, point 13).
     let wanted = args.path.as_deref().map(storage_path).transpose()?;
-    if let Some(wanted) = &wanted {
-        all_projects_path_admitted(service.registry(), wanted)?;
-    }
+    let absent = match &wanted {
+        Some(wanted) => AbsentSource::of(service.registry(), wanted)?,
+        None => None,
+    };
     let files = known_files(service, place, wanted.as_ref());
     let Some(wanted) = wanted.filter(|_| files.is_empty()) else {
         return Ok(AuthorWork::new(service, files));
@@ -1356,10 +1358,10 @@ pub(crate) fn reload_work(
     // Known under no such spelling: one of the files may be this very one, which the job asks
     // the storage.
     let known = known_files(service, place, None);
-    if known.is_empty() {
+    if known.is_empty() && absent.is_none() {
         return Err(crate::commands::edit::no_file_read(&wanted.to_text()));
     }
-    Ok(AuthorWork::new(service, files).or_known(wanted, known))
+    Ok(AuthorWork::new(service, files).or_known(wanted, known, absent))
 }
 
 /// `setting.file.migrate`, prepared at S2: the file migrated; taken in by the registry when it
@@ -1370,19 +1372,16 @@ pub(crate) fn migrate_work(
     place: Option<&UserFilePlace>,
 ) -> Result<AuthorWork, CommandError> {
     let path = storage_path(args.path.as_deref().unwrap_or_default())?;
-    all_projects_path_admitted(service.registry(), &path)?;
+    let absent = AbsentSource::of(service.registry(), &path)?;
     let known = known_files(service, place, Some(&path)).into_iter().next();
     if let Some(mut file) = known {
         file.change = FileChange::Migrate;
         return Ok(AuthorWork::new(service, vec![file]));
     }
-    let mut known = known_files(service, place, None);
-    for file in &mut known {
-        file.change = FileChange::Migrate;
-    }
+    let known = known_files(service, place, None);
     let layer = layer_of(service.registry(), &path, place);
     let file = FileWork::of(layer, path.clone(), None, FileChange::Migrate).unswapped();
-    Ok(AuthorWork::new(service, vec![file]).or_known(path, known))
+    Ok(AuthorWork::new(service, vec![file]).or_known(path, known, absent))
 }
 
 /// The place of the files of the player the facade published.
