@@ -112,10 +112,11 @@ machine : aucun autre lancement ne s'en sert. Un dossier sans la marque reste.
 
 Le banc compare les extensions que le compilateur donne à un nom de niveau. `rustc 1.100.0 --print
 cfg` donne les mêmes à `apple-m2`, `apple-m3` et `apple-m4` : un niveau `apple-m4` demandé sur un M2
-passe le contrôle. Le compilateur ne dit pas plus. Aucun chiffre faux n'en sort : les deux noms
-permettent les mêmes instructions, seul l'ordre choisi par le compilateur peut changer, et le
-résultat écrit le nom demandé. Une instruction absente de la machine arrêterait le programme mesuré
-à sa première question (`describe`), avant toute mesure.
+passe le contrôle. Pourtant `apple-m4` permet des instructions que le M2 n'a pas (`sme`, `sme2`,
+`wfxt`) : le compilateur stable ne dit pas ces extensions, encore instables. Aucun chiffre faux n'en
+sort : une instruction absente arrête le programme mesuré, à `describe` ou plus tard dans la mesure,
+et le lancement échoue. Le résultat écrit le nom demandé. Pour éviter cet arrêt, demander un niveau
+que la machine a.
 
 ## Les messages du contrôle du build
 

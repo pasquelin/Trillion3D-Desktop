@@ -49,7 +49,8 @@ const QUOTES: &[(char, char)] = &[
     ('«', '»'),
 ];
 /// What follows a path of a list of paths (`PATH`) before the next one, an absolute path: it ends
-/// a name of several words, where a `:` alone may be the one of a sentence.
+/// a name of several words, where a `:` alone may be the one of a sentence. The two separators
+/// after the scheme of an address (`https://`) are no next path.
 const NEXT_OF_A_LIST: &str = ":/";
 
 /// Refuses what `text`, the text of `file`, holds: the section reads every file. A name is read
@@ -269,9 +270,10 @@ fn holds_local_path(line: &str) -> bool {
                     Some(' ') => {
                         let end = after.trim_start_matches(|of| in_name(of) || of == ' ');
                         let words = after.strip_suffix(end).unwrap_or_default();
-                        let ends = end.starts_with('/')
-                            || end.starts_with(NEXT_OF_A_LIST)
-                            || closes_its_quote(end);
+                        let next_of_a_list = end
+                            .strip_prefix(NEXT_OF_A_LIST)
+                            .is_some_and(|next| !next.starts_with('/'));
+                        let ends = end.starts_with('/') || next_of_a_list || closes_its_quote(end);
                         absolute && ends && !words.ends_with(' ')
                     }
                     Some(after) => absolute && NAME_ENDS.contains(&after),
@@ -334,8 +336,14 @@ mod tests {
             "the route {}page or docs/x",
             HOME_FOLDERS[1]
         )));
+        // So is a quoted sentence that starts with such a route.
+        assert!(holds_local_path(&format!(
+            "\"{}page is shown first\"",
+            HOME_FOLDERS[1]
+        )));
         for sentence in [
             "ann and more",
+            "ann or https://example.org/x",
             "ann and /tmp/x",
             "ann and more / less",
             "ann and the \"rest\"",

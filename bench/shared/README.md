@@ -239,12 +239,15 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   dossier au-dessus et celle de son dossier à lui (<https://doc.rust-lang.org/cargo/reference/config.html>).
   Le résultat nomme chacun de ces fichiers avec ses clés qui changent un build (tables `build`,
   `env`, `include`, `patch`, `paths`, `profile`, `target`, `unstable`), et la commande les dit au
-  départ ; la liste est vide quand il n'y en a pas. Elle est dite, pas refusée : un arbre de travail
+  départ ; la liste est vide quand il n'y en a pas. Il dit leur place par rapport au dépôt
+  (`../.cargo/config.toml`) ou au dossier de Cargo (`$CARGO_HOME/config.toml`), jamais un dossier de
+  la personne, ni une valeur, ni l'adresse d'une source (`patch` seul). Un résultat versé avant ce
+  champ ne l'a pas ; aucun lecteur ne le demande. Elle est dite, pas refusée : un arbre de travail
   placé sous le dépôt principal lit aussi la configuration de ce dépôt. La recherche de ces fichiers
   est écrite ici une fois ; `xtask` l'emploie.
 - **Le nom du résultat complet** (`Bench::full_output`). Une mesure dont les réglages choisissent le
   fichier (une partie, une variante) est refusée (sortie 2) quand `--output` donne le nom du
-  résultat complet, par quelque chemin que ce soit.
+  résultat complet, par quelque chemin que ce soit, la casse du nom à part.
 - **Le nom du résultat d'une variante** (`VariantOutput`, `src/variant.rs`). `main` demande le
   fichier de résultat après les réglages, sous une durée de vie `'static`. Un banc dont le nom
   dépend de ses réglages garde un `static OUTPUT: VariantOutput = VariantOutput::new("<nom
@@ -864,7 +867,8 @@ s'en servent.
    (`failed.json`), jamais à la place du résultat (`integrity_problems`).
 9. Écrit un seul JSON, **sans jamais écraser un fichier** apparu entre-temps
    (`create_new`) : son format (`t3dd.bench-run.v1`), banc, essai ou non, **`machine_at_rest`** et ses raisons, ce que le système ne donne pas (`not_read`), date, commit,
-   changements de l'arbre, commande, variables `T3DD_*` posées, machine et OS, réglages,
+   changements de l'arbre, commande, variables `T3DD_*` posées, configuration de Cargo hors du dépôt
+   (`cargo_configuration_outside`), machine et OS, réglages,
    programmes mesurés, attente, conditions avant et après, compilateurs vus avant et
    après, durées, et le résultat du banc. Le dossier temporaire du système (`$TMPDIR`) y
    est écrit `<temp>`, comme dans les messages du terminal (sous ses deux noms : tel que le

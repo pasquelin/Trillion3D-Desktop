@@ -564,7 +564,8 @@ pub fn until_started(
 ) -> bool {
     while started.load(Ordering::Acquire) < threads {
         if loading.is_finished() {
-            return false;
+            // Read again: the last threads may have counted themselves since the line above.
+            return started.load(Ordering::Acquire) >= threads;
         }
         std::thread::yield_now();
     }

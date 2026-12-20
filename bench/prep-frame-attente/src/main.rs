@@ -391,7 +391,7 @@ mod tests {
         assert!(floor.is_ok(), "{floor:?}");
         let Ok(Some(floor)) = floor else { return };
         // Read as every level a bench names is (`CpuLevel::named`), refused when unknown.
-        let at_floor = read.named(floor);
+        let at_floor = read.named(&floor);
         assert!(at_floor.is_ok(), "{at_floor:?}");
         assert_eq!(
             at_floor.map(|at| at.level_features).unwrap_or_default(),

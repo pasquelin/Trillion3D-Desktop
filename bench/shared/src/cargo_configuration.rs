@@ -13,20 +13,31 @@ use std::path::{Path, PathBuf};
 /// Fixed (format of Cargo): the tables and the keys of a configuration that change what a build
 /// compiles.
 const CHANGING_TABLES: &[&str] = &[
-    "build", "env", "include", "patch", "paths", "profile", "target", "unstable",
+    "build",
+    "env",
+    "include",
+    PATCH_TABLE,
+    "paths",
+    "profile",
+    "target",
+    "unstable",
 ];
 /// Fixed (format of Cargo): the keys of those tables that choose only where a build writes and how
 /// many of its jobs run at once.
 const PLACING_KEYS: &[&str] = &["build.build-dir", "build.jobs", "build.target-dir"];
-/// Fixed (format of Cargo): directory, in the workspace root and in each directory above it, where Cargo looks
-/// for configuration. In the home directory, it is also the default home of Cargo.
+/// Fixed (format of Cargo): the table that puts a source of a package in place of another.
+const PATCH_TABLE: &str = "patch";
+/// Fixed (format of Cargo): directory, in the workspace root and in each directory above it, where
+/// Cargo looks for configuration. In the home directory, it is also the default home of Cargo.
 pub const CARGO_CONFIGURATION_DIRECTORY: &str = ".cargo";
 
-/// Fixed (format of Cargo): the names Cargo accepts for a configuration file, the one it takes first: when a directory
-/// holds both, Cargo reads the file without the extension, and only that one.
+/// Fixed (format of Cargo): the names Cargo accepts for a configuration file, the one it takes
+/// first: when a directory holds both, Cargo reads the file without the extension, and only that
+/// one.
 const CARGO_CONFIGURATION_FILES: &[&str] = &["config", "config.toml"];
 
-/// Fixed (format of Cargo): variable that names the home of Cargo, where its user-wide configuration lives.
+/// Fixed (format of Cargo): variable that names the home of Cargo, where its user-wide
+/// configuration lives.
 pub const CARGO_HOME_VARIABLE: &str = "CARGO_HOME";
 
 /// Where a configuration file of Cargo lies, for a build started at a root.
@@ -67,8 +78,9 @@ pub fn default_cargo_home(home: &Path) -> PathBuf {
 
 /// The configuration files Cargo merges for a build started at `root`, as Cargo finds
 /// them, the one that wins first: those of `root` and of every directory above it, nearest
-/// first, then the one of `cargo_home`, the home of Cargo, the files they include left out. A home that is itself one of those directories, by any name of it, is listed once,
-/// in its place, as the home. A relative home is relative to `root`, where the build runs.
+/// first, then the one of `cargo_home`, the home of Cargo, the files they include left out. A home
+/// that is itself one of those directories, by any name of it, is listed once, in its place, as the
+/// home. A relative home is relative to `root`, where the build runs.
 pub fn configuration_files(root: &Path, cargo_home: Option<&Path>) -> Vec<CargoConfigurationFile> {
     let resolved = |path: PathBuf| fs::canonicalize(&path).unwrap_or(path);
     let cargo_home = cargo_home.map(|home| root.join(home));
@@ -107,35 +119,67 @@ pub fn configuration_files(root: &Path, cargo_home: Option<&Path>) -> Vec<CargoC
 }
 
 /// What each configuration file outside the repository at `root` gives that changes a build, `home`
-/// the home of Cargo: one text per file, its path then the keys; a file that gives none is left
-/// out, one that cannot be read is said. A file they include is told by the key `include`.
+/// the home of Cargo: one text per file, where it lies then the keys; a file that gives none is left
+/// out, one that cannot be read is said. A file they include is told by the key `include`. No text
+/// names a folder of the person: a result publishes them.
 pub(crate) fn outside_configurations(root: &Path, home: Option<&Path>) -> Vec<String> {
     configuration_files(root, home)
         .iter()
-        // The repository's own file is the one of its commit.
-        .filter(|file| file.place != CargoConfigurationPlace::Above(0))
         .filter_map(|file| {
-            let path = file.path.display();
-            let keys = match fs::read_to_string(&file.path) {
-                Ok(text) => changing_keys(&text),
-                Err(e) => return Some(format!("{path}: cannot be read ({e})")),
+            let place = match file.place {
+                // The repository's own file is the one of its commit.
+                CargoConfigurationPlace::Above(0) => return None,
+                CargoConfigurationPlace::Above(levels) => {
+                    "../".repeat(levels) + CARGO_CONFIGURATION_DIRECTORY
+                }
+                CargoConfigurationPlace::CargoHome => format!("${CARGO_HOME_VARIABLE}"),
             };
-            let keys: Vec<String> = keys.into_iter().collect();
-            (!keys.is_empty()).then(|| format!("{path}: {}", keys.join(", ")))
+            let said = match fs::read_to_string(&file.path) {
+                Ok(text) => changing_keys(&text)
+                    .into_iter()
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                Err(e) => format!("cannot be read ({e})"),
+            };
+            (!said.is_empty()).then(|| format!("{place}/{}: {said}", file.name))
         })
         .collect()
 }
 
-/// The keys of the configuration `text` that change a build, each with its table.
+/// The keys of the configuration `text` that change a build, each with its table; `patch` alone for
+/// what is under it, which names the address of a source, maybe a private one.
 fn changing_keys(text: &str) -> BTreeSet<String> {
-    let mut keys = BTreeSet::new();
+    entries(text)
+        .into_iter()
+        .filter_map(|(key, _)| {
+            let table = key.split('.').next().unwrap_or_default();
+            let table = table.trim_matches(['"', '\'', ' ']);
+            if !CHANGING_TABLES.contains(&table) || PLACING_KEYS.contains(&key.as_str()) {
+                None
+            } else if table == PATCH_TABLE {
+                Some(table.to_owned())
+            } else {
+                Some(key)
+            }
+        })
+        .collect()
+}
+
+/// Each key the configuration of Cargo `text` sets, with its table, as written
+/// (`target.'cfg(unix)'.rustflags`), and its value, over several lines or not, without the comments:
+/// the one reading of a configuration for the benches.
+pub(crate) fn entries(text: &str) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = Vec::new();
     let mut table = String::new();
-    // How many brackets of a value over several lines are still open: its lines are no keys.
+    // How many brackets of the last value are still open: the lines up to its end are its own.
     let mut open = 0_i64;
     for line in text.lines() {
         let (line, brackets) = read_line(line);
         if open > 0 {
             open += brackets;
+            if let Some((_, value)) = found.last_mut() {
+                value.push_str(line);
+            }
             continue;
         }
         let header = line
@@ -144,29 +188,13 @@ fn changing_keys(text: &str) -> BTreeSet<String> {
             .filter(|_| brackets == 0);
         if let Some(header) = header {
             // `[[name]]`, a list of tables, is read as `[name]`.
-            table = header.trim_matches(['[', ']', ' ']).to_owned();
-            continue;
-        }
-        let Some((key, _)) = line.split_once('=') else {
-            continue;
-        };
-        open = brackets;
-        let key = key.trim();
-        let full = if table.is_empty() {
-            key.to_owned()
-        } else {
-            format!("{table}.{key}")
-        };
-        let first = full
-            .split('.')
-            .next()
-            .unwrap_or_default()
-            .trim_matches(['"', '\'', ' ']);
-        if CHANGING_TABLES.contains(&first) && !PLACING_KEYS.contains(&full.as_str()) {
-            keys.insert(full);
+            table = header.trim_matches(['[', ']', ' ']).to_owned() + ".";
+        } else if let Some((key, value)) = line.split_once('=') {
+            open = brackets;
+            found.push((format!("{table}{}", key.trim()), value.trim().to_owned()));
         }
     }
-    keys
+    found
 }
 
 /// A line without its comment nor the spaces around it, and the brackets it opens less those it
@@ -222,6 +250,11 @@ mod tests {
             ]
         );
         assert!(keys("[term]\ncolor = \"always\"\n").is_empty());
+        // The address of a source is not published.
+        assert_eq!(
+            keys("[patch.\"https://private.invalid/x\"]\na = { path = \"b\" }"),
+            ["patch"]
+        );
     }
 
     #[test]
@@ -242,19 +275,22 @@ mod tests {
             above.join(".cargo/config.toml"),
             "[build]\nrustc = \"other\"\n",
         );
-        let mine = |home: &Path| -> Vec<String> {
-            outside_configurations(&root, Some(home))
-                .into_iter()
-                .filter(|line| line.starts_with(&above.display().to_string()))
-                .collect()
-        };
-        let said = [format!(
-            "{}: build.rustc",
-            above.join(".cargo/config.toml").display()
-        )];
-        assert_eq!(mine(&above.join(".cargo")), said);
+        let said = |home: &Path| outside_configurations(&root, Some(home));
+        assert!(
+            said(&above.join(".cargo"))
+                .contains(&"$CARGO_HOME/config.toml: build.rustc".to_owned())
+        );
         // Another home, whose file changes nothing.
         write(above.join("home/config.toml"), "[net]\nretry = 1\n");
-        assert_eq!(mine(&above.join("home")), said);
+        let lines = said(&above.join("home"));
+        assert!(lines.contains(&"../.cargo/config.toml: build.rustc".to_owned()));
+        // Where a file lies is told without the name of any folder of the person.
+        let folder = above.display().to_string();
+        assert!(
+            lines
+                .iter()
+                .all(|line| !line.contains(&folder) && !line.contains("$CARGO_HOME")),
+            "{lines:?}"
+        );
     }
 }

@@ -695,9 +695,7 @@ impl Bench for PrepReglagesFormats {
         // The level the minimal program is built at: the floor of the host in the root's
         // configuration, which its copy takes; none for a host it does not name, which then
         // builds at its target's default.
-        self.floor_cpu = bench_runner::floor_cpu(&config, &cpu.host)
-            .map_err(Stop::Usage)?
-            .map(str::to_owned);
+        self.floor_cpu = bench_runner::floor_cpu(&config, &cpu.host).map_err(Stop::Usage)?;
         let copied_toolchain = text_in(&copy, "rustc", &["-vV"]).map_err(Stop::Failed)?;
         if copied_toolchain != cpu.version {
             return Err(Stop::Failed(format!(

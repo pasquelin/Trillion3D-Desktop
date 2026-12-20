@@ -138,10 +138,11 @@ pub use thread_class::{CLASS_NAMES, CLASS_NOT_READ, thread_class};
 #[cfg(target_os = "macos")]
 pub use thread_class::{class_name, thread_class_raw};
 pub use variables::{
-    BUILD_CHANGING_VARIABLES, BUILD_LOG_VARIABLES, BUILD_SITUATING_VARIABLES,
-    BUILD_VARIABLE_GROUPS, BUILD_VARIABLE_PREFIXES, C_BUILD_VARIABLES, GIT_REDIRECTING_VARIABLES,
-    JOB_SHARING_VARIABLES, LEFT_OUT_BY_RUST_ONLY_BENCHES, SHELL_PLAIN_PUNCTUATION, VariableTest,
-    changes_a_build, is_build_variable, situates_a_build, sort_environment,
+    BUILD_CHANGING_VARIABLES, BUILD_LOG_VARIABLES, BUILD_PLACING_VARIABLES,
+    BUILD_SITUATING_VARIABLES, BUILD_VARIABLE_GROUPS, BUILD_VARIABLE_PREFIXES, C_BUILD_VARIABLES,
+    GIT_REDIRECTING_VARIABLES, JOB_SHARING_VARIABLES, LEFT_OUT_BY_RUST_ONLY_BENCHES,
+    SHELL_PLAIN_PUNCTUATION, VariableTest, changes_a_build, is_build_variable, situates_a_build,
+    sort_environment,
 };
 pub use variant::{VariantOutput, variant_name};
 
@@ -1766,7 +1767,8 @@ impl Session {
     }
 
     /// Waits for a quiet machine (not in a trial), refuses again what [`Session::open`]
-    /// refuses, and a measure whose commit changed since, even when it came back; reads the conditions before the run.
+    /// refuses, and a measure whose commit changed since, even when it came back; reads the
+    /// conditions before the run.
     pub fn settle(&self) -> Result<Settled, Stop> {
         self.settle_watched(&mut |_| {})
     }
@@ -2302,7 +2304,12 @@ fn check_output(root: &Path, output: &Path, trial: bool) -> Result<(), Stop> {
 /// A measure whose settings choose the file `own` (a part, a variant) never takes the name of the
 /// whole one, `full`, both relative to the root: a later reader would take it for the whole.
 fn check_full_name(root: &Path, output: &Path, own: &str, full: &str) -> Result<(), Stop> {
-    let file = |path: &Path| resolved(path).map(|r| r.folder).map_err(Stop::Usage);
+    // The case of the name apart: on a disk that reads both as one file, it is the same name.
+    let file = |path: &Path| {
+        resolved(path)
+            .map(|r| r.folder.as_os_str().to_ascii_lowercase())
+            .map_err(Stop::Usage)
+    };
     if own == full || file(output)? != file(&root.join(full))? {
         return Ok(());
     }
@@ -3158,9 +3165,8 @@ fn tree_changes(root: &Path) -> Vec<String> {
 }
 
 /// Any run refuses when the processes cannot be read, or when another bench or a measured program
-/// runs; then a trial goes on and its
-/// result lists what ran; a measure refuses when a compiler runs and is not allowed, or when
-/// the tree has changes.
+/// runs; then a trial goes on and its result lists what ran; a measure refuses when a compiler runs
+/// and is not allowed, or when the tree has changes.
 fn refuse_unless_alone(
     trial: bool,
     allow_compilers: bool,
@@ -3788,8 +3794,9 @@ fn quoted(word: &str) -> String {
     format!("'{}'", word.replace('\'', "'\\''"))
 }
 
-/// Whether `c` is a character a JSON text writes escaped: a path that holds one is not found,
-/// as it is, in the text of a result, and cannot be hidden there.
+/// Whether `c` is a character a program writes escaped in what it says (a JSON text, a quoted
+/// path): a path that holds one is not found, as it is, in the log a result keeps, and cannot be
+/// hidden there.
 pub fn unmaskable(c: char) -> bool {
     c.is_control() || c == '"' || c == '\\'
 }
@@ -3852,7 +3859,10 @@ pub fn write_hidden_json(path: &Path, value: &Value) -> Result<(), String> {
 /// `<user>`.
 pub fn hide_personal(text: &str) -> String {
     let hidden = hide_folders(text);
-    let user = env::var("USER").unwrap_or_default();
+    // Its name under Unix, else under Windows.
+    let user = env::var("USER")
+        .or_else(|_| env::var("USERNAME"))
+        .unwrap_or_default();
     match mask_where(&hidden, &user, "<user>", whole_word) {
         Cow::Owned(masked) => masked,
         Cow::Borrowed(_) => hidden,
@@ -3868,7 +3878,7 @@ fn hide_folders(text: &str) -> String {
             hidden = masked;
         }
     }
-    if let Some(home) = env::var_os("HOME").and_then(|home| named_folder(Path::new(&home))) {
+    if let Some(home) = env::home_dir().and_then(|home| named_folder(&home)) {
         hidden = hidden.replace(&home, "<home>");
     }
     hidden
@@ -5407,6 +5417,7 @@ mod tests {
         let link = root.join("link");
         assert!(std::os::unix::fs::symlink(&results, &link).is_ok());
         assert!(check(&link.join("b.json"), &part).is_err());
+        assert!(check(&results.join("B.json"), &part).is_err());
         assert!(check(&root.join(&part), &part).is_ok());
         assert!(check(&root.join(&full), &full).is_ok());
         // Two names of one folder are one folder; a folder in another is not the other.

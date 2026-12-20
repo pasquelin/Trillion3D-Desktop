@@ -2129,9 +2129,11 @@ this check.
 
 - A local path whose user name holds spaces is refused when a separator or `:/` ends the name, or
   the closing quote that matches the one right before the path. Otherwise it passes: followed by
-  plain words, by a `:` without a separator after it, or by a quote that opened elsewhere.
-- A route of a site that starts like a home folder, and whose line holds a separator after
-  several words, is refused wrongly: nothing tells it from a user name of several words.
+  plain words, by a `:` without a separator after it, by the address of a site, or by a quote that
+  opened elsewhere.
+- A route of a site that starts like a home folder is refused wrongly in two cases: the line holds
+  a separator after several words, or the route opens a quote that closes after several words.
+  Nothing tells it from a user name of several words.
 - A finding in an attribute says the line of its `#`, even when the attribute spans several
   lines; a file that does not read as Rust says the line where the reading stopped.
 - A mesh or task stage written without a version directive passes (a file included by

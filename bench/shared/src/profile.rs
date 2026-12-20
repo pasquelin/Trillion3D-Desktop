@@ -68,57 +68,43 @@ pub const REPOSITORY_CARGO_CONFIG: &str = ".cargo/config.toml";
 /// A table `[target.'cfg(…)']` decides the level (it sets a `target-cpu`, or gives flags where the
 /// level is the one of `[build]`): Cargo adds its flags for the targets its condition names, which
 /// this reading does not judge.
-pub fn floor_cpu<'a>(config: &'a str, target: &str) -> Result<Option<&'a str>, String> {
-    let own = [
-        format!("[target.{target}]"),
-        format!("[target.\"{target}\"]"),
-        format!("[target.'{target}']"),
-    ];
-    let (mut of_target, mut of_build) = (Flags::default(), Flags::default());
-    let mut of_conditions = Flags::default();
-    let mut other = Flags::default();
-    let mut table = &mut other;
-    for line in config.lines() {
-        let line = line.split('#').next().unwrap_or_default().trim();
-        if line.starts_with('[') && line.ends_with(']') && !line.contains(['=', ',']) {
-            table = if own.iter().any(|header| header == line) {
-                &mut of_target
-            } else if line == "[build]" {
-                &mut of_build
-            } else if ["[target.'cfg(", "[target.\"cfg("]
+pub fn floor_cpu(config: &str, target: &str) -> Result<Option<String>, String> {
+    let own = ["", "\"", "'"].map(|quote| format!("target.{quote}{target}{quote}.rustflags"));
+    // The flags of each place, `None` where none are given.
+    let (mut of_target, mut of_build, mut of_conditions) = (None, None, None::<String>);
+    for (key, flags) in crate::cargo_configuration::entries(config) {
+        if own.contains(&key) {
+            of_target = Some(flags);
+        } else if key == "build.rustflags" {
+            of_build = Some(flags);
+        } else if key.ends_with(".rustflags")
+            && ["target.'cfg(", "target.\"cfg("]
                 .iter()
-                .any(|head| line.starts_with(head))
-            {
-                &mut of_conditions
-            } else {
-                &mut other
-            };
-            continue;
-        }
-        table.given |= line.starts_with("rustflags");
-        if let Some((_, cpu)) = line.rsplit_once("target-cpu=") {
-            table.cpu = cpu.split(['"', '\'', ' ', ',', ']']).next();
+                .any(|head| key.starts_with(head))
+        {
+            of_conditions.get_or_insert_default().push_str(&flags);
         }
     }
-    let read = if of_target.given { of_target } else { of_build };
-    if of_conditions.cpu.is_some()
-        || (of_conditions.given && !of_target.given && read.cpu.is_some())
+    let level = |flags: &Option<String>| -> Option<String> {
+        let (_, cpu) = flags.as_deref()?.rsplit_once("target-cpu=")?;
+        cpu.split(['"', '\'', ' ', ',', ']'])
+            .next()
+            .map(str::to_owned)
+    };
+    let read = level(if of_target.is_some() {
+        &of_target
+    } else {
+        &of_build
+    });
+    if level(&of_conditions).is_some()
+        || (of_conditions.is_some() && of_target.is_none() && read.is_some())
     {
         return Err(format!(
             "{REPOSITORY_CARGO_CONFIG}: a table [target.'cfg(…)'] may decide the level of {target}: \
              write it in [target.{target}]"
         ));
     }
-    Ok(read.cpu.filter(|cpu| !cpu.is_empty()))
-}
-
-/// What a table of a configuration of Cargo says of the flags of the compiler.
-#[derive(Clone, Copy, Default)]
-struct Flags<'a> {
-    /// Whether it writes `rustflags`.
-    given: bool,
-    /// The last `target-cpu` in them.
-    cpu: Option<&'a str>,
+    Ok(read.filter(|cpu| !cpu.is_empty()))
 }
 
 /// `strip` of the release profile of the engine, as a `--config` setting: pinned by a bench
@@ -510,31 +496,35 @@ mod tests {
     /// The floor is read in the table of its target, its name quoted or not, comments left out.
     #[test]
     fn the_floor_is_read_in_the_table_of_its_target() {
-        let floor_cpu = |config: &'static str, target: &str| {
+        let floor = |config: &str, target: &str| {
             super::floor_cpu(config, target).unwrap_or_else(|e| panic!("{e}"))
+        };
+        let floor_is = |config: &str, target: &str, level: Option<&str>| {
+            assert_eq!(
+                floor(config, target).as_deref(),
+                level,
+                "{target}: {config}"
+            );
         };
         let config = "[build]\nx = 1\n[target.aarch64-apple-darwin]\n\
                       rustflags = [\"-C\", \"target-cpu=apple-m1\"]\n[alias]\ny = \"z\"\n";
-        assert_eq!(floor_cpu(config, "aarch64-apple-darwin"), Some("apple-m1"));
-        assert_eq!(floor_cpu(config, "x86_64-unknown-linux-gnu"), None);
+        floor_is(config, "aarch64-apple-darwin", Some("apple-m1"));
+        floor_is(config, "x86_64-unknown-linux-gnu", None);
         let quoted = "[target.\"x86_64-unknown-linux-gnu\"]\nrustflags = [\"-C\", \"target-cpu=x86-64-v2\"]\n";
-        assert_eq!(
-            floor_cpu(quoted, "x86_64-unknown-linux-gnu"),
-            Some("x86-64-v2")
-        );
+        floor_is(quoted, "x86_64-unknown-linux-gnu", Some("x86-64-v2"));
         let commented = "# [target.t]\n# rustflags = [\"-C\", \"target-cpu=x\"]\n[target.u]\n\
                          rustflags = [\"-C\", \"target-cpu=y\"]\n[target.t]\nrunner = \"r\"\n";
-        assert_eq!(floor_cpu(commented, "t"), None);
-        assert_eq!(floor_cpu(commented, "u"), Some("y"));
+        floor_is(commented, "t", None);
+        floor_is(commented, "u", Some("y"));
         // The compiler takes the last level given, on one line or over several.
         let twice = "[target.'t']\nrustflags = [\"-Ctarget-cpu=x\", \"-Ctarget-cpu=y\",\n\
                      \"-Ctarget-cpu=z\"] # target-cpu=c\n";
-        assert_eq!(floor_cpu(twice, "t"), Some("z"));
+        floor_is(twice, "t", Some("z"));
         // The flags of `[build]` are read only when the target gives none.
         let build = "[build]\nrustflags = [\"-C\", \"target-cpu=b\"]\n[target.t]\n\
                      rustflags = [\"-g\"]\n";
-        assert_eq!(floor_cpu(build, "u"), Some("b"));
-        assert_eq!(floor_cpu(build, "t"), None);
+        floor_is(build, "u", Some("b"));
+        floor_is(build, "t", None);
         // A condition that may decide the level is said, never passed over.
         let on_condition = "[target.t]\nrustflags = [\"-Ctarget-cpu=x\"]\n\
                             [target.'cfg(unix)']\nrustflags = [\"-Ctarget-cpu=y\"]\n";
@@ -542,14 +532,23 @@ mod tests {
         let over_build = "[build]\nrustflags = [\"-Ctarget-cpu=b\"]\n\
                           [target.'cfg(unix)']\nrustflags = [\"-g\"]\n";
         assert!(super::floor_cpu(over_build, "t").is_err());
+        // So is the most common one, whose header holds `=` and `,`: its flags are not those of the
+        // table above it.
+        let of_system = "[target.t]\nrustflags = [\"-Ctarget-cpu=x\"]\n\
+                         [target.'cfg(all(target_os = \"macos\", unix))']\n\
+                         rustflags = [\"-Ctarget-cpu=y\"]\n";
+        assert!(super::floor_cpu(of_system, "t").is_err());
+        // A `#` inside a text starts no comment.
+        let hash = "[target.t]\nrustflags = [\"-Clink-arg=#x\", \"-Ctarget-cpu=y\"]\n";
+        floor_is(hash, "t", Some("y"));
         // An empty level is no floor.
         let empty = "[target.t]\nrustflags = [\"-C\", \"target-cpu=\"]\n";
-        assert_eq!(floor_cpu(empty, "t"), None);
+        floor_is(empty, "t", None);
         // The floor of the repository: one for the aarch64 target of macOS, none for a target it
         // does not name.
         let root = include_str!("../../../.cargo/config.toml");
-        assert_eq!(floor_cpu(root, "aarch64-apple-darwin"), Some("apple-m1"));
-        assert_eq!(floor_cpu(root, "x86_64-unknown-linux-gnu"), None);
+        floor_is(root, "aarch64-apple-darwin", Some("apple-m1"));
+        floor_is(root, "x86_64-unknown-linux-gnu", None);
     }
 
     /// A project takes the `major.minor` of the channel of the root as its `rust-version`, and
