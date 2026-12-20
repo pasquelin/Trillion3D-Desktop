@@ -3523,22 +3523,22 @@ mod native {
         fn rename(
             &self,
             from: &StoragePath,
-            to_path: &StoragePath,
+            to: &StoragePath,
             sync: bool,
         ) -> Result<(), StorageError> {
-            let (from, to) = (self.path(from)?, self.path(to_path)?);
             // A write never leaves the project by a link: asked first by `replace_files`, asked
             // again here for any other rename onto a file of the project (a copy put back, a
             // write resumed), and for a link made meanwhile.
-            if let Some(place) = self.out_of_project(to_path)? {
+            if let Some(place) = self.out_of_project(to)? {
                 return Err(StorageError::failed(
-                    to_path,
+                    to,
                     format!(
                         "it leads by a link to {}, out of the folder of the project",
                         place.display()
                     ),
                 ));
             }
+            let (from, to) = (self.path(from)?, self.path(to)?);
             // The folder of a file put in place by its temporary is there already; another rename
             // into a new folder is synced by its caller (`sync_folder`).
             make_parent(&to, false)?;
