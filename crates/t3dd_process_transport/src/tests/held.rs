@@ -103,30 +103,99 @@ fn a_tree_taken_back_gets_no_signal() -> Outcome {
 #[test]
 fn a_launcher_stopped_by_a_signal_ends_its_tree() -> Outcome {
     use std::os::unix::process::ExitStatusExt;
-    if let Some(folder) = std::env::var_os(LAUNCHER_FOLDER) {
-        let mut tree = HeldTree::launch(stand_in(Path::new(&folder)))?;
-        tree.wait_unreaped(STATE_LOOK)?;
-        tree.take_back()?;
+    if launched_as_launcher()? {
         return Ok(());
     }
     for signal in [Signal::INT, Signal::TERM, Signal::HUP] {
+        // One this test runs with ignored stays ignored by its launcher, which then never ends.
+        if t3dd_unix_signal_disposition::is_ignored(signal.as_raw())? {
+            continue;
+        }
         let folder = TrialDir::made()?;
-        let mut launcher = Command::new(std::env::current_exe()?)
-            .args([
-                "tests::held::a_launcher_stopped_by_a_signal_ends_its_tree",
-                "--exact",
-                "--test-threads=1",
-            ])
-            .env(LAUNCHER_FOLDER, &folder.0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
+        let mut launcher = launcher("a_launcher_stopped_by_a_signal_ends_its_tree", &folder.0)?;
         let orphan = Orphan::said_in(&folder.0)?;
-        kill_process(Pid::from_child(&launcher), signal)?;
-        let status = launcher.wait()?;
+        kill_process(Pid::from_child(&launcher.0), signal)?;
+        let status = launcher.0.wait()?;
         assert_eq!(status.signal(), Some(signal.as_raw()), "{status}");
         wait_until("the orphan ends with its launcher", || !orphan.runs())?;
     }
     Ok(())
+}
+
+/// The launcher frozen as Ctrl-Z freezes it freezes its whole tree, and resumed resumes it; then
+/// a stop still ends the tree. Fault seen failing: the tree left running while its launcher is
+/// frozen (the listening of `SIGTSTP` taken out).
+#[test]
+fn a_launcher_frozen_freezes_its_tree_and_resumed_resumes_it() -> Outcome {
+    if launched_as_launcher()? || t3dd_unix_signal_disposition::is_ignored(Signal::TSTP.as_raw())? {
+        return Ok(());
+    }
+    let folder = TrialDir::made()?;
+    let mut launcher = launcher(
+        "a_launcher_frozen_freezes_its_tree_and_resumed_resumes_it",
+        &folder.0,
+    )?;
+    let orphan = Orphan::said_in(&folder.0)?;
+    let launcher_pid = Pid::from_child(&launcher.0);
+    kill_process(launcher_pid, Signal::TSTP)?;
+    wait_until("the launcher is frozen", || frozen(launcher_pid))?;
+    wait_until("the orphan is frozen with its launcher", || {
+        frozen(orphan.0)
+    })?;
+    kill_process(launcher_pid, Signal::CONT)?;
+    wait_until("the orphan is resumed with its launcher", || {
+        !frozen(orphan.0)
+    })?;
+    kill_process(launcher_pid, Signal::TERM)?;
+    launcher.0.wait()?;
+    wait_until("the orphan ends with its launcher", || !orphan.runs())?;
+    Ok(())
+}
+
+/// Whether this test binary was started as the launcher of a tree; if so, it held the tree of the
+/// stand-in until a signal ended it.
+fn launched_as_launcher() -> Outcome<bool> {
+    let Some(folder) = std::env::var_os(LAUNCHER_FOLDER) else {
+        return Ok(false);
+    };
+    let mut tree = HeldTree::launch(stand_in(Path::new(&folder)))?;
+    tree.wait_unreaped(STATE_LOOK)?;
+    tree.take_back()?;
+    Ok(true)
+}
+
+/// This test binary started as a launcher; killed when dropped, so that a failed test leaves no
+/// launcher frozen.
+struct Launcher(std::process::Child);
+
+impl Drop for Launcher {
+    fn drop(&mut self) {
+        let _killed = self.0.kill();
+        let _waited = self.0.wait();
+    }
+}
+
+/// This test binary started as a launcher, running only the test `name`, its tree said in
+/// `folder`.
+fn launcher(name: &str, folder: &Path) -> Outcome<Launcher> {
+    Ok(Command::new(std::env::current_exe()?)
+        .args([
+            &format!("tests::held::{name}"),
+            "--exact",
+            "--test-threads=1",
+        ])
+        .env(LAUNCHER_FOLDER, folder)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(Launcher)?)
+}
+
+/// Whether the process `pid` is frozen, as the list of processes says (state `T`).
+fn frozen(pid: Pid) -> bool {
+    Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.as_raw_nonzero().to_string()])
+        .output()
+        .is_ok_and(|out| out.stdout.trim_ascii_start().starts_with(b"T"))
 }
