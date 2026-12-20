@@ -1,7 +1,9 @@
-//! The commands that write or read again the files of settings the registry holds, in three
-//! times (`docs/design/reglages.md` §3.11, §9, `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`, point 8): `setting.project.*`,
-//! `setting.platform.*`, `setting.profile.*` that write, `setting.save {to: project|platform}`,
-//! `setting.file.migrate`, `setting.file.reload`.
+//! The commands that write or read again the files of settings the registry holds, in three times
+//! (`001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md` §3.11,
+//! `001-socle-du-moteur-et-reglages/171-reglages-surface-de-commande.md` §9,
+//! `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`, point 8):
+//! `setting.project.*`, `setting.platform.*`, `setting.profile.*` that write,
+//! `setting.save {to: project|platform}`, `setting.file.migrate`, `setting.file.reload`.
 //!
 //! The file for all the projects (shown « Global », `setting.all_projects.*`, `setting.save {to:
 //! all_projects}`) goes the same way, under the root `user`, on a host of development alone
@@ -170,10 +172,11 @@ pub(crate) struct FileWork {
     /// Whether the registry takes it in once written: a file it does not read (a file migrated
     /// that no source holds) is only written.
     pub(crate) swaps: bool,
-    /// For a file of the player, the count of changes not written of its profile when the
-    /// work was prepared (0: none). Not 0, the file is read again or migrated whole, whatever
-    /// its hash, present or not; once read, its write is forgotten. If the count rose
-    /// meanwhile, 0 at the start or not, the file is not taken in (`docs/design/reglages.md`,
+    /// For a file of the player, the count of changes not written of its profile when the work was
+    /// prepared (0: none). Not 0, the file is read again or migrated whole, whatever its hash,
+    /// present or not; once read, its write is forgotten. If the count rose meanwhile, 0 at the
+    /// start or not, the file is not taken in
+    /// (`001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md`,
     /// `001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`, point 13).
     pub(crate) pending: u64,
     /// Whether the registry holds the file refused whole, no text of it: read again, it is
@@ -312,7 +315,8 @@ struct AskedPath {
 }
 
 /// The file for all the projects on a host without that source, with the refusal of a call that
-/// names it: nothing of it is read, written nor swapped (`docs/design/reglages.md`,
+/// names it: nothing of it is read, written nor swapped
+/// (`001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md`,
 /// `001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, points 5 and 8).
 #[derive(Clone)]
 pub(crate) struct AbsentSource {
@@ -372,7 +376,8 @@ pub(crate) struct AuthorWork {
     schema: Option<String>,
     /// The settings whose entries the call writes: refused once written, the answer says so.
     written: Vec<SettingKey>,
-    /// What the call fills of them, for what its answer says (`docs/design/reglages.md`,
+    /// What the call fills of them, for what its answer says
+    /// (`001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md`,
     /// `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`).
     aim: Aim,
     /// The entries of the session to clear once the files are in (`setting.save`), each with
@@ -1433,10 +1438,11 @@ pub(crate) fn apply(
             if let Some(compiler) = compiler {
                 service.give_back_compiler(compiler);
             }
-            // A file of the player read again or migrated: changed in the registry while it
-            // was read (its count of changes rose, from 0 or not), it is not taken in: the most
-            // recent change wins and its write stays due. Otherwise a change not written yet
-            // goes, and nothing is due for it any more (`docs/design/reglages.md`,
+            // A file of the player read again or migrated: changed in the registry while it was
+            // read (its count of changes rose, from 0 or not), it is not taken in: the most recent
+            // change wins and its write stays due. Otherwise a change not written yet goes, and
+            // nothing is due for it any more
+            // (`001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md`,
             // `001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`, point 13).
             if finished {
                 let AuthorWork {
@@ -1491,9 +1497,11 @@ pub(crate) fn apply(
     if changed_during_read {
         ctx.site().warn(codes::warnings::CHANGED_DURING_READ);
     }
-    // A value written that a stronger position masks, or that another setting of its set
-    // outweighs, or that outweighs another (`docs/design/reglages.md` §3.8, `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`): never
-    // without effect in silence (REG-14).
+    // A value written that a stronger position masks, or that another setting of its set outweighs,
+    // or that outweighs another
+    // (`001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.8,
+    // `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`):
+    // never without effect in silence (REG-14).
     for code in said.codes() {
         ctx.site().warn(code);
     }
@@ -1896,14 +1904,16 @@ pub struct AuthorValuesWritten {
 }
 
 /// Writes `values` to the file of the author `file` from a command `persist` of a tool, which has
-/// nothing to do between the reading and the writing (`001-socle-du-moteur-et-reglages/230-reglages-decision-052-validation.md`,
-/// point 8): the bounded reading (`limits`), the text (`author_values_text`), then, when it
-/// changed, one write by the one way of a command (temporary file, kept copy, resume record,
-/// rename). Given a context in a dry run, nothing is touched and the answer says what would be
-/// written (`WrittenFiles::dry_run`); no tool gives it one today: the command of a tool runs at
-/// once, and its dry run answers its plan without running it (`docs/design/reglages.md`,
-/// `001-socle-du-moteur-et-reglages/234-reglages-decision-056-ce-que-le-lot-de-lamendement-52-a-trouve-en-l.md`, point 2). The host takes the same three steps in its job, every file read before
-/// one is edited.
+/// nothing to do between the reading and the writing
+/// (`001-socle-du-moteur-et-reglages/230-reglages-decision-052-validation.md`, point 8): the
+/// bounded reading (`limits`), the text (`author_values_text`), then, when it changed, one write by
+/// the one way of a command (temporary file, kept copy, resume record, rename). Given a context in
+/// a dry run, nothing is touched and the answer says what would be written
+/// (`WrittenFiles::dry_run`); no tool gives it one today: the command of a tool runs at once, and
+/// its dry run answers its plan without running it
+/// (`001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md`,
+/// `001-socle-du-moteur-et-reglages/234-reglages-decision-056-ce-que-le-lot-de-lamendement-52-a-trouve-en-l.md`,
+/// point 2). The host takes the same three steps in its job, every file read before one is edited.
 #[cfg(feature = "author-files")]
 pub fn write_author_values(
     ctx: &mut PersistCtx<'_>,
