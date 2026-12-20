@@ -1582,7 +1582,7 @@ mod tests {
     };
     use crate::boot::ConductorLaunch;
     use crate::engine_commands::tracks::TrackAsks;
-    use crate::engine_commands::tracks::codes::TRACK_NAME_TAKEN;
+    use crate::engine_commands::tracks::codes::{TRACK_NAME_TAKEN, TRACK_NAMES_FULL};
     use crate::engine_commands::{PANICS_READ_AT_MOST, wait_until};
     use crate::events::HostSorter;
     use crate::service_only::test_host::ONE_AT_A_TIME;
@@ -4379,6 +4379,11 @@ mod tests {
         /// The facade makes worlds born on tracks of their own, as the start gives it: the rules
         /// of the main world, the rate of the main track.
         fn births_on(&mut self) {
+            self.births_named(crate::settings::foundation::DEFAULT_TRACK_NAMES);
+        }
+
+        /// The same, the births giving at most `names` names new to the process.
+        fn births_named(&mut self, names: u32) {
             let rate = main_rate(self.settings.registry());
             let name = t3dd_collections::intern("born")
                 .unwrap_or_else(|refused| panic!("the name of the track: {refused:?}"));
@@ -4395,6 +4400,7 @@ mod tests {
                 (*self.world.rules(), spec),
                 main,
                 name,
+                names,
             ));
         }
 
@@ -4660,6 +4666,38 @@ mod tests {
         );
     }
 
+    /// The names new to the process the births give are bounded (`engine.track_names`): one past
+    /// the bound is refused by its code, and never written in the table of names; a name known
+    /// already is given all the same.
+    #[test]
+    fn a_new_name_past_the_bound_is_refused_and_never_kept() {
+        let mut harness = harness();
+        let (commands, mut heard) = harness.births_heard("world.track.opened");
+        harness.births_named(1);
+        let name_key = t3dd_base::test_support::name_key;
+        let (first, past) = ("births_bound_first", "births_bound_past");
+        assert_eq!(t3dd_collections::find_name(first), None);
+        harness.born_asked(None, Some(name_key(first)), |birth| {
+            birth.place = Some(OTHER);
+        });
+        assert!(t3dd_collections::find_name(first).is_some());
+        // Two births asked, the first under one new name more, the second under one known.
+        assert!(harness.asks().ask(None, Some(name_key(past))).is_some());
+        harness.born_asked(None, Some(name_key("born")), |_untouched| {});
+        assert_eq!(t3dd_collections::find_name(past), None, "never kept");
+        let told: Vec<_> = heard_words(&mut heard, &commands)
+            .into_iter()
+            .map(|words| (words[1], words[2]))
+            .collect();
+        assert_eq!(
+            told,
+            vec![
+                (u64::from(OTHER.to_raw()), 0),
+                (u64::MAX, code_head(Some(TRACK_NAMES_FULL)))
+            ]
+        );
+    }
+
     /// The words of every event `heard` heard on `commands` since it subscribed.
     fn heard_words(
         heard: &mut t3dd_command::test_support::Heard,
@@ -4679,11 +4717,17 @@ mod tests {
     fn births_asked_before_the_launch_are_all_answered() {
         let mut harness = harness_launched("\"task.service_class\" = \"standard\"\n", &[], false);
         let (commands, mut heard) = harness.births_heard("world.track.opened");
-        for _ in 0..2 {
-            assert!(harness.asks().ask(None, None).is_some());
-        }
+        let unborn = "births_never_made";
+        let name = t3dd_base::test_support::name_key(unborn);
+        assert!(harness.asks().ask(None, None).is_some());
+        assert!(harness.asks().ask(None, Some(name)).is_some());
         let main = harness.services.take(TrackId::MAIN, ServiceDemand::TRACKS);
         harness.services.give_back(main);
+        assert_eq!(
+            t3dd_collections::find_name(unborn),
+            None,
+            "a birth refused writes no name"
+        );
         let told: Vec<_> = heard_words(&mut heard, &commands)
             .into_iter()
             .map(|words| (words[1], words[2]))

@@ -26,7 +26,7 @@ use t3dd_frame::track::TrackSpec;
 use t3dd_module::{ModuleBoard, ModuleDemand, ModuleHost};
 
 use super::source::RecipeCompiler;
-use crate::engine_commands::tracks::codes::TRACK_NAME_TAKEN;
+use crate::engine_commands::tracks::codes::{TRACK_NAME_TAKEN, TRACK_NAMES_FULL};
 use crate::engine_commands::tracks::{CLOSED, OPENED, OpenAsk, TrackAsks};
 
 /// Fixed (structure): one preparation of a birth in flight, its end in one place.
@@ -140,6 +140,9 @@ pub(crate) struct WorldBirths {
     main_name: NameKey,
     /// The name a track born without one shows in the table of the tracks.
     unnamed: NameId,
+    /// The names new to the process the births may still give (`engine.track_names`): the table
+    /// of names keeps each for the process.
+    names_left: u32,
     /// The birth taken from the asks whose preparation was not posted: a post refused for a
     /// while keeps it for the next.
     waiting: Option<OpenAsk>,
@@ -160,12 +163,14 @@ pub(crate) struct WorldBirths {
 
 impl WorldBirths {
     /// The births `asks` asks, of worlds of `rules`, on tracks described by `spec`, beside the
-    /// main track named `main_name`; `unnamed` the name a track born without one shows.
+    /// main track named `main_name`; `unnamed` the name a track born without one shows;
+    /// `names_left` new names given at most.
     pub(crate) fn new(
         asks: Arc<TrackAsks>,
         (rules, spec): (EcsRules, TrackSpec),
         main_name: NameKey,
         unnamed: NameId,
+        names_left: u32,
     ) -> Self {
         Self {
             asks,
@@ -173,6 +178,7 @@ impl WorldBirths {
             spec,
             main_name,
             unnamed,
+            names_left,
             waiting: None,
             preparing: None,
             names: Vec::new(),
@@ -362,10 +368,27 @@ impl WorldBirths {
                 .any(|carried| carried.name == Some(name))
     }
 
+    /// The name a track born under `name` shows. A name the process does not know yet is written
+    /// in the table of names for good, and counts among those the births may give; one it knows
+    /// does not.
+    fn shown(&mut self, name: Option<NameKey>) -> Result<NameId, ErrorCode> {
+        let Some(name) = name else {
+            return Ok(self.unnamed);
+        };
+        if let Some(known) = t3dd_collections::find_name(name.as_str()) {
+            return Ok(known);
+        }
+        let left = self.names_left.checked_sub(1).ok_or(TRACK_NAMES_FULL)?;
+        let shown = t3dd_collections::intern(name.as_str()).map_err(|refused| refused.code())?;
+        self.names_left = left;
+        Ok(shown)
+    }
+
     /// The preparation of the next birth asked that may be prepared, when none is in flight, the
     /// host home: its identity reserved and the target of its graphs taken now, the preparation
     /// in flight from here. `None` when nothing waits. A birth refused — its name held by a
-    /// living track, a name the table of names refuses, a host that builds no graph — is said,
+    /// living track, a host that builds no graph, a name past `engine.track_names` or that the
+    /// table of names refuses — is said,
     /// and the next one taken: no birth waits behind a refusal.
     pub(crate) fn next_job(
         &mut self,
@@ -389,19 +412,6 @@ impl WorldBirths {
                 );
                 continue;
             }
-            let shown = match ask.name.map(|name| t3dd_collections::intern(name.as_str())) {
-                Some(Ok(shown)) => shown,
-                Some(Err(refused)) => {
-                    opened(
-                        &recipes.commands,
-                        ask.ticket,
-                        NO_TRACK,
-                        Some(refused.code()),
-                    );
-                    continue;
-                }
-                None => self.unnamed,
-            };
             let reserved = WorldId::reserve();
             let Some(target) = host.birth_target(reserved.id(), self.rules.authority_check) else {
                 opened(
@@ -411,6 +421,14 @@ impl WorldBirths {
                     Some(t3dd_module::codes::WORLD_NOT_HELD),
                 );
                 continue;
+            };
+            // Last: a birth refused before writes no name.
+            let shown = match self.shown(ask.name) {
+                Ok(shown) => shown,
+                Err(code) => {
+                    opened(&recipes.commands, ask.ticket, NO_TRACK, Some(code));
+                    continue;
+                }
             };
             self.preparing = Some(ask.name);
             return Some(PrepareJob {

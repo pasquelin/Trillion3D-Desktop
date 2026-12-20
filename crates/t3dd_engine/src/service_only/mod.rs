@@ -184,16 +184,38 @@ pub(crate) fn forget_posted_drain() {
 /// The drain of the journal, a task of the band `Service`: the records of every ring moved to
 /// the history and the file. Records written while it drained are drained by it too, unless the
 /// loop posted a drain meanwhile.
+///
+/// A drain that panics — the observer of the records is given by the host — lowers the flag all the
+/// same, on its way to the worker that catches the panic: the next record posts a drain again.
 fn drain_journal(_context: &TaskContext<'_>, _payload: TaskPayload) {
-    loop {
+    drain_while_pending(&DRAIN_POSTED, &|| {
         let _drained = t3dd_journal::drain();
-        DRAIN_POSTED.store(false, Ordering::Release);
+    });
+}
+
+/// Lowers the flag of the drain posted as it goes, a panic of the drain included.
+struct LowerOnExit<'a>(&'a AtomicBool);
+
+impl Drop for LowerOnExit<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// Drains by `drain`, the flag `posted` raised, until no ring holds a record or the loop posted a
+/// drain meanwhile; the flag is lowered after each drain.
+fn drain_while_pending(posted: &AtomicBool, drain: &dyn Fn()) {
+    loop {
+        {
+            let _lowered = LowerOnExit(posted);
+            drain();
+        }
         // Between the flag lowered and the last look at the rings: either this look sees the
         // mark of a record written meanwhile, or the writer's barrier comes after this one, and
         // the loop, woken by it or deciding to sleep after it (its arming's barrier then comes
         // after this one), finds the flag lowered and posts the drain.
         fence(Ordering::SeqCst);
-        if !t3dd_journal::any_ring_pending() || DRAIN_POSTED.swap(true, Ordering::AcqRel) {
+        if !t3dd_journal::any_ring_pending() || posted.swap(true, Ordering::AcqRel) {
             return;
         }
     }
@@ -343,6 +365,9 @@ pub struct ServiceOnlyLoop {
     /// Reads of the boundary not begun at the end of the budget of the last lot: the next lot
     /// plays them, with every read that waits in the table, and the loop does not sleep before.
     pub(crate) reads_left: bool,
+    /// When the next step of the main track begins, while a game action of the facade's track
+    /// waits for its date: a lot is a step, and lasts `lot_budget`. `None` when none waits.
+    pub(crate) next_step: Option<Nanos>,
     /// The cause of the stop the loop took, if it ended on one (`stop_taken`).
     pub(crate) stopped_by: Option<crate::ExitCause>,
     pub(crate) clock: MonotonicClock,
@@ -453,6 +478,9 @@ impl ServiceOnlyLoop {
                     Some(deadline),
                 );
                 self.reads_left = reads.left > 0;
+                // An action dated waits for a step: without a due, a loop at rest would reach it
+                // only by the wakes of other work.
+                self.next_step = (track.commands.dated() > 0).then_some(deadline);
                 boundary.applied
             }
             None => NO_CALL,
@@ -705,7 +733,8 @@ impl ServiceOnlyLoop {
     }
 
     /// When the loop has work next, `None` when it has none until a wake: among them, when the
-    /// facade holds the main track, the due by which a lot lets `engine.stop` pass calls stuck
+    /// facade holds the main track, the next step while a game action waits for its date, and the
+    /// due by which a lot lets `engine.stop` pass calls stuck
     /// before it (`Registry::stop_due`). When the program holds it, that due is no due of a lot:
     /// the sleep reads it (`sleep_due`), and its end wakes the track of the program.
     pub fn next_due(&self) -> Option<Nanos> {
@@ -717,6 +746,7 @@ impl ServiceOnlyLoop {
             self.lent.service.next_due(),
             self.next_pressure,
             self.stop_due,
+            self.next_step,
             stop_passes,
         ]
         .into_iter()

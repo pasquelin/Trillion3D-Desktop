@@ -25,6 +25,9 @@ pub(crate) mod codes {
         /// `world.track.opened` (the head of the hash of the code), never by the answer of
         /// `world.track.open`, which answers before the name is judged at the lot of service.
         pub TRACK_NAME_TAKEN = "world.track_name_taken";
+        /// The births gave as many new names as `engine.track_names` since the start, and the name
+        /// asked is one more: carried by `world.track.opened`, as `TRACK_NAME_TAKEN`.
+        pub TRACK_NAMES_FULL = "world.track_names_full";
         /// The births asked and not taken yet fill their queue, as many as `frame.tracks.limit`.
         pub TRACK_ASKS_FULL = "world.track_asks_full";
     }
@@ -94,7 +97,9 @@ mod set {
 
     use super::super::forms::{TrackCloseArgs, TrackCloseResult, TrackOpenArgs, TrackOpenResult};
     use super::TrackAsks;
-    use super::codes::{TRACK_ASKS_FULL, TRACK_NAME_TAKEN, TRACK_RATE_OUT_OF_BOUNDS};
+    use super::codes::{
+        TRACK_ASKS_FULL, TRACK_NAME_TAKEN, TRACK_NAMES_FULL, TRACK_RATE_OUT_OF_BOUNDS,
+    };
     use t3dd_base::{NameKey, Rate, TrackId};
     use t3dd_command::{
         CommandError, ControlCtx, ObserveCtx, Plan, codes as command_codes, published,
@@ -183,6 +188,7 @@ mod set {
             TRACK_RATE_OUT_OF_BOUNDS,
             // Carried by the event `world.track.opened`, never by the answer.
             TRACK_NAME_TAKEN,
+            TRACK_NAMES_FULL,
             TRACK_ASKS_FULL,
         ),
         example(args = "{\"rate_hz\":60,\"name\":\"preview\"}"),

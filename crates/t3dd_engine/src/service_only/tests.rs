@@ -13,12 +13,12 @@ use t3dd_command::{
     CallRequest, CallSource, CallTicket, EVENT_PAYLOAD_WORDS, InvocationId, OutboundWaker,
     Registry, Status, TopicId,
 };
-use t3dd_settings::{EntryValue, FactSet, RegistrySettings, SettingValue, Source};
+use t3dd_settings::{EntryValue, FactSet, FactValue, RegistrySettings, SettingValue, Source};
 use t3dd_tasks::ServiceClass;
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
 use super::ServiceOnlyLoop;
-use super::test_host::{TestHost, host};
+use super::test_host::{TestHost, host, host_of};
 use crate::boot::RunningHost;
 use crate::boot::facts::topology_facts;
 use crate::settings::task_sets;
@@ -896,4 +896,182 @@ fn an_emitter_without_end_lets_the_loop_drain_the_journal() {
         left.load(Ordering::SeqCst) > 0,
         "the loop read its end only once the events stopped"
     );
+}
+
+/// A drain that panics lowers its flag, so that the next record of the journal posts another: the
+/// flag left raised would say for ever a drain on its way (fault planted: the flag lowered only
+/// after a drain that returns).
+#[test]
+fn a_drain_that_panics_lowers_its_flag() {
+    let posted = AtomicBool::new(true);
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        super::drain_while_pending(&posted, &|| panic!("the observer of the test"));
+    }));
+    assert!(ended.is_err(), "the panic goes on to the worker");
+    assert!(!posted.load(Ordering::SeqCst), "the flag is lowered");
+}
+
+/// The arguments of the game action of a test.
+#[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+#[reflect(name = "stepper.step_args", version = 1, default)]
+pub(crate) struct StepArgs {
+    /// How long the step is.
+    length: u32,
+}
+
+/// A command of the program of a test: a game action.
+#[t3dd_command::command_set(module = "stepper")]
+mod stepper {
+    use t3dd_command::{CommandError, NoResult, ObserveCtx, Plan, PlayCtx};
+
+    use super::StepArgs;
+
+    /// Take a step.
+    #[command(name = "stepper.step.run", play = input, rate = 30 per second, alloc_free,
+              example(args = r#"{"length": 1}"#))]
+    fn step(_args: StepArgs, _ctx: &mut PlayCtx<'_>) -> Result<NoResult, CommandError> {
+        Ok(NoResult::default())
+    }
+
+    /// What `stepper.step.run` would change: nothing the test reads.
+    #[plan]
+    fn step_plan(_args: &StepArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        Ok(Plan::default())
+    }
+}
+
+/// The commands the program of a test adds.
+static STEPPER: &[&t3dd_command::CommandSet] = &[&stepper::SET];
+
+/// A game action dated some steps ahead is played by a host at rest, of itself: while it waits, the
+/// next step is a due of the loop, the length of a lot after the last; played, nothing is due any
+/// more, and the loop rests.
+#[test]
+fn a_dated_action_is_played_by_a_host_at_rest() {
+    /// Fixed (test): how far ahead the action is dated, in steps.
+    const AHEAD: u64 = 3;
+    let program = crate::boot::ProgramCommands {
+        sets: STEPPER,
+        ..crate::boot::ProgramCommands::NONE
+    };
+    let mut test = host_of(program, &[]);
+    let commands = Arc::clone(test.host.commands());
+    let mut source = interface_person();
+    let service_loop = test.host.service_loop();
+    service_loop.lot();
+    let aimed = TickIndex(service_loop.tick + AHEAD);
+    let called = t3dd_command::test_support::queued(
+        commands.call(
+            &mut source,
+            CallRequest::json("stepper.step.run", r#"{"length":1}"#)
+                .at(t3dd_command::DateTarget::Tick(aimed)),
+        ),
+    );
+    let mut answers = t3dd_command::test_support::KeptAnswers::default();
+    let mut answered = None;
+    let budget = service_loop.lot_budget;
+    let played = until_within(TEST_WAIT_LIMIT, std::time::Duration::ZERO, &mut || {
+        if service_loop.has_work() {
+            let began = service_loop.now();
+            service_loop.lot();
+            answered = answered
+                .take()
+                .or_else(|| answers.take_final(&commands, called));
+            if answered.is_none() {
+                assert!(
+                    service_loop
+                        .next_due()
+                        .is_some_and(|due| due >= began.saturating_add(budget)),
+                    "the next step is due, a lot after this one"
+                );
+            }
+        }
+        answered.is_some()
+    });
+    assert!(played, "the action dated was never played");
+    assert!(service_loop.tick > aimed.0, "never before its step");
+    assert_eq!(service_loop.next_step, None, "nothing is dated any more");
+}
+
+/// A rereading of the machine whose levels were given does not say again the quota unknown for the
+/// cause the start said: the topology given keeps that cause.
+#[test]
+fn a_rereading_past_levels_given_does_not_say_the_quota_again() {
+    const CAUSE: &str = "the test of the levels given proves no group";
+    let mut test = host(&[ONE_LEVEL]);
+    let upkeep = &mut test.host.service_loop().upkeep;
+    let mut described = TopologyDescription::of_levels(
+        vec![LevelDescription::cores("one", 4)],
+        upkeep.topology.line_bytes(),
+        upkeep.topology.page_bytes(),
+    );
+    described.absent.push(t3dd_topology::AbsentFact {
+        fact: t3dd_topology::TopologyFact::Quota,
+        reason: CAUSE,
+    });
+    let read = CpuTopology::from_description(&described)
+        .unwrap_or_else(|refused| panic!("the machine of the test: {refused}"));
+    // The levels of the machine of the test given over the machine read, as the start does.
+    let mut facts = FactSet::new();
+    topology_facts(&mut facts, &upkeep.topology);
+    let levels = facts.get(t3dd_settings::fact_names::CPU_LEVELS);
+    let given = match crate::boot::facts::given_topology(levels, &read) {
+        Ok(Some(given)) => given,
+        refused => panic!("the levels given: {refused:?}"),
+    };
+    assert_eq!(
+        given.levels(),
+        upkeep.topology.levels(),
+        "the levels are those given"
+    );
+    upkeep.topology = given;
+    let before = t3dd_journal::newest_sequence();
+    let ended = Ok((read, t3dd_topology::read_energy_state()));
+    upkeep.reread = Some(Arc::new(std::sync::OnceLock::from(ended)));
+    upkeep.take_reread(&mut None);
+    drain_journal();
+    let (said, _) = t3dd_journal::test_support::count_after(before, Some(crate::CHANNEL), CAUSE);
+    assert_eq!(said, 0, "the start said it");
+}
+
+/// A rereading tells the quota of the process it read: the workers the rules derive from it follow
+/// a container whose quota changed. A quota the person gives wins over it, known or not.
+#[test]
+fn a_rereading_tells_the_quota_and_never_over_the_one_given() {
+    use t3dd_settings::fact_names::CPU_QUOTA;
+    let mut test = host(&[ONE_LEVEL]);
+    let upkeep = &mut test.host.service_loop().upkeep;
+    let mut reread = |quota| {
+        let mut described = TopologyDescription::of_levels(
+            vec![LevelDescription::cores("one", 4)],
+            upkeep.topology.line_bytes(),
+            upkeep.topology.page_bytes(),
+        );
+        described.quota = quota;
+        let read = CpuTopology::from_description(&described)
+            .unwrap_or_else(|refused| panic!("the machine of the test: {refused}"));
+        let ended = Ok((read, t3dd_topology::read_energy_state()));
+        upkeep.reread = Some(Arc::new(std::sync::OnceLock::from(ended)));
+        let mut facts = None;
+        upkeep.take_reread(&mut facts);
+        facts.unwrap_or_default()
+    };
+    let half = t3dd_topology::CpuQuota {
+        runtime_us: 50_000,
+        period_us: 100_000,
+    };
+    let known = reread(Some(half));
+    assert_eq!(*known.get(CPU_QUOTA), FactValue::Float(half.processors()));
+    let unknown = reread(None);
+    assert!(
+        unknown
+            .iter()
+            .any(|told| told == (CPU_QUOTA, &FactValue::Absent)),
+        "a quota known no more is told"
+    );
+    let given = FactSet::new().with(CPU_QUOTA, FactValue::Float(2.0));
+    for read in [known, unknown] {
+        let told = crate::boot::over_given(read, &given);
+        assert_eq!(*told.get(CPU_QUOTA), FactValue::Float(2.0));
+    }
 }
