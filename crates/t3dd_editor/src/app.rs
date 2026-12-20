@@ -11748,7 +11748,7 @@ impl App {
         // One limit for every wait of the close, what the window waited for the disk comprised.
         let began = running.leaves.began().unwrap_or_else(Instant::now);
         let limits = ClosingFiles::begin(&mut running.session, (files, began), start.clone());
-        // The last boundaries of the main track first: the calls
+        // The last boundaries of the main track first (`001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md`, point 6 (iv)): the calls
         // of a terminal or an agent still waiting are played on the session, a panel opened among
         // them, before the layout and the preferences are written; what still waits past the bound
         // is answered by the closing of the track.
@@ -11799,7 +11799,7 @@ impl App {
         }
         // The host of the engine stopped in its order: what the files of the person wait for is
         // written before it returns (`engine.stop.user_files_budget_ms`). The main track the
-        // session holds is let go first: played on no world
+        // session holds is let go first (`001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md`, point 6 (iv)): played on no world
         // while the window waits, what it asked of the host crosses it (docs/design/editeur.md,
         // step 3); then it is closed, before the host is told to stop.
         let left = || limits.files.saturating_duration_since(Instant::now());
@@ -12920,8 +12920,8 @@ impl ApplicationHandler<Wake> for App {
         // The calls that reached the main track from another thread (a terminal, an agent, the
         // service, whose call woke the loop) or that the window deposited outside of an image:
         // played at once, without waiting for an image nor asking one; an image is asked only when
-        // a call was applied or answered, for what it changed to show.
-        // One atomic read when none waits.
+        // a call was applied or answered, for what it changed to show (`001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md`,
+        // point 6 (iii)). One atomic read when none waits.
         if let Some(running) = self.running.as_mut()
             && !running.woken
             && running.host.calls_waiting()

@@ -43,7 +43,7 @@ règles :
    signal de l'écran **est** le réveil : le système appelle le délégué du lien quand l'image doit
    partir pour l'heure visée (A3 : `targetTimestamp`, échéance de rendu), le délégué réveille le
    fil de présentation par `unpark`, et ce fil lit les deux heures par `link_update` (§3.6, « Le
-   réveil du fil de présentation par le lien ») ; sa latence k
+   réveil du fil de présentation par le lien » ; `gpu.md` amendement [`004-deux-defauts-que-le-troisieme-controle-de-presentation`](../010-carte-graphique/amendements/004-deux-defauts-que-le-troisieme-controle-de-presentation.md), ligne 1) ; sa latence k
    règle combien d'images en avance ; le chorégraphe donne l'échéance de la chronologie choisie (D1) ;
    `present_timing` et la chaîne de composition laissent viser une heure d'affichage (K1, M3), ce
    qui retire le besoin de partir tard pour être à l'heure ; l'objet d'attente de DXGI se signale
@@ -156,8 +156,8 @@ simulation n'en est pas touchée (elle n'attend jamais le rendu) ; D suit la mes
 **Ce que coûte une bascule d'`auto`, et son suivi.** Passer de une à deux images en vol (ou
 l'inverse) règle k sur chaque plateforme (§3.12, « La borne des images en vol ») ; sous Apple,
 c'est la latence du lien d'affichage, réglée par `DisplayLinkControl::set_latency` (1 ou 2 images,
-`APPLE_LINK_LATENCY_FRAMES`) sur le fil principal, **sans prêt de la surface et sans image perdue**;
- la nouvelle latence prend effet à la mise à jour suivante du lien. Coût : une
+`APPLE_LINK_LATENCY_FRAMES`) sur le fil principal, **sans prêt de la surface et sans image perdue**
+(`gpu.md` amendement [`003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1`](../010-carte-graphique/amendements/003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1.md), ligne 1) ; la nouvelle latence prend effet à la mise à jour suivante du lien. Coût : une
 demande au fil principal par bascule, au plus deux par seconde (`present.in_flight.hysteresis_ms`),
 rien par image. **Suivi** : `bench/pacing` (C-6) relève les intervalles affichés autour de chaque
 événement `present.in_flight_changed`, et une saccade qui suivrait une bascule se voit et se compte
@@ -189,7 +189,7 @@ demande de ce design, tenue ; lot `frame-demande-image`), et aucune autre :
      rend `add_output_stage`), depuis le fil principal (une
      exposition après une occultation, un changement de taille ou d'échelle, un changement d'écran)
      ou depuis le fil de présentation (une surface recréée) ;
-   - **la carte graphique** (`gpu.md`, et `002-boucle-d-image` A3, ligne 5) :
+   - **la carte graphique** (`gpu.md`, amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](../010-carte-graphique/amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md), ligne 11, et `002-boucle-d-image` A3, ligne 5) :
      `ImageRequestHandle::request_all()`, appelée par `gpu-L3` depuis le point de service qui a
      rendu prête une ressource, **au plus une fois par point de service** ;
    - **la présentation elle-même** (amendement [`010-les-retouches-demandees-par-la-conformite-du-controle`](amendements/010-les-retouches-demandees-par-la-conformite-du-controle.md)) : `request(stage)` à chaque changement de
@@ -359,7 +359,7 @@ de la période de l'écran lue, jamais une durée en dur :
 | Attente | Fil | Borne | Au-delà |
 |---------|-----|-------|---------|
 | le signal de l'écran | présentation | `present.signal_timeout_periods` périodes | l'image part sur le minuteur de repli ; compté (`signal_missed`) ; après `present.signal_fallback_after` manques de suite, la sortie passe au chemin de repli, visible (`present.mode_changed`), et y retourne quand le signal revient |
-| l'acquisition (Metal ; Vulkan à délai nul ; DXGI déjà prête) | présentation | `present.acquire_timeout_periods` périodes ; **sous Metal, ce délai est ignoré** (Metal n'en laisse donner aucun) : la borne est celle de la couche, une seconde (`allowsNextDrawableTimeout`), mesurée et comptée par la frontière, dite par `gpu.surface.list` ; avec un lien qui donne l'image (voie principale), `acquire` rend l'image tenue sans attendre ; sur la voie « le lien ne sert que de signal », l'acquisition attend au plus la borne de la couche | l'image n'est pas présentée : comptée `skipped` (raison `acquire_timeout`) ; l'image de sortie suivante la remplace ; rien n'est tenu par la présentation (`gpu.md` §3.20) |
+| l'acquisition (Metal ; Vulkan à délai nul ; DXGI déjà prête) | présentation | `present.acquire_timeout_periods` périodes ; **sous Metal, ce délai est ignoré** (Metal n'en laisse donner aucun) : la borne est celle de la couche, une seconde (`allowsNextDrawableTimeout`), mesurée et comptée par la frontière, dite par `gpu.surface.list` ; avec un lien qui donne l'image (voie principale), `acquire` rend l'image tenue sans attendre ; sur la voie « le lien ne sert que de signal », l'acquisition attend au plus la borne de la couche (`gpu.md` amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](../010-carte-graphique/amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md), ligne 8) | l'image n'est pas présentée : comptée `skipped` (raison `acquire_timeout`) ; l'image de sortie suivante la remplace ; rien n'est tenu par la présentation (`gpu.md` §3.20) |
 | la fin d'une présentation N − k (Vulkan) | présentation | `present.present_wait_timeout_periods` périodes | comptée (`present_wait_overrun`) ; l'heure d'affichage de N − k est dite estimée ; un manque répété marque la surface « peut-être occultée » (Wayland ne le dit pas, W5) |
 | l'attente précise du départ | présentation | au plus jusqu'au départ, une période au plus ; sous Apple, chaque retour de son `park_timeout` relit le puits du lien (§3.6) | — |
 | la destruction de la surface avant de rendre la main au système | principal | aucune coupure (§3.7) ; avertissement à `window.surface_release_warn_ms` | dit (`window.surface_release_slow`) |
@@ -396,7 +396,7 @@ après le retour.
 **l'écran de la fenêtre** porte et que le système a allumé (macOS : marge EDR courante au-dessus
 de 1, A1 ; Windows : espace de couleur avancé de la sortie, par `gpu.md` ; Vulkan : espaces de la
 chaîne), **et que la surface sait donner**, sinon `sdr`, dit. Sous Apple, la couche porte un espace
-de couleur : sRGB, Display P3 et sRGB étendu sous macOS ; sRGB
+de couleur (`gpu.md` amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](../010-carte-graphique/amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md), ligne 14) : sRGB, Display P3 et sRGB étendu sous macOS ; sRGB
 linéaire étendu, PQ et HLG par la lecture de leur nom (P191), et les six sous iOS ; d'ici le lot qui
 code la lecture de P191 (`metal-pont-L1`, seconde partie), les métadonnées HDR10 et HLG sont refusées (`gpu.path_blocked`, P112) : `auto` ne prend
 alors ni `hdr10_pq` ni `hlg` sous Apple, et `present.path.list` dit pourquoi ; le profil `sdr` y

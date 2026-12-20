@@ -1,5 +1,5 @@
-//! Tests of the cases of image on the card of the machine:
-//! the reserves taken before the recording, a case back after
+//! Tests of the cases of image on the card of the machine (`010-carte-graphique/amendements/020-le-second-temps-de-metal-l1-reserves-d-image-copies-reveil.md`
+//! line 3, `010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md` line 8 (e)): the reserves taken before the recording, a case back after
 //! a panic, no spare taken in steady state, the cases grown with the workers, and the reserves of
 //! a queue within `gpu.pools.max_per_queue` on both paths.
 
@@ -201,7 +201,7 @@ impl Card {
     }
 }
 
-/// `image_pools_are_taken_before_the_recording`: a case of region r whose
+/// `image_pools_are_taken_before_the_recording` (`010-carte-graphique/amendements/020-le-second-temps-de-metal-l1-reserves-d-image-copies-reveil.md` line 3): a case of region r whose
 /// reserve a batch in flight holds is exchanged at `claim_image_cases`, without an allocation,
 /// the batch still in flight after the claim; the image then encodes into the reserve it received
 /// and reaches the card. Fault posed, seen failing: the batch of the case reached before the
@@ -261,7 +261,7 @@ fn image_pools_are_taken_before_the_recording() {
     );
 }
 
-/// `an_image_case_comes_back_after_a_panic`: a panic while the guard holds
+/// `an_image_case_comes_back_after_a_panic` (`010-carte-graphique/amendements/020-le-second-temps-de-metal-l1-reserves-d-image-copies-reveil.md` line 3): a panic while the guard holds
 /// the reserve of a case puts it back, and the next image of its region takes it.
 #[test]
 fn an_image_case_comes_back_after_a_panic() {
@@ -301,7 +301,7 @@ fn an_image_batch_of_an_unknown_queue_names_the_queue() {
     );
 }
 
-/// `steady_state_never_takes_a_spare`: a hundred images over every region,
+/// `steady_state_never_takes_a_spare` (`010-carte-graphique/amendements/020-le-second-temps-de-metal-l1-reserves-d-image-copies-reveil.md` line 3): a hundred images over every region,
 /// two in flight, the service point at each: no reserve of the reservoirs is ever asked, which
 /// their lowest sizes make seen at the first, and no image is skipped.
 #[test]
@@ -350,7 +350,7 @@ fn grown_options(parts: u32) -> DeviceOptions {
     options
 }
 
-/// `image_cases_grow_with_the_workers`: a device opened for two parts,
+/// `image_cases_grow_with_the_workers` (`010-carte-graphique/amendements/020-le-second-temps-de-metal-l1-reserves-d-image-copies-reveil.md` line 3): a device opened for two parts,
 /// asked four by the plan, takes two, and four from the image after the next service point.
 #[test]
 fn image_cases_grow_with_the_workers() {
@@ -372,7 +372,7 @@ fn image_cases_grow_with_the_workers() {
     );
 }
 
-/// `a_refused_growth_is_said_and_not_retried`: a growth
+/// `a_refused_growth_is_said_and_not_retried` (`010-carte-graphique/amendements/025-ce-que-le-second-temps-de-metal-l1-a-trouve-empreinte.md` line 4): a growth
 /// refused at a service point is returned once, the parts made kept; it is not tried again at the
 /// next service points, until a native object is destroyed or more parts are wanted. Faults seen
 /// failing: the growth tried at each service point; the destruction not followed, the growth never
@@ -427,7 +427,7 @@ fn a_refused_growth_is_said_and_not_retried() {
     assert_eq!(made(), MOST_PARTS);
 }
 
-/// `reserves_stay_within_max_per_queue_on_both_paths`:
+/// `reserves_stay_within_max_per_queue_on_both_paths` (`010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md` line 8 (e), `010-carte-graphique/amendements/023-ce-que-gpu-metal-accords-a-trouve-la-borne-des-cases-d-image.md`):
 /// on Metal 4 and on Metal 3 forced, the cases grown to their bound B, asked past it, keep the
 /// reserves of a queue (the cases, the reservoirs at their whole growth and the reserves of the
 /// surfaces) within `gpu.pools.max_per_queue`.
@@ -480,7 +480,7 @@ fn reserves_stay_within_max_per_queue_on_both_paths() {
     }
 }
 
-/// `epoch_advances_every_service_point_under_load` (`docs/design/gpu.md` §3.12
+/// `epoch_advances_every_service_point_under_load` (`docs/design/gpu.md` §3.12, `010-carte-graphique/amendements/020-le-second-temps-de-metal-l1-reserves-d-image-copies-reveil.md` line
 /// 12): images encoded on the workers of a scheduler, one object retired by each, two in flight,
 /// a service point after each: the requests left waiting never pass those of the images in
 /// flight, and every object is given back once the card reached the last. Fault seen failing:
@@ -540,8 +540,8 @@ const LEAK_STALL_MS: u32 = 10;
 /// How long images still pass once the hold is said: a second saying would show.
 const LEAK_WINDOW: core::time::Duration = core::time::Duration::from_millis(50);
 
-/// `leaked_guard_stalls_and_is_reported` ((1)):
-///the layer open under Metal, `gpu.epoch.stall_ms` at 10, a batch of an
+/// `leaked_guard_stalls_and_is_reported` (`010-carte-graphique/amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md` line 222 (1),
+/// `010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md` line 2): the layer open under Metal, `gpu.epoch.stall_ms` at 10, a batch of an
 /// image opened and its guard kept out of it (never submitted), no destruction, then images with a
 /// service point after each until the hold is said, and still for 50 ms after it (a loaded machine
 /// may run few images in 50 ms, so two images at least), never past the patience of the tests: the
@@ -603,8 +603,8 @@ fn leaked_guard_stalls_and_is_reported() {
     drop((leaked, pool));
 }
 
-/// The hold the realization reads from the boundary:
-/// held by batches open; none when the ring of the snapshots is full without a batch open,
+/// The hold the realization reads from the boundary (`010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md` line 2
+/// (c)): held by batches open; none when the ring of the snapshots is full without a batch open,
 /// the card late, which `gpu.device.hung` says.
 #[test]
 fn a_full_ring_of_snapshots_without_a_batch_is_not_a_hold() {

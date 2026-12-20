@@ -3,7 +3,7 @@
 //! hand. For the main world: the generation of the set of modules, which modules are in it,
 //! their systems and families with their flags of presence, the two nodes of the modules, and
 //! the owned target of the step graph. For a world other than the main one: its track and the
-//! owned target of its step graph alone, no system of a module. One
+//! owned target of its step graph alone, no system of a module (`001-socle-du-moteur-et-reglages/amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md` point 74). One
 //! kind of recipe, one circuit, whatever the world: a recipe is filled again for any world.
 //!
 //! Node S3 builds it, from the set wanted, never from a graph compiled elsewhere, so that the
@@ -55,7 +55,7 @@ impl RecipePart {
 /// the host: what tells apart two recipes of one generation (`docs/design/core.md` amendment
 /// 51). The facade gives it back with the graphs it compiled, when they come in force or are
 /// refused (`ModuleHost::recipe_in_force`, `ModuleHost::recipe_refused`). It names its world
-/// too — `None` for the main world, the track of another —,
+/// too — `None` for the main world, the track of another (`001-socle-du-moteur-et-reglages/amendements/052-un-seul-circuit-de-recette-de-compilation-d-installation.md`) —,
 /// so that its fate always reaches the world it was built for; recipes are ordered by their
 /// fill first. `RecipeId::default()` names no recipe filled.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]

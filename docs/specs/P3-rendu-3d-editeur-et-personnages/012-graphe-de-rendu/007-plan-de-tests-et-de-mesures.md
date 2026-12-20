@@ -151,4 +151,4 @@ Chaque règle porte un identifiant stable `R1.n`, cité par les autres parties.
     le dit.
 
 **R1.53** **Le banc** `bench/graphe-rendu`, ses fichiers et son critère sont **transférés au lot
-    `graphe-banc`** (§12, §14), qui le mesure avant et après `graphe-compilation-de-fond`.
+    `graphe-banc`** (§12, §14), qui le mesure avant et après `graphe-compilation-de-fond` (`001-socle-du-moteur-et-reglages/amendements/084-un-module-pose-un-travail-de-fond-en-boite-sa-fin-redemande.md` point 12 bis).

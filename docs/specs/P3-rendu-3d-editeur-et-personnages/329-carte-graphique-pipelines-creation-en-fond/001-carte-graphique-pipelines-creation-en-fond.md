@@ -12,7 +12,7 @@ Source : `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/01
 - **Lot** : `gpu-L6`
 - **Design** : `gpu.md`
 - **Ce qu'il apporte à l'image** : les types d'un pipeline, sa création en fond, le sceau vérifié par le moteur de référence
-- **Attend** : `gpu-L3` (fusionné) ; **G-S2, G-S3, G-S8 (a) et G-S9 validés** ; **`core-travail-de-fond`** (chaque création est un travail indivisible, amendement 67 ligne 7) ; **`metal-pont-dessin`** (il touche `src/lib.rs` et emploie `gpu.push_data_bytes`, amendement 65)
+- **Attend** : `gpu-L3` (fusionné) ; **G-S2, G-S3, G-S8 (a) et G-S9 validés** (`gpu.md` amendement [`066-ce-que-shaders-et-pipelines-md-demande-a-la-couche-gpu-g-s1`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/066-ce-que-shaders-et-pipelines-md-demande-a-la-couche-gpu-g-s1.md)) ; **`core-travail-de-fond`** (chaque création est un travail indivisible, amendement 67 ligne 7) ; **`metal-pont-dessin`** (il touche `src/lib.rs` et emploie `gpu.push_data_bytes`, amendement 65)
 - **Sans le mainteneur ?** : oui
 
 ## Rapport

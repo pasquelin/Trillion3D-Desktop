@@ -2,7 +2,7 @@
 //! 090, row 5 (a); spec 334).
 //!
 //! - render graph R2: `docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/011-retenue-de-chargement-et-depot-des-formes.md`
-//! - core decision 090:
+//! - core decision 090: `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/088-la-fenetre-de-chargement-de-la-facade-toolruns-et-programs.md`
 //! - spec 334: `docs/specs/P3-rendu-3d-editeur-et-personnages/334-modules-porte-de-chargement/001-modules-porte-de-chargement.md`
 //!
 //! - **The shapes it hands `shader`** through the depot `render.shape_pipelines`

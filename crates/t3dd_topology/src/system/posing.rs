@@ -106,7 +106,7 @@ pub(crate) fn ready() {
     ready_by(super::current_class);
 }
 
-/// The first read of the class of the calling thread, by `read`, once per thread (
+/// The first read of the class of the calling thread, by `read`, once per thread (`005-ordonnanceur-de-taches/amendements/054-un-fil-lit-sa-classe-avant-de-la-changer-pour-la-premiere.md`
 /// of the scheduler): what it keeps on the thread — under the Apple systems, in a build with
 /// checks, the list of pools of objects of the binding, 32 bytes — is made then, never by a
 /// read back after a low class that a loaded machine keeps off the cores.
@@ -159,7 +159,7 @@ mod tests {
     }
 
     /// At the first pose of a thread, its class is read before it changes, so that the read
-    /// back that follows the change allocates nothing (of the scheduler): a thread
+    /// back that follows the change allocates nothing (`005-ordonnanceur-de-taches/amendements/054-un-fil-lit-sa-classe-avant-de-la-changer-pour-la-premiere.md` of the scheduler): a thread
     /// a loaded machine keeps off the cores right after a low class reads it back late, in the
     /// images of a steady state. On a thread of its own, born as a worker is; the last read is
     /// the one after the change where the system reads the class, the only one elsewhere.

@@ -113,7 +113,7 @@ mainteneur a demandés, et le pas 5 écrit la disposition par la cible que L2 po
 | 3 | calibreur-temps-0b | ce design, point 8 du calibreur ; `mires.md` A1.2 F | `config.rs`, `engine_settings.rs`, `settings_origin.rs`, `labels.rs` | le temps 0 |
 | 3 | calibreur, temps 2b | ce design, point 10 du calibreur | `calibrator.rs`, `app.rs`, `editor_windows.rs`, `panes.rs` | le temps 2 |
 | 4 | pas 8a, pas 8b (un temps par service) | ce design | ceux des pas 8a et 8b | leur lot de `presentation.md` fusionné |
-| 5 | L1 `reglages-hote` | `editeur-reglages.md` | `engine_host.rs` (neuf), `engine_settings.rs`, `config.rs`, `session.rs`, `command.rs`, `main.rs` | pas 1 ; les lots de et §15.62 (l'hôte qui déclare les modules et qui range ses événements) |
+| 5 | L1 `reglages-hote` | `editeur-reglages.md` | `engine_host.rs` (neuf), `engine_settings.rs`, `config.rs`, `session.rs`, `command.rs`, `main.rs` | pas 1 ; les lots de `core.md` amendement [`061-un-hote-sans-piste-recoit-les-declarations-des-modules`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/061-un-hote-sans-piste-recoit-les-declarations-des-modules.md) et §15.62 (l'hôte qui déclare les modules et qui range ses événements) |
 | 5 | pas 2 `editeur-commandes` | ce design | ceux du pas 2 | pas 1 ; L1 |
 | 5 | pas 3 `editeur-lien` | ce design | `session.rs`, `command.rs`, `engine_host.rs`, `link.rs` (neuf) | L1 ; la demande C de `core.md` ; le second temps de `commandes-L3` |
 | 5 | pas 3b `editeur-cadence` | ce design | ceux du pas 3b | pas 3 ; `mires.md` validé ; `mires-L6` |

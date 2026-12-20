@@ -1,4 +1,4 @@
-//! The tests of the seal on the reference backend (
+//! The tests of the seal on the reference backend (`010-carte-graphique/amendements/066-ce-que-shaders-et-pipelines-md-demande-a-la-couche-gpu-g-s1.md` line 9,
 //! G-S9), and the packages the tests of the pipelines verify: signed by a key of the tests and
 //! verified under it, the reading of the key of the build aside (`verify_under`), so that every
 //! road of the verification is played without the private key of the machine.
@@ -191,7 +191,7 @@ fn reference_refuses_a_capability_it_lacks() {
     );
 }
 
-/// `reference_reads_the_table_form_of_the_writer`:
+/// `reference_reads_the_table_form_of_the_writer` (`010-carte-graphique/amendements/066-ce-que-shaders-et-pipelines-md-demande-a-la-couche-gpu-g-s1.md` line 9 (d), `010-carte-graphique/amendements/071-le-sceau-des-shaders-le-mot-des-attaches-d-une-passe.md` line 1):
 /// the reference reads back what the one writer of the form writes, each artifact with its hash
 /// and its needs; the bytes of the form are held once, by the test
 /// `signed_table_form_is_unchanged` of `t3dd_gpu_words`.
@@ -225,9 +225,9 @@ fn reference_reads_the_table_form_of_the_writer() {
     assert_eq!(read_table(&versioned), unsealed);
 }
 
-/// `reference_without_key_trusts_nothing`: without a key of the build no
+/// `reference_without_key_trusts_nothing` (`010-carte-graphique/amendements/066-ce-que-shaders-et-pipelines-md-demande-a-la-couche-gpu-g-s1.md` line 9 (c)): without a key of the build no
 /// package is ever verified; a text that is not a key is no key, held once by the test
-/// `one_text_per_key` of `t3dd_gpu_words`.
+/// `one_text_per_key` of `t3dd_gpu_words` (`010-carte-graphique/amendements/071-le-sceau-des-shaders-le-mot-des-attaches-d-une-passe.md` line 1).
 #[test]
 fn reference_without_key_trusts_nothing() {
     let table = table_of(&[(ContentHash::of(b"kernel"), &[])]);

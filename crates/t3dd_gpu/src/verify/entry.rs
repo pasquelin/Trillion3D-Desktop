@@ -1,5 +1,5 @@
-//! The filling of the declared entry of a list from a tape (`docs/design/gpu.md` §3.9):
-//!one writing, for the image and the background.
+//! The filling of the declared entry of a list from a tape (`docs/design/gpu.md` §3.9,
+//! `010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` lines 3 and 5): one writing, for the image and the background.
 
 use t3dd_journal::journal;
 
@@ -46,8 +46,8 @@ pub fn declared_entry_places(options: &DeviceOptions) -> Result<EntryPlaces, Gpu
     ))
 }
 
-/// The places of the declared entry of a case of ticket of a device opened with `options`:
-///none when nothing reads it; else
+/// The places of the declared entry of a case of ticket of a device opened with `options`
+/// (`010-carte-graphique/amendements/078-le-verificateur-strict-fin-de-gpu-l5-depot-de-fond-faits.md` line 2): none when nothing reads it; else
 /// `gpu.validate.background_passes` passes, `gpu.validate.declared_per_pass` accesses per pass,
 /// and a cut per access plus one per pass.
 ///
@@ -78,7 +78,7 @@ fn places(passes: u32, uses: u32) -> EntryPlaces {
 }
 
 /// The declared entry of the pass of `tape` alone, sized to it: what a kept form keeps, made
-/// once at the service point. Its accesses and
+/// once at the service point (`010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` line 5 (b)). Its accesses and
 /// the cuts of its border, without a cut at its head: a mark of the plan on a kept tape moves on
 /// to the next tape encoded, as its encoding does.
 pub(crate) fn declared_entry_of(tape: &CommandTape, device: &GpuDevice) -> DeclaredEntry {

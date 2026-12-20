@@ -228,7 +228,7 @@ pub struct KnownModule {
 }
 
 /// The directory that knows no module beyond those present: an example, a host of the tests, or
-/// a registry built for a check, which declare their modules themselves.
+/// a registry built for a check, which declare their modules themselves (`001-socle-du-moteur-et-reglages/amendements/102-le-repertoire-vide-et-le-module-d-un-essai-ecrits-une-fois.md`).
 pub const NO_MODULES: &[KnownModule] = &[];
 
 #[cfg(test)]

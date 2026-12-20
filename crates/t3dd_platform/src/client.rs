@@ -5,8 +5,8 @@
 //! applies the requests at its next turn.
 //!
 //! **The link of the loop** (`LoopLink`) outlives the lives of the module: the loop is given the
-//! main thread once per engine, so a module switched off then on again
-//! hands its new state to the loop already running, and what
+//! main thread once per engine (`001-socle-du-moteur-et-reglages/amendements/044-la-remise-du-fil-principal-la-porte-le-fil-du-conducteur.md`), so a module switched off then on again
+//! hands its new state to the loop already running (`011-affichage-a-l-ecran-et-latence/amendements/022-ce-que-le-code-de-fenetre-l1-a-demande-et-que-le-design.md`), and what
 //! wakes the loop, asks it to leave, and says it left on a fault is the same for every life.
 
 use core::num::NonZeroUsize;

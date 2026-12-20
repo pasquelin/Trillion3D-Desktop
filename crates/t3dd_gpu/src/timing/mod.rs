@@ -1377,7 +1377,7 @@ impl GpuDevice {
     /// is whole, so it may loop while the service point writes, and the image is that of any
     /// output. Never for a reader of each image (the clock of presentation, the dispatcher, the
     /// budget of the effects): such a reader takes the image of its own output, read a bounded
-    /// number of times, as `image_gpu_ns` does, written with the lot that calls it (
+    /// number of times, as `image_gpu_ns` does, written with the lot that calls it (`010-carte-graphique/amendements/074-le-temps-de-la-carte-contrat-etalonnage-appariement.md`
     /// of `gpu.md`, lines 4 and 9 (c)).
     pub(crate) fn last_image_gpu_time(&self) -> Option<GpuImageTime> {
         self.timing.last_image()

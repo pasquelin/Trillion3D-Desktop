@@ -6237,7 +6237,7 @@ mod tests {
     /// A setting the editor does not read (the GPU, the input, MCP: inscribed for their declarations
     /// alone) is greyed and says why, its button that puts the default back kept; the settings the
     /// editor reads (the text of the controls, the editor's) are not, nor do those of the link,
-    /// whose entry point the editor opens on them, say they change nothing.
+    /// whose entry point the editor opens on them (`001-socle-du-moteur-et-reglages/amendements/108-le-programme-lit-et-suit-les-reglages-d-un-module.md`), say they change nothing.
     #[test]
     fn a_setting_the_editor_does_not_read_is_greyed_and_says_why() {
         let (_host, session, _on) = opened();

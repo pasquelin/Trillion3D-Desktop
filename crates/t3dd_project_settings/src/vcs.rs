@@ -1,5 +1,5 @@
 //! The settings of the preparation of a project for git (`project.vcs.*`, docs/design/core.md
-//! §3.15, §9), with the check of the set: each pattern of
+//! §3.15, §9, `001-socle-du-moteur-et-reglages/amendements/023-l-audit-tout-est-reglable-du-socle-et-du-projet.md` point 13, `001-socle-du-moteur-et-reglages/amendements/071-les-reglages-project-declares-dans-une-crate-qu-un-hote-lie.md`), with the check of the set: each pattern of
 //! git it holds is read by git as written, in `.gitattributes` and in `.gitignore`.
 
 use t3dd_reflect::{Reflect, value_as};
@@ -76,7 +76,7 @@ const TRAILING_SPACE: char = PATTERN_END;
 /// Whether the path git ignores `pattern`, once written, is read by git as written: a
 /// pattern of a line that does not start with the mark of a comment and does not end with a
 /// space git drops. Git reads the backslashes by pairs: a last space is kept only behind an
-/// odd count of them.
+/// odd count of them (`001-socle-du-moteur-et-reglages/amendements/023-l-audit-tout-est-reglable-du-socle-et-du-projet.md`, point 41).
 fn is_ignore_pattern(pattern: &str) -> bool {
     is_pattern_line(pattern)
         && !pattern.starts_with(GIT_COMMENT_MARK)
@@ -96,7 +96,7 @@ fn is_heavy_pattern(pattern: &str) -> bool {
         && !pattern.starts_with(MACRO_MARK)
 }
 
-/// The check of the set (REG-6
+/// The check of the set (REG-6, `001-socle-du-moteur-et-reglages/amendements/023-l-audit-tout-est-reglable-du-socle-et-du-projet.md`, points 34 (e), 38 (c)
 /// and 39 (b)): each pattern of git holds on one line, and is never empty; each is read by
 /// git as a pattern.
 fn patterns_hold_on_one_line(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
@@ -107,7 +107,7 @@ fn patterns_hold_on_one_line(set: &dyn SettingSetValue) -> Result<(), Combinatio
 }
 
 /// The settings of the preparation for git (`project.vcs.*`), declared here (docs/design/core.md
-/// §9); the host that inscribes them takes them with the other sets of
+/// §9, `001-socle-du-moteur-et-reglages/amendements/023-l-audit-tout-est-reglable-du-socle-et-du-projet.md`, point 13); the host that inscribes them takes them with the other sets of
 /// [`crate::SETTING_SETS`].
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "project.vcs_settings", version = 1, default)]

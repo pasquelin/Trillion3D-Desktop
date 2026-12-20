@@ -1,5 +1,5 @@
 //! The tests of the realization that read the package of sealed test shaders
-//! ((d); spec
+//! (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (c) and (d); spec
 //! `331-carte-graphique-metal-dessin-et-calcul` point 16): each runs on Metal 4 and Metal 3, is
 //! ignored by the plain run of the tests, and is run by the step `sealed-draw` of `tools/check.sh`,
 //! one at a time, with the package the tooling sealed and the key of the build it is signed by
@@ -46,7 +46,7 @@ const NEAREST: DepthState = DepthState {
     write: true,
 };
 
-/// `depth_state_follows_its_pipeline` ((d);
+/// `depth_state_follows_its_pipeline` (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (a) and (d);
 /// spec `331-carte-graphique-metal-dessin-et-calcul` point 5): the state of depth is made with its
 /// pipeline, from its fixed state, and posed with it. The pair of triangles covers the target, red
 /// at a depth of 0.25 drawn first, green at 0.75 after; each pass clears its target of depth to the
@@ -113,7 +113,7 @@ fn depth_state_follows_its_pipeline() {
     }
 }
 
-/// `push_data_reaches_the_shader` ((d); spec
+/// `push_data_reaches_the_shader` (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (a) and (d); spec
 /// `331-carte-graphique-metal-dessin-et-calcul` point 9): pushed data is a slice of the upload
 /// ring whose address the realization poses in the table, read by the shader at its draw. Two
 /// render passes of one submission: the first pushes red and draws; the second pushes red, draws,
@@ -375,7 +375,7 @@ fn a_pipeline_outside_its_pass_is_skipped() {
     }
 }
 
-/// `draw_on_a_pipeline_not_ready_is_refused` (
+/// `draw_on_a_pipeline_not_ready_is_refused` (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (d);
 /// `shaders-et-pipelines.md` G-S2): a pipeline is posed only once ready. A creation asked before
 /// the creations of the device are armed fails (`gpu.path_blocked`); one asked once they are made
 /// by hand waits for its step (pending); the pose of either is refused at its recording
@@ -486,7 +486,7 @@ fn draw_on_a_pipeline_not_ready_is_refused() {
     }
 }
 
-/// `drawing_cases_agree_under_both_paths`: the
+/// `drawing_cases_agree_under_both_paths` (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (d)): the
 /// cases of the conformance suite that draw or dispatch agree with the reference under Metal 4 and
 /// Metal 3, each played with the package: `one_indirect_draw_reads_its_arguments`. A case that
 /// says it has nothing to draw with fails here, where the package is read.
@@ -681,7 +681,8 @@ impl FoldedCompute {
 }
 
 /// The cases of compute of `folded_queue_wait_orders_the_tape_that_waits`
-/// (:
+/// (`010-carte-graphique/amendements/027-la-surface-et-la-premiere-fenetre-de-metal-l1-coupure.md` line 1 (g), `010-carte-graphique/amendements/028-le-second-temps-de-metal-l1-une-part-partagee.md` line 4;
+/// `010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (d):
 /// they go with the dispatches, written by this lot), on the card, Metal 4 and Metal 3, the
 /// compute queue folded on the main one, `Main` waiting for the submission of `Compute` of the
 /// image, its tapes pushed first; the cases of render and copy, (a) to (c), stay in the test of
@@ -828,7 +829,7 @@ fn folded_queue_wait_orders_the_tape_that_waits() {
     }
 }
 
-/// `pipeline_is_made_off_the_workers_of_the_image` (
+/// `pipeline_is_made_off_the_workers_of_the_image` (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8
 /// (a) and (d); spec `331-carte-graphique-metal-dessin-et-calcul` point 1): with the module `gpu`
 /// installed by a host, on Metal 4 and Metal 3, a pipeline asked from the thread of the test is
 /// made by a work of the module on a worker of the service family, never on a worker of the frame

@@ -182,15 +182,15 @@ pub trait DeviceBackend:
     fn set_watch_slice(&self, slice_us: u32);
 
     /// Whether its adapter drives the display `display` now, by the identifier the system gives
-    /// the display: `Some` where the API answers display by
+    /// the display (`010-carte-graphique/amendements/049-le-crochet-d-essai-d-un-appareil-sans-veilleur.md`): `Some` where the API answers display by
     /// display (Metal), `None` where it cannot say, the layer then reading the displays the
     /// listing gave. Off the image: when a surface is made.
     fn drives_display(&self, _display: DisplayKey) -> Option<bool> {
         None
     }
 
-    /// Whether the validation of its API is in force (`gpu.validate.api`, `docs/design/gpu.md`):
-    ///read once at its opening; under Metal, the process launched with
+    /// Whether the validation of its API is in force (`gpu.validate.api`, `docs/design/gpu.md`
+    /// `010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` line 12): read once at its opening; under Metal, the process launched with
     /// its layer of validation. `false` for a realization without one.
     fn api_validation(&self) -> bool {
         false
@@ -228,7 +228,7 @@ pub trait DeviceBackend:
     /// Makes the native object of the pipeline `desc` describes (§3.14): each stage compared with
     /// the table of its package (its bytes, what it needs against what the device turned on at its
     /// opening) before any native call. On a work of service of the module, as one indivisible
-    /// step, never on a worker of the image. By default, the realization
+    /// step, never on a worker of the image (`010-carte-graphique/amendements/066-ce-que-shaders-et-pipelines-md-demande-a-la-couche-gpu-g-s1.md` line 7). By default, the realization
     /// makes none yet.
     ///
     /// # Errors
@@ -263,7 +263,7 @@ pub trait DeviceBackend:
     }
 
     /// Whether the realization makes a pipeline that tests a stencil or draws several samples per
-    /// pixel: until it does, the layer refuses such a description before
+    /// pixel (`010-carte-graphique/amendements/066-ce-que-shaders-et-pipelines-md-demande-a-la-couche-gpu-g-s1.md` line 2 (d)): until it does, the layer refuses such a description before
     /// any native call (`gpu.stencil_or_samples_unsupported`). By default, it makes neither.
     fn makes_stencil_and_samples(&self) -> bool {
         false
@@ -333,8 +333,8 @@ pub trait DeviceBackend:
     }
 }
 
-/// The refusal of a method of the contract a realization does not write yet (`docs/design/gpu.md`):
-///blocked by its name.
+/// The refusal of a method of the contract a realization does not write yet (`docs/design/gpu.md`
+/// `010-carte-graphique/amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md` lines 2 and 35): blocked by its name.
 fn not_carried_yet(capability: &'static str) -> GpuError {
     GpuError::PathBlocked {
         capability,

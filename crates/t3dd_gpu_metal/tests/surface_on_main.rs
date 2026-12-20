@@ -1,9 +1,9 @@
-//! The test of the surface of Metal through the layer, on the main thread, without the harness:
-//!the display link and the view of a window want the
+//! The test of the surface of Metal through the layer, on the main thread, without the harness
+//! (`010-carte-graphique/amendements/027-la-surface-et-la-premiere-fenetre-de-metal-l1-coupure.md` line 5): the display link and the view of a window want the
 //! main thread, and the standard harness runs each test on a thread of its own, so this binary's
 //! `main` runs on the main thread of the process, makes a window with `winit` and runs the test.
 //!
-//! `display_link_drawable_is_held_when_not_presented` (F21): a surface made by the
+//! `display_link_drawable_is_held_when_not_presented` (F21, `010-carte-graphique/amendements/003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1.md`): a surface made by the
 //! layer on a window, its display link waking a thread of presentation; the image of an update,
 //! acquired and let go without a presentation, is held by its surface and given again by the next
 //! acquisition, without waiting; then, update after update, each image acquired and never

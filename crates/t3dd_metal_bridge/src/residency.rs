@@ -130,8 +130,8 @@ pub(crate) struct ServiceHome {
     ends: SegQueue<SurfaceEnd>,
     /// The oldest end the service point found not reached, put back for its next call.
     waiting: ArrayQueue<SurfaceEnd>,
-    /// The inscriptions of the textures of layers their surfaces retired while the device lives:
-    ///each is given back by the service point
+    /// The inscriptions of the textures of layers their surfaces retired while the device lives
+    /// (`010-carte-graphique/amendements/016-la-forme-de-la-surface-et-le-contrat-que-sa-realisation.md` line 16 (b)): each is given back by the service point
     /// once the epoch of its retirement is reached. Pushed by a surface on the path `compose`,
     /// off the steady state (a push may allocate a segment); popped by the service point, without
     /// an allocation.

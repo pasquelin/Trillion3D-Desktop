@@ -1,6 +1,6 @@
 //! The first series of `opening_cost_follows_the_objects_made` under the system's allocator
-//! (`memory.allocator = system`, the allocator of iOS and Android by `auto`; `docs/design/gpu.md`):
-//!the opening and the closing of the layer's device under Metal at the
+//! (`memory.allocator = system`, the allocator of iOS and Android by `auto`; `docs/design/gpu.md`
+//! `010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md` line 4): the opening and the closing of the layer's device under Metal at the
 //! defaults, each in a fresh process, the median of twenty. Its time is said on the error output,
 //! for the report of the lot: what the system's allocator gives at zero is not promised free.
 #![cfg(any(

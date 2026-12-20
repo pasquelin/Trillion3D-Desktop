@@ -3,7 +3,7 @@
 //! shared between crates): its encoding by blocks on the frame workers, then its submission, run
 //! from the thread of the test, written once.
 //!
-//! Exception (4) of the rule: under
+//! Exception (4) of the rule (`010-carte-graphique/amendements/039-le-graphe-des-images-des-essais-ecrit-une-fois.md`): under
 //! `cfg(any(test, feature = "test-support"))` alone, without the barrier of the debug assertions,
 //! because the tests of `t3dd_gpu_metal` build it under the profile `bridge-alloc`, which turns
 //! the debug assertions off to count the allocations.
@@ -11,13 +11,13 @@
 //! It starts the watcher of the device on its scheduler (`GpuDevice::start_watch_on`) and waits
 //! until the watcher entered its loop (`GpuDevice::watcher_looping`), so that what its thread
 //! makes once is made before the first image, never inside the window of a test of the
-//! allocations; it makes its nodes through the gate of the
-//! image: the thread of the test runs each image to its end (`run`), so
+//! allocations (`010-carte-graphique/amendements/050-les-cases-de-lots-de-la-reference-reprises-dans-l-ordre.md`); it makes its nodes through the gate of the
+//! image (`010-carte-graphique/amendements/046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image.md` line 3 (f)): the thread of the test runs each image to its end (`run`), so
 //! that no task of an image is inside the gate when the test lets the device go, on its own
 //! thread.
 //!
 //! It builds neither the machine nor the configuration of its scheduler and keeps no constant of
-//! them: the caller gives both, built by the aids of `t3dd_topology` and
+//! them (`010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md` line 4): the caller gives both, built by the aids of `t3dd_topology` and
 //! `t3dd_tasks` (`one_level_machine`, `SchedulerConfig::for_tests`); the graph sets on the
 //! configuration only what it needs: its service never helps the frame.
 
@@ -145,7 +145,7 @@ mod tests {
     /// Fixed (test): the bytes of that word.
     const WORD_BYTES: u64 = 4;
 
-    /// `run` runs an image to its end: a band that
+    /// `run` runs an image to its end (`010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md` line 4 (d)): a band that
     /// fills a buffer and copies it, encoded and submitted on a device of the reference; once
     /// `run` returns, the main queue reached what the image submitted and the copy arrived.
     /// Fault seen failing: `run` that returns without waiting for its run (a participant is never

@@ -126,7 +126,8 @@ pub enum ConformanceCase {
     IndirectCount,
     /// One draw whose four arguments the card wrote in the same batch, read at its execution; a
     /// draw of no vertex draws nothing; arguments off their word, cut short, or in a buffer
-    /// without the use `INDIRECT` are skipped and counted.
+    /// without the use `INDIRECT` are skipped and counted (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md`
+    /// line 8 (b)).
     OneIndirectDraw,
     /// A buffer destroyed while submissions naming it on two queues may still run: it is never
     /// given back before each queue reached its submission, and always after.
@@ -1062,7 +1063,7 @@ mod tests {
         assert!(!skipped(ConformanceCase::BufferCopy).agrees());
     }
 
-    /// `the_copies_of_texels_play_under_stepped_rows` (
+    /// `the_copies_of_texels_play_under_stepped_rows` (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 2
     /// (b) and (c)): under a profile whose rows of a copy of texels step at 256 bytes, past the
     /// slices of its upload ring, then under that of Direct3D 12 without unrestricted pitches,
     /// its slices on the step of a copy to a texture, every case of copies of texels is played.

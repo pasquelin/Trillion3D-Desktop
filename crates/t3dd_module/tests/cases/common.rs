@@ -614,12 +614,12 @@ pub fn scheduler_with_one_blocking_place() -> Outcome<Scheduler> {
 
 /// A scheduler of `scheduler` whose one worker of service is posed `service_class`, below
 /// `task.waited_class` (`standard` by default), with one waited worker: what a game has under
-/// macOS (`idle`), or a tool (`economy`) — the work a person waits for goes to the waited worker.
-///Its start returns once the worker of service made
-/// what it keeps and the waited worker is in its turns, waiting for them up to
+/// macOS (`idle`), or a tool (`economy`) — the work a person waits for goes to the waited worker
+/// (`005-ordonnanceur-de-taches/amendements/051-le-travail-du-moteur-qu-une-personne-attend-va-a-l-ouvrier.md` and `005-ordonnanceur-de-taches/amendements/056-les-preparations-du-lancement-sont-du-travail-attendu.md`). Its start returns once the worker of service made
+/// what it keeps and the waited worker is in its turns (`001-socle-du-moteur-et-reglages/amendements/054-ce-que-fait-le-module-du-jeu-ecrit-en-entier.md`), waiting for them up to
 /// the top of `task.service.start_wait_ms`, read in its declared range, for a loaded machine.
 /// The worker of service is held before it poses its class while `hold` is set
-/// (`start_with_service_held_before_its_class`): it searches nothing meanwhile.
+/// (`start_with_service_held_before_its_class`, `001-socle-du-moteur-et-reglages/amendements/060-ce-que-les-deux-premieres-relectures-completes-de-core-l6b.md`): it searches nothing meanwhile.
 pub fn scheduler_with_low_service(
     service_class: ThreadClass,
     hold: &Arc<AtomicBool>,

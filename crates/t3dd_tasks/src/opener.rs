@@ -82,7 +82,7 @@ impl TaskOpener {
     }
 
     /// Starts `job`, a job in steps of the engine, as `JobSpawner::spawn_job` — the same
-    /// function: the same errors, the same sense. The
+    /// function: the same errors, the same sense (`005-ordonnanceur-de-taches/amendements/070-un-travail-en-pas-indivisible-et-les-etats-d-un-travail.md` point 2). The
     /// way `ModuleOpener` posts a work of the background in the name of a module.
     ///
     /// # Errors
@@ -143,7 +143,7 @@ impl TaskOpener {
     /// Attaches the calling thread, the main thread of the process, in the role `Main` at the
     /// class `class`, posed and read back, as `Scheduler::attach_current_thread` does for the
     /// other roles: the loop of the system's events of the module `window` attaches itself, on
-    /// the main thread the facade gave it (`presentation.md` §3.6). The attached
+    /// the main thread the facade gave it (`presentation.md` §3.6, `005-ordonnanceur-de-taches/amendements/022-l-ecriture-de-l4.md`). The attached
     /// thread runs only the tasks bound to it, and never steals.
     ///
     /// # Errors

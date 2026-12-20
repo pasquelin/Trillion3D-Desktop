@@ -1,4 +1,4 @@
-//! The main thread a module takes:
+//! The main thread a module takes (`001-socle-du-moteur-et-reglages/amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md` point 24, `001-socle-du-moteur-et-reglages/amendements/044-la-remise-du-fil-principal-la-porte-le-fil-du-conducteur.md`):
 //! when the facade moves the conductor to a thread of its own, it publishes a door with the
 //! registry of commands, and the main thread waits behind it. The module that runs the loop of the
 //! system's events (`window`) finds the door in its preparation and gives it its loop, with what
@@ -17,7 +17,7 @@ pub const MAIN_THREAD_MODULE: ModuleName = ModuleName("window");
 
 /// A loop a module gives the main thread to: the loop of the system's events.
 ///
-/// What the loop owes the engine: the preparation of the module never touches the
+/// What the loop owes the engine (`001-socle-du-moteur-et-reglages/amendements/044-la-remise-du-fil-principal-la-porte-le-fil-du-conducteur.md`): the preparation of the module never touches the
 /// main thread, the windows are made inside the loop; while the engine stops in order, the loop
 /// keeps serving its events and what is posted to it, until it is asked to leave, which comes
 /// once the modules stopped: the stop of the module of the window closes what it holds through

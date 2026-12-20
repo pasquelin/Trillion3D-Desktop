@@ -18,9 +18,9 @@
 //!   ends, at its widest stage; a cut ends the open pass of copy or render pass (a pass of copy of
 //!   Metal 3 has no barrier inside) and makes the next pass of each work it holds back wait for
 //!   it, whether in the same batch or at the start of the next batch of the queue. A pass of
-//!   compute stays open: its next dispatch waits for the fence, then for a barrier of memory.
-//! **Every pass waits for the fence at its opening**, a cut or not, then
-//!   updates it at its end: the passes of a queue form a chain (
+//!   compute stays open: its next dispatch waits for the fence, then for a barrier of memory
+//!   (`010-carte-graphique/amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md` line 1). **Every pass waits for the fence at its opening**, a cut or not, then
+//!   updates it at its end: the passes of a queue form a chain (`010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md`
 //!   line 14). Apple writes that a wait waits for "all update commands you encode for the same
 //!   fence in the other relevant, producing passes", without saying which are relevant, and that a
 //!   fence is reused "after encoding a wait command": an update made after another one with no wait
@@ -138,7 +138,7 @@ pub(crate) fn metal4_barrier(encoder: &ProtocolObject<dyn MTL4CommandEncoder>, c
 }
 
 /// Metal 4: `cut` between two commands of the open pass `encoder`, whose work is `kind`, a pass of
-/// copy or of compute (P139): the barrier of the queue, which waits for the
+/// copy or of compute (P139; `010-carte-graphique/amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md` line 1): the barrier of the queue, which waits for the
 /// passes before; then, when the cut waits for the work of `kind` and the next command is of it,
 /// the barrier of the encoder, which waits for the commands of this pass before the cut, with the
 /// stages of `kind` alone (the validation of Metal refuses any other stage in the barrier of an
@@ -161,8 +161,8 @@ pub(crate) fn metal4_barriers_in_pass(
 }
 
 /// The messages written at the opening of a pass to order it: those of a cut it takes, counted as
-/// the messages of the cuts, and, under Metal 3, the wait of the chain of the passes of its queue,
-///which the tests count apart.
+/// the messages of the cuts, and, under Metal 3, the wait of the chain of the passes of its queue
+/// (`010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md` line 14), which the tests count apart.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Written {
     /// The messages of the cut taken.
@@ -237,7 +237,7 @@ pub(crate) fn metal3_compute_opens(
     Written::chained(cut)
 }
 
-/// Metal 3: a cut inside the pass of compute `encoder`, before its next dispatch (§3.9
+/// Metal 3: a cut inside the pass of compute `encoder`, before its next dispatch (§3.9; `010-carte-graphique/amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md`
 /// line 1): the wait for `fence`, which orders the passes before (Metal evaluates it at the start
 /// of the pass, which orders no less); then the barrier of memory, which orders the dispatches of
 /// this pass before the cut, the dispatches before it keeping their overlap. Two messages.
@@ -286,7 +286,7 @@ mod tests {
     use crate::queue::ApiPath;
     use crate::test_support::Must;
 
-    /// `every_pass_of_metal3_waits_for_its_fence` (§3.9, B16): under Metal 3,
+    /// `every_pass_of_metal3_waits_for_its_fence` (§3.9; `010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md` line 14, B16): under Metal 3,
     /// a pass of copy, a render pass and a pass of copy again, with no cut between them, each wait
     /// for the fence of the queue at their opening, so that a wait at a later cut follows every
     /// update before it; under Metal 4, whose barriers wait for every pass before them, none does.
@@ -328,7 +328,7 @@ mod tests {
         }
     }
 
-    /// `a_cut_after_a_short_pass_waits_for_the_long_one_before` (§3.9, M1
+    /// `a_cut_after_a_short_pass_waits_for_the_long_one_before` (§3.9; `010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md` line 14, M1
     /// of the conformity), on the card, under Metal 3: a long render pass A clears a target of a
     /// hundredth of the budget of the memory the device reads (at most 16,384 texels a side), a
     /// short pass of copy B fills a small buffer without a cut, then a cut from the render passes
@@ -338,7 +338,7 @@ mod tests {
     /// read the texel before A cleared it. Not seen failing on the machine of measure (M2 Max,
     /// Metal 3 path): without the chain, 64 runs, and a long pass of copy before a short render
     /// pass, read what A wrote too, the driver holding the order; the test stays, the order being
-    /// the one the check approves on every Metal 3 device.
+    /// the one the check approves on every Metal 3 device (`010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md` line 14).
     #[test]
     fn a_cut_after_a_short_pass_waits_for_the_long_one_before() {
         /// The thousandths of the budget of the memory of the device, read at the start, the

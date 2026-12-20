@@ -48,7 +48,7 @@ non vérifié mot à mot, lot `apple-pont-L1`) : ils tombent donc sur `t3dd-wind
 plus n'est créé. Le lien d'affichage de Metal est créé par `gpu.md` sur la couche de la surface
 et posé sur la boucle du fil principal, dans les modes communs (`gpu.md` §3.20, demande 2
 acceptée), pour être servi aussi pendant un redimensionnement à la souris ; il livre chaque mise à
-jour par un **délégué** de la frontière (pas par un bloc) ; le
+jour par un **délégué** de la frontière (pas par un bloc : `gpu.md` amendement [`003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1`](../010-carte-graphique/amendements/003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1.md), ligne 1) ; le
 choix d'une boucle sur le fil de présentation est écarté au §11.
 
 **Le réveil du fil de présentation par le lien, sous Apple** (`gpu.md` §3.20 demande 2, « Le
@@ -68,7 +68,7 @@ de repli), chacune avec sa règle au §3.12 et son lot (`presentation-L2`).
   (s'il en restait un, le réveil s'y perd sans effet, P156).
 - **Ce que le réveil a le droit de faire** : rien qui soit à nous. Le délégué, code de la
   frontière, fait (1) `force_push` de l'image et de ses deux heures dans le puits (une
-  `ArrayQueue` d'une place, partagée avec la surface ; amendement 4
+  `ArrayQueue` d'une place, partagée avec la surface, `gpu.md` amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](../010-carte-graphique/amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), ligne 1 ; amendement 4
   de ce design) : **l'image la plus récente gagne**, et, si la place était prise, l'image d'avant,
   dont l'échéance est passée, est lâchée sans présentation et comptée (`link_replaced`), puis (2)
   `unpark` du fil de la poignée. **Aucun code de ce design ne tourne
@@ -142,7 +142,7 @@ A12) : l'image rendue à l'ancienne taille n'y entre pas, et elle se compte `Los
 sur le chemin `compose`, la passe finale la met à la nouvelle taille, et elle est présentée. Une
 **image de la couche** prise avant le changement (tenue, ou donnée par le lien) et dont la taille ou
 le format ne correspondent plus est lâchée par `present`, jamais tenue ni copiée
-(`gpu.surface.image_stale` ; P84, P150) : ce design en prend une
+(`gpu.surface.image_stale`, `gpu.md` amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](../010-carte-graphique/amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md), ligne 15 ; P84, P150) : ce design en prend une
 autre et présente l'image rendue sur le chemin `compose` ; une seule reprise par tour (le fil
 possède la surface : aucun changement de taille ne vient entre la reprise et la présentation) ;
 sans lien, par une acquisition bornée, dans le même tour ; avec le lien, à sa mise à jour suivante,
@@ -194,7 +194,7 @@ de ce design, **tenue**), sans la surface. Ses règles, que ce design suit :
     visée (§3.12) : seul le choix de l'instant par le système en souffre ;
   - un **refus de `display_link` à la création** (quel qu'en soit le code, dont
     `gpu.surface.target_time_with_link` tant qu'une présentation à une heure attend : le lien et la
-    présentation à une heure s'excluent ; ce design n'appelant
+    présentation à une heure s'excluent, `gpu.md` amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](../010-carte-graphique/amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md), ligne 15 ; ce design n'appelant
     `display_link` qu'à la création, avant toute présentation, ce code n'y vient pas) : la surface reste
     **sans lien**, la sortie prend la source de repli `Timer` de la ligne `[clock]`, l'image
     s'acquiert bornée (§3.13), et la présentation à une heure redevient permise (aucun lien ne
