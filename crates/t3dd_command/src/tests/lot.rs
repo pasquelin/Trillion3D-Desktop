@@ -987,6 +987,15 @@ struct SlowBoth {
 }
 
 impl SlowBoth {
+    /// An entry from `before` to `after`, said `long` or not.
+    fn boxed(before: i64, after: i64, long: bool) -> Box<Self> {
+        Box::new(Self {
+            before,
+            after,
+            long,
+        })
+    }
+
     fn run(
         &self,
         target: &mut dyn DocumentAccess,
@@ -1065,24 +1074,12 @@ fn three_documents(registry: &Registry) -> Outcome<(Track, [DocumentId; 3])> {
     track
         .history
         .record(&group, ids[0], Box::new(SetValue { before, after }))?;
-    track.history.record(
-        &group,
-        ids[1],
-        Box::new(SlowBoth {
-            before,
-            after,
-            long,
-        }),
-    )?;
-    track.history.record(
-        &alone,
-        ids[2],
-        Box::new(SlowBoth {
-            before,
-            after,
-            long,
-        }),
-    )?;
+    track
+        .history
+        .record(&group, ids[1], SlowBoth::boxed(before, after, long))?;
+    track
+        .history
+        .record(&alone, ids[2], SlowBoth::boxed(before, after, long))?;
     Ok((track, ids))
 }
 
@@ -1233,15 +1230,9 @@ fn a_batch_runs_an_undo_said_short_to_its_end() -> Outcome {
     open_doc(&mut track, 10)?;
     let (before, after, long) = (0, 10, false);
     let call = super::history::scope(1, StepGroup::Call);
-    track.history.record(
-        &call,
-        doc(),
-        Box::new(SlowBoth {
-            before,
-            after,
-            long,
-        }),
-    )?;
+    track
+        .history
+        .record(&call, doc(), SlowBoth::boxed(before, after, long))?;
     let revision = |track: &mut Track| -> Outcome<crate::ids::Revision> {
         let documents = track.world.resource::<OpenDocuments>().ok_or("documents")?;
         Ok(documents.get_mut(doc()).ok_or("a document")?.revision())

@@ -757,12 +757,9 @@ fn run_to_its_end(
 ) -> HandlerResult {
     let mut runs: u32 = 0;
     let outcome = loop {
-        let applied = match handler(args, result, edit) {
-            Ok(applied) => applied,
-            Err(error) => break Err(error),
-        };
-        if !core::mem::take(&mut edit.again) {
-            break Ok(applied);
+        let run = handler(args, result, edit);
+        if run.is_err() || !core::mem::take(&mut edit.again) {
+            break run;
         }
         runs = runs.saturating_add(1);
         let most = edit.site.registry.history_bounds().max_slices;
