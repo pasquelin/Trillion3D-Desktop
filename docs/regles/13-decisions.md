@@ -411,6 +411,8 @@ Une ligne par décision, rangées par époque, dans l'ordre. Pour une décision 
 - **DEC-366** : 2026-12-19, le mainteneur (questionnaire) : (1) il délègue au conducteur la validation des specs RELUE, après relecture (fonctions d'Unreal, D1 à D16, état de l'art vérifié sur internet) et ajout des manques ; (2) exception à « tout en Rust » pour une couche minuscule en Swift (Apple) et en Kotlin (Android), seulement pour appeler StoreKit 2, Google Play Billing et les paquets hébergés par Apple (spec 023). Détail : archive.
 - **DEC-367** : 2026-12-19, le mainteneur (questionnaire) : il accepte toutes les recommandations des specs validées le 2026-12-19 (365, 366, 369, 370, 371, 372, 373, 374, 376, 021, 022, 025, 031, 375) ; 374 A (licence écrite de Trillion3D), 374 C (JavaScript seulement généré, plus 3 fichiers de gabarit) et 031 Q-VT-6 (écart borné de 4 lectures) comme dit dans l'archive. Détail : archive.
 - **DEC-368** : 2026-12-20, le mainteneur (questionnaire) : il accepte d'allonger la liste des fins de nom C et C++ refusées par le contrôle de conformité (`C_EXTENSIONS`) : sources, en-têtes, corps de gabarits, unités de module et variantes pour cartes graphiques. La règle « tout en Rust » ne change pas.
+- **DEC-369** : 2026-12-20, le mainteneur (questionnaire) : au lancement, tous les travaux de service demandés par les modules passent avant la première image. Elle peut arriver un peu plus tard. Détail : archive.
+- **DEC-370** : 2026-12-20, le mainteneur (questionnaire) : sous Windows, les fils de service et les fils attendus par une personne ont la priorité normale par défaut ; cela reste réglable. Détail : archive.
 
 ## Décisions de préparation
 
