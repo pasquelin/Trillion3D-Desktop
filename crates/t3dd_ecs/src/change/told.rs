@@ -15,13 +15,15 @@
 //! noted where every write passes (`Stores::note_written`), type by type, the next telling says
 //! it, and its window opens one version earlier so that the lists find it; a type is said again
 //! only when it was written again; the records of the log are counted from the exact position
-//! said last, never twice, a log borrowed at a telling keeping that position. The first telling
+//! said last, never twice, a log borrowed at a telling keeping that position, and so are the
+//! links to a parent written again at the version said. The first telling
 //! says what the version 0 holds too: the records from the making of the world, the types
 //! written at the version 0 (docs/design/ecs.md amendment 79 point 2).
 
 use core::sync::atomic::Ordering;
 
 use t3dd_base::{TickIndex, TrackId};
+use t3dd_collections::BitSet;
 use t3dd_command::{EventPayload, InvocationId, Registry, TopicDecl, TopicId};
 
 use crate::change::WorldVersion;
@@ -34,6 +36,7 @@ use crate::entity::EntityHandle;
 use crate::entity::observer::{StructureKind, StructureRecord};
 use crate::entity::world::World;
 use crate::registry::ComponentKey;
+use crate::registry::error::EcsError;
 use crate::spatial::ParentLink;
 
 /// The topics of the structure, in the order of `Told::topics`.
@@ -217,7 +220,7 @@ impl World {
             self.tell_reparented(
                 read[RANK_REPARENTED],
                 (from, said, again),
-                version,
+                (at, version),
                 &mut emit,
             );
             self.tell_components(
@@ -260,21 +263,23 @@ impl World {
         {
             self.told.walks.log += 1;
         }
-        let Ok(log) = self.cells.log.try_borrow() else {
-            return;
-        };
         let mut kinds = [KindTally::default(); LOG_TOPICS];
         // From the record past the last said; the first call from the version 0, the making
         // of the world included.
-        let walked = log.read_from_while(at, &mut |_, record: &StructureRecord| {
-            if let Some(rank) = log_topic(record.kind())
-                && let Some(kind) = kinds.get_mut(rank)
-                && wanted.get(rank).is_some_and(Option::is_some)
-            {
-                kind.note(record.entity());
-            }
-            true
-        });
+        let walked = self
+            .cells
+            .log_from_while(at, &mut |_, record: &StructureRecord| {
+                if let Some(rank) = log_topic(record.kind())
+                    && let Some(kind) = kinds.get_mut(rank)
+                    && wanted.get(rank).is_some_and(Option::is_some)
+                {
+                    kind.note(record.entity());
+                }
+                true
+            });
+        let Ok(walked) = walked else {
+            return;
+        };
         let gap = u64::from(walked.gap.is_some());
         for (kind, &topic) in kinds.iter().zip(wanted) {
             if kind.count > 0 || gap > 0 {
@@ -283,15 +288,16 @@ impl World {
         }
     }
 
-    /// `entity.reparented`: the rows whose link to their parent changed in the window, found
-    /// by their marks, as many as a list read from its first version gives: a window opened one
-    /// version earlier (a write again) counts the rows of that version said before too; nothing read when the version of `spatial.parent` did not pass the
-    /// version `said` and the type was not written again since it was said.
+    /// `entity.reparented`: the rows whose link to their parent changed since it was last said,
+    /// each once: those past the version `said` by their marks; those written again at that
+    /// version, whose marks do not tell them from the rows said already, by the records of the
+    /// log past `at`. Nothing read when the version of `spatial.parent` did not pass `said` and
+    /// the type was not written again since it was said.
     fn tell_reparented(
         &mut self,
         topic: Option<TopicId>,
         (from, said, again): (u64, u64, bool),
-        to: u64,
+        (at, to): (LogPosition, u64),
         emit: &mut impl FnMut(Option<TopicId>, EventPayload),
     ) {
         if topic.is_none() {
@@ -309,13 +315,62 @@ impl World {
             self.told.walks.parents += 1;
         }
         let mut rows = KindTally::default();
+        let mut gap = 0;
+        if again && self.cells.stores.type_written_again(parent) {
+            // A log read elsewhere, which the boundary never meets, is a gap: never a silence.
+            gap = self
+                .note_reparented_again(parent, (said, at), &mut rows)
+                .unwrap_or(1);
+        }
         let walked = self
             .cells
-            .changed_rows(parent, WorldVersion(from))
+            .changed_rows(parent, WorldVersion(said))
             .for_each(&mut |entity, _| rows.note(entity));
-        if walked.is_ok() && rows.count > 0 {
-            emit(topic, rows.words(from, to, 0));
+        if walked.is_ok() && (rows.count > 0 || gap > 0) {
+            emit(topic, rows.words(from, to, gap));
         }
+    }
+
+    /// Counts in `rows` the rows whose link to their parent, of the key `parent`, was written
+    /// at the version `said` by a record of the log from `at` on, each once, but those written
+    /// after it too, which their marks give. 1 when the log lost records from there.
+    fn note_reparented_again(
+        &self,
+        parent: ComponentKey,
+        (said, at): (u64, LogPosition),
+        rows: &mut KindTally,
+    ) -> Result<u64, EcsError> {
+        let cells = &self.cells;
+        let store = cells.stores.borrow_store(parent)?;
+        let layouts = cells.stores.read_layouts()?;
+        let entities = cells.entities()?;
+        let holds_at_most_said = |entity: EntityHandle| -> Result<bool, EcsError> {
+            let place = entities.locate(entity)?;
+            let (block, offset) = layouts.block_of(place.archetype, place.row)?;
+            let meta = store.chunk_meta(place.archetype, block)?;
+            let row = usize::try_from(offset).map_err(|_| EcsError::NoSuchRow)?;
+            Ok(meta.marks().row_version(row) <= said)
+        };
+        // Made on a track paused only, and for the time of this walk.
+        let mut counted = BitSet::new();
+        let read = cells.log_from_while(at, &mut |version, record: &StructureRecord| {
+            let links = match record.kind() {
+                StructureKind::Create => true,
+                StructureKind::Add | StructureKind::Replace => record.key() == Some(parent),
+                _ => false,
+            };
+            let entity = record.entity();
+            if links
+                && version.0 == said
+                // An entity gone since, or without a parent, has no link to say.
+                && holds_at_most_said(entity).unwrap_or(false)
+                && usize::try_from(entity.raw().index()).is_ok_and(|index| counted.insert(index))
+            {
+                rows.note(entity);
+            }
+            version.0 <= said
+        })?;
+        Ok(u64::from(read.gap.is_some()))
     }
 
     /// `component.changed`: one event per type written since the version `said` was said, named
@@ -573,34 +628,84 @@ mod tests {
         Ok(())
     }
 
-    /// A track paused reparents twice at one version: the second event counts the rows its own
-    /// window names, those a list read from its first version gives, the first row included.
+    /// A track paused reparents again and again at one version: each event counts the rows
+    /// changed since the one before, once each, whether they are born under a parent, given one,
+    /// or given another twice; and the list read from its window holds them.
     #[test]
-    fn reparented_counts_the_rows_of_the_window_it_names() -> Outcome {
+    fn reparented_counts_each_change_once() -> Outcome {
         let (mut world, registry) = bench()?;
         let (topic, mut sorter) = reader(&registry, RANK_REPARENTED)?;
         step(&mut world)?;
         let root = spawn(&mut world, None)?;
+        let other = spawn(&mut world, None)?;
         world.tell_structure(&registry, TrackId::MAIN, TickIndex(0));
         let key = world
             .types()
             .key_of_decl(ParentLink::DECL)
             .ok_or("the link")?;
         let mut last = 0;
-        for count in [1, 2] {
-            spawn(&mut world, Some(root))?;
+        for round in 0..3 {
+            let changed = match round {
+                0 => vec![spawn(&mut world, Some(root))?],
+                1 => {
+                    world.insert_now(other, ParentLink { parent: root })?;
+                    vec![other, spawn(&mut world, Some(root))?]
+                }
+                _ => {
+                    let third = spawn(&mut world, None)?;
+                    world.insert_now(other, ParentLink { parent: third })?;
+                    world.insert_now(other, ParentLink { parent: root })?;
+                    vec![other]
+                }
+            };
             world.tell_structure(&registry, TrackId::MAIN, TickIndex(0));
             let (events, read) = said(&registry, &mut sorter, topic, last);
             last = read;
-            let [[from, to, rows, ..]] = events[..] else {
+            let [[from, to, rows, first, last_row, gap]] = events[..] else {
                 return Err("one event per telling".into());
             };
-            assert_eq!((rows, to), (count, world.version().0));
-            let mut listed = 0;
+            let words = |at: Option<&EntityHandle>| at.map(|entity| entity.raw().to_word());
+            assert_eq!(rows, u64::try_from(changed.len())?, "round {round}");
+            assert_eq!((to, gap), (world.version().0, 0));
+            assert_eq!(Some(first), words(changed.first()));
+            assert_eq!(Some(last_row), words(changed.last()));
+            let mut listed = Vec::new();
             world
                 .changed_rows(key, crate::change::WorldVersion(from))
-                .for_each(&mut |_, _| listed += 1)?;
-            assert_eq!(rows, listed);
+                .for_each(&mut |entity, _| listed.push(entity))?;
+            assert!(changed.iter().all(|entity| listed.contains(entity)));
+        }
+        // The track plays again: what the pause said is not said once more, a row written again
+        // at the version said and one of the step are.
+        let parent = spawn(&mut world, None)?;
+        world.insert_now(other, ParentLink { parent })?;
+        step(&mut world)?;
+        spawn(&mut world, Some(root))?;
+        world.tell_structure(&registry, TrackId::MAIN, TickIndex(0));
+        let (events, _) = said(&registry, &mut sorter, topic, last);
+        assert_eq!(events.iter().map(|words| words[2]).collect::<Vec<_>>(), [2]);
+        Ok(())
+    }
+
+    /// Records the log could not take, read elsewhere, are said as a gap. Fault caught: the
+    /// events of the structure silent about them.
+    #[test]
+    fn records_the_log_could_not_take_are_said_as_a_gap() -> Outcome {
+        for rank in [RANK_CREATED, RANK_REPARENTED] {
+            let (mut world, registry) = bench()?;
+            let (topic, mut sorter) = reader(&registry, rank)?;
+            step(&mut world)?;
+            let root = spawn(&mut world, None)?;
+            world.tell_structure(&registry, TrackId::MAIN, TickIndex(0));
+            let (_, last) = said(&registry, &mut sorter, topic, 0);
+            let cells = std::sync::Arc::clone(&world.cells);
+            let held = cells.log.try_borrow().map_err(|_| "the log")?;
+            spawn(&mut world, Some(root))?;
+            drop(held);
+            world.tell_structure(&registry, TrackId::MAIN, TickIndex(0));
+            let (events, _) = said(&registry, &mut sorter, topic, last);
+            assert_eq!(events.len(), 1, "topic {rank}");
+            assert_eq!(events[0][5], 1, "topic {rank}");
         }
         Ok(())
     }

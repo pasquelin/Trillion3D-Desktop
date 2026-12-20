@@ -541,8 +541,10 @@ mod set {
 
     /// Entities changed parent since the last boundary that said so.
     ///
-    /// `{from, to, count, first, last, 0}`: the rows whose link to the parent changed in the
-    /// window, which may name again the rows of its first version (a track paused); `entity.list {with: ["spatial.parent"], changed_since: from}` gives each.
+    /// `{from, to, count, first, last, gap}`: the rows whose link to the parent changed since
+    /// the last event, each counted once; `gap` is 1 when the log lost some written on a track
+    /// paused. `entity.list {with: ["spatial.parent"], changed_since: from}` gives each, and may
+    /// give again rows an event before this one counted.
     #[event_topic(name = "entity.reparented")]
     pub type EntityReparented;
 

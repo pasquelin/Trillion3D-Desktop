@@ -93,7 +93,7 @@ impl CutLimits {
 
 /// Sets the room of `ring` to `room` records, out of a step: grown when it is more, given back
 /// when it is less (its records then fit in it); nothing when it is the room it has. Growth the
-/// memory refuses leaves the room as it was: `StructureLog::reserve_append` judges what comes.
+/// memory refuses leaves the room as it was: `StructureLog::write_records` judges what comes.
 fn set_room(ring: &mut VecDeque<StructureRecord>, room: usize) {
     if room > ring.capacity() {
         let _ = ring.try_reserve_exact(room - ring.len());
@@ -645,7 +645,10 @@ impl StructureLog {
     /// them it keeps, and room made by the oldest records first. Its removals are written a
     /// second time, in their ring. Returns whether `records` held a removal, kept or said lost
     /// in the gap: what the version of the last removal follows (`LastRemoval`). `Full`, none of
-    /// them written, when the memory refuses their room: the caller says them lost.
+    /// them written, when the memory refuses their room: the caller says them lost. In a step the
+    /// log is then as it was. Out of a step, the oldest records the bound let go for them are gone
+    /// already, said lost to the readers by a gap: the room asked before they go would take the
+    /// rings past the bound.
     pub(crate) fn append(
         &mut self,
         version: u64,
@@ -691,7 +694,7 @@ impl StructureLog {
             self.make_room([records.len(), removals], bytes, most);
         }
         // The segment they start, put in the table once they are written: a refusal of the memory
-        // leaves the log as it was.
+        // leaves the log as it is here.
         let base = match self.segments.back() {
             Some(last) if fits => last.base,
             _ => version,
