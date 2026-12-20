@@ -679,6 +679,7 @@ setting frame.lockstep.substeps
 setting frame.output.activity_holders_max
 setting frame.output.hidden_after_ms
 setting frame.output.hidden_after_periods
+setting frame.output.names_limit
 setting frame.output.phase_master
 setting frame.output.rate_hz
 setting frame.output.stage_requests_max

@@ -658,12 +658,13 @@ fn records_read_back_as_written() {
                 service_lots_idle: 134,
                 stages_added: 135,
                 stages_removed: 136,
+                stage_names_not_kept: 137,
             },
-            stage_requests_refused: 137,
-            stage_requests_cancelled: 138,
-            stage_requests_in_flight: 139,
-            stage_requests_max: 140,
-            group_waits: 141,
+            stage_requests_refused: 138,
+            stage_requests_cancelled: 139,
+            stage_requests_in_flight: 140,
+            stage_requests_max: 141,
+            group_waits: 142,
         },
     };
     read_back([conductor]);
@@ -703,7 +704,7 @@ fn records_read_back_as_written() {
     // its lots that failed, one for the step the steps of its last control ended at and one for
     // its lots of service that failed in a row; a stage, one more since, its name, then one for its images that
     // failed and three for its cadence; the conductor, four for the name of the phase master
-    // asked.
+    // asked, then one for the names of stages not kept.
     assert_eq!(
         [
             TrackRecord::WORDS,
@@ -711,7 +712,7 @@ fn records_read_back_as_written() {
             ViewRecord::WORDS,
             ConductorRecord::WORDS
         ],
-        [60, 22, 4, 49]
+        [60, 22, 4, 50]
     );
 }
 

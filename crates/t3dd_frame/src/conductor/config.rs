@@ -110,6 +110,8 @@ pub struct FrameSettings {
     /// `frame.output.hidden_after_periods`: the periods of its own, at least two, a stage that
     /// may skip goes without being shown, beside `hidden_after_ms`, before it counts as hidden.
     pub hidden_after_periods: u32,
+    /// `frame.output.names_limit`: the new names of stages put in the table of names at most.
+    pub output_names_limit: u32,
     /// `frame.pacing.markers`.
     pub pacing_markers: bool,
     /// `frame.wait.precision_window`: the wakes over which the
@@ -386,6 +388,7 @@ impl FrameSettings {
             phase_master: sets.output.phase_master,
             hidden_after_ms: sets.output.hidden_after_ms,
             hidden_after_periods: sets.output.hidden_after_periods,
+            output_names_limit: sets.output.names_limit,
             pacing_markers: sets.pacing.markers,
             wait_precision_window: wide_count(sets.wait.precision_window),
             wait_helper_slice_ms: sets.wait.helper_slice_ms,
@@ -499,6 +502,11 @@ impl FrameSettings {
             FrameOutputSettings::HIDDEN_AFTER_PERIODS,
             self.hidden_after_periods,
             &FrameOutputSettings::HIDDEN_AFTER_PERIODS_RANGE,
+        )?;
+        within(
+            FrameOutputSettings::NAMES_LIMIT,
+            self.output_names_limit,
+            &FrameOutputSettings::NAMES_LIMIT_RANGE,
         )?;
         count_within(
             FrameWaitSettings::PRECISION_WINDOW,

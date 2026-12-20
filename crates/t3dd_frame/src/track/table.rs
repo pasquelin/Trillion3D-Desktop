@@ -244,9 +244,10 @@ impl TrackTable {
         });
         let place = match free {
             Some(place) => place,
-            // Every place the limit allows is made, the free ones held: none past it.
+            // Every place the limit allows is made, the free ones held: none past it, until one
+            // is let go.
             None if self.tracks.len() >= self.limit => {
-                return Err(errors::track_limit(self.limit));
+                return Err(errors::places_not_emptied(self.limit));
             }
             None => {
                 if self.tracks.len() == self.tracks.capacity() {
@@ -480,6 +481,20 @@ mod tests {
         assert_eq!(added(&mut table, &held), Ok(2));
         assert_eq!(added(&mut table, &held), Err(codes::TRACK_LIMIT));
         assert_eq!(table.len(), 2);
+        // Refused for the wait alone, it says to add again; at the limit, to raise it.
+        let hint = |table: &mut TrackTable, held: &[TrackId]| {
+            let template = match table
+                .add_apart(track(), held)
+                .map_err(|error| error.message)
+            {
+                Err(t3dd_base::ErrorMessage::Encoded { template, .. }) => template,
+                Err(t3dd_base::ErrorMessage::Built(built)) => built.template,
+                Ok(added) => panic!("{added} added"),
+            };
+            template.hint.unwrap_or_default()
+        };
+        assert!(hint(&mut table, &held).contains("again after the next lot of service"));
         assert_eq!(added(&mut table, &[]), Ok(0));
+        assert!(hint(&mut table, &[]).contains(FrameTracksSettings::LIMIT_NAME));
     }
 }

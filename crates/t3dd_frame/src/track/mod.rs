@@ -66,6 +66,17 @@ mod errors {
         )
     }
 
+    /// The only places left are those of tracks just removed, whose values a lot of service of the
+    /// main track takes out of the registry of the settings first: the limit is not the cause.
+    pub(super) fn places_not_emptied(limit: usize) -> FrameError {
+        EngineError::new(
+            codes::TRACK_LIMIT,
+            message!("the only places left of the {limit} of the table of tracks are those of tracks just removed, not emptied yet",
+                     limit = limit;
+                     hint = "add the track again after the next lot of service of the main track"),
+        )
+    }
+
     /// A group of no track.
     pub(super) fn group_empty() -> FrameError {
         EngineError::new(

@@ -1,6 +1,7 @@
 //! The bench of the tests of control: a conductor of tracks whose boundaries play the commands
 //! `frame.*` and those of the tally, on simulated time, and the calls and answers of a test.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_base::{ErrorCode, ErrorMessage, HostSet, KnownModule, ModuleName, Nanos, TrackId};
@@ -21,7 +22,7 @@ use super::commands::commands_on;
 use super::holder::holds;
 use super::tally::{TALLY_READER, Tally, calls, tally_registry};
 use super::trial::{add_track_in, idle, service_graph};
-use crate::l2_common::{Rig, STEP_120, world_of};
+use crate::l2_common::{Rig, STEP_120, graph_of, main_graph, world_of};
 
 /// A system of no work that runs at each step: it keeps the track awake, so that its steps are
 /// played.
@@ -62,6 +63,12 @@ const STEPS_TO_ANSWER: u32 = 64;
 /// Fixed (test): the workers of frame of the tests.
 const WORKERS: u32 = 2;
 
+/// While set, the lots of service of the tracks `Service::Held` wait.
+pub(super) static SERVICE_HELD: AtomicBool = AtomicBool::new(false);
+
+/// Once set, the next lot of service of a track `Service::Held` fails.
+pub(super) static SERVICE_FAILS: AtomicBool = AtomicBool::new(false);
+
 /// What graph of service a track of the bench has.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Service {
@@ -71,6 +78,10 @@ pub(super) enum Service {
     Checked,
     /// The graph of the template, without node S0.
     Plain,
+    /// A graph of service that waits while `SERVICE_HELD` is set.
+    Held,
+    /// A graph of service whose lots fail.
+    Failing,
 }
 
 /// A conductor of tracks whose boundaries play the commands `frame.*`, those of the tally and
@@ -168,6 +179,28 @@ impl Bench {
                 ServiceTemplate::track().with_variant(ServiceVariant::CheckedGroup),
             ),
             Service::Plain => service_graph(&self.rig, ServiceTemplate::track()),
+            Service::Failing => main_graph(graph_of(
+                &self.rig.scheduler,
+                "test.failing_service",
+                |_, _| {
+                    Err(t3dd_tasks::TaskFault {
+                        code: t3dd_frame::track::codes::GROUP_INVALID,
+                    })
+                },
+            )),
+            Service::Held => main_graph(graph_of(
+                &self.rig.scheduler,
+                "test.held_service",
+                |_, _| {
+                    t3dd_base::test_support::held_while(&SERVICE_HELD);
+                    if SERVICE_FAILS.swap(false, Ordering::AcqRel) {
+                        return Err(t3dd_tasks::TaskFault {
+                            code: t3dd_frame::track::codes::GROUP_INVALID,
+                        });
+                    }
+                    Ok(t3dd_tasks::ExclusiveOutcome::Finish)
+                },
+            )),
         };
         let mut world = world_of(&tally_registry(), &t3dd_ecs::test_support::test_rules());
         // The tally a system of the tests may write.

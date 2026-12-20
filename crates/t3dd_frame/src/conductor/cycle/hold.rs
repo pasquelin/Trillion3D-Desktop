@@ -199,6 +199,26 @@ impl FrameConductor {
         }
     }
 
+    /// A lot of service of `track` came back at `now`, without the check of its group. It plays no
+    /// step, so it matters to a hold in two cases only: the hold asked the track to stop, while
+    /// that lot was out, at the step it was already at, where it pauses now; or the lot failed,
+    /// the track paused, and so does the hold. Otherwise nothing: two fields read.
+    pub(super) fn group_service_back(
+        &mut self,
+        track: TrackId,
+        (failed, fault): (bool, Option<ErrorCode>),
+        now: Nanos,
+    ) {
+        let Some(member) = self.member(track) else {
+            return;
+        };
+        let (held, stop) = (member.held, member.stop);
+        let reached = stop.is_some_and(|stop| self.next_of(track) >= stop);
+        if reached || (failed && held) {
+            self.group_lot_back(track, None, (failed, fault), now);
+        }
+    }
+
     /// Each hold looked at, once per cycle while one exists: a track removed or out of its group
     /// leaves it, and a hold whose tracks all reached its step ends (point 155 (b)).
     pub(super) fn sweep_holds(&mut self, now: Nanos) {

@@ -1,6 +1,6 @@
 {
   "name": "frame.conductor_entry",
-  "fingerprint": 6287991460761847682,
+  "fingerprint": 5494812416805635660,
   "schema": {
     "type": "object",
     "properties": {
@@ -301,6 +301,11 @@
         "x-t3dd-int": "u64"
       },
       "stages_removed": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "stage_names_not_kept": {
         "type": "string",
         "pattern": "^[0-9]{1,20}$",
         "x-t3dd-int": "u64"
@@ -691,6 +696,12 @@
         "x-t3dd-int": "u64",
         "description": "The output stages removed: the lease of their module dropped, or the conductor\nclosed."
       },
+      "stage_names_not_kept": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The output stages added whose name was not kept, so said by no name: past\n`frame.output.names_limit` new names, or refused by the table of names."
+      },
       "stage_requests_refused": {
         "type": "string",
         "pattern": "^[0-9]{1,20}$",
@@ -781,6 +792,7 @@
       "service_lots_idle": "40",
       "stages_added": "41",
       "stages_removed": "42",
+      "stage_names_not_kept": "48",
       "stage_requests_refused": "43",
       "stage_requests_cancelled": "44",
       "stage_requests_in_flight": 45,
@@ -835,6 +847,7 @@
       "service_lots_idle": "0",
       "stages_added": "0",
       "stages_removed": "0",
+      "stage_names_not_kept": "0",
       "stage_requests_refused": "0",
       "stage_requests_cancelled": "0",
       "stage_requests_in_flight": 0,

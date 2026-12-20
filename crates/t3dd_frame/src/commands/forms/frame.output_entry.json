@@ -175,7 +175,7 @@
         "type": "string",
         "x-t3dd-kind": "text",
         "x-t3dd-untrusted": true,
-        "description": "Its name, kept when it was added: the scope of its settings. Empty when the table of\nnames had no room for it."
+        "description": "Its name, kept when it was added: the scope of its settings. Empty when the conductor\ndid not keep it: past `frame.output.names_limit` new names, or refused by the table of\nnames."
       },
       "generation": {
         "type": "integer",

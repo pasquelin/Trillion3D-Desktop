@@ -512,8 +512,8 @@ in_words! {
         pub live: bool,
         /// Its number.
         pub output: u16,
-        /// The number of its interned name, kept when it was added; none when the table of
-        /// names had no room for it.
+        /// The number of its interned name, kept when it was added; none when the conductor did
+        /// not keep it (`frame.output.names_limit`, or a refusal of the table of names).
         pub name: Option<u32>,
         /// Its place, its group and whether it sets the phase.
         pub place: OutputPlace,
@@ -730,6 +730,9 @@ in_words! {
         /// The output stages removed: the lease of their module dropped, or the conductor
         /// closed.
         pub stages_removed: u64,
+        /// The output stages added whose name was not kept, so said by no name: past
+        /// `frame.output.names_limit` new names, or refused by the table of names.
+        pub stage_names_not_kept: u64,
     }
 }
 

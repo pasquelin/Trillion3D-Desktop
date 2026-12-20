@@ -346,8 +346,8 @@ impl TrackEntry {
 struct StageEntry {
     name: NameKey,
     /// The number of its name, interned when it was added (off the frame): what `frame.status`
-    /// says of it (`frame.md` amendment 14 point 137 (c)); none when the table of names is full, or
-    /// past the names the conductor puts there (`StageNames`).
+    /// says of it (`frame.md` amendment 14 point 137 (c)); none past the names the conductor keeps
+    /// (`StageNames`).
     name_number: Option<u32>,
     stage: Box<dyn OutputStage>,
     /// The slot of the graph of its image, which the conductor reserved and holds (`frame.md`
@@ -587,28 +587,52 @@ t3dd_base::define_choice_table!(pub(crate) StageEnd {
     ConductorClosed
 } wide);
 
-/// Fixed (structure): the names of stages a conductor puts in the table of names of the process at
-/// most, as many as the places of its stages, 65 536: a name never leaves that table while the
-/// process lives, and a module may add and remove stages of new names without end.
-const STAGE_NAMES_MAX: u32 = 1 << u16::BITS;
-
-/// The names of stages a conductor may still put in the table of names of the process.
+/// The new names of stages a conductor may still put in the table of names of the process
+/// (`frame.output.names_limit`).
 struct StageNames {
     left: u32,
+    /// Whether a name not kept was said in the journal: the first one only.
+    said: bool,
 }
 
 impl StageNames {
     /// The number of the name `name` of a stage added: the one it has, or a new one while some are
-    /// left; none past them, or when the table cannot keep it. Off the frame.
+    /// left; none past them, or when the table cannot keep it, the first time said in the journal.
+    /// Off the frame.
     fn number(&mut self, name: NameKey) -> Option<u32> {
         let text = name.as_str();
         if let Some(known) = t3dd_collections::find_name(text) {
             return Some(known.raw());
         }
-        let left = self.left.checked_sub(1)?;
-        let number = t3dd_collections::intern(text).ok()?.raw();
-        self.left = left;
-        Some(number)
+        let Some(left) = self.left.checked_sub(1) else {
+            self.say_not_kept(text, FrameOutputSettings::NAMES_LIMIT_NAME);
+            return None;
+        };
+        match t3dd_collections::intern(text) {
+            Ok(number) => {
+                self.left = left;
+                Some(number.raw())
+            }
+            Err(refused) => {
+                self.say_not_kept(text, refused.code().as_str());
+                None
+            }
+        }
+    }
+
+    /// Says in the journal, once, that the name `name` is not kept, and why: the setting that
+    /// bounds the names, or the code of the refusal of the table of names.
+    fn say_not_kept(&mut self, name: &str, why: &'static str) {
+        if core::mem::replace(&mut self.said, true) {
+            return;
+        }
+        t3dd_journal::journal!(
+            warn,
+            crate::CHANNEL,
+            "the name of the output stage {} is not kept ({}): frame.status counts those after it",
+            name,
+            why
+        );
     }
 }
 
@@ -1619,7 +1643,8 @@ impl FrameConductor {
             graphs_to_release: Vec::new(),
             free_places: FreePlaces::default(),
             stage_names: StageNames {
-                left: STAGE_NAMES_MAX,
+                left: settings.output_names_limit,
+                said: false,
             },
             stage_added: false,
             mode_before_lockstep: None,
@@ -3320,6 +3345,7 @@ impl FrameConductor {
         }
         self.open_runs_for_a_stage(at);
         self.status.events.stages_added += 1;
+        self.status.events.stage_names_not_kept += u64::from(name_number.is_none());
         self.stage_added = true;
         self.lockstep_wait_said = false;
         if self.settings.clock_mode == ClockMode::Lockstep {
@@ -5731,6 +5757,25 @@ impl FrameConductor {
             sim.pause(self.last_now);
             entry.paused_by = InvocationId::NONE;
             self.rest.moved(before, sim.state);
+            // Paused, it plays no more of the steps of a `frame.step`: they end at this fault, the
+            // call answered, as at a lot of steps failed.
+            if entry.hold.is_some()
+                && let Some(lot) = track_lot(&mut entry.carrier)
+            {
+                let posted = apply_order(
+                    sim,
+                    &mut entry.hold,
+                    &mut lot.control,
+                    (None, true, fault),
+                    (track, now),
+                );
+                if posted && !entry.finish_due {
+                    entry.finish_due = true;
+                    self.finishes_due += 1;
+                }
+                count_change(&mut self.alone_holds, true, entry.hold.is_some());
+                entry.steps_ended_at = Some(sim.clock.next_tick());
+            }
             // Its next lot of service waits, longer at each failure in a row: never at each
             // cycle, never given up (`frame.md` amendment 69 point 18).
             let first = first
@@ -5849,6 +5894,8 @@ impl FrameConductor {
         reloaded_due(&self.reloaded, &mut self.service_due, self.last_now);
         if let Some(lent) = group_lent {
             self.group_check_back(track, lent, verdict, (failed, fault), now);
+        } else {
+            self.group_service_back(track, (failed, fault), now);
         }
     }
 
@@ -6836,8 +6883,14 @@ impl FrameConductor {
                     .is_some_and(|load| !load.entries.is_empty());
                 // Tracks removed whose values the registry still holds: node S2 takes them out.
                 let removed = !self.removed.is_empty();
-                let other =
-                    (!backed_off && (!demand.is_empty() || wants || due || refused)) || removed;
+                // Those a lot that failed left there: taken out after its wait, as nothing else
+                // may ask for a lot while their places are held.
+                let left = self
+                    .main_load
+                    .as_deref()
+                    .is_some_and(|load| !load.removed.is_empty());
+                let asked_for = !demand.is_empty() || wants || due || refused || left;
+                let other = (!backed_off && asked_for) || removed;
                 // Looked at only when no other reason launches the lot, and said in the journal
                 // only when it is the one reason.
                 let returns_half = !other && !backed_off && self.returns_over_half_at_home();
@@ -6855,7 +6908,7 @@ impl FrameConductor {
                         history_stale,
                         refused,
                         returns_half,
-                        tracks: removed || demand.contains(ServiceDemand::TRACKS),
+                        tracks: removed || left || demand.contains(ServiceDemand::TRACKS),
                         ..self.main_reasons_of(demand, due, now)
                     };
                 }
@@ -7448,11 +7501,13 @@ impl FrameConductor {
             LotPlan::none(sim.clock.next_tick(), sim.clock.anchor(), sim.clock.step())
         };
         plan.ticks = plan.ticks.min(cap);
-        if plan.ticks == 0 {
-            // A variable step planned that a hold stops before it: the time it covered is the
-            // next step's. Nothing for a lot that plans no step.
-            sim.clock.complete_lot(&plan, 0);
-        }
+        // No cap stops a variable step it planned: a hook gives one step at least, and a track at
+        // the step it is to stop at is paused before it gets here (`hold`), a lot of service out
+        // meanwhile included (`group_service_back`). The time planned is then never lost.
+        debug_assert!(
+            plan.ticks > 0 || plan.variable_ns.is_none(),
+            "a variable step planned is played"
+        );
         let slot = if plan.ticks > 0 {
             // Free, continued, or else taken back from a stage that may skip: that stage and
             // the ones after it in the rings skip its steps, counted.
@@ -7506,8 +7561,13 @@ impl FrameConductor {
                     }
                 }
             };
+            // `can_take_for_steps` said so above, and nothing between gives a slot away: a free or
+            // a continued one is taken first; else a slot waits for a stage that may skip, and
+            // closing the hidden views frees it or leaves it to a later stage that may skip too,
+            // which is taken back. The branch below stays to open the option without a panic: were
+            // it reached, the lot would wait, its time kept.
+            debug_assert!(taken.is_some(), "a slot found is taken");
             let Some(slot) = taken else {
-                // Found above; never lost between: the clock as it was.
                 sim.clock = clock_before;
                 sim.clock.hold_by_output();
                 block(entry, &mut self.blocked, Blocked::Slot);
@@ -9934,12 +9994,16 @@ mod tests {
     }
 
     /// Stages of new names added and removed without end put no name past the conductor's bound in
-    /// the table of names, which lets none go: past it a stage is added all the same, its name not
-    /// said; a name known keeps its number.
+    /// the table of names, which lets none go: past it (`frame.output.names_limit`) a stage is
+    /// added all the same, its name not said; a name known keeps its number. Each name not kept is
+    /// counted, the first alone said in the journal.
     #[test]
     fn stages_of_new_names_never_fill_the_table_of_names() -> Outcome {
-        let (scheduler, mut conductor, board) = board_conductor(&FrameSettings::default())?;
-        conductor.stage_names.left = 1;
+        let settings = FrameSettings {
+            output_names_limit: 1,
+            ..FrameSettings::default()
+        };
+        let (scheduler, mut conductor, board) = board_conductor(&settings)?;
         let now = conductor.time();
         for (name, kept) in [
             ("names_bound_a", true),
@@ -9961,6 +10025,9 @@ mod tests {
             let _ = conductor.cycle(&scheduler, &mut NoServices, now)?;
             assert_eq!(conductor.stage_count(), 0);
         }
+        assert_eq!(conductor.status().events.stage_names_not_kept, 2);
+        assert_eq!(frame_lines("names_bound_b"), 1, "the first said");
+        assert_eq!(frame_lines("names_bound_c"), 0, "said once");
         let _ = conductor.close(&scheduler, &mut NoServices)?;
         Ok(())
     }

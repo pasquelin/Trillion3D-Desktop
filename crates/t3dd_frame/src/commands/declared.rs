@@ -443,8 +443,9 @@ mod set {
     pub struct OutputEntry {
         /// Its number: its place, which a stage added after it was removed may take again.
         pub output: u32,
-        /// Its name, kept when it was added: the scope of its settings. Empty when the table of
-        /// names had no room for it.
+        /// Its name, kept when it was added: the scope of its settings. Empty when the conductor
+        /// did not keep it: past `frame.output.names_limit` new names, or refused by the table of
+        /// names.
         #[reflect(untrusted)]
         pub name: String,
         /// Its place, its group and whether it sets the phase.

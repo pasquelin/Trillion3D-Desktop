@@ -11,7 +11,7 @@ use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_until};
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
-use t3dd_frame::clock::StepMode;
+use t3dd_frame::clock::{ClockMode, DropCause, StepMode};
 use t3dd_frame::conductor::{
     ConductorDrive, FrameSettings, LockstepPhase, MAIN_OUTPUT, TrackClockSettings, TrackGraphs,
     codes,
@@ -1493,6 +1493,54 @@ fn the_period_follows_a_new_main_track() {
         rig.settle(start);
         assert!(probe.count_of(first) >= 1, "a lot back");
         assert_eq!(period(&rig), Some(step_of(&rig, second)));
+    });
+}
+
+/// A stage holds every slot of a track until its lag passes `frame.sim.max_backlog_ticks`, and
+/// gives one back just before the lag is dropped: the output is the cause said, never the
+/// simulation. In real time the master leaves the steps a slot: the slots are all held as the
+/// track leaves lockstep. Fault caught: a lot held for want of a slot not told to the clock.
+#[test]
+fn a_slot_given_back_just_before_the_drop_leaves_the_cause_to_the_output() {
+    within(|| {
+        let mut rig = Rig::new(2, &lockstep(1));
+        let probe = Arc::new(Probe::default());
+        let service = idle_service(&rig.scheduler);
+        let main = rig.add_track("l2.slot_late", Rate::whole(120), false, &probe, service);
+        let start = rig.conductor.time();
+        // A second stage that shows every step, stopped: every slot the master read waits for it.
+        let _ = rig.add_image_stage(MAIN_OUTPUT, 60, start);
+        let (_, mut recording) = rig.image_stage(120, start);
+        recording.every_step = true;
+        let stalled = Arc::clone(&recording.stalled);
+        stalled.store(true, Ordering::Release);
+        rig.add_stage(name_key("recording"), recording);
+        let now = rig.fill_ring(main, start, 4);
+        rig.sim_mut(main).clock.set_mode(ClockMode::Realtime, now);
+        rig.settle(now);
+        let takes = |rig: &Rig| {
+            let next = rig.track_clock(main).next_tick();
+            let ring = rig.conductor.ring(main);
+            ring.is_some_and(|ring| ring.can_take_for_steps(next))
+        };
+        assert!(!takes(&rig), "every slot held");
+        assert_eq!(rig.conductor.status().holds.pending_blocked, 0);
+        assert!(rig.conductor.status().holds.slot_blocked > 0);
+        // The stage draws again; its image comes back after the cycle, its slots with it.
+        stalled.store(false, Ordering::Release);
+        rig.cycle_then_back(now);
+        assert!(!takes(&rig), "no slot back before the next cycle");
+        assert_eq!(rig.track_clock(main).dropped().events, 0);
+        // A second later, past the backlog: the slots come back and the lot leaves.
+        let late = now.saturating_add(NanoDuration(t3dd_base::NS_PER_SECOND));
+        rig.cycle_then_back(late);
+        rig.cycle(late);
+        assert_eq!(rig.track_clock(main).dropped().events, 1);
+        let dropped = rig.home_lot(main).plan.dropped;
+        assert_eq!(
+            dropped.map(|dropped| dropped.cause),
+            Some(DropCause::OutputLate)
+        );
     });
 }
 

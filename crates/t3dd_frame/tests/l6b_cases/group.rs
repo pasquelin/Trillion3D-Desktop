@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use t3dd_base::{TickIndex, TrackId};
 use t3dd_command::{Envelope, Status};
 use t3dd_ecs::World;
+use t3dd_frame::clock::StepMode;
 use t3dd_frame::commands::{
     FramePauseCommand, FrameResumeCommand, FrameStepCommand, HoldWord, LOOP_HELD_PLACES,
     MemberStep, PauseResult, ResumeResult, StepResult, TRACK_STEPPED, control_codes,
@@ -17,9 +18,11 @@ use t3dd_frame::commands::{
 use t3dd_frame::service::{GROUP_CHECK_NODE, ServiceTemplate, ServiceVariant};
 use t3dd_frame::track::{FrameError, GroupCheck, TrackState};
 
-use super::bench::{Bench, Service, assert_failed, detail, paused_at, result_of};
+use super::bench::{
+    Bench, SERVICE_FAILS, SERVICE_HELD, Service, assert_failed, detail, paused_at, result_of,
+};
 use super::holder::{GATE, holds};
-use crate::l2_common::{wait_for, within};
+use crate::l2_common::{service_lots, wait_for, within};
 use t3dd_base::test_support::Lift;
 
 /// Fixed (test): the steps of time played before a call, so that the tracks have played some.
@@ -124,6 +127,84 @@ fn group_pause_stops_at_common_step() {
             assert_eq!(bench.state(track), TrackState::Awake);
             assert!(bench.steps(track) > at, "the group plays again");
         }
+    });
+}
+
+/// A pause of a group while a track of it, at a fixed or a variable step, is out in a lot of
+/// service at the common step: back, that track pauses there and the pause is answered; the lot
+/// failed, the pause fails as at a lot of steps failed. Fault caught: that track awake at the step
+/// it stops at, never paused, the pause never answered.
+#[test]
+fn a_group_pauses_a_track_out_in_its_service_at_the_common_step() {
+    within(|| {
+        for (step_mode, fails) in [
+            (StepMode::Fixed, false),
+            (StepMode::Variable, false),
+            (StepMode::Fixed, true),
+        ] {
+            let mut bench = Bench::new();
+            let first = bench.track("l6b.served.first", false);
+            let second = bench.track_served("l6b.served.second", false, Service::Held);
+            bench.group(&[first, second], None);
+            bench.steps_of_time(WARM);
+            let now = bench.rig.conductor.time();
+            let sim = bench.rig.sim_mut(second);
+            sim.clock.set_step_mode(step_mode, now);
+            let lift = Lift::holding(&SERVICE_HELD);
+            bench.rig.ask_service(second);
+            let served = service_lots(&bench.rig, second);
+            wait_for("the lot of service out", || {
+                bench.cycle();
+                service_lots(&bench.rig, second) > served
+            });
+            let out = bench.steps(second);
+            if fails {
+                // The other track ahead: the one out fails before the common step.
+                wait_for("the other track ahead", || {
+                    bench.cycle();
+                    bench.leap(1);
+                    bench.steps(first) > out + u64::from(WARM)
+                });
+            }
+            let pause = bench.call(first, FramePauseCommand::NAME, "{}");
+            wait_for("the order judged", || {
+                bench.cycle();
+                bench.leap(1);
+                bench.answered(pause)
+            });
+            assert!(bench.rig.conductor.in_flight_of(second), "still out");
+            SERVICE_FAILS.store(fails, Ordering::Release);
+            drop(lift);
+            let answer = bench.final_answer(pause);
+            if fails {
+                assert_failed(&answer, control_codes::CONTROL_LOT_FAILED);
+                continue;
+            }
+            assert_eq!(answer.status, Status::Done, "{step_mode:?}: {answer:?}");
+            let at = paused_at(&answer);
+            assert!(at >= out);
+            for track in [first, second] {
+                assert_eq!(bench.state(track), TrackState::Paused { at: TickIndex(at) });
+            }
+        }
+    });
+}
+
+/// A lot of service of a track alone fails while it plays the steps of a `frame.step`: paused by
+/// that fault, the track ends its steps and the call says the fault, as at a lot of steps failed.
+/// Fault caught: the steps kept on a track paused, the call never answered.
+#[test]
+fn a_failed_lot_of_service_ends_the_steps_of_a_track_alone() {
+    within(|| {
+        let mut bench = Bench::new();
+        let alone = bench.track_served("l6b.served.alone", true, Service::Failing);
+        let step = bench.call(alone, FrameStepCommand::NAME, r#"{"steps":1000}"#);
+        assert_eq!(bench.first_answer(step).status, Status::Pending);
+        bench.steps_of_time(WARM);
+        bench.rig.ask_service(alone);
+        let answer = bench.final_answer(step);
+        assert_failed(&answer, control_codes::CONTROL_LOT_FAILED);
+        assert!(matches!(bench.state(alone), TrackState::Paused { .. }));
     });
 }
 
