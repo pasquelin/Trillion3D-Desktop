@@ -160,7 +160,8 @@ the engine.
 
 A **platform file** applies when its `[match]` conditions hold on the machine: an operating
 system, an amount of memory, a number of cores. It may set values and narrow the device's
-limits (`[limits]`). The project lists its platform files in `[platforms] order`; the later
+limits (`[limits]`); a second limit of the same setting in one file (its former name beside its
+current one) is reported as an error, and the first one holds. The project lists its platform files in `[platforms] order`; the later
 file wins.
 
 ## Defaults that follow the machine
@@ -189,11 +190,19 @@ kind or out of its bounds, is reported with its line and column; with `setting.s
 
 The player's file is JSON, so that a shipped game does not carry a TOML reader. It is written
 back whole, one key per line. An entry the engine did not apply (an unknown name, a refused
-value) is copied back as it was, never lost. A file written by a newer engine is neither read
+value) is copied back as it was, never lost. A whole number past 9007199254740992 (2^53) is
+written between quotes, so that no reader of JSON rounds it; the engine reads both forms. A
+number too small to be told from zero (`1e-400`) is refused, as one too great is. A file written by a newer engine is neither read
 nor written.
 
 Each time a file is written, the previous version is kept: a removed line can always be
-restored.
+restored. If another program writes the file while a command edits it, the command answers
+`command.conflict` and the text of that program stays: call the command again. If a file
+cannot be put back, the others still are. The answer is then the error of the storage, and it names
+each file not put back and the kept copy that holds its text. The same rule holds for a file that a
+command removes (`setting.platform.remove`), and for the file a merge writes (`setting.file.merge`
+with `out`): one of its three versions (`base`, `ours` or `theirs`), under any name of that file,
+or another file.
 
 A setting per key has one name per key: the key takes the place of the `*` of its declared
 name, at the end (`journal.level.*` gives `"journal.level.render"`) or in the
@@ -353,13 +362,22 @@ batch of the main track, in the order the calls arrived, among the other command
 the whole program: a command that turns a module on, followed by a write of one of its
 settings, keeps that order. The search, the schema and the coverage report answer at once.
 
+**The schema is made once.** Its longest text and its longest list are the most
+`setting.max_text_bytes` and `setting.max_list_items` can be raised to; `x-t3dd-capped-by` names
+the setting that limits a value. A value past the limit in force passes the schema, and the engine
+refuses it: the answer says the limit and names its setting.
+
+**A prefix is a text, not a domain.** It means every name that begins with this text: `ridge`
+also reaches `ridgeline`. End it with a full stop (`ridge.`) to keep to one domain.
+
 **The player's file is written shortly after.** `setting.user.set` changes the value at once
 (the volume changes while you drag the slider); the file is written
 `setting.user_save_delay_ms` after the last change of the profile, once, its former version
 kept; a file that already holds what would be written is left as it is. A script replayed
 never writes the player's file, and a `setting.user.remove` it replays removes nothing. A
 player's file that cannot be read (too big, not text) is set aside under the suffix
-`setting.unreadable_user_file_suffix` and the date, then written anew. `setting.user.remove`
+`setting.unreadable_user_file_suffix` and the date, then written anew; if another program takes
+that name meanwhile, nothing is written over and the answer is `command.conflict`. `setting.user.remove`
 removes the file of the profile first, its last version kept, then the profile: if the file
 cannot be removed, the profile stays and the answer says why. `setting.file.reload` gives the
 player's values back as the file says them: a change not written yet is dropped, as it is by
@@ -414,13 +432,13 @@ of the registry itself. Each module adds its own.
 
 | Setting | Type | Default | Unit | Scope | Sources | Writer | Takes effect |
 |---|---|---|---|---|---|---|---|
-| `setting.all_projects_file` | text | rule on `os.user_config_dir` | — | global | session | author | reload of the settings files |
+| `setting.all_projects_file` | text, at most `setting.max_text_bytes` | rule on `os.user_config_dir` | — | global | session | author | reload of the settings files |
 | `setting.author_files` | boolean | `true` | — | global | build only | author | build |
 | `setting.delta_capacity` | integer 64 to 1048576 | `4096` | fields | global | project | author | restart of the program |
-| `setting.dev_user_dir` | text | rule on `os.user_config_dir` | — | global | session | author | reload of the settings files |
+| `setting.dev_user_dir` | text, at most `setting.max_text_bytes` | rule on `os.user_config_dir` | — | global | session | author | reload of the settings files |
 | `setting.event_values` | boolean | `true` | — | global | session | author | next step |
 | `setting.fact_settle_ms` | integer 0 to 60000 | `2000` | ms | global | project, session | author | next step |
-| `setting.facts_override` | text | `""` | — | global | project, session | author | restart of the program |
+| `setting.facts_override` | text, at most `setting.max_text_bytes` | `""` | — | global | project, session | author | restart of the program |
 | `setting.file_max_bytes` | integer 65536 to 1073741824 | `16777216` | bytes | global | project, session | author | reload of the settings files |
 | `setting.file_max_depth` | integer 16 to 1024 | `128` | levels | global | project, session | author | reload of the settings files |
 | `setting.freeze_warn_ms` | integer 1 to 60000 | `100` | ms | global | project, session | author | restart of the program |
@@ -432,13 +450,13 @@ of the registry itself. Each module adds its own.
 | `setting.queue_capacity` | integer 16 to 65536 | `1024` | entries | global | project, session | author | restart of the program |
 | `setting.reader_kept_bytes` | integer 0 to 1073741824 | `1048576` | bytes | global | project | author | next step |
 | `setting.schema_directive` | boolean | `true` | — | global | project | author | next step |
-| `setting.schema_path` | text, 1 to 4096 characters | `".t3dd/schema/settings.schema.json"` | — | global | project, session | author | next step |
+| `setting.schema_path` | text, 1 to 4096 characters, at most `setting.max_text_bytes` | `".t3dd/schema/settings.schema.json"` | — | global | project, session | author | next step |
 | `setting.search_page_size` | integer 1 to 10000 | `100` | entries | global | project, user, session | player | restart of the program |
 | `setting.strict_files` | boolean | `false` | — | global | project, session | author | reload of the settings files |
 | `setting.suggestion_max_distance` | integer 0 to 8 | `2` | edits | global | user, session | player | next step |
 | `setting.suggestions` | integer 0 to 16 | `3` | names | global | user, session | player | next step |
-| `setting.unreadable_user_file_suffix` | text, 1 to 32 characters | `".unreadable"` | — | global | project | author | next step |
-| `setting.user_file` | text | rule on `os.user_config_dir` | — | global | project, session | author | restart of the program |
+| `setting.unreadable_user_file_suffix` | text, 1 to 32 characters, at most `setting.max_text_bytes` | `".unreadable"` | — | global | project | author | next step |
+| `setting.user_file` | text, at most `setting.max_text_bytes` | rule on `os.user_config_dir` | — | global | project, session | author | restart of the program |
 | `setting.user_save_delay_ms` | integer 0 to 60000 | `500` | ms | global | project, user, session | player | next step |
 
 - `setting.all_projects_file`: The file of the values of the person for all the projects on this computer (shown « Global »), a path in the user's storage, outside every project; read by a host of development alone. Empty: no such source, nothing read nor written. Its place comes from the session alone: a project never moves the file of a person, and the file cannot say where it is itself. A path relative to the folder of configuration, its folders separated by `/` alone, none empty nor `.` nor `..`, that ends with `.toml`; or empty. Why this default: it follows the machine (`os.user_config_dir`): outside every project, one file for all the projects of the person. Writing it needs the scope admin; without it, a person confirms each change at the moment it is asked.

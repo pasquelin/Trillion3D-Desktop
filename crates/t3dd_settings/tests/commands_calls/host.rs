@@ -234,6 +234,18 @@ pub struct RidgeSettings {
     pub cap: u32,
 }
 
+/// A domain whose name begins as that of the ridge.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "ridgeline.settings", version = 1, default)]
+#[settings(domain = "ridgeline", group = none)]
+pub struct RidgelineSettings {
+    /// The length.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 3, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub length: u32,
+}
+
 /// The low bound under the high one, and the high one at most the cap, in each world.
 fn ridge_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     match (
@@ -557,6 +569,9 @@ pub struct Start {
     pub choices: bool,
     /// Whether the host declares a value and its floor (`FloorSettings`).
     pub floored: bool,
+    /// Whether the host declares a domain whose name begins as another one
+    /// (`RidgelineSettings`).
+    pub ridgeline: bool,
     /// Whether the host declares a setting of the simulation (`SimSettings`).
     pub simulated: bool,
     /// Whether the host declares a pace imposed under a cap (`TiltSettings`).
@@ -635,6 +650,9 @@ impl Host {
         }
         if start.floored {
             builder.add_set(FLOOR_MODULE, FloorSettings::DECL)?;
+        }
+        if start.ridgeline {
+            builder.add_set(RIDGE_MODULE, RidgelineSettings::DECL)?;
         }
         if start.simulated {
             builder.add_set(SIM_MODULE, SimSettings::DECL)?;

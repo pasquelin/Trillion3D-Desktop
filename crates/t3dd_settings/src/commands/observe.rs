@@ -234,6 +234,13 @@ pub(crate) enum Aim {
     /// masked whatever its key (`Aim::resolved`).
     #[cfg(feature = "author-files")]
     ChoiceMasked,
+    /// A value of the platform `0`, placed by its rank as the registry stands when the write
+    /// ends (`Aim::resolved`): its order or the facts may change while the file is written.
+    #[cfg(feature = "author-files")]
+    Platform(NameKey),
+    /// Entries of the platform `0` removed, placed likewise (`Aim::resolved`).
+    #[cfg(feature = "author-files")]
+    PlatformCleared(NameKey),
     /// Entries removed at this position: what shows again, judged when it comes from this
     /// position or one under it (a platform by its rank).
     Cleared(Position),
@@ -258,6 +265,13 @@ impl Aim {
                     Reached::Nowhere => Self::Unplaced,
                 }
             }
+            // A platform that applies no more fills no place.
+            Self::Platform(platform) => registry
+                .posed_in(Source::Platform, Some(platform))
+                .map_or(Self::Unplaced, Self::Direct),
+            Self::PlatformCleared(platform) => registry
+                .posed_in(Source::Platform, Some(platform))
+                .map_or(Self::Unplaced, Self::Cleared),
             aim => aim,
         }
     }
@@ -432,6 +446,8 @@ fn judged(row: &ProvenanceRow, aim: Aim) -> Option<bool> {
         // Resolved before it is judged (`Aim::resolved`).
         #[cfg(feature = "author-files")]
         Aim::Profile { .. } => None,
+        #[cfg(feature = "author-files")]
+        Aim::Platform(_) | Aim::PlatformCleared(_) => None,
     }
 }
 

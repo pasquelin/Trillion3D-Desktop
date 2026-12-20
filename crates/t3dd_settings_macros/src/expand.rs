@@ -14,7 +14,7 @@
 //! of the fields are seen outside. Their names are long, so that an expression of `default =
 //! …` written by the author, which sees the names of its own module, never meets one.
 
-use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Group, Span, TokenStream, TokenTree};
 use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
@@ -24,7 +24,7 @@ use t3dd_macro_support::{Refusals, TextOrPath, check_at, local, optional};
 use crate::attrs::{
     BoundExprs, DefaultAttr, GroupAttr, OnlyInWord, OriginKind, ReflectFieldAttrs,
     ReloadTargetAttr, ScopeWord, SelectsAttr, SetAttrs, SettingAttrs, SourceWord, TakesEffectAttr,
-    WriterWord, has_description,
+    WriterWord, description_by_macro, has_description,
 };
 
 /// The family whose settings never change the simulation (DEC-144): a setting of debugging
@@ -125,11 +125,13 @@ const BOOL_TYPE: &str = "bool";
 /// Fixed (standard): the floating-point types of the Rust language, whose bounds are written
 /// as floats.
 const FLOAT_TYPES: &[&str] = &["f32", "f64"];
-/// The types whose value changes behind a shared reference: a read of a setting is a plain
-/// load of a field, which they would make something else (§3.9). Matched on each segment of
-/// a path, by its exact name, so that a type of the author named `AtomicityMode` passes. The
-/// raw cell of the standard library is not listed: it is not shared between threads, which
-/// `Reflect` asks of every set.
+/// The containers whose value changes behind a shared reference: a read of a setting is a
+/// plain load of a field, which they would make something else (§3.9). Refused by name when
+/// written with their argument, which no closed choice takes: a choice of the author named
+/// `Cell` passes. Any other such type (an atomic written alone, a type that hides one) is
+/// refused by the checks of its type (`compile_checks`), which read no name. The raw cell of
+/// the standard library is not listed: it is not shared between threads, which `Reflect` asks
+/// of every set.
 const INTERIOR_MUTABILITY: &[&str] = &[
     "Cell",
     "RefCell",
@@ -140,19 +142,14 @@ const INTERIOR_MUTABILITY: &[&str] = &[
     "Mutex",
     "RwLock",
     "ReentrantLock",
-    "AtomicBool",
-    "AtomicI8",
-    "AtomicI16",
-    "AtomicI32",
-    "AtomicI64",
-    "AtomicIsize",
-    "AtomicU8",
-    "AtomicU16",
-    "AtomicU32",
-    "AtomicU64",
-    "AtomicUsize",
+    "Atomic",
+    "AtomicCell",
     "AtomicPtr",
 ];
+/// What the names of the atomics of the standard library begin with.
+const ATOMIC: &str = "Atomic";
+/// The crates of the standard library, the first segment of a path to one of its types.
+const STANDARD_CRATES: &[&str] = &["std", "core"];
 /// The container of an optional value.
 const OPTION: &str = "Option";
 /// The container of a list of settings.
@@ -232,7 +229,16 @@ fn interior_mutability(ty: &Type) -> Option<&Ident> {
         Type::Path(path) => path.path.segments.iter().find_map(|segment| {
             // One text per segment: comparing the name to each word would write it each time.
             let name = segment.ident.to_string();
-            if INTERIOR_MUTABILITY.contains(&name.as_str()) {
+            let of_standard = || {
+                let first = path.path.segments.first();
+                path.path.segments.len() > 1
+                    && first
+                        .is_some_and(|first| STANDARD_CRATES.iter().any(|one| first.ident == one))
+            };
+            let with_argument = !segment.arguments.is_empty();
+            if with_argument && INTERIOR_MUTABILITY.contains(&name.as_str())
+                || name.starts_with(ATOMIC) && of_standard()
+            {
                 return Some(&segment.ident);
             }
             match &segment.arguments {
@@ -453,7 +459,16 @@ fn check_field(
             ),
         );
     }
-    if !has_description(attrs) {
+    let described = has_description(attrs);
+    if !described && let Some(at) = description_by_macro(attrs) {
+        refusals.at(
+            at,
+            format!(
+                "the description of the setting `{name}` is given by a macro, which the \
+                 derivation cannot read: write it in a `///` comment"
+            ),
+        );
+    } else if !described {
         refusals.at(
             span,
             format!(
@@ -714,6 +729,15 @@ fn check_field(
             ),
         ),
         _ => {}
+    }
+    if let (Holder::Keyed, Some(length)) = (field.holder, &field.length) {
+        refusals.at(
+            length.least.span(),
+            format!(
+                "the setting per key `{name}` bounds a length: each key holds one value, and the \
+                 number of keys comes from its set of keys; bound each value with `range(…)`"
+            ),
+        );
     }
 }
 
@@ -1546,6 +1570,26 @@ fn setting_decl(field: &SettingField) -> TokenStream {
     }
 }
 
+/// `tokens` with `Self` written as `owner`: the starting values are written in a function of
+/// their own, outside every `impl`, where `Self` names nothing.
+fn naming_the_set(tokens: TokenStream, owner: &Ident) -> TokenStream {
+    tokens
+        .into_iter()
+        .map(|token| match token {
+            TokenTree::Ident(word) if word == "Self" => {
+                TokenTree::Ident(Ident::new(&owner.to_string(), word.span()))
+            }
+            TokenTree::Group(group) => {
+                let mut named =
+                    Group::new(group.delimiter(), naming_the_set(group.stream(), owner));
+                named.set_span(group.span());
+                TokenTree::Group(named)
+            }
+            other => other,
+        })
+        .collect()
+}
+
 /// The value a field of the set `owner` starts with: its default, written here and nowhere
 /// else, or read from its constant `<FIELD>_DEFAULT`, which holds it. `shipped` is the local
 /// that says whether the host is a shipped game; `derived` the function that runs a rule on an
@@ -1563,12 +1607,15 @@ fn starting_value(
             // written there once.
             DefaultAttr::Value(expr) => match default_constant(field) {
                 Some((constant, _, _)) => quote!(#owner::#constant),
-                None => quote!(#expr),
+                None => naming_the_set(quote!(#expr), owner),
             },
             DefaultAttr::ByHost {
                 development,
                 shipped: shipped_value,
-            } => quote!(if #shipped { #shipped_value } else { #development }),
+            } => naming_the_set(
+                quote!(if #shipped { #shipped_value } else { #development }),
+                owner,
+            ),
             DefaultAttr::Derived { .. } => {
                 let rank = usize::from(field.rank);
                 quote_spanned!(default.span => #derived(#rank))
@@ -1940,6 +1987,15 @@ fn compile_checks(
                 const fn admitted<T: #s::SettingType>() {}
                 admitted::<#admitted_type>
             };
+        });
+        // A constant refuses a reference to a value that changes behind it, whatever hides it: a
+        // type whose `SettingType` is written by hand too. No value of the type is made.
+        checks.extend(quote_spanned! {span =>
+            {
+                const HELD: &::core::mem::MaybeUninit<#ty> =
+                    &::core::mem::MaybeUninit::<#ty>::uninit();
+                let _ = HELD;
+            }
         });
         let field_desc = quote!(#desc.fields[#rank]);
         checks.extend(check_at(

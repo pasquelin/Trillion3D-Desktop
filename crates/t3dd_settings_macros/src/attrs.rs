@@ -294,12 +294,28 @@ fn default_value(input: ParseStream) -> syn::Result<DefaultAttr> {
     Ok(DefaultAttr::Value(Box::new(input.parse()?)))
 }
 
+/// What `by_host(…)` reads, said to who calls a function of that name.
+const BY_HOST_FORM: &str = "`by_host(…)` is a default by host: `by_host(development = …, \
+                            shipped = …)`; a function of that name is called by its path, \
+                            `self::by_host(…)`";
+/// What `derived(…)` reads, said to who calls a function of that name.
+const DERIVED_FORM: &str = "`derived(…)` is a derived default: `derived(rule, reads = \
+                            [\"fact\", …])`; a function of that name is called by its path, \
+                            `self::derived(…)`";
+
+/// Reads the next `T` of the content of a call of the grammar, refused by `form`, which says
+/// that grammar.
+fn first_word<T: Parse>(content: ParseStream, form: &str) -> syn::Result<T> {
+    let at = content.span();
+    content.parse().map_err(|_| syn::Error::new(at, form))
+}
+
 /// Reads `development = …, shipped = …`, both given.
 fn by_host(content: ParseStream) -> syn::Result<DefaultAttr> {
     let mut development = None;
     let mut shipped = None;
     while !content.is_empty() {
-        let key: Ident = content.parse()?;
+        let key = first_word::<Ident>(content, BY_HOST_FORM)?;
         content.parse::<Token![=]>()?;
         let value: Expr = content.parse()?;
         let slot = if key == "development" {
@@ -333,9 +349,9 @@ fn by_host(content: ParseStream) -> syn::Result<DefaultAttr> {
 
 /// Reads `rule, reads = ["…", PATH, …]`, one read at least.
 fn derived(content: ParseStream) -> syn::Result<DefaultAttr> {
-    let rule: Path = content.parse()?;
-    content.parse::<Token![,]>()?;
-    let key: Ident = content.parse()?;
+    let rule = first_word::<Path>(content, DERIVED_FORM)?;
+    first_word::<Token![,]>(content, DERIVED_FORM)?;
+    let key = first_word::<Ident>(content, DERIVED_FORM)?;
     if key != "reads" {
         return Err(syn::Error::new(
             key.span(),
@@ -692,6 +708,20 @@ fn bound_exprs(meta: &ParseNestedMeta) -> syn::Result<Option<BoundExprs>> {
         }),
         _ => None,
     })
+}
+
+/// The text of a description that a macro gives (`#[doc = include_str!(…)]`), which no
+/// derivation reads; none when every description is written.
+pub(crate) fn description_by_macro(attrs: &[Attribute]) -> Option<Span> {
+    attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("doc"))
+        .find_map(|attr| match &attr.meta {
+            syn::Meta::NameValue(pair) if matches!(pair.value, Expr::Macro(_)) => {
+                Some(pair.value.span())
+            }
+            _ => None,
+        })
 }
 
 /// Whether an item has a description: a `///` comment with a word in it.

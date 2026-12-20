@@ -57,7 +57,8 @@ design prend, par la décision du mainteneur du 2026-11-18 (§13, questions 7 et
    (JSON de la RFC 8259, rien de plus : ni commentaire, ni virgule finale), qui produit
    directement les **événements de valeur** de `ReflectReader` (`ecs.md` §4 : table, clé,
    liste, scalaire avec son genre et son **empan**). Un nombre sans point ni exposant est un
-   entier, sinon un flottant (lu par la bibliothèque standard, `str::parse`, exacte) ; une
+   entier, sinon un flottant (lu par la bibliothèque standard, `str::parse`, exacte ; un nombre non nul
+   qui s'arrondirait à zéro est refusé, comme un nombre trop grand) ; une
    **clé écrite deux fois** dans un même objet est une erreur, avec sa position (`serde_json`
    lu dans une table la garde en silence : F7) ; une erreur de syntaxe rend sa ligne et sa
    colonne ; une erreur de sens ne l'arrête pas : toutes les entrées sont lues, une erreur par
@@ -69,7 +70,8 @@ design prend, par la décision du mainteneur du 2026-11-18 (§13, questions 7 et
    profondeur, quel que soit le texte. Aucune bibliothèque de plus ;
 2. **le sens** : `ReflectReader`, le même que pour TOML, les mêmes contrôles ;
 3. **l'écriture** : notre écrivain, une clé par ligne dans l'ordre du registre, flottants par
-   `zmij` (déjà lié par `serde_json`, retenu par `scene.md`). Le moteur réécrit le fichier
+   `zmij` (déjà lié par `serde_json`, retenu par `scene.md`), un entier au-delà de ±2⁵³ en
+   texte (un lecteur JSON en flottants l'arrondirait ; notre lecteur prend les deux formes). Le moteur réécrit le fichier
    entier (il n'y a ni commentaire ni mise en forme du joueur à garder : JSON n'a pas de
    commentaires), mais **rien de ce qu'il n'a pas appliqué ne se perd** : toute entrée du
    dernier fichier lu qui n'a pas été appliquée telle quelle est **recopiée à l'identique**
@@ -195,7 +197,19 @@ gardée par le mécanisme commun de `commandes.md` §3.4.1 (`PersistCtx::replace
 lien dur ou copie, jamais zéro ; `backup.list`, `backup.restore`). Les fichiers de l'auteur sont **édités** par
 `toml_edit`, qui garde ses commentaires et son ordre ; si le fichier a changé sur le
 disque depuis sa lecture (empreinte de contenu), l'écriture est refusée par
-`command.conflict`, avec la commande qui le relit. Le fichier du joueur est réécrit en entier
+`command.conflict`, avec la commande qui le relit. L'empreinte de la version gardée, lue après
+l'écriture, dit si un autre programme a écrit entre-temps : son texte est alors remis en place,
+d'un bloc, pour chaque fichier de l'appel. Un texte écrit encore après reste, lui, à sa place.
+Chaque fichier de l'appel est tenté, même si une copie gardée est illisible ou si un autre échoue.
+La réponse nomme chaque fichier qui n'est pas remis, avec sa copie gardée.
+Un fichier que l'appel retire suit la même règle, avec les fichiers écrits par le même appel.
+Une fusion écrite dans une de ses trois versions (`out` égal à `base`, `ours` ou `theirs`) aussi.
+La fusion lit `out` avant les trois versions, et l'écriture attend ce texte. Elle ne compare aucun
+chemin : la règle tient pour un autre nom du même fichier (autre casse, lien), et pour tout `out`.
+Un texte refusé n'entre jamais dans le registre, même par l'édition d'un autre fichier.
+Deux moments très courts restent hors de vue. Le premier va de la copie gardée au renommage.
+Le second va de la relecture du fichier à sa remise en place. Aucun système ne remplace un
+fichier à condition de son contenu. Le fichier du joueur est réécrit en entier
 par notre écrivain JSON (ci-dessus), avec la même copie de la version précédente et le même
 contrôle d'empreinte. **Renvoi du 2026-12-01** (écrit par l'architecte, validé par DEC-233 après sa conformité) : le contrôle d'empreinte manque au travail de `setting.user.save` ; le lot `reglages-ecriture-admin` le code ; une entrée marquée `admin` qu'une relecture a refusée y est écrite telle que le fichier la tient, jamais depuis la mémoire (amendement 24 points 5 et 7).
 
@@ -207,7 +221,8 @@ Support/<studio>/<jeu>/settings.json` sous macOS ; `%APPDATA%` sous Windows ;
 `$XDG_CONFIG_HOME` sous Linux), chemin réglable (`setting.user_file`). Un fichier
 utilisateur illisible ne fait jamais tomber le jeu : il est signalé, mis de côté sous son
 nom suivi de `setting.unreadable_user_file_suffix` et de la date (rien n'est effacé), et le
-jeu démarre sur les autres sources.
+jeu démarre sur les autres sources. Si le nom choisi pour mettre le fichier de côté est pris
+entre-temps, l'opération rend un conflit et n'écrase rien.
 
 **Noms inconnus, modules absents, versions** (EX-18, EX-23). À la lecture d'un fichier :
 
@@ -218,6 +233,8 @@ jeu démarre sur les autres sources.
 | ancien nom (`renamed_from`) | appliquée au nouveau nom ; `setting.file.migrate` réécrit le fichier ; le rapport dit ce qui est renommé |
 | réglage retiré du moteur | non appliquée ; le rapport de migration la liste comme abandonnée, avec sa valeur, et la ligne reste dans le fichier tant qu'on ne migre pas |
 | valeur hors type ou hors bornes | erreur avec ligne et colonne, la ligne n'est pas appliquée |
+| seconde limite de la même clé dans un fichier (un ancien nom à côté du nom courant) | erreur avec ligne et colonne ; la première tient |
+| second fichier de la même couche (Global, projet ou utilisateur) | le fichier n'est pas appliqué et une note le dit ; il n'est ni renommé ni effacé ; le premier dans l'ordre des chemins tient |
 | valeur au-delà d'une limite de l'appareil (fichier de plateforme ou fait, §3.6) | gardée dans la source et ramenée à la limite à la résolution, avec `setting.clamped` ; ce n'est pas une ligne refusée : `setting.strict_files` n'arrête pas le démarrage, la CI ne tournant pas sur la machine du joueur ; `setting.machine.check` montre ces valeurs machine par machine |
 | `format` plus récent que le moteur | `setting.file_version_too_new` : le fichier n'est pas lu, et n'est jamais réécrit par un moteur plus ancien |
 
@@ -376,6 +393,12 @@ Une borne qui est un fait (`fact_limit`, §3.3) n'entre pas dans `minimum` et `m
 qui restent la plage déclarée : le schéma est figé et vaut pour toutes les machines ;
 l'annotation `x-t3dd-fact-limit` nomme le fait, et `setting.describe` dit la limite de
 cette machine (amendement 20 point 13).
+
+Les deux plafonds du registre (`setting.max_text_bytes`, `setting.max_list_items`) suivent la
+même règle, car leur valeur change après le gel. `maxLength` et `maxItems` portent la plus haute
+valeur que le plafond peut prendre, lue dans sa déclaration, ou la borne du réglage si elle est
+plus étroite. L'annotation `x-t3dd-capped-by` nomme le réglage du plafond. Le registre refuse ce
+qui dépasse le plafond en vigueur, et son refus nomme ce plafond et ce réglage.
 
 ### 3.15 Aucune valeur de comportement en dur
 

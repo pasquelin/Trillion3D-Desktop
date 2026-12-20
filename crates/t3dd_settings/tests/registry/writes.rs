@@ -945,3 +945,19 @@ fn a_bad_address_on_an_absent_module_says_the_module() {
         "{outcome:?}"
     );
 }
+
+#[test]
+fn a_batch_in_a_pass_open_already_takes_its_subscriber() {
+    let mut registry = freeze(builder(HostProfile::Development));
+    let mut out = VersionOut::new();
+    // A pass opened entry by entry, without subscriber.
+    registry.open_pass(t3dd_base::Nanos(1), false, &mut out);
+    let mut batch = SettingsBatch::new();
+    batch.now = t3dd_base::Nanos(5);
+    batch.subscribed = true;
+    batch.push(1, set("shadow.softness", SettingValue::Float(0.75)));
+    let version = registry.apply_batch(&mut batch, &mut out);
+    assert!(version.is_some());
+    // The change is said to the subscriber of the batch.
+    assert!(!out.events.is_empty(), "{:?}", out.events);
+}

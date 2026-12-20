@@ -10,9 +10,10 @@
 //! S2, from its preparation, without a job.
 
 use t3dd_base::{HostProfile, NO_MODULES, NameKey};
+use t3dd_collections::ContentHash;
 use t3dd_command::{
     Applied, CommandError, ControlCtx, EditCtx, FileWrite, JobCtx, JobStep, Prepared, StoragePath,
-    published,
+    WrittenFiles, published,
 };
 
 use crate::address::Address;
@@ -21,7 +22,10 @@ use crate::commands::answer::{
     ValueTexts, argument_failure, catalog, failure, no_service, position_text, read_value,
     settings_file_error,
 };
-use crate::commands::edit::{AuthorWork, FileChange, FileWork, project_path_fits, storage_path};
+use crate::commands::edit::{
+    AuthorWork, FileChange, FileWork, FileWriter, project_path_fits, replace_unchanged,
+    storage_path, stored,
+};
 use crate::commands::forms::{
     CheckResult, ConflictRow, DiffArgs, DiffResult, DiffSide, ExportArgs, ExportInclude,
     ExportResult, Exported, FileWritten, Finding, GetArgs, GetResult, ImportArgs, ImportResult,
@@ -1098,18 +1102,48 @@ pub(crate) fn merge_run(
         .and_then(|handed| handed.downcast_ref::<MergeWork>())
         .map(|work| (work.paths.clone(), work.out.clone(), work.limits))
         .ok_or_else(internal)?;
-    let [base, ours, theirs] = &paths;
-    let merged = merge_files(&mut ctx.files(), [base, ours, theirs], &limits)
-        .map_err(|error| settings_file_error(&error))?;
+    let (merged, written) = merge_into(ctx, &paths, out.as_ref(), &limits)?;
     result.conflicts = conflict_rows(&merged);
-    if let Some(out) = out {
-        let written = ctx.replace_files(&[FileWrite {
-            path: &out,
-            bytes: merged.text.as_bytes(),
-        }])?;
+    if let (Some(out), Some(written)) = (&out, written) {
         result.written = (!written.dry_run).then(|| out.to_text());
     }
     Ok(JobStep::Done)
+}
+
+/// Merges the three versions `paths` and writes the merge into `out`, if any: never over a text
+/// of another program the merge has not read (`command.conflict`).
+///
+/// `out` is read first, then the versions, and the write expects the text so read. Whatever name
+/// `out` bears, it may be one of the versions (another case on a disk that ignores it, a link):
+/// a text another program writes there after this first reading is a conflict. Nothing compares
+/// paths, nor supposes what the disk makes of them.
+pub(crate) fn merge_into(
+    ctx: &mut dyn FileWriter,
+    [base, ours, theirs]: &[StoragePath; crate::commands::work::MERGE_VERSIONS],
+    out: Option<&StoragePath>,
+    limits: &FileLimits,
+) -> Result<(crate::commands::work::FileMerge, Option<WrittenFiles>), CommandError> {
+    let held = match out.map(|out| ctx.storage().map(|mut files| files.read(out))) {
+        None => None,
+        Some(read) => match read? {
+            Ok(bytes) => Some(ContentHash::of(&bytes)),
+            Err(error) if error.not_found => None,
+            Err(error) => return Err(stored(error)),
+        },
+    };
+    let merged = merge_files(&mut ctx.storage()?, [base, ours, theirs], limits)
+        .map_err(|error| settings_file_error(&error))?;
+    let written = match out {
+        Some(out) => {
+            let file = FileWrite {
+                path: out,
+                bytes: merged.text.as_bytes(),
+            };
+            Some(replace_unchanged(ctx, &[file], &[held])?)
+        }
+        None => None,
+    };
+    Ok((merged, written))
 }
 
 /// The conflicts of a merge, as rows.
@@ -1757,13 +1791,12 @@ pub(crate) fn schema_generate(
         .map(|place| core::mem::take(&mut place.0))
         .ok_or_else(internal)?;
     let file = schema_file(catalog, &place).map_err(|error| settings_file_error(&error))?;
-    let (path, bytes, fingerprint) = (file.path.clone(), file.bytes.to_vec(), file.fingerprint);
     let written = ctx.replace_files(&[FileWrite {
-        path: &path,
-        bytes: &bytes,
+        path: &file.path,
+        bytes: file.bytes,
     }])?;
-    result.path = path.to_text();
-    result.fingerprint = fingerprint.to_string();
+    result.path = file.path.to_text();
+    result.fingerprint = file.fingerprint.to_string();
     if written.dry_run {
         result.path.clear();
     }

@@ -221,7 +221,8 @@ ici et plus bas, avec `full` ; avec `none`, rien ne l'est.
    **réserve de copies** — par un **lien dur** quand la réserve est sur le même système de
    fichiers et que celui-ci les admet (aucun octet copié, même pour un gros fichier : l'ancien
    contenu reste sous le lien quand le renommage remplacera le nom), par une copie sinon, la
-   copie étant synchronisée ; jamais zéro copie gardée ;
+   copie étant synchronisée ; jamais zéro copie gardée. Un fichier qui est un lien symbolique est
+   toujours copié : le lien dur garderait le lien, pas le texte ;
 3. **fiche de reprise** : dans le sous-dossier `pending/` de la réserve, un fichier par lot :
    pour chaque fichier, son chemin, son temporaire, sa copie gardée, l'empreinte de
    l'ancienne version (ou « absent ») et celle de la nouvelle, et si les temporaires ont été

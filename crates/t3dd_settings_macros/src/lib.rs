@@ -95,7 +95,9 @@
 //! setting `editor.*` with the sources `project`, `platform` or `scene`
 //! (`setting.source_not_allowed`); the source `all_projects` written on a setting `simulation`,
 //! `setting.*` or `dev.*`; a reload or a build without its reason; a type with
-//! interior mutability (`Cell`, `RefCell`, an atomic, a lock…); `Option<Option<T>>`,
+//! interior mutability (`Cell`, `RefCell`, an atomic, a lock…) held in the value itself, not
+//! behind a pointer (`Box`, `Arc`): the compiler only tells the first apart, so a type written
+//! by hand must not hide one there; `Option<Option<T>>`,
 //! `Option<SettingList<T>>`, a container in a list or per key, a text per key; a setting per
 //! key without its `keys`, or `keys` on another field; a `name` on a setting without key, or
 //! one that holds no `*`, more than one, or a `*` inside a segment, that does not start with

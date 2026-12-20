@@ -715,7 +715,8 @@ impl<'a> StorageCalls<'a> {
         self.done(folder, StorageOp::RemoveFolder(folder))
     }
 
-    /// Makes `to` hold the bytes of `from`: a hard link when it can, a copy otherwise.
+    /// Makes `to` hold the bytes of `from`: a hard link when it can, a copy otherwise, and always
+    /// for a symbolic link.
     pub fn link_or_copy(
         &mut self,
         from: &StoragePath,
@@ -986,8 +987,9 @@ fn batch_name_of(token: u128, number: u64) -> String {
 
 /// The name of the temporary of the file named `file` in the batch `batch`, written beside it
 /// (`.<file>.<batch>.t3dd-writing`): the one writing of that name, which
-/// `TEMPORARY_NAME_EXTRA_BYTES` measures.
-fn temporary_name(file: &str, batch: &str) -> String {
+/// `TEMPORARY_NAME_EXTRA_BYTES` measures. Any other file a command writes aside takes this form
+/// too: the next write of `file` then removes what a cut left of it.
+pub fn temporary_name(file: &str, batch: &str) -> String {
     format!(".{file}.{batch}.{TEMP_SUFFIX}")
 }
 
@@ -1857,35 +1859,48 @@ pub(crate) fn write_without_copy(
         .path
         .sibling(&temp_name)
         .ok_or_else(|| bad_path(&temp_name))?;
-    match storage.write_holding_lock(&temp, file.bytes, sync) {
+    put_by_temporary(storage, file, &temp, (sync, options.cut)).map_err(io)
+}
+
+/// Puts `file` in place through `temp`, its temporary ([`temporary_name`]): written under its
+/// lock, renamed onto the file, then the folder synced; the bytes and the folder synced when
+/// `sync`. The file is never seen half written; a write or a rename that fails erases the
+/// temporary at once, and the error is that of the failure. `cut`: where a test cuts the write.
+pub fn put_by_temporary(
+    storage: &mut StorageCalls<'_>,
+    file: &FileWrite<'_>,
+    temp: &StoragePath,
+    (sync, cut): (bool, Option<CutPoint>),
+) -> Result<(), StorageError> {
+    match storage.write_holding_lock(temp, file.bytes, sync) {
         Ok(true) => {}
         Ok(false) => {
-            return Err(built(
-                codes::IO_FAILED,
-                format!("another writer holds {}", temp.to_text()),
+            return Err(StorageError::failed(
+                temp,
+                String::from("another writer holds it"),
             ));
         }
-        Err(failure) => return Err(erase_failed_temporary(storage, &temp, failure)),
+        Err(failure) => return Err(erase_failed_temporary(storage, temp, failure)),
     }
-    if options.cut == Some(CutPoint::AfterTemporaries) {
+    if cut == Some(CutPoint::AfterTemporaries) {
         return Ok(());
     }
-    if let Err(failure) = storage.rename(&temp, file.path) {
+    if let Err(failure) = storage.rename(temp, file.path) {
         if failure.waiting {
-            return Err(io(failure));
+            return Err(failure);
         }
-        storage.release_lock(&temp);
-        return Err(erase_failed_temporary(storage, &temp, failure));
+        storage.release_lock(temp);
+        return Err(erase_failed_temporary(storage, temp, failure));
     }
-    storage.release_lock(&temp);
+    storage.release_lock(temp);
     if matches!(
-        options.cut,
+        cut,
         Some(CutPoint::AfterFirstRename | CutPoint::AfterLastRename)
     ) {
         return Ok(());
     }
     if sync {
-        storage.sync_folder(&file.path.folder()).map_err(io)?;
+        storage.sync_folder(&file.path.folder())?;
     }
     Ok(())
 }
@@ -1896,10 +1911,10 @@ fn erase_failed_temporary(
     storage: &mut StorageCalls<'_>,
     temp: &StoragePath,
     failure: StorageError,
-) -> CommandError {
+) -> StorageError {
     match storage.remove(temp) {
-        Err(error) if error.waiting => io(error),
-        _ => io(failure),
+        Err(error) if error.waiting => error,
+        _ => failure,
     }
 }
 
@@ -2934,7 +2949,10 @@ mod native {
         ) -> Result<(), StorageError> {
             let (from, to) = (self.path(from)?, self.path(to)?);
             make_parent(&to)?;
-            if fs::hard_link(&from, &to).is_ok() {
+            // The link of a symbolic link is one too: it would say the file its target names at
+            // each reading, or nothing when the target is relative. Its text is copied.
+            let symbolic = fs::symlink_metadata(&from).is_ok_and(|found| found.is_symlink());
+            if !symbolic && fs::hard_link(&from, &to).is_ok() {
                 return Ok(());
             }
             fs::copy(&from, &to).map_err(|failure| error(&from, &failure))?;
@@ -4057,6 +4075,42 @@ mod tests {
         )?;
         assert_eq!(written.resumed.len(), 1);
         assert_eq!(read_now(&this, &a)?, b"a3");
+        Ok(())
+    }
+
+    /// The copy kept of a file that is a symbolic link holds its text, whatever the link names
+    /// and whatever its target becomes. Fault seen failing: the copy was a link of the link,
+    /// which named nothing from the reserve.
+    #[cfg(unix)]
+    #[test]
+    fn the_copy_kept_of_a_symbolic_link_holds_its_text() -> Outcome {
+        let folder = TestFolder::new("t3dd-persist-symbolic");
+        let project = folder.path().join("project");
+        std::fs::create_dir_all(&project)?;
+        std::fs::write(project.join("target.toml"), b"one")?;
+        let storage = NativeFiles::new(vec![
+            (StorageRoot::Project, project.clone()),
+            (StorageRoot::Backup, folder.path().join("backup")),
+        ]);
+        let mut calls = StorageCalls::immediate(&storage);
+        let targets = [
+            ("relative.toml", "target.toml".into()),
+            ("absolute.toml", project.join("target.toml")),
+        ];
+        for (name, target) in &targets {
+            std::os::unix::fs::symlink(target, project.join(name))?;
+            let file = path(name)?;
+            let write = [FileWrite {
+                path: &file,
+                bytes: b"two",
+            }];
+            replace_files(&mut calls, &write, &options(PersistSync::None, None))?;
+        }
+        std::fs::write(project.join("target.toml"), b"three")?;
+        for (name, _) in &targets {
+            let copy = copies_of(&mut calls, &path(name)?)?.pop().ok_or("a copy")?;
+            assert_eq!(calls.read(&copy).map_err(io)?, b"one", "{name}");
+        }
         Ok(())
     }
 

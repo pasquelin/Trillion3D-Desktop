@@ -11,6 +11,8 @@ use t3dd_base::{
 };
 use t3dd_reflect::{CellCoords, FieldDesc, TypeDesc, TypeKind, ValueVisitor, VariantDesc};
 
+use crate::value::EXACT_FLOAT_INTEGER;
+
 /// A value as a file writes it.
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) enum Plain {
@@ -308,6 +310,14 @@ pub(crate) fn json_value(value: &Plain, out: &mut String) {
     match value {
         Plain::Null => out.push_str("null"),
         Plain::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
+        // Past ±2⁵³ a reader of JSON in floats (a browser) would round it: written as its
+        // decimal text, the second form the reader of the reflection takes for 64 bits.
+        Plain::Signed(value) if value.unsigned_abs() > EXACT_FLOAT_INTEGER => {
+            let _ = write!(out, "\"{value}\"");
+        }
+        Plain::Unsigned(value) if *value > EXACT_FLOAT_INTEGER => {
+            let _ = write!(out, "\"{value}\"");
+        }
         Plain::Signed(value) => {
             let _ = write!(out, "{value}");
         }
@@ -381,6 +391,22 @@ mod tests {
         let mut out = String::new();
         json_value(value, &mut out);
         out
+    }
+
+    #[test]
+    fn integers_past_the_exact_floats_are_written_as_texts() {
+        let edge = EXACT_FLOAT_INTEGER;
+        assert_eq!(json(&Plain::Unsigned(edge)), edge.to_string());
+        assert_eq!(
+            json(&Plain::Unsigned(edge + 1)),
+            format!("\"{}\"", edge + 1)
+        );
+        assert_eq!(
+            json(&Plain::Unsigned(u64::MAX)),
+            format!("\"{}\"", u64::MAX)
+        );
+        assert_eq!(json(&Plain::Signed(i64::MIN)), format!("\"{}\"", i64::MIN));
+        assert_eq!(json(&Plain::Signed(-5)), "-5");
     }
 
     #[test]

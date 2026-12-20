@@ -55,6 +55,10 @@ pub enum SettingsError {
     TypeNotAdmitted(&'static str),
     /// A setting whose path does not lead to a field of its set.
     BadPath(&'static str),
+    /// A setting whose declared bounds hold no value (a least value or length above the
+    /// greatest, or a bound that is not a number), or a setting per key that bounds a length:
+    /// each key holds one value, whose length the bound of the whole list would judge.
+    BadBounds(&'static str),
     /// A fixed default without `machine = none` (DEC-105).
     MachineUnstated(&'static str),
     /// A setting with no source but its default: a constant, not a setting.
@@ -230,6 +234,10 @@ impl fmt::Display for SettingsError {
             Self::OutsideDomain(name) => write!(f, "`{name}` is outside the domain of its set"),
             Self::TypeNotAdmitted(name) => write!(f, "`{name}` is of a type a setting cannot have"),
             Self::BadPath(name) => write!(f, "the path of `{name}` leads to no field of its set"),
+            Self::BadBounds(name) => write!(
+                f,
+                "the bounds of `{name}` are refused: the least is above the greatest, one is not a number, or a setting per key bounds a length"
+            ),
             Self::MachineUnstated(name) => write!(
                 f,
                 "`{name}` has a fixed default without `machine = none`: say it does not depend on the machine, or derive it (DEC-105)"
@@ -744,6 +752,18 @@ fn check_declaration(
     }
 }
 
+/// Whether the declared bounds hold at least one value, so that a clamp to them never panics.
+fn range_holds(range: Option<t3dd_reflect::NumericRange>) -> bool {
+    use t3dd_reflect::NumericRange;
+    match range {
+        None => true,
+        Some(NumericRange::Signed { min, max }) => min <= max,
+        Some(NumericRange::Unsigned { min, max }) => min <= max,
+        // `<=` is false when either bound is not a number.
+        Some(NumericRange::Float { min, max }) => min <= max,
+    }
+}
+
 /// The field at `path` from the type `desc`, and its path.
 fn leaf_of(desc: &'static TypeDesc, path: &[u32]) -> Option<(&'static FieldDesc, FieldPath)> {
     let mut fields = desc.fields;
@@ -848,6 +868,13 @@ impl SettingsRegistry {
                 leaf_of(type_desc, setting.path).ok_or(SettingsError::BadPath(setting.name))?;
             let kind =
                 kind_of(setting, leaf).ok_or(SettingsError::TypeNotAdmitted(setting.name))?;
+            let length_holds = match leaf.length {
+                Some(length) => setting.keys.is_none() && length.min <= length.max,
+                None => true,
+            };
+            if !range_holds(leaf.range) || !length_holds {
+                return Err(SettingsError::BadBounds(setting.name));
+            }
             // A setting per key: its list takes its size once, at its first key, so that the
             // check of a default of a key and the values of the freeze write in place.
             if key_slot == Some(0)
@@ -1225,6 +1252,26 @@ impl SettingsRegistry {
                 .cmp(&(layer_rank(b.origin.layer), &b.origin.path))
         });
         for file in files {
+            // One file per layer that holds one: the first in the order of the paths holds, a
+            // second is set aside with a note, as a second file of one platform is.
+            let taken = match file.origin.layer {
+                FileLayer::AllProjects => self.all_projects.origin.is_some(),
+                FileLayer::Project => self.project.origin.is_some(),
+                FileLayer::User => self.user_origin.is_some(),
+                _ => false,
+            };
+            if taken {
+                report.notes.push(Note {
+                    code: codes::FILE_INVALID,
+                    key: None,
+                    message: format!(
+                        "`{}` is a second file of its layer: set aside, the first one holds",
+                        file.origin.path
+                    )
+                    .into_boxed_str(),
+                });
+                continue;
+            }
             let mut prepared = prepare_source(&SourceSnapshot::default(), file);
             let read_errors = prepared.errors.len();
             self.validate_snapshot(prepared.layer, &mut prepared.snapshot, &mut prepared.errors);
@@ -1590,15 +1637,16 @@ impl SettingsRegistry {
         for at in 0..self.session.len() {
             if let Some(key) = crate::registry::key_at(at) {
                 let entry = self.session[at].clone();
-                self.check_argument(key, entry)?;
+                self.check_argument(key, entry, true)?;
             }
         }
         // The arguments aimed at a world, an output or a user profile not born yet: checked
-        // the same, against the limits of the device and the check of their set.
+        // the same against the limits of the device; the check of their set waits for the
+        // context, whose birth judges its own lines on its own structure.
         for at in 0..self.deferred.len() {
             let (_, key, entry) = &self.deferred[at];
             let (key, entry) = (*key, entry.clone());
-            self.check_argument(key, Some(entry))?;
+            self.check_argument(key, Some(entry), false)?;
         }
         Ok(())
     }
@@ -1638,11 +1686,13 @@ impl SettingsRegistry {
         }
     }
 
-    /// Checks the value of `entry` for `key` when it comes from the command line.
+    /// Checks the value of `entry` for `key` when it comes from the command line; with
+    /// `common`, the check of its set too, on the common structure.
     fn check_argument(
         &mut self,
         key: SettingKey,
         entry: Option<SourceEntry>,
+        common: bool,
     ) -> Result<(), SettingsError> {
         let Some(SourceEntry {
             value: EntryValue::Value(mut value),
@@ -1651,12 +1701,16 @@ impl SettingsRegistry {
         else {
             return Ok(());
         };
-        self.check_value(key, &mut value, true)
-            .map_err(|refusal| SettingsError::CommandLine {
-                argument,
-                refusal,
-                suggested: Vec::new(),
-            })
+        let checked = if common {
+            self.check_value(key, &mut value, true)
+        } else {
+            self.check_written(key, crate::registry::Ctx::Common, &mut value)
+        };
+        checked.map_err(|refusal| SettingsError::CommandLine {
+            argument,
+            refusal,
+            suggested: Vec::new(),
+        })
     }
 
     /// Ranks the settings of each scope in the order of the dependencies, once: a context is
@@ -2104,15 +2158,58 @@ mod tests {
         let start = EXPAND
             .find("const NEVER_ALL_PROJECTS")
             .unwrap_or_else(|| panic!("the list of the derivation"));
-        let list = &EXPAND[start..];
-        let list = &list[..list.find("];").unwrap_or(list.len())];
-        // Each item is `("<beginning>", "<why>")`: the first text after each `(`.
-        let written: Vec<&str> = list
-            .split('(')
-            .skip(1)
-            .filter_map(|item| item.split('"').nth(1))
-            .collect();
-        assert_eq!(written, NEVER_ALL_PROJECTS);
+        assert_eq!(first_texts_of_items(&EXPAND[start..]), NEVER_ALL_PROJECTS);
+    }
+
+    /// The first string of each item `( … )` of the list `[ … ]` the constant `code` begins
+    /// with is given, after its `=` (its type holds brackets too): its strings (with their
+    /// escapes) and its line comments skipped, so that a bracket, a parenthesis or a `];`
+    /// written inside one is no part of the list.
+    fn first_texts_of_items(code: &str) -> Vec<String> {
+        let mut texts = Vec::new();
+        let mut depth = 0_usize;
+        let mut wanted = false;
+        let value = code.split_once('=').map_or("", |(_, value)| value);
+        let mut chars = value.chars().peekable();
+        while let Some(character) = chars.next() {
+            match character {
+                '/' if chars.peek() == Some(&'/') => {
+                    chars.by_ref().find(|&next| next == '\n');
+                }
+                '"' => {
+                    let mut text = String::new();
+                    while let Some(next) = chars.next() {
+                        match next {
+                            '\\' => text.extend(chars.next()),
+                            '"' => break,
+                            other => text.push(other),
+                        }
+                    }
+                    if wanted {
+                        texts.push(text);
+                        wanted = false;
+                    }
+                }
+                '[' | '(' => {
+                    depth += 1;
+                    wanted = character == '(' && depth == 2;
+                }
+                ']' | ')' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 && character == ']' {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        texts
+    }
+
+    #[test]
+    fn the_items_of_a_list_are_read_through_strings_and_comments() {
+        let code = "const X: &[(&str, &str)] = &[\n    // a (comment] with ];\n    (\"a.\", \"why (one]\"),\n    (\"b\\\"c.\", \"];\"),\n];\nconst Y: &[&str] = &[\"z\"];";
+        assert_eq!(first_texts_of_items(code), ["a.", "b\"c."]);
     }
 
     #[test]

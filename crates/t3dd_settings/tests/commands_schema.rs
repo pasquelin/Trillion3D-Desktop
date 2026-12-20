@@ -16,8 +16,8 @@ use t3dd_settings::commands::{SETTING_MODULE, SettingsCatalog, declare_sets};
 use t3dd_settings::file::{FORMAT, FileLimits, parse_player_file};
 use t3dd_settings::test_support::{freeze, setting_key};
 use t3dd_settings::{
-    FactView, FileLayer, FileOrigin, KeyedSetting, Lookup, ParsedSettingsFile, SettingChoice,
-    SettingKey, SettingList, SettingTarget, SettingValue, Settings, SettingsBuilder,
+    FactView, FileLayer, FileOrigin, KeyedSetting, Lookup, ParsedSettingsFile, RegistrySettings,
+    SettingChoice, SettingKey, SettingList, SettingTarget, SettingValue, Settings, SettingsBuilder,
     SettingsRegistry, Source, SourceSnapshot, WriteRequest, prepare_source,
 };
 
@@ -176,6 +176,15 @@ fn registry_knowing(
     profile: HostProfile,
     probe: bool,
 ) -> SettingsRegistry {
+    freeze(builder_knowing(directory, profile, probe))
+}
+
+/// The builder of that registry.
+fn builder_knowing(
+    directory: &'static [t3dd_base::KnownModule],
+    profile: HostProfile,
+    probe: bool,
+) -> SettingsBuilder {
     let mut builder = SettingsBuilder::new(directory, HostKind::Game, profile);
     builder.declare_keys(
         "probe_kinds",
@@ -187,7 +196,41 @@ fn registry_knowing(
     if probe && let Err(error) = builder.add_set(ModuleName("probe"), ProbeSettings::DECL) {
         panic!("the probe set is taken: {error}");
     }
-    freeze(builder)
+    builder
+}
+
+/// The registry of `schema_matches_validation` whose caps are raised to the most `schema` says
+/// of each.
+fn registry_of_the_most(probe: bool, schema: &Value) -> SettingsRegistry {
+    let values: serde_json::Map<String, Value> = [
+        RegistrySettings::MAX_TEXT_BYTES_NAME,
+        RegistrySettings::MAX_LIST_ITEMS_NAME,
+    ]
+    .into_iter()
+    .map(|name| (name.to_owned(), schema["$defs"][name]["maximum"].clone()))
+    .collect();
+    let known = registry(HostProfile::Development, probe);
+    let (file, _) = parse_player_file(
+        &json!({"format": FORMAT, "values": values}).to_string(),
+        probe_origin(FileLayer::Project),
+        known.decl_index(),
+        known.registry_settings(),
+        &FileLimits::default(),
+    );
+    assert!(file.errors.is_empty(), "{:?}", file.errors);
+    let mut builder = builder_knowing(&[], HostProfile::Development, probe);
+    builder.add_source_file(file);
+    let raised = freeze(builder);
+    let own = raised.registry_settings();
+    assert_eq!(
+        [json!(own.max_text_bytes), json!(own.max_list_items)],
+        [
+            values[RegistrySettings::MAX_TEXT_BYTES_NAME].clone(),
+            values[RegistrySettings::MAX_LIST_ITEMS_NAME].clone()
+        ],
+        "the caps are raised"
+    );
+    raised
 }
 
 /// The full schema of `catalog`, parsed.
@@ -429,6 +472,28 @@ struct Caps {
     list: usize,
 }
 
+impl Caps {
+    /// Whether `value` holds a text or a list past these caps.
+    fn refuse(self, value: &Value) -> bool {
+        match value {
+            Value::String(text) => text.len() > self.text,
+            Value::Array(items) => {
+                items.len() > self.list || items.iter().any(|item| self.refuse(item))
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Whether `schema` names the setting of a cap, at any level.
+fn names_a_cap(schema: &Value) -> bool {
+    match schema {
+        Value::Object(map) => map.contains_key("x-t3dd-capped-by") || map.values().any(names_a_cap),
+        Value::Array(values) => values.iter().any(names_a_cap),
+        _ => false,
+    }
+}
+
 /// Values drawn from `schema`: inside and outside its bounds, of its kind and of others, past
 /// the caps of the registry too.
 fn samples(schema: &Value, caps: Caps, out: &mut Vec<Value>) {
@@ -519,6 +584,9 @@ fn draw(schema: &Value, caps: Caps, out: &mut Vec<Value>) {
                 .get("maxItems")
                 .and_then(Value::as_u64)
                 .and_then(|count| usize::try_from(count).ok())
+                // The most a cap can be raised to makes a list of a million items: past the cap
+                // in force is drawn below, past the most is the test of the bounds.
+                .filter(|_| schema.get("x-t3dd-capped-by").is_none())
                 .map_or(count + 1, |max| max + 1);
             for item in items.iter().take(6) {
                 out.push(Value::Array(vec![item.clone(); count]));
@@ -573,8 +641,11 @@ fn schema_matches_validation() {
         // the project; every setting is tried in a limit, which only a number takes.
         let index = registry.decl_index();
         let mut compiler = registry.profile_compiler();
+        let raised = registry_of_the_most(probe, &schema);
+        let mut raised_compiler = raised.profile_compiler();
         let mut wrong = Vec::new();
         let mut compared = [0_usize; 3];
+        let mut capped = 0_usize;
         let mut members = 0_usize;
         for key in (0..index.len()).filter_map(|at| u32::try_from(at).ok().map(SettingKey)) {
             let Some(decl) = index.decl(key) else {
@@ -607,6 +678,18 @@ fn schema_matches_validation() {
                     };
                     compared[rank] += 1;
                     let said = validator.is_valid(&file_of(name, value, selector, place));
+                    // What the cap in force refuses and the same registry admits once its caps
+                    // are raised: the schema admits it and names the cap. Nothing else differs.
+                    if said
+                        && !validated
+                        && caps.refuse(value)
+                        && validation_accepts((&raised, &mut raised_compiler), name, value, place)
+                            == Some(true)
+                    {
+                        assert!(names_a_cap(setting), "{name} says no cap");
+                        capped += 1;
+                        continue;
+                    }
                     if said != validated {
                         wrong.push(format!(
                             "{place:?} {name} = {}: schema {said}, validation {validated}",
@@ -617,6 +700,7 @@ fn schema_matches_validation() {
             }
         }
         assert!(members > 0);
+        assert!(capped > 0, "no value past a cap was compared");
         assert_eq!(probe, defs.contains_key("profile:probe.extra"));
         assert!(compared[0] > 100, "{compared:?} values compared");
         if probe && cfg!(feature = "author-files") {
@@ -1494,4 +1578,21 @@ fn shipped_file_with_a_typo_fails() {
     let registry = registry_knowing(ABSENT_FRAME, HostProfile::Development, true);
     let document = json!({"format": FORMAT, "values": {"setting.strict_file": true}});
     let _ = known_names_only(document, registry.decl_index(), PROJECT_FILE);
+}
+
+#[test]
+fn the_names_of_profiles_and_platforms_say_their_grammar_and_length() {
+    let registry = registry(HostProfile::Development, true);
+    let schema = schema(&SettingsCatalog::freeze(&registry));
+    let validator = match jsonschema::validator_for(&schema) {
+        Ok(validator) => validator,
+        Err(error) => panic!("the schema is a schema: {error}"),
+    };
+    let long = "a".repeat(t3dd_base::NAME_KEY_MAX_BYTES + 1);
+    let fits = "a".repeat(t3dd_base::NAME_KEY_MAX_BYTES);
+    let order =
+        |name: &str| json!({"format": t3dd_settings::file::FORMAT, "platforms": {"order": [name]}});
+    assert!(validator.is_valid(&order(&fits)));
+    assert!(!validator.is_valid(&order(&long)));
+    assert!(!validator.is_valid(&order("Big")));
 }

@@ -31,7 +31,7 @@ use crate::commands::observe::{
 use crate::commands::search::SettingsSearch;
 use crate::commands::service::SettingsService;
 use crate::decl::{DefaultRule, ReloadTarget, Source, TakesEffect};
-use crate::fact::{FactSet, FactView};
+use crate::fact::FactSet;
 use crate::file::read_command_line;
 use crate::index::{Lookup, SettingKey};
 use crate::registry::SettingsRegistry;
@@ -714,7 +714,7 @@ fn written_in_file(
     }
     match entry {
         EntryValue::Value(value) => Some(value),
-        EntryValue::Auto => rule_value(registry, key, registry.facts()),
+        EntryValue::Auto => registry.auto_on_facts(key, registry.facts()),
     }
 }
 
@@ -745,19 +745,7 @@ fn ruled(
     ) {
         return None;
     }
-    rule_value(registry, key, facts?)
-}
-
-/// What the rule of the derived default of `key` gives on `facts`; none for another default.
-fn rule_value(
-    registry: &SettingsRegistry,
-    key: SettingKey,
-    facts: &FactSet,
-) -> Option<SettingValue> {
-    let DefaultRule::Derived { rule, reads } = registry.info(key)?.decl.default else {
-        return None;
-    };
-    Some(rule(&FactView::of_facts(facts, reads)))
+    registry.auto_on_facts(key, facts?)
 }
 
 /// The clears `args` asks of `source`, in order: one per name, or the prefix, or all. A name

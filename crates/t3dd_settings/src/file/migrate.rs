@@ -3,6 +3,7 @@
 //! of a setting the engine no longer knows dropped, and a report that says what was kept,
 //! renamed and dropped, with the value of each line dropped (EX-23).
 
+use t3dd_collections::FastSet;
 use t3dd_reflect::TextSpan;
 
 use crate::codes;
@@ -59,12 +60,12 @@ impl MigrationReport {
     /// Records the entry `name` under the current names of `index`; gives the name it keeps,
     /// or `None` when it is to be dropped: the caller then records it, with the text of its
     /// value, made only on that path (`drop_entry`). `seen` holds the names already kept in
-    /// the same table.
+    /// the same table: a set, so that a file of many entries is read in linear time.
     pub(crate) fn record(
         &mut self,
         index: &DeclIndex,
         name: &str,
-        seen: &mut Vec<Box<str>>,
+        seen: &mut FastSet<Box<str>>,
     ) -> Option<Box<str>> {
         let kept: Box<str> = match index.lookup(name) {
             Lookup::Found { key, renamed } => {
@@ -84,7 +85,7 @@ impl MigrationReport {
                 to: kept.clone(),
             });
         }
-        seen.push(kept.clone());
+        seen.insert(kept.clone());
         Some(kept)
     }
 }
@@ -157,7 +158,7 @@ pub fn migrate_player_file(
             continue;
         }
         out.push('{');
-        let mut seen = Vec::new();
+        let mut seen = FastSet::default();
         let mut first = true;
         for entry in document.entries(member.value_at) {
             let written = slice(entry.value.span);

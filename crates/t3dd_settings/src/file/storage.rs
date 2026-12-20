@@ -10,7 +10,7 @@
 //! tried on one project does not leak onto another.
 
 use t3dd_base::JSON_EXTENSION;
-use t3dd_collections::ContentHash;
+use t3dd_collections::{ContentHash, FastSet};
 use t3dd_command::{StorageCalls, StoragePath, StorageRoot};
 
 use crate::address::UserProfileId;
@@ -148,8 +148,20 @@ pub fn unread_file(
 }
 
 /// Checks that the file `path` still holds what was read (`read`, `None` for a file that did
-/// not exist): a write over a file changed since would lose that change, and is refused with
-/// `command.conflict`.
+/// not exist); otherwise answers `command.conflict`, so that the caller does not write over a
+/// change it has not seen.
+///
+/// What it guarantees: at the moment of its own reading, the content was the one read before.
+/// What it does not: nothing holds the file after that. A change another program makes between
+/// this check and the write of the caller is not seen, and that write replaces it. Call it
+/// right before the write, and write with `t3dd_command::persist::replace_files` with its copies kept:
+/// the copy is the version replaced, whose hash says whether it was the one read. The commands
+/// `setting.*` that edit a file judge their write that way, after it, and put the other text
+/// back.
+///
+/// No system gives a replacement on the condition of a content: a rename, an exchange of two
+/// names (`renameat2` on Linux) or `ReplaceFileW` (Windows) compares nothing, and a lock
+/// (`flock`) is advisory: a text editor does not take it.
 pub fn check_unchanged(
     storage: &mut StorageCalls<'_>,
     path: &StoragePath,
@@ -181,7 +193,8 @@ pub fn stamp_of_today() -> String {
 /// `stamp_of_today`):
 /// never read again, never removed; the host then starts on the other sources. A copy set
 /// aside before under the same name is never written over: a counter follows the stamp
-/// (`.1`, `.2`…). A suffix or a stamp with `:` or `/` is no name of a file: give the date
+/// (`.1`, `.2`…), and a name another process takes meanwhile stops it with
+/// `command.conflict`. A suffix or a stamp with `:` or `/` is no name of a file: give the date
 /// alone, `2026-11-24`; the copy stays next to the file, never in another folder.
 pub fn set_aside_unreadable(
     storage: &mut StorageCalls<'_>,
@@ -199,23 +212,35 @@ pub fn set_aside_unreadable(
         )));
     }
     let base = format!("{}{suffix}.{stamp}", path.file_name());
+    // The names the folder holds, listed once: the first free name follows from them, so the
+    // search ends whatever the storage answers (at most one name more than the folder holds).
+    let taken: FastSet<String> = storage
+        .list(&path.folder())
+        .map_err(SettingsFileError::Storage)?
+        .into_iter()
+        .collect();
     let mut name = base.clone();
     let mut counter: u64 = 0;
-    loop {
-        let aside = path.sibling(&name).ok_or_else(|| {
-            SettingsFileError::Invalid(FileError::unplaced(
-                codes::FILE_INVALID,
-                format!("{name}: not the name of a file"),
-            ))
-        })?;
-        // A copy set aside before under this name is never written over.
-        if !storage.exists(&aside).map_err(SettingsFileError::Storage)? {
-            storage
-                .rename(path, &aside)
-                .map_err(SettingsFileError::Storage)?;
-            return Ok(aside);
-        }
+    while taken.contains(&name) {
         counter += 1;
         name = format!("{base}.{counter}");
     }
+    let aside = path.sibling(&name).ok_or_else(|| {
+        SettingsFileError::Invalid(FileError::unplaced(
+            codes::FILE_INVALID,
+            format!("{name}: not the name of a file"),
+        ))
+    })?;
+    // A copy set aside before under this name is never written over: another process that set
+    // the same file aside since the listing took it, and this one stops, as a write over a
+    // changed file does.
+    if storage.exists(&aside).map_err(SettingsFileError::Storage)? {
+        return Err(SettingsFileError::Conflict {
+            path: aside.to_text().into_boxed_str(),
+        });
+    }
+    storage
+        .rename(path, &aside)
+        .map_err(SettingsFileError::Storage)?;
+    Ok(aside)
 }
