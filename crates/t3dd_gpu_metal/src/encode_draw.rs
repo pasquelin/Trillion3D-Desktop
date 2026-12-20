@@ -38,7 +38,7 @@ use t3dd_gpu::{
 };
 use t3dd_metal_bridge as bridge;
 
-use crate::device::{MetalDevice, blocked};
+use crate::device::MetalDevice;
 use crate::encode_base::{encoded_kinds, later, skip};
 use crate::memory::NO_RING;
 use crate::pipeline::{PipelinePose, RenderPose};
@@ -63,11 +63,6 @@ const SUSPENDS: u32 = 1 << 1;
 /// Fixed (format): the bytes of the arguments of a dispatch, a count of groups per axis, one word
 /// each.
 const DISPATCH_BYTES: u64 = GROUP_AXES as u64 * INDIRECT_ALIGN;
-
-/// Fixed (structure): the capability named by a render pass suspended or resumed under Metal 3,
-/// which only Metal 4 carries
-/// (`010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md` line 6).
-const SUSPENSION: &str = "render_pass_suspension";
 
 /// Fixed (format): the nearest and the farthest depths of the viewport a pipeline is posed with.
 const DEPTH_RANGE: [f32; 2] = [0.0, 1.0];
@@ -277,7 +272,8 @@ fn side_as_float(side: u32) -> f32 {
     side as f32
 }
 
-/// A part of a render pass its cuts split: whether a part comes before it, and after it.
+/// A part of a render pass, split by its cuts or recorded in several tapes: whether a part comes
+/// before it, and after it.
 #[derive(Debug, Clone, Copy)]
 struct RenderPart {
     again: bool,
@@ -588,9 +584,13 @@ impl MetalDevice {
         let counts = RenderCounts::from_word(words.word());
         let flags = words.word();
         let resumes = flags & RESUMES != 0;
+        let suspends = flags & SUSPENDS != 0;
+        let reopened = state.cuts.splits() > 0;
+        // The tapes of one pass may share a command buffer, where Metal 4 takes no pass suspended
+        // beside another: each is a part that stores its targets for the next one to load.
         let part = RenderPart {
-            again: state.cuts.splits() > 0,
-            goes_on: state.cuts.splits() < state.recorded_cuts.splits(),
+            again: resumes || reopened,
+            goes_on: suspends || state.cuts.splits() < state.recorded_cuts.splits(),
         };
         let count = widen(counts.colors());
         if count > bridge::APPLE_COLOR_TARGETS_PER_PASS || counts.depth() > 1 {
@@ -641,12 +641,15 @@ impl MetalDevice {
                 .and_then(|colors| colors.get(..count))
                 .unwrap_or(&[]),
             depth,
-            resumes: resumes && !part.again,
-            suspends: flags & SUSPENDS != 0 && !part.goes_on,
+            resumes: false,
+            suspends: false,
         };
-        if !part.again {
-            state.cuts = RenderCuts::opened(resumes, flags & SUSPENDS != 0);
-            let before = encoded_kinds(state.recorded_cuts.entry());
+        if !reopened {
+            state.cuts = RenderCuts::opened(resumes, suspends);
+            let mut before = encoded_kinds(state.recorded_cuts.entry());
+            if resumes {
+                before = before.with(PassKinds::RENDER);
+            }
             if !before.is_empty() {
                 let cut = bridge::Cut {
                     before,
@@ -656,12 +659,7 @@ impl MetalDevice {
             }
         }
         self.arm(batch, state)?;
-        batch
-            .begin_render(self.bridge(), &targets)
-            .map_err(|error| match error {
-                bridge::BridgeError::PathBlocked => (SkipReason::PathBlocked, blocked(SUSPENSION)),
-                other => skip(other),
-            })?;
+        batch.begin_render(self.bridge(), &targets).map_err(skip)?;
         state.pass = OpenPass::Render {
             extent: extent.unwrap_or_default(),
         };

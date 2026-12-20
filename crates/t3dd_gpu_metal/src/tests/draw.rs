@@ -893,8 +893,7 @@ fn a_read_back_after_a_refused_pass_reads_unwritten() {
 /// `a_cut_splits_a_pass_for_a_draw_of_its_own_tape_alone` (spec
 /// `331-carte-graphique-metal-dessin-et-calcul` point 20): a draw of nothing before the cut begins
 /// no draw, so the cut splits nothing; a cut after the last draw of a tape that suspends its pass
-/// holds back draws of the next tape: said by its path, counted. On each path; under Metal 3 a pass
-/// suspended is itself refused by its path. Fault seen failing: the draw of nothing counted, one
+/// holds back draws of the next tape: said by its path, counted. On each path. Fault seen failing: the draw of nothing counted, one
 /// split; the cut left to the next tape unsaid.
 #[test]
 fn a_cut_splits_a_pass_for_a_draw_of_its_own_tape_alone() {

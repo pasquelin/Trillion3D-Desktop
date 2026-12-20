@@ -38,8 +38,9 @@ permission of the indirect command buffers is asked at its making.
 A tape is one pass. A render pass opens at its first command: up to the colour targets of a
 pass under Metal, and one target of depth. Each target is checked before the pass opens: the use
 `RENDER_TARGET`, a colour format for a colour target and a depth format for a depth target, its
-residency. Under Metal 3, a render pass that is suspended or resumed is refused with
-`gpu.path_blocked` (`render_pass_suspension`): only Metal 4 carries it.
+residency. A render pass may be recorded in several tapes: each tape but the last stores its
+targets, and each tape but the first loads them once the one before is done. Each tape more
+therefore costs a store and a load of the targets.
 
 When a render pipeline is posed, the viewport and the scissor cover the whole targets of the
 pass, depths from 0 to 1. A pipeline is posed only in a pass of its sort: a render pipeline
