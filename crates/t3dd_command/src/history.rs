@@ -347,7 +347,7 @@ enum Saved {
     /// At this step, the last applied then (none: before any step ever recorded).
     At(Option<StepNumber>),
     /// At this step, the document halfway through another: the saved state as long as these
-    /// steps hold the same part of it.
+    /// steps hold the same part of it and no step is redone.
     Halfway(Option<StepNumber>),
     /// The saved state is no step any more: a drag changed the saved step, or a step the
     /// document was saved halfway through went on.
@@ -535,8 +535,9 @@ pub struct HistoryFailed {
     pub error: CommandError,
     /// The steps the call undid before it, in every document: they stay undone.
     pub steps: Vec<(DocumentId, StepNumber)>,
-    /// The step that failed and its document, when some of its slices were done: they stay.
-    pub halfway: Option<(DocumentId, StepNumber)>,
+    /// The steps left with some of their slices done, each with its document: the one that
+    /// failed, and those of a group the call had cut and gives up.
+    pub halfway: Vec<(DocumentId, StepNumber)>,
 }
 
 impl From<CommandError> for Box<HistoryFailed> {
@@ -544,7 +545,7 @@ impl From<CommandError> for Box<HistoryFailed> {
         Self::new(HistoryFailed {
             error,
             steps: Vec::new(),
-            halfway: None,
+            halfway: Vec::new(),
         })
     }
 }
@@ -561,6 +562,11 @@ impl HistoryFailed {
     /// The code of its error.
     pub fn code(&self) -> t3dd_base::ErrorCode {
         self.error.code()
+    }
+
+    /// Every step it leaves changed, undone or halfway.
+    pub(crate) fn changed(&self) -> Vec<(DocumentId, StepNumber)> {
+        [self.steps.as_slice(), &self.halfway].concat()
     }
 
     /// The error the call answers: it names each document the call undid steps of before the one
@@ -858,72 +864,123 @@ impl HistoryStore {
                     .ok_or_else(unknown_step)?;
                 self.undo_steps(document, count, documents, tick, true)
             }
-            UndoRequest::Group(group) => {
-                let mut outcome = HistoryOutcome::default();
-                // A document where a newer step covers the group: undoing it would be the
-                // selective path.
-                // The last applied step first: one read, which spares the walk when it is
-                // the group's or absent.
-                let covered = self.documents.iter().any(|history| {
-                    history
-                        .last_applied_step()
-                        .is_some_and(|step| step.group != group)
-                        && history
-                            .steps
-                            .range(..history.applied)
-                            .any(|step| step.group == group)
-                });
-                if covered {
+            UndoRequest::Group(group) => self
+                .undo_group(document, group, documents, tick)
+                .map_err(|failed| self.give_up_group(group, failed)),
+        }
+    }
+
+    /// Undoes every step of `group`, document after document; one that goes on stops the call
+    /// there (`unfinished`).
+    fn undo_group(
+        &mut self,
+        document: DocumentId,
+        group: StepGroup,
+        documents: &mut OpenDocuments,
+        tick: TickIndex,
+    ) -> Result<HistoryOutcome, Box<HistoryFailed>> {
+        let mut outcome = HistoryOutcome::default();
+        // A document where a newer step covers the group: undoing it would be the
+        // selective path.
+        // The last applied step first: one read, which spares the walk when it is
+        // the group's or absent.
+        let covered = self.documents.iter().any(|history| {
+            history
+                .last_applied_step()
+                .is_some_and(|step| step.group != group)
+                && history
+                    .steps
+                    .range(..history.applied)
+                    .any(|step| step.group == group)
+        });
+        if covered {
+            return Err(selective_blocked().into());
+        }
+        // Each document, with how many of its last steps are the group's; every one
+        // checked before the first step is undone.
+        let mut targets: Vec<(DocumentId, usize)> = Vec::new();
+        for history in &self.documents {
+            let Some(target) = history.document else {
+                continue;
+            };
+            let count = history
+                .steps
+                .range(..history.applied)
+                .rev()
+                .take_while(|step| step.group == group)
+                .count();
+            if count > 0 {
+                if history.covers(count) {
                     return Err(selective_blocked().into());
                 }
-                // Each document, with how many of its last steps are the group's; every one
-                // checked before the first step is undone.
-                let mut targets: Vec<(DocumentId, usize)> = Vec::new();
-                for history in &self.documents {
-                    let Some(target) = history.document else {
-                        continue;
-                    };
-                    let count = history
-                        .steps
-                        .range(..history.applied)
-                        .rev()
-                        .take_while(|step| step.group == group)
-                        .count();
-                    if count > 0 {
-                        if history.covers(count) {
-                            return Err(selective_blocked().into());
-                        }
-                        targets.push((target, count));
-                    }
-                }
-                for (target, count) in targets {
-                    let done = match self.undo_steps(target, count, documents, tick, true) {
-                        Ok(done) => done,
-                        Err(mut failed) => {
-                            // The documents before it stay undone: the failure names them too.
-                            outcome.steps.append(&mut failed.steps);
-                            failed.steps = outcome.steps;
-                            return Err(failed);
-                        }
-                    };
-                    outcome.steps.extend(done.steps);
-                    if target == document {
-                        outcome.revision = done.revision;
-                    }
-                    if done.unfinished {
-                        // The cut keeps every step the call undid, in every document.
-                        if let Some(cut) = self.slicing.last_mut() {
-                            let mut done = core::mem::take(&mut outcome.steps);
-                            done.append(&mut cut.done);
-                            cut.done = done;
-                        }
-                        outcome.unfinished = true;
-                        return Ok(outcome);
-                    }
-                }
-                Ok(outcome)
+                targets.push((target, count));
             }
         }
+        for (target, count) in targets {
+            let done = match self.undo_steps(target, count, documents, tick, true) {
+                Ok(done) => done,
+                Err(mut failed) => {
+                    // The documents before it stay undone: the failure names them too.
+                    outcome.steps.append(&mut failed.steps);
+                    failed.steps = outcome.steps;
+                    return Err(failed);
+                }
+            };
+            outcome.steps.extend(done.steps);
+            if done.unfinished {
+                // The cut keeps every step the call undid, in every document.
+                if let Some(cut) = self.slicing.last_mut() {
+                    let mut done = core::mem::take(&mut outcome.steps);
+                    done.append(&mut cut.done);
+                    cut.done = done;
+                }
+                outcome.unfinished = true;
+                return Ok(outcome);
+            }
+        }
+        // Read at the end: the document named may have been undone at a boundary before.
+        if let Some(access) = documents.get_mut(document) {
+            outcome.revision = access.revision();
+        }
+        Ok(outcome)
+    }
+
+    /// The undo of `group` failed: a cut of it left from a boundary before would hold its
+    /// document for ever. It is given up, and `failed` names what it did, but for the steps
+    /// another call redid since.
+    fn give_up_group(
+        &mut self,
+        group: StepGroup,
+        mut failed: Box<HistoryFailed>,
+    ) -> Box<HistoryFailed> {
+        let Self {
+            documents, slicing, ..
+        } = self;
+        slicing.retain_mut(|cut| {
+            let of_group = cut.undo
+                && history_in(documents, cut.document).is_some_and(|history| {
+                    history
+                        .steps
+                        .iter()
+                        .any(|step| step.number == cut.step && step.group == group)
+                });
+            if of_group {
+                let mut steps = core::mem::take(&mut cut.done);
+                steps.retain(|(document, number)| {
+                    !history_in(documents, *document).is_some_and(|history| {
+                        history
+                            .steps
+                            .range(..history.applied)
+                            .any(|step| step.number == *number)
+                    })
+                });
+                steps.append(&mut failed.steps);
+                failed.steps = steps;
+                failed.halfway.push((cut.document, cut.step));
+            }
+            !of_group
+        });
+        failed
     }
 
     /// Undoes the last `count` applied steps of `document`, newest first. With `slices`, an
@@ -1025,6 +1082,9 @@ impl HistoryStore {
                 return Ok(outcome);
             }
             history.ends_whole(number);
+            // A step redone writes its own values, over the part a document saved halfway held:
+            // back at the same step, it may not be what was saved.
+            history.leaves_saved_half();
             outcome.steps.push((document, number));
             history.applied += 1;
         }
@@ -1367,7 +1427,9 @@ impl SlicesFailed {
             halfway: history
                 .document
                 .filter(|_| self.halfway)
-                .map(|document| (document, step)),
+                .map(|document| (document, step))
+                .into_iter()
+                .collect(),
         })
     }
 }

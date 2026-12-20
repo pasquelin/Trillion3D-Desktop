@@ -2017,11 +2017,7 @@ mod declared {
                 let changed = match &outcome {
                     Ok(done) if done.unfinished => Vec::new(),
                     Ok(done) => documents.revisions_of(&done.steps),
-                    Err(failed) => {
-                        let mut changed = documents.revisions_of(&failed.steps);
-                        changed.extend(documents.revisions_of(failed.halfway.as_slice()));
-                        changed
-                    }
+                    Err(failed) => documents.revisions_of(&failed.changed()),
                 };
                 (outcome, changed)
             })?;

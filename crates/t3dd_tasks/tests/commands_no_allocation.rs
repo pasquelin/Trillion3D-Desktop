@@ -12,14 +12,19 @@ use std::sync::mpsc::channel;
 
 use l4_common::{one_level, until, within};
 use t3dd_base::test_support::allocations_of;
+use t3dd_command::{JobPriority, JobStep};
 use t3dd_tasks::{
-    AttachedRole, Band, CoreOccupancy, DedicatedSpec, Scheduler, SchedulerConfig, TaskContext,
-    TaskError, TaskKind, TaskPayload,
+    AttachedRole, Band, CoreOccupancy, DedicatedSpec, JobTraits, Scheduler, SchedulerConfig,
+    SteppedJob, TaskContext, TaskError, TaskKind, TaskPayload, WindowKind,
 };
 
 /// The workers of each family.
 const FRAME: u32 = 2;
 const SERVICE: u32 = 2;
+/// The cores of the machine, and the helpers of a window of loading there: one per core no worker
+/// of service holds.
+const CORES: u16 = 8;
+const HELPERS: u32 = CORES as u32 - SERVICE;
 
 /// The tasks begun, each held until every worker has one, and those that counted.
 static BEGUN: AtomicU32 = AtomicU32::new(0);
@@ -44,11 +49,33 @@ static READ: TaskKind = TaskKind {
     run: read_on_each_worker,
 };
 
+/// A step of preparation held, as a task is, until every thread that takes one has one.
+struct ReadOnEachHelper;
+
+/// The steps of preparation begun, those that counted, and what their reads allocated.
+static PREPARING: AtomicU32 = AtomicU32::new(0);
+static PREPARED: AtomicU32 = AtomicU32::new(0);
+static ALLOCATED_PREPARING: AtomicU64 = AtomicU64::new(0);
+
+impl SteppedJob for ReadOnEachHelper {
+    fn step(&mut self, _ctx: &TaskContext<'_>) -> JobStep {
+        PREPARING.fetch_add(1, Ordering::AcqRel);
+        assert!(until(
+            || PREPARING.load(Ordering::Acquire) == HELPERS + SERVICE
+        ));
+        ALLOCATED_PREPARING.fetch_add(read(), Ordering::AcqRel);
+        PREPARED.fetch_add(1, Ordering::AcqRel);
+        JobStep::Done
+    }
+}
+
 #[test]
 fn every_thread_of_the_scheduler_is_ready_for_the_commands() {
     let (attached, dedicated) = within(|| {
-        let scheduler =
-            Scheduler::start(&SchedulerConfig::for_tests(FRAME, SERVICE), &one_level(8))?;
+        let scheduler = Scheduler::start(
+            &SchedulerConfig::for_tests(FRAME, SERVICE),
+            &one_level(CORES),
+        )?;
         // The service first, and held: free, it would help with the tasks of the frame, and the
         // workers of frame take none of its own.
         for (band, workers, begun) in [
@@ -63,6 +90,22 @@ fn every_thread_of_the_scheduler_is_ready_for_the_commands() {
         assert!(until(|| {
             COUNTED.load(Ordering::Acquire) == FRAME + SERVICE
         }));
+        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+        for _ in 0..HELPERS + SERVICE {
+            scheduler.job_spawner().spawn_job(
+                Box::new(ReadOnEachHelper),
+                JobTraits {
+                    priority: JobPriority::Normal,
+                    blocking: false,
+                    indivisible: true,
+                    preparation: true,
+                },
+            )?;
+        }
+        assert!(until(|| {
+            PREPARED.load(Ordering::Acquire) == HELPERS + SERVICE
+        }));
+        window.close();
         let conductor =
             scheduler.attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)?;
         let attached = read();
@@ -80,6 +123,11 @@ fn every_thread_of_the_scheduler_is_ready_for_the_commands() {
     })
     .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(ALLOCATED.load(Ordering::Acquire), 0, "the workers");
+    assert_eq!(
+        ALLOCATED_PREPARING.load(Ordering::Acquire),
+        0,
+        "the helpers of preparation"
+    );
     assert_eq!(attached, 0, "an attached thread");
     assert_eq!(dedicated, Ok(0), "a dedicated thread");
 }

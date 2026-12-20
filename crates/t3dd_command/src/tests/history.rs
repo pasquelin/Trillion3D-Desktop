@@ -1271,7 +1271,7 @@ fn a_document_saved_halfway_is_not_saved_once_whole() -> Outcome {
     };
     store.mark_saved(id);
     let failed = undo(&mut store, &mut documents).err().ok_or("the bound")?;
-    assert_eq!(failed.halfway, Some((id, StepNumber(1))));
+    assert_eq!(failed.halfway, [(id, StepNumber(1))]);
     assert_eq!(value(&mut documents, id), Some(5));
     store.mark_saved(id);
     assert!(store.is_clean(id), "saved as it is, at 5");
@@ -1314,7 +1314,115 @@ fn a_group_undo_that_fails_at_once_names_the_documents_before() -> Outcome {
         .ok_or("the closed document")?;
     assert_eq!(failed.code(), codes::NOT_FOUND);
     assert_eq!(failed.steps, [(first, StepNumber(1))]);
-    assert_eq!(failed.halfway, None);
+    assert_eq!(failed.halfway, []);
+    Ok(())
+}
+
+/// A document saved halfway, then a step redone and undone over the part it held: at the step of
+/// the save again, its value is not the one saved.
+#[test]
+fn a_step_redone_over_a_document_saved_halfway_unsaves_it() -> Outcome {
+    let (mut store, mut documents, id) = one_document_open();
+    let half = ByHalves {
+        undo: None,
+        mended: Default::default(),
+    };
+    store.record(&scope(1, StepGroup::Call), id, Box::new(half))?;
+    let newer = crate::tests::SetValue {
+        before: 10,
+        after: 7,
+    };
+    store.record(&scope(2, StepGroup::Call), id, Box::new(newer))?;
+    store.undo(id, UndoRequest::Last, &mut documents, TickIndex(0))?;
+    while store
+        .undo(id, UndoRequest::Last, &mut documents, TickIndex(0))
+        .is_ok_and(|outcome| outcome.unfinished)
+    {}
+    assert_eq!(value(&mut documents, id), Some(5));
+    store.mark_saved(id);
+    store.redo(id, &mut documents, TickIndex(0))?;
+    store.undo(id, UndoRequest::Last, &mut documents, TickIndex(0))?;
+    assert_eq!(value(&mut documents, id), Some(10));
+    assert!(!store.is_clean(id), "at 10, saved at 5");
+    Ok(())
+}
+
+/// What [`group_cut`] gives: the store, its documents, the two of the group, the group.
+type GroupCut = (HistoryStore, OpenDocuments, [DocumentId; 2], StepGroup);
+
+/// A group of one step on each of two documents, the second undone in two slices, its undo cut
+/// there by a first call.
+fn group_cut() -> Result<GroupCut, Box<dyn std::error::Error>> {
+    let (mut store, mut documents, first) = one_document_open();
+    let second = document(1);
+    open(&mut documents, second);
+    let group = StepGroup::Batch(BatchId(1));
+    let quick = crate::tests::SetValue {
+        before: 0,
+        after: 5,
+    };
+    store.record(&scope(1, group), first, Box::new(quick))?;
+    let slow = ByHalves {
+        undo: Some(2),
+        mended: Default::default(),
+    };
+    store.record(&scope(1, group), second, Box::new(slow))?;
+    let cut = store.undo(
+        first,
+        UndoRequest::Group(group),
+        &mut documents,
+        TickIndex(0),
+    )?;
+    assert!(cut.unfinished && store.is_sliced(second));
+    Ok((store, documents, [first, second], group))
+}
+
+/// The group ended by a later boundary than that of the document named: the revision is still
+/// that of the document named.
+#[test]
+fn a_group_undo_resumed_gives_the_revision_of_the_document_named() -> Outcome {
+    let (mut store, mut documents, [first, second], group) = group_cut()?;
+    let done = store.undo(
+        first,
+        UndoRequest::Group(group),
+        &mut documents,
+        TickIndex(0),
+    )?;
+    assert_eq!(
+        done.steps,
+        [(first, StepNumber(1)), (second, StepNumber(1))]
+    );
+    let revision = documents.get_mut(first).map(|access| access.revision());
+    assert_ne!(revision, Some(Revision(0)));
+    assert_eq!(Some(done.revision), revision);
+    Ok(())
+}
+
+/// The first document changed by someone else while the second is cut: the group cannot go on.
+/// Its failure names the second, left halfway, and holds it no more; the first, redone since, is
+/// not said undone.
+#[test]
+fn a_group_undo_refused_on_its_way_frees_the_document_cut() -> Outcome {
+    let (mut store, mut documents, [first, second], group) = group_cut()?;
+    store.redo(first, &mut documents, TickIndex(0))?;
+    let newer = crate::tests::SetValue {
+        before: 5,
+        after: 6,
+    };
+    store.record(&scope(2, StepGroup::Call), first, Box::new(newer))?;
+    let failed = store
+        .undo(
+            first,
+            UndoRequest::Group(group),
+            &mut documents,
+            TickIndex(0),
+        )
+        .err()
+        .ok_or("covered by the newer step")?;
+    assert_eq!(failed.code(), codes::SELECTIVE_UNDO_BLOCKED);
+    assert_eq!(failed.steps, []);
+    assert_eq!(failed.halfway, [(second, StepNumber(1))]);
+    assert!(!store.is_sliced(second), "free for its next edit");
     Ok(())
 }
 

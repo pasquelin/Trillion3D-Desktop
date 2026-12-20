@@ -1061,6 +1061,44 @@ fn a_group_whose_undo_fails_says_what_it_undid() -> Outcome {
     Ok(())
 }
 
+/// An undo in cascade that fails at its second step says its document changed once, though it
+/// both undid a step there and left one halfway.
+#[test]
+fn a_cascade_that_fails_says_its_document_once() -> Outcome {
+    let registry = registry()?;
+    let (changed, mut sorter, mut track) = subscribed_rig(&registry, ["history.changed"])?;
+    let half = super::history::ByHalves {
+        undo: None,
+        mended: Default::default(),
+    };
+    let call = |seq| super::history::scope(seq, StepGroup::Call);
+    track.history.record(&call(1), doc(), Box::new(half))?;
+    let newer = SetValue {
+        before: 10,
+        after: 5,
+    };
+    track.history.record(&call(2), doc(), Box::new(newer))?;
+    let undo = CallRequest::json(
+        "history.undo",
+        r#"{"document":"0v1","step":1,"cascade":true}"#,
+    );
+    let CallTicket::Queued(_) = registry.call(&mut interface(), undo) else {
+        return Err("queued".into());
+    };
+    track.step(&registry);
+    track.step(&registry);
+    assert_eq!(drain(&registry)[0].error_code(), Some(codes::STEP_FAILED));
+    registry.sort_events(&mut sorter);
+    let told: Vec<(u64, u64)> = registry
+        .read_events(&changed, 0, 64)
+        .events
+        .iter()
+        .map(|event| (event.payload[0], event.payload[1]))
+        .collect();
+    assert_eq!(told, [(doc().raw().to_word(), 2)]);
+    Ok(())
+}
+
 #[test]
 fn history_and_job_events_are_emitted() -> Outcome {
     let mut small = settings();
