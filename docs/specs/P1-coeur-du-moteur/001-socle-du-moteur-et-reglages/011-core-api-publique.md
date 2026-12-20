@@ -239,6 +239,12 @@ pub struct NameId(u32);
 pub fn intern(text: &str) -> Result<NameId, NameError>;                // never in a frame
 pub fn name_text(id: NameId) -> &'static str;                         // lock-free read
 pub fn find_name(text: &str) -> Option<NameId>;                       // lookup without interning (`name.get`)
+pub struct NewNames { /* the new names one source may still give */ } // one per source, from its own setting; never in a frame
+impl NewNames {
+    pub const fn at_most(limit: u32) -> Self;
+    pub fn name(&mut self, text: &str) -> Result<NameId, NewNameError>; // a known name is not counted, nor a text the table refuses
+}
+pub enum NewNameError { NoneLeft, Refused(NameError) }                 // NoneLeft: the text was not interned
 pub struct BoundedQueue<T> { /* crossbeam ArrayQueue */ }
 pub struct SpscRing<T> { /* rtrb: the pushing end */ }               // amendment 10: SpscRing::new(capacity) -> (SpscRing<T>, SpscConsumer<T>)
 pub struct SpscConsumer<T> { /* rtrb: the receiving end */ }        // each end goes to its own thread, no unsafe

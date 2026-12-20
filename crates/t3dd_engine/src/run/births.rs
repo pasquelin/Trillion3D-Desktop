@@ -16,7 +16,7 @@
 use std::sync::Arc;
 
 use t3dd_base::{ErrorCode, HasErrorCode, NameKey, TickIndex, TrackId};
-use t3dd_collections::{BoundedQueue, NameId, name_head};
+use t3dd_collections::{BoundedQueue, NameId, NewNameError, NewNames, name_head};
 use t3dd_command::{InvocationId, Registry};
 use t3dd_ecs::{EcsRules, WorldId};
 use t3dd_frame::conductor::{ServiceBundle, TrackRemoval};
@@ -143,7 +143,7 @@ pub(crate) struct WorldBirths {
     unnamed: NameId,
     /// The names new to the process the births may still give (`engine.track_names`): the table
     /// of names keeps each for the process.
-    names_left: u32,
+    new_names: NewNames,
     /// Whether the journal said that a new name was refused for want of one left: once in the life
     /// of a host.
     names_full_said: bool,
@@ -168,13 +168,13 @@ pub(crate) struct WorldBirths {
 impl WorldBirths {
     /// The births `asks` asks, of worlds of `rules`, on tracks described by `spec`, beside the
     /// main track named `main_name`; `unnamed` the name a track born without one shows;
-    /// `names_left` new names given at most.
+    /// `names_limit` names new to the process given at most.
     pub(crate) fn new(
         asks: Arc<TrackAsks>,
         (rules, spec): (EcsRules, TrackSpec),
         main_name: NameKey,
         unnamed: NameId,
-        names_left: u32,
+        names_limit: u32,
     ) -> Self {
         Self {
             asks,
@@ -182,7 +182,7 @@ impl WorldBirths {
             spec,
             main_name,
             unnamed,
-            names_left,
+            new_names: NewNames::at_most(names_limit),
             names_full_said: false,
             waiting: None,
             preparing: None,
@@ -381,24 +381,22 @@ impl WorldBirths {
         let Some(name) = name else {
             return Ok(self.unnamed);
         };
-        if let Some(known) = t3dd_collections::find_name(name.as_str()) {
-            return Ok(known);
-        }
-        let Some(left) = self.names_left.checked_sub(1) else {
-            if !std::mem::replace(&mut self.names_full_said, true) {
-                t3dd_journal::journal!(
-                    warn,
-                    crate::CHANNEL,
-                    "the track asked under the new name {} is refused: the births gave every new name {} allows, and the next ones are refused without a word here",
-                    name.as_str(),
-                    EngineSettings::TRACK_NAMES_NAME
-                );
+        match self.new_names.name(name.as_str()) {
+            Ok(shown) => Ok(shown),
+            Err(NewNameError::Refused(refused)) => Err(refused.code()),
+            Err(NewNameError::NoneLeft) => {
+                if !std::mem::replace(&mut self.names_full_said, true) {
+                    t3dd_journal::journal!(
+                        warn,
+                        crate::CHANNEL,
+                        "the track asked under the new name {} is refused: the births gave every new name {} allows, and the next ones are refused without a word here",
+                        name.as_str(),
+                        EngineSettings::TRACK_NAMES_NAME
+                    );
+                }
+                Err(TRACK_NAMES_FULL)
             }
-            return Err(TRACK_NAMES_FULL);
-        };
-        let shown = t3dd_collections::intern(name.as_str()).map_err(|refused| refused.code())?;
-        self.names_left = left;
-        Ok(shown)
+        }
     }
 
     /// The preparation of the next birth asked that may be prepared, when none is in flight, the

@@ -261,6 +261,14 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
   ne se libère jamais (INV-6 de la spec) ; sa longueur est bornée par `name.max_bytes` (§9).
   Comparaison : égalité d'entiers. Le texte d'un identifiant et l'identifiant d'un texte se
   lisent par la requête `name.get` (§9), sans rien interner.
+  **Borne des noms neufs.** Une source qui peut donner des noms sans fin borne ceux qu'elle
+  ajoute à la table. Ce compteur a une seule écriture, `NewNames`, dans `t3dd_collections`. Un
+  nom déjà connu est rendu sans être compté. Un texte que la table refuse n'est pas compté non
+  plus. Passé la borne, un texte neuf n'est pas interné. Chaque source tient son propre compteur,
+  avec son réglage, son message et son code : `engine.track_names` pour les pistes nées,
+  `frame.output.names_limit` pour les étages. Un compteur n'a qu'un propriétaire (`&mut`), hors
+  de la frame. Si un autre thread interne le même texte pendant l'appel, la source donne moins
+  de noms neufs que sa borne, jamais plus.
 - **Trois formes d'échange entre threads, toutes de capacité fixée à la création, sans
   nœud par message (EX-14)** :
 

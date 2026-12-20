@@ -23,6 +23,7 @@ mod entropy;
 mod hash;
 mod inline_vec;
 mod names;
+mod new_names;
 mod order;
 mod queue;
 mod rank_stock;
@@ -48,6 +49,7 @@ pub use names::{
     InternedNames, NameError, NameId, NameStatus, apply_name_settings, find_name, intern,
     name_max_bytes, name_status, name_text,
 };
+pub use new_names::{NewNameError, NewNames};
 pub use order::{OnCycle, reversed, stable_order};
 pub use queue::BoundedQueue;
 pub use rank_stock::RankStock;

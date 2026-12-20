@@ -622,7 +622,7 @@ t3dd_base::define_choice_table!(pub(crate) StageEnd {
 /// The new names of stages a conductor may still put in the table of names of the process
 /// (`frame.output.names_limit`).
 struct StageNames {
-    left: u32,
+    new: t3dd_collections::NewNames,
     /// Whether a name not kept was said in the journal: the first one only.
     said: bool,
 }
@@ -633,23 +633,13 @@ impl StageNames {
     /// Off the frame.
     fn number(&mut self, name: NameKey) -> Option<u32> {
         let text = name.as_str();
-        if let Some(known) = t3dd_collections::find_name(text) {
-            return Some(known.raw());
-        }
-        let Some(left) = self.left.checked_sub(1) else {
-            self.say_not_kept(text, FrameOutputSettings::NAMES_LIMIT_NAME);
-            return None;
+        let why = match self.new.name(text) {
+            Ok(number) => return Some(number.raw()),
+            Err(t3dd_collections::NewNameError::NoneLeft) => FrameOutputSettings::NAMES_LIMIT_NAME,
+            Err(t3dd_collections::NewNameError::Refused(refused)) => refused.code().as_str(),
         };
-        match t3dd_collections::intern(text) {
-            Ok(number) => {
-                self.left = left;
-                Some(number.raw())
-            }
-            Err(refused) => {
-                self.say_not_kept(text, refused.code().as_str());
-                None
-            }
-        }
+        self.say_not_kept(text, why);
+        None
     }
 
     /// Says in the journal, once, that the name `name` is not kept, and why: the setting that
@@ -1717,7 +1707,7 @@ impl FrameConductor {
             graphs_to_release: Vec::new(),
             free_places: FreePlaces::default(),
             stage_names: StageNames {
-                left: settings.output_names_limit,
+                new: t3dd_collections::NewNames::at_most(settings.output_names_limit),
                 said: false,
             },
             stage_added: false,
