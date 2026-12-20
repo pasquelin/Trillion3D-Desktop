@@ -5775,7 +5775,7 @@ impl FrameConductor {
                 // goes on from the last version published, without a complete publication,
                 // unless a resume already waits (`frame.md` amendment 21 point 4 (c)).
                 None => {
-                    if entry.resume.is_none() && lot.resume.is_none() {
+                    if entry.resume.is_none() && !lot.resume_waits() {
                         entry.resume = entry.through;
                     }
                     // Its room of the systems `frame.idle.verify` names, off the steps.
@@ -7770,7 +7770,7 @@ impl FrameConductor {
         lot.slot = slot;
         // What a view has not read yet keeps its lanes: those of this lot are made here, off the
         // steps, and the room of their index.
-        lot.rejoin = lot_rejoin;
+        lot.set_rejoin(lot_rejoin);
         if let Some(slot) = lot.slot.as_mut()
             && (lot_waits || slot.ticks() > 0)
         {
@@ -7804,7 +7804,7 @@ impl FrameConductor {
         // node 1 gives the publication; an ordinary lot reads one empty field (`frame.md`
         // amendment 38 point 2 (e), S10).
         if let Some(resume) = entry.resume.take() {
-            lot.resume = Some(PublishCursor::merge(lot.resume, resume));
+            lot.add_resume(resume);
         }
         core::mem::swap(&mut lot.queue, &mut sim.queue);
         let over_half = lot.returns.over_half();
