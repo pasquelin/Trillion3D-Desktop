@@ -33,6 +33,11 @@ pub const BUILD_VARIABLE_PREFIXES: &[&str] = &[
     "CARGO_UNSTABLE_",
 ];
 
+/// The variables of Cargo that choose only where a build writes: in a family of
+/// [`BUILD_VARIABLE_PREFIXES`], they change nothing it compiles, and a bench gives its own folder by
+/// `--target-dir`, which Cargo reads before them. Recorded when set, never refused.
+pub const BUILD_PLACING_VARIABLES: &[&str] = &["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"];
+
 /// Variables that situate a build without changing what it compiles: the home of Cargo, the
 /// tools and the software development kit of the system, the toolchain chosen, and `CI`,
 /// with which Cargo turns incremental compilation off by default. Recorded when set.
@@ -74,28 +79,30 @@ pub const LEFT_OUT_BY_RUST_ONLY_BENCHES: &[&[&str]] = &[
 ];
 
 /// Whether `name` changes what a Rust build compiles or how: one of
-/// [`BUILD_CHANGING_VARIABLES`], or in a family of [`BUILD_VARIABLE_PREFIXES`]. A bench refuses
-/// it.
+/// [`BUILD_CHANGING_VARIABLES`], or in a family of [`BUILD_VARIABLE_PREFIXES`], the variables of
+/// [`BUILD_PLACING_VARIABLES`] apart. A bench refuses it.
 pub fn changes_a_build(name: &str) -> bool {
     BUILD_CHANGING_VARIABLES.contains(&name)
-        || BUILD_VARIABLE_PREFIXES
-            .iter()
-            .any(|prefix| name.starts_with(prefix))
+        || (!BUILD_PLACING_VARIABLES.contains(&name)
+            && BUILD_VARIABLE_PREFIXES
+                .iter()
+                .any(|prefix| name.starts_with(prefix)))
 }
 
 /// Whether `name` is a variable of a build: in one of [`BUILD_VARIABLE_GROUPS`], or in a family
 /// of [`BUILD_VARIABLE_PREFIXES`].
 pub fn is_build_variable(name: &str) -> bool {
     changes_a_build(name)
+        || BUILD_PLACING_VARIABLES.contains(&name)
         || BUILD_VARIABLE_GROUPS
             .iter()
             .any(|group| group.contains(&name))
 }
 
-/// Whether `name` situates a build without changing it: one of [`BUILD_SITUATING_VARIABLES`].
-/// A bench records it.
+/// Whether `name` situates a build without changing it: one of [`BUILD_SITUATING_VARIABLES`] or
+/// of [`BUILD_PLACING_VARIABLES`]. A bench records it.
 pub fn situates_a_build(name: &str) -> bool {
-    BUILD_SITUATING_VARIABLES.contains(&name)
+    BUILD_SITUATING_VARIABLES.contains(&name) || BUILD_PLACING_VARIABLES.contains(&name)
 }
 
 /// A test on the name of a variable of the environment.
@@ -198,6 +205,11 @@ mod tests {
         assert!(!changes_a_build("CC"));
         assert!(!is_build_variable("HOME"));
         assert!(!is_build_variable("CARGO"));
+        // Where a build writes changes nothing it compiles.
+        for name in BUILD_PLACING_VARIABLES {
+            assert!(is_build_variable(name) && situates_a_build(name), "{name}");
+            assert!(!changes_a_build(name), "{name}");
+        }
     }
 
     /// What a Rust-only bench leaves out is a part of the groups, and never what it refuses or
@@ -228,6 +240,7 @@ mod tests {
             vars(&[
                 ("MACOSX_DEPLOYMENT_TARGET", "15.0"),
                 ("PATH", "/bin"),
+                ("CARGO_TARGET_DIR", "/t"),
                 ("CARGO_HOME", "/c"),
                 ("DEVELOPER_DIR", "/d"),
             ]),
@@ -238,9 +251,14 @@ mod tests {
         assert_eq!(
             names,
             Some(
-                ["CARGO_HOME", "DEVELOPER_DIR", "MACOSX_DEPLOYMENT_TARGET"]
-                    .map(str::to_owned)
-                    .to_vec()
+                [
+                    "CARGO_HOME",
+                    "CARGO_TARGET_DIR",
+                    "DEVELOPER_DIR",
+                    "MACOSX_DEPLOYMENT_TARGET"
+                ]
+                .map(str::to_owned)
+                .to_vec()
             )
         );
         assert_eq!(
@@ -260,7 +278,6 @@ mod tests {
                 "CARGO_BUILD_RUSTFLAGS",
                 "CARGO_PROFILE_RELEASE_LTO",
                 "CARGO_PROFILE_X",
-                "CARGO_TARGET_DIR",
                 "RUSTFLAGS",
             ]
             .map(str::to_owned)

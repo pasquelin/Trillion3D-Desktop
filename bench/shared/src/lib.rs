@@ -407,8 +407,9 @@ const MACHINE_LOCK_NAME: &str = "t3dd-bench.flock";
 /// The lock of the machine, shared by every bench of this library and by the series of the
 /// build-time tool: a file locked by the system (`File::try_lock`), released when the process
 /// ends, however it ends, named `t3dd-bench.flock` in the temporary folder the system
-/// gives (`std::env::temp_dir()`: `TMPDIR` on Unix, the user's temporary folder on Windows),
-/// on every system alike. Its name is fixed, not a setting: two benches given different
+/// gives (`std::env::temp_dir()`: `TMPDIR` on Unix, and on macOS, when it is unset, the
+/// folder the system then gives the user, the one a session has in `TMPDIR`; the user's temporary
+/// folder on Windows), on every system alike. Its name is fixed, not a setting: two benches given different
 /// paths would not exclude each other. Two runs share it when they see the same temporary
 /// folder: those of one user, `TMPDIR` left as the system sets it.
 pub fn machine_lock() -> PathBuf {
@@ -1539,7 +1540,9 @@ fn drive(bench: &mut dyn Bench) -> Result<String, Stop> {
     let cooldown = settings.cooldown_seconds();
     let kept = settings.clone();
     let session = Session::open(&root, trial, settings, bench.programs(), &machine_lock())?;
-    fs::create_dir_all(&raw).map_err(failed_on(&raw))?;
+    // Dropped at the end of the run, whatever its end: a refusal or a build that fails leaves no
+    // empty folder.
+    let _raw = RawFolder::make(&raw)?;
     let context = Context {
         root: root.clone(),
         raw,
@@ -1580,6 +1583,74 @@ fn drive(bench: &mut dyn Bench) -> Result<String, Stop> {
         .map(|written| result_line(bench.name(), &written, &root, home.as_deref()))
 }
 
+/// The raw folder of a run, made with the folders above it that were missing; when it is dropped,
+/// the ones it made are removed while they are empty ([`Resolved::remove_made`]): a run refused or
+/// stopped before it wrote anything leaves nothing behind.
+struct RawFolder(Resolved);
+
+impl RawFolder {
+    /// Makes the folder `raw`.
+    fn make(raw: &Path) -> Result<Self, Stop> {
+        // Read before the folder is made; held before, so that a making that fails midway is
+        // undone too.
+        let made = Self(resolved(raw).map_err(Stop::Failed)?);
+        fs::create_dir_all(raw).map_err(failed_on(raw))?;
+        Ok(made)
+    }
+}
+
+impl Drop for RawFolder {
+    fn drop(&mut self) {
+        self.0.remove_made();
+    }
+}
+
+/// Where the head of a repository is: its commit, and the last entry of its journal (`HEAD@{…}`).
+/// The journal tells a head that left its commit and came back to it, which the commit alone does
+/// not: what was built in between is then of another commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Head {
+    commit: String,
+    /// The last entry of the journal of the head: the commit it took, when, and how; empty in a
+    /// repository that keeps none (`core.logAllRefUpdates` off).
+    last_move: String,
+}
+
+impl Head {
+    /// The head of the repository at `root`, now.
+    fn read(root: &Path) -> Result<Self, String> {
+        Ok(Self {
+            commit: git(root, &["rev-parse", "HEAD"])?,
+            // A repository without a journal has no such entry: its commit alone is compared.
+            last_move: git(
+                root,
+                &[
+                    "log",
+                    "--walk-reflogs",
+                    "-1",
+                    "--format=%H %gd %gs",
+                    "--date=unix",
+                    "HEAD",
+                ],
+            )
+            .unwrap_or_default(),
+        })
+    }
+
+    /// What became of this head, `now` as read later; `None` when it did not move.
+    fn moved(&self, now: &Result<Self, String>) -> Option<String> {
+        match now {
+            Ok(now) if now == self => None,
+            Ok(now) if now.commit == self.commit => Some(format!(
+                "{} was left and taken again ({})",
+                self.commit, now.last_move
+            )),
+            Ok(now) => Some(format!("{} then {}", self.commit, now.commit)),
+            Err(error) => Some(format!("{} then unreadable: {error}", self.commit)),
+        }
+    }
+}
+
 /// The machine side of one run, from the lock to the result: taken by [`main`] around a bench,
 /// and by the series of the build-time tool around its own builds. The lock of the machine is
 /// held while it lives.
@@ -1590,7 +1661,7 @@ pub struct Session {
     _lock: MachineLock,
     machine: Machine,
     tree_start: Vec<String>,
-    commit: String,
+    head: Head,
     started: Instant,
 }
 
@@ -1630,12 +1701,7 @@ impl Session {
         lock: &Path,
     ) -> Result<Self, Stop> {
         let lock = MachineLock::take(lock)?;
-        let listing = processes().map_err(|e| {
-            Stop::Load(format!(
-                "cannot read the processes of the machine: {e} ({})",
-                Reason::LoadUnreadable.name()
-            ))
-        })?;
+        let listing = processes().map_err(|e| processes_unread(&e))?;
         let mut tools = settings.tools.clone();
         tools.extend(programs.iter().map(|p| (*p).to_owned()));
         let machine = Machine {
@@ -1651,7 +1717,7 @@ impl Session {
             &machine.running(&listing),
             &tree_start,
         )?;
-        let commit = git(root, &["rev-parse", "HEAD"]).map_err(Stop::Failed)?;
+        let head = Head::read(root).map_err(Stop::Failed)?;
         Ok(Session {
             root: root.to_path_buf(),
             trial,
@@ -1659,7 +1725,7 @@ impl Session {
             _lock: lock,
             machine,
             tree_start,
-            commit,
+            head,
             started: Instant::now(),
         })
     }
@@ -1670,7 +1736,7 @@ impl Session {
     }
 
     /// Waits for a quiet machine (not in a trial), refuses again what [`Session::open`]
-    /// refuses, and reads the conditions before the run.
+    /// refuses, and a measure whose commit changed since, even when it came back; reads the conditions before the run.
     pub fn settle(&self) -> Result<Settled, Stop> {
         self.settle_watched(&mut |_| {})
     }
@@ -1686,6 +1752,15 @@ impl Session {
             &running_before,
             &tree_changes(&self.root),
         )?;
+        // The end of a trial says it: a trial goes on.
+        if !self.trial
+            && let Some(moved) = self.head.moved(&Head::read(&self.root))
+        {
+            return Err(refused(
+                Reason::TreeChanged,
+                format!("the commit changed since the run started: {moved}"),
+            ));
+        }
         let date = utc_now()?;
         Ok(Settled {
             wait,
@@ -1709,7 +1784,7 @@ impl Session {
         let before_run = settled.at.duration_since(self.started).as_secs_f64();
         let (after, running_after) = self.machine.read();
         // The commit and the tree, read again: a measure is of the commit read at the start.
-        let commit_end = git(&self.root, &["rev-parse", "HEAD"]).unwrap_or_else(|e| e);
+        let head_moved = self.head.moved(&Head::read(&self.root));
         let tree_end = tree_changes(&self.root);
         let load_limit = self.settings.load_limit_percent();
         let (not_at_rest, integrity, not_read) = verdicts(&Observed {
@@ -1721,8 +1796,7 @@ impl Session {
             after: &after,
             running_before: &settled.running_before,
             running_after: &running_after,
-            commit: &self.commit,
-            commit_end: &commit_end,
+            head_moved: head_moved.as_deref(),
             tree_end: &tree_end,
         });
         let t3dd = variables_named(env::vars_os(), OWN_VARIABLE_PREFIX);
@@ -1738,7 +1812,7 @@ impl Session {
             "not_at_rest_because": not_at_rest,
             "not_read": not_read,
             "date_utc": settled.date,
-            "commit": self.commit,
+            "commit": self.head.commit,
             "tree_changes": { "start": self.tree_start, "end": tree_end },
             "integrity_problems": integrity,
             "command": about.command,
@@ -1846,8 +1920,8 @@ struct Observed<'a> {
     after: &'a Value,
     running_before: &'a Running,
     running_after: &'a Running,
-    commit: &'a str,
-    commit_end: &'a str,
+    /// What became of the commit by the end ([`Head::moved`]).
+    head_moved: Option<&'a str>,
     tree_end: &'a [String],
 }
 
@@ -1857,14 +1931,17 @@ struct Observed<'a> {
 /// one whose reading failed is.
 fn verdicts(seen: &Observed) -> (Vec<String>, Vec<String>, Vec<String>) {
     let mut integrity = Vec::new();
-    if seen.commit_end != seen.commit {
-        integrity.push(format!(
-            "the commit changed during the run: {} then {}",
-            seen.commit, seen.commit_end
-        ));
+    if let Some(moved) = seen.head_moved {
+        integrity.push(format!("the commit changed during the run: {moved}"));
     }
     if !seen.trial && !seen.tree_end.is_empty() {
         integrity.push("the working tree changed during the run".to_owned());
+    }
+    if let Some(error) = &seen.running_after.unread {
+        integrity.push(format!(
+            "the processes could not be read at the end of the run, so another bench or a \
+             measured program may have run: {error}"
+        ));
     }
     if !seen.running_after.tools.is_empty() {
         integrity.push(format!(
@@ -2171,7 +2248,14 @@ fn check_output(root: &Path, output: &Path, trial: bool) -> Result<(), Stop> {
         ));
     }
     let results = root.join(RESULTS);
-    if trial && output.starts_with(&results) && !output.starts_with(results.join(RAW)) {
+    let under = |folder: &Path| -> Result<bool, Stop> {
+        // As the system resolves both: another case, a link or a second name of a folder is the
+        // same folder.
+        let folder = resolved(folder).map_err(Stop::Usage)?.folder;
+        let output = resolved(output).map_err(Stop::Usage)?.folder;
+        Ok(in_repository(&folder, &output))
+    };
+    if trial && under(&results)? && !under(&results.join(RAW))? {
         return Err(refused(
             Reason::TrialInResults,
             format!(
@@ -2198,7 +2282,8 @@ fn check_output(root: &Path, output: &Path, trial: bool) -> Result<(), Stop> {
 /// At a normal end the lock is released explicitly, before its file is closed. Closing alone would
 /// not be enough: a process that another thread starts at that moment shares the open file until
 /// it runs its program, and the lock would stay held for that instant, refusing the next run.
-struct MachineLock {
+#[derive(Debug)]
+pub struct MachineLock {
     file: File,
     holder: PathBuf,
 }
@@ -2206,15 +2291,15 @@ struct MachineLock {
 impl MachineLock {
     /// The lock at `file`, or a refusal when another run holds it; the refusal names the
     /// process that holds it, read in its [`holder_file`].
-    fn take(file: &Path) -> Result<MachineLock, Stop> {
-        let handle = locked_or_refused(file)?;
-        let holder = holder_file(file);
+    pub fn take(file: &Path) -> Result<MachineLock, Stop> {
+        // Built first: a holder that cannot be written drops it, which releases the lock.
+        let lock = MachineLock {
+            file: locked_or_refused(file)?,
+            holder: holder_file(file),
+        };
         // Written while the lock is held: no other run writes it meanwhile.
-        fs::write(&holder, std::process::id().to_string()).map_err(failed_on(&holder))?;
-        Ok(MachineLock {
-            file: handle,
-            holder,
-        })
+        fs::write(&lock.holder, std::process::id().to_string()).map_err(failed_on(&lock.holder))?;
+        Ok(lock)
     }
 }
 
@@ -3028,7 +3113,8 @@ fn tree_changes(root: &Path) -> Vec<String> {
     }
 }
 
-/// Any run refuses when another bench or a measured program runs; then a trial goes on and its
+/// Any run refuses when the processes cannot be read, or when another bench or a measured program
+/// runs; then a trial goes on and its
 /// result lists what ran; a measure refuses when a compiler runs and is not allowed, or when
 /// the tree has changes.
 fn refuse_unless_alone(
@@ -3037,6 +3123,9 @@ fn refuse_unless_alone(
     running: &Running,
     changes: &[String],
 ) -> Result<(), Stop> {
+    if let Some(error) = &running.unread {
+        return Err(processes_unread(error));
+    }
     if !running.tools.is_empty() {
         return Err(refused(
             Reason::MachineLocked,
@@ -3155,6 +3244,16 @@ struct Running {
     /// The build-time tool, another bench, or a program the bench measures: they always stop
     /// a run.
     tools: Vec<String>,
+    /// Why the processes could not be read: the programs running are then not known to be none.
+    unread: Option<String>,
+}
+
+/// The refusal of a run whose machine does not give its processes, for `error`.
+fn processes_unread(error: &str) -> Stop {
+    Stop::Load(format!(
+        "cannot read the processes of the machine: {error} ({})",
+        Reason::LoadUnreadable.name()
+    ))
 }
 
 /// The machine a run measures on, and what it watches there.
@@ -3180,6 +3279,7 @@ impl Machine {
         Running {
             compilers: running(listing, &self.ancestors, &self.compilers),
             tools: running(listing, &self.ancestors, &self.tools),
+            unread: None,
         }
     }
 
@@ -3212,15 +3312,20 @@ impl Machine {
                 json!(busiest(all, self.listed)),
                 self.running(all),
             ),
-            // Unread, the programs running are not known to be none: a measure refuses.
             Err(error) => (
                 Value::Null,
                 json!({ "error": error }),
                 Running {
-                    compilers: vec![format!("unknown: {error}")],
-                    tools: vec![format!("unknown: {error}")],
+                    compilers: Vec::new(),
+                    tools: Vec::new(),
+                    unread: Some(error.clone()),
                 },
             ),
+        };
+        // Unread, the programs running are not known to be none: the conditions say it.
+        let written = |programs: &[String]| match &running.unread {
+            Some(error) => json!([format!("unknown: {error}")]),
+            None => json!(programs),
         };
         let pressure = pressure.finish();
         let conditions = json!({
@@ -3234,8 +3339,8 @@ impl Machine {
             "energy_mode": lines(energy),
             "thermal": lines(collect("pmset", thermal)),
             "busiest_processes": busiest,
-            COMPILERS_RUNNING: running.compilers,
-            TOOLS_RUNNING: running.tools,
+            COMPILERS_RUNNING: written(&running.compilers),
+            TOOLS_RUNNING: written(&running.tools),
         });
         (conditions, running)
     }
@@ -3670,9 +3775,26 @@ pub fn check_maskable() -> Result<(), Stop> {
 /// `value` as a result writes it: one field per line, the personal paths hidden
 /// ([`hide_personal`]), ending with a line break. The one writing of a JSON the benches keep.
 pub(crate) fn hidden_json(value: &Value) -> Result<String, String> {
-    serde_json::to_string_pretty(value)
-        .map(|text| hide_personal(&text) + "\n")
+    serde_json::to_string_pretty(&hidden_value(value))
+        .map(|text| text + "\n")
         .map_err(|e| e.to_string())
+}
+
+/// `value` with the personal paths of each of its texts hidden ([`hide_personal`]), read before
+/// JSON escapes them: a `\` doubled or a colour escaped would hide a folder from the mask. The
+/// name of a field keeps the user's name, which a fixed name of the format may hold.
+pub(crate) fn hidden_value(value: &Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(hide_personal(text)),
+        Value::Array(values) => values.iter().map(hidden_value).collect(),
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(name, value)| (hide_folders(name), hidden_value(value)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 /// Writes `value` to `path` as a result writes it (`hidden_json`), in place of what was there.
@@ -3682,23 +3804,28 @@ pub fn write_hidden_json(path: &Path, value: &Value) -> Result<(), String> {
 
 /// `text` with the system's temporary folder written `<temp>` (under both of its names: as the
 /// system gives it and in its canonical form, `/var/folders/…` and `/private/var/folders/…` on
-/// macOS), the home directory `<home>` and the user's name `<user>`.
+/// macOS), the home directory `<home>` and the user's name, where it stands as a whole word,
+/// `<user>`.
 pub fn hide_personal(text: &str) -> String {
+    let hidden = hide_folders(text);
+    let user = env::var("USER").unwrap_or_default();
+    match mask_where(&hidden, &user, "<user>", whole_word) {
+        Cow::Owned(masked) => masked,
+        Cow::Borrowed(_) => hidden,
+    }
+}
+
+/// `text` with the system's temporary folder and the home directory hidden, as [`hide_personal`]
+/// writes them.
+fn hide_folders(text: &str) -> String {
     let mut hidden = text.to_owned();
     for temp in temp_names() {
         if let Cow::Owned(masked) = mask_folder(&hidden, temp, "<temp>") {
             hidden = masked;
         }
     }
-    if let Ok(home) = env::var("HOME")
-        && !home.is_empty()
-    {
+    if let Some(home) = env::var_os("HOME").and_then(|home| named_folder(Path::new(&home))) {
         hidden = hidden.replace(&home, "<home>");
-    }
-    if let Ok(user) = env::var("USER")
-        && !user.is_empty()
-    {
-        hidden = hidden.replace(&user, "<user>");
     }
     hidden
 }
@@ -3709,6 +3836,17 @@ pub fn hide_personal(text: &str) -> String {
 /// escape before it (`\n`, `\t`, `\r`) is not a character of a path.
 /// A text without the name is given back as it is, not copied.
 fn mask_folder<'a>(text: &'a str, name: &str, mask: &str) -> Cow<'a, str> {
+    mask_where(text, name, mask, whole_folder)
+}
+
+/// `text` with `name` written `mask` at each place `whole(text, at, end)` says it stands whole. A
+/// text without the name is given back as it is, not copied.
+fn mask_where<'a>(
+    text: &'a str,
+    name: &str,
+    mask: &str,
+    whole: fn(&str, usize, usize) -> bool,
+) -> Cow<'a, str> {
     if name.is_empty() || !text.contains(name) {
         return Cow::Borrowed(text);
     }
@@ -3718,11 +3856,7 @@ fn mask_folder<'a>(text: &'a str, name: &str, mask: &str) -> Cow<'a, str> {
         let at = from + found;
         let end = at + name.len();
         out.push_str(&text[from..at]);
-        out.push_str(if whole_folder(text, at, end) {
-            mask
-        } else {
-            name
-        });
+        out.push_str(if whole(text, at, end) { mask } else { name });
         from = end;
     }
     out.push_str(&text[from..]);
@@ -3735,14 +3869,36 @@ fn mask_folder<'a>(text: &'a str, name: &str, mask: &str) -> Cow<'a, str> {
 fn whole_folder(text: &str, at: usize, end: usize) -> bool {
     let part_of_a_name = |c: char| c.is_alphanumeric() || "_-.~".contains(c);
     let part_of_a_path = |c: char| part_of_a_name(c) || std::path::is_separator(c);
-    // What comes before: nothing, a character that is not of a path, or a JSON escape.
-    let mut last = text[..at].chars().rev();
-    let starts_a_folder = match (last.next(), last.next()) {
+    starts_after(&text[..at], part_of_a_path)
+        && !text[end..].chars().next().is_some_and(part_of_a_name)
+}
+
+/// Whether `text[at..end]` stands as a whole word in `text`: not inside a longer one (`ann` in
+/// `channel`, in a commit or in a number of sixteen digits is not the user's name).
+fn whole_word(text: &str, at: usize, end: usize) -> bool {
+    let part_of_a_word = |c: char| c.is_alphanumeric() || c == '_';
+    starts_after(&text[..at], part_of_a_word)
+        && !text[end..].chars().next().is_some_and(part_of_a_word)
+}
+
+/// Whether a name starts right after `before`: after nothing, a character that is not `part` of
+/// such a name, a JSON escape (`\n`, `\t`, `\r`), or a colour of a terminal, whose last letter is
+/// not one of the name.
+fn starts_after(before: &str, part: impl Fn(char) -> bool) -> bool {
+    let mut last = before.chars().rev();
+    match (last.next(), last.next()) {
         (None, _) => true,
         (Some(c), Some('\\')) if "nrt".contains(c) => true,
-        (Some(c), _) => !part_of_a_path(c),
-    };
-    starts_a_folder && !text[end..].chars().next().is_some_and(part_of_a_name)
+        (Some(c), _) => !part(c) || ends_with_a_colour(before),
+    }
+}
+
+/// Whether `text` ends with a colour of a terminal: the escape character, `[`, numbers parted by
+/// `;`, and the letter that ends them (ECMA-48, « control sequence »).
+fn ends_with_a_colour(text: &str) -> bool {
+    text.strip_suffix(|c: char| c.is_ascii_alphabetic())
+        .map(|text| text.trim_end_matches(|c: char| c.is_ascii_digit() || c == ';'))
+        .is_some_and(|text| text.ends_with("\u{1b}["))
 }
 
 /// `word` written for a shell that reads it back as it is, so that the masks
@@ -3778,16 +3934,24 @@ pub fn shell_word(word: &str) -> String {
 /// `piece` quoted for a shell where it needs it, and always when it holds the home directory
 /// or the user's name, which [`hide_personal`] masks with `<` and `>`.
 fn quote_personal(piece: &str) -> String {
-    let personal = ["HOME", "USER"].into_iter().any(|name| {
-        env::var(name)
-            .ok()
-            .is_some_and(|value| !value.is_empty() && piece.contains(&value))
-    });
-    if personal {
+    if hide_personal(piece) != piece {
         quoted(piece)
     } else {
         quote(piece)
     }
+}
+
+/// The folder `path` as a text, without a final separator; `None` for the root of a system or of a
+/// drive (`/`, `C:\`), which names no folder: hidden, it would hide the start of every path.
+fn named_folder(path: &Path) -> Option<String> {
+    path.components()
+        .any(|part| matches!(part, Component::Normal(_)))
+        .then(|| {
+            path.display()
+                .to_string()
+                .trim_end_matches(std::path::is_separator)
+                .to_owned()
+        })
 }
 
 /// The names of the system's temporary folder, without a final separator (`/`, or `\` on
@@ -3801,13 +3965,7 @@ fn temp_names() -> &'static [String] {
         let mut names: Vec<String> = [given.canonicalize().ok(), Some(given)]
             .into_iter()
             .flatten()
-            .map(|p| {
-                p.display()
-                    .to_string()
-                    .trim_end_matches(std::path::is_separator)
-                    .to_owned()
-            })
-            .filter(|name| !name.is_empty())
+            .filter_map(|path| named_folder(&path))
             .collect();
         names.sort_by_key(|name| std::cmp::Reverse(name.len()));
         names.dedup();
@@ -5049,6 +5207,60 @@ mod tests {
         assert_eq!(hide_personal("12.5 ms"), "12.5 ms");
     }
 
+    /// The root of a system names no folder: hidden, it would hide the start of every path.
+    #[test]
+    fn a_root_is_no_folder_to_hide() {
+        assert_eq!(named_folder(Path::new("/")), None);
+        assert_eq!(named_folder(Path::new("")), None);
+        #[cfg(windows)]
+        assert_eq!(named_folder(Path::new("C:\\")), None);
+        assert_eq!(named_folder(Path::new("/tmp/")).as_deref(), Some("/tmp"));
+    }
+
+    /// The user's name is hidden where it is a word, never inside another one: a commit or a
+    /// word that holds its letters stays as it is.
+    #[test]
+    fn the_user_is_hidden_only_as_a_whole_word() {
+        let mask = |text: &str| mask_where(text, "ann", "<user>", whole_word).into_owned();
+        assert_eq!(mask("ann"), "<user>");
+        assert_eq!(
+            mask("ann@host, /x/ann/y ann-mac"),
+            "<user>@host, /x/<user>/y <user>-mac"
+        );
+        assert_eq!(
+            mask("channel 0annf1 anna my_ann"),
+            "channel 0annf1 anna my_ann"
+        );
+        assert_eq!(
+            mask("\u{1b}[1;32mann\u{1b}[0m"),
+            "\u{1b}[1;32m<user>\u{1b}[0m"
+        );
+        // A name that is also the word of a field keeps the format readable.
+        let Ok(user) = env::var("USER") else { return };
+        if user.is_empty() {
+            return;
+        }
+        let hidden = hidden_value(&json!({ user.as_str(): [user.as_str()] }));
+        assert_eq!(hidden, json!({ user.as_str(): ["<user>"] }));
+    }
+
+    /// A folder is hidden in the texts of a result before JSON escapes them: after the colour of
+    /// a log, its escape character written `\u001b`, and with the separators of Windows, doubled.
+    #[test]
+    fn a_folder_is_hidden_in_a_text_json_escapes() {
+        let file = env::temp_dir().join("x").display().to_string();
+        let hidden = Path::new("<temp>").join("x").display().to_string();
+        let log = json!({ "log": format!("\u{1b}[32m{file}\u{1b}[0m") });
+        let Ok(written) = hidden_json(&log) else {
+            panic!("a log is written");
+        };
+        let read: Result<Value, _> = serde_json::from_str(&written);
+        assert_eq!(
+            read.ok(),
+            Some(json!({ "log": format!("\u{1b}[32m{hidden}\u{1b}[0m") }))
+        );
+    }
+
     #[test]
     fn wholes_are_read_from_a_source() {
         let source = "const ONE: &str = \"a=b,c\";\n";
@@ -5099,6 +5311,93 @@ mod tests {
         assert!(check_output(root, Path::new("/elsewhere/x.json"), true).is_ok());
     }
 
+    /// The folder a trial writes in is judged as the system resolves it: a link in the raw folder,
+    /// or the results named with another case where the system reads both the same, leads to the
+    /// results all the same.
+    #[cfg(unix)]
+    #[test]
+    fn a_trial_cannot_slip_into_the_results_by_a_link_or_a_case() {
+        let root = TestFolder::new("trial-output");
+        let results = root.join(RESULTS);
+        let raw = results.join(RAW);
+        assert!(fs::create_dir_all(results.join("P1")).is_ok());
+        assert!(fs::create_dir_all(&raw).is_ok());
+        assert!(std::os::unix::fs::symlink(results.join("P1"), raw.join("link")).is_ok());
+        let refused = |output: &Path| {
+            matches!(
+                check_output(&root, output, true),
+                Err(Stop::Refused(m)) if m.ends_with("(trial_in_results)")
+            )
+        };
+        assert!(refused(&raw.join("link/x.json")));
+        assert!(refused(&results.join("P1/x.json")));
+        assert!(!refused(&raw.join("x.json")));
+        assert!(!refused(&raw.join("new/x.json")));
+        let other_case = root.join(RESULTS.to_uppercase());
+        // Only where the system reads both names as one folder.
+        if other_case.is_dir() {
+            assert!(refused(&other_case.join("P1/x.json")));
+        }
+    }
+
+    /// A run stopped before it wrote anything leaves no raw folder, nor the ones made above it; a
+    /// folder that was there, or that holds something, stays.
+    #[test]
+    fn an_empty_raw_folder_is_not_left_behind() {
+        let root = TestFolder::new("raw-folder");
+        let kept = root.join("brut");
+        assert!(fs::create_dir(&kept).is_ok());
+        let raw = kept.join("bench/date");
+        let made = RawFolder::make(&raw);
+        assert!(made.is_ok() && raw.is_dir());
+        drop(made);
+        assert!(kept.is_dir() && !kept.join("bench").exists());
+        let made = RawFolder::make(&raw);
+        assert!(fs::write(raw.join("failed.json"), "{}").is_ok());
+        drop(made);
+        assert!(raw.join("failed.json").is_file());
+    }
+
+    /// A head that left its commit moved, even when it came back to it: what was built in between
+    /// is of another commit.
+    #[test]
+    fn a_head_that_came_back_to_its_commit_moved() {
+        let root = TestFolder::new("head");
+        let git = |args: &[&str]| {
+            let done = crate::test_support::isolated_git(&root)
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output();
+            assert!(done.as_ref().is_ok_and(|o| o.status.success()), "{done:?}");
+        };
+        git(&["init", "--quiet"]);
+        git(&["commit", "--quiet", "--allow-empty", "-m", "one"]);
+        git(&["commit", "--quiet", "--allow-empty", "-m", "two"]);
+        let start = Head::read(&root);
+        let Ok(head) = &start else {
+            panic!("{start:?}");
+        };
+        assert_eq!(head.moved(&start), None);
+        git(&["checkout", "--quiet", "--detach", "HEAD~1"]);
+        let away = head.moved(&Head::read(&root));
+        assert!(away.is_some_and(|said| said.contains(" then ")));
+        git(&["checkout", "--quiet", &head.commit]);
+        let back = head.moved(&Head::read(&root));
+        assert!(
+            back.as_ref()
+                .is_some_and(|said| said.contains("taken again")),
+            "{back:?}"
+        );
+        assert!(head.moved(&Err("gone".to_owned())).is_some());
+    }
+
     #[test]
     fn quoted_words_run_again() {
         assert_eq!(quote("target/x"), "target/x");
@@ -5136,6 +5435,7 @@ mod tests {
         Running {
             compilers: owned(compilers),
             tools: owned(tools),
+            unread: None,
         }
     }
 
@@ -5150,6 +5450,18 @@ mod tests {
         // Another bench or a measured program stops a trial too.
         assert!(refused(refuse_unless_alone(true, true, &bench, &[])));
         assert!(refused(refuse_unless_alone(false, true, &bench, &[])));
+        // Processes not read are no other bench: the load that cannot be read, for a trial too.
+        let unread = Running {
+            unread: Some("ps: killed".to_owned()),
+            ..running_of(&[], &[])
+        };
+        for trial in [false, true] {
+            let stopped = refuse_unless_alone(trial, true, &unread, &[]);
+            assert!(
+                matches!(&stopped, Err(Stop::Load(m)) if m.ends_with("(load_unreadable)")),
+                "{stopped:?}"
+            );
+        }
         // A trial goes on with a compiler and changes; a measure does not, unless allowed.
         assert!(refuse_unless_alone(true, false, &compiler, &changes).is_ok());
         assert!(refused(refuse_unless_alone(false, false, &compiler, &[])));
@@ -5182,8 +5494,7 @@ mod tests {
             after: &rest,
             running_before: &none,
             running_after: &none,
-            commit: "a",
-            commit_end: "a",
+            head_moved: None,
             tree_end: &[],
         };
         assert_eq!(verdicts(&base), (vec![], vec![], vec![]));
@@ -5297,7 +5608,7 @@ mod tests {
         // Unsound, set aside: the commit, the tree out of a trial, a bench running after.
         assert_eq!(
             verdicts(&Observed {
-                commit_end: "b",
+                head_moved: Some("a then b"),
                 ..base
             })
             .1
@@ -5320,6 +5631,19 @@ mod tests {
             ..base
         });
         assert!(trial_tree.1.is_empty());
+        // Processes not read at the end are said for what they are, not as a bench that ran.
+        let unread = Running {
+            unread: Some("ps: killed".to_owned()),
+            ..running_of(&[], &[])
+        };
+        let (_, integrity, _) = verdicts(&Observed {
+            running_after: &unread,
+            ..base
+        });
+        assert!(
+            matches!(&integrity[..], [said] if said.starts_with("the processes could not be read")),
+            "{integrity:?}"
+        );
         let bench = running_of(&[], &["9 prep-maths-kernels"]);
         let (_, integrity, _) = verdicts(&Observed {
             running_after: &bench,
@@ -5381,6 +5705,10 @@ mod tests {
         assert!(!holder.exists());
         assert!(MachineLock::take(&file).is_ok());
         assert!(!holder.exists());
+        // A holder that cannot be written (a folder has its name) leaves the lock released.
+        assert!(fs::create_dir(&holder).is_ok());
+        assert!(matches!(MachineLock::take(&file), Err(Stop::Failed(_))));
+        assert!(machine_free(&file).is_ok());
     }
 
     /// The last line of a run that ended well names the bench, then the file of its result.

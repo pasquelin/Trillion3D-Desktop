@@ -11,7 +11,7 @@ use crate::error::{Error, Result};
 use crate::process;
 use crate::words::action;
 use crate::workspace::{DEFAULT_BUILD_FOLDER, MANIFEST, Workspace, repository_files};
-use bench_runner::{Reason, refused};
+use bench_runner::MachineLock;
 
 /// File that marks a directory as created by a measure. Only a directory that holds it,
 /// or an empty one, is ever taken over. It is written first and deleted last.
@@ -246,24 +246,13 @@ impl Occupant {
 }
 
 /// Holds the machine by its lock `lock`, the one a bench and a series hold, until what it gives is
-/// dropped; refused when another run holds it, which the refusal names.
-pub(super) fn hold_machine(lock: &Path) -> Result<RunLock> {
-    bench_runner::machine_free(lock)?;
-    RunLock::take(lock)?.ok_or_else(|| {
-        // Another run took it since the line above.
-        refused(
-            Reason::MachineLocked,
-            format!(
-                "another run took the lock of the machine ({}) meanwhile",
-                lock.display()
-            ),
-        )
-        .into()
-    })
+/// dropped, and names this process as its holder, beside it; refused when another run holds it,
+/// which the refusal names.
+pub(super) fn hold_machine(lock: &Path) -> Result<MachineLock> {
+    Ok(MachineLock::take(lock)?)
 }
 
-/// The lock of a run, on a build directory ([`Layout::lock`]) or on the machine
-/// ([`hold_machine`]), held until it is dropped.
+/// The lock of a run on a build directory ([`Layout::lock`]), held until it is dropped.
 ///
 /// Dropping it releases the lock explicitly, before the file is closed. Closing alone would not
 /// be enough: a process that another thread of the tool starts at that moment shares the open
@@ -656,7 +645,8 @@ mod tests {
         assert!(
             refused
                 .as_deref()
-                .is_some_and(|said| said.contains("lock of the machine")),
+                .is_some_and(|said| said.contains("lock of the machine")
+                    && said.contains(&format!("process {}", std::process::id()))),
             "{refused:?}"
         );
         drop(held);

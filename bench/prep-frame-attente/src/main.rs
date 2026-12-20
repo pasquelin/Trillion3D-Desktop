@@ -387,9 +387,9 @@ mod tests {
         let read = machine_cpu(&timed);
         assert!(read.is_ok(), "{read:?}");
         let Ok(read) = read else { return };
-        let Some(floor) = bench_runner::floor_cpu(config, &read.host) else {
-            return;
-        };
+        let floor = bench_runner::floor_cpu(config, &read.host);
+        assert!(floor.is_ok(), "{floor:?}");
+        let Ok(Some(floor)) = floor else { return };
         // Read as every level a bench names is (`CpuLevel::named`), refused when unknown.
         let at_floor = read.named(floor);
         assert!(at_floor.is_ok(), "{at_floor:?}");
