@@ -74,57 +74,6 @@ impl TreeHeld {
             probe: None,
         }
     }
-
-    /// Launches `command` in a group of its own, its streams as `command` says, for a caller that
-    /// waits for it: the signals that stop this process (`SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT`)
-    /// end the group first, `SIGTSTP` freezes it and the resumption resumes it, until the leader is
-    /// taken back.
-    ///
-    /// # Errors
-    ///
-    /// The launch refused by the system, or the signals of this process not listened to: nothing
-    /// runs whose tree could outlive a stop of this process.
-    #[cfg(feature = "held")]
-    pub fn launch_held(command: Command) -> io::Result<Self> {
-        let mut tree = Self::of_leader(crate::held::spawn_relayed(command)?);
-        tree.relayed = true;
-        Ok(tree)
-    }
-
-    /// The number of the leader, which is the number of its group.
-    #[cfg(feature = "held")]
-    pub fn id(&self) -> u32 {
-        self.leader.id()
-    }
-
-    /// What ends the whole group from another thread, while its leader is not taken back.
-    #[cfg(feature = "held")]
-    pub fn ender(&self) -> crate::TreeEnder {
-        crate::TreeEnder::of(self.leader())
-    }
-
-    /// Waits for the end of the leader without taking it back ([`crate::wait_for_end_unreaped`]):
-    /// its number, and its group's, stay its own.
-    ///
-    /// # Errors
-    ///
-    /// The error of the system when it refuses to wait so.
-    #[cfg(feature = "held")]
-    pub fn wait_unreaped(&self, stopped_look: std::time::Duration) -> io::Result<()> {
-        crate::wait_for_end_unreaped(&self.leader, stopped_look)
-    }
-
-    /// Takes the leader back, waiting for its end: its group is held no longer, and what the
-    /// leader left running in it goes on.
-    ///
-    /// # Errors
-    ///
-    /// The refusal of the system to wait, or a leader reaped by another (`ECHILD`).
-    #[cfg(feature = "held")]
-    pub fn take_back(&mut self) -> io::Result<ExitStatus> {
-        self.reap(Ok(()))
-    }
-
     /// Launches `command` in a group of its own, its error stream in a pipe.
     ///
     /// # Errors
@@ -276,6 +225,55 @@ impl TreeHeld {
         }
         self.stop_whole();
         self.reap(Err(error))
+    }
+}
+
+/// The launch held (option `held`): a tree launched once for a caller that waits for it.
+#[cfg(feature = "held")]
+impl TreeHeld {
+    /// Launches `command` in a group of its own, its streams as `command` says, for a caller that
+    /// waits for it: the signals that stop this process (`SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT`)
+    /// end the group first, `SIGTSTP` freezes it and the resumption resumes it, until the leader is
+    /// taken back.
+    ///
+    /// # Errors
+    ///
+    /// The launch refused by the system, or the signals of this process not listened to: nothing
+    /// runs whose tree could outlive a stop of this process.
+    pub fn launch_held(command: Command) -> io::Result<Self> {
+        let mut tree = Self::of_leader(crate::held::spawn_relayed(command)?);
+        tree.relayed = true;
+        Ok(tree)
+    }
+
+    /// The number of the leader, which is the number of its group.
+    pub fn id(&self) -> u32 {
+        self.leader.id()
+    }
+
+    /// What ends the whole group from another thread, while its leader is not taken back.
+    pub fn ender(&self) -> crate::TreeEnder {
+        crate::TreeEnder::of(self.leader())
+    }
+
+    /// Waits for the end of the leader without taking it back ([`crate::wait_for_end_unreaped`]):
+    /// its number, and its group's, stay its own.
+    ///
+    /// # Errors
+    ///
+    /// The error of the system when it refuses to wait so.
+    pub fn wait_unreaped(&self, stopped_look: std::time::Duration) -> io::Result<()> {
+        crate::wait_for_end_unreaped(&self.leader, stopped_look)
+    }
+
+    /// Takes the leader back, waiting for its end: its group is held no longer, and what the
+    /// leader left running in it goes on.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of the system to wait, or a leader reaped by another (`ECHILD`).
+    pub fn take_back(&mut self) -> io::Result<ExitStatus> {
+        self.reap(Ok(()))
     }
 }
 

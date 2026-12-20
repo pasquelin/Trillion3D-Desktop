@@ -53,15 +53,7 @@ impl TreeHeld {
     pub(crate) fn launch(command: Command) -> io::Result<Launched> {
         let mut leader = launched_in_a_job(command)?;
         let stderr = leader.stderr().take();
-        let tree = Self {
-            job: Some(leader.job_handle().clone()),
-            #[cfg(feature = "held")]
-            leader: None,
-            #[cfg(feature = "held")]
-            id: leader.id(),
-            #[cfg(test)]
-            probe: None,
-        };
+        let tree = Self::of_job(&leader);
         let Some(stderr) = stderr else {
             // Its job terminated by the destruction of `tree`, its last handle closed with
             // `leader`.
@@ -76,49 +68,16 @@ impl TreeHeld {
         })
     }
 
-    /// Launches `command` in a job of its own, its streams as `command` says, for a caller that
-    /// waits for its leader.
-    ///
-    /// # Errors
-    ///
-    /// The launch refused by the system, or a child its job does not hold, ended then.
-    #[cfg(feature = "held")]
-    pub fn launch_held(command: Command) -> io::Result<Self> {
-        let leader = launched_in_a_job(command)?;
-        Ok(Self {
+    /// The tree of the job that holds `leader`, just launched; the leader itself is not kept.
+    fn of_job(leader: &JobObjectChild) -> Self {
+        Self {
             job: Some(leader.job_handle().clone()),
+            #[cfg(feature = "held")]
+            leader: None,
+            #[cfg(feature = "held")]
             id: leader.id(),
-            leader: Some(leader),
             #[cfg(all(test, feature = "provider"))]
             probe: None,
-        })
-    }
-
-    /// The number of the leader.
-    #[cfg(feature = "held")]
-    pub fn id(&self) -> u32 {
-        self.id
-    }
-
-    /// What ends the whole job from another thread.
-    #[cfg(feature = "held")]
-    pub fn ender(&self) -> crate::TreeEnder {
-        crate::TreeEnder::of(self.job.clone())
-    }
-
-    /// Waits for the end of the leader alone, on its handle, never for the whole job: its number
-    /// stays its own while the handle is held.
-    ///
-    /// # Errors
-    ///
-    /// The refusal of the system to wait, or the tree of a call, whose leader is not here.
-    #[cfg(feature = "held")]
-    pub fn take_back(&mut self) -> io::Result<ExitStatus> {
-        match &mut self.leader {
-            Some(leader) => leader.inner_mut().wait(),
-            None => Err(io::Error::other(
-                "the leader of this tree is held elsewhere",
-            )),
         }
     }
 
@@ -169,6 +128,48 @@ impl TreeHeld {
             if let Some(probe) = &self.probe {
                 probe.step(crate::tests::probe::TreeStep::Reaped);
             }
+        }
+    }
+}
+
+/// The launch held (option `held`): a tree launched once for a caller that waits for its leader.
+#[cfg(feature = "held")]
+impl TreeHeld {
+    /// Launches `command` in a job of its own, its streams as `command` says, for a caller that
+    /// waits for its leader.
+    ///
+    /// # Errors
+    ///
+    /// The launch refused by the system, or a child its job does not hold, ended then.
+    pub fn launch_held(command: Command) -> io::Result<Self> {
+        let leader = launched_in_a_job(command)?;
+        let mut tree = Self::of_job(&leader);
+        tree.leader = Some(leader);
+        Ok(tree)
+    }
+
+    /// The number of the leader.
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// What ends the whole job from another thread.
+    pub fn ender(&self) -> crate::TreeEnder {
+        crate::TreeEnder::of(self.job.clone())
+    }
+
+    /// Waits for the end of the leader alone, on its handle, never for the whole job: its number
+    /// stays its own while the handle is held.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of the system to wait, or the tree of a call, whose leader is not here.
+    pub fn take_back(&mut self) -> io::Result<ExitStatus> {
+        match &mut self.leader {
+            Some(leader) => leader.inner_mut().wait(),
+            None => Err(io::Error::other(
+                "the leader of this tree is held elsewhere",
+            )),
         }
     }
 }
