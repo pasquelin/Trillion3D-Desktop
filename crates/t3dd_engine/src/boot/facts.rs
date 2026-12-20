@@ -110,7 +110,9 @@ pub fn read_topology_facts(facts: &mut FactSet, topology: &CpuTopology) {
     facts.set(
         CPU_QUOTA,
         topology.quota().map_or(FactValue::Absent, |quota| {
-            FactValue::Float(quota.processors())
+            // A share of the units available, as the rules read it, never a count of processors.
+            let units = t3dd_base::noise::real(available_total(topology));
+            FactValue::Float(quota.processors() / units)
         }),
     );
 }
