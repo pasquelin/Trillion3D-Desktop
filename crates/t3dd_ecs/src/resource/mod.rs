@@ -40,6 +40,7 @@ use crate::change::step::{PerGraph, graph_rank};
 use crate::change::{VersionRange, WorldVersion};
 use crate::entity::world::{StorageShare, World, WorldCells};
 use crate::event::EventDecl;
+use crate::given_up::GivenUp;
 use crate::identity::WorldSeed;
 use crate::registry::error::EcsError;
 use crate::registry::{KeyMap, KeyTable};
@@ -106,6 +107,10 @@ pub fn copy_of_rollback_copy<T: RollbackCopy + Clone + Send + Sync + 'static>(
     }
 }
 
+/// What a resource gives back at a trim, in the scope given: its value, the report, and where
+/// to leave the room it gives up (`GivenUp`), freed apart.
+pub type ResourceTrim = fn(&mut dyn Any, TrimScope, &mut TrimReport, &mut GivenUp);
+
 /// The declaration of a type of resource.
 #[derive(Clone, Copy)]
 pub struct ResourceDecl {
@@ -117,7 +122,7 @@ pub struct ResourceDecl {
     /// Whether a client keeps a copy it advances alone, then corrects.
     pub predicted: bool,
     /// What it gives back at the step `trim` of the service batch.
-    pub trim: Option<fn(&mut dyn Any, TrimScope, &mut TrimReport)>,
+    pub trim: Option<ResourceTrim>,
     ops: ResourceOps,
 }
 
@@ -207,7 +212,7 @@ impl ResourceDecl {
 
     /// With what it gives back at `trim`, in the scope given: the scope of the blocks
     /// (`pools`), of the buffers, or both (docs/design/ecs.md amendment 29 point 15 (f)).
-    pub const fn with_trim(self, trim: fn(&mut dyn Any, TrimScope, &mut TrimReport)) -> Self {
+    pub const fn with_trim(self, trim: ResourceTrim) -> Self {
         Self {
             trim: Some(trim),
             ..self
@@ -893,7 +898,12 @@ impl World {
 
     /// Gives back what each resource whose declaration says so gives back at `trim`, in the
     /// scope `scope`.
-    pub(crate) fn trim_resources(&mut self, scope: TrimScope, report: &mut TrimReport) {
+    pub(crate) fn trim_resources(
+        &mut self,
+        scope: TrimScope,
+        report: &mut TrimReport,
+        gone: &mut GivenUp,
+    ) {
         let resources = self.cells.types.resources();
         for key in resources.keys() {
             let Some(trim) = resources.decl(key).and_then(|decl| decl.trim) else {
@@ -903,7 +913,7 @@ impl World {
                 && let Ok(mut value) = slot.value.try_borrow_mut()
                 && let Some(value) = value.as_deref_mut()
             {
-                trim(value, scope, report);
+                trim(value, scope, report, gone);
             }
         }
     }

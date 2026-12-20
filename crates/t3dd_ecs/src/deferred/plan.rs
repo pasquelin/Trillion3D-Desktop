@@ -46,6 +46,7 @@ use crate::entity::world::{
     replaces_held, step_archetype, step_archetype_adding,
 };
 use crate::event::EventKey;
+use crate::given_up::GivenUp;
 use crate::held::BYTE_BITS;
 use crate::identity::stable_index::StableIndex;
 use crate::identity::{Authority, StableIdentity};
@@ -480,32 +481,32 @@ impl ApplyState {
     /// Gives back the room it keeps between two applications; returns the bytes given back.
     /// Nothing while a plan waits for its end: its steps and its records are still to come
     /// (amendment 23 point 9).
-    pub(crate) fn trim(&mut self) -> u64 {
+    pub(crate) fn trim(&mut self, gone: &mut GivenUp) -> u64 {
         if self.planned {
             return 0;
         }
         let held = self.held();
-        self.ops = Vec::new();
-        self.touched = Vec::new();
-        self.touched_set = BitSet::default();
-        self.records = Vec::new();
-        self.moved.entities = Vec::new();
-        self.list = Vec::new();
-        self.spans = Vec::new();
-        self.terms = Vec::new();
-        self.cascade = Vec::new();
-        self.spared = Vec::new();
-        self.occupied_links = Vec::new();
-        self.occupied_keyed = Vec::new();
-        self.doomed = BitSet::default();
-        self.given = BitSet::default();
-        self.from_columns = Vec::new();
-        self.to_columns = Vec::new();
-        self.asking = Vec::new();
-        self.companions = Vec::new();
-        self.adding = Vec::new();
-        self.filled.keys = Vec::new();
-        self.applied = Vec::new();
+        gone.empty(&mut self.ops);
+        gone.empty(&mut self.touched);
+        gone.empty_set(&mut self.touched_set);
+        gone.empty(&mut self.records);
+        gone.empty(&mut self.moved.entities);
+        gone.empty(&mut self.list);
+        gone.empty(&mut self.spans);
+        gone.empty(&mut self.terms);
+        gone.empty(&mut self.cascade);
+        gone.empty(&mut self.spared);
+        gone.empty(&mut self.occupied_links);
+        gone.empty(&mut self.occupied_keyed);
+        gone.empty_set(&mut self.doomed);
+        gone.empty_set(&mut self.given);
+        gone.empty(&mut self.from_columns);
+        gone.empty(&mut self.to_columns);
+        gone.empty(&mut self.asking);
+        gone.empty(&mut self.companions);
+        gone.empty(&mut self.adding);
+        gone.empty(&mut self.filled.keys);
+        gone.empty(&mut self.applied);
         held
     }
 }
@@ -4001,7 +4002,7 @@ mod tests {
         create_one(&mut world, writer)?;
         assert_eq!(world.write_queued_now()?.created, 1);
         assert_eq!(room(&world, writer)?, made);
-        world.cells.deferred.trim();
+        world.cells.deferred.trim(&mut GivenUp::default());
         let trimmed = room(&world, writer)?;
         assert!(trimmed.0 >= 2, "{trimmed:?}");
         Ok(())
@@ -4133,7 +4134,7 @@ mod tests {
         }
         world.rekey(&TypeRegistry::new().freeze()?)?;
         assert_eq!(room(&world, writer)?, first);
-        world.cells.deferred.trim();
+        world.cells.deferred.trim(&mut GivenUp::default());
         let trimmed = room(&world, writer)?;
         assert!(trimmed.0 < first.0 && trimmed.1 < first.1, "{trimmed:?}");
         Ok(())
@@ -4212,11 +4213,11 @@ mod tests {
         );
         // A plan waiting for its end keeps its room.
         state.planned = true;
-        assert_eq!(state.trim(), 0);
+        assert_eq!(state.trim(&mut GivenUp::default()), 0);
         assert!(state.list.capacity() >= N);
         state.planned = false;
         // All of it goes back, and is counted.
-        assert_eq!(state.trim(), held);
+        assert_eq!(state.trim(&mut GivenUp::default()), held);
         assert_eq!(state.held(), 0);
     }
 }

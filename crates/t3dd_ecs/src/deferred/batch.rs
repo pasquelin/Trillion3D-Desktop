@@ -35,6 +35,7 @@ use crate::entity::table::Location;
 use crate::entity::world::{
     STORAGE_ACCOUNT, World, WorldCells, WorldTally, arrive_adding, link_records, stage_companion,
 };
+use crate::given_up::GivenUp;
 use crate::held::room_of;
 use crate::identity::StableIdentity;
 use crate::registry::archetype::EMPTY_ARCHETYPE;
@@ -162,10 +163,12 @@ impl Section {
         Ok(())
     }
 
-    /// Gives back the columns of its stash; the bytes their room held.
-    fn trim_stash(&mut self) -> u64 {
+    /// Gives up the columns of its stash; the bytes their room held.
+    fn trim_stash(&mut self, gone: &mut GivenUp) -> u64 {
         let given = stash_bytes(&self.stash);
-        self.stash = Vec::new();
+        if given > 0 {
+            gone.add(core::mem::take(&mut self.stash));
+        }
         given
     }
 
@@ -526,12 +529,15 @@ impl CreationBatch {
     /// the engine could reach: no command trims it alone. Its owner calls this from the step
     /// `trim` of its module, or from the `ResourceDecl::trim` of the resource that holds it;
     /// `memory.trim` and a trim set off by the pressure of memory then reach it.
-    pub fn trim(&mut self, scope: TrimScope, report: &mut TrimReport) {
+    ///
+    /// The room leaves in `gone`, never freed here: the hook of a resource passes on the one it
+    /// is given, and the steps of the track do not wait for it.
+    pub fn trim(&mut self, scope: TrimScope, report: &mut TrimReport, gone: &mut GivenUp) {
         if !scope.covers_buffers() {
             return;
         }
         let mut given = self.sections.iter_mut().fold(0_u64, |bytes, section| {
-            bytes.saturating_add(section.trim_stash())
+            bytes.saturating_add(section.trim_stash(gone))
         });
         given = self
             .spare
@@ -541,7 +547,9 @@ impl CreationBatch {
                 bytes.saturating_add(section.room_bytes())
             })
             .saturating_add(u64::try_from(room_of(&self.spare)).unwrap_or(u64::MAX));
-        self.spare = Vec::new();
+        if self.spare.capacity() > 0 {
+            gone.add(core::mem::take(&mut self.spare));
+        }
         self.spare_count = 0;
         report.record(STORAGE_ACCOUNT, given);
     }
@@ -1859,7 +1867,7 @@ mod tests {
         assert!(kept > 0);
         let trim = |batch: &mut super::CreationBatch, scope| {
             let mut report = t3dd_alloc::TrimReport::new();
-            batch.trim(scope, &mut report);
+            batch.trim(scope, &mut report, &mut crate::GivenUp::default());
             report.total_bytes()
         };
         // A scope that does not cover the buffers gives nothing back.

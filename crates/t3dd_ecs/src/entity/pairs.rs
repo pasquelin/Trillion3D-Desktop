@@ -15,6 +15,7 @@ use t3dd_reflect::{Reflect, Reflected};
 
 use crate::entity::EntityHandle;
 use crate::entity::pages::{PageTable, entry_of_rank, rank_of_entry};
+use crate::given_up::GivenUp;
 use crate::registry::decl::{BundleValue, OnTargetDestroyed, RelationTargets};
 use crate::registry::detached::value_from_source;
 use crate::registry::error::EcsError;
@@ -88,7 +89,7 @@ pub(crate) trait PairColumn: Any + Send + Sync {
     /// The count of pairs.
     fn len(&self) -> usize;
     /// Gives back the empty index pages and the spare room; returns the bytes given back.
-    fn trim(&mut self) -> u64;
+    fn trim(&mut self, gone: &mut GivenUp) -> u64;
     /// The bytes the store holds.
     fn bytes(&self) -> u64;
 }
@@ -479,18 +480,18 @@ impl<T: Reflected> PairColumn for PairStore<T> {
         self.pairs.len()
     }
 
-    fn trim(&mut self) -> u64 {
+    fn trim(&mut self, gone: &mut GivenUp) -> u64 {
         let spare_pairs =
             crate::held::bytes_of(self.pairs.capacity() - self.pairs.len(), size_of::<Pair>());
         let spare_payloads = crate::held::bytes_of(
             self.payloads.capacity() - self.payloads.len(),
             size_of::<T>(),
         );
-        self.pairs.shrink_to_fit();
-        self.payloads.shrink_to_fit();
+        gone.shrink(&mut self.pairs, 0);
+        gone.shrink(&mut self.payloads, 0);
         self.sources
-            .trim()
-            .saturating_add(self.targets.trim())
+            .trim(gone)
+            .saturating_add(self.targets.trim(gone))
             .saturating_add(spare_pairs)
             .saturating_add(spare_payloads)
     }
@@ -549,7 +550,7 @@ mod tests {
             store.unlink_source(source, &mut |_| {});
         }
         assert_eq!(store.len(), 0);
-        store.trim();
+        store.trim(&mut GivenUp::default());
         assert_eq!(store.bytes(), 0);
         Ok(())
     }

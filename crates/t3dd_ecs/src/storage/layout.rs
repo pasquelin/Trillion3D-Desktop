@@ -11,8 +11,12 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use t3dd_alloc::MemoryAccount;
 
 use crate::entity::EntityHandle;
+use crate::given_up::{Counted, GivenUp};
 use crate::registry::error::EcsError;
 use crate::storage::{Row, RowMove, RowPlace, as_index};
+
+/// The list of entities of a slot a trim gave up, counted in its account until freed.
+pub(super) type EntityList = Counted<Vec<EntityHandle>>;
 
 /// The rows of one group: its chunks, in order, and its count of rows. The rows of a group
 /// are dense: only its last chunk is partial.
@@ -326,8 +330,8 @@ impl ArchetypeLayout {
             .is_some_and(|entities| entities.capacity() > 0)
     }
 
-    /// Gives back the list of entities of the free `slot`; returns the bytes given back.
-    pub(super) fn release_slot(&mut self, slot: u32) -> u64 {
+    /// Gives up the list of entities of the free `slot`, pushed in `lists`; returns its bytes.
+    pub(super) fn release_slot(&mut self, slot: u32, lists: &mut Vec<EntityList>) -> u64 {
         let bytes = self.entities_bytes();
         let Some(entities) = self.entities.get_mut(as_index(slot)) else {
             return 0;
@@ -335,16 +339,18 @@ impl ArchetypeLayout {
         if entities.capacity() == 0 {
             return 0;
         }
-        *entities = Vec::new();
-        self.account.block_given_back(bytes);
+        let list = core::mem::take(entities);
+        lists.push(Counted::new(list, self.account, bytes));
         u64::try_from(bytes).unwrap_or(u64::MAX)
     }
 
     /// Gives back the lists of chunks kept for the groups that emptied; returns the bytes
-    /// given back.
-    pub(super) fn release_spare_lists(&mut self) -> u64 {
+    /// given up.
+    pub(super) fn release_spare_lists(&mut self, gone: &mut GivenUp) -> u64 {
         let bytes = spare_lists_bytes(&self.spare_lists);
-        self.spare_lists = Vec::new();
+        if bytes > 0 {
+            gone.add(core::mem::take(&mut self.spare_lists));
+        }
         bytes
     }
 

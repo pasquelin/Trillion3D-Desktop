@@ -132,7 +132,9 @@ impl World {
     pub fn abandon_step(&mut self);   // leaves an open step without a bilan (Failed run): deferred records and sent commands of the step dropped, lanes keep their capacity; no-op out of a step
     pub fn drain_sent_commands(&mut self, sink: &mut dyn SentCommandSink);       // boundary of step k+1, key order
     pub fn status(&self) -> WorldStatus;
-    pub fn trim(&mut self, scope: TrimScope, report: &mut TrimReport); // service batch, exclusive node of S5: what is not a store (lanes, queues, plan lists, journal, resources by ResourceDecl::trim)
+    pub fn trim_after_store_nodes(&mut self, scope: TrimScope, report: &mut TrimReport, gone: &mut GivenUp); // node S5: frees nothing, the blocks leave in `gone`
+    pub fn take_released(&mut self, gone: &mut GivenUp); // what the nodes of a lot that failed left
+    pub fn trim(&mut self, scope: TrimScope, report: &mut TrimReport); // out of a lot of service, frees what it gives back: what is not a store (lanes, queues, plan lists, journal, resources by ResourceDecl::trim)
     // without a scheduler (tests, tools): the same nodes, one after the other, on this thread
     pub fn run_system_alone(&mut self, system: &SystemDecl) -> Result<RunReport, EcsError>;
     pub fn write_queued_now(&mut self) -> Result<ApplyReport, EcsError>;

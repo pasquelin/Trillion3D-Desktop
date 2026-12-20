@@ -11,6 +11,7 @@ use t3dd_reflect::{Reflect, Reflected};
 
 use crate::entity::EntityHandle;
 use crate::entity::pages::{PageTable, entry_of_rank, rank_of_entry};
+use crate::given_up::GivenUp;
 use crate::registry::decl::BundleValue;
 use crate::registry::detached::{
     DetachedColumn, DetachedVec, stage_from_source, value_from_source,
@@ -53,7 +54,7 @@ pub(crate) trait KeyedColumn: Any + Send + Sync {
     ) -> Result<bool, EcsError>;
     /// Gives back the index pages left empty and the spare room of the dense array; returns
     /// the bytes given back.
-    fn trim(&mut self) -> u64;
+    fn trim(&mut self, gone: &mut GivenUp) -> u64;
     /// The bytes the store holds.
     fn bytes(&self) -> u64;
 }
@@ -174,11 +175,11 @@ impl<T: Reflected> KeyedColumn for KeyedStore<T> {
         self.put(entity, value)
     }
 
-    fn trim(&mut self) -> u64 {
+    fn trim(&mut self, gone: &mut GivenUp) -> u64 {
         let spare = self.dense.capacity() - self.dense.len();
-        self.dense.shrink_to_fit();
+        gone.shrink(&mut self.dense, 0);
         self.index
-            .trim()
+            .trim(gone)
             .saturating_add(crate::held::bytes_of(spare, size_of::<(EntityHandle, T)>()))
     }
 

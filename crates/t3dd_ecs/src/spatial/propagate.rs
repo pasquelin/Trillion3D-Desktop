@@ -67,6 +67,7 @@ use crate::change::marks::{ChunkMarks, WORD_BITS};
 use crate::entity::EntityHandle;
 use crate::entity::table::EntityTable;
 use crate::entity::world::{StorageShare, WorldCells};
+use crate::given_up::GivenUp;
 use crate::query::{AccessMode, SameBits, absent_as_none};
 use crate::registry::ArchetypeId;
 use crate::registry::decl::Component;
@@ -308,15 +309,18 @@ impl StepWork {
     /// Gives back the room past the need, at `World::trim`: the set of the dirty nodes to
     /// `bits` bits, the lists of the plan to the room the keeper last made for the world
     /// (`need`: chunks of entities alone, chunks of nodes, archetypes).
-    pub(crate) fn trim(&mut self, bits: usize, need: (usize, usize, usize)) {
+    pub(crate) fn trim(&mut self, bits: usize, need: (usize, usize, usize), gone: &mut GivenUp) {
         if self.dirty.capacity() > bits {
-            self.dirty = DirtyNodes::with_capacity(bits);
+            gone.add(core::mem::replace(
+                &mut self.dirty,
+                DirtyNodes::with_capacity(bits),
+            ));
         }
         let (alone_chunks, node_chunks, archetypes) = need;
-        self.lone.shrink_to(alone_chunks);
-        self.depth_chunks.shrink_to(node_chunks);
-        self.alone.shrink_to(archetypes);
-        self.nodes.shrink_to(archetypes);
+        gone.shrink(&mut self.lone, alone_chunks);
+        gone.shrink(&mut self.depth_chunks, node_chunks);
+        gone.shrink(&mut self.alone, archetypes);
+        gone.shrink(&mut self.nodes, archetypes);
     }
 }
 

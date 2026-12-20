@@ -9,7 +9,7 @@ use t3dd_base::HasErrorCode;
 use t3dd_base::{MonotonicClock, NanoDuration, Nanos, TickIndex, TrackId};
 use t3dd_collections::InlineVec;
 use t3dd_command::{Registry, WorldAccess, WorldRead};
-use t3dd_ecs::World;
+use t3dd_ecs::{GivenUp, World};
 use t3dd_settings::PublishTarget;
 use t3dd_settings::commands::{PendingCommonReload, PendingReload, SettingsService};
 use t3dd_tasks::{BoundGraph, ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
@@ -453,8 +453,8 @@ impl ExclusiveTask for GroupCheckNode {
 /// journal says how much, the stores' nodes included. The demand of the world stays up: the
 /// conductor lets it down when the lot comes back (`TrackEntry::end_trim`). A lot that gives back
 /// the memory of a peak of publication (`ServiceLoad::after_peak`) trims the free slots and the
-/// reserve of the publication only, never the world. Either way the buffers the slots and the
-/// reserve give up are not freed here, where the steps of the track wait: they leave with the lot
+/// reserve of the publication only, never the world. Either way what the stores, the world, the
+/// slots and the reserve give up is not freed here, where the steps of the track wait: it leaves with the lot
 /// (`ServiceLoad::gone`), for a worker of the background. A lot without a trim
 /// pays one read of its demand and one of that flag. A trim that gave something back adds one to the
 /// progress of the lot.
@@ -476,15 +476,24 @@ impl ExclusiveTask for ServiceTrim {
             service.free_released();
         }
         let after_peak = core::mem::take(&mut lot.service.after_peak);
-        let (stores, world) = if trim_asked(lot) {
-            let stores = lot.world.take_trimmed_by_nodes();
-            (stores, trim_world(&mut lot.world))
-        } else if after_peak {
-            (0, 0)
-        } else {
-            return Ok(ExclusiveOutcome::Continue);
-        };
         let mut gone = GoneLanes::default();
+        let mut given_up = GivenUp::default();
+        let asked = trim_asked(lot);
+        let (stores, world) = if asked {
+            let stores = lot.world.take_trimmed_by_nodes();
+            (stores, trim_world(&mut lot.world, &mut given_up))
+        } else {
+            // What the nodes of a lot that failed before this one left in the stores.
+            lot.world.take_released(&mut given_up);
+            (0, 0)
+        };
+        if !given_up.is_empty() {
+            gone.add_whole(given_up);
+        }
+        if !asked && !after_peak {
+            lot.service.gone = gone.into_task();
+            return Ok(ExclusiveOutcome::Continue);
+        }
         let slots = trim_slots(
             &lot.world,
             &mut lot.service.trim_slots,
@@ -522,10 +531,11 @@ impl ExclusiveTask for ServiceTrim {
 /// are not walked again when the nodes of the trim of the stores ended each of them in this lot
 /// (`World::trim_after_store_nodes`); where they did not (memory that never returns to the
 /// system, a graph of service without them), the world walks the columns itself. Off the steady
-/// state: the report allocates. The bytes given back; none on a failure, said in the journal.
-fn trim_world(world: &mut World) -> u64 {
+/// state: the report allocates. What it gives up is left in `gone`, also on a failure. The bytes
+/// given back; none on a failure, said in the journal.
+fn trim_world(world: &mut World, gone: &mut GivenUp) -> u64 {
     let mut report = TrimReport::new();
-    if let Err(error) = world.trim_after_store_nodes(TrimScope::All, &mut report) {
+    if let Err(error) = world.trim_after_store_nodes(TrimScope::All, &mut report, gone) {
         t3dd_journal::journal!(
             warn,
             crate::CHANNEL,

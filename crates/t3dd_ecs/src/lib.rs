@@ -56,6 +56,7 @@ mod entity;
 pub mod event;
 mod fingerprint;
 mod foundation;
+mod given_up;
 mod held;
 mod identity;
 pub mod query;
@@ -96,6 +97,7 @@ pub use entity::{BundleVisitor, ComponentBundle, EntityHandle, PendingEntity, Re
 pub use event::{Event, EventDecl, EventInbox, EventKey, EventOutbox, EventReaderId};
 pub use fingerprint::{ComponentFilter, FingerprintForm, FingerprintsWritten, IdentityKeys};
 pub use foundation::foundation_systems;
+pub use given_up::GivenUp;
 pub use identity::{
     AssetHandle, AssetId, AssetRef, Authority, CellKey, CellKey64, CellKey128, CellKeyText,
     IDENTITY_MODULE, IDENTITY_TYPES, MachineId, Name, ObjectLink, Predicted, ReplicationGroup,

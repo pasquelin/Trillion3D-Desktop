@@ -34,6 +34,7 @@ use t3dd_alloc::{CacheAligned, MemoryAccount};
 use t3dd_reflect::{Reflect, Reflected};
 
 use crate::entity::EntityHandle;
+use crate::given_up::GivenUp;
 use crate::registry::archetype::ArchetypeGraph;
 use crate::registry::decl::{BundleValue, GroupOf, Tracking};
 use crate::registry::error::{BorrowNow, EcsError};
@@ -244,6 +245,8 @@ pub(crate) struct Stores {
     /// counted for the tests only (docs/design/ecs.md amendment 27 point 22 (e)).
     #[cfg(test)]
     pub(crate) column_holds: AtomicU64,
+    /// Whether a store holds chunks released and not taken yet (`take_released`).
+    released: AtomicBool,
     /// The stores of columns the trims walked, counted for the tests only: one per store a node
     /// of the step `trim` walks (`trim_store`), one per store the trim of the world takes
     /// (`Change::trim`); what proves that no store is walked twice by one trim.
@@ -296,6 +299,7 @@ impl Stores {
             type_version_writes: AtomicU64::new(0),
             #[cfg(test)]
             column_holds: AtomicU64::new(0),
+            released: AtomicBool::new(false),
             #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
             trim_walks: AtomicU64::new(0),
         })
@@ -620,8 +624,27 @@ impl Stores {
                 given_back = given_back.saturating_add(store.release_chunk(archetype, slot));
             }
         }
+        if given_back > 0 {
+            self.released.store(true, Ordering::Relaxed);
+        }
         self.note_ended(self.slot(key)?, keep);
         Ok(given_back)
+    }
+
+    /// Moves into `gone` the chunks released in the stores of columns (`trim_store`, the trim of
+    /// the world) and not taken yet: off the steps, the world held alone. One read when there is
+    /// none. A store borrowed elsewhere keeps its own for the next call.
+    pub(crate) fn take_released(&self, gone: &mut GivenUp) {
+        if !self.released.load(Ordering::Relaxed) {
+            return;
+        }
+        self.released.store(false, Ordering::Relaxed);
+        for cell in self.stores.iter().filter_map(|slot| slot.0.cell.as_ref()) {
+            match cell.try_borrow_mut() {
+                Ok(mut store) => store.take_released(gone),
+                Err(_) => self.released.store(true, Ordering::Relaxed),
+            }
+        }
     }
 
     /// Whether `trim_store(key, keep)` would give anything back: a chunk of the store past the
@@ -1296,7 +1319,7 @@ impl Change<'_> {
         archetypes: &ArchetypeGraph,
         keep_per_column: u32,
         columns: ColumnTrim,
-        limit: &mut u64,
+        (limit, gone): (&mut u64, &mut GivenUp),
     ) -> Result<u64, EcsError> {
         let walk_columns = columns == ColumnTrim::Walk;
         if walk_columns {
@@ -1316,6 +1339,7 @@ impl Change<'_> {
             ..
         } = self;
         let mut given_back = 0_u64;
+        let mut lists = Vec::new();
         for (archetype, described) in archetypes.iter() {
             if *limit == 0 {
                 break;
@@ -1361,15 +1385,21 @@ impl Change<'_> {
                         held_store(held, stores, key)?.release_chunk(archetype, slot),
                     );
                 }
-                released = released.saturating_add(layout.release_slot(slot));
+                released = released.saturating_add(layout.release_slot(slot, &mut lists));
                 *limit = limit.saturating_sub(released);
                 given_back = given_back.saturating_add(released);
             }
             if *limit > 0 {
-                let released = layout.release_spare_lists();
+                let released = layout.release_spare_lists(gone);
                 *limit = limit.saturating_sub(released);
                 given_back = given_back.saturating_add(released);
             }
+        }
+        if !lists.is_empty() {
+            gone.add(lists);
+        }
+        if walk_columns && given_back > 0 {
+            stores.released.store(true, Ordering::Relaxed);
         }
         Ok(given_back)
     }
@@ -2095,7 +2125,12 @@ mod tests {
         let trim = |change: &mut Change<'_>| {
             let mut limit = u64::MAX;
             change
-                .trim(&graph, 0, ColumnTrim::Walk, &mut limit)
+                .trim(
+                    &graph,
+                    0,
+                    ColumnTrim::Walk,
+                    (&mut limit, &mut GivenUp::default()),
+                )
                 .map(drop)
         };
         assert_eq!(counted(&stores, trim)?, 1, "trim");

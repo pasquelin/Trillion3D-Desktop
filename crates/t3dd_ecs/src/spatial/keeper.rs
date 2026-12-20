@@ -47,6 +47,7 @@ use crate::entity::EntityHandle;
 use crate::entity::observer::{AppliedFrom, StructureKind, StructureObserver, StructureRecord};
 use crate::entity::table::Location;
 use crate::entity::world::{World, WorldCells};
+use crate::given_up::GivenUp;
 use crate::registry::archetype::ArchetypeGraph;
 use crate::registry::decl::Component;
 use crate::registry::error::EcsError;
@@ -263,26 +264,26 @@ impl KeeperWork {
 
     /// Gives back the room of the lists of one application: the writes left, and what the
     /// keeper looked at, stay.
-    pub(crate) fn trim(&mut self) {
-        self.asks = Vec::new();
-        self.destroyed = Vec::new();
-        self.fresh = Vec::new();
-        self.touched = Vec::new();
-        self.moving = Vec::new();
-        self.candidates = Vec::new();
-        self.removals = Vec::new();
-        self.closing = Vec::new();
-        self.leaving = Vec::new();
-        self.unlinks = Vec::new();
-        self.groups = Vec::new();
-        self.queue = Vec::new();
-        self.fresh_below = Vec::new();
-        self.run = Vec::new();
-        self.pending = Vec::new();
-        self.spill = Vec::new();
-        self.order = Vec::new();
-        self.writes.shrink_to_fit();
-        self.linked.shrink_to_fit();
+    pub(crate) fn trim(&mut self, gone: &mut GivenUp) {
+        gone.empty(&mut self.asks);
+        gone.empty(&mut self.destroyed);
+        gone.empty(&mut self.fresh);
+        gone.empty(&mut self.touched);
+        gone.empty(&mut self.moving);
+        gone.empty(&mut self.candidates);
+        gone.empty(&mut self.removals);
+        gone.empty(&mut self.closing);
+        gone.empty(&mut self.leaving);
+        gone.empty(&mut self.unlinks);
+        gone.empty(&mut self.groups);
+        gone.empty(&mut self.queue);
+        gone.empty(&mut self.fresh_below);
+        gone.empty(&mut self.run);
+        gone.empty(&mut self.pending);
+        gone.empty(&mut self.spill);
+        gone.empty(&mut self.order);
+        gone.shrink(&mut self.writes, 0);
+        gone.shrink(&mut self.linked, 0);
     }
 
     /// The room of the lists of the plan last made.

@@ -24,6 +24,7 @@
 //! reader of the removals alone (`World::removals_since`) walks them only, never the creations,
 //! the additions or the links. A creation writes nothing more.
 
+use crate::given_up::GivenUp;
 use crate::held::bytes_of;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::collections::VecDeque;
@@ -1197,10 +1198,10 @@ impl StructureLog {
 
     /// Gives back the room of the rings and of the table past what they hold, the room made for
     /// a loader with it; returns the bytes given back. Out of a frame (`World::trim`).
-    pub(crate) fn trim(&mut self) -> u64 {
+    pub(crate) fn trim(&mut self, gone: &mut GivenUp) -> u64 {
         let before = self.room();
-        self.records.shrink_to_fit();
-        self.removals.shrink_to_fit();
+        gone.shrink_queue(&mut self.records);
+        gone.shrink_queue(&mut self.removals);
         // The room of the window stays, and never less than the segments held and those the
         // next step adds before the oldest go: a step opened after a trim allocates nothing,
         // even when the window was narrowed and is still full of the wider one.
@@ -1208,7 +1209,7 @@ impl StructureLog {
             self.segment_room
                 .max(self.segments.len().saturating_add(NEXT_STEP_SEGMENTS)),
         );
-        self.windows.shrink_to_fit();
+        gone.shrink(&mut self.windows, 0);
         self.promised = 0;
         self.promised_removals = 0;
         self.count();
@@ -1706,7 +1707,7 @@ mod tests {
             log.require_window(reader, 0, FEWEST_STEPS, u64::MAX),
             Ok(())
         );
-        log.trim();
+        log.trim(&mut GivenUp::default());
         log.append(u64::from(wide), &[record()], Some(u64::MAX))?;
         let next = u64::from(wide).saturating_add(1);
         let allocations = t3dd_base::test_support::allocations_of!(|| {

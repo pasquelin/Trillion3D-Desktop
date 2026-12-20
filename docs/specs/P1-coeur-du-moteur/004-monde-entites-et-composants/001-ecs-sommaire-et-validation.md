@@ -220,11 +220,14 @@ monde garde de capacité au-delà de son besoin : blocs de réserve au-delà de 
 clé, voies différées, files d'événements, listes du plan et segments du journal au-delà de leur
 plus haut niveau récent ; et **ce qu'un module garde dans le monde** : une ressource peut
 déclarer sa fonction de vidage (`ResourceDecl::trim`), que `World::trim` appelle avec la
-ressource en `&mut` — c'est ainsi qu'un module vide ses caches rangés dans le monde, puisque
+ressource en `&mut` et le `GivenUp` où laisser sa place — c'est ainsi qu'un module vide ses caches rangés dans le monde, puisque
 son propre `trim` ne le voit plus. Sous ce qui reste du budget du lot de service
 (`frame.service.budget_fraction` de `frame.md`, une fraction du pas nominal) : les nœuds des
 magasins en parallèle, puis le nœud exclusif, qui s'arrête au budget ; ce qui reste continue au lot
-de service suivant, magasin par magasin.
+de service suivant, magasin par magasin. **Aucun bloc ne se libère dans le lot** (issue 36), sauf
+la fin d'une liste coupée sur place (A71.13) : les nœuds et
+`World::trim_after_store_nodes` laissent les blocs rendus dans un `GivenUp`, qu'un ouvrier du fond
+libère (`002-boucle-d-image`, A71.13). `World::trim`, hors du lot, libère lui-même avant de rendre la main.
 
 **Sans ordonnanceur** (tests, outils) : `World::run_system_alone` et `World::write_queued_now`
 exécutent les mêmes nœuds l'un après l'autre sur le thread appelant ; par l'invariance (§3.8),

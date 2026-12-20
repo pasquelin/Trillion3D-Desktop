@@ -12,6 +12,7 @@
 //! succeed; otherwise they return `Busy`, a defect of ordering, never a race. Each checks
 //! what it needs before it changes anything, so that it never stops half done.
 
+use crate::given_up::GivenUp;
 use crate::held::{BYTE_BITS, bytes_of};
 use core::any::Any;
 use core::mem;
@@ -2621,8 +2622,13 @@ impl World {
     /// reserve is kept and only what passes the memory budget is given back, never the room
     /// kept between two calls: giving more would return nothing. Each trim that succeeds moves
     /// the count of the trims (`trims`); one that fails does not.
+    ///
+    /// What it gives back is freed here, before it returns: for a caller no step waits for.
     pub fn trim(&mut self, scope: TrimScope, report: &mut TrimReport) -> Result<(), EcsError> {
-        self.trim_columns(scope, ColumnTrim::Walk, report)
+        let mut gone = GivenUp::default();
+        let trimmed = self.trim_columns(scope, ColumnTrim::Walk, report, &mut gone);
+        self.take_released(&mut gone);
+        trimmed
     }
 
     /// The trim of node S5, after the nodes of the step `trim` of the same lot of service: as
@@ -2639,10 +2645,15 @@ impl World {
     /// ended for and the layouts it was ended in. A store whose node did not run, or that a row
     /// moved, a chunk reserved or another `ecs.chunk.spare_per_column` came after, is walked with
     /// the others, whatever the caller did in between.
+    ///
+    /// Nothing is freed here: what the nodes and this trim give up is left in `gone`, also when it
+    /// fails midway, for a worker the steps of the track do not wait for. Only the room of a list
+    /// cut by less than half is cut in place.
     pub fn trim_after_store_nodes(
         &mut self,
         scope: TrimScope,
         report: &mut TrimReport,
+        gone: &mut GivenUp,
     ) -> Result<(), EcsError> {
         let keep = self.rules.chunk_spare_per_column;
         let columns = if self.cells.stores.all_ended(keep) {
@@ -2650,7 +2661,15 @@ impl World {
         } else {
             ColumnTrim::Walk
         };
-        self.trim_columns(scope, columns, report)
+        let trimmed = self.trim_columns(scope, columns, report, gone);
+        self.take_released(gone);
+        trimmed
+    }
+
+    /// Moves into `gone` the chunks the nodes of the step `trim` released and no trim of the world
+    /// took, after a lot that failed between them: one read when there is none.
+    pub fn take_released(&mut self, gone: &mut GivenUp) {
+        self.cells.stores.take_released(gone);
     }
 
     /// The trim of `trim` and `trim_after_store_nodes`, the stores of columns walked or left to
@@ -2660,6 +2679,7 @@ impl World {
         scope: TrimScope,
         columns: ColumnTrim,
         report: &mut TrimReport,
+        gone: &mut GivenUp,
     ) -> Result<(), EcsError> {
         let facts = self.rules.facts;
         self.note_apply_held();
@@ -2680,7 +2700,7 @@ impl World {
                 self.rules.chunk_spare_per_column,
                 columns,
                 self.version,
-                &mut limit,
+                (&mut limit, gone),
             )?);
         }
         // The room kept between two calls goes back only where memory returns: the last
@@ -2696,23 +2716,23 @@ impl World {
             (false, false) => None,
         };
         if let Some(resources_scope) = resources_scope {
-            self.trim_resources(resources_scope, report);
+            self.trim_resources(resources_scope, report, gone);
         }
         if buffers {
-            given_back = given_back.saturating_add(self.trim_buffers()?);
+            given_back = given_back.saturating_add(self.trim_buffers(gone)?);
             // The room the applications keep between two, the lists of the steps of the stores
             // with it, unless a plan waits for its end.
             if !self.apply.planned {
                 let steps = self.cells.apply_steps_bytes.swap(0, Ordering::Relaxed);
                 given_back = given_back.saturating_add(steps);
             }
-            given_back = given_back.saturating_add(self.apply.trim());
-            given_back = given_back.saturating_add(self.cells.deferred.trim());
-            given_back = given_back.saturating_add(self.cells.events.trim());
+            given_back = given_back.saturating_add(self.apply.trim(gone));
+            given_back = given_back.saturating_add(self.cells.deferred.trim(gone));
+            given_back = given_back.saturating_add(self.cells.events.trim(gone));
             // The structure log, unless a reader holds it now: its room goes at the next
             // trim. Counted in its own account.
             if let Ok(mut log) = self.cells.log.try_borrow_mut() {
-                log_given_back = log.trim();
+                log_given_back = log.trim(gone);
             }
         }
         self.note_apply_held();
@@ -2744,37 +2764,35 @@ impl World {
     /// destruction, the rows a creation batch covers, the orders of a fingerprint); returns the
     /// bytes given back. The list of a creation, sized once by the count of types, stays: a
     /// creation never allocates it.
-    fn trim_buffers(&mut self) -> Result<u64, EcsError> {
+    fn trim_buffers(&mut self, gone: &mut GivenUp) -> Result<u64, EcsError> {
         let handle = size_of::<EntityHandle>();
         let mut given_back = bytes_of(self.cascade.capacity(), handle);
         for list in [&mut self.records, &mut self.nested_records] {
-            let room = bytes_of(list.capacity(), size_of::<StructureRecord>());
-            given_back = given_back.saturating_add(room);
-            *list = Vec::new();
+            given_back = given_back.saturating_add(gone.empty(list));
         }
         given_back =
             given_back.saturating_add(bytes_of(self.covered_rows.capacity() / BYTE_BITS, 1));
-        self.cascade = Vec::new();
-        self.covered_rows = BitSet::new();
+        gone.empty(&mut self.cascade);
+        gone.empty_set(&mut self.covered_rows);
         let mut order = self.cells.identity_order.exclusive()?;
         given_back = given_back.saturating_add(bytes_of(
             order.capacity(),
             size_of::<(StableId, EntityHandle)>(),
         ));
-        *order = Vec::new();
+        gone.empty(&mut order);
         let mut links = self.cells.link_order.exclusive()?;
         given_back =
             given_back.saturating_add(bytes_of(links.capacity(), size_of::<(u128, ContentHash)>()));
-        *links = Vec::new();
+        gone.empty(&mut links);
         let mut hashers = self.cells.component_hashers.exclusive()?;
         given_back = given_back.saturating_add(bytes_of(
             hashers.capacity(),
             size_of::<(&str, ContentHasher)>(),
         ));
-        *hashers = Vec::new();
+        gone.empty(&mut hashers);
         let mut slots = self.cells.hasher_slots.exclusive()?;
         given_back = given_back.saturating_add(bytes_of(slots.capacity(), size_of::<u32>()));
-        *slots = Vec::new();
+        gone.empty(&mut slots);
         Ok(given_back)
     }
 
@@ -4951,16 +4969,21 @@ fn trim_stores(
     spare_per_column: u32,
     columns: ColumnTrim,
     version: u64,
-    limit: &mut u64,
+    (limit, gone): (&mut u64, &mut GivenUp),
 ) -> Result<u64, EcsError> {
     let mut change = cells.stores.begin_change(version)?;
     let archetypes = cells.archetypes()?;
-    let mut given_back = change.trim(&archetypes, spare_per_column, columns, limit)?;
+    let mut given_back = change.trim(
+        &archetypes,
+        spare_per_column,
+        columns,
+        (&mut *limit, &mut *gone),
+    )?;
     for keyed in cells.keyed.iter().flatten() {
         if *limit == 0 {
             return Ok(given_back);
         }
-        let released = keyed.exclusive()?.trim();
+        let released = keyed.exclusive()?.trim(gone);
         *limit = limit.saturating_sub(released);
         given_back = given_back.saturating_add(released);
     }
@@ -4968,12 +4991,12 @@ fn trim_stores(
         if *limit == 0 {
             return Ok(given_back);
         }
-        let released = pairs.exclusive()?.trim();
+        let released = pairs.exclusive()?.trim(gone);
         *limit = limit.saturating_sub(released);
         given_back = given_back.saturating_add(released);
     }
     if *limit > 0 {
-        let released = cells.index_mut()?.trim();
+        let released = cells.index_mut()?.trim(gone);
         *limit = limit.saturating_sub(released);
         given_back = given_back.saturating_add(released);
     }
@@ -5822,7 +5845,11 @@ mod tests {
             }
             let before = walks(&world);
             let mut report = t3dd_alloc::TrimReport::new();
-            world.trim_after_store_nodes(t3dd_alloc::TrimScope::Pools, &mut report)?;
+            world.trim_after_store_nodes(
+                t3dd_alloc::TrimScope::Pools,
+                &mut report,
+                &mut crate::GivenUp::default(),
+            )?;
             left += u32::from(walks(&world) == before);
             let mut walked = t3dd_alloc::TrimReport::new();
             twin.trim(t3dd_alloc::TrimScope::Pools, &mut walked)?;

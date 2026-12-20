@@ -68,8 +68,8 @@ impl ChunkMarks {
     }
 
     /// Gives the room of the marks back, with the memory of the chunk.
-    pub(crate) fn release(&mut self) {
-        self.rows = Vec::new();
+    pub(crate) fn release(&mut self) -> Vec<u32> {
+        core::mem::take(&mut self.rows)
     }
 
     /// The version of the last change of any row of the chunk.

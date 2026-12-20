@@ -19,8 +19,8 @@ use t3dd_collections::ContentHash;
 use t3dd_ecs::deferred::{ReduceInOrder, SystemId};
 use t3dd_ecs::test_support::trim_store_walks;
 use t3dd_ecs::{
-    ApplyNodes, ApplyPoint, EcsError, EntityHandle, FingerprintForm, StorageBinding, StorageShare,
-    World, WorldId, WorldSeed, WriterId, apply_nodes, trim_nodes,
+    ApplyNodes, ApplyPoint, EcsError, EntityHandle, FingerprintForm, GivenUp, StorageBinding,
+    StorageShare, World, WorldId, WorldSeed, WriterId, apply_nodes, trim_nodes,
 };
 use t3dd_tasks::{
     BindError, ExclusiveOutcome, FrameTask, GraphSpec, NodeKind, NodeRank, NodeSpec, PlanInput,
@@ -577,7 +577,7 @@ fn trim_after_lot(rules: &t3dd_ecs::EcsRules, raised: bool, lot: LotBefore) -> O
         );
     }
     let mut report = TrimReport::new();
-    world.trim_after_store_nodes(TrimScope::All, &mut report)?;
+    world.trim_after_store_nodes(TrimScope::All, &mut report, &mut GivenUp::default())?;
     let by_world = trim_store_walks(world) - before - by_nodes;
     // Nothing is left past the reserve, columns nor lists: a trim that walks every store
     // gives nothing more.
@@ -607,6 +607,85 @@ fn the_trim_after_the_nodes_walks_no_store_again() -> Outcome {
     assert!(after.by_nodes <= after.nodes);
     assert_eq!(after.by_world, 0, "no store walked twice");
     assert!(after.given > 0, "the lists of the slots emptied");
+    Ok(())
+}
+
+/// The trim of node S5 after the nodes frees nothing on the thread of the lot: what the nodes and
+/// the world give up is freed when `gone` falls, all of it, and a second trim has nothing left.
+/// The same when the world walks the columns itself.
+#[test]
+fn the_trim_after_the_nodes_frees_nothing_itself() -> Outcome {
+    for raised in [true, false] {
+        let mut runner = Runner::start(2)?;
+        let mut world = emptied_world_of(&crate::support::rules(CHUNK_SIZES[0]), true)?;
+        world.set_trim_requested(raised);
+        let types = world.types().clone();
+        let nodes = trim_nodes(world.id(), &types).take_nodes();
+        let slot = install_spec(&runner, GraphSpec::new("test.trim_apart", nodes), &world)?;
+        let back = runner.lot(slot, 10, Box::new(world))?;
+        assert!(matches!(back.outcome, RunOutcome::Done));
+        let mut input = back.input;
+        let world = world_back(&mut *input)?;
+        let by_nodes = world.take_trimmed_by_nodes();
+        assert_eq!(by_nodes > 0, raised);
+        let (mut report, mut gone) = (TrimReport::new(), GivenUp::default());
+        let mut trimmed = Ok(());
+        let lot = allocation_counter::measure(|| {
+            trimmed = world.trim_after_store_nodes(TrimScope::All, &mut report, &mut gone);
+        });
+        trimmed?;
+        let given = i64::try_from(by_nodes.saturating_add(report.total_bytes()))?;
+        // The log of these rows keeps more than half of its block: cut in place, alone.
+        let log = report
+            .given_back()
+            .iter()
+            .find(|(owner, _)| *owner == "ecs.log")
+            .map_or(0, |(_, bytes)| *bytes);
+        let log = i64::try_from(log)?;
+        assert!(
+            lot.bytes_current >= -log,
+            "{} freed in the lot, {log} by the log",
+            lot.bytes_current
+        );
+        let apart = allocation_counter::measure(|| drop(gone)).bytes_current;
+        assert!(
+            apart <= -(given - log),
+            "{apart} freed apart of {given}, {log} by the log"
+        );
+        let mut second = GivenUp::default();
+        world.trim_after_store_nodes(TrimScope::All, &mut TrimReport::new(), &mut second)?;
+        assert!(second.is_empty(), "two trims in a row");
+    }
+    Ok(())
+}
+
+/// The chunks the nodes of a lot that failed after them released wait in the stores: the next lot
+/// takes them without a trim asked, once, and with none waiting it allocates nothing.
+#[test]
+fn the_chunks_of_a_failed_lot_are_taken_by_the_next() -> Outcome {
+    let mut runner = Runner::start(2)?;
+    let mut world = emptied_world_of(&crate::support::rules(CHUNK_SIZES[0]), true)?;
+    world.set_trim_requested(true);
+    let types = world.types().clone();
+    let mut nodes = trim_nodes(world.id(), &types).take_nodes();
+    nodes.push(exclusive_node("test.fail", |_, _| {
+        Err(fault(EcsError::Busy))
+    }));
+    let slot = install_spec(&runner, GraphSpec::new("test.trim_failed", nodes), &world)?;
+    let back = runner.lot(slot, 10, Box::new(world))?;
+    assert!(matches!(back.outcome, RunOutcome::Failed { .. }));
+    let mut input = back.input;
+    let world = world_back(&mut *input)?;
+    world.set_trim_requested(false);
+    let given = i64::try_from(world.take_trimmed_by_nodes())?;
+    assert!(given > 0);
+    let mut gone = GivenUp::default();
+    world.take_released(&mut gone);
+    assert!(allocation_counter::measure(|| drop(gone)).bytes_current <= -given);
+    let mut again = GivenUp::default();
+    let calm = allocation_counter::measure(|| world.take_released(&mut again));
+    assert_eq!(calm.count_total, 0);
+    assert!(again.is_empty());
     Ok(())
 }
 
@@ -672,7 +751,11 @@ fn the_count_of_the_nodes_serves_one_trim() -> Outcome {
     assert!(matches!(back.outcome, RunOutcome::Done));
     let mut input = back.input;
     let world = world_back(&mut *input)?;
-    world.trim_after_store_nodes(TrimScope::All, &mut TrimReport::new())?;
+    world.trim_after_store_nodes(
+        TrimScope::All,
+        &mut TrimReport::new(),
+        &mut GivenUp::default(),
+    )?;
     // Rows made then destroyed again: new chunks emptied past the reserve.
     emptied::empty_after_rows(world, &mut |world, at| {
         world.create_now(&mut crate::support::Bundle {
@@ -681,7 +764,11 @@ fn the_count_of_the_nodes_serves_one_trim() -> Outcome {
         })
     })?;
     let before = trim_store_walks(world);
-    world.trim_after_store_nodes(TrimScope::All, &mut TrimReport::new())?;
+    world.trim_after_store_nodes(
+        TrimScope::All,
+        &mut TrimReport::new(),
+        &mut GivenUp::default(),
+    )?;
     assert!(
         trim_store_walks(world) > before,
         "the world walked the columns"

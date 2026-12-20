@@ -7,6 +7,7 @@
 //! task wrote them: nothing to sort nor to merge (a block written out of the order of its rows
 //! is sorted alone, on its rows).
 
+use crate::given_up::GivenUp;
 use crate::held::held_by;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
@@ -294,19 +295,19 @@ impl LaneLog {
     /// commands, and that of the lists of the queues filled past a place per queue made; the
     /// list of the queues of commands stays. Returns the bytes given back: what it held before
     /// less what it holds after, never what it keeps.
-    fn trim(&mut self) -> u64 {
+    fn trim(&mut self, gone: &mut GivenUp) -> u64 {
         let before = self.held();
-        self.records = Vec::new();
-        self.items = Vec::new();
-        self.paths = Vec::new();
+        gone.empty(&mut self.records);
+        gone.empty(&mut self.items);
+        gone.empty(&mut self.paths);
         for queue in &mut self.commands {
-            queue.trim();
+            queue.trim(gone);
         }
         // The lists of the queues filled keep a place per queue made, as the cells keep the
         // queues made (`DeferredCells::trim`), and never less than their length; the room past
         // it is given back.
-        self.filled_values.shrink_to(self.made_values);
-        self.filled_events.shrink_to(self.made_events);
+        gone.shrink(&mut self.filled_values, self.made_values);
+        gone.shrink(&mut self.filled_events, self.made_events);
         before.saturating_sub(self.held())
     }
 }
@@ -788,7 +789,7 @@ impl DeferredCells {
 
     /// Gives back the room of the lanes of the writers that wait for nothing (`World::trim`,
     /// in the service batch); returns the bytes given back.
-    pub(crate) fn trim(&self) -> u64 {
+    pub(crate) fn trim(&self, gone: &mut GivenUp) -> u64 {
         let Ok(table) = self.writers.try_borrow() else {
             return 0;
         };
@@ -805,25 +806,24 @@ impl DeferredCells {
             }
             for lane in &writer.lanes {
                 if let Ok(mut log) = lane.log.try_borrow_mut() {
-                    given_back = given_back.saturating_add(log.trim());
+                    given_back = given_back.saturating_add(log.trim(gone));
                 }
                 for cell in lane.values.iter() {
                     if let Ok(mut queue) = cell.try_borrow_mut()
                         && let Some(queue) = queue.as_mut()
                     {
-                        given_back = given_back.saturating_add(queue.trim());
+                        given_back = given_back.saturating_add(queue.trim(gone));
                     }
                 }
                 for cell in lane.events.iter() {
                     if let Ok(mut queue) = cell.try_borrow_mut()
                         && let Some(queue) = queue.as_mut()
                     {
-                        given_back = given_back.saturating_add(queue.trim());
+                        given_back = given_back.saturating_add(queue.trim(gone));
                     }
                 }
                 if let Ok(mut pending) = lane.pending.try_borrow_mut() {
-                    given_back = given_back.saturating_add(crate::held::held_by(&pending));
-                    *pending = Vec::new();
+                    given_back = given_back.saturating_add(gone.empty(&mut pending));
                 }
             }
         }
@@ -831,8 +831,7 @@ impl DeferredCells {
             if let Ok(mut ops) = ops.try_borrow_mut()
                 && ops.is_empty()
             {
-                given_back = given_back.saturating_add(held_by(&ops));
-                *ops = Vec::new();
+                given_back = given_back.saturating_add(gone.empty(&mut ops));
             }
         }
         given_back

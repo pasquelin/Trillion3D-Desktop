@@ -19,6 +19,7 @@ use t3dd_collections::{WordOnes, bit_place};
 use t3dd_reflect::{Reflect, Reflected};
 
 use crate::change::marks::{ChunkMarks, WORD_BITS, WORD_ROWS};
+use crate::given_up::{Counted, GivenUp};
 use crate::registry::ArchetypeId;
 use crate::registry::decl::{BundleValue, GroupOf};
 use crate::registry::detached::{
@@ -157,6 +158,9 @@ impl<T> Chunk<T> {
     }
 }
 
+/// The room of a chunk a trim gave up, its rows gone before: counted in its account until freed.
+type ChunkRoom<T> = Counted<(Vec<T>, Vec<u64>, Vec<u32>)>;
+
 /// The cell of one chunk, alone on its cache line: two tasks that borrow two neighbouring
 /// chunks never write the same line.
 pub(super) type ChunkCell<T> = CacheAligned<AtomicRefCell<Chunk<T>>>;
@@ -232,6 +236,8 @@ pub(super) struct DenseStore<T> {
     /// the store is made: a value of the type is then written in place over the one a row
     /// holds (docs/design/ecs.md amendment 80).
     assigns_whole: bool,
+    /// The rooms of the chunks released since `take_released`: never freed by the trim itself.
+    released: Vec<ChunkRoom<T>>,
 }
 
 impl<T: Reflected> DenseStore<T> {
@@ -247,6 +253,7 @@ impl<T: Reflected> DenseStore<T> {
             account,
             staged: None,
             assigns_whole: T::TYPE_DESC.assigns_whole(),
+            released: Vec::new(),
         }
     }
 
@@ -500,9 +507,11 @@ pub(super) trait ErasedColumns: Any + Send + Sync {
     /// Swaps the columns of `a` and `b`: the rows of one archetype become those of the other,
     /// without a copy (a marker added to or removed from a whole archetype).
     fn swap_columns(&mut self, a: ArchetypeId, b: ArchetypeId) -> Result<(), EcsError>;
-    /// Gives back the memory of the chunk `slot` of the column of `archetype` (a free slot);
-    /// returns the bytes given back.
+    /// Gives up the memory of the chunk `slot` of the column of `archetype` (a free slot), kept
+    /// aside until `take_released`; returns the bytes given up.
     fn release_chunk(&mut self, archetype: ArchetypeId, slot: u32) -> u64;
+    /// Moves into `gone` the memory of the chunks released since the last call.
+    fn take_released(&mut self, gone: &mut GivenUp);
     /// Whether the chunk `slot` of the column of `archetype` holds memory (a chunk borrowed
     /// elsewhere is taken to hold some).
     fn holds_chunk(&self, archetype: ArchetypeId, slot: u32) -> bool;
@@ -909,13 +918,23 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         if chunk.held() == 0 {
             return 0;
         }
-        account.block_given_back(chunk.held());
-        let given_back = chunk.bytes();
-        chunk.rows = Vec::new();
-        chunk.meta.switches = Vec::new();
+        let (held, given_back) = (chunk.held(), chunk.bytes());
+        // A free slot holds no row: whatever it held is dropped here, never with its room.
+        chunk.rows.clear();
         chunk.meta.switched_on = 0;
-        chunk.meta.marks.release();
+        let room = (
+            mem::take(&mut chunk.rows),
+            mem::take(&mut chunk.meta.switches),
+            chunk.meta.marks.release(),
+        );
+        self.released.push(Counted::new(room, account, held));
         given_back
+    }
+
+    fn take_released(&mut self, gone: &mut GivenUp) {
+        if !self.released.is_empty() {
+            gone.add(mem::take(&mut self.released));
+        }
     }
 
     fn holds_chunk(&self, archetype: ArchetypeId, slot: u32) -> bool {
@@ -1060,6 +1079,12 @@ mod tests {
         assert_eq!(store.release_chunk(archetype, 2), CHUNK_BYTES);
         assert_eq!(store.release_chunk(archetype, 2), 0);
         assert_eq!(store.release_chunk(archetype, 1), 0);
+        // Counted until it is freed, apart from the store.
+        assert_eq!(account.stats().blocks, 3);
+        let mut gone = GivenUp::default();
+        store.take_released(&mut gone);
+        assert_eq!(account.stats().blocks, 3);
+        drop(gone);
         assert_eq!(account.stats().blocks, 2);
         assert_eq!(account.stats().reserved_bytes, CHUNK_BYTES + table(&store));
         assert_eq!(store.bytes(), CHUNK_BYTES + table(&store));
@@ -1096,6 +1121,7 @@ mod tests {
         assert_eq!(account.stats().blocks, 2);
         assert_eq!(account.stats().reserved_bytes, 64 * 4 + 64 * 4 + table);
         assert_eq!(store.release_chunk(archetype, 0), 64 * 4 + 64 * 4);
+        store.take_released(&mut GivenUp::default());
         assert_eq!(account.stats().blocks, 1);
         assert_eq!(account.stats().reserved_bytes, table);
         drop(store);

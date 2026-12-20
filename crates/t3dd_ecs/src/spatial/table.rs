@@ -32,6 +32,7 @@ use t3dd_alloc::{MemoryAccount, TrimReport, TrimScope};
 
 use crate::entity::EntityHandle;
 use crate::entity::table::Location;
+use crate::given_up::GivenUp;
 use crate::registry::ArchetypeId;
 use crate::resource::{Resource, ResourceDecl};
 use crate::settings::EcsSpatialSettings;
@@ -360,9 +361,14 @@ impl Resource for HierarchyTable {
 
 /// What the table gives back at `World::trim`, in the scope given (docs/design/ecs.md
 /// amendment 29 point 3).
-fn trim_table(value: &mut dyn core::any::Any, scope: TrimScope, report: &mut TrimReport) {
+fn trim_table(
+    value: &mut dyn core::any::Any,
+    scope: TrimScope,
+    report: &mut TrimReport,
+    gone: &mut GivenUp,
+) {
     if let Some(table) = value.downcast_mut::<HierarchyTable>() {
-        let given = table.trim(scope);
+        let given = table.trim(scope, gone);
         if given > 0 {
             report.record(HIERARCHY_ACCOUNT, u64::try_from(given).unwrap_or(u64::MAX));
         }
@@ -1184,20 +1190,20 @@ impl HierarchyTable {
     /// keeper, the set of the dirty nodes past the pages of the order, the parents and the
     /// chunks kept past the deepest depth, the entries past the greatest live number, the lists
     /// of the plan past their need. The bytes given back.
-    pub(crate) fn trim(&mut self, scope: TrimScope) -> usize {
+    pub(crate) fn trim(&mut self, scope: TrimScope, gone: &mut GivenUp) -> usize {
         let before = self.counted.load(Ordering::Relaxed);
         if scope.covers_pools() {
-            self.trim_pages();
+            self.trim_pages(gone);
         }
         if scope.covers_buffers() {
-            self.trim_buffers();
+            self.trim_buffers(gone);
         }
         self.recount();
         before.saturating_sub(self.counted.load(Ordering::Relaxed))
     }
 
     /// The pages of the reserve past `ecs.spatial.spare_pages` given back, their room with them.
-    fn trim_pages(&mut self) {
+    fn trim_pages(&mut self, gone: &mut GivenUp) {
         let keep = usize::try_from(self.rules.spare_pages).unwrap_or(usize::MAX);
         if self.live_nodes == 0 {
             // No slot: every page is empty, in the reserve; `keep` pages that hold their room
@@ -1215,7 +1221,9 @@ impl HierarchyTable {
                     kept = kept.saturating_add(1);
                 }
             }
-            self.pages.truncate(kept);
+            if kept < self.pages.len() {
+                gone.add(self.pages.split_off(kept));
+            }
             for page in &mut self.pages {
                 page.slots.clear();
                 page.previous = NONE;
@@ -1240,24 +1248,24 @@ impl HierarchyTable {
                     if kept < keep {
                         kept = kept.saturating_add(1);
                     } else {
-                        found.slots = Vec::new();
+                        gone.empty(&mut found.slots);
                     }
                 }
             }
         }
-        self.pages.shrink_to_fit();
+        gone.shrink(&mut self.pages, 0);
         self.rooms = self
             .pages
             .iter()
             .filter(|page| page.slots.capacity() > 0)
             .count();
-        self.by_rank.shrink_to_fit();
-        self.spare.shrink_to_fit();
+        gone.shrink(&mut self.by_rank, 0);
+        gone.shrink(&mut self.spare, 0);
     }
 
     /// The room of the lists past their need given back: the entries past the greatest live
     /// number, the lists of the keeper and of the plan, the work of the series.
-    fn trim_buffers(&mut self) {
+    fn trim_buffers(&mut self, gone: &mut GivenUp) {
         // The entries past the greatest live number, and the numbers free among them.
         while self.nodes.last().is_some_and(|entry| entry.page == NONE) {
             self.nodes.pop();
@@ -1265,28 +1273,28 @@ impl HierarchyTable {
         let live = u32::try_from(self.nodes.len()).unwrap_or(NONE);
         let mut free = core::mem::take(&mut self.free_numbers).into_vec();
         free.retain(|Reverse(number)| *number < live);
-        free.shrink_to_fit();
+        gone.shrink(&mut free, 0);
         self.free_numbers = BinaryHeap::from(free);
-        self.nodes.shrink_to_fit();
+        gone.shrink(&mut self.nodes, 0);
         while self.number_of.last() == Some(&NONE) {
             self.number_of.pop();
         }
-        self.number_of.shrink_to_fit();
-        self.depth_counts.shrink_to_fit();
+        gone.shrink(&mut self.number_of, 0);
+        gone.shrink(&mut self.depth_counts, 0);
         let depths = usize::from(self.depth()).saturating_add(1);
         if let Ok(mut frames) = self.frames.try_borrow_mut() {
             frames.clear();
-            frames.shrink_to(depths);
+            gone.shrink(&mut frames, depths);
         }
         if let Ok(mut held) = self.held.0.try_borrow_mut() {
             held.clear();
-            held.shrink_to(depths);
+            gone.shrink(&mut held, depths);
         }
         let bits = self.live_pages().saturating_mul(self.room);
         if let Ok(mut work) = self.work.try_borrow_mut() {
-            work.trim();
+            work.trim(gone);
             if let Ok(mut step) = self.step.try_borrow_mut() {
-                step.trim(bits, work.plan_need());
+                step.trim(bits, work.plan_need(), gone);
             }
         }
     }
