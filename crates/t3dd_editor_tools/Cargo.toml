@@ -11,7 +11,7 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P8"
 couche = 5
-design = "docs/design/editeur-complet.md"
+design = "docs/specs/P8-editeur-complet-export-web-et-ia/000-presentation-du-chantier/001-chantier-editeur.md"
 
 [lints]
 workspace = true

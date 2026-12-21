@@ -1,4 +1,4 @@
-//! The map of the crates, `docs/regles/crates.md`, written from the table
+//! The map of the crates, `docs/regles/16-decoupage-en-crates.md`, written from the table
 //! `tools/crates.tsv` (`dev.crate_map.generate`). Its fixed text is the template
 //! `templates/crate-map.md`, in French like the development documentation: change the
 //! template, never the file it produces.
@@ -193,7 +193,7 @@ pub fn table_rows(text: &str) -> Vec<TableRow<'_>> {
         .collect()
 }
 
-/// The map of the repository at `root`, as `docs/regles/crates.md` holds it.
+/// The map of the repository at `root`, as `docs/regles/16-decoupage-en-crates.md` holds it.
 pub fn generate(root: &Path) -> Result<String, GenerateError> {
     let table = read(root, CRATE_TABLE)?;
     let rows = table_rows(&table);

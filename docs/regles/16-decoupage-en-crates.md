@@ -90,7 +90,8 @@ Ils répondent à D14 (temps de compilation) et à la spec `P1-coeur-du-moteur/0
 | `t3dd_shader` | P2 | `001-shaders-et-pipelines-sommaire-et-validation.md` | The module shader: recipes, inventory, load gate, fallback chain and table of variants; pipelines prepared at load, never waited for. |
 | `t3dd_render_graph` | P2 | `001-render-graph-sommaire-et-validation.md` | Render graph: passes declared once, compiled off the image, recorded only when they change; aliasing, tile fusion, cuts and async by measured policy. |
 | `t3dd_present` | P2 | `011-presentation-sommaire-et-validation.md` | Presentation, frame pacing, FPS limiter and latency markers. |
-| `t3dd_io` | P4 | `io-et-streaming.md` | Native asynchronous I/O backends. |
+| `t3dd_gpu_kernels` | P3 | `001-gpu-sommaire-et-validation.md` | Shared compute kernels: prefix sum, stable radix sort, indirect argument compaction. |
+| `t3dd_io` | P4 | `007-chargement-sommaire-et-validation.md` | Native asynchronous I/O backends. |
 
 ### Couche 3 — Contenu et rendu
 
@@ -98,15 +99,15 @@ Ils répondent à D14 (temps de compilation) et à la spec `P1-coeur-du-moteur/0
 |-------|:---:|--------|------|
 | `t3dd_geometry` | P3 | `001-renderer-sommaire-et-validation.md` | Meshlet building, quantization, level-of-detail chains and offline cluster hierarchy, ours. |
 | `t3dd_renderer` | P3 | `001-renderer-sommaire-et-validation.md` | GPU-driven renderer: GPU scene, two-pass culling, visibility buffer. |
-| `t3dd_material` | P3 | `eclairage.md` | Materials and deferred material shading. |
-| `t3dd_lighting` | P3 | `eclairage.md` | Clustered lighting. |
-| `t3dd_upscale` | P3 | `upscaling.md` | Temporal upscaler and vendor upscaler integrations. |
+| `t3dd_material` | P3 | `016-eclairage-et-matieres-sommaire-et-validation.md` | Materials and deferred material shading. |
+| `t3dd_lighting` | P3 | `016-eclairage-et-matieres-sommaire-et-validation.md` | Clustered lighting. |
+| `t3dd_upscale` | P3 | `007-image-temporelle-sommaire-et-validation.md` | Temporal upscaler and vendor upscaler integrations. |
 | `t3dd_render_levels` | P3 | `004-niveaux-de-rendu-sommaire-et-validation.md` | Render levels: named sets of setting values, device detection and runtime adaptation. |
-| `t3dd_shadows` | P3 | `ombres.md` | Shadow maps for directional, spot and point lights, with caching of unchanged regions. |
-| `t3dd_sky` | P3 | `ciel-et-atmosphere.md` | Sky, atmosphere, fog and clouds. |
-| `t3dd_final_image` | P3 | `image-finale.md` | Transparency, exposure, tone mapping, bloom and final image composition. |
-| `t3dd_asset` | P4 | `assets.md` | Zero-deserialization runtime asset formats and content-addressed handles. |
-| `t3dd_streaming` | P4 | `io-et-streaming.md` | Priority streaming by distance and visibility. |
+| `t3dd_shadows` | P3 | `008-ombres-ciel-et-image-sommaire-et-validation.md` | Shadow maps for directional, spot and point lights, with caching of unchanged regions. |
+| `t3dd_sky` | P3 | `008-ombres-ciel-et-image-sommaire-et-validation.md` | Sky, atmosphere, fog and clouds. |
+| `t3dd_final_image` | P3 | `008-ombres-ciel-et-image-sommaire-et-validation.md` | Transparency, exposure, tone mapping, bloom and final image composition. |
+| `t3dd_asset` | P4 | `008-registre-et-cuisson-sommaire-et-validation.md` | Zero-deserialization runtime asset formats and content-addressed handles. |
+| `t3dd_streaming` | P4 | `007-chargement-sommaire-et-validation.md` | Priority streaming by distance and visibility. |
 | `t3dd_virtual_geometry` | P10 | `010-geometrie-a-detail-infini-sommaire-et-validation.md` | Virtualized geometry: cluster hierarchy, continuous LOD, software rasterization. |
 | `t3dd_virtual_shadows` | P10 | `006-ombres-detaillees-sommaire-et-validation.md` | Virtual shadow maps with cached pages. |
 | `t3dd_gi` | P10 | `004-eclairage-global-sommaire-et-validation.md` | Real-time global illumination and reflections. |
@@ -118,15 +119,15 @@ Ils répondent à D14 (temps de compilation) et à la spec `P1-coeur-du-moteur/0
 |-------|:---:|--------|------|
 | `t3dd_ui` | P3 | `039-interface-en-jeu-sommaire-et-validation.md` | Retained user interface for games and for the editor, stored in the ECS and redrawn only when it changes. |
 | `t3dd_controls` | P3 | `009-editeur-sommaire-et-validation.md` | The controls of the interface, each written once: fields, lists, trees, menus, tabs, their drawing on the processor, their text and icons. |
-| `t3dd_physics` | P5 | `physique.md` | Jolt physics driven by the engine task scheduler. |
+| `t3dd_physics` | P5 | `009-physique-sommaire-et-validation.md` | Jolt physics driven by the engine task scheduler. |
 | `t3dd_world` | P6 | `003-monde-ouvert-sommaire-et-validation.md` | Spatial cells, cell streaming and 64-bit world positions. |
-| `t3dd_animation` | P6 | `animation.md` | Skeletal animation, GPU skinning, blending, state machines, IK, retargeting and ragdoll. |
-| `t3dd_audio` | P6 | `audio.md` | Audio playback, bus mixing, 3D spatialization and streaming on a dedicated low-latency thread. |
-| `t3dd_game` | P7 | `code-de-jeu.md` | Game-facing API: what a game written in Rust links against. |
-| `t3dd_hot_reload` | P7 | `code-de-jeu.md` | Hot reload of Rust game code during development. |
-| `t3dd_wasm_host` | P7 | `code-de-jeu.md` | Sandboxed host for Rust game code compiled to WebAssembly. |
-| `t3dd_net` | P9 | `reseau.md` | Network transport. |
-| `t3dd_replication` | P9 | `reseau.md` | ECS state replication, interest management, prediction and reconciliation. |
+| `t3dd_animation` | P6 | `009-animation-sommaire-et-validation.md` | Skeletal animation, GPU skinning, blending, state machines, IK, retargeting and ragdoll. |
+| `t3dd_audio` | P6 | `010-audio-sommaire-et-validation.md` | Audio playback, bus mixing, 3D spatialization and streaming on a dedicated low-latency thread. |
+| `t3dd_game` | P7 | `006-code-de-jeu-sommaire-et-validation.md` | Game-facing API: what a game written in Rust links against. |
+| `t3dd_hot_reload` | P7 | `006-code-de-jeu-sommaire-et-validation.md` | Hot reload of Rust game code during development. |
+| `t3dd_wasm_host` | P7 | `006-code-de-jeu-sommaire-et-validation.md` | Sandboxed host for Rust game code compiled to WebAssembly. |
+| `t3dd_net` | P9 | `010-reseau-sommaire-et-validation.md` | Network transport. |
+| `t3dd_replication` | P9 | `010-reseau-sommaire-et-validation.md` | ECS state replication, interest management, prediction and reconciliation. |
 
 ### Couche 5 — Applications et outils
 
@@ -141,25 +142,25 @@ Ils répondent à D14 (temps de compilation) et à la spec `P1-coeur-du-moteur/0
 | `t3dd_project_settings` | P1 | `001-core-sommaire-et-validation.md` | The settings project.* of the tools of a game project, each declared once: the build marks, the proof of presence, the creation, the programs of the toolchain and of git; linked by the tool and by the editor, never by a game. |
 | `t3dd_process_transport` | P1 | `001-core-sommaire-et-validation.md` | The transport of a command provider by a child process: its launch, its whole process tree stopped, its end awaited without polling, its event lines read as they come; and the wait without reaping that the tooling shares. |
 | `t3dd_editor` | P3 | `009-editeur-sommaire-et-validation.md` | First editor: panels, windows, settings window, commands; built on t3dd_controls. |
-| `t3dd_import` | P4 | `assets.md` | Source asset import. |
-| `t3dd_cook` | P4 | `assets.md` | Incremental content-addressed cook and hot asset reload. |
-| `t3dd_bundle` | P7 | `application-native.md` | Builds, bundles and signs a native game application. |
-| `t3dd_editor_protocol` | P8 | `mode-play.md` | Protocol between the editor and the game process. |
-| `t3dd_player` | P8 | `mode-play.md` | Game process launched by the editor in Play mode. |
-| `t3dd_editor_tools` | P8 | `editeur-complet.md` | Specialised editing tools built on the first editor: material graph, asset editors, multi-view layouts. |
+| `t3dd_import` | P4 | `008-registre-et-cuisson-sommaire-et-validation.md` | Source asset import. |
+| `t3dd_cook` | P4 | `008-registre-et-cuisson-sommaire-et-validation.md` | Incremental content-addressed cook and hot asset reload. |
+| `t3dd_bundle` | P7 | `025-jeu-livre-sommaire-et-validation.md` | Builds, bundles and signs a native game application. |
+| `t3dd_editor_protocol` | P8 | `001-chantier-editeur.md` | Protocol between the editor and the game process. |
+| `t3dd_player` | P8 | `001-chantier-editeur.md` | Game process launched by the editor in Play mode. |
+| `t3dd_editor_tools` | P8 | `001-chantier-editeur.md` | Specialised editing tools built on the first editor: material graph, asset editors, multi-view layouts. |
 | `t3dd_export_web` | P8 | `003-export-web-sommaire-et-validation.md` | Exports a project to the Trillion3D web runtime. |
 
 Les rôles sont les descriptions des manifestes, en anglais comme le code.
 
 ## Par chantier
 
-80 crates.
+81 crates.
 
 | Chantier | Crates |
 |:---:|--------|
 | P1 | `t3dd_profiling`, `t3dd_base`, `t3dd_math`, `t3dd_alloc`, `t3dd_apple_pressure_signal`, `t3dd_unix_signal_disposition`, `t3dd_collections`, `t3dd_journal`, `t3dd_topology`, `t3dd_user_folders`, `t3dd_tasks`, `t3dd_ecs`, `t3dd_ecs_macros`, `t3dd_reflect`, `t3dd_reflect_macros`, `t3dd_frame`, `t3dd_command`, `t3dd_command_macros`, `t3dd_settings`, `t3dd_settings_macros`, `t3dd_macro_support`, `t3dd_scene`, `t3dd_module`, `t3dd_cli`, `t3dd_mcp`, `t3dd_utcp`, `t3dd_link`, `t3dd_engine`, `t3dd_project`, `t3dd_project_settings`, `t3dd_process_transport` |
 | P2 | `t3dd_platform`, `t3dd_window_buttons_plan`, `t3dd_input`, `t3dd_gpu_words`, `t3dd_gpu`, `t3dd_gpu_metal`, `t3dd_gpu_vulkan`, `t3dd_gpu_d3d12`, `t3dd_metal_bridge`, `t3dd_gpu_module`, `t3dd_shader_package`, `t3dd_shader`, `t3dd_render_graph`, `t3dd_present` |
-| P3 | `t3dd_geometry`, `t3dd_renderer`, `t3dd_material`, `t3dd_lighting`, `t3dd_upscale`, `t3dd_render_levels`, `t3dd_shadows`, `t3dd_sky`, `t3dd_final_image`, `t3dd_ui`, `t3dd_controls`, `t3dd_editor` |
+| P3 | `t3dd_gpu_kernels`, `t3dd_geometry`, `t3dd_renderer`, `t3dd_material`, `t3dd_lighting`, `t3dd_upscale`, `t3dd_render_levels`, `t3dd_shadows`, `t3dd_sky`, `t3dd_final_image`, `t3dd_ui`, `t3dd_controls`, `t3dd_editor` |
 | P4 | `t3dd_io`, `t3dd_asset`, `t3dd_streaming`, `t3dd_import`, `t3dd_cook` |
 | P5 | `t3dd_physics` |
 | P6 | `t3dd_world`, `t3dd_animation`, `t3dd_audio` |

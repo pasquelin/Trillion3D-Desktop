@@ -741,8 +741,7 @@ fn bounds_named_by_constants_are_checked_at_compile_time() -> Result<(), String>
 
 #[test]
 fn a_refusal_names_the_field_and_the_setting_to_raise() -> Result<(), String> {
-    use crate::pattern::tables::PROGRAM_CAPACITY_SETTING;
-    let capacity = PROGRAM_CAPACITY_SETTING.value();
+    use crate::pattern::tables::PATTERN_PROGRAM_CAPACITY_MAX;
     // More instructions than any capacity the build setting admits.
     let input: DeriveInput = parse_quote! {
         #[reflect(name = "demo.code")]
@@ -755,8 +754,8 @@ fn a_refusal_names_the_field_and_the_setting_to_raise() -> Result<(), String> {
     holds(
         &text,
         &format!(
-            "the pattern of the field `text` of `Code` needs more than {capacity} instructions \
-             once its repetitions are unrolled"
+            "the pattern of the field `text` of `Code` needs more than \
+             {PATTERN_PROGRAM_CAPACITY_MAX} instructions once its repetitions are unrolled"
         ),
     )?;
     // The setting it hangs on, by its key, whatever its value; what to write, the setting to

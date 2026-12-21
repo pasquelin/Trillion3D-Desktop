@@ -49,6 +49,9 @@ pub(crate) struct Pass {
     now: Nanos,
     /// Whether `setting.changed` has a subscriber: the events are made only then.
     subscribed: bool,
+    /// Whether `setting.origin.changed` has a subscriber (`follow_origins`): its events are made
+    /// only then. Kept from one pass to the next, until said again.
+    origins_followed: bool,
     /// The number of the version of the pass, once reserved.
     number: Option<u64>,
     /// The contexts born in the pass, with the count of values touched before their birth:
@@ -122,6 +125,24 @@ fn follows_rule(position: Position) -> bool {
     }
 }
 
+/// Whether the value resolved at `at` is the one of an entry posed at `written`: the same source,
+/// aimed at the same place.
+fn wins_at(at: Position, written: Position) -> bool {
+    match (at, written) {
+        (
+            Position::Direct {
+                source, addressed, ..
+            },
+            Position::Direct {
+                source: wanted,
+                addressed: aimed,
+                ..
+            },
+        ) => source == wanted && addressed == aimed,
+        _ => false,
+    }
+}
+
 /// Whether the value listed at `listed` belongs to the context `gone`.
 fn of_gone(listed: &Option<(SettingKey, Ctx)>, gone: Ctx) -> bool {
     matches!(listed, Some((_, ctx)) if *ctx == gone)
@@ -190,6 +211,12 @@ impl SettingsRegistry {
         // Without the service, nobody takes the waits: they go with the batch.
         self.pass.waits.clear();
         version
+    }
+
+    /// Whether `setting.origin.changed` has a subscriber, from the next pass opened on: its events
+    /// are made only then. The service says it at each batch; without it, none is made.
+    pub fn follow_origins(&mut self, followed: bool) {
+        self.pass.origins_followed = followed;
     }
 
     /// Opens the pass of a service batch, at `now`, `subscribed` when `setting.changed` has a
@@ -315,7 +342,7 @@ impl SettingsRegistry {
         }
         // The number of the pass: reserved by its first write, or by `publish`.
         if let Some(number) = self.pass.number {
-            for event in &mut out.events {
+            for event in out.events.iter_mut().chain(out.origin_events.iter_mut()) {
                 event.version = number;
             }
         }
@@ -2641,9 +2668,56 @@ impl SettingsRegistry {
             "a key resolved more than once by one drain"
         );
         let changed = before != Some(after.changes);
+        if !changed {
+            self.say_waits_again(key, ctx, written, invocation);
+        }
         let mut outcome = self.outcome((key, ctx, set), written, changed, after, source);
         outcome.refused = refused;
         Ok(outcome)
+    }
+
+    /// A write that leaves the value of `key` as it was, its entry posed at `written` in `ctx`:
+    /// each value of `key` that still waits for the reload of its target and comes from that
+    /// entry — in `ctx`, or, for a common entry, in each context that follows it — is said
+    /// again (`WaitStep::Changes`), so that what reloads its target tries once more, a reload it
+    /// refused first of all. A reader that keeps the value it reloads for (the port of end) keeps
+    /// a reload under way for the same value; one that keeps none (the graph of steps) builds
+    /// once more, off the frame. A value in force waits for nothing: the write asks nothing. A
+    /// walk of the waits, none at rest; the list of the waits of the pass keeps its room from
+    /// one pass to the next, so a write grows it only past the most waits a pass held.
+    pub(crate) fn say_waits_again(
+        &mut self,
+        key: SettingKey,
+        ctx: Ctx,
+        written: Position,
+        invocation: u64,
+    ) {
+        for at in 0..self.pending.len() {
+            let Some(&Pending {
+                key: held,
+                ctx: of,
+                target,
+                ..
+            }) = self.pending.get(at)
+            else {
+                break;
+            };
+            let from_entry = held == key
+                && (of == ctx || ctx == Ctx::Common)
+                && self
+                    .resolved_at(key, of)
+                    .is_some_and(|resolved| wins_at(resolved.position, written));
+            if from_entry {
+                let place = self.target_of(of);
+                self.pass.waits.push(Wait {
+                    key,
+                    place,
+                    step: WaitStep::Changes,
+                    target,
+                    invocation,
+                });
+            }
+        }
     }
 
     /// The setting `key` of the file of the player of `ctx` (the common one: the file of the
@@ -2693,19 +2767,7 @@ impl SettingsRegistry {
         source: Source,
     ) -> WriteOutcome {
         let decl = self.info(key).map(|info| info.decl);
-        let wins = match (after.position, written) {
-            (
-                Position::Direct {
-                    source, addressed, ..
-                },
-                Position::Direct {
-                    source: wanted,
-                    addressed: aimed,
-                    ..
-                },
-            ) => source == wanted && addressed == aimed,
-            _ => false,
-        };
+        let wins = wins_at(after.position, written);
         let pending = self
             .pending
             .iter()
@@ -3843,6 +3905,22 @@ impl SettingsRegistry {
                     });
                 }
                 self.mark_dependents(key, ctx);
+            } else if moved && self.pass.origins_followed {
+                // The value stayed, where it comes from moved: no `setting.changed` (the copies
+                // and the modules see no value move), the event of the origin alone. It takes the
+                // number of the pass, reserved for it when no version goes out: a follower orders
+                // it after what it read before.
+                self.reserve_number();
+                out.origin_events.push(SettingChanged {
+                    key,
+                    target: self.target_of(ctx),
+                    position: fresh.position,
+                    cause,
+                    version: 0,
+                    invocation,
+                    old: None,
+                    new: None,
+                });
             }
             if value_changed || source_changed {
                 self.mark_profile_change(key, ctx, &previous);

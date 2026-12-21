@@ -19,7 +19,7 @@ A module is a crate that exposes `pub static MODULE`, whose type implements
 | `facts_changed` | at the service point | a fact it reads changed; a family is told by the pattern declared (`platform.a11y.*`), never by the name of a member |
 | `background_done` | at the service point, before `serve` | a work of the background it posted ended (see « Working in the background »); optional |
 | `serve` | at the service point | its service was asked, by one of its threads or one of its commands, or the instant it gave to be served again has passed (`service_due`) |
-| `trim` | at the service point | gives back what it keeps in reserve |
+| `trim` | at the service point | gives back what it keeps in reserve; it frees nothing itself: it puts each block it gives up, whole, in the room it is lent (`gone.add(Box::new(block))`), and a background worker frees it after the lot, so that no step waits for the system to take the memory back; a value whose drop runs code the simulation sees is dropped in `trim`, never put there |
 | `stop` | at the service point | gives back what it took; it never waits |
 
 A module with nothing to do at `declare`, `install`, `trim` or `stop` still writes the step,

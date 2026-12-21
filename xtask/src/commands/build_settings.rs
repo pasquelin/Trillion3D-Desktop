@@ -99,8 +99,9 @@ pub mod commands {
 
     /// The members of the workspace at `root`, and the crates among them that read numeric
     /// build settings, as their declarations say, with the members that compile the file of a
-    /// declaration as one of their own: the paths of `dev.hardcoded.paths` read, on the threads
-    /// of `dev.hardcoded.threads`, with the values of the project.
+    /// declaration as one of their own and those that declare a setting fixed by the build of
+    /// its key: the paths of `dev.hardcoded.paths` read, on the threads of
+    /// `dev.hardcoded.threads`, with the values of the project.
     fn declared(root: &Path) -> Result<(Vec<Package>, Vec<Reader>), CommandError> {
         let resolved = settings::resolve(root, &Session::new())?;
         let read = || -> crate::error::Result<(Vec<Package>, Vec<Reader>)> {
@@ -113,8 +114,10 @@ pub mod commands {
                 &found.build_settings,
                 options.threads,
             )?;
+            let shown =
+                build_settings::shown_settings(&members, &found.build_settings, options.threads)?;
             let readers =
-                build_settings::readers(root, &members, &found.build_settings, &borrowed)?;
+                build_settings::readers(root, &members, &found.build_settings, &borrowed, &shown)?;
             Ok((members, readers))
         };
         read().map_err(|error| command_error(&error, CHECK_FAILED))
@@ -125,8 +128,9 @@ pub mod commands {
     /// Reads the crates that declare a numeric build setting (`build_setting!`) under the
     /// paths of `dev.hardcoded.paths`, and the variable of the build of each, a crate that
     /// compiles the file of a declaration as one of its own (by a `#[path]` on a module or an
-    /// `include!`) reading its variables too; then, crate by crate, runs its tests
-    /// (`cargo test --package`, every feature permitted on this system on, in
+    /// `include!`) reading its variables too, and so does a crate that declares a setting fixed
+    /// by the build (`takes_effect = build(…)`) of the key of one; then, crate by crate, runs
+    /// its tests (`cargo test --package`, every feature permitted on this system on, in
     /// `target/build-settings`) with every one of its variables set to `least`, then to `most`,
     /// which give the least and the most value each setting admits. What the tests say
     /// goes to standard error as it comes. Fails with `dev.build_settings.tests_failed` when

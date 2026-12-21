@@ -19,18 +19,20 @@ use t3dd_command::{
 use crate::address::{Address, TrackName, UserProfileId, split_address};
 use crate::commands::declared::FileSettings;
 use crate::commands::topics::{
-    CONTENT_HEAD_BYTES, EventTarget, FACT_CHANGED, FILE_CHANGED, PENDING_CHANGED, PendingState,
-    SETTING_CHANGED, fact_words, file_words, pending_words, setting_changed_words,
+    CONTENT_HEAD_BYTES, EventTarget, FACT_CHANGED, FILE_CHANGED, ORIGIN_CHANGED, PENDING_CHANGED,
+    PendingState, SETTING_CHANGED, fact_words, file_words, pending_words, setting_changed_words,
 };
 use crate::decl::{ReloadTarget, Source};
 use crate::fact::{FactSet, FactValue};
 use crate::index::SettingKey;
 use crate::registry::publish::{PublishTarget, SettingsVersion, TrackDelta};
 use crate::registry::types::{
-    ClearWhat, Note, ReplyOutcome, SettingTarget, SettingsBatch, SettingsEntry, SettingsReply,
-    VersionOut, WriteStatus,
+    ClearWhat, Note, Position, ReplyOutcome, SettingTarget, SettingsBatch, SettingsEntry,
+    SettingsReply, VersionOut, WriteStatus,
 };
-use crate::registry::{ProfileCompiler, SettingsError, SettingsRegistry, WaitStep, release_into};
+use crate::registry::{
+    Ctx, ProfileCompiler, SettingsError, SettingsRegistry, WaitStep, release_into,
+};
 use crate::source::{FileLayer, FileOrigin, PreparedSource, SourceSnapshot};
 use crate::value::SettingValue;
 
@@ -175,17 +177,19 @@ pub struct UserSave {
 #[derive(Clone, Copy, Default)]
 struct Listened {
     changed: Option<TopicId>,
+    origin: Option<TopicId>,
     pending: Option<TopicId>,
     file: Option<TopicId>,
     fact: Option<TopicId>,
 }
 
 impl Listened {
-    /// The four topics of the domain in `commands`, by their names: found once, at the first
+    /// The five topics of the domain in `commands`, by their names: found once, at the first
     /// service batch, since their identities never change after the freeze.
     fn of(commands: &Registry) -> Self {
         Self {
             changed: commands.topic(SETTING_CHANGED.name),
+            origin: commands.topic(ORIGIN_CHANGED.name),
             pending: commands.topic(PENDING_CHANGED.name),
             file: commands.topic(FILE_CHANGED.name),
             fact: commands.topic(FACT_CHANGED.name),
@@ -279,7 +283,7 @@ impl SettingsService {
 
     /// The start of a service batch, at `now`: which topics of the domain have a subscriber.
     /// Their identities are found once, at the first batch, by name; then only their counts of
-    /// subscribers are read, by identity (`Registry::subscribers`), four reads and no name
+    /// subscribers are read, by identity (`Registry::subscribers`), five reads and no name
     /// compared.
     pub fn begin_lot(&mut self, now: Nanos, commands: &Registry) {
         self.now = now;
@@ -289,6 +293,7 @@ impl SettingsService {
         let heard = |topic: Option<TopicId>| topic.filter(|topic| commands.subscribers(*topic) > 0);
         self.listened = Listened {
             changed: heard(topics.changed),
+            origin: heard(topics.origin),
             pending: heard(topics.pending),
             file: heard(topics.file),
             fact: heard(topics.fact),
@@ -467,22 +472,31 @@ impl SettingsService {
         };
         self.take_posed();
         self.take_waits();
-        if was_open && let Some(topic) = self.listened.changed {
-            for event in &self.out.events {
-                let word = place_word(&mut self.last_place, event.target);
-                let track = match event.target {
-                    Some(PublishTarget::Track(track)) => track,
-                    _ => TrackId::MAIN,
+        if was_open {
+            let listened = [
+                (self.listened.changed, &self.out.events),
+                (self.listened.origin, &self.out.origin_events),
+            ];
+            for (topic, events) in listened {
+                let Some(topic) = topic else {
+                    continue;
                 };
-                // The step 0: the step the version takes effect at is known only at node 1 of
-                // the track.
-                commands.emit(
-                    topic,
-                    track,
-                    TickIndex(0),
-                    invocation_of(event.invocation),
-                    setting_changed_words(event, word),
-                );
+                for event in events {
+                    let word = place_word(&mut self.last_place, event.target);
+                    let track = match event.target {
+                        Some(PublishTarget::Track(track)) => track,
+                        _ => TrackId::MAIN,
+                    };
+                    // The step 0: the step the version takes effect at is known only at node 1
+                    // of the track.
+                    commands.emit(
+                        topic,
+                        track,
+                        TickIndex(0),
+                        invocation_of(event.invocation),
+                        setting_changed_words(event, word),
+                    );
+                }
             }
         }
         for (topic, words, call) in self.events.drain(..) {
@@ -964,6 +978,7 @@ impl SettingsService {
         self.open = true;
         self.events.clear();
         let subscribed = self.listened.changed.is_some();
+        self.registry.follow_origins(self.listened.origin.is_some());
         self.registry.open_pass(self.now, subscribed, &mut self.out);
         // The buffers the worlds applied since come back, their capacity reused.
         self.registry.recycle(&mut self.batch, &mut self.out);
@@ -988,6 +1003,24 @@ impl SettingsService {
     fn drop_posed(&mut self) {
         self.registry.take_users_posed(&mut self.posed);
         self.posed.clear();
+    }
+
+    /// A call `call` wrote the common entry of `key` in the file of the author of `source`
+    /// (`setting.project.set`): when the value it resolves to still waits for the reload of its
+    /// target, its wait is said again for `pending_common_reloads` (and `pending_reloads` for
+    /// each world that follows it), so that what reloads the target tries once more, a reload
+    /// it refused first of all. A file written the same is not swapped, so its write alone asks
+    /// it; a value the swap changed was said already, the same, and a value in force asks
+    /// nothing. The wait is said with the others, by the close of the next pass
+    /// (`close_pass`, at node S2), even when no pass is open now. A walk of the waits; the list of
+    /// the waits of the pass keeps its room from one pass to the next.
+    pub fn say_waits_again(&mut self, call: InvocationId, key: SettingKey, source: Source) {
+        self.registry.say_waits_again(
+            key,
+            Ctx::Common,
+            Position::direct(source, false),
+            invocation_word(call),
+        );
     }
 
     /// The values that began to wait, changed while they wait, or ended to wait: each followed
@@ -1412,6 +1445,59 @@ mod tests {
         // A lot without a write of it says nothing of it.
         series(&mut service, &[("probe.steps@two", 4)]);
         assert!(crate::test_support::reload_waits(&service, RING).is_empty());
+    }
+
+    /// The status of the last write `service` answered.
+    fn last_status(service: &SettingsService) -> Option<crate::WriteStatus> {
+        service
+            .replies()
+            .iter()
+            .rev()
+            .find_map(|reply| match &reply.outcome {
+                crate::ReplyOutcome::Written(Ok(written)) => Some(written.status),
+                _ => None,
+            })
+    }
+
+    /// A value that waits, written again the same in a later lot: the value stays, and the lot
+    /// says its wait again, so that what reloads its target tries once more (a reload refused
+    /// first). The common entry of a setting per world is said again with each world that follows
+    /// it. A value in force written again the same says nothing: nothing waits. Faults caught: a
+    /// reload refused that no write can try again; a value in force that asks its reload again.
+    #[test]
+    fn a_value_that_waits_written_again_the_same_is_said_again() {
+        let mut service = probe_service();
+        let shape = crate::ReloadTarget::Resource("probe_shape");
+        series(&mut service, &[("probe.ring@one", 5), ("probe.shape", 9)]);
+        series(&mut service, &[("probe.ring@one", 5), ("probe.shape", 9)]);
+        assert_eq!(last_status(&service), Some(crate::WriteStatus::Unchanged));
+        assert_eq!(
+            crate::test_support::reload_waits(&service, RING),
+            [(ONE, Some(5))],
+            "the value of a world that waits is said again"
+        );
+        assert_eq!(
+            common_waits(&service, shape),
+            [("probe.shape", Some(9))],
+            "the common value that waits is said again"
+        );
+        // The common entry of a setting per world: each world that follows it says its wait.
+        series(&mut service, &[("probe.ring", 7)]);
+        series(&mut service, &[("probe.ring", 7)]);
+        assert_eq!(common_waits(&service, RING), [("probe.ring", Some(7))]);
+        assert_eq!(
+            crate::test_support::reload_waits(&service, RING),
+            [(TWO, Some(7))],
+            "the world with an entry of its own does not follow the common entry"
+        );
+        // Back to the value in force, then written again the same: nothing waits, nothing said.
+        series(&mut service, &[("probe.shape", 4)]);
+        series(&mut service, &[("probe.shape", 4)]);
+        assert_eq!(last_status(&service), Some(crate::WriteStatus::Unchanged));
+        assert!(
+            common_waits(&service, shape).is_empty(),
+            "a value in force written again asks nothing"
+        );
     }
 
     #[test]

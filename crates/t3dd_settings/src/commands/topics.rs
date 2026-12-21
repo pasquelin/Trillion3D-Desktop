@@ -26,6 +26,17 @@ pub static SETTING_CHANGED: TopicDecl = TopicDecl::of_words(
     "A setting changed its effective value: its key, source, cause and version.",
 );
 
+/// A setting kept its effective value and changed where it comes from (a value written equal to
+/// the default, a source cleared that held the default's value, `auto` over a rule that gives the
+/// same value): the words of `setting.changed` (key, source, cause, version, target, call:
+/// `invocation`), without a former nor a new value. `SettingChangedEvent::from_words` reads them
+/// back. What a window that shows the origin of a value follows besides `setting.changed`, which
+/// a move of the origin alone never emits.
+pub static ORIGIN_CHANGED: TopicDecl = TopicDecl::of_words(
+    "setting.origin.changed",
+    "A setting kept its value, changed its origin: its key, source, cause, version, target and call.",
+);
+
 /// A value began or ended to wait for the reload of its target: `{name, target, state}`, the
 /// target being the context that waits, and the moment it waits for.
 /// `PendingChangedEvent::from_words` reads its words back.
@@ -49,6 +60,7 @@ pub static FACT_CHANGED: TopicDecl = TopicDecl::of_words(
 /// The topics of the domain, in the order the set of commands lists them.
 pub static TOPICS: &[&TopicDecl] = &[
     &SETTING_CHANGED,
+    &ORIGIN_CHANGED,
     &PENDING_CHANGED,
     &FILE_CHANGED,
     &FACT_CHANGED,

@@ -1796,6 +1796,9 @@ fn write_decl(command: &Command, entry: TokenStream, shim_fields: TokenStream) -
     if let Some(field) = &attrs.switches_module {
         fields.extend(quote!(switches_module: ::core::option::Option::Some(#field),));
     }
+    if let Some(tracks) = &attrs.lends_tracks {
+        fields.extend(quote!(lends_tracks: &[#(#tracks),*],));
+    }
     let ending = attrs.ending.as_ref().map(|ending| {
         let EndingAttr {
             done,
@@ -1991,6 +1994,17 @@ fn command_checks(command: &Command) -> TokenStream {
             &format!(
                 "the command `{name}` switches the module its argument `{}` names: its arguments \
                  have no such field",
+                field.value()
+            ),
+        ));
+    }
+    for field in attrs.lends_tracks.iter().flatten() {
+        checks.extend(check_at(
+            field.span(),
+            &quote!(#r::has_field(#args_desc, #field)),
+            &format!(
+                "the command `{name}` needs the world of the track its argument `{}` names: its \
+                 arguments have no such field",
                 field.value()
             ),
         ));

@@ -36,6 +36,7 @@ use super::reads::{BoundaryReadsNode, ReadsKeys};
 use super::state::{BoundaryCommands, BoundarySettingsReader};
 use super::variant::{SideNodes, StepVariant};
 use crate::clock::SimClock;
+use crate::commands::StepSystems;
 use crate::conductor::OutputBoard;
 use crate::conductor::TrackHook;
 use crate::family::{Families, FamilyNode, FamilyNodes, FamilyReads, FamilySteps, unknown_family};
@@ -1329,7 +1330,7 @@ impl CompiledStep {
     /// it on a binding of its storage (`World::storage_binding`), which is given back once
     /// bound; the clock of the step is placed in a world that declares it, and, once bound, the
     /// commands the graph plays (`BoundaryCommands`), where the boundary of the track opens its
-    /// table. Out of a step.
+    /// table, and its systems (`StepSystems`), which `system.*` reads. Out of a step.
     ///
     /// # Errors
     ///
@@ -1373,6 +1374,7 @@ impl CompiledStep {
         match graph.bind(&mut binding) {
             Ok(bound) => {
                 place_commands(world, commands);
+                StepSystems::place(world, STEP_GRAPH, systems);
                 Ok(bound)
             }
             Err(refused) => Err(Box::new(StepBindRefused {

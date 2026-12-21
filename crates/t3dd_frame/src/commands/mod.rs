@@ -4,7 +4,8 @@
 //! per track, per output stage and for itself, read without a lock; the host publishes the
 //! reading end (`StatusReader`) with the registry of the commands, and the commands
 //! `frame.status`, `frame.track.list` and `frame.track.describe` read it on the caller's
-//! thread, never in a frame. The set `FRAME_SET` holds them; the host gives it to the registry.
+//! thread, never in a frame. The commands `system.*` read and switch the systems of a track
+//! (`StepSystems`). The set `FRAME_SET` holds them; the host gives it to the registry.
 
 #[cfg(test)]
 mod answers_tests;
@@ -12,6 +13,7 @@ mod board;
 mod consumers;
 mod control;
 mod declared;
+mod systems;
 
 pub(crate) use board::words::{Words, WordsIn, WordsOut, in_words};
 pub use board::{
@@ -47,8 +49,12 @@ pub use declared::{
     IdleCheckResult, IdleWriterEntry, LATE_OVERFLOW, MemberStep, OUTPUT_ACTIVITY_RELEASED,
     OUTPUT_ADDED, OUTPUT_GRAPH_REPLACED, OUTPUT_REMOVED, OutputActivityList, OutputEntry,
     PHASE_MASTER_FALLBACK, PauseResult, RELOAD_OVERRAN, ResumeResult, SET as FRAME_SET,
-    STAGE_FAILED, STATE_PUBLISHED, SourceEntry, StatusArgs, StepArgs, StepResult, TRACK_PAUSED,
-    TRACK_RATE_CHANGED, TRACK_RESUMED, TRACK_SLEPT, TRACK_STEPPED, TRACK_TICKED,
-    TRACK_TIME_DROPPED, TRACK_WOKE, TrackArgs, TrackEntry, TrackList, TrackListEntry, ViewRunEntry,
-    WaitArgs, WaitResult,
+    STAGE_FAILED, STATE_PUBLISHED, SYSTEM_DISABLED, SYSTEM_ENABLED, SourceEntry, StatusArgs,
+    StepArgs, StepResult, TRACK_PAUSED, TRACK_RATE_CHANGED, TRACK_RESUMED, TRACK_SLEPT,
+    TRACK_STEPPED, TRACK_TICKED, TRACK_TIME_DROPPED, TRACK_WOKE, TrackArgs, TrackEntry, TrackList,
+    TrackListEntry, ViewRunEntry, WaitArgs, WaitResult,
+};
+pub use systems::{
+    StepSystems, SwitchRefused, SystemArgs, SystemDescription, SystemList, SystemListArgs,
+    SystemRow, SystemSwitched,
 };

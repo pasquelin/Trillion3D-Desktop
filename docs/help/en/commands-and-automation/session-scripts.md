@@ -52,25 +52,44 @@ A script without a job is written exactly as before: older scripts read and writ
 
 ## When each line plays
 
-- `tick` counts steps from the start of the replay: the step the main track plays next when
-  `script.run` starts.
-- At its recorded steps (the default timing), each line of the main track is dated at its
-  step. A game action (a command of play, such as a move of a player) waits on its track until
-  that step, and applies there.
-- The main track paces a script. A line of another track carries no date: it is given at its
-  step of the main track, and its game action applies at the next step of its own track. When
-  that track runs at another pace than the main track, the replay does not keep the steps
-  recorded between its lines.
-- The replay wakes one step before a line, so that the line reaches its track before its step
-  begins. The pass of the main track that opens a step reaches that step. A pass without a step
-  reaches only the step before it, and nothing before the first step: the replay waits for the
-  pass that opens it. A game action that still comes late follows `command.play.late_policy`:
+- Each track counts its own steps. `tick` counts steps of the track of the line from the start
+  of that track in the replay: the step that track plays next when `script.run` starts. A track
+  not open yet starts at 0, its first step once open.
+- A global command (a setting, a module, the engine) applies on the steps of the main track,
+  whatever track its line names: the main track paces it. A checkpoint is paced by the main
+  track; a line of end by the track of the call it names.
+- At its recorded steps (the default timing), each line is dated at its step on the track that
+  paces it. A game action (a command of play, such as a move of a player) waits on its track
+  until that step, and applies there. A track that runs slower or faster than the main track
+  keeps the steps recorded between its lines.
+- The lines play in the order of the script: a line not due yet holds back the lines after
+  it, whatever their track. A line of a track that is closed is given at once, without a date,
+  and the engine answers it as any call to a closed track. A replay that waits for a step of a
+  track that closes goes on at once. A track opened again at its number starts again at 0.
+- An export (`session.export_script`) covers one track, and counts the steps of that track from
+  its first line. The export of the main track holds the global commands too, counted on the
+  steps of the main track.
+- The replay wakes one step before a line, on the track that paces it, so that the line reaches
+  its track before its step begins. The pass of that track that opens a step reaches that step.
+  A pass without a step reaches only the step before it, and nothing before the first step: the
+  replay waits for the pass that opens it. A game action that still comes late follows `command.play.late_policy`:
   by default it applies at the first step it can, and its answer says by how many steps
   (`late_by` in its stamp).
-- While the main track is paused, its steps do not pass. Give the line that follows a pause
+- The main track waits for its lines. While a replay at its recorded steps runs, the main track
+  does not begin the step of its next line until the replay gave that line, even when the
+  engine runs as fast as it can or the machine is late. Lines of other tracks do not hold their
+  track. The track waits at most `script.hold_max_ms` (5000 ms by default; 0: it never waits);
+  past it, the track goes on and the line comes late. The report says how many lines came after
+  their step had begun (`lines_late`), and `frame.status` counts the waits (`replay_waits`, in
+  `holds`). The first line counts from the first step the main track had not planned yet when
+  the replay started. Nothing is held while the replay waits for a person or for the end of a
+  job. The end of a pause also counts again from the first step the main track had not planned
+  yet, after the steps already planned.
+- While a track is paused, its steps do not pass. Give the line that follows a pause
   (`frame.resume`, `frame.step`) the step of the pause or the step just after it: both play. A line
   with a later step waits until something else resumes the track. A line after a `frame.resume`
-  waits for the answer of that call, then for its own step.
+  waits for the answer of that call, then for its own step. Each track follows this rule on its
+  own steps.
 - A call that the engine holds until its end (`frame.step`, which plays steps of a paused
   track) answers twice: first `pending`, then its end. The line of that call answers with the
   **end**, as the line of a job does.
@@ -84,7 +103,8 @@ A script without a job is written exactly as before: older scripts read and writ
 - The line of a job answers with the **end** of its job, not with its first `pending`
   answer. Its expected result (`expect`) is compared to that end.
 - At a line of end, the replay **waits** until that job has ended: nothing recorded after it
-  runs before it. The lines after it keep their recorded spacing.
+  runs before it. The lines after it keep their recorded spacing, each on its own track: a
+  pause of the replay counts, on each track, the steps that track played during it.
 - If a job ends sooner than it did when it was recorded, the replay does not hold it back;
   the report counts it in `ends_early`.
 - With `"timing":"asap"`, each line waits for the one before to answer, jobs included.

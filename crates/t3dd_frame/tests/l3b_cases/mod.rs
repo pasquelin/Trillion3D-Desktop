@@ -32,6 +32,7 @@ mod run_stop;
 mod service;
 mod service_nodes;
 mod tally;
+mod tracks_limit;
 
 /// The steps a track of nothing plays before it falls asleep, at most: it falls asleep at the
 /// first step that writes nothing, this is only the margin of the tests.

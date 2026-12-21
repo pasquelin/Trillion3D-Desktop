@@ -666,7 +666,8 @@ leaves. When its queue is full, the loop frees it and the journal says so.
 
 The steps of the track wait for its lot of service. That lot only sets the buffers of the publication
 aside: a background worker frees them, so that no step waits for the system to take them back. The
-memory of the stores and of the world, when the trim asks them, goes to that worker too.
+memory of the stores and of the world, when the trim asks them, goes to that worker too, and so
+does the memory the modules give up at their trim (see the modules).
 
 - **The stores of its world.** A graph of service compiled for the world of the track
   (`ServiceTemplate::for_world`, as the graphs of the modules are) holds one node per store of
@@ -815,6 +816,36 @@ gives `frame.unknown_track`.
 Both commands exist in every host that runs modules. They act only when that host also runs
 the frame loop; otherwise they answer `command.unavailable`. A host without modules does not
 have them (`command.unknown_command`).
+
+### Changing the most tracks while running
+
+`frame.tracks.limit` (256 by default, from 1 to 65 535) is the most tracks that may live at
+once. You can change it while the engine runs, with `setting.set` or a project file. The new
+value waits a few lots of service of the main track, then runs:
+
+1. The next lot of service of the main track reads the new value.
+2. When the loop needs room for another count of lots, the lot after reserves it on a worker.
+3. The loop takes the new room and the new limit, and the value is in force at the lot after.
+
+The value is in force only once the loop holds it: `setting.get` shows the value before until
+then. Nothing stops a step or an image meanwhile, and the loop allocates nothing on its own
+thread for it.
+
+A raised limit lets more tracks be born at once, and more births wait for
+`world.track.open`. A lowered limit removes no track: every track that lives plays on, even past
+the new limit, and `world.track.close` can still close it. No track is born until fewer tracks
+live than the limit; until then a birth is refused with `frame.track_limit`. As many births may
+wait as the limit in force: births that already wait stay in the queue. Births asked by calls
+that follow one another are taken in their order; two calls made at the same time from two
+threads have no order between them.
+
+The scheduler can refuse the new room, when its table of ports is full. Then the limit before
+stays in force, and the journal of the channel `frame` says so with a warning
+(`frame.tracks.limit stays at …: the scheduler refused the port of end of … lots`). The new
+value stays waiting and never runs on its own. To try once more, write the value again, the
+same or another, with `setting.project.set`: the new room is asked again. A file of the project
+read again unchanged asks nothing, and a limit already in force, written again, asks nothing
+either.
 
 ## Swapping the game code
 

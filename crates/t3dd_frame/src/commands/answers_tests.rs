@@ -10,7 +10,8 @@
 //! then the step mode asked (spec 343, precision 21), written once more; the
 //! form of the conductor gained the time of its last cycle (`cycle_ns`, amendment 14 point 137
 //! (d)), written once more, then the name of the phase master asked (point 135, amendment 69
-//! point 11), written once more; then the names of stages not kept, written once more, then the
+//! point 11), written once more; then the names of stages not kept, written once more; then the waits
+//! of a track for the line of a replay (`replay_waits`, spec 379), written once more; then the
 //! requests that replace the graph of a stage and the exchanges put off (`008-api-publique.md`
 //! F1.12), written once more; the form of a stage gained its name (point 137 (c)), written once
 //! more, and says since why it may be empty, then the exchanges of its graph (F1.12), written once
@@ -67,6 +68,7 @@ fn the_conductor_is_answered_as_before() -> Result<(), String> {
             slot_blocked: 17,
             pending_blocked: 18,
             service_graphs_refused: 19,
+            replay_waits: 48,
         },
         main_track: Some(20),
         phase_master: Some(21),

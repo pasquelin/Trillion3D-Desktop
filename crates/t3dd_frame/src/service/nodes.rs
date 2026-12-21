@@ -17,13 +17,16 @@ use t3dd_tasks::{BoundGraph, ExclusiveOutcome, ExclusiveTask, RunInput, TaskCont
 use super::birth::{CompiledTrackGraphs, clear_costs, give_birth, give_costs};
 use super::template::ServiceBindRefused;
 use crate::conductor::{
-    ClockReload, LotBudget, MainServiceLoad, ServiceDemand, ServiceDue, ServiceLoad, TrackLot,
+    COMPLETION_PORT, ClockReload, LotBudget, MainServiceLoad, ServiceDemand, ServiceDue,
+    ServiceLoad, TrackLot,
 };
 use crate::history::{FRAME_HISTORY, HistoryWaits};
 use crate::publish::{GoneLanes, KeptLanes, PublishFeed, PublishReserves, TrimBytes};
 use crate::ring::{FrameRing, FrameSlot, JoinRoom};
-use crate::settings::{FrameServiceSettings, read_copy, trim_keep_permille};
-use crate::step::{CLOCK_RELOADS, ClockWaits, StepBindRefused, give_ends, lot_of, play_calls};
+use crate::settings::{FrameServiceSettings, FrameTracksSettings, read_copy, trim_keep_permille};
+use crate::step::{
+    CLOCK_RELOADS, ClockWaits, StepBindRefused, Waiting, give_ends, lot_of, play_calls,
+};
 use crate::track::GROUP_TRACKS;
 
 /// Node S1, the intake of the settings service: the lot begins and its budget is read, the
@@ -193,6 +196,7 @@ impl ExclusiveTask for SettingsPublication {
             counts,
             clock_waits,
             history_waits,
+            limit_wait,
             removed,
             ..
         } = load;
@@ -266,6 +270,7 @@ impl ExclusiveTask for SettingsPublication {
         say_notes(service);
         take_clock_waits(service, clock_waits);
         take_history_waits(service, history_waits);
+        take_limit_wait(service, limit_wait);
         // A read of its own: the pass, the births and the closing of the pass took a time the
         // read of the budget cannot see.
         let ended = self.clock.now();
@@ -349,6 +354,24 @@ fn take_history_waits(service: &SettingsService, waits: &mut HistoryWaits) {
     for PendingCommonReload { key, value } in service.pending_common_reloads(FRAME_HISTORY) {
         if let Some(location) = index.location(*key) {
             waits.tell(location, value.as_ref());
+        }
+    }
+}
+
+/// The wait of `frame.tracks.limit` for the reload of the port of end that began, changed or
+/// ended in the series, into `wait` for the conductor: one read of an empty list when none
+/// moved.
+fn take_limit_wait(service: &SettingsService, wait: &mut Waiting<u16>) {
+    let index = service.registry().decl_index();
+    let limit = FrameTracksSettings::LIMIT;
+    for PendingCommonReload { key, value } in service.pending_common_reloads(COMPLETION_PORT) {
+        if index
+            .location(*key)
+            .is_some_and(|(set, field)| core::ptr::eq(set, limit.set) && field == limit.field)
+        {
+            wait.tell(value.as_ref(), |value| {
+                <u16 as t3dd_settings::SettingType>::from_value(value).ok()
+            });
         }
     }
 }
@@ -690,6 +713,13 @@ impl ExclusiveTask for ServiceEnd {
         }
         if let Some(load) = served.main.as_deref_mut()
             && load.image_rings.reserve()
+        {
+            served.progress = served.progress.saturating_add(1);
+        }
+        // The port of end reserved for a new `frame.tracks.limit`, off the steps; the one the
+        // conductor let go, and a port replaced whose lots all came back, dropped here.
+        if let Some(load) = served.main.as_deref_mut()
+            && load.port_order.reserve()
         {
             served.progress = served.progress.saturating_add(1);
         }

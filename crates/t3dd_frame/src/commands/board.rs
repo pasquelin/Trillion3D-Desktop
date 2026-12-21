@@ -673,6 +673,9 @@ in_words! {
         pub pending_blocked: u64,
         /// The graphs of service the scheduler refused to install.
         pub service_graphs_refused: u64,
+        /// The times a track reached the step a replay of `script.run` holds it at, and waited
+        /// there for the line of that step (`script.hold_max_ms` at most).
+        pub replay_waits: u64,
     }
 }
 
@@ -1116,6 +1119,12 @@ impl StatusReader {
             .get(usize::from(track.to_raw()))
             .and_then(newest)
             .filter(|record| record.live)
+    }
+
+    /// Whether a track lives at the number `track`, as the last cycle of the conductor wrote it:
+    /// whatever its place, past `frame.tracks.limit` too. Read without a lock, nothing allocated.
+    pub fn lives(&self, track: TrackId) -> bool {
+        self.track(track).is_some()
     }
 
     /// The newest record of the run of every view on every track it was seen on.

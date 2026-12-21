@@ -7,7 +7,7 @@
 use std::io;
 
 use serde::de::{self, Deserialize, Deserializer, IgnoredAny, MapAccess, Visitor};
-use serde::ser::{Serialize, SerializeMap, Serializer};
+use serde::ser::{self, Serialize, SerializeMap, Serializer};
 use t3dd_base::{
     ArgValue, BuildSetting, BuiltDetail, ErrorCode, ErrorMessage, MessageArgs, MessageTemplate,
     NameLookup, TickIndex, TrackId, build_setting,
@@ -1536,7 +1536,30 @@ impl EnvelopeJson<'_> {
                 None => map.serialize_entry(ERROR_KEY, &relayed.error),
             };
         }
-        map.serialize_entry(RESULT_KEY, &envelope.result.as_deref().map(ValueToSerde))?;
+        // The places of a result, as the JSON they hold; none in the plan of a dry run, or in a
+        // result of another type.
+        let places = envelope
+            .command
+            .and_then(|command| {
+                Some((
+                    self.registry.result_places(command)?,
+                    self.registry.decl(command)?,
+                ))
+            })
+            .filter(|(_, decl)| {
+                envelope
+                    .result
+                    .as_deref()
+                    .is_some_and(|result| result.type_desc().same_type(decl.result))
+            })
+            .map(|(places, _)| places);
+        map.serialize_entry(
+            RESULT_KEY,
+            &envelope
+                .result
+                .as_deref()
+                .map(|result| ResultJson { result, places }),
+        )?;
         map.serialize_entry(
             ERROR_KEY,
             &envelope.error.as_ref().map(|error| ErrorJson {
@@ -1649,6 +1672,27 @@ impl Serialize for StampJson<'_> {
     }
 }
 
+/// The result of an envelope: the serializer of the reflection, with each place of a value
+/// whose type the call names written as the JSON it holds, never as a text.
+struct ResultJson<'a> {
+    result: &'a dyn Reflect,
+    places: Option<&'a crate::value::ValueSlots>,
+}
+
+impl Serialize for ResultJson<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Some(places) = self.places else {
+            return ValueToSerde(self.result).serialize(serializer);
+        };
+        // Built as a value first, each number as the text writes it, then written with its
+        // places raw.
+        let tree = ValueToSerde(self.result)
+            .serialize(value_out::ValueOut)
+            .map_err(ser::Error::custom)?;
+        places.placed(&tree).serialize(serializer)
+    }
+}
+
 /// The error of an envelope, its fields read from the engine's error.
 struct ErrorJson<'a> {
     error: &'a CommandError,
@@ -1681,6 +1725,16 @@ impl Serialize for ErrorJson<'_> {
                 if error.field.write_ranks(&mut field).is_err() {
                     field.clear();
                 }
+            }
+            // A value refused inside its place: the path inside it follows that of the place.
+            if let t3dd_base::ErrorMessage::Built(built) = &error.message
+                && let Some((_, BuiltDetail::Text(inside))) = built
+                    .details
+                    .iter()
+                    .find(|(name, _)| *name == crate::value::VALUE_PATH_DETAIL)
+                && inside != "/"
+            {
+                field.push_str(inside);
             }
             map.serialize_entry("field", &field)?;
         }
@@ -1833,7 +1887,10 @@ mod value_out {
         type SerializeTupleStruct = Elements;
         type SerializeTupleVariant = Elements;
         type SerializeMap = Entries;
-        type SerializeStruct = Entries;
+        // A structure is written by the value serializer of `serde_json`: the reflection and
+        // the envelope write maps, and the one structure is the raw JSON of a place
+        // (`serde_json::value::RawValue`), which that serializer reads as the value it holds.
+        type SerializeStruct = <serde_json::value::Serializer as ser::Serializer>::SerializeStruct;
         type SerializeStructVariant = Entries;
 
         as_serde_json! {
@@ -1909,8 +1966,12 @@ mod value_out {
         fn serialize_map(self, len: Option<usize>) -> Result<Entries, Error> {
             Ok(Entries::new(None, len.unwrap_or(0)))
         }
-        fn serialize_struct(self, _name: &'static str, len: usize) -> Result<Entries, Error> {
-            Ok(Entries::new(None, len))
+        fn serialize_struct(
+            self,
+            name: &'static str,
+            len: usize,
+        ) -> Result<Self::SerializeStruct, Error> {
+            serde_json::value::Serializer.serialize_struct(name, len)
         }
         fn serialize_struct_variant(
             self,
@@ -2028,7 +2089,7 @@ mod value_out {
         )*};
     }
 
-    fields!(SerializeStruct, SerializeStructVariant);
+    fields!(SerializeStructVariant);
 }
 
 #[cfg(test)]
