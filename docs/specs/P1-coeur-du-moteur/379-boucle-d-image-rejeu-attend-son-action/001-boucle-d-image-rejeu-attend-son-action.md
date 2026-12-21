@@ -10,4 +10,44 @@
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+Lot `lot/frame-rejeu-attend-son-action`, parti de `lot/commandes-rejeu-date-par-piste` (`b6c79931b`, spec 378, relue, pas encore fusionnée), le 2026-12-21. Relecture complète, conformité et contrôle complet : à faire par l'agent qui conduit.
+
+**Résultat.** Pendant un rejeu de `script.run` au rythme `recorded`, la piste principale n'ouvre plus le pas d'une ligne avant que la ligne soit donnée. La règle est écrite dans la spec des commandes (`007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md`, « La piste principale attend la ligne de son pas »), et côté boucle dans la spec de la boucle d'image (`002-boucle-d-image/005-scene-immobile-et-latence.md`, §3.11, point 379). Aucune promesse n'est retirée.
+
+**Ce qui change dans le code :**
+
+| Point | Où | Ce qu'il fait |
+|-------|----|---------------|
+| La tenue | `crates/t3dd_command/src/scripts.rs`, `record.rs` | le travail tient la piste principale au pas de sa prochaine ligne datée (`ScriptRun::main_hold`), publié après les lignes dues ; plusieurs rejeux : le plus petit pas ; la fin du rejeu retire sa tenue |
+| Le départ du premier tour | `record.rs`, `registry.rs` | tenue au pas 0, puis départ au plus grand du pas suivant et du premier pas non planifié (`Registry::planned_next`) |
+| La coupe d'un lot | `crates/t3dd_frame/src/conductor/cycle.rs`, `step/state.rs` | à chaque lot, une écriture et une lecture atomiques (`Registry::plan_steps`) ; le lot s'arrête avant le pas tenu |
+| L'attente et sa borne | `cycle.rs` | la piste tenue dort jusqu'à `script.hold_max_ms` (5 000 ms) ou un réveil ; passé ce temps, elle continue |
+| Le retour d'un lot coupé court | `cycle.rs` | les pas non joués ne comptent plus comme planifiés (`Registry::planned_up_to`) |
+| Le réglage | `crates/t3dd_command/src/settings.rs`, `crates/t3dd_engine/src/settings/command.rs` | `script.hold_max_ms`, 0 à 3 600 000 ms ; 0 : la piste n'attend jamais |
+| Ce qui se voit | `scripts.rs`, `crates/t3dd_frame/src/commands/board.rs` | `lines_late` au rapport de `script.run` ; `holds.replay_waits` dans `frame.status` |
+| La page d'aide | `docs/help/en/commands-and-automation/session-scripts.md` | la règle, le réglage et les deux comptes |
+
+**Choix faits** (mainteneur absent, écrits dans les deux specs) :
+
+1. Seule la piste principale est tenue, comme la spec 379 le dit. Les lignes d'une autre piste gardent la règle de la spec 378 ; le rapport compte celles qui arrivent en retard.
+2. Rien n'est tenu au rythme `asap`, ni pendant l'attente d'une personne ou d'une fin de travail : le pas des lignes suivantes n'est connu qu'avec la réponse.
+3. Le départ du premier tour est le premier pas qu'aucun lot n'a planifié : un lot déjà parti ne lit pas la tenue.
+4. L'attente a une borne réglable, 5 000 ms par défaut, comme `frame.command.hold_stall_ms` : un travail qui ne tourne plus n'arrête pas la piste sans fin.
+5. Comportement de l'app de référence, lu dans son source : son lecteur de rejeu met en pause les acteurs rejoués quand les données du temps courant manquent, et les relâche à leur arrivée. Elle compte en secondes, sans borne. Ici, la piste s'arrête au pas exact et l'attente a une borne.
+
+**Essais**, chacun vu en échec sans le code :
+
+| Essai | Échec vu sans le code |
+|-------|-----------------------|
+| `a_late_job_holds_the_main_track_at_the_step_of_its_line` | sans tenue : lignes appliquées aux pas 16 et 16 au lieu de 10 et 12 |
+| `the_first_turn_starts_past_the_steps_a_lot_out_planned` | départ au pas suivant : pas 3 et 8 au lieu de 8 et 10 |
+| `the_main_track_holds_at_the_nearest_line_of_its_replays` | chaque rejeu publie sa propre tenue : pas 12 au lieu de 10 |
+| `a_replay_stopped_lets_the_main_track_go` | tenue gardée après l'arrêt : pas 12 au lieu d'aucune |
+| `the_report_counts_the_lines_given_late` | rien compté : 0 au lieu de 2 |
+| `a_replay_as_soon_as_possible_holds_nothing` | pas des lignes lu au rythme `asap` : pas 12 tenu |
+| `a_track_plans_no_step_past_the_hold_of_a_replay` | sans coupe : 20 pas joués au lieu de 5 |
+| `a_track_waits_no_longer_than_script_hold_max_ms` | sans borne : la piste reste tenue ; échéance lue au pas dû : le conducteur tourne à vide |
+| `a_track_held_for_a_replay_allocates_nothing` | sans coupe : la piste n'est pas tenue |
+| `a_lot_cut_short_plans_its_steps_left_no_more` | pas non joués gardés : 5 au lieu de 4 |
+
+Les essais des commandes sont dans `crates/t3dd_command/src/tests/replay_hold.rs`, ceux de la boucle dans `crates/t3dd_frame/tests/l6b_cases/replay_hold.rs`. Aucun essai ne lit l'horloge réelle.
