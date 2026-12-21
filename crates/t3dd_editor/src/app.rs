@@ -12051,45 +12051,50 @@ fn tell_end(message: &str, events: &mut EventsLog) {
 /// Says in the journal of the events, and on the stream of errors, what became of the rescue copies
 /// as the editor closed.
 fn tell_rescue(end: &RescueEnd, events: &mut EventsLog) {
-    let (said, on_errors) = said_of_rescue(end);
-    if on_errors {
+    let mut said = String::new();
+    if said_of_rescue(end, &mut said) {
         eprintln!("t3dd-editor: {said}");
     }
     events.fact(format_args!("{said}"));
 }
 
-/// What the journal says of the rescue copy `end`, and whether the stream of errors says it too: a
-/// copy written without a lock, on a disk that keeps none, says so.
-fn said_of_rescue(end: &RescueEnd) -> (String, bool) {
-    let said = match end {
+/// Writes into `said` what the journal says of the rescue copy `end`: whether the stream of errors
+/// says it too. A copy written without a lock, on a disk that keeps none, says so.
+fn said_of_rescue(end: &RescueEnd, said: &mut String) -> bool {
+    // Writing into a text never fails.
+    let _ = match end {
         RescueEnd::Written(rescued) => {
             let copy = rescued.copy.display();
-            let lock = |locking: &Locking| match locking {
-                Locking::Held => "",
-                Locking::Unheld => " without a lock (the disk keeps none)",
-            };
             match (&rescued.written, &rescued.partial) {
-                (Err(why), _) => format!("the rescue copy is not written: {copy}: {why}"),
-                (Ok(locking), None) => format!("rescue copy written{}: {copy}", lock(locking)),
-                (Ok(locking), Some(why)) => format!(
-                    "rescue copy written{} without what the editor does not show: {copy}: {why}",
-                    lock(locking)
+                (Err(why), _) => write!(said, "the rescue copy is not written: {copy}: {why}"),
+                (Ok(Locking::Held), None) => write!(said, "rescue copy written: {copy}"),
+                (Ok(Locking::Unheld), None) => write!(
+                    said,
+                    "rescue copy written without a lock (the disk keeps none): {copy}"
+                ),
+                (Ok(Locking::Held), Some(why)) => write!(
+                    said,
+                    "rescue copy written without what the editor does not show: {copy}: {why}"
+                ),
+                (Ok(Locking::Unheld), Some(why)) => write!(
+                    said,
+                    "rescue copy written without a lock (the disk keeps none), without what the \
+                     editor does not show: {copy}: {why}"
                 ),
             }
         }
-        RescueEnd::Unanswered(copy) => format!(
+        RescueEnd::Unanswered(copy) => write!(
+            said,
             "the rescue copy is not written: {}: {NO_ANSWER}",
             copy.display()
         ),
         RescueEnd::Removed(Ok(())) => {
-            return (
-                "rescue copy removed: nothing left to keep".to_owned(),
-                false,
-            );
+            let _ = write!(said, "rescue copy removed: nothing left to keep");
+            return false;
         }
-        RescueEnd::Removed(Err(why)) => format!("a rescue copy is not removed: {why}"),
+        RescueEnd::Removed(Err(why)) => write!(said, "a rescue copy is not removed: {why}"),
     };
-    (said, true)
+    true
 }
 
 /// Says in the journal of the events what came of a file of the preferences as the editor closed;
@@ -14112,18 +14117,23 @@ mod tests {
     /// lock (issue #70).
     #[test]
     fn the_journal_says_a_copy_written_without_a_lock() {
-        let said = |written| {
-            said_of_rescue(&RescueEnd::Written(crate::scene_file::Rescued {
+        let said = |written, partial: Option<&str>| {
+            let mut said = String::new();
+            let end = RescueEnd::Written(crate::scene_file::Rescued {
                 copy: std::path::PathBuf::from("a.rescue"),
-                partial: None,
+                partial: partial.map(str::to_owned),
                 written,
-            }))
+            });
+            let told = said_of_rescue(&end, &mut said);
+            (said, told)
         };
-        let (unheld, told) = said(Ok(Locking::Unheld));
-        assert!(unheld.contains("without a lock"), "{unheld}");
-        assert!(told, "on the stream of errors too");
-        let (held, _) = said(Ok(Locking::Held));
-        assert!(!held.contains("without a lock"), "{held}");
+        for partial in [None, Some("unread")] {
+            let (unheld, told) = said(Ok(Locking::Unheld), partial);
+            assert!(unheld.contains("without a lock"), "{unheld}");
+            assert!(told, "on the stream of errors too");
+            let (held, _) = said(Ok(Locking::Held), partial);
+            assert!(!held.contains("without a lock"), "{held}");
+        }
     }
     use t3dd_controls::widgets::test_kit::canvas as test_canvas;
 
