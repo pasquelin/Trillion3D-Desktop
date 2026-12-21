@@ -158,7 +158,7 @@ type Outside = fn(&mut FrameSettings, bool);
 /// outside its bounds (the lower one with `false`, the upper one with `true`), and whether
 /// both sides can be written: a divisor of a variable step under its lower bound cannot, its
 /// type refuses zero; a timer slack under its lower bound, 0, cannot either.
-fn every_line() -> [(SettingRef, Outside, bool); 21] {
+fn every_line() -> [(SettingRef, Outside, bool); 22] {
     [
         (
             FrameTracksSettings::INITIAL,
