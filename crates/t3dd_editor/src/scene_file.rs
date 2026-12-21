@@ -24,7 +24,10 @@ use std::time::Instant;
 
 use t3dd_base::StableId;
 use t3dd_command::persist::{PersistOptions, landing_out_of, replace_files};
-use t3dd_command::{FileWrite, NativeFiles, PersistSync, StorageCalls, StoragePath, StorageRoot};
+use t3dd_command::{
+    CommandError, FileWrite, NativeFiles, PersistSync, StorageBackend, StorageCalls, StoragePath,
+    StorageRoot,
+};
 use t3dd_ecs::{ComponentKey, ComponentSet, FrozenTypes, TypeRegistry, component_set};
 use t3dd_reflect::{Reflect, Reflected, value_as};
 use t3dd_scene::document::{
@@ -625,21 +628,42 @@ fn persist_options(durable: bool) -> PersistOptions {
     }
 }
 
+/// Writes `bytes` in the file `file` of the files `backend` the same way as [`write_whole`]: the one
+/// safe writing of a file of the editor, its files given.
+pub(crate) fn write_on(
+    backend: &dyn StorageBackend,
+    file: &StoragePath,
+    bytes: &[u8],
+    durable: bool,
+) -> Result<(), CommandError> {
+    replace_on(backend, file, bytes, &persist_options(durable))
+}
+
 /// Writes `bytes` in the file at `path` by `replace_files`, as `options` say.
 fn write_with(path: &Path, bytes: &[u8], options: &PersistOptions) -> Result<(), String> {
     let (backend, file) = local_file(path)?;
+    replace_on(&backend, &file, bytes, options)
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Writes `bytes` in the file `file` of the files `backend` by `replace_files`, as `options` say.
+fn replace_on(
+    backend: &dyn StorageBackend,
+    file: &StoragePath,
+    bytes: &[u8],
+    options: &PersistOptions,
+) -> Result<(), CommandError> {
     replace_files(
-        &mut StorageCalls::immediate(&backend),
-        &[FileWrite { path: &file, bytes }],
+        &mut StorageCalls::immediate(backend),
+        &[FileWrite { path: file, bytes }],
         options,
     )
     .map(drop)
-    .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// The engine's files rooted at the folder of `path`, and the name of its file in them: the one
-/// way the scenes are read and written.
-fn local_file(path: &Path) -> Result<(NativeFiles, StoragePath), String> {
+/// way the scenes and the files of the preferences are read and written.
+pub(crate) fn local_file(path: &Path) -> Result<(NativeFiles, StoragePath), String> {
     let folder = path
         .parent()
         .filter(|folder| !folder.as_os_str().is_empty())

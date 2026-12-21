@@ -7,9 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
-/// Fixed (structure): what the file a file of the person's preferences is written into first is
-/// named, beside it: its name, then this.
-const WRITTEN_AFTER: &str = ".writing";
+use t3dd_command::{CommandError, StorageBackend, StoragePath};
+
+/// Fixed (structure): a file of the person's preferences is always synced to the disk before it
+/// replaces the one it follows, then its folder: a cut of the power never leaves it empty.
+const SYNCED: bool = true;
 
 /// Fixed (structure): the name of the thread that writes the files of the preferences.
 const WRITER: &str = "preferences-writer";
@@ -21,16 +23,26 @@ pub(crate) fn with_end(path: &Path, end: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Writes `words` in the file at `path`, its folder made if need be, whole or not at all: into a
-/// file beside it first ([`WRITTEN_AFTER`]), then renamed over it, so that a close cut short
-/// never leaves half a file. **The one writing** of a file of the person's preferences.
-pub(crate) fn write_whole(path: &Path, words: &str) -> std::io::Result<()> {
+/// Writes `words` in the file at `path`, its folder made if need be, whole or not at all, by the
+/// editor's one safe writing of a file (`crate::scene_file::write_on`: a file beside it, synced,
+/// renamed over it, its folder synced), so that neither a close cut short nor a cut of the power
+/// ever leaves half a file, or an empty one. **The one writing** of a file of the person's
+/// preferences.
+pub(crate) fn write_whole(path: &Path, words: &str) -> Result<(), String> {
     if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder)?;
+        std::fs::create_dir_all(folder).map_err(|error| format!("{}: {error}", folder.display()))?;
     }
-    let beside = with_end(path, WRITTEN_AFTER);
-    std::fs::write(&beside, words)?;
-    std::fs::rename(&beside, path)
+    let (backend, file) = crate::scene_file::local_file(path)?;
+    write_kept(&backend, &file, words).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Writes `words` in the file `file` of the files `backend`, synced ([`SYNCED`]).
+fn write_kept(
+    backend: &dyn StorageBackend,
+    file: &StoragePath,
+    words: &str,
+) -> Result<(), CommandError> {
+    crate::scene_file::write_on(backend, file, words.as_bytes(), SYNCED)
 }
 
 /// What came of a file given to the thread: what it is, where, and whether it is written; none when
@@ -51,15 +63,18 @@ struct Writer {
     waiting: VecDeque<(&'static str, PathBuf)>,
 }
 
+/// How the thread writes a file: [`write_whole`], or a disk of a test.
+type WriteFile = fn(&Path, &str) -> Result<(), String>;
+
 impl Writer {
-    fn start() -> std::io::Result<Self> {
+    fn start(write: WriteFile) -> std::io::Result<Self> {
         let (give, given) = channel::<(PathBuf, String)>();
         let (answer, came) = channel();
         std::thread::Builder::new()
             .name(WRITER.to_owned())
             .spawn(move || {
                 while let Ok((path, words)) = given.recv() {
-                    let written = write_whole(&path, &words).map_err(|error| error.to_string());
+                    let written = write(&path, &words);
                     if answer.send(written).is_err() {
                         return;
                     }
@@ -84,16 +99,26 @@ impl Writer {
 }
 
 /// The files of the preferences given to be written.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct KeptFiles {
     writer: Option<Writer>,
+    write: WriteFile,
+}
+
+impl Default for KeptFiles {
+    fn default() -> Self {
+        Self {
+            writer: None,
+            write: write_whole,
+        }
+    }
 }
 
 impl KeptFiles {
     /// Gives the file at `path` to be written with `words`, off the images (`what` names it).
     pub(crate) fn keep(&mut self, path: &Path, words: String, what: &'static str) {
         if self.writer.is_none() {
-            match Writer::start() {
+            match Writer::start(self.write) {
                 Ok(writer) => self.writer = Some(writer),
                 Err(error) => {
                     eprintln!("t3dd-editor: {what} not kept: {error}");
@@ -171,6 +196,148 @@ mod tests {
         Instant::now() + t3dd_base::test_support::TEST_WAIT_LIMIT
     }
 
+    /// What the disk of a test is asked, in order.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Asked {
+        /// A file written under its lock, synced or not.
+        WrittenLocked { name: String, synced: bool },
+        /// A file renamed onto another.
+        Renamed { onto: String },
+        /// A folder synced.
+        FolderSynced,
+        /// Any other operation.
+        Other,
+    }
+
+    /// The editor's files, each operation they are asked written down first.
+    struct Watched {
+        files: t3dd_command::NativeFiles,
+        asked: std::sync::Mutex<Vec<Asked>>,
+    }
+
+    impl Watched {
+        fn note(&self, asked: Asked) {
+            if let Ok(mut list) = self.asked.lock() {
+                list.push(asked);
+            }
+        }
+    }
+
+    impl StorageBackend for Watched {
+        fn begin(
+            &self,
+            op: t3dd_command::StorageOp<'_>,
+            wake: t3dd_command::StorageWake,
+        ) -> t3dd_command::StorageStart {
+            use t3dd_command::StorageOp;
+            self.note(match op {
+                StorageOp::Rename { to, .. } => Asked::Renamed {
+                    onto: to.file_name().to_owned(),
+                },
+                StorageOp::SyncFolder(_) => Asked::FolderSynced,
+                _ => Asked::Other,
+            });
+            self.files.begin(op, wake)
+        }
+
+        fn take(
+            &self,
+            ticket: t3dd_command::StorageTicket,
+        ) -> Option<t3dd_command::StorageResult> {
+            self.files.take(ticket)
+        }
+
+        fn woken(&self, out: &mut dyn FnMut(t3dd_command::StorageWake)) {
+            self.files.woken(out);
+        }
+
+        fn answers_at_once(&self) -> bool {
+            self.files.answers_at_once()
+        }
+
+        fn try_lock(
+            &self,
+            path: &StoragePath,
+        ) -> Result<Option<t3dd_command::persist::StorageLock>, t3dd_command::StorageError> {
+            self.files.try_lock(path)
+        }
+
+        fn write_locked(
+            &self,
+            path: &StoragePath,
+            bytes: &[u8],
+            sync: bool,
+        ) -> Result<Option<t3dd_command::persist::StorageLock>, t3dd_command::StorageError> {
+            self.note(Asked::WrittenLocked {
+                name: path.file_name().to_owned(),
+                synced: sync,
+            });
+            self.files.write_locked(path, bytes, sync)
+        }
+
+        fn create_locked(
+            &self,
+            path: &StoragePath,
+            attempts: u32,
+        ) -> Result<t3dd_command::persist::StorageLock, t3dd_command::StorageError> {
+            self.files.create_locked(path, attempts)
+        }
+
+        fn pending_names(&self) -> Option<&t3dd_command::persist::PendingNames> {
+            self.files.pending_names()
+        }
+
+        fn holds_root(&self, root: t3dd_command::StorageRoot) -> bool {
+            self.files.holds_root(root)
+        }
+
+        fn link_out_of_project(
+            &self,
+            path: &StoragePath,
+        ) -> Result<Option<String>, t3dd_command::StorageError> {
+            self.files.link_out_of_project(path)
+        }
+    }
+
+    /// A file of the preferences is written beside, synced, before it replaces the one it
+    /// follows, then its folder is synced. The fault: written then renamed without a sync, a cut
+    /// of the power could leave it empty.
+    #[test]
+    fn a_file_of_the_preferences_is_synced_before_it_replaces_the_old_one() {
+        let folder = t3dd_base::test_support::TestFolder::new("kept-files-synced");
+        let path = folder.path().join("layout");
+        assert!(std::fs::write(&path, "old").is_ok());
+        let Ok((files, file)) = crate::scene_file::local_file(&path) else {
+            panic!("the file of the test has a folder and a name");
+        };
+        let watched = Watched {
+            files,
+            asked: std::sync::Mutex::new(Vec::new()),
+        };
+        assert!(write_kept(&watched, &file, "new").is_ok());
+        assert!(std::fs::read_to_string(&path).is_ok_and(|words| words == "new"));
+        let asked: Vec<Asked> = watched
+            .asked
+            .into_inner()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|asked| *asked != Asked::Other)
+            .collect();
+        let [
+            Asked::WrittenLocked {
+                name: aside,
+                synced: true,
+            },
+            Asked::Renamed { onto },
+            Asked::FolderSynced,
+        ] = asked.as_slice()
+        else {
+            panic!("written aside and synced, renamed, folder synced: {asked:?}");
+        };
+        assert_ne!(aside, "layout", "written beside the file, never in it");
+        assert_eq!(onto, "layout");
+    }
+
     /// Each file given is written before the close ends, the projects opened only when they
     /// changed; one refused by the disk is told. The fault: a file given was lost with the thread.
     #[test]
@@ -194,6 +361,17 @@ mod tests {
         assert!(matches!(ends[1].written, Some(Err(_))), "{ends:?}");
     }
 
+    /// Fixed (structure): what the pipe a silent disk writes into is named, beside the file.
+    #[cfg(unix)]
+    const PIPE_AFTER: &str = ".pipe";
+
+    /// A disk that answers no more: it writes `words` into a pipe beside `path`, which waits for
+    /// a reader.
+    #[cfg(unix)]
+    fn write_into_pipe(path: &Path, words: &str) -> Result<(), String> {
+        std::fs::write(with_end(path, PIPE_AFTER), words).map_err(|error| error.to_string())
+    }
+
     /// A disk that answers no more holds the close no longer than its limit, and each file not
     /// written is told. The fault: the close joined the thread that writes, for ever. The disk is a
     /// pipe of the system nobody reads (`mkfifo`, a tool of Unix alone).
@@ -202,10 +380,13 @@ mod tests {
     fn a_silent_disk_does_not_hold_the_close() {
         let folder = t3dd_base::test_support::TestFolder::new("kept-files-silent");
         let path = folder.path().join("layout");
-        let pipe = folder.path().join(format!("layout{WRITTEN_AFTER}"));
+        let pipe = with_end(&path, PIPE_AFTER);
         let made = std::process::Command::new("mkfifo").arg(&pipe).status();
         assert!(made.is_ok_and(|made| made.success()), "the pipe is made");
-        let mut files = KeptFiles::default();
+        let mut files = KeptFiles {
+            writer: None,
+            write: write_into_pipe,
+        };
         files.keep(&path, "words".to_owned(), "the layout");
         files.keep(&folder.path().join("other"), String::new(), "the shortcuts");
         let (closed, close) = channel();

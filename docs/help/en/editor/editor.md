@@ -391,7 +391,10 @@ holds them when the editor waits: a value the person's file or the window gives 
 line before them. Before it writes its layout and its preferences, the window plays the calls
 that still wait on its main track (a burst of a terminal or an agent), a boundary after the other,
 at most `editor.engine_host.close_boundaries` boundaries (default 64); what still waits past that
-bound is answered by the closing of the track, and the journal of the editor says so. Started again on another project, the editor first says it waits for the end of
+bound is answered by the closing of the track, and the journal of the editor says so. Each file
+of your preferences (the layout, the shortcuts, the recent projects) is written the safe way, as a
+scene is: into a file beside it, synced to the disk, renamed over it, its folder synced. A crash or
+a cut of the power never leaves it half written or empty. Started again on another project, the editor first says it waits for the end of
 the host before, at most `editor.engine_host.restart_wait_factor` times that bound
 (`--host-restart-factor <n>`, default 4); a host that does not stop leaves the editor without a
 host, said as a start refused. A host not ended within its bound is left to the end of the program,
