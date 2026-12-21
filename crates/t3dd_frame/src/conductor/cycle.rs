@@ -8508,13 +8508,7 @@ impl FrameConductor {
                 took.first = Some(took.first.map_or(first, |held| held.min(first)));
                 took.last = Some(took.last.map_or(last, |held| held.max(last)));
             }
-            if !input.consumers.is_empty() {
-                // Slots of more steps than before (`frame.pipeline.max_pending_ticks` raised):
-                // the steps an image lends get their room now, before the image leaves; one
-                // comparison per slot otherwise.
-                let steps = input.taken.iter().map(FrameSlot::room).max().unwrap_or(0);
-                input.feed.reserve(input.taken.capacity(), steps);
-            }
+            input.ready_feed();
         }
         let Some(stage) = held_at_mut(&mut self.stages, rank) else {
             return;

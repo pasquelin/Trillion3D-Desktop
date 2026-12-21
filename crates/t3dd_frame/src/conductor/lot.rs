@@ -886,6 +886,30 @@ impl ImageInput {
         self.late.filler()
     }
 
+    /// Makes the room `feed_consumers` needs for the slots taken, before the image leaves, so that it
+    /// allocates nothing: the steps an image lends, for slots of more steps than before
+    /// (`frame.pipeline.max_pending_ticks` raised), and in each slot the marks of the keys that take
+    /// channels alone (`FrameSlot::ready_marks`). A comparison or two per slot once the room is
+    /// there; without a consumer, one read of a length.
+    #[inline]
+    pub(crate) fn ready_feed(&mut self) {
+        if self.consumers.is_empty() {
+            return;
+        }
+        let steps = self.taken.iter().map(FrameSlot::room).max().unwrap_or(0);
+        self.feed.reserve(self.taken.capacity(), steps);
+        let alone = self
+            .consumers
+            .iter()
+            .filter(|entry| entry.takes_channels_alone())
+            .count();
+        if alone > 0 {
+            for slot in &mut self.taken {
+                slot.ready_marks(alone);
+            }
+        }
+    }
+
     /// Feeds each consumer of the slots of the stage, in the order of their inscription, once
     /// per image, slots or not (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 point 3): what the head node of the image
     /// calls after `apply_settings`, once `instant`, the instant the image shows, is computed, and

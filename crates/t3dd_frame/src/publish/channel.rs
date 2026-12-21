@@ -166,6 +166,17 @@ impl<T> ChannelFamilies<T> {
     }
 }
 
+/// Steps in a row of a slot that a key had while the slot held no lane of the channels it takes,
+/// from and to by their rank: the mark of a key that takes channels alone, which has no lane to be
+/// noted with (`SlotChannels::mark_alone`; `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md`
+/// A55.5 (a), issue #83).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct HadAlone {
+    key: u32,
+    from: usize,
+    to: usize,
+}
+
 /// Where the lanes of a step end in the two families of a channel, in lanes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) struct LaneEnds {
@@ -487,6 +498,12 @@ pub struct SlotChannels {
     room: usize,
     /// The steps closed in the slot.
     closed: usize,
+    /// The steps the keys that take channels alone had while the slot held no lane of them: a run
+    /// per step and per key at most.
+    alone: Vec<HadAlone>,
+    /// The most such keys an image that took the slot fed (`ready_marks`): what the room of
+    /// `alone` is counted by.
+    alone_keys: usize,
     /// Whether a consumer left the lanes of a channel with room past those of the slot, to give
     /// back once the slot is free (`give_room_back`).
     roomy: bool,
@@ -509,6 +526,8 @@ impl SlotChannels {
             steps,
             room: steps,
             closed: 0,
+            alone: Vec::new(),
+            alone_keys: 0,
             roomy: false,
         }
     }
@@ -632,6 +651,65 @@ impl SlotChannels {
     #[inline]
     pub(crate) fn had_at(&self, rank: u16, step: usize, key: u32) -> bool {
         self.kept(rank).is_some_and(|kept| kept.had_at(step, key))
+    }
+
+    /// Room to mark `steps` steps of the slot had by each of `keys` keys that take channels alone
+    /// (`mark_alone`), or of as many as were ever asked when there were more. Off the image: before
+    /// it leaves with the slot, and at the launch of a lot whose steps may be joined to it. One
+    /// product and one comparison once the room is there.
+    #[inline]
+    pub(crate) fn ready_marks(&mut self, keys: usize, steps: usize) {
+        self.alone_keys = self.alone_keys.max(keys);
+        let room = self.alone_keys.saturating_mul(steps);
+        // At least a run per key more: those of other stages, or of keys gone, may be there.
+        self.alone
+            .reserve(room.saturating_sub(self.alone.len()).max(keys));
+    }
+
+    /// Marks every step closed had by `key`, which takes channels alone, the slot holding no lane
+    /// of them: nothing else in the slot says it. One run, within the room `ready_marks` made.
+    #[inline]
+    pub(crate) fn mark_alone(&mut self, key: u32) {
+        self.alone.retain(|run| run.key != key);
+        self.alone.push(HadAlone {
+            key,
+            from: 0,
+            to: self.closed,
+        });
+    }
+
+    /// Whether the key `key` had the step of rank `step` while the slot held no lane of the
+    /// channels it takes (`mark_alone`).
+    #[inline]
+    pub(crate) fn had_alone(&self, step: usize, key: u32) -> bool {
+        self.alone
+            .iter()
+            .any(|run| run.key == key && (run.from..run.to).contains(&step))
+    }
+
+    /// Adds the marks `mark_alone` left in `newer`, whose steps come after the `held` of this one,
+    /// each with its steps: a run that goes on from one of the same key makes one with it.
+    fn join_alone(&mut self, newer: &mut Self, held: usize) {
+        self.alone_keys = self.alone_keys.max(newer.alone_keys);
+        if self.alone.is_empty() {
+            core::mem::swap(&mut self.alone, &mut newer.alone);
+            for run in &mut self.alone {
+                run.from += held;
+                run.to += held;
+            }
+            return;
+        }
+        for run in newer.alone.drain(..) {
+            let (from, to) = (run.from + held, run.to + held);
+            let before = self
+                .alone
+                .iter_mut()
+                .find(|before| before.key == run.key && before.to == from);
+            match before {
+                Some(before) => before.to = to,
+                None => self.alone.push(HadAlone { from, to, ..run }),
+            }
+        }
     }
 
     /// Notes the lanes of the channel of `rank` were lent to `key`, nothing exchanged: a slot
@@ -765,6 +843,11 @@ impl SlotChannels {
                 kept.index.remove(step);
             }
         }
+        self.alone.retain_mut(|run| {
+            run.from -= usize::from(run.from > step);
+            run.to -= usize::from(run.to > step);
+            run.from < run.to
+        });
         self.closed = self.closed.saturating_sub(1);
     }
 
@@ -846,6 +929,7 @@ impl SlotChannels {
                 }
             }
         }
+        self.join_alone(newer, held);
         self.closed = held + added;
         self.room = self.room.max(self.closed);
     }
@@ -883,6 +967,7 @@ impl SlotChannels {
     #[inline]
     pub(crate) fn restart(&mut self) {
         self.closed = 0;
+        self.alone.clear();
         self.room = self.steps;
         for kept in self.lanes.iter_mut().flatten() {
             kept.recycle();
@@ -901,6 +986,7 @@ impl SlotChannels {
         gone: &mut GoneLanes,
     ) -> usize {
         self.closed = 0;
+        self.alone.clear();
         let mut given = 0;
         for kept in self.lanes.iter_mut().flatten() {
             kept.index.clear();
@@ -1217,5 +1303,50 @@ mod tests {
         }
         slot.close_step();
         assert!(values_of_step(&slot, bones).eq([&9]));
+    }
+
+    /// The marks of a key that takes channels alone, of slots that hold no lane of them, go with
+    /// their steps: a join puts those of the newer slot after those of the older, one run for steps
+    /// in a row, a step that leaves the index takes its mark with it, and a slot started again has
+    /// none (issue #83).
+    #[test]
+    fn the_marks_left_apart_go_with_their_steps() {
+        let closed = |steps: usize, key: Option<u32>| {
+            let mut slot = SlotChannels::new(8);
+            for _ in 0..steps {
+                slot.close_step();
+            }
+            if let Some(key) = key {
+                slot.ready_marks(1, steps);
+                slot.mark_alone(key);
+            }
+            slot
+        };
+        let had = |slot: &SlotChannels, key: u32| -> Vec<usize> {
+            (0..slot.closed())
+                .filter(|&step| slot.had_alone(step, key))
+                .collect()
+        };
+        let mut slot = closed(1, None);
+        for mut newer in [
+            closed(2, Some(3)),
+            closed(1, Some(3)),
+            closed(1, None),
+            closed(1, Some(5)),
+        ] {
+            slot.join(&mut newer, &mut RoomPool::default(), &mut []);
+            assert!(newer.alone.is_empty(), "the newer keeps no mark");
+        }
+        assert_eq!(had(&slot, 3), [1, 2, 3]);
+        assert_eq!(had(&slot, 5), [5]);
+        assert_eq!(slot.alone.len(), 2, "one run for the steps in a row");
+        slot.forget_step(2);
+        assert_eq!(had(&slot, 3), [1, 2]);
+        assert_eq!(had(&slot, 5), [4]);
+        slot.forget_step(4);
+        assert_eq!(had(&slot, 5), [0_usize; 0], "its step gone, its mark too");
+        slot.restart();
+        assert_eq!(had(&slot, 3), [0_usize; 0]);
+        assert!(slot.alone.is_empty());
     }
 }
