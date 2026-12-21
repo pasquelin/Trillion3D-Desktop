@@ -63,6 +63,7 @@ pub const APPLE_MOBILE_TARGETS: &[&str] = &[IOS_TARGET];
 pub const APPLE_MOBILE_CRATES: &[AppleMobileCrate] = &[
     AppleMobileCrate::plain("t3dd_alloc"),
     AppleMobileCrate::plain("t3dd_apple_pressure_signal"),
+    AppleMobileCrate::plain("t3dd_base"),
     AppleMobileCrate::plain("t3dd_collections"),
     AppleMobileCrate::plain("t3dd_engine"),
     AppleMobileCrate::plain("t3dd_gpu"),

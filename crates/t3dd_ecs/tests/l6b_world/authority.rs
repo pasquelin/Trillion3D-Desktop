@@ -1,4 +1,4 @@
-//! The systems of the authority beyond the writes of a query (docs/design/ecs.md amendment 24
+//! The systems of the authority beyond the writes of a query (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md amendment 24
 //! point 26, DEC-136): a system that is not predicted and records changes of structure without
 //! saying what it touches, or touching a replicated type, and an exclusive system that is not
 //! predicted, run only where the authority is. And the rules of the classes over the resources

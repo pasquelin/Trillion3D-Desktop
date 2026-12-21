@@ -1,5 +1,5 @@
 //! What a line of the window of settings says of where its value comes from and of what holds it
-//! (docs/design/editeur-reglages.md §3.5, lot L3): the mark of its level, its whole provenance in
+//! (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/002-editeur-reglages-architecture.md §3.5, lot L3): the mark of its level, its whole provenance in
 //! the bubble of that mark, a value that waits for a reload with both values and its target, a value
 //! a limit of the device brought within it, a module off, a setting the build fixes and why, the
 //! lock of a setting only an administrator decides of, and the unit of its value in the words of the
@@ -13,7 +13,7 @@
 //!   (`setting.list`, `setting.get`, the answers of its writes) and from `setting.pending.list` at
 //!   the opening and at `setting.pending.changed`: nothing more is asked at rest. Its whole
 //!   provenance ([`Origin`]) is asked once when the pointer rests on its mark
-//!   (`setting.source.list`), kept until its value moves.
+//!   (`setting.source.list`), kept until its value or its origin moves.
 //! - **What it says** is the window's own note first (a write masked, refused, a file changed on
 //!   the disk: they are born of a gesture), else the state of the value ([`StateNote`]): a reload
 //!   awaited, a module off, a limit. Words of the host (a value, a position, a file) are shown as

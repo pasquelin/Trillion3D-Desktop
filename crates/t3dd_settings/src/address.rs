@@ -1,6 +1,6 @@
 //! The address of an entry: a setting has one value per world, per output or per user
 //! profile, and an entry of the session may aim at one of them. An address is never part of
-//! the name of a setting (`docs/design/reglages.md` §3.4): `frame.sim.rate_hz@preview` is the
+//! the name of a setting (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/165-reglages-architecture.md` §3.4): `frame.sim.rate_hz@preview` is the
 //! setting `frame.sim.rate_hz`, for the track `preview`.
 
 use core::fmt;

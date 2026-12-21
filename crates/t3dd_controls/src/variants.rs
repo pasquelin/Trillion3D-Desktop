@@ -1,4 +1,4 @@
-//! The variants of the chart a host chooses (docs/references/trillion3d-interface.md §2.1 to
+//! The variants of the chart a host chooses (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.1 to
 //! §2.3, §2.7): the light theme (`controls.look_light.*`, [`LightValues`]), the compact density
 //! (`controls.look_compact.*`, [`CompactValues`]), and the family of an accent a person picks
 //! (the colour written on it, its fill under the pointer, the row chosen with it), derived as the
@@ -50,85 +50,85 @@ const BLACK: u32 = 0x00_00_00;
 pub struct LightValues {
     /// The frame of the window, the gutter between the panels.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Frame (light)", category = "appearance"))]
-    #[setting(default = 0xdc_dd_e1, machine = none, origin = "trillion3d: --color-chassis of the light theme (docs/references/trillion3d-interface.md §2.1)",
+    #[setting(default = 0xdc_dd_e1, machine = none, origin = "trillion3d: --color-chassis of the light theme (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.1)",
               scope = user, sources = "user, session", writer = player)]
     pub chassis: u32,
 
     /// The surface of a panel.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Panel (light)", category = "appearance"))]
-    #[setting(default = 0xff_ff_ff, machine = none, origin = "trillion3d: --color-panel of the light theme (docs/references/trillion3d-interface.md §2.1)",
+    #[setting(default = 0xff_ff_ff, machine = none, origin = "trillion3d: --color-panel of the light theme (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.1)",
               scope = user, sources = "user, session", writer = player)]
     pub panel: u32,
 
     /// A control on a panel.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Control (light)", category = "appearance"))]
-    #[setting(default = 0xf5_f6_f8, machine = none, origin = "trillion3d: --color-surface of the light theme (docs/references/trillion3d-interface.md §2.1)",
+    #[setting(default = 0xf5_f6_f8, machine = none, origin = "trillion3d: --color-surface of the light theme (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.1)",
               scope = user, sources = "user, session", writer = player)]
     pub surface: u32,
 
     /// A button under the pointer or held, a tool that is on.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Raised control (light)", category = "appearance"))]
-    #[setting(default = 0xe4_e6_ea, machine = none, origin = "trillion3d: --color-elevated of the light theme (docs/references/trillion3d-interface.md §2.1)",
+    #[setting(default = 0xe4_e6_ea, machine = none, origin = "trillion3d: --color-elevated of the light theme (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.1)",
               scope = user, sources = "user, session", writer = player)]
     pub elevated: u32,
 
     /// Edges and rules.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Edges (light)", category = "appearance"))]
-    #[setting(default = 0xc9_cb_d1, machine = none, origin = "trillion3d: --color-border of the light theme (docs/references/trillion3d-interface.md §2.1)",
+    #[setting(default = 0xc9_cb_d1, machine = none, origin = "trillion3d: --color-border of the light theme (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.1)",
               scope = user, sources = "user, session", writer = player)]
     pub border: u32,
 
     /// Text.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Text (light)", category = "appearance"))]
-    #[setting(default = 0x1f_21_24, machine = none, origin = "trillion3d: --color-text of the light theme (docs/references/trillion3d-interface.md §2.2)",
+    #[setting(default = 0x1f_21_24, machine = none, origin = "trillion3d: --color-text of the light theme (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.2)",
               scope = user, sources = "user, session", writer = player)]
     pub text: u32,
 
     /// Text that names or helps.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Muted text (light)", category = "appearance"))]
-    #[setting(default = 0x5d_61_68, machine = none, origin = "trillion3d: --color-muted of the light theme (docs/references/trillion3d-interface.md §2.2)",
+    #[setting(default = 0x5d_61_68, machine = none, origin = "trillion3d: --color-muted of the light theme (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.2)",
               scope = user, sources = "user, session", writer = player)]
     pub muted: u32,
 
     /// The row chosen in a list: the accent at 22 % over a white panel.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Chosen row (light)", category = "appearance"))]
-    #[setting(default = 0xd2_df_fc, machine = none, origin = "trillion3d: --color-accent-soft of the light theme, the accent at 22 % over its panel (docs/references/trillion3d-interface.md §2.3)",
+    #[setting(default = 0xd2_df_fc, machine = none, origin = "trillion3d: --color-accent-soft of the light theme, the accent at 22 % over its panel (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.3)",
               scope = user, sources = "user, session", writer = player)]
     pub accent_soft: u32,
 
     /// The share of the accent in the row chosen, out of 255, when a person picks another accent.
     #[reflect(range(0..=255), unit = "ratio", editor(title = "Share of the chosen row (light)", category = "appearance"))]
-    #[setting(default = 56, machine = none, origin = "trillion3d: the accent at 22 % of the light theme (docs/references/trillion3d-interface.md §2.3)",
+    #[setting(default = 56, machine = none, origin = "trillion3d: the accent at 22 % of the light theme (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.3)",
               scope = user, sources = "user, session", writer = player)]
     pub accent_soft_share: u8,
 
     /// A refusal, an alert.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Danger (light)", category = "appearance"))]
-    #[setting(default = 0xb7_2e_27, machine = none, origin = "trillion3d: --color-danger of the light theme (docs/references/trillion3d-interface.md §2.3)",
+    #[setting(default = 0xb7_2e_27, machine = none, origin = "trillion3d: --color-danger of the light theme (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.3)",
               scope = user, sources = "user, session", writer = player)]
     pub danger: u32,
 
     /// A warning: a document not saved.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Warning (light)", category = "appearance"))]
-    #[setting(default = 0x88_56_06, machine = none, origin = "trillion3d: --color-warning of the light theme (docs/references/trillion3d-interface.md §2.3)",
+    #[setting(default = 0x88_56_06, machine = none, origin = "trillion3d: --color-warning of the light theme (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.3)",
               scope = user, sources = "user, session", writer = player)]
     pub warning: u32,
 
     /// The one button that creates.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Create (light)", category = "appearance"))]
-    #[setting(default = 0x0b_71_00, machine = none, origin = "trillion3d: --color-create of the light theme (docs/references/trillion3d-interface.md §2.3)",
+    #[setting(default = 0x0b_71_00, machine = none, origin = "trillion3d: --color-create of the light theme (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.3)",
               scope = user, sources = "user, session", writer = player)]
     pub create: u32,
 
     /// The button that creates under the pointer.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Create, hovered (light)", category = "appearance"))]
-    #[setting(default = 0x09_5a_00, machine = none, origin = "trillion3d: the hover of --color-create of the light theme (docs/references/trillion3d-interface.md §2.3)",
+    #[setting(default = 0x09_5a_00, machine = none, origin = "trillion3d: the hover of --color-create of the light theme (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.3)",
               scope = user, sources = "user, session", writer = player)]
     pub create_hover: u32,
 
     /// What is written on the button that creates.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "On create (light)", category = "appearance"))]
-    #[setting(default = 0xff_ff_ff, machine = none, origin = "trillion3d: the text on --color-create of the light theme (docs/references/trillion3d-interface.md §2.3)",
+    #[setting(default = 0xff_ff_ff, machine = none, origin = "trillion3d: the text on --color-create of the light theme (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.3)",
               scope = user, sources = "user, session", writer = player)]
     pub create_content: u32,
 }
@@ -146,79 +146,79 @@ pub struct LightValues {
 pub struct CompactValues {
     /// The height of a control, a line of a property, a button of a bar.
     #[reflect(range(8.0..=96.0), unit = "count(points)", editor(title = "Control (compact)", category = "appearance"))]
-    #[setting(default = 24.0, machine = none, origin = "trillion3d: --sc-control of the compact density (docs/references/trillion3d-interface.md §2.7)",
+    #[setting(default = 24.0, machine = none, origin = "trillion3d: --sc-control of the compact density (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.7)",
               scope = user, sources = "user, session", writer = player)]
     pub control: f64,
 
     /// A box to tick, a radio.
     #[reflect(range(4.0..=64.0), unit = "count(points)", editor(title = "Tick (compact)", category = "appearance"))]
-    #[setting(default = 14.0, machine = none, origin = "trillion3d: --sc-tick of the compact density (docs/references/trillion3d-interface.md §2.7)",
+    #[setting(default = 14.0, machine = none, origin = "trillion3d: --sc-tick of the compact density (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.7)",
               scope = user, sources = "user, session", writer = player)]
     pub tick: f64,
 
     /// A button in a line of a list (an eye, a lock).
     #[reflect(range(4.0..=64.0), unit = "count(points)", editor(title = "Button in a line (compact)", category = "appearance"))]
-    #[setting(default = 18.0, machine = none, origin = "trillion3d: --sc-control-inline of the compact density (docs/references/trillion3d-interface.md §2.7)",
+    #[setting(default = 18.0, machine = none, origin = "trillion3d: --sc-control-inline of the compact density (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.7)",
               scope = user, sources = "user, session", writer = player)]
     pub control_inline: f64,
 
     /// The gutter of the frame, the handles that resize.
     #[reflect(range(0.0..=32.0), unit = "count(points)", editor(title = "Gutter (compact)", category = "appearance"))]
-    #[setting(default = 4.0, machine = none, origin = "trillion3d: --sc-gutter of the compact density (docs/references/trillion3d-interface.md §2.7)",
+    #[setting(default = 4.0, machine = none, origin = "trillion3d: --sc-gutter of the compact density (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.7)",
               scope = user, sources = "user, session", writer = player)]
     pub gutter: f64,
 
     /// A step of the indent of a tree.
     #[reflect(range(0.0..=64.0), unit = "count(points)", editor(title = "Indent (compact)", category = "appearance"))]
-    #[setting(default = 8.0, machine = none, origin = "trillion3d: --sc-indent of the compact density (docs/references/trillion3d-interface.md §2.7)",
+    #[setting(default = 8.0, machine = none, origin = "trillion3d: --sc-indent of the compact density (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.7)",
               scope = user, sources = "user, session", writer = player)]
     pub indent: f64,
 
     /// A button of a rail.
     #[reflect(range(8.0..=96.0), unit = "count(points)", editor(title = "Rail button (compact)", category = "appearance"))]
-    #[setting(default = 32.0, machine = none, origin = "trillion3d: --sc-rail-button of the compact density (docs/references/trillion3d-interface.md §2.7)",
+    #[setting(default = 32.0, machine = none, origin = "trillion3d: --sc-rail-button of the compact density (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.7)",
               scope = user, sources = "user, session", writer = player)]
     pub rail_button: f64,
 
     /// The rail of a slider.
     #[reflect(range(1.0..=32.0), unit = "count(points)", editor(title = "Slider rail (compact)", category = "appearance"))]
-    #[setting(default = 3.0, machine = none, origin = "trillion3d: --sc-slider-rail of the compact density (docs/references/trillion3d-interface.md §2.7)",
+    #[setting(default = 3.0, machine = none, origin = "trillion3d: --sc-slider-rail of the compact density (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.7)",
               scope = user, sources = "user, session", writer = player)]
     pub slider_rail: f64,
 
     /// The thumb of a slider.
     #[reflect(range(4.0..=64.0), unit = "count(points)", editor(title = "Slider thumb (compact)", category = "appearance"))]
-    #[setting(default = 12.0, machine = none, origin = "trillion3d: --sc-slider-thumb of the compact density (docs/references/trillion3d-interface.md §2.7)",
+    #[setting(default = 12.0, machine = none, origin = "trillion3d: --sc-slider-thumb of the compact density (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.7)",
               scope = user, sources = "user, session", writer = player)]
     pub slider_thumb: f64,
 
     /// The widest column of the labels of a line of a property.
     #[reflect(range(40.0..=1000.0), unit = "count(points)", editor(title = "Widest label (compact)", category = "appearance"))]
-    #[setting(default = 180.0, machine = none, origin = "trillion3d: --sc-label-max of the compact density (docs/references/trillion3d-interface.md §2.7)",
+    #[setting(default = 180.0, machine = none, origin = "trillion3d: --sc-label-max of the compact density (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.7)",
               scope = user, sources = "user, session", writer = player)]
     pub label_max: f64,
 
     /// The width of the lines of a section under which the fields of a file fold their tools.
     #[reflect(range(100.0..=2000.0), unit = "count(points)", editor(title = "Fold of the tools of a field (compact)", category = "appearance"))]
-    #[setting(default = 388.0, machine = none, origin = "trillion3d: the @container rule of index-components.css at the compact density (docs/design/editeur.md, amendment 2, point 5)",
+    #[setting(default = 388.0, machine = none, origin = "trillion3d: the @container rule of index-components.css at the compact density (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/015-editeur-composants-et-aides-d-essai.md, « Ce que le lot E1 fixe dans `t3dd_controls` », point 5)",
               scope = user, sources = "user, session", writer = player)]
     pub field_fold_row: f64,
 
     /// The width of the lines of a section under which a plain list gives way of its glyph.
     #[reflect(range(100.0..=2000.0), unit = "count(points)", editor(title = "Yield of a list (compact)", category = "appearance"))]
-    #[setting(default = 268.0, machine = none, origin = "trillion3d: the same rule at the compact density (docs/design/editeur.md, amendment 2, point 5)",
+    #[setting(default = 268.0, machine = none, origin = "trillion3d: the same rule at the compact density (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/015-editeur-composants-et-aides-d-essai.md, « Ce que le lot E1 fixe dans `t3dd_controls` », point 5)",
               scope = user, sources = "user, session", writer = player)]
     pub field_yield_row: f64,
 
     /// The height of a line with a tile (a shelf of assets, a list of models, a category).
     #[reflect(range(0.0..=1_024.0), unit = "count(points)", editor(title = "Line with a tile (compact)", category = "appearance"))]
-    #[setting(default = 42.0, machine = none, origin = "trillion3d: --sc-row-media of the compact density (docs/references/trillion3d-interface.md §2.7)",
+    #[setting(default = 42.0, machine = none, origin = "trillion3d: --sc-row-media of the compact density (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.7)",
               scope = user, sources = "user, session", writer = player)]
     pub tile_row: f64,
 
     /// The head of a panel: its title, its tools and the button that closes it.
     #[reflect(range(0.0..=1_024.0), unit = "count(points)", editor(title = "Head of a panel (compact)", category = "appearance"))]
-    #[setting(default = 28.0, machine = none, origin = "trillion3d: --sc-header of the compact density (docs/references/trillion3d-interface.md §2.7)",
+    #[setting(default = 28.0, machine = none, origin = "trillion3d: --sc-header of the compact density (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.7)",
               scope = user, sources = "user, session", writer = player)]
     pub panel_head: f64,
 }
@@ -335,7 +335,7 @@ fn hover_for(fill: u32, ink: u32, (step, seen): (f64, f64)) -> u32 {
 /// The accent `accent` written as text on `backdrop` (the ink of the accent, `--color-accent-ink`
 /// of the style): moved towards white or black, whichever contrasts most with the backdrop (a
 /// grey of middle luminance reads only in black), the first step that reads at the contrast of a
-/// normal text, 4.5 (docs/references/trillion3d-interface.md §2.3).
+/// normal text, 4.5 (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.3).
 pub fn ink_for(accent: u32, backdrop: u32) -> u32 {
     let target = if contrast(WHITE, backdrop) >= contrast(BLACK, backdrop) {
         WHITE

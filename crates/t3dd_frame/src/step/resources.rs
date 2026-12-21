@@ -1,9 +1,10 @@
-//! The resources the graph of a step writes in the world of its track (`docs/design/frame.md`
+//! The resources the graph of a step writes in the world of its track (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md`
 //! §3.7, §3.16): the clock of the step, written by node 1 at the opening of each step,
 //! the state of the families of systems, written by node 1 before the systems run, the values
 //! of steps a replay gives, which node 1 applies at their steps, and the
 //! commands the graph plays, placed when it is bound, and the deadline of the reads of the
-//! boundary, placed when the table of the commands opens. A world
+//! boundary, placed when the table of the commands opens, and the systems of the graph,
+//! placed when it is bound. A world
 //! a track plays declares them (`TypeRegistry::declare_resources(&STEP_RESOURCES)`); a world
 //! that does not has no clock to read and no family to gate.
 
@@ -14,6 +15,7 @@ use super::FRAME_MODULE;
 use super::reads::BoundaryDeadline;
 use super::state::BoundaryCommands;
 use crate::clock::SimClock;
+use crate::commands::StepSystems;
 use crate::family::FamilySteps;
 use crate::track::ReplayedValues;
 
@@ -56,6 +58,20 @@ static REPLAYED_VALUES_DESC: TypeDesc = TypeDesc::opaque(
     ValueKind::Composite,
     None,
 );
+
+/// Fixed (format): the description of the systems of the graphs of a track, as a resource.
+static STEP_SYSTEMS_DESC: TypeDesc = TypeDesc::opaque(
+    core::any::TypeId::of::<StepSystems>(),
+    "frame.step_systems",
+    ValueKind::Composite,
+    None,
+);
+
+/// The systems of the graphs bound to the world and those switched off: placed at the binding,
+/// written by a switch at the boundary, never in a step.
+impl Resource for StepSystems {
+    const DECL: &'static ResourceDecl = &ResourceDecl::opaque::<Self>(&STEP_SYSTEMS_DESC);
+}
 
 /// The values of steps a replay gives: node 1 applies them at the boundary of their step, in
 /// place of computing them, and drops them; they take no place in the dated queue. No shipped
@@ -100,6 +116,7 @@ pub static STEP_RESOURCES: ResourceSet = ResourceSet {
         <BoundaryCommands as Resource>::DECL,
         <BoundaryDeadline as Resource>::DECL,
         <ReplayedValues as Resource>::DECL,
+        <StepSystems as Resource>::DECL,
     ],
     events: &[],
 };

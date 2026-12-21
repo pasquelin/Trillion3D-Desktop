@@ -6,7 +6,7 @@ Index : [Sommaire et validation](010-audio-sommaire-et-validation.md)
 Un écouteur est une entité qui porte `SoundListener` : joueur local, position, orientation (devant, haut),
 **position d'atténuation** facultative (un écouteur peut entendre depuis la tête du personnage et voir
 depuis la caméra). Les positions viennent de la publication du pas, interpolées à l'instant audio visé
-(`frame.md` §3.16 point 4 : extraction à un instant donné). Le mode se choisit par jeu, en réglage
+(`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16 point 4 : extraction à un instant donné). Le mode se choisit par jeu, en réglage
 `audio.listeners.mode` (DEC-297) :
 
 | Mode | Ce que chaque son devient | Réverbération | Coût | Pour quoi |

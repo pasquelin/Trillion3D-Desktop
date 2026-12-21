@@ -1,6 +1,6 @@
 //! `#[derive(Resource)]` and `#[derive(Event)]`: the static declaration of a resource and of
-//! an event, written with the constructors of `ResourceDecl` and `EventDecl` (docs/design/
-//! ecs.md §3.10).
+//! an event, written with the constructors of `ResourceDecl` and `EventDecl` (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md
+//! §3.10).
 
 use proc_macro2::TokenStream;
 use quote::{quote, quote_spanned};
@@ -10,7 +10,7 @@ use crate::names::{engine_check, flag, flag_at, refuse_generics};
 
 /// `#[derive(Resource)]`: `#[resource(changes_every_step)]` declares a resource that changes
 /// at each step (the clock of the step); `#[resource(predicted)]`, one a client advances alone
-/// and corrects (docs/design/ecs.md §3.17.1), which is `Copy` or `RollbackCopy` and never of the
+/// and corrects (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md §3.17.1), which is `Copy` or `RollbackCopy` and never of the
 /// interface.
 pub(crate) fn derive_resource(input: &DeriveInput) -> syn::Result<TokenStream> {
     refuse_generics(input, "a resource")?;
@@ -80,8 +80,8 @@ pub(crate) fn derive_resource(input: &DeriveInput) -> syn::Result<TokenStream> {
     })
 }
 
-/// `#[derive(Event)]`: `#[event(presentation)]` declares an event of presentation (docs/design/
-/// ecs.md §3.22.5).
+/// `#[derive(Event)]`: `#[event(presentation)]` declares an event of presentation (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/010-grands-mondes-interface-effets-et-son.md
+/// §3.22.5).
 pub(crate) fn derive_event(input: &DeriveInput) -> syn::Result<TokenStream> {
     refuse_generics(input, "an event")?;
     let mut presentation = false;

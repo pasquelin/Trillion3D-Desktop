@@ -168,7 +168,7 @@ distance de vue ne tombe jamais sous celle du niveau d'en dessous (`003` R4).
 |---|---|---|
 | fraction bloquée en bas | `fraction_pinned_low_ms` de `032` | la carte manque, l'étage 1 est au bout |
 | temps de carte par image contre le budget | mesures de `032` §3.39 | marge ou dépassement de la carte |
-| temps du processeur par pas et par image contre la période | `frame.md` | goulot du processeur |
+| temps du processeur par pas et par image contre la période | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` | goulot du processeur |
 | bornes abaissées | couche d'énergie (§3.13) | descendre même sans dépassement |
 
 | Décision | Condition | Action |

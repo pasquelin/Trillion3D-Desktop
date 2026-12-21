@@ -1,4 +1,4 @@
-//! What the commands of the window of loading read and answer (`docs/design/core.md` amendment
+//! What the commands of the window of loading read and answer (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment
 //! 90 point 4): `engine.loading.status` says the window, each hold and each depot;
 //! `engine.loading.open` opens a window as a module does. Both read the board of the modules a
 //! host with a conductor publishes; a host without it answers that it has no window.

@@ -1,5 +1,5 @@
 //! `stale_layer_image_is_replaced_once` on the card of Metal and a real window, without the harness
-//! (`docs/design/presentation.md` §3.7, §12): winit makes its windows on the main thread only, and
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/018-presentation-la-fenetre.md` §3.7, §12): winit makes its windows on the main thread only, and
 //! the size of a layer is set there, so this binary's `main` runs the loop and the test.
 //!
 //! A surface of the path `copy` made on a window of winit presents its output once; then its layer

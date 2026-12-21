@@ -1,7 +1,7 @@
 //! The reflection of the engine: one static description per type, and the one reader and
 //! writer of values that every format goes through.
 //!
-//! Work package P1. Design: `docs/design/ecs.md` (§3.14, §4, §14 lot L1; amendments 1 to 5,
+//! Work package P1. Design: `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md` (§3.14, §4, §14 lot L1; amendments 1 to 5,
 //! §15).
 //!
 //! - **The descriptors** (`TypeDesc`, `FieldDesc`, `VariantDesc`) are a contract of data:

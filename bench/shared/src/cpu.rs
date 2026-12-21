@@ -9,7 +9,7 @@
 //! written. One read of a level by its name ([`at_level`]), one writing of the gap
 //! ([`CpuLevel::target_feature_flag`]), and the part of the check of a build every bench shares
 //! ([`CpuLevel::check_described`]). Used today by `prep-frame-attente`, `prep-pistes`, the four
-//! benches of `commandes.md` (through `bench/prep-commandes-common/`), and, at a level their
+//! benches of `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (through `bench/prep-commandes-common/`), and, at a level their
 //! question names ([`CpuLevel::named`]), `prep-maths`, `prep-memoire`, `prep-scene-formats`,
 //! `prep-ecs`, `prep-reglages-formats` and `prep-ordonnanceur`; any bench that builds a measured
 //! program at a level can take it the same way.

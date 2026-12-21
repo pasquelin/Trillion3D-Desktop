@@ -220,7 +220,7 @@ pub struct RestLook {
     /// Something written waits for a drain the loop at rest must be woken for: a ring marked by a
     /// record of a thread that runs, or a request for the file
     /// (`t3dd_journal::test_support::record_waits_for_a_drain`). A ring whose thread ended is
-    /// not read (`core.md` amendment 35 point 13): the end of a worker of a host stopped earlier
+    /// not read (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 13): the end of a worker of a host stopped earlier
     /// may land at any rest.
     pub record_waits: bool,
     /// The counts of the loop.

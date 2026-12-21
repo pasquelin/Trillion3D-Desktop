@@ -1,5 +1,5 @@
 //! The state of the loop, published by the conductor at the end of each of its cycles and read
-//! by the commands without a lock (`docs/design/frame.md` §5, §9): one ring of records per
+//! by the commands without a lock (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §5, §9): one ring of records per
 //! track and per output stage, and one for the conductor, each read at its newest record.
 //!
 //! The conductor marks each track and each stage it changes (`TouchedMarks`, a bit each, under
@@ -109,7 +109,7 @@ impl StateWord {
     }
 }
 
-/// The control that holds a track, as the board keeps it (`frame.md` amendment 14 point 137
+/// The control that holds a track, as the board keeps it (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 137
 /// (e)).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum HoldWord {
@@ -309,7 +309,7 @@ in_words! {
 
 in_words! {
     /// The values of the settings of the clock of a track that may be `auto`, as asked, beside
-    /// the values in effect (`frame.md` amendment 14 point 137 (b)): none is the rule `auto`.
+    /// the values in effect (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 137 (b)): none is the rule `auto`.
     /// Kept in its record, and flattened into the tracks of `frame.status` and
     /// `frame.track.describe`.
     #[t3dd_command::command_result]
@@ -362,7 +362,7 @@ const NO_NAME: u64 = u32::MAX as u64;
 
 in_words! {
     /// The systems present that kept a track awake at the last decision of its node 10
-    /// (`frame.md` amendment 14 point 137 (a)): how many, and the numbers of the names of the
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 137 (a)): how many, and the numbers of the names of the
     /// first `AWAKE_NAMES_SAID`, two to a word.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub(crate) struct TrackAwake {
@@ -406,7 +406,7 @@ impl Default for TrackAwake {
 
 in_words! {
     /// The control that holds a track, and the answers it holds for the calls the track
-    /// received: kept in its record (`frame.md` amendment 14 point 137 (e)).
+    /// received: kept in its record (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 137 (e)).
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub struct TrackHold {
         /// What holds it.
@@ -586,7 +586,7 @@ in_words! {
 }
 
 in_words! {
-    /// The run of publications of one view on one track, as the last cycle left it (`frame.md`
+    /// The run of publications of one view on one track, as the last cycle left it (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
     /// amendment 38 point 15 (e)).
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub(crate) struct ViewRecord {
@@ -668,6 +668,9 @@ in_words! {
         pub pending_blocked: u64,
         /// The graphs of service the scheduler refused to install.
         pub service_graphs_refused: u64,
+        /// The times a track reached the step a replay of `script.run` holds it at, and waited
+        /// there for the line of that step (`script.hold_max_ms` at most).
+        pub replay_waits: u64,
     }
 }
 
@@ -1068,7 +1071,7 @@ impl StatusReader {
 
     /// Asks the loop to publish its state at its next cycle (`frame.state_published`), waking
     /// it if it sleeps: what a wait whose condition is not true does once it counted itself
-    /// (`docs/design/frame.md` amendment 19 point 176). Nothing before the board is set on a
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 19 point 176). Nothing before the board is set on a
     /// conductor.
     pub(crate) fn ask_publication(&self) {
         if let Some(request) = self.shared.publish.get() {
@@ -1098,6 +1101,12 @@ impl StatusReader {
             .get(usize::from(track.to_raw()))
             .and_then(newest)
             .filter(|record| record.live)
+    }
+
+    /// Whether a track lives at the number `track`, as the last cycle of the conductor wrote it:
+    /// whatever its place, past `frame.tracks.limit` too. Read without a lock, nothing allocated.
+    pub fn lives(&self, track: TrackId) -> bool {
+        self.track(track).is_some()
     }
 
     /// The newest record of the run of every view on every track it was seen on.
@@ -1196,7 +1205,7 @@ pub struct StatusBoard {
     topics: Option<BoardTopics>,
 }
 
-/// The topics of the loop the board says (`docs/design/frame.md` amendment 14 point 133,
+/// The topics of the loop the board says (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 133,
 /// amendment 17 point 161), found once in the registry the host gives: a topic the registry
 /// does not declare is never said.
 struct BoardTopics {
@@ -1252,7 +1261,7 @@ impl BoardTopics {
 
     /// Emits `words` on `topic`, if the registry declares it, for the track `track` at its step
     /// `tick`, carrying `invocation`. No barrier: a wait that is not true at once asks the loop
-    /// to publish its state (`frame.state_published`, `docs/design/frame.md` amendment 19 point
+    /// to publish its state (`frame.state_published`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 19 point
     /// 176), which is what makes a transition it missed seen.
     fn emit(
         &self,

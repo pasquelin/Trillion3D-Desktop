@@ -1,7 +1,7 @@
 //! The scene document: the editable source of truth of a level, read and written as text
 //! through the reflection, and projected into the worlds of the tracks.
 //!
-//! Work package P1. Design: `docs/design/scene.md`.
+//! Work package P1. Design: `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`.
 //!
 //! Only who edits or reads sources pays for the document: a shipped game loads cooked
 //! scenes without it. The document lives in the world of its edit track, with one writer;

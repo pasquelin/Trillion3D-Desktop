@@ -1,4 +1,4 @@
-//! Going back to a step (docs/design/ecs.md §3.17.2): `World::rollback_to(N)`, an exclusive node
+//! Going back to a step (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md §3.17.2): `World::rollback_to(N)`, an exclusive node
 //! (the first of a batch of resimulation, or `frame.rollback.restore`).
 //!
 //! What is not yet photographed is photographed first, under a label past the newest. Then, from

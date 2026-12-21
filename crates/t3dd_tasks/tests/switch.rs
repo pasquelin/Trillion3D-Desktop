@@ -1,4 +1,4 @@
-//! A system switched off and on, and the counts of each node (docs/design/ordonnanceur.md
+//! A system switched off and on, and the counts of each node (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md
 //! amendment 50): the word that holds a node — its suspension after a panic and its switch,
 //! each cleared only by its own call —, the runs counted at the end of a run, the skips read
 //! off the steps of the graph, never below zero, and nothing written for a skip. That nothing is

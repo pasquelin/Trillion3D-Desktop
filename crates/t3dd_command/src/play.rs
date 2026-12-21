@@ -1,4 +1,4 @@
-//! The game actions (DEC-136, docs/design/commandes.md §3.16): the stamp the gate sets
+//! The game actions (DEC-136, docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/008-commandes-les-commandes-de-jeu-une-estamp.md §3.16): the stamp the gate sets
 //! (player, source, number, date, origin), the dates on another base than the step, the
 //! table of players of a world and its windows of duplicates, the bindings of a source to a
 //! player, and the order of node 1. Everything here is reserved when a track or a world is
@@ -1025,7 +1025,7 @@ pub(crate) enum PlayerKnown {
 }
 
 /// The changes of players dated for a group that a track has still to apply, in the place of the
-/// track in the registry (docs/design/commandes.md, §5): filled by the
+/// track in the registry (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/011-commandes-modele-d-execution.md, §5): filled by the
 /// deposits of any thread (`Registry::date_player_change`), emptied by the boundary of the track
 /// alone, into its own table. Made at the first opening of the place, with
 /// `command.play.max_players` places, as the published list of its players: a change in flight
@@ -1037,7 +1037,7 @@ pub(crate) enum PlayerKnown {
 /// A deposit counts itself in flight from before its read of the table until its push
 /// (`TrackInbound::enter_deposit`), and a boundary while it takes from the queue
 /// (`TrackInbound::enter_take`); an opening waits, before it forgets the queue and the places of
-/// the generation before, until neither is under way (commandes.md §3.16). A change of the
+/// the generation before, until neither is under way (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §3.16). A change of the
 /// generation before is in the queue before it is emptied, never pushed after, and a boundary
 /// takes only the changes of its own generation: the queue, of the places alone, is never full
 /// for a change the places count.
@@ -1050,7 +1050,7 @@ pub(crate) struct DatedChanges {
     /// in this world, in `queue` or in the table of the boundary. Never past `places`.
     taken: core::sync::atomic::AtomicU64,
     /// The changes in `queue`, counted before each enters and after each leaves: what the
-    /// boundary reads, once, to know whether it has anything to take (commandes.md §5).
+    /// boundary reads, once, to know whether it has anything to take (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §5).
     /// A change counted not yet in the queue makes the boundary find it empty, and take it at
     /// its next pass.
     queued: core::sync::atomic::AtomicU32,
@@ -1158,7 +1158,7 @@ impl DatedChanges {
 #[cfg(feature = "paired-tracks")]
 impl crate::registry::Registry {
     /// Deposits the change of players `dated` in every track of `group`, under the invocation of
-    /// its call, to apply at its step in each world (docs/design/commandes.md, §5): what the hook of a group calls in `BoundaryHook::player_change`, on node 1
+    /// its call, to apply at its step in each world (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/011-commandes-modele-d-execution.md, §5): what the hook of a group calls in `BoundaryHook::player_change`, on node 1
     /// of the track that received the call, which it then routes with the receipt
     /// (`ChangeRoute::DatedForGroup`). All or nothing: the deposit counts itself in flight in
     /// each track of the group, checks its table and takes a place in it, in the generation of
@@ -1170,7 +1170,7 @@ impl crate::registry::Registry {
     /// `received_by` is the track whose boundary asks the hook, the one that received the call:
     /// `dated.answered_by` must name it, so that the call held there is the one the change ends,
     /// checked before anything is deposited. The hook of `frame-L9` must pass its own track
-    /// there; `frame-L9` writes the test `the_group_hook_passes_its_own_track` (commandes.md §3.16).
+    /// there; `frame-L9` writes the test `the_group_hook_passes_its_own_track` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §3.16).
     ///
     /// Refused, in this order: `answered_by` other than `received_by`, or out of the group
     /// (`command.invalid_arguments`); then, track by track, a track twice in the group

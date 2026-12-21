@@ -1,4 +1,4 @@
-//! The whole tree of processes of a call, held from its creation (docs/design/core.md, amendment
+//! The whole tree of processes of a call, held from its creation (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md, amendment
 //! 74, point 7): a group of its own under Unix, a job object under Windows; its last signal, its
 //! reaping, and the guard (`TreeHeld`) whose destruction stops and reaps a tree a fallen thread
 //! left in flight. Without a group or a job, nothing is launched. The one-shot launches of the

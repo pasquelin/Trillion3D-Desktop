@@ -1763,7 +1763,7 @@ impl Samples {
     }
 }
 
-/// A family of test scenes, one per phenomenon (docs/design/mires.md §3.2), in the order of the
+/// A family of test scenes, one per phenomenon (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/003-mires-architecture.md §3.2), in the order of the
 /// contract: the heading the debug menu and the list of the calibrator rank them under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SceneFamily {
@@ -1812,7 +1812,7 @@ pub(crate) struct SceneSample {
 
 /// Fixed (structure): data of example: what each test scene of [`SCENES`] shows and does not
 /// judge, what is right, and what it measures, in each language of the style, in the order of
-/// [`Language::ALL`] (the English words the contract's, docs/design/mires.md §3.5, §3.7), under
+/// [`Language::ALL`] (the English words the contract's, docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/003-mires-architecture.md §3.5, §3.7), under
 /// the name of its scene, in the order of [`SCENES`].
 #[rustfmt::skip]
 static SCENE_WORDS: [(&str, [[&str; SCENE_SENTENCES]; LANGUAGE_COUNT]); SCENE_COUNT] = [
@@ -2244,7 +2244,7 @@ pub(crate) fn scene_words(place: usize, language: Language) -> [&'static str; SC
 pub(crate) const SCENE_COUNT: usize = 24;
 
 /// Fixed (structure): data of example: the test scenes of the catalogue, by family in the order
-/// of the contract, then in the order of their tables (docs/design/mires.md §3.5, §3.7). None
+/// of the contract, then in the order of their tables (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/003-mires-architecture.md §3.5, §3.7). None
 /// plays yet: each waits for the lots named.
 #[rustfmt::skip]
 pub(crate) static SCENES: [SceneSample; SCENE_COUNT] = [
@@ -2253,25 +2253,25 @@ pub(crate) static SCENES: [SceneSample; SCENE_COUNT] = [
     SceneSample { name: "idle-host", family: SceneFamily::Optimisation, waits_for: "mires-L5", concerns: &["gpu", "present", "window"], timed: true },
     SceneSample { name: "cadence-under-load", family: SceneFamily::Optimisation, waits_for: "mires-L6", concerns: &["present", "frame", "gpu"], timed: true },
     SceneSample { name: "latency", family: SceneFamily::Optimisation, waits_for: "mires-L7", concerns: &["present", "input", "frame"], timed: true },
-    SceneSample { name: "scale-render", family: SceneFamily::Optimisation, waits_for: "renderer.md (P3)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "scale-render", family: SceneFamily::Optimisation, waits_for: "rendu-de-la-scene (P3)", concerns: &["gpu"], timed: false },
     SceneSample { name: "editor-cadence", family: SceneFamily::Optimisation, waits_for: "editeur-cadence (P3b)", concerns: &["editor", "controls"], timed: true },
-    SceneSample { name: "motion-reprojection", family: SceneFamily::Motion, waits_for: "upscaling.md (P3)", concerns: &["gpu"], timed: false },
-    SceneSample { name: "ghost-resolve", family: SceneFamily::Ghosting, waits_for: "upscaling.md (P3)", concerns: &["gpu"], timed: false },
-    SceneSample { name: "ghost-contact-shadow", family: SceneFamily::Ghosting, waits_for: "ombres.md (P3c)", concerns: &["gpu"], timed: false },
-    SceneSample { name: "ghost-indirect", family: SceneFamily::Ghosting, waits_for: "lumiere-indirecte.md (P3c)", concerns: &["gpu"], timed: false },
-    SceneSample { name: "ghost-shadow-cache", family: SceneFamily::Ghosting, waits_for: "ombres.md (P3c)", concerns: &["gpu"], timed: false },
-    SceneSample { name: "ghost-reflection", family: SceneFamily::Ghosting, waits_for: "lumiere-indirecte.md (P3c)", concerns: &["gpu"], timed: false },
-    SceneSample { name: "ghost-fog", family: SceneFamily::Ghosting, waits_for: "ciel-et-atmosphere.md (P3c)", concerns: &["gpu"], timed: false },
-    SceneSample { name: "ghost-street", family: SceneFamily::Ghosting, waits_for: "image-finale.md (P3c)", concerns: &["gpu"], timed: false },
-    SceneSample { name: "direct-light", family: SceneFamily::DirectLight, waits_for: "eclairage.md (P3)", concerns: &["gpu"], timed: false },
-    SceneSample { name: "indirect-light", family: SceneFamily::IndirectLight, waits_for: "lumiere-indirecte.md (P3c)", concerns: &["gpu"], timed: false },
-    SceneSample { name: "reflections", family: SceneFamily::Reflections, waits_for: "lumiere-indirecte.md (P3c)", concerns: &["gpu"], timed: false },
-    SceneSample { name: "shadows", family: SceneFamily::Shadows, waits_for: "ombres.md (P3c)", concerns: &["gpu"], timed: false },
-    SceneSample { name: "object-detail", family: SceneFamily::ObjectDetail, waits_for: "renderer.md (P3)", concerns: &["gpu"], timed: false },
-    SceneSample { name: "texture-detail", family: SceneFamily::ObjectDetail, waits_for: "texturing-virtuel.md (P10)", concerns: &["gpu"], timed: false },
-    SceneSample { name: "world-detail", family: SceneFamily::WorldDetail, waits_for: "monde.md (P6)", concerns: &["gpu"], timed: false },
-    SceneSample { name: "fine-detail-flicker", family: SceneFamily::Flicker, waits_for: "upscaling.md (P3)", concerns: &["gpu"], timed: false },
-    SceneSample { name: "transparency", family: SceneFamily::Transparency, waits_for: "image-finale.md (P3c)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "motion-reprojection", family: SceneFamily::Motion, waits_for: "image-temporelle-et-montee-en-resolution (P3)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "ghost-resolve", family: SceneFamily::Ghosting, waits_for: "image-temporelle-et-montee-en-resolution (P3)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "ghost-contact-shadow", family: SceneFamily::Ghosting, waits_for: "ombres-ciel-et-image (P3c)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "ghost-indirect", family: SceneFamily::Ghosting, waits_for: "lumiere-indirecte (P3c)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "ghost-shadow-cache", family: SceneFamily::Ghosting, waits_for: "ombres-ciel-et-image (P3c)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "ghost-reflection", family: SceneFamily::Ghosting, waits_for: "lumiere-indirecte (P3c)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "ghost-fog", family: SceneFamily::Ghosting, waits_for: "ombres-ciel-et-image (P3c)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "ghost-street", family: SceneFamily::Ghosting, waits_for: "ombres-ciel-et-image (P3c)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "direct-light", family: SceneFamily::DirectLight, waits_for: "eclairage-et-matieres (P3)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "indirect-light", family: SceneFamily::IndirectLight, waits_for: "lumiere-indirecte (P3c)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "reflections", family: SceneFamily::Reflections, waits_for: "lumiere-indirecte (P3c)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "shadows", family: SceneFamily::Shadows, waits_for: "ombres-ciel-et-image (P3c)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "object-detail", family: SceneFamily::ObjectDetail, waits_for: "rendu-de-la-scene (P3)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "texture-detail", family: SceneFamily::ObjectDetail, waits_for: "textures-virtuelles (P10)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "world-detail", family: SceneFamily::WorldDetail, waits_for: "monde-ouvert (P6)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "fine-detail-flicker", family: SceneFamily::Flicker, waits_for: "image-temporelle-et-montee-en-resolution (P3)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "transparency", family: SceneFamily::Transparency, waits_for: "ombres-ciel-et-image (P3c)", concerns: &["gpu"], timed: false },
 ];
 
 #[cfg(test)]

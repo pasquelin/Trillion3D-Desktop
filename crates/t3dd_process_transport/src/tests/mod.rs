@@ -1,4 +1,4 @@
-//! The tests of the transport (`001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md`, point 16). They go through a real
+//! The tests of the transport (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, point 16). They go through a real
 //! registry (`t3dd_command`, options `federation` and `test-support`): the provider is declared by
 //! `provider_declaration`, its answers and its progress read from the registry; the program of the
 //! provider is this test binary, launched again in a role (`roles`). The states awaited are
@@ -33,12 +33,16 @@ use core::num::NonZeroU32;
 #[cfg(feature = "provider")]
 use core::sync::atomic::AtomicU32;
 use core::sync::atomic::{AtomicU64, Ordering};
+#[cfg(any(feature = "provider", feature = "runs"))]
+use std::ffi::OsString;
 use std::fs;
 #[cfg(any(feature = "provider", feature = "runs"))]
 use std::fs::{File, TryLockError};
 #[cfg(any(feature = "provider", feature = "runs"))]
 use std::path::Path;
 use std::path::PathBuf;
+#[cfg(any(feature = "provider", feature = "runs"))]
+use std::process::{Command, Stdio};
 #[cfg(feature = "provider")]
 use std::sync::MutexGuard;
 #[cfg(any(feature = "provider", feature = "runs"))]
@@ -54,6 +58,8 @@ use std::time::Instant;
 use t3dd_base::sync::{CondvarThroughPoison, MutexThroughPoison};
 #[cfg(any(feature = "provider", feature = "runs"))]
 use t3dd_command::ServiceWaker;
+#[cfg(any(feature = "provider", feature = "runs"))]
+use t3dd_command::grammar::{ARGS_OPTION, CALL_ENTRY};
 #[cfg(feature = "provider")]
 use t3dd_command::test_support::{Heard, HeldJobs, KeptAnswers, TEST_LISTENER, answered_now};
 #[cfg(feature = "provider")]
@@ -515,9 +521,41 @@ pub(crate) fn description(variant: &str, dir: &Path) -> Outcome<LaunchDescriptio
 }
 
 #[cfg(any(feature = "provider", feature = "runs"))]
+/// The words that launch this test binary again in the role `role`, in the folder `dir`, the
+/// process named `name`: the lead of the plain provider, then a call of `dev.trial.run`.
+pub(crate) fn role_words(role: &str, dir: &Path, name: &str) -> Vec<OsString> {
+    let mut words = roles::lead("plain");
+    words.extend([CALL_ENTRY, roles::TRIAL_COMMAND, ARGS_OPTION].map(OsString::from));
+    words.push(roles::args_of(role, dir, name).into());
+    words
+}
+
+#[cfg(any(feature = "provider", feature = "runs"))]
+/// The launch of this test binary in the role `role` ([`role_words`]), its input and its output
+/// streams null, its error stream left to the caller.
+pub(crate) fn role_command(role: &str, dir: &Path, name: &str) -> Outcome<Command> {
+    let mut command = Command::new(std::env::current_exe()?);
+    command
+        .args(role_words(role, dir, name))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null());
+    Ok(command)
+}
+
+#[cfg(any(feature = "provider", feature = "runs"))]
 /// Whether a process holds the lock `lock`.
 fn holds(lock: &Path) -> bool {
-    File::open(lock).is_ok_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
+    File::open(lock).is_ok_and(|file| looks_held(&file))
+}
+
+#[cfg(any(feature = "provider", feature = "runs"))]
+/// Whether a process holds the lock of the open file `file`. The look takes the lock shared,
+/// never alone: a process of the trials holds it alone (`roles::mark`), and a launch by another
+/// thread of this program copies the descriptor of a look for a moment, until its exec. A look
+/// that took the lock alone would leave it held that moment, and the next look would read a
+/// process that ended as living; a shared one held a moment stops no other look.
+pub(crate) fn looks_held(file: &File) -> bool {
+    matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock))
 }
 
 #[cfg(any(feature = "provider", feature = "runs", all(unix, feature = "held")))]

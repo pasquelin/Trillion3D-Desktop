@@ -1,7 +1,7 @@
 //! External clock sources: the ticks a source outside the engine delivers, the kinds of
 //! source, and the visible fallback when a source is lost.
 //!
-//! Written by the lot frame-L2 (`docs/design/frame.md` §3.16 points 3 and 7).
+//! Written by the lot frame-L2 (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/007-temps-du-film-et-horloges.md` §3.16 points 3 and 7).
 //!
 //! A sync card, a broadcast time code, a precision clock of the network, the runtime of a
 //! headset or the clock of the sound may say when a step or an image is due. One door for
@@ -26,7 +26,7 @@ use crate::conductor::WakeHandle;
 use crate::track::FrameError;
 
 /// Fixed (structure): the beats the ring of a source holds for each period of its delay of
-/// loss (`frame.clock.external_timeout_periods`, `frame.md` amendment 8 point 8): the window
+/// loss (`frame.clock.external_timeout_periods`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 8 point 8): the window
 /// the source writes and the window the conductor reads, so that a source that beats
 /// through a whole delay of loss never finds the ring full.
 const BEATS_PER_TIMEOUT_PERIOD: usize = 2;

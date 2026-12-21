@@ -1,4 +1,4 @@
-//! The gate of the storage (docs/design/ecs.md §10): no public signature of the crate names a
+//! The gate of the storage (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md §10): no public signature of the crate names a
 //! type of the storage, and the storage makes nothing public but the number of a chunk. What
 //! the compiler's visibility does not check across modules of one crate, this reading of the
 //! sources does.

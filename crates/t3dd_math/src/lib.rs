@@ -1,7 +1,7 @@
 //! Common maths for every crate: vectors, matrices, quaternions, 64-bit world positions,
 //! bounding volumes, rays, colour curves and seeded sequences.
 //!
-//! Work package P1. Design: `docs/design/core.md`, §3.11, §3.12 and §3.16.
+//! Work package P1. Design: `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/007-core-t3dd-math-ce-dont-le-moteur-a-b.md`, §3.11, §3.12 and §3.16.
 //!
 //! # Two forms of each value
 //!

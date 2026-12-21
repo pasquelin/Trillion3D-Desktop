@@ -111,7 +111,7 @@ pub struct LiteralEntry {
     pub reason: String,
 }
 
-/// A constant of the default or a bound of a setting, seen as far as its kind asks (reglages.md,
+/// A constant of the default or a bound of a setting, seen as far as its kind asks (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md,
 /// `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 7, 10 and 16; `001-socle-du-moteur-et-reglages/198-reglages-decision-020-validation.md`, point 8).
 #[command_result]
 #[reflect(name = "dev.hardcoded_setting_constant", default)]

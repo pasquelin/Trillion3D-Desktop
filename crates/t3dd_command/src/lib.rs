@@ -1,7 +1,7 @@
 //! Command registry: one declaration feeds the terminal, MCP and UTCP surfaces.
 //!
 //! Work package P1, lots `commandes-L1` and `commandes-L2`. Design:
-//! `docs/design/commandes.md` (§3 to §6, §9).
+//! `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/003-commandes-architecture.md` (§3 to §6, §9).
 //!
 //! - **Declarations** (`CommandDecl`, `CommandSet`, `TopicDecl`): static, produced by the
 //!   macros of `t3dd_command_macros`, which this crate re-exports (`command_set`, `command`,
@@ -55,7 +55,7 @@
 //! The options `rollback`, `paired-tracks` and `federation` are off by default: without them,
 //! their types do not exist. `federation` brings the providers outside the host
 //! (`ProviderDecl`, `ProviderTransport`, `Registry::declare_provider`, `FEDERATION_SET`;
-//! docs/design/commandes.md, §3.14.1). This crate makes no thread for them: the
+//! docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1). This crate makes no thread for them: the
 //! transport of a provider waits on its own thread, outside the foundation.
 #![cfg_attr(
     not(feature = "rollback"),
@@ -103,6 +103,7 @@ mod schema;
 mod scripts;
 mod search;
 pub mod settings;
+mod value;
 
 #[cfg(feature = "paired-tracks")]
 mod pair_queue;
@@ -139,16 +140,17 @@ pub use commands::{
     NoResult, SESSION_INFO,
 };
 pub use context::{
-    CallSite, ControlCtx, DestroyCtx, EditCtx, ExternalCtx, JobCtx, ObserveCtx, PersistCtx,
-    PlayCtx, WorldAccess, WorldRead, published, with_resource, with_resource_mut,
+    CallSite, ControlCtx, DestroyCtx, EditCtx, ExternalCtx, JobCtx, LendRefusal, LentReads,
+    LentWorlds, ObserveCtx, PersistCtx, PlayCtx, WorldAccess, WorldRead, published, with_resource,
+    with_resource_mut,
 };
 pub use decl::{
     Applied, ApplyFn, AvailableFn, Capabilities, CommandDecl, CommandId, CommandRef, CommandSet,
     ControlFn, Deprecation, DestroyFn, EditFn, Effect, Ending, EndingAnswer, EndingDecl, Entry,
     EventWords, Example, ExternalFn, GateCheckFn, HandlerResult, JobFn, JobPriority, JobStep,
-    ObserveFn, PLAY_ARGS_MAX_BYTES, PersistFn, Phase, Plan, PlanFn, PlayArgs, PlayFn, PlayInput,
-    PlayKind, PrepareFn, Prepared, Resumable, Scope, SystemSendable, TopicDecl, TypedCommand,
-    UndoKind, WhenModuleOff,
+    LENT_TRACKS_MOST, ObserveFn, PLAY_ARGS_MAX_BYTES, PersistFn, Phase, Plan, PlanFn, PlayArgs,
+    PlayFn, PlayInput, PlayKind, PrepareFn, Prepared, Resumable, Scope, SystemSendable, TopicDecl,
+    TypedCommand, UndoKind, WhenModuleOff,
 };
 pub use endpoint::{CallSource, Grants, KeyTaking, LocalSource, ReserveCounts};
 pub use envelope::{
@@ -169,7 +171,7 @@ pub use gate::{CallArgs, CallRequest, CallTicket, REQUEST_KEY_MAX_BYTES, Recorde
 pub use history::{
     ChangeKey, DocumentAccess, EditExpectations, HistoryBounds, HistoryFailed, HistoryOutcome,
     HistoryStore, NoDocuments, OpenDocuments, RecordedStep, Step, StepSink, TileDiff, TileTarget,
-    UndoCtx, UndoEntry, UndoProgress, UndoRequest, write_tiles_all_or_none,
+    UndoCall, UndoCtx, UndoEntry, UndoProgress, UndoRequest, write_tiles_all_or_none,
 };
 pub use ids::{
     AppliedAt, Author, AuthorId, AuthorKind, BatchId, CallOrigin, DocumentId, GestureId,
@@ -211,9 +213,10 @@ pub use schema::{
 pub use scripts::{ExportArgs, ExportResult, ScriptReport, ScriptRunArgs, ScriptTiming};
 pub use search::{FIELDS, Hit, SHIPPED_SYNONYMS, SearchIndex, SynonymError, parse_synonyms};
 pub use settings::{BoundaryBudget, CommandSettingsChanged, CommandSettingsValues, PersistSync};
+pub use value::{ArgsText, VALUE_PATH_DETAIL, ValueText, read_value_json, write_value_json};
 
 /// The macros that declare commands, topics and their types: a crate that declares commands
-/// names this crate for them (docs/design/commandes.md, §4 and §3.3).
+/// names this crate for them (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/010-commandes-api-publique.md, §4 and §3.3).
 pub use t3dd_command_macros::{
     command, command_args, command_result, command_set, event_topic, plan,
 };

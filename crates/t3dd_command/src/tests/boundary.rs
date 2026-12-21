@@ -4,6 +4,7 @@ use super::*;
 use crate::codes;
 use crate::envelope::Status;
 use crate::gate::{CallRequest, CallTicket};
+use crate::history::StepSink;
 use crate::settings::CommandSettingsChanged;
 use t3dd_base::test_support::{Outcome, allocations_of};
 
@@ -609,8 +610,8 @@ fn play_quota_on_64_bits_is_the_quota_on_128() {
 }
 
 /// A track closed for good — its track removed — answers every call still in its queue with
-/// `command.unavailable` (its track closed, `commandes.md` §3.9.2), nothing
-/// left without an answer (`docs/design/frame.md` amendment 46).
+/// `command.unavailable` (its track closed, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md` §3.9.2), nothing
+/// left without an answer (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 46).
 #[test]
 fn a_track_closed_for_good_answers_every_call_it_holds() -> Outcome {
     let registry = registry()?;
@@ -632,7 +633,7 @@ fn a_track_closed_for_good_answers_every_call_it_holds() -> Outcome {
 }
 
 /// Closing a track answers each call still in its queue with `command.unavailable`, at once,
-/// never played (`commandes.md` §3.9.2).
+/// never played (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md` §3.9.2).
 #[test]
 fn closing_a_track_answers_its_queued_calls() -> Outcome {
     let registry = registry()?;
@@ -651,7 +652,7 @@ fn closing_a_track_answers_its_queued_calls() -> Outcome {
 }
 
 /// The reads of a track closed for good still pending answer that no track is open, never left
-/// without an answer (`docs/design/frame.md` amendment 46).
+/// without an answer (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 46).
 #[test]
 fn a_read_left_at_the_closing_is_answered() -> Outcome {
     let registry = registry()?;
@@ -982,5 +983,432 @@ fn dry_runs_keep_the_budget_of_the_boundary() -> Outcome {
     let report = track.step(&registry);
     assert_eq!(report.applied, 1, "{report:?}");
     assert_eq!(report.deferred_by_budget, burst - 1, "{report:?}");
+    Ok(())
+}
+
+/// Fixed (test): the arguments that name the document of test `open_document` opens.
+const DOCUMENT: &str = r#"{"document":"0v1"}"#;
+
+/// Fixed (test): the objects of the long edit and of the long undo of the tests of the deadline,
+/// more than a budget of a few reads of the clock lets through.
+const OBJECTS: i64 = 100;
+
+/// Goes over the objects until `past` says the budget is spent: how many it did.
+fn objects_done(past: impl Fn() -> bool) -> i64 {
+    (0..OBJECTS)
+        .take_while(|_| !past())
+        .fold(0, |done, _| done + 1)
+}
+
+/// Writes `value` in the document the arguments `raw` name, a revision later.
+fn write_in_document(
+    raw: &dyn t3dd_reflect::Reflect,
+    ctx: &mut EditCtx<'_>,
+    value: impl FnOnce(i64) -> i64,
+) -> HandlerResult {
+    let named = &value_as::<EditArgs>(raw)
+        .ok_or_else(crate::gate::internal)?
+        .document;
+    let document =
+        crate::ids::DocumentId::parse(named).map_err(|_| crate::history::unknown_document())?;
+    ctx.with_module_state::<OpenDocuments, _>(|documents| {
+        let written = test_document(
+            documents
+                .get_mut(document)
+                .ok_or_else(crate::history::unknown_document)?,
+        )?;
+        written.value = value(written.value);
+        written.revision += 1;
+        Ok(Applied::Done)
+    })?
+}
+
+/// Edits objects until the deadline, and writes in its document how many it did.
+fn long_edit(
+    raw: &dyn t3dd_reflect::Reflect,
+    out: &mut dyn t3dd_reflect::Reflect,
+    ctx: &mut EditCtx<'_>,
+) -> HandlerResult {
+    let done = objects_done(|| ctx.past_deadline());
+    value_as_mut::<ValueResult>(out)
+        .ok_or_else(crate::gate::internal)?
+        .value = done;
+    write_in_document(raw, ctx, |_| done)
+}
+
+/// Fixed (test): the runs of the edit that asks to run again, though it says it ends at one
+/// boundary.
+const AGAIN_RUNS: i64 = 3;
+
+/// Adds one to its document and counts its runs in its result, then asks to run again at the
+/// next boundary until it ran `AGAIN_RUNS` times, though it says it ends at one.
+fn again_edit(
+    raw: &dyn t3dd_reflect::Reflect,
+    out: &mut dyn t3dd_reflect::Reflect,
+    ctx: &mut EditCtx<'_>,
+) -> HandlerResult {
+    let runs = &mut value_as_mut::<ValueResult>(out)
+        .ok_or_else(crate::gate::internal)?
+        .value;
+    *runs += 1;
+    let more = *runs < AGAIN_RUNS;
+    let applied = write_in_document(raw, ctx, |value| value + 1)?;
+    if more {
+        ctx.again();
+    }
+    Ok(applied)
+}
+
+/// Adds one to its document, then asks to run again, for ever, though it says it ends at one
+/// boundary.
+fn forever_edit(
+    raw: &dyn t3dd_reflect::Reflect,
+    _out: &mut dyn t3dd_reflect::Reflect,
+    ctx: &mut EditCtx<'_>,
+) -> HandlerResult {
+    let applied = write_in_document(raw, ctx, |value| value + 1)?;
+    ctx.again();
+    Ok(applied)
+}
+
+/// An edit of a document under the name `name`, by `handler`.
+const fn edit_of_document(name: &'static str, handler: crate::decl::EditFn) -> CommandDecl {
+    CommandDecl::new(
+        name,
+        "Edit the document of test.",
+        desc!(EditArgs),
+        desc!(ValueResult),
+        Entry::Edit(handler),
+    )
+    .plan(plan)
+    .undo(crate::decl::UndoKind::Step)
+    .examples(&[Example {
+        args: DOCUMENT,
+        result: None,
+    }])
+}
+
+/// The long edit, said to take several boundaries.
+static LONG_EDIT: CommandDecl =
+    edit_of_document("demo.long.set_many_objects", long_edit).takes_several_boundaries(true);
+
+/// The same edit, said to end at one boundary all the same.
+static UNSAID_LONG_EDIT: CommandDecl =
+    edit_of_document("demo.unsaid.set", long_edit).takes_several_boundaries(false);
+
+/// An edit said to end at one boundary that asks to run again all the same.
+static UNSAID_AGAIN_EDIT: CommandDecl =
+    edit_of_document("demo.again.set", again_edit).takes_several_boundaries(false);
+
+/// An edit said to end at one boundary that asks to run again for ever.
+static UNSAID_FOREVER_EDIT: CommandDecl =
+    edit_of_document("demo.forever.set", forever_edit).takes_several_boundaries(false);
+
+static LONG_SET_OF: CommandSet = CommandSet {
+    module: Some(ModuleName("demo")),
+    commands: &[
+        &LONG_EDIT,
+        &UNSAID_LONG_EDIT,
+        &UNSAID_AGAIN_EDIT,
+        &UNSAID_FOREVER_EDIT,
+    ],
+    topics: &[],
+};
+
+/// A step of many objects, whose undo leaves in the document how many it did.
+struct LongStep;
+
+impl crate::history::UndoEntry for LongStep {
+    fn label(&self) -> &'static str {
+        "demo.long.set_many_objects"
+    }
+    fn bytes(&self) -> usize {
+        0
+    }
+    fn keys(&self) -> &[crate::history::ChangeKey] {
+        &[]
+    }
+    fn takes_several_boundaries(&self) -> bool {
+        true
+    }
+    fn revert(
+        &self,
+        target: &mut dyn crate::history::DocumentAccess,
+        ctx: &mut crate::history::UndoCtx<'_>,
+    ) -> Result<crate::history::UndoProgress, CommandError> {
+        test_document(target)?.value = objects_done(|| ctx.past_deadline());
+        Ok(crate::history::UndoProgress::Done)
+    }
+    fn reapply(
+        &self,
+        target: &mut dyn crate::history::DocumentAccess,
+        ctx: &mut crate::history::UndoCtx<'_>,
+    ) -> Result<crate::history::UndoProgress, CommandError> {
+        self.revert(target, ctx)
+    }
+    fn absorb(&mut self, _next: &dyn crate::history::UndoEntry) -> bool {
+        false
+    }
+    fn as_any(&self) -> &dyn core::any::Any {
+        self
+    }
+}
+
+/// Plays `call` on a track at a budget of a few reads of the clock, each read a step later, then
+/// without a budget: what `done` reads after each. The objects done, stopped by the deadline when
+/// `stops`, then all of them.
+fn assert_stops_at_the_deadline(
+    call: (&str, &str),
+    stops: bool,
+    mut done: impl FnMut(&mut Track, &Envelope) -> Outcome<i64>,
+) -> Outcome {
+    let registry = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&LONG_SET_OF).map(|_| ())
+    })?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    let document = open_document(&mut track)?;
+    let step = crate::boundary::BOUNDARY_CLOCK_TEST_STEP_NS;
+    let unlimited = track.budget;
+    let limited = BoundaryBudget {
+        budget_permille: 1000,
+        step_ns: step * 10,
+        ..unlimited
+    };
+    registry
+        .boundary_clock_advance
+        .store(step, core::sync::atomic::Ordering::Relaxed);
+    for (budget, all) in [(limited, false), (unlimited, true)] {
+        track.budget = budget;
+        track.history.record(
+            &crate::tests::history::scope(1, crate::ids::StepGroup::Call),
+            document,
+            Box::new(LongStep),
+        )?;
+        if call.0 == "history.redo" {
+            let documents = track.world.resource::<OpenDocuments>().ok_or("documents")?;
+            let call = crate::history::UndoCall::at(TickIndex(0));
+            track
+                .history
+                .undo(document, crate::history::UndoRequest::Last, documents, call)?;
+        }
+        let request = CallRequest::json(call.0, call.1);
+        let answer = call_on_track(&registry, &mut track, &mut interface(), request)?;
+        assert_eq!(answer.status, Status::Done, "{answer:?}");
+        let done = done(&mut track, &answer)?;
+        if all || !stops {
+            assert_eq!(done, OBJECTS, "no deadline");
+        } else {
+            assert!(
+                (1..OBJECTS).contains(&done),
+                "{done} objects, then it stops"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// An edit reads that the budget of its boundary is spent; without a budget, never. A step of a
+/// batch, which ends at the boundary of the batch, never reads it: an edit said to end at one
+/// boundary that reads it all the same runs to its end. Faults caught: the deadline not handed to
+/// the call; handed to a step of a batch, which would stop halfway, then be refused for going on,
+/// its effect left.
+#[test]
+fn edit_reads_the_deadline_of_its_boundary() -> Outcome {
+    assert_stops_at_the_deadline(
+        ("demo.long.set_many_objects", DOCUMENT),
+        true,
+        |_, answer| Ok(answer.result_as::<ValueResult>().ok_or("a result")?.value),
+    )?;
+    let steps = format!(r#"{{"steps":[{{"name":"demo.unsaid.set","args":{DOCUMENT}}}]}}"#);
+    assert_stops_at_the_deadline(("command.run_batch", &steps), false, |_, answer| {
+        let result = answer
+            .result_as::<crate::batch::BatchResult>()
+            .ok_or("a result")?;
+        let step = &result.steps[0].result;
+        Ok(serde_json::from_str::<serde_json::Value>(step)?["value"]
+            .as_i64()
+            .ok_or("a value")?)
+    })
+}
+
+/// An undo and a redo read that the budget of their boundary is spent; without a budget, never.
+/// Fault caught: the deadline not handed to the entry.
+#[test]
+fn undo_reads_the_deadline_of_its_boundary() -> Outcome {
+    for name in ["history.undo", "history.redo"] {
+        assert_stops_at_the_deadline((name, r#"{"document":"0v1"}"#), true, |track, _| {
+            let documents = track.world.resource::<OpenDocuments>().ok_or("documents")?;
+            let document = crate::ids::DocumentId::from_raw(t3dd_base::test_support::handle_at(0));
+            let access = documents.get_mut(document).ok_or("the document")?;
+            Ok(test_document(access)?.value)
+        })?;
+    }
+    Ok(())
+}
+
+/// A batch refuses an edit said to take several boundaries before any effect, all or nothing or
+/// not, and says to call it alone, its long name whole; a short edit stays a step of the same
+/// batch, and an atomic batch is refused before its first step. Faults caught: the long edit run
+/// in the boundary of the batch, to its end or stopped halfway, its writes left in the document;
+/// its name cut in the answer; the steps of an atomic batch applied, then undone.
+#[test]
+fn a_batch_refuses_a_long_edit_before_any_effect() -> Outcome {
+    let registry = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&LONG_SET_OF).map(|_| ())
+    })?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    let document = open_document(&mut track)?;
+    let mut source = interface();
+    // The value and the revision of the document.
+    let read = |track: &mut Track| -> Outcome<(i64, crate::ids::Revision)> {
+        let documents = track.world.resource::<OpenDocuments>().ok_or("documents")?;
+        let access = documents.get_mut(document).ok_or("the document")?;
+        let revision = access.revision();
+        Ok((test_document(access)?.value, revision))
+    };
+    let long = format!(r#"{{"name":"demo.long.set_many_objects","args":{DOCUMENT}}}"#);
+    let short = |value: i64| {
+        format!(r#"{{"name":"demo.set_value","args":{{"document":"{document}","value":{value}}}}}"#)
+    };
+    let (_, first) = read(&mut track)?;
+    let steps = format!(r#"{{"steps":[{},{long}]}}"#, short(3));
+    let request = CallRequest::json(crate::RUN_BATCH, &steps);
+    let answer = call_on_track(&registry, &mut track, &mut source, request)?;
+    let result = answer
+        .result_as::<crate::batch::BatchResult>()
+        .ok_or("a result")?;
+    assert_eq!(result.status, "partial", "{result:?}");
+    assert_eq!(result.steps[0].status, "done", "{result:?}");
+    assert_eq!(result.steps[1].status, "failed", "{result:?}");
+    assert_eq!(
+        result.steps[1].message,
+        crate::envelope::message_text(&crate::batch::too_long_in_batch(
+            "demo.long.set_many_objects",
+            "demo.long.set_many_objects"
+        )),
+        "the one text of the refusal, the long name whole"
+    );
+    let (value, before) = read(&mut track)?;
+    assert_eq!(
+        value, 3,
+        "the short edit is a step, the long one wrote nothing"
+    );
+    assert_eq!(
+        before,
+        crate::ids::Revision(first.0 + 1),
+        "the revision of the short step alone"
+    );
+    let steps = format!(r#"{{"atomic":true,"steps":[{},{long}]}}"#, short(4));
+    let request = CallRequest::json(crate::RUN_BATCH, &steps);
+    let answer = call_on_track(&registry, &mut track, &mut source, request)?;
+    assert_eq!(answer.status, Status::Failed, "{answer:?}");
+    let said = answer.error_text().ok_or("a reason")?;
+    assert!(
+        said.contains("call demo.long.set_many_objects alone, out of the batch"),
+        "{said}"
+    );
+    assert_eq!(
+        read(&mut track)?,
+        (3, before),
+        "all or nothing, refused before the first step"
+    );
+    Ok(())
+}
+
+/// An edit said to end at one boundary that asks to run again all the same, as a step of a batch:
+/// the step runs again at once, in the boundary of the batch, on the result of the run before; one
+/// that asks for ever stops after `history.max_slices` runs. A debug build then says the
+/// declaration false, with the runs asked. The answer of the step is that of `run_while_asked`
+/// (`a_step_runs_again_while_asked_up_to_its_bound`): a debug build never gives it here. Faults
+/// caught: the runs after the first lost; a result started over at each run; a loop with no end; a
+/// false declaration not said. Only a debug build says it, so the test runs only there.
+#[cfg(debug_assertions)]
+#[test]
+fn a_short_edit_that_asks_again_ends_in_its_batch() -> Outcome {
+    let most = crate::settings::bounds::HISTORY_MAX_SLICES_LEAST;
+    for (name, runs, asked) in [
+        ("demo.again.set", AGAIN_RUNS, AGAIN_RUNS - 1),
+        ("demo.forever.set", i64::from(most), i64::from(most)),
+    ] {
+        let (value, said) = asks_again_in_a_batch(name, most)?;
+        assert_eq!(value, runs, "{name}: every run, in the call of the batch");
+        assert_eq!(
+            said,
+            format!(
+                "{name} says takes_several_boundaries = false, yet asked to run again {asked} times in a step of a batch"
+            )
+        );
+    }
+    Ok(())
+}
+
+/// Plays `name` as the one step of a batch on a track of its own, at `history.max_slices` `most`,
+/// in a debug build: the value of its document after, and what the build says of its false
+/// declaration.
+#[cfg(debug_assertions)]
+fn asks_again_in_a_batch(name: &str, most: u32) -> Outcome<(i64, String)> {
+    let values = crate::settings::CommandSettingsValues {
+        history_max_slices: most,
+        ..settings()
+    };
+    let registry = registry_with(&values, host(true), |builder| {
+        builder.add_set(&LONG_SET_OF).map(|_| ())
+    })?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    let document = open_document(&mut track)?;
+    let steps = format!(r#"{{"steps":[{{"name":"{name}","args":{DOCUMENT}}}]}}"#);
+    let request = CallRequest::json(crate::RUN_BATCH, &steps);
+    let played = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+        call_on_track(&registry, &mut track, &mut interface(), request)
+    }));
+    let panic = played
+        .err()
+        .ok_or("a debug build says the declaration false")?;
+    let said = panic.downcast_ref::<String>().cloned().ok_or("a message")?;
+    let documents = track.world.resource::<OpenDocuments>().ok_or("documents")?;
+    let access = documents.get_mut(document).ok_or("the document")?;
+    Ok((test_document(access)?.value, said))
+}
+
+/// The loop of a step of a batch over an edit that asks to run again: run again as long as it
+/// asks, its last outcome given; past the bound, failed (`history.step_failed`) after `most` runs;
+/// an error never run again; the bound read only when asked. Faults caught: a run asked lost; a
+/// run past the bound, or one short of it; an error run again; the step failed in another code.
+#[test]
+fn a_step_runs_again_while_asked_up_to_its_bound() -> Outcome {
+    let most: u32 = 5;
+    for (asks, ran, failed) in [(0, 1, false), (2, 3, false), (u32::MAX, most, true)] {
+        let (mut calls, read) = (0_u32, core::cell::Cell::new(false));
+        let (outcome, runs) = crate::batch::run_while_asked(
+            || {
+                calls += 1;
+                (Ok(crate::decl::Applied::Done), calls <= asks)
+            },
+            || {
+                read.set(true);
+                most
+            },
+            crate::history::StepPlace::Batch,
+        );
+        assert_eq!(calls, ran, "{asks} asked");
+        assert_eq!(runs, ran - u32::from(!failed), "{asks} asked");
+        assert_eq!(read.get(), asks > 0, "{asks} asked");
+        match outcome {
+            Err(error) if failed => assert_eq!(error.code(), codes::STEP_FAILED),
+            Ok(applied) if !failed => assert_eq!(applied, crate::decl::Applied::Done),
+            other => return Err(format!("{asks} asked: {other:?}").into()),
+        }
+    }
+    let mut calls = 0_u32;
+    let (outcome, runs) = crate::batch::run_while_asked(
+        || {
+            calls += 1;
+            (Err(crate::gate::internal()), true)
+        },
+        || most,
+        crate::history::StepPlace::Batch,
+    );
+    assert_eq!((calls, runs), (1, 0), "an error ends the step");
+    assert!(outcome.is_err());
     Ok(())
 }

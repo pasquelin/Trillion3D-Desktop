@@ -1,4 +1,4 @@
-//! The creation batches (docs/design/ecs.md §3.8, §3.22.3): a batch of the game and the
+//! The creation batches (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md §3.8, §3.22.3): a batch of the game and the
 //! content of a cell cut by counts, the same on any machine, never inside a group; a batch of a
 //! service by the clock; the origin and the births given to the observers.
 

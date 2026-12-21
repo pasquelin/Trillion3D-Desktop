@@ -19,18 +19,18 @@ use signal_hook::iterator::{Handle, Signals};
 use super::{SignalOutcome, SignalRoute};
 
 /// The stop signals the engine always listens to, even ignored by the launcher, so that a
-/// supervisor stops the engine in order (`docs/design/core.md` amendment 53 point 4).
+/// supervisor stops the engine in order (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 53 point 4).
 const ALWAYS_LISTENED: &[i32] = &[SIGTERM];
 
 /// The stop signals the engine listens to unless the launcher ignores them, as Go does by default
-/// (`docs/design/core.md` amendment 53 point 4).
+/// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 53 point 4).
 const LISTENED_UNLESS_IGNORED: &[i32] = &[SIGINT, SIGHUP];
 
 /// Fixed (format): what the journal says the host listens to.
 pub(super) const LISTENED: &str =
     "SIGTERM, and SIGINT and SIGHUP unless the launcher of the program ignores them";
 
-/// Fixed (format): the name of the thread of the signals, outside the scheduler (`core.md`
+/// Fixed (format): the name of the thread of the signals, outside the scheduler (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 /// amendment 53): it outlives the stop of the scheduler.
 const THREAD_NAME: &str = "t3dd-stop-signals";
 

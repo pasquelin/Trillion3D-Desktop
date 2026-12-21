@@ -1,4 +1,4 @@
-//! A derived descriptor is equal to its twin written by hand (docs/design/ecs.md §3.14, the
+//! A derived descriptor is equal to its twin written by hand (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md §3.14, the
 //! contract of the reflection), down to the descriptors of its fields; and a value goes from
 //! one twin to the other by the walk and the reader alone.
 

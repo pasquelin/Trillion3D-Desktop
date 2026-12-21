@@ -1,4 +1,4 @@
-//! A host that serves MCP itself (docs/design/commandes.md, §3.12.2): the plan B on the
+//! A host that serves MCP itself (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.12.2): the plan B on the
 //! threads a host gives, and `GateHost`, the gate of a registry in the same process, over a real
 //! registry whose main track a boundary of the tests applies.
 
@@ -989,7 +989,7 @@ fn a_held_read_answers_when_its_event_is_sorted() -> Outcome {
     })?;
     // An event of another topic does not answer it. (Read by the subscription of the test, it
     // wakes the endpoint all the same: a topic numbered that a live reader reads wakes it,
-    // `commandes.md` §3.7.3; the test of the sorter in `t3dd_command` counts those
+    // `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.7.3; the test of the sorter in `t3dd_command` counts those
     // wakes on the thread that sorts. The router, woken, finds nothing for this read.)
     publish(progress, &mut sorter);
     assert!(!reading.is_finished(), "a read answered by another topic");
@@ -1396,7 +1396,7 @@ fn gate_host_source_is_an_agent_without_approve() -> Outcome {
 /// A subscription an agent takes by `tools/call` through the gate is its connection's, and goes
 /// with it: the connection lives while one handle of the gate does (the server's, the host's);
 /// when the last one goes, the connection ends, and the topic it kept keeps nothing more
-/// (docs/design/commandes.md §3.7.3, §4). Fault posed: the gate never
+/// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.3, §4). Fault posed: the gate never
 /// ends its source → the subscription outlives the connection, a place of
 /// `event.max_subscriptions` taken for nothing; or it ends it with the first handle that goes →
 /// the subscription is lost while the other handle still serves.
@@ -1855,7 +1855,7 @@ fn a_cancelled_call_gets_nothing_and_its_place_comes_back_with_its_envelope() ->
     let (registry, mut boundary) = registry()?;
     let (go, mut serving, gate, before) = cancelled_in_its_place(&registry, &mut boundary)?;
     // The envelope comes after the cancellation: handed to the call that waits in its place,
-    // which gives the place back then; the server drops it, nothing written (commandes.md §3.12.2).
+    // which gives the place back then; the server drops it, nothing written (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2).
     go.send(())?;
     // The place given back: the next call is served, and answered.
     serving.send(&call(3, LaterCommand::NAME, json!({"value": 3})))?;
@@ -2182,6 +2182,32 @@ fn gate_host_refused_by_a_registry_that_wakes_another_endpoint_takes_nothing() -
         "the router refused is left"
     );
     assert!(registry.take_outbound().is_some());
+    Ok(())
+}
+
+/// A registry serves one gate after another: the one closed, whoever keeps a handle of it, gives
+/// its place back, and the next one, accepted, hears the answers of its calls. Fault posed: the
+/// waker of the first left in the registry → the second is refused.
+#[test]
+fn a_gate_is_accepted_once_the_one_before_is_closed() -> Outcome {
+    let (registry, mut boundary) = registry()?;
+    let first = gate(&registry)?;
+    assert_eq!(
+        gate(&registry).err().map(|error| error.kind()),
+        Some(io::ErrorKind::AlreadyExists),
+        "one at a time"
+    );
+    first.close();
+    let second = gate(&registry)?;
+    // The last handle of the first goes late: the waker of the second stays.
+    drop(first);
+    assert!(gate(&registry).is_err(), "the second still serves");
+    let asked = set_on_a_thread(&second, 4);
+    boundary.apply(&registry, 1)?;
+    let answer = json_of(&asked.join().map_err(|_| "the call panicked")?)?;
+    assert_eq!(answer["status"], "done", "{answer}");
+    drop(second);
+    gate(&registry)?;
     Ok(())
 }
 
@@ -2837,7 +2863,7 @@ fn a_call_cancelled_before_its_boundary_leaves_at_its_marked_answer() -> Outcome
     until("the call queued for the boundary", || {
         registry.calls_waiting(TrackId::MAIN)
     })?;
-    // Cancelled while queued: it keeps its place until its envelope comes (commandes.md §3.12.2
+    // Cancelled while queued: it keeps its place until its envelope comes (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2
     // (c)), then leaves without holding a wait of the source.
     cancel_held(&gate, &cancelled);
     let mut hook = DatingHook::new(&registry);
@@ -2882,7 +2908,7 @@ struct HeldReceipt(Option<t3dd_command::HeldCall>);
 
 /// The places of answers held the loop asks for each of its tracks. Its one source will be the
 /// loop's, in `t3dd_frame`, once `frame-L6b` opens its tracks holding answers
-/// (`docs/design/commandes/amendements/111.md`, point 10); until then this number stands for it
+/// (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`, point 10); until then this number stands for it
 /// here and as `LOOP_PLACES` in the tests of `t3dd_command` (`src/tests/held_answers.rs`).
 const LOOP_HELD_PLACES: usize = 2;
 

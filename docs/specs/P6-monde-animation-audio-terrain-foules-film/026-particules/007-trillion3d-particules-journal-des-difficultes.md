@@ -401,4 +401,4 @@ de pas, état, programme de dessin, arènes, cadre, ordre, mots de dessin, cible
 `src/model/level.ts` (acteur) ; un essai d'absence du nom de l'app de référence ; journal git de l'éditeur.
 
 Études de Trillion3D Desktop consultées pour les renvois : `trillion3d-niveaux-de-rendu.md` (2.9, EX-18, Q-9),
-`trillion3d-lumiere-et-reflets.md`, `trillion3d-export-web.md`.
+`docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/009-etudes-trillion3d-lumiere-et-reflets.md`, `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/015-etudes-trillion3d-export-web.md`.

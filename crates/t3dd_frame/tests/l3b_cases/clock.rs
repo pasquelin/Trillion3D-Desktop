@@ -1,4 +1,4 @@
-//! The settings of the clock read track by track (`docs/design/frame.md` §3.5): node 1 reads the
+//! The settings of the clock read track by track (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.5): node 1 reads the
 //! nine settings of scope `track` in the copies of the world of its track, only at a boundary
 //! whose version moved one of their sets; on the return of the lot, the conductor sets at once
 //! the three that take effect at the next boundary. The six others wait for the reload of the
@@ -1400,7 +1400,7 @@ fn a_clock_setting_change_wakes_the_track_first() {
 /// A new `frame.sim.rate_hz` for the main track alone: the period of an image it gives the
 /// scheduler follows at the next cycle, and the ring of its history alone is reserved anew,
 /// for the steps its span covers at the new rate; no reserve of every ring is opened, the ring
-/// of the other track kept (`frame.md` amendment 69 point 17).
+/// of the other track kept (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 69 point 17).
 #[test]
 fn a_new_rate_retargets_and_reserves_the_ring_of_its_track_alone() {
     within(|| {
@@ -1460,7 +1460,7 @@ fn a_new_rate_retargets_and_reserves_the_ring_of_its_track_alone() {
 
 /// `frame.sim.rate_hz` changed in play waits for the reload of the clock of each track: the
 /// first step not played is the first at the new rate, and the value runs once the clock is
-/// reloaded; `frame.sim.step_mode` takes effect at the next boundary (`frame.md` amendment 14
+/// reloaded; `frame.sim.step_mode` takes effect at the next boundary (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14
 /// point 134).
 #[test]
 fn rate_and_step_mode_follow_their_settings_in_play() {

@@ -1,4 +1,4 @@
-//! How a command of the world reaches it (docs/design/ecs.md §3.16): a read goes through the
+//! How a command of the world reaches it (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md §3.16): a read goes through the
 //! cells the world shares with the share of its storage, so that the same code reads the world
 //! at node 1 and the share at node 2, several reads at once; a write takes the world itself.
 //! The references the arguments give (an entity, a type) are read here once, and every refusal

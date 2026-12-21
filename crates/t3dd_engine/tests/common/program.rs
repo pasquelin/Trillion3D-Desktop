@@ -1,4 +1,4 @@
-//! A program that holds the main track of its host (`docs/design/core.md` amendment 68), in the
+//! A program that holds the main track of its host (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 68), in the
 //! tests that need one: included only by them, next to `common`. Its commands (`test.counter.add`)
 //! and its codes, the world of its window (a counter and a table of players), the window itself —
 //! a thread of its own that opens the main track, holds it and plays its boundary when woken or
@@ -68,7 +68,8 @@ pub mod counter_commands {
     /// Add to the counter of the window one at a time.
     ///
     /// One boundary each: a call run again until it has added all.
-    #[command(name = "test.counter.add_in_slices", effect = edit, example(args = r#"{"by": 2}"#))]
+    #[command(name = "test.counter.add_in_slices", effect = edit, takes_several_boundaries = true,
+              example(args = r#"{"by": 2}"#))]
     pub fn fill(args: AddArgs, _result: &mut NoResult, ctx: &mut EditCtx<'_>) -> HandlerResult {
         let mut again = false;
         with_resource_mut::<Counter, _>(ctx.world(), |counter| {

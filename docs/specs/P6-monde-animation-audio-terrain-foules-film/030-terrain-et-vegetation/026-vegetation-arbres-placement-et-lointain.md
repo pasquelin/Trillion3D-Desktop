@@ -56,7 +56,7 @@ réelle dans les outils lus par l'étude `005` §6.1 (inférence de l'étude) : 
 | 14 | variante (4 bits) ; drapeaux (4 bits) : `anchored`, `collides`, `painted`, `removed` |
 | 15 | rang de la plante dans sa règle (8 bits hauts du rang ; les 8 bits bas viennent de l'ordre dans la cellule) |
 
-**L'identité stable** (EX-17) : (cellule, rang). Une plante générée a l'identité de `scene.md` §3.22.1 (empreinte de graine,
+**L'identité stable** (EX-17) : (cellule, rang). Une plante générée a l'identité de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.22.1 (empreinte de graine,
 clé de cellule, règle, rang) ; une plante posée a son rang dans le fichier de sa cellule. **L'aléa stable** : un bloc Philox
 de clé (graine du monde) et de compteur (cellule, rang) ; il choisit la variante, la phase du vent, la teinte. **Le point de
 mesure unique** (leçon D-12 de Trillion3D) : le centre de la boîte de la plante entière, pour la coupe, le niveau et les

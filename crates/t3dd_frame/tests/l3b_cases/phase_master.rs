@@ -1,4 +1,4 @@
-//! The phase master named anew in play (`docs/design/frame.md` amendment 14 point 135): the
+//! The phase master named anew in play (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 135): the
 //! conductor reads `frame.output.phase_master` in the copies of the main track at the boundary
 //! after a version, finds the master again, or falls back on `main` and says so, and each track
 //! takes its steps per image and the order of the stages again as when a stage is added.

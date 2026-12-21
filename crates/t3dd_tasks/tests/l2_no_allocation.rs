@@ -1,4 +1,4 @@
-//! No allocation in steady state (docs/design/ordonnanceur.md §6, C-2): posting, stealing,
+//! No allocation in steady state (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md §6, C-2): posting, stealing,
 //! running, waking and sleeping allocate nothing on any thread of the process once warm.
 //! The counting allocator of t3dd_alloc sees every allocation of the process; one test in
 //! this program, so that no other test allocates while its window is open.

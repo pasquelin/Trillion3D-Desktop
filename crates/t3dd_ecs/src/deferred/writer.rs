@@ -1,4 +1,4 @@
-//! The deferred writer (docs/design/ecs.md §3.8): what a task of a system that changes the
+//! The deferred writer (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md §3.8): what a task of a system that changes the
 //! structure writes in, without any shared operation. It is obtained for one block (a system
 //! of one element has one block and the row zero), and knows the row the task is at: the key
 //! of each record is (rank of the system, rank of the block, row in the block, rank of the
@@ -83,7 +83,7 @@ impl PendingRange {
     }
 }
 
-/// A filter of entities, static: what an operation in bulk aims at (docs/design/ecs.md
+/// A filter of entities, static: what an operation in bulk aims at (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/009-operations-en-masse-et-plateformes.md
 /// §3.19). An entity matches when it has every type of `with` (dense, keyed, or the source of
 /// a link) and none of `without`. Declared by the system when it is built, so that recording
 /// allocates nothing.

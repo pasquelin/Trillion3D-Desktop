@@ -135,7 +135,7 @@ fn the_passes_by_depths_follow_their_setting() -> Outcome {
 
 /// The coverage of the settings lists, among the defaults still to measure, every setting of
 /// `ecs.spatial` the design says to measure, each with its bench or its measure: an origin has
-/// the kind of its first prefix only (docs/design/ecs.md amendment 31 point 14 (d)).
+/// the kind of its first prefix only (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 14 (d)).
 #[test]
 fn the_coverage_lists_the_spatial_settings_to_measure() -> Outcome {
     let registry = registry_of_sets(

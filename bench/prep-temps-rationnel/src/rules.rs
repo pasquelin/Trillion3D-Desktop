@@ -1,6 +1,6 @@
 //! The decision rule of the demand, written before the measure
 //! (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`, « Banc neuf — `bench/prep-temps-rationnel/` »,
-//! and `core.md` §12), read on the figures of the timed program. The bench reads; it sets
+//! and `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §12), read on the figures of the timed program. The bench reads; it sets
 //! nothing to pass.
 
 use crate::fields;

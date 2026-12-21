@@ -511,7 +511,8 @@ pub struct RescueArgs {
 }
 
 /// What `editor.rescue.get` answers: the file of the rescue copy offered, the file of its scene
-/// (empty for a scene never saved), and whether that file changed or went since.
+/// (empty for a scene never saved), whether that file changed or went since, and whether the copy
+/// is offered without its lock, on a disk that keeps none: another editor may offer it too.
 #[t3dd_command::command_result]
 #[reflect(name = "editor.rescue_offer", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -521,6 +522,7 @@ pub struct RescueOffer {
     #[reflect(path)]
     pub file: String,
     pub changed: bool,
+    pub unlocked: bool,
 }
 
 /// Fixed (structure): the last place that folds: past the panels, the welcome
@@ -745,7 +747,7 @@ pub struct UnbuiltList {
     pub fields: Vec<UnbuiltField>,
 }
 
-/// What the editor shows and holds now, as `editor.state.get` reads it (docs/design/editeur.md
+/// What the editor shows and holds now, as `editor.state.get` reads it (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/011-editeur-surface-de-commande.md
 /// §9, « Ce que le pas 3 ajoute »): the entity chosen, the tool of the mouse, the document in
 /// front, the way the readout counts, the window of settings with its page, its search and its
 /// line.
@@ -1862,6 +1864,7 @@ pub mod commands {
                 .map(|file| file.display().to_string())
                 .unwrap_or_default(),
             changed: offer.changed,
+            unlocked: offer.unlocked.is_some(),
         })
     }
 
@@ -4191,7 +4194,7 @@ pub mod commands {
 
     /// Put the name of a setting on the clipboard of the system.
     ///
-    /// Its technical name, as a terminal types it (docs/design/editeur-reglages.md §3.5): what
+    /// Its technical name, as a terminal types it (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/002-editeur-reglages-architecture.md §3.5): what
     /// « Copy the name » of the menu of a line of the window of settings plays.
     ///
     /// Refused for a name no setting has, of the host or of the example lines of the window.
@@ -4603,7 +4606,7 @@ pub(crate) fn entity_args(entity: EntityHandle) -> EntityArgs {
 
 impl Action {
     /// Gives `visit` the name of its command and its arguments, made on the stack and lent
-    /// (docs/design/editeur.md, step 1b); `paused` says whether the world stands still (the pause
+    /// (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, step 1b); `paused` says whether the world stands still (the pause
     /// starts it again then). The registry copies lent arguments into the box its source keeps
     /// (`CallRequest::lent`): a step of a continuous gesture, whose arguments are numbers,
     /// allocates nothing; an action whose arguments carry a text (a page, a shortcut) makes it.
@@ -8031,7 +8034,7 @@ mod tests {
         assert_eq!(view(&session), asked, "nothing asked");
     }
 
-    /// The interior parity (`commandes.md` §3.10, `009-editeur`):
+    /// The interior parity (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` §3.10, `009-editeur`):
     /// every binding of the interface names a command the registry holds, by the constant of
     /// its command (`REF`): each row of the menus of the system, each key and each action a key
     /// plays, each kind of action (the buttons, the bars of the view, the menus of a right click,
@@ -8600,10 +8603,10 @@ mod tests {
                 let copy = copies.join("a.rescue");
                 assert_eq!(
                     crate::rescue::write(&copy, (&project, None), "a scene"),
-                    Ok(())
+                    Ok(crate::kept_files::Locking::Held)
                 );
                 session.editor.rescue.offered =
-                    crate::rescue::find(&copies, &project, u64::MAX).offer;
+                    crate::rescue::find(&copies, &project, crate::test_kit::rescue_bounds()).offer;
                 let planned = dry_code_of((&mut host, &mut session), decl.name, example.args);
                 // Answered at once (a read), or at the boundary.
                 let answered = match host.call_json(decl.name, example.args) {

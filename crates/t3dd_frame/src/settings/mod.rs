@@ -1,5 +1,5 @@
 //! The settings of the frame loop, each declared once with its default, its bounds, its
-//! sources and when it takes effect (`docs/design/frame.md` §9; `reglages.md` §3.3).
+//! sources and when it takes effect (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/009-surface-de-commande.md` §9; `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` §3.3).
 //!
 //! A name of setting is the domain of its set followed by the name of its field, so the
 //! settings are declared in one set per domain (`frame`, `frame.sim`, `frame.wait`…);
@@ -56,7 +56,7 @@ pub(crate) fn read_copy<T>(
 
 /// `frame.pipeline.trim_keep_permille` read in the copies of `world`, its declared default
 /// where the world holds no copy: the share of their need the trim of the lot of service leaves
-/// the lanes and the writers of the channels (`frame.md` amendment 57 point 10).
+/// the lanes and the writers of the channels (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57 point 10).
 pub(crate) fn trim_keep_permille(world: &World) -> u32 {
     read_copy(world, FramePipelineSettings::DECL, |copy| {
         copy.read(FramePipelineSettings::TRIM_KEEP_PERMILLE.field)

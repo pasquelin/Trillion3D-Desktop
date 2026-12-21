@@ -3,7 +3,7 @@
 //! terminal, MCP, UTCP, the documentation and the internal call all derive from that one
 //! declaration.
 //!
-//! Work package P1, lot `commandes-L2`. Design: `docs/design/commandes.md` (§3.3, §3.3.1, §3.4,
+//! Work package P1, lot `commandes-L2`. Design: `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md` (§3.3, §3.3.1, §3.4,
 //! §3.6, §3.7.1, §3.9.4, §3.16, §3.18.4, §3.18.6, §4, §9.3, §14).
 //!
 //! The expansion writes what a person would write by hand with the types of `t3dd_command`
@@ -11,7 +11,7 @@
 //! erased entry and plan that call the typed functions, and the static list of the module,
 //! `SET`, which its step `declare` gives the registry. `t3dd_command` re-exports every macro,
 //! and the code they write names `::t3dd_command` alone: what it needs of the reflection and
-//! of the foundation goes through `t3dd_command::__macro_support`, hidden (commandes.md §3.3).
+//! of the foundation goes through `t3dd_command::__macro_support`, hidden (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §3.3).
 //! `#[command_args]` and `#[command_result]` pose the derivation of the reflection with
 //! `#[reflect(crate = "::t3dd_command::__macro_support")]`: its code names `t3dd_command` too,
 //! and a crate that declares commands and their types depends on `t3dd_command` alone.
@@ -115,6 +115,7 @@
 //! | `destructive` | an `external` command that may lose data outside the engine |
 //! | `connection_state` | an `observe` command that opens or ends a state of its own connection (a subscription): said to MCP as no read only, idempotent only with `idempotent` |
 //! | `play = input`, `rate = <n> per second` | a game action (DEC-136), and its quota per player; the quota of the settings without `rate` |
+//! | `takes_several_boundaries = true` or `= false` | required on every `edit` of the boundary: whether it may go on at the next boundary (it reads `EditCtx::past_deadline` or calls `EditCtx::again`); `true` is refused as a step of a batch, before any effect; an edit that cannot know says `true` |
 //! | `gesture = "drag"` | an `edit` whose argument `phase`, a choice of `begin`, `update`, `end` in this order, opens, feeds and closes one step |
 //! | `priority = interactive`, `normal` or `background`; `resumable = none`, `in_process` or `checkpoint` | a background job: its band, and whether it pauses or resumes from a checkpoint |
 //! | `applied_at_boundary = path` | a background job whose end is applied at the boundary of its track: `fn(&Args, &mut Result, &mut EditCtx<'_>) -> Result<JobStep, CommandError>` |
@@ -155,13 +156,14 @@
 //!
 //! At the expansion, each refusal naming the command and the rule:
 //!
-//! - a command without name, class, description or example;
+//! - a command without name, class, description or example; an edit of the boundary without
+//!   `takes_several_boundaries`;
 //! - a class other than `observe` without its plan; a plan without its command;
 //! - a context that is not the one of its class; a handler of another shape, generic (a named
 //!   lifetime too) or `async`;
-//! - a key out of its place: `gesture` off an edit, `destructive` off an external command,
-//!   `connection_state` off an observe command, `rate` off a game action, `priority` and
-//!   `resumable` off a background job,
+//! - a key out of its place: `gesture` and `takes_several_boundaries` off an edit, `destructive`
+//!   off an external command, `connection_state` off an observe command, `rate` off a game
+//!   action, `priority` and `resumable` off a background job,
 //!   `applied_at_boundary` off a background job of class `edit`, `persist` or `destroy` (or a
 //!   prepared `control`), `prepared_at_boundary` off a global command of class `persist` or
 //!   `destroy` or a global background job, on an `immediate` one, or on a job resumable from

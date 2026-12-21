@@ -1,4 +1,4 @@
-//! C-2 for the conductor (`docs/design/frame.md` §6): its passages — a cycle with nothing to
+//! C-2 for the conductor (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §6): its passages — a cycle with nothing to
 //! do, a lot launched and taken back, a slot published and read, an image, a pause and a
 //! resume, catching up and dropping time, many tracks and stages, an image a host asks for, a
 //! lot refused — allocate nothing on its thread in a steady state; a witness shows the counter
@@ -14,15 +14,18 @@ use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, until_within};
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{Nanos, Rate, TickIndex, TrackId};
+use t3dd_frame::clock::StepMode;
 use t3dd_frame::commands::StatusBoard;
+use t3dd_frame::conductor::TrackGraphs;
 use t3dd_frame::conductor::{ConductorDrive, FrameSettings, MAIN_OUTPUT};
 use t3dd_frame::ring::{FrameRing, FrameSlot, RingOrder};
+use t3dd_frame::service::ServiceGraph;
 use t3dd_frame::track::TrackState;
 
 use super::lots::with_refused_track;
 use crate::l2_common::{
-    IMAGE_60, Probe, Rig, STEP_120, ServiceScript, idle_service, images_made, main_service,
-    service_lots, settle_but_held, within,
+    IMAGE_60, Probe, Rig, STEP_120, ServiceScript, idle_service, images_made, main_graph,
+    main_service, service_lots, settle_but_held, spec, step_graph, within, world,
 };
 
 #[test]
@@ -230,7 +233,7 @@ fn a_refused_lot_allocates_nothing() {
     });
 }
 
-/// C-2 for the passages of two stages (`frame.md` amendment 9, points 28 to 31): a slot read
+/// C-2 for the passages of two stages (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, points 28 to 31): a slot read
 /// by the master passes on to the second stage, a lot that finds nothing takes back a slot of
 /// the second stage, which skips its steps, and an image of the second stage takes only its
 /// newest slot, its older ones free at once (point 31), or leaves it when the track would have
@@ -294,7 +297,7 @@ fn two_stages_that_skip_allocate_nothing() {
     });
 }
 
-/// C-2 when a stage is added while a lot and an image are out (`frame.md` amendment 9, point
+/// C-2 when a stage is added while a lot and an image are out (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, point
 /// 29): the rings and the lists of slots are reserved at the adding, off the frame; the lot
 /// and the image that come back, and the cycles after them, allocate nothing.
 #[test]
@@ -352,9 +355,63 @@ fn a_stage_added_while_slots_are_out_allocates_nothing_at_their_return() {
     });
 }
 
+/// A stage added while an image is out, with no main track: the port of end replaced is let go
+/// once its image came back, since no lot of service of a main track may carry it away. Fault
+/// caught: a port kept until the conductor closes, one more at each stage added.
+#[test]
+fn a_port_replaced_without_a_main_track_is_let_go_at_its_return() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let probe = Arc::new(Probe::default());
+        // Its graph of service is not the main one: no lot of service of a main track leaves.
+        let graphs = TrackGraphs {
+            step: step_graph(&rig.scheduler, &probe),
+            service: ServiceGraph {
+                main: false,
+                ..main_graph(idle_service(&rig.scheduler))
+            },
+            more: Vec::new(),
+        };
+        let spec = spec("l2.no_main", Rate::whole(120), StepMode::Fixed, false);
+        if let Err(error) = rig
+            .conductor
+            .add_track(&rig.scheduler, spec, world(), graphs)
+        {
+            panic!("the track is added: {error}");
+        }
+        let start = rig.conductor.time();
+        let (images, _) = rig.add_image_stage(MAIN_OUTPUT, 120, start);
+        let mut now = start.0;
+        for _ in 0..10 {
+            now += STEP_120;
+            rig.settle(Nanos(now));
+        }
+        let held = Lift::holding(&images.hold);
+        now += STEP_120;
+        let out = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            rig.cycle(Nanos(now));
+            rig.conductor.in_flight() >= 1
+        });
+        assert!(out, "no image out");
+        let _ = rig.add_image_stage(name_key("wall"), 60, start);
+        assert_eq!(rig.conductor.main_track(), None);
+        assert_eq!(rig.conductor.ports_replaced(), 1, "the port before is out");
+        drop(held);
+        for _ in 0..4 {
+            now += STEP_120;
+            rig.settle(Nanos(now));
+        }
+        assert_eq!(
+            rig.conductor.ports_replaced(),
+            0,
+            "the port before is let go"
+        );
+    });
+}
+
 /// C-2 for the ring itself: every passage of a slot (taken, continued, published, read on to
-/// a second stage, given back unread, taken back from a stage that may skip, freed by an image
-/// of that stage which takes only its newest, point 31) allocates nothing.
+/// a view, given back unread, joined to the one that waits for that view before it) allocates
+/// nothing, however late the view is.
 #[test]
 fn ring_passages_allocate_nothing() {
     let mut ring = match FrameRing::new(TrackId::MAIN, 4, 16, RingOrder::new(2, 1)) {
@@ -362,20 +419,12 @@ fn ring_passages_allocate_nothing() {
         Err(error) => panic!("a ring of 4 slots: {error}"),
     };
     let mut taken: Vec<FrameSlot> = Vec::with_capacity(8);
-    // The steps of the slots taken back by the lots, and of those freed by the second stage.
-    let skipped = Cell::new(0_u32);
-    let freed = Cell::new(0_u32);
+    // The slots the image of the view took, and the steps it read.
+    let read = Cell::new((0_usize, 0_u32));
     let round = |ring: &mut FrameRing, taken: &mut Vec<FrameSlot>, first: u64| {
         // Two lots, the second continuing the first while no image took it.
         for at in [first, first + 1] {
-            let slot = ring.take_for_steps(TickIndex(at)).or_else(|| {
-                ring.take_back_for_steps(TickIndex(at))
-                    .map(|(slot, _, ticks)| {
-                        skipped.set(skipped.get() + ticks);
-                        slot
-                    })
-            });
-            let Some(mut slot) = slot else {
+            let Some(mut slot) = ring.take_for_steps(TickIndex(at)) else {
                 panic!("a slot for steps");
             };
             assert!(
@@ -386,7 +435,7 @@ fn ring_passages_allocate_nothing() {
         }
         // The master takes them, now and then gives them back unread once, then reads them.
         for _ in 0..2 {
-            ring.take_for_image(0, |slot| {
+            ring.take_for_image(0, false, |slot| {
                 taken.push(slot);
                 Ok(())
             });
@@ -399,15 +448,16 @@ fn ring_passages_allocate_nothing() {
         for slot in taken.drain(..) {
             ring.read_by(slot, 0, &[]);
         }
-        // The second stage reads only now and then: it takes its newest slot, and frees the
-        // older ones (amendment 9, point 31).
+        // The view reads only now and then: what waited for it is in one slot.
         if first.is_multiple_of(8) {
-            let older = ring.take_for_image(1, |slot| {
+            ring.take_for_image(1, false, |slot| {
                 taken.push(slot);
                 Ok(())
             });
-            freed.set(freed.get() + older);
+            assert!(taken.len() <= 1, "one slot per image");
             for slot in taken.drain(..) {
+                let (slots, ticks) = read.get();
+                read.set((slots + 1, ticks.max(slot.ticks())));
                 ring.read_by(slot, 1, &[]);
             }
         }
@@ -415,22 +465,21 @@ fn ring_passages_allocate_nothing() {
     for at in 0..64 {
         round(&mut ring, &mut taken, at * 2);
     }
-    let (skipped_before, freed_before) = (skipped.get(), freed.get());
+    read.set((0, 0));
     let allocations = allocations_of!(|| {
         for at in 64..4_096 {
             round(&mut ring, &mut taken, at * 2);
         }
     });
     assert_eq!(allocations, 0, "the ring allocates nothing");
-    // Each passage took place in the window measured.
-    assert!(skipped.get() > skipped_before, "slots were taken back");
-    assert!(
-        freed.get() > freed_before,
-        "slots were freed by the second stage"
-    );
+    // Each passage took place in the window measured: one slot per image of the view, and no step
+    // without anything in it kept past the two last.
+    let (slots, ticks) = read.get();
+    assert!(slots > 500, "{slots} slots read by the view");
+    assert!(ticks <= 3, "{ticks} steps kept");
 }
 
-/// C-2 when a stage is added while the main track's lot of service is out (`frame.md`
+/// C-2 when a stage is added while the main track's lot of service is out (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
 /// amendment 9, point 30): the lists of the main service state are reserved at the adding,
 /// and the lot that comes back takes them in exchange for its own: nothing is allocated at its
 /// return.
@@ -490,7 +539,7 @@ fn a_service_lot_back_after_an_adding_allocates_nothing() {
 }
 
 /// C-2 when stages are added while the lot of service is out with lists of returns
-/// (`frame.md` amendment 9, points 30 and 32): the spare lists of returns are reserved at the
+/// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, points 30 and 32): the spare lists of returns are reserved at the
 /// adding, past their first room, and the lists the lot brings back find their place without
 /// growing anything.
 #[test]
@@ -553,7 +602,7 @@ fn a_service_lot_back_with_its_lists_allocates_nothing() {
 }
 
 /// The master's list of returns, gathered when its image comes back and poured into the next
-/// lot of service (`frame.md` amendment 9, point 32), allocates nothing: at each round a lot of
+/// lot of service (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, point 32), allocates nothing: at each round a lot of
 /// service puts a version in the master's mailbox, the master's image applies it and comes
 /// back with its list, gathered at once (the master's own list is then empty), and the next
 /// lot of service gives the buffer back.

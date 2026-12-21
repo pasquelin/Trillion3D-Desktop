@@ -1,4 +1,4 @@
-//! The history of the fingerprints of the world of a track (`docs/design/frame.md` §3.16 point
+//! The history of the fingerprints of the world of a track (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/007-temps-du-film-et-horloges.md` §3.16 point
 //! 10, `frame.fingerprint.every_ticks`): node 10 takes the fingerprint `layout` of the world at
 //! the end of each step whose number the interval divides, and writes it with its step, so that
 //! a replay compares its own with them. The ring is reserved with the ring of the steps, for the

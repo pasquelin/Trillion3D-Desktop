@@ -42,22 +42,80 @@ pub type SeededMap<K, V> = hashbrown::HashMap<K, V, SeededHash>;
 pub type SeededSet<K> = hashbrown::HashSet<K, SeededHash>;
 
 /// Fixed (format): the control bytes a table reads at once, one per case, as the table of the
-/// collections groups them on this target (16 with SSE2, 8 with NEON, a word otherwise): its
-/// block ends with one group more, and its cases are aligned on a group.
-const GROUP_BYTES: usize = if cfg!(all(
-    target_feature = "sse2",
-    any(target_arch = "x86", target_arch = "x86_64")
-)) {
-    16
-} else if cfg!(all(
-    target_arch = "aarch64",
-    target_feature = "neon",
-    target_endian = "little"
-)) {
-    8
-} else {
-    size_of::<usize>()
-};
+/// collections groups them on this target: its block ends with one group more, and its cases
+/// are aligned on a group.
+const GROUP_BYTES: usize = group_bytes(TableTarget {
+    arch: if cfg!(target_arch = "x86") {
+        TableArch::X86
+    } else if cfg!(target_arch = "x86_64") {
+        TableArch::X86_64
+    } else if cfg!(target_arch = "aarch64") {
+        TableArch::Aarch64
+    } else if cfg!(target_arch = "wasm32") {
+        TableArch::Wasm32
+    } else {
+        TableArch::Other
+    },
+    sse2: cfg!(target_feature = "sse2"),
+    word_64: cfg!(target_pointer_width = "64"),
+    miri: cfg!(miri),
+});
+
+/// Fixed (format): the group of the table of the collections with SSE2 on x86, in bytes.
+const SSE2_GROUP_BYTES: usize = 16;
+/// Fixed (format): the group of the table of the collections that holds one word of 8 bytes,
+/// in bytes.
+const WORD_GROUP_BYTES: usize = 8;
+/// Fixed (format): the group of the table of the collections on a 32-bit word, in bytes.
+const NARROW_GROUP_BYTES: usize = 4;
+
+/// The web target is held at compile time on the group of a word; a change of the rule that
+/// moves its group fails here.
+#[cfg(target_arch = "wasm32")]
+const _: () = assert!(GROUP_BYTES == WORD_GROUP_BYTES);
+
+/// The architectures on which the table of the collections chooses its group otherwise.
+#[derive(Clone, Copy)]
+enum TableArch {
+    X86,
+    X86_64,
+    Aarch64,
+    Wasm32,
+    Other,
+}
+
+/// The traits of a target that set the group of the table of the collections.
+#[derive(Clone, Copy)]
+struct TableTarget {
+    arch: TableArch,
+    sse2: bool,
+    word_64: bool,
+    /// Under the interpreter that checks the code, which takes no vector instruction.
+    miri: bool,
+}
+
+/// The group of the table of the collections on `target`, by the rule of the
+/// version of the table in use (`Cargo.toml` asks 0.17.1 or a later 0.17, `Cargo.lock` fixes
+/// 0.17.1): 16 bytes with SSE2 on x86 outside the interpreter; otherwise 8 bytes on a
+/// 64-bit target, on aarch64, on x86-64 and on wasm32, 4 bytes elsewhere. On aarch64 the group
+/// of NEON, taken on a little-endian target outside the interpreter, and the word both hold 8
+/// bytes. The vector group of loongarch64 needs an option of the table the workspace does not
+/// turn on.
+const fn group_bytes(target: TableTarget) -> usize {
+    let x86 = matches!(target.arch, TableArch::X86 | TableArch::X86_64);
+    if !target.miri && x86 && target.sse2 {
+        SSE2_GROUP_BYTES
+    } else if target.word_64
+        || matches!(
+            target.arch,
+            TableArch::Aarch64 | TableArch::X86_64 | TableArch::Wasm32
+        )
+    {
+        WORD_GROUP_BYTES
+    } else {
+        NARROW_GROUP_BYTES
+    }
+}
 
 /// Fixed (format): the share of the cases a large table fills at most, `FILLED_CASES` of
 /// every `CASE_SHARE`.
@@ -258,7 +316,74 @@ impl Hasher for SeededHasher {
 mod tests {
     use core::hash::BuildHasher;
 
-    use super::{FastMap, FastSet, SeededHash, SeededMap, SeededSet};
+    use super::{
+        FastMap, FastSet, SeededHash, SeededMap, SeededSet, TableArch, TableTarget, group_bytes,
+    };
+
+    /// The group of the table on each target, the web and the interpreter among them, by the
+    /// rule of the pinned version: a target that never runs the tests is checked here.
+    #[test]
+    fn the_group_of_a_table_follows_its_target() {
+        fn target(arch: TableArch, word_64: bool) -> TableTarget {
+            TableTarget {
+                arch,
+                sse2: false,
+                word_64,
+                miri: false,
+            }
+        }
+        let x86_64 = TableTarget {
+            sse2: true,
+            ..target(TableArch::X86_64, true)
+        };
+        let x86 = TableTarget {
+            sse2: true,
+            ..target(TableArch::X86, false)
+        };
+        let aarch64 = target(TableArch::Aarch64, true);
+        let wasm32 = target(TableArch::Wasm32, false);
+        let cases = [
+            ("x86-64 with SSE2", x86_64, 16),
+            (
+                "x86-64 under the interpreter",
+                TableTarget {
+                    miri: true,
+                    ..x86_64
+                },
+                8,
+            ),
+            ("x86 with SSE2", x86, 16),
+            (
+                "x86 under the interpreter",
+                TableTarget { miri: true, ..x86 },
+                4,
+            ),
+            ("x86 without SSE2", TableTarget { sse2: false, ..x86 }, 4),
+            ("aarch64", aarch64, 8),
+            (
+                "aarch64 under the interpreter",
+                TableTarget {
+                    miri: true,
+                    ..aarch64
+                },
+                8,
+            ),
+            ("wasm32", wasm32, 8),
+            (
+                "wasm32 under the interpreter",
+                TableTarget {
+                    miri: true,
+                    ..wasm32
+                },
+                8,
+            ),
+            ("another 64-bit target", target(TableArch::Other, true), 8),
+            ("another 32-bit target", target(TableArch::Other, false), 4),
+        ];
+        for (label, target, bytes) in cases {
+            assert_eq!(group_bytes(target), bytes, "{label}");
+        }
+    }
 
     /// The bytes said for a table are those of the block it takes, for every count and size.
     #[test]

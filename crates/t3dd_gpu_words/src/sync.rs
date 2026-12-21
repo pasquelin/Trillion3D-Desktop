@@ -30,7 +30,7 @@ t3dd_base::define_flags! {
 
 t3dd_base::define_flags! {
     /// The sorts of the native passes the commands of a batch are encoded in, as a set of three
-    /// bits (`docs/design/gpu.md` §3.9, amendment 29 line 1): what a command serves, what a cut
+    /// bits (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/005-gpu-files-compteurs-coupures-de-sync.md` §3.9, amendment 29 line 1): what a command serves, what a cut
     /// owes to the work that follows it on its native queue, and what each side of a cut of a
     /// boundary names: the work of the batch it waits for, or the work that waits.
     #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -108,7 +108,7 @@ t3dd_base::define_flags! {
 }
 
 /// The last access of a resource a declared access was not ordered after: what
-/// `gpu.cut_missing` names beside the access declared (`docs/design/gpu.md` §3.9), the same for
+/// `gpu.cut_missing` names beside the access declared (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/005-gpu-files-compteurs-coupures-de-sync.md` §3.9), the same for
 /// the layer and its boundaries.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct LastAccess {

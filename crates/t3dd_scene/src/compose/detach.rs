@@ -1,4 +1,4 @@
-//! The detachment of an instance (docs/design/scene.md §3.9): the only way to cut the link
+//! The detachment of an instance (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/004-identites-compositions-et-documents.md §3.9): the only way to cut the link
 //! to a composition is to replace the instance by a copy of its objects, overrides applied,
 //! with identities newly drawn. The plan says what the copies are — their identities, their
 //! parents, the objects of the resolution their names, keys and values come from — and gives

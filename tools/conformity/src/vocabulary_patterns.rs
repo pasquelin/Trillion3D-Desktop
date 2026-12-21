@@ -14,7 +14,7 @@ pub const PATTERNS_FILE: &str = "tools/conformity/src/vocabulary_patterns.rs";
 /// (`UObject`, `UClass`, `UStruct`, `UProperty`, `UFunction`), its visual scripting
 /// (Blueprint, Kismet), its systems (Nanite, Niagara, MegaLights, the task graph, the I/O
 /// store, the asset files), its publisher, and the name of its sky component, found in an
-/// example of `core.md`. Written in lower case, compared without case. A root is refused where
+/// example of `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`. Written in lower case, compared without case. A root is refused where
 /// it starts inside a word, the words glued to that one by a capital joined to it: a word that
 /// holds one (`xblueprints`), or words cut by a change of case (`GUObjectArray`, `MegaLights`);
 /// never across `_` or `-` (`menu_class` passes). A root that starts a word is refused with the

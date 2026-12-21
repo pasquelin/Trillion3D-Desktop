@@ -1,6 +1,6 @@
 //! The graph of the image of an output (§3.5): the head of its owner, then the three nodes of this
 //! crate — the plan (exclusive), the recording (parallel), the gathering (exclusive) — then the
-//! nodes of the card in the order of `010-carte-graphique/amendements/046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image.md` (lend, encode, submit, take back), the
+//! nodes of the card in the order of `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` (lend, encode, submit, take back), the
 //! node of the lock of the camera just before the submission, the notice just after.
 //!
 //! What the three nodes share lives in one `OutputImage`, made off the image with its form: the
@@ -641,7 +641,7 @@ impl OutputImage {
         // A refusal from here on gives the claim back: the next image takes the same region, in
         // turn; only when no other claim came between (one image of the device at a time keeps
         // it so; should another have come, nothing is undone, the turn moves on). The reserves a
-        // claim took stay with their region, free for its next image (`gpu.md` §3.10).
+        // claim took stay with their region, free for its next image (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` §3.10).
         let unclaim = || {
             let _ = self.claims.compare_exchange(
                 claim.wrapping_add(1),

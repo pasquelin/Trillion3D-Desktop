@@ -1,4 +1,4 @@
-//! The tests of the edits and of their undo (docs/design/scene.md §3.14, §3.15, §12, the group
+//! The tests of the edits and of their undo (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/006-editions-annulation-et-reglages-de-scene.md §3.14, §3.15, §12, the group
 //! « annulation et clients »; lot scene-L5): an edit undone gives the bytes of before back, and
 //! redone those of after; two calls are two steps; a gesture is one step and allocates
 //! nothing; a new step of a field allocates its box only; the bound of the history is said; a
@@ -28,7 +28,7 @@ use t3dd_base::test_support::{Outcome, allocations_of};
 use t3dd_base::{FieldPath, HasErrorCode, IdSource, RawHandle, SessionSeed, StableId};
 use t3dd_command::{
     Author, DocumentAccess, DocumentId, EditExpectations, GestureId, HistoryBounds, HistoryStore,
-    InvocationId, OpenDocuments, StepGroup, StepScope, StepSink, UndoRequest,
+    InvocationId, OpenDocuments, StepGroup, StepScope, StepSink, UndoCall, UndoRequest,
 };
 use t3dd_ecs::test_support::types_of;
 use t3dd_ecs::{Component, ComponentDecl, ComponentSet, EcsError, FrozenTypes, Role};
@@ -280,14 +280,17 @@ impl Bench {
             self.id,
             UndoRequest::Last,
             &mut self.documents,
-            t3dd_base::TickIndex(0),
+            UndoCall::at(t3dd_base::TickIndex(0)),
         )?;
         Ok(())
     }
 
     fn redo(&mut self) -> Outcome {
-        self.history
-            .redo(self.id, &mut self.documents, t3dd_base::TickIndex(0))?;
+        self.history.redo(
+            self.id,
+            &mut self.documents,
+            UndoCall::at(t3dd_base::TickIndex(0)),
+        )?;
         Ok(())
     }
 

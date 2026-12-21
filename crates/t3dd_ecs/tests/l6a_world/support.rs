@@ -208,7 +208,7 @@ fn create_health(deferred: &mut DeferredWriter<'_>) {
 
 /// Records the creation of one entity with a health at the first row of each run of `rows`,
 /// the query that cuts the system into blocks: the row is said by the view, as a system cut
-/// into blocks must (docs/design/ecs.md amendment 35 point 1). One creation in a world of one
+/// into blocks must (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 35 point 1). One creation in a world of one
 /// row.
 fn create_health_in<T: Component>(
     rows: &mut Query<'_, &T>,

@@ -10,9 +10,11 @@ use serde_json::{Value, json};
 /// The candidate every comparison is made against: the one the design keeps.
 pub const KEPT: &str = fields::TOML_EDIT;
 
-/// The budgets the rules of decision of the demand name (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/P1-bancs-preparatoires/
-/// reglages.md`). Not settings of the bench: they are the demand's, and the bench only reads
-/// its figures against them.
+/// The budgets the rules of decision of the demand name
+/// (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`
+/// and `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`).
+/// Not settings of the bench: they are the demand's, and the bench only reads its figures
+/// against them.
 pub const BUDGET_F1_NS: [(&str, f64); 2] = [("flat-1000", 2e6), ("flat-10000", 20e6)];
 /// F3: the user file of 200 keys written in at most 1 ms; the budget is read for that count of
 /// keys only.

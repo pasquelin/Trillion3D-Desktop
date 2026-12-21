@@ -39,7 +39,7 @@ pub struct TaskContext<'t> {
 }
 
 impl<'t> TaskContext<'t> {
-    /// The arena of the participant, lent for the time the task runs (`core.md` §6.1,
+    /// The arena of the participant, lent for the time the task runs (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §6.1,
     /// level (a)): what is allocated there cannot outlive the task.
     #[inline]
     pub fn scratch(&self) -> &TaskScratch<'t> {

@@ -1,7 +1,7 @@
 //! The command of the preparatory bench `prep-commandes-socket`: the local socket of the host
 //! (Unix domain or TCP on the local loop), its three forms (A, B, C), and the hop the relay of
 //! the `t3dd` tool adds (README.md of the bench; demand: bench 2 of
-//! `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/006-bancs-preparatoires-commandes.md`).
+//! `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`).
 //!
 //! From the root of the repository:
 //!
@@ -62,7 +62,7 @@ use std::process::ExitCode;
 
 const TIMED: Build = prep_commandes_common::timed_build!("timed", "");
 
-/// The demand's budget of an `immediate` round trip, 256 bytes (`commandes.md` §6).
+/// The demand's budget of an `immediate` round trip, 256 bytes (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` §6).
 const BUDGET_P50_NS: f64 = 100_000.0;
 const BUDGET_P99_NS: f64 = 500_000.0;
 /// (c): the relay is kept if its hop costs at most this at the 99th percentile.
@@ -601,7 +601,7 @@ fn unix_or_tcp(series: &[Value]) -> Value {
     })
 }
 
-/// Rule (b) of the demand, read by DEC-130 (`commandes.md` of the demands, bench 2, and its
+/// Rule (b) of the demand, read by DEC-130 (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` of the demands, bench 2, and its
 /// « Conditions », point 3).
 fn unix_or_tcp_rule() -> String {
     format!(

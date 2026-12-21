@@ -1,4 +1,4 @@
-//! The settings `mcp.*` (docs/design/commandes.md §9.4, §9.4): declared
+//! The settings `mcp.*` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/013-commandes-reglages.md §9.4, §9.4): declared
 //! here, by the derivation of `t3dd_settings`, each default and each bound written once, in the
 //! attributes of its field (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 8). The host that serves MCP — the
 //! tool `t3dd`, or a host that is never a game — inscribes the set and hands its values to the
@@ -135,7 +135,7 @@ pub(crate) struct PagesInSession {
 
 /// What the list of tools, and its cut into pages, hold of the settings that change while a
 /// session stays open: `mcp.exposure`, `mcp.pinned`, `mcp.domains`, `mcp.list_page_size`
-/// (commandes.md §3.12.2).
+/// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Listing {
     exposure: Exposure,
@@ -204,8 +204,8 @@ impl std::error::Error for OutOfBounds {}
 /// Fixed (structure): the threads of blocking the executor that serves MCP on `rmcp` holds
 /// besides one per call served at once, one for each of the five tasks of the server that
 /// block: the reading of the standard input, the writing on the standard output, the reading of
-/// the catalogue with the `job.cancel` and the calls whose wait is set to zero (commandes.md §3.12.2), the read that watches the topics of the open subscriptions (commandes.md §9.4), and the giving back of the subscriptions of the engine the clients let go, which
-/// may run beside a `job.cancel` (commandes.md §3.12.2).
+/// the catalogue with the `job.cancel` and the calls whose wait is set to zero (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2), the read that watches the topics of the open subscriptions (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §9.4), and the giving back of the subscriptions of the engine the clients let go, which
+/// may run beside a `job.cancel` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2).
 const FIXED_BLOCKING_THREADS: usize = 5;
 
 /// Fixed (structure): the threads of the group of calls of the plan B besides one per call
@@ -214,12 +214,12 @@ const FIXED_BLOCKING_THREADS: usize = 5;
 const PLACELESS_THREADS: usize = 1;
 
 /// Fixed (structure): the threads that watch the events of the subscriptions of a connection:
-/// one, which makes their one read at a time (commandes.md §9.4 and §5).
+/// one, which makes their one read at a time (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §9.4 and §5).
 const WATCH_THREADS: usize = 1;
 
 /// Fixed (structure): the threads that give back the subscriptions of the engine of a
 /// connection of the plan B: one, of its own, so that a giving back never waits behind a call
-/// that waits (commandes.md §3.12.2).
+/// that waits (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2).
 const GIVE_THREADS: usize = 1;
 
 /// The count of `variants`, in 32 bits, counted one by one so that no conversion cuts it: a list
@@ -258,7 +258,7 @@ const PINNED_SETTING: &[&str] = &[name_of(McpSettings::PINNED)];
 const DOMAINS_SETTING: &[&str] = &[name_of(McpSettings::DOMAINS)];
 
 /// The meta-tools of the mode `search`, always listed in that mode: what reaches the rest of the
-/// catalogue (§3.12.2, commandes.md §9.4).
+/// catalogue (§3.12.2, docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §9.4).
 pub(crate) const META_TOOLS: &[&str] = &[COMMAND_SEARCH, COMMAND_DESCRIBE, CALL_BY_NAME];
 
 /// The default of `mcp.pinned`: the reads that orient an agent around the meta-tools of the
@@ -276,7 +276,7 @@ fn default_pinned() -> SettingList<String> {
 /// The form of a name of `mcp.pinned`, said by its refusals.
 const PINNED_FORM: &str = "the name of a command: `domain.verb`, segments of `[a-z][a-z0-9_]*` \
 joined by dots, its last segment a verb of the closed list, within the segments and the length \
-the grammar of the names bounds (docs/design/commandes.md §9.3)";
+the grammar of the names bounds (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/012-commandes-surface-de-commande.md §9.3)";
 
 /// The form of a name of `mcp.domains`, said by its refusals.
 const DOMAIN_FORM: &str = "a domain: the first segment of the name of a command, \
@@ -399,7 +399,7 @@ pub struct McpSettings {
 
     /// The period of the read that watches the topics of the open subscriptions: how long it
     /// waits for an event in a host that holds a wait, and, after a read that brought nothing,
-    /// the least time from its start to the next one, whatever the host does (commandes.md §5): a host that answers at once is read once a period, never in a loop. A subscription
+    /// the least time from its start to the next one, whatever the host does (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §5): a host that answers at once is read once a period, never in a loop. A subscription
     /// opened, or a resource read, while a read waits joins the watch at its end at the latest;
     /// no event is lost meanwhile, only told then.
     #[reflect(range(10..=60000), unit = "ms")]
@@ -633,11 +633,11 @@ impl McpSettings {
         self.concurrent_calls
     }
 
-    /// The threads of blocking of the executor that serves MCP on `rmcp` (commandes.md §3.12.2): one per call served at once (`mcp.concurrent_calls`), one for the reading of the
+    /// The threads of blocking of the executor that serves MCP on `rmcp` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2): one per call served at once (`mcp.concurrent_calls`), one for the reading of the
     /// standard input, one for its writing on the standard output, one for the reading of the
     /// catalogue and the `job.cancel`, one for the read that watches the events of the
     /// subscriptions, one for the giving back of the subscriptions of the engine (beside a
-    /// `job.cancel`, commandes.md §3.12.2). The tool builds its executor `current_thread` with
+    /// `job.cancel`, docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2). The tool builds its executor `current_thread` with
     /// this many (`max_blocking_threads`), as the tests do.
     pub fn blocking_threads(&self) -> usize {
         usize::try_from(self.concurrent_calls)
@@ -645,7 +645,7 @@ impl McpSettings {
             .saturating_add(FIXED_BLOCKING_THREADS)
     }
 
-    /// The threads of the group of calls of the plan B (commandes.md §3.12.2): one per
+    /// The threads of the group of calls of the plan B (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2): one per
     /// call served at once (`mcp.concurrent_calls`), and one for what holds no place (a call
     /// whose waits were made waits of 0, a cancellation), so that it never waits behind a long
     /// wait.
@@ -657,9 +657,9 @@ impl McpSettings {
 
     /// The threads that call the host at once: those of the group of calls of the plan B
     /// (`McpSettings::group_threads`), and the one that watches the events of the
-    /// subscriptions (commandes.md §9.4), which may wait in the host as long as
+    /// subscriptions (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §9.4), which may wait in the host as long as
     /// `mcp.event_watch_ms`, and the one that gives back the subscriptions of the engine the
-    /// clients let go (commandes.md §3.12.2). Named once: the places of the table of the
+    /// clients let go (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2). Named once: the places of the table of the
     /// answers of `GateHost`.
     pub fn call_threads(&self) -> usize {
         self.group_threads()
@@ -1101,7 +1101,7 @@ mod tests {
                 refused.to_string().contains(&format!("`{wrong}`")),
                 "{refused}"
             );
-            // Refused by the judgment of its series, in its form (`docs/design/reglages.md`,
+            // Refused by the judgment of its series, in its form (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
             // `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 47 (b) and 56 (c)): its code, the line written, the setting
             // and the reason.
             let through = written(&mut registry, name, texts(wrong, 1));
@@ -1186,7 +1186,7 @@ mod tests {
     }
 
     /// The defaults the server had before the settings were declared (the constants of
-    /// commandes.md §3.12.2 and of commandes.md §3.12.2), written here as they were.
+    /// docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2 and of docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2), written here as they were.
     #[test]
     fn the_defaults_are_those_before_the_declaration() {
         let settings = McpSettings::default();

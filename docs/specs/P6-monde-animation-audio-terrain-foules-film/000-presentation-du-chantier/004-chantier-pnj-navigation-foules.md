@@ -4,8 +4,8 @@
 |---|---|
 | **But** | Des PNJ qui décident, perçoivent, se déplacent et s'évitent, du héros unique à la foule, sous un budget de temps d'IA par pas qui ne ralentit jamais la frame. |
 | **Spec d'entrée** | aucune spec de l'app de référence ; la référence est l'étude `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/008-etudes-etude-pnj-navigation.md` (Trillion3D n'a aucune navigation à étudier) |
-| **Études d'entrée** | `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/008-etudes-etude-pnj-navigation.md` (DEC-170, DEC-171, DEC-172) ; à connaître : `etude-p1-ecs.md`, `etude-multijoueur.md` |
-| **Designs à produire** | `navigation.md`, `foules-et-detail-ia.md`, `decision-et-perception.md`, `pnj-langage.md` |
+| **Études d'entrée** | `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/008-etudes-etude-pnj-navigation.md` (DEC-170, DEC-171, DEC-172) ; à connaître : `etude-p1-ecs.md`, `docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/002-etudes-etude-multijoueur.md` |
+| **Designs à produire** | `docs/specs/P6-monde-animation-audio-terrain-foules-film/373-pnj-navigation-et-foules/005-navigation-maillage-tuiles-chemins-et-liens.md`, `foules-et-detail-ia.md`, `decision-et-perception.md`, `pnj-langage.md` |
 | **Porte** | **STOP-design** après chaque design. |
 | **Dépend de** | P6b validé ; s'appuie sur P1 (ECS, ordonnanceur, frame, commandes, réglages), P5 (requêtes de scène, contrôleur), P6 (cellules, `f64`), P6c (terrain), P6b (animation, audio) ; P9 pour la réplication |
 
@@ -17,13 +17,13 @@ Ces études sont **verrouillées** : leurs techniques retenues sont dans `docs/r
 
 | Étude | Ce qu'elle impose à ce chantier |
 |-------|--------------------------------|
-| `etude-pnj-navigation.md` | budget de temps d'IA par pas et marché de niveaux de détail (DEC-171) ; décision étalée à 5-20 Hz ; navigation en tuiles du monde ; évitement ORCA à nous ; perception en lots ; l'IA comme système d'autorité (DEC-136) ; PNJ à modèle de langage en module facultatif ; brevets relevés à relire avant le design (DEC-172) |
-| `etude-physique.md` | perception par lots de rayons, contrôleur léger groupable pour les foules, déterminisme de la foule (T-PHY-10, T-PHY-11) |
-| `etude-animation.md` | quatre niveaux d'animation liés à T-IA-1, phase par graine, foule évaluée sur GPU (T-ANI-3, T-ANI-12) |
-| `etude-audio.md` | graphe de zones partagé avec l'audio, événements de bruit, délai de réaction (T-AUD-8, T-AUD-14) |
+| `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/008-etudes-etude-pnj-navigation.md` | budget de temps d'IA par pas et marché de niveaux de détail (DEC-171) ; décision étalée à 5-20 Hz ; navigation en tuiles du monde ; évitement ORCA à nous ; perception en lots ; l'IA comme système d'autorité (DEC-136) ; PNJ à modèle de langage en module facultatif ; brevets relevés à relire avant le design (DEC-172) |
+| `docs/specs/P5-physique/027-physique/002-etudes-etude-physique.md` | perception par lots de rayons, contrôleur léger groupable pour les foules, déterminisme de la foule (T-PHY-10, T-PHY-11) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/019-animation/002-etudes-etude-animation.md` | quatre niveaux d'animation liés à T-IA-1, phase par graine, foule évaluée sur GPU (T-ANI-3, T-ANI-12) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/002-etudes-etude-audio.md` | graphe de zones partagé avec l'audio, événements de bruit, délai de réaction (T-AUD-8, T-AUD-14) |
 | `etude-monde-ouvert.md` | graphe de routes par cellule, quatre niveaux de circulation, population semée (T-MON-14) |
-| `etude-code-de-jeu.md` | les points d'accroche de l'IA vers le code de jeu : objets intelligents appuyés sur l'inventaire et les capacités, dialogues comme source de répliques, dialogue à modèle de langage hors chemin livré (T-JEU-20, T-JEU-21, T-JEU-24, T-NON-48 ; DEC-205, DEC-206) |
-| `etude-export-web.md` | les deux chemins : un plafond de PNJ et d'évitement lié aux budgets de l'export, qui ne limitent jamais le natif (T-WEB-6, T-WEB-19 ; DEC-215) |
+| `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/002-etudes-etude-code-de-jeu.md` | les points d'accroche de l'IA vers le code de jeu : objets intelligents appuyés sur l'inventaire et les capacités, dialogues comme source de répliques, dialogue à modèle de langage hors chemin livré (T-JEU-20, T-JEU-21, T-JEU-24, T-NON-48 ; DEC-205, DEC-206) |
+| `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/002-etudes-etude-export-web.md` | les deux chemins : un plafond de PNJ et d'évitement lié aux budgets de l'export, qui ne limitent jamais le natif (T-WEB-6, T-WEB-19 ; DEC-215) |
 
 ## Pourquoi ce chantier
 
@@ -36,7 +36,7 @@ les disperser recréerait le défaut « plusieurs systèmes aux budgets incompar
 
 | Design | Contenu | Crate |
 |--------|---------|-------|
-| `navigation.md` | Maillage de navigation en tuiles du monde (cellules de P6, tuiles locales en `f32`, clé de contenu, génération de fond, cuisson avec le monde), chemins hiérarchiques et asynchrones, liens à état (portes, ascenseurs, sauts, grimpes) comme drapeaux de coût ; `rerecast` et `polyanya` mesurés d'abord, les nôtres s'ils perdent | `t3dd_nav` (provisoire, DEC-015) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/373-pnj-navigation-et-foules/005-navigation-maillage-tuiles-chemins-et-liens.md` | Maillage de navigation en tuiles du monde (cellules de P6, tuiles locales en `f32`, clé de contenu, génération de fond, cuisson avec le monde), chemins hiérarchiques et asynchrones, liens à état (portes, ascenseurs, sauts, grimpes) comme drapeaux de coût ; `rerecast` et `polyanya` mesurés d'abord, les nôtres s'ils perdent | `t3dd_nav` (provisoire, DEC-015) |
 | `foules-et-detail-ia.md` | Les quatre niveaux de détail d'IA, le budget de temps d'IA par pas (DEC-171), l'évitement ORCA à nous à trois niveaux avec chemin GPU écrit, la simulation à distance, le continuum d'animation héros vers foule | `t3dd_crowd` (provisoire) |
 | `decision-et-perception.md` | Pile de décision à trois étages (emplois du temps, arbre plat avec utilité, planificateur hiérarchique), en données Rust sans script ; perception en lots à budget, ouïe par événements, mémoire, délai de réaction réglable ; outils de débogage (trace, défilement par la photo, superpositions) | `t3dd_ai` (provisoire) |
 | `pnj-langage.md` | Interface des PNJ à modèle de langage : module facultatif éteint par défaut ; l'IA classique décide, le modèle propose, le résultat est enregistré. **L'interface est conçue ici ; le code vient après P8c**, sur son infrastructure de modèles | `t3dd_npc_language` (provisoire) |

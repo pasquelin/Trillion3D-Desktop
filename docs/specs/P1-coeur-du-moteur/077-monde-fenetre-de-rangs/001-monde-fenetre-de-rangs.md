@@ -1,7 +1,7 @@
 # 077 — `ecs-L12`
 
 - **Famille** : P1
-- **État** : PAS FAIT
+- **État** : FAIT (fusionné le 2026-12-21)
 - **Ce que c'est** : la fenêtre de rangs : un paramètre restreint, à son plan, la première requête de son nœud 
 
 ## La ligne du plan, telle qu'écrite
@@ -17,4 +17,8 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+Lot `ecs-L12`, fusionné le 2026-12-21.
+
+- **Fait** : la première requête d'un système se restreint à une fenêtre de rangs ; seuls les blocs touchés sont planifiés ; l'ordre est celui de la requête sur toute machine.
+- **Relecture complète et conformité** : 1 tour, deux relecteurs : l'ordre des changements dépendait de la taille des blocs, le parcours sans fenêtre payait un test par bloc. Corrigés. Le gain sans fenêtre n'est pas mesuré.
+- **Contrôle complet des lots réunis du 2026-12-21 (nuit)** : toutes les étapes passent ; quatre essais ou listes corrigés à la réunion, puis relancés.

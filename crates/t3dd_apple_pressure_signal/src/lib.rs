@@ -3,7 +3,7 @@
 //! tell it each change of the memory pressure level, instead of reading the level at an
 //! interval.
 //!
-//! Work package P1. Design: `docs/design/core.md` §6.4 and amendment 47, which holds the
+//! Work package P1. Design: `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/013-core-vider-les-caches-du-moteur-sur-c.md` §6.4 and amendment 47, which holds the
 //! dossier of its one `unsafe` (DEC-083, DEC-086).
 //!
 //! A boundary crate wraps a library that is not Rust and offers a safe interface over it; no

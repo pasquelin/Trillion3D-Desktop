@@ -1,5 +1,5 @@
 //! A row written by its handle (`Query::get_mut`), and the keyed types read by a query
-//! (docs/design/ecs.md §3.7, amendment 20 point 19): by handle as `&T`, row by row as
+//! (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.7, amendment 20 point 19): by handle as `&T`, row by row as
 //! `Option<&T>`; never written by a query, never walked by runs.
 
 use t3dd_base::test_support::Outcome;
@@ -80,7 +80,7 @@ fn get_mut_marks_only_its_row() -> Outcome {
     for &entity in &seen {
         world.insert_now(entity, Health(1))?;
     }
-    // A step played first: a first read sees every row born at version 0 (docs/design/ecs.md
+    // A step played first: a first read sees every row born at version 0 (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md
     // §3.7); the read below starts at its boundary.
     let born = open_step(&mut world)?;
     close_step(&mut world, born);

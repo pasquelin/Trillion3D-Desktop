@@ -1,4 +1,4 @@
-//! The global commands at node S2 of the main track (`docs/design/frame.md` §3.8): a global
+//! The global commands at node S2 of the main track (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.8): a global
 //! command the boundary of the main track accepted runs at node S2 of the lot of service that
 //! follows, on what the lot lends, and is written to the global ring at the step whose boundary
 //! accepted it, never the next one.
@@ -150,7 +150,7 @@ fn a_global_call_is_recorded_at_the_step_that_accepted_it() {
 const OLDER_ORIGIN: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// The lot of service dates its budget on the clock of its registry, and the global pass
-/// compares its end on the same (`core.md` amendment 35 point 7): a registry whose clock is 50
+/// compares its end on the same (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 7): a registry whose clock is 50
 /// ms older than the scheduler's — its instants larger by 50 ms —, a budget of the lot shorter
 /// than that, two global commands: the pass plays both in the lot that follows the boundary
 /// that accepted them.
@@ -193,7 +193,7 @@ fn players_of(rig: &mut Rig, track: TrackId) -> Vec<PlayerId> {
 }
 
 /// The main track, added by the host and its boundary opened by `open_boundary`, has its table of
-/// players with player 0 before its first step, as a track born has it (`docs/design/frame.md`
+/// players with player 0 before its first step, as a track born has it (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
 /// amendment 72); its boundary opened again keeps that table, the players added since included.
 #[test]
 fn the_main_track_has_its_player_zero() {

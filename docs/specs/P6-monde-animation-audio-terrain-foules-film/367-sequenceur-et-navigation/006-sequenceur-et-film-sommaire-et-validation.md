@@ -37,9 +37,9 @@ titre avec le lien vers sa partie.
 
 **Ce que ce design fait.** Il donne au moteur un séquenceur à pistes qui joue en jeu, en réseau et dans
 l'éditeur, et un rendu de film image par image hors du temps réel. Il ajoute seulement ce qui manque :
-le format des pistes (`scene.md`), l'évaluateur de courbes (019, DEC-349), le temps rationnel
-(`core.md`), l'horloge image par image (`frame.md`), les travaux reprenables et l'écriture sûre
-(`commandes.md`), le mode de référence du rendu (014) et la caméra physique (024) existent déjà.
+le format des pistes (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`), l'évaluateur de courbes (019, DEC-349), le temps rationnel
+(`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`), l'horloge image par image (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`), les travaux reprenables et l'écriture sûre
+(`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`), le mode de référence du rendu (014) et la caméra physique (024) existent déjà.
 
 | Ce que ce design ajoute | Section |
 |-------------------------|---------|
@@ -100,7 +100,7 @@ de calcul et régie : P9. Débruitage : P10. Export USD : P4. Détail : §2.13.
 | D2 | oui | Évaluation des canaux par blocs sur les workers ; écritures typées en systèmes parallèles ; compilation en travail de fond ; images du film réparties sur plusieurs processus | `bench/sequenceur-pistes` (C-4) ; `bench/film-ferme` |
 | D3 | oui | En jeu, la séquence écrit dans le pas, le rendu lit la publication ; en film, l'image n s'écrit pendant que n + 1 se rend | revue ; `film.images_in_flight` |
 | D4 | oui | Plan, colonne de valeurs, `PriorValues`, anneau d'événements réservés au départ ; boucle des échantillons sans allocation | **C-2** : `sequence_write_allocates_nothing`, `film_sample_loop_allocates_nothing` |
-| D5 | oui | Composants réfléchis par les macros d'`ecs.md` ; chemins de champ résolus une fois, à la compilation | revue |
+| D5 | oui | Composants réfléchis par les macros d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` ; chemins de champ résolus une fois, à la compilation | revue |
 | D6 | oui | Aucun pipeline propre au séquenceur ; le film attend les pipelines (`wait_offline`), aucune compilation dans une image | C-3 de 014 |
 | D7 | sans objet | le séquenceur écrit des valeurs ; le rendu est celui de 014, piloté par la carte | — |
 | D8 | sans objet | aucune passe à nous : l'accumulation est le mode de référence de 014, dans son graphe | — |
@@ -110,7 +110,7 @@ de calcul et régie : P9. Débruitage : P10. Export USD : P4. Détail : §2.13.
 | D12 | oui | Tête prédite et répliquée ; temps pur ; positions en `f64` ; plans écrits dans le repère du monde | `head_is_a_pure_function_of_state_and_step` |
 | D13 | oui | Aucune compilation ni chargement dans un pas ; objets apportés par la projection sous budget ; préchargement en avance ; en film, attente de résidence hors temps réel | `sequence.asset_late` ; revue |
 | D14 | oui | Petites crates ; registres par pointeurs de fonction et objets de trait, aucune générique publique entre crates ; crates-frontière dédiées | C-1 ; `dev.crate_graph.check` |
-| D15 | oui | Séquences secondaires en famille à budget (`frame.md` §3.16 point 9) ; rien de bloquant dans un pas ; le pas ne ralentit jamais | `family_never_slows_the_step` avec la famille `sequence_secondary` |
+| D15 | oui | Séquences secondaires en famille à budget (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16 point 9) ; rien de bloquant dans un pas ; le pas ne ralentit jamais | `family_never_slows_the_step` avec la famille `sequence_secondary` |
 | D16 | oui | Aucun lecteur actif : aucun nœud ; en pause : une comparaison ; une piste sans clé qui change n'écrit rien de neuf ; monde d'évaluation seulement si l'aperçu est ouvert | **C-5** : `idle_sequence_costs_nothing`, `sequence_off_costs_nothing` |
 
 Défauts locaux relevés par la spec : `SEQ-F1` à `SEQ-F9`, chacun avec sa réponse et sa vérification, en
@@ -124,7 +124,7 @@ Le chemin de chaque plateforme et son état viennent des tables des chemins (§3
 | Technique | Niveau | Appliquée ici ? | Comment | Statut sur la machine de mesure |
 |-----------|:---:|:---:|---------|------------------------------------|
 | `T-FILM-1` temps du cinéma | MUST | oui (de P1) | `RationalTime` partout ; cadence fille des instants d'obturateur (§3.4, §3.12) | mesurable |
-| `T-FILM-2` image par image, extraction à un instant | MUST | oui | `lockstep` et `sample_at` de `frame.md` ; évaluation pure à l'instant (§3.10, §3.11) | mesurable |
+| `T-FILM-2` image par image, extraction à un instant | MUST | oui | `lockstep` et `sample_at` de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` ; évaluation pure à l'instant (§3.10, §3.11) | mesurable |
 | `T-FILM-3` séquenceur à pistes | MUST | oui | §3.2 à §3.8 | mesurable |
 | `T-FILM-4` échange OpenTimelineIO et USD | SHOULD | OpenTimelineIO : oui ; USD : plus tard (P4, DEC-328) | §3.9 | mesurable |
 | `T-FILM-5` accumulation, repère de convergence | MUST | oui | §3.12 ; référence à 4 096 échantillons | mesurable |
@@ -230,7 +230,7 @@ Rien n'est accessible uniquement par ces panneaux : ils n'appellent que des comm
 |-------------|----------------------------------|---------------------------|
 | **Rejouer le jeu pour rendre un film**, comme Unreal | une seule simulation, aucun contrat d'état | image N non refaisable seule ; réchauffe jetée ; aucune reprise ; plages impossibles (`SEQ-F1`) |
 | **Évaluer sur la scène vivante de l'éditeur** | aucune copie, aucune mémoire de plus | l'état animé peut entrer dans le document (019 `ANI-F24`) ; DEC-335 et DEC-357 tranchent pour la copie |
-| **Un format de document de séquence à part** (JSON à nous) | libre de forme | un second lecteur, un second écrivain, une seconde fusion ; `scene.md` réserve déjà pistes, courbes, décalage et échelle |
+| **Un format de document de séquence à part** (JSON à nous) | libre de forme | un second lecteur, un second écrivain, une seconde fusion ; `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` réserve déjà pistes, courbes, décalage et échelle |
 | **Plus de quarante genres de piste** | parité de surface avec Unreal | chaque genre est du code à tester ; la piste de propriété couvre tout champ réfléchi (`005` Q-4) |
 | **Biais hiérarchique entier** | familier | DEC-335 Q-27 : priorité par ordre des pistes ; une règle de moins |
 | **Temps en flicks, ou en ticks fixes à 24 000 par seconde** | entiers simples | faux à 165 Hz et pour la demi-image ; 29,97 non entier (`005` §2.1, `004` CL-1) |

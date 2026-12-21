@@ -7,7 +7,7 @@
 | **Version de l'app de référence lue** | 5.8 |
 | **Date** | 2026-11-16 ; complétée le 2026-12-05 ; relue et complétée le 2026-12-18 (DEC-323) |
 | **Modules de l'app de référence parcourus** | PhysicsCore, Engine (couche physique, collisions, composants de mouvement), le moteur physique de l'app de référence (cadre d'exécution, échange de données, interface du solveur de corps rigides), solveur du moteur physique ; en 2026-12-05 : asset physique d'un squelette, composant de mouvement de personnage et greffons de mouvement (Mover, Mover du moteur physique de l'app de référence), cuisson des données de collision, réplication et prédiction physiques, endormissement du solveur ; en 2026-12-18 : réglages du solveur, parallélisme par îlots, détection continue, configuration livrée, terrain (champ de hauteur), véhicules, destruction (collection de géométries), tissu (survol), contrôle à distance ; hors de l'app de référence : documentation publique et code source de Jolt Physics (licence MIT), version 5.6.1 en développement (après la version 5.6.0), telle qu'épinglée par le dépôt partagé de la physique |
-| **Design associé** | `docs/design/physique.md` |
+| **Design associé** | `docs/specs/P5-physique/027-physique/009-physique-sommaire-et-validation.md` |
 
 ## 1. Périmètre
 

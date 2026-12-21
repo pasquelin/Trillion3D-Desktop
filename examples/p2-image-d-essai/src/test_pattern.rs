@@ -1,8 +1,8 @@
 //! The test pattern of the engine, written once (DEC-265): its texels, the part a render pass
 //! clears, its drawing on a device by one submission off the image, and the settings of a
 //! drawing. The example `p2-image-d-essai` writes it to a file or shows it in a window;
-//! `p2-fenetre` gives it to the outputs of its windows (`docs/design/presentation.md`
-//! amendment 25 line 5, `docs/design/gpu.md` amendment 59).
+//! `p2-fenetre` gives it to the outputs of its windows (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`
+//! amendment 25 line 5, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` amendment 59).
 
 use t3dd_alloc::declare_account;
 use t3dd_base::{HostKind, HostSet};

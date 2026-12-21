@@ -9,13 +9,18 @@ use t3dd_base::{
 };
 use t3dd_collections::InlineVec;
 use t3dd_command::test_support::KeptAnswers;
-use t3dd_command::{CallRequest, CallSource, Envelope, InvocationId, Registry, Status};
-use t3dd_ecs::{AuthorityCheck, EcsError, World, WorldId, system};
-use t3dd_frame::commands::{
-    FRAME_SET, FrameHistoryReadCommand, FrameTrackDescribeCommand, HistoryPage, PauseResult,
-    StatusBoard, TrackEntry,
+use t3dd_command::{
+    CallRequest, CallSource, Envelope, Grants, InvocationId, NoArgs, Registry, Script, ScriptRun,
+    Status,
 };
-use t3dd_frame::conductor::{FrameSettings, ServiceBundle, ServiceDemand, ServiceSource, TrackLot};
+use t3dd_ecs::{AuthorityCheck, DeferredWriter, EcsError, World, WorldId, system};
+use t3dd_frame::commands::{
+    FRAME_SET, FrameHistoryReadCommand, FramePauseCommand, FrameTrackDescribeCommand, HistoryPage,
+    PauseResult, StatusBoard, TrackEntry,
+};
+use t3dd_frame::conductor::{
+    CycleReport, FrameSettings, ServiceBundle, ServiceDemand, ServiceSource, TrackLot,
+};
 use t3dd_frame::service::{
     CompiledTrackGraphs, ServiceGraph, ServicePlace, ServiceTemplate, ServiceVariant,
 };
@@ -38,6 +43,14 @@ use crate::l2_common::{Rig, STEP_120, graph_of, main_graph, world_of};
 /// played.
 #[system(module = "tally", always)]
 pub(crate) fn awake() {}
+
+/// Sends `frame.pause` to its track at each step, as the menu of a game does: a call that holds no
+/// answer.
+#[system(module = "tally", always)]
+pub(crate) fn pauser(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
+    deferred.send::<FramePauseCommand>(NoArgs::default());
+    Ok(())
+}
 
 /// The worlds whose `tally.breaker` fails its next step, once each.
 static BREAK: Mutex<Vec<WorldId>> = Mutex::new(Vec::new());
@@ -69,6 +82,25 @@ static DIRECTORY: &[KnownModule] = &[
 
 /// Fixed (test): the steps of time a test plays at most for an answer to come back.
 const STEPS_TO_ANSWER: u32 = 64;
+
+/// Fixed (test): the number of the replay of a bench, never 0.
+const REPLAY_RUN: u32 = 1;
+
+/// Fixed (test): the steps of time a replay of a few lines is given.
+pub(super) const REPLAY_STEPS: u32 = 64;
+
+/// The script of `lines`: the track of each call, its name, its arguments, its step.
+pub(super) fn script_of(lines: &[(u16, &str, &str, u64)]) -> String {
+    let mut script = String::from(
+        r#"{"format":"t3dd.script.v1","api_level":0,"catalog":"","modules":[],"seed":"000000000000002a","next":0}"#,
+    );
+    for (track, name, args, tick) in lines {
+        script.push_str(&format!(
+            "\n{{\"call\":\"{name}\",\"args\":{args},\"track\":{track},\"tick\":{tick}}}"
+        ));
+    }
+    script
+}
 
 /// Fixed (test): the workers of frame of the tests.
 const WORKERS: u32 = 2;
@@ -331,6 +363,43 @@ impl Bench {
         self.answers.take_final(&self.registry, invocation)
     }
 
+    /// Replays `script` on the main track as `script.run` does, at most `steps` steps of time.
+    /// The replay, over or not.
+    pub(super) fn replay(&mut self, script: &str, steps: u32) -> ScriptRun {
+        let mut run = Self::replay_of(script);
+        self.replay_on(&mut run, steps);
+        run
+    }
+
+    /// The replay of `script`, nothing of it given yet.
+    pub(super) fn replay_of(script: &str) -> ScriptRun {
+        let script = Script::parse(script).unwrap_or_else(|said| panic!("the script: {said}"));
+        ScriptRun::new(script, REPLAY_RUN, Grants::interface().grant_all(), true)
+    }
+
+    /// Goes on with `run` until its end, at most `steps` steps of time.
+    pub(super) fn replay_on(&mut self, run: &mut ScriptRun, steps: u32) {
+        for _ in 0..steps {
+            self.replay_lines(run);
+            if run.is_done() {
+                break;
+            }
+            self.step();
+        }
+        run.end(&self.registry);
+    }
+
+    /// The answers that came handed to `run`, then its lines due given, at the step it reads
+    /// (`ScriptRun::step_now`).
+    pub(super) fn replay_lines(&mut self, run: &mut ScriptRun) {
+        while let Some(answer) = self.registry.take_outbound() {
+            run.collect(&self.registry, &answer);
+        }
+        let now = run.step_now(&self.registry);
+        run.at_step(now);
+        let _checkpoint = run.submit_due(&self.registry, now);
+    }
+
     /// Groups `tracks`, with `check` before they resume.
     pub(super) fn group(
         &mut self,
@@ -459,6 +528,13 @@ impl Bench {
         let _ = self.rig.cycle(Nanos(self.now));
     }
 
+    /// One cycle at the time of the bench, without waiting for the lots out: that time and what
+    /// the cycle did, its deadline among it.
+    pub(super) fn cycle_report(&mut self) -> (Nanos, CycleReport) {
+        let now = Nanos(self.now);
+        (now, self.rig.cycle(now))
+    }
+
     /// Moves the time on by `steps` steps without playing them: the next cycle finds them all
     /// due at once.
     pub(super) fn leap(&mut self, steps: u64) {
@@ -509,6 +585,14 @@ impl Bench {
         self.answers.take(&self.registry, invocation).is_some()
     }
 
+    /// Whether the final answer to `invocation` came back since the last look, without playing a
+    /// step.
+    pub(super) fn answered_for_good(&mut self, invocation: InvocationId) -> bool {
+        self.answers
+            .take_final(&self.registry, invocation)
+            .is_some()
+    }
+
     /// The state of `track`.
     pub(super) fn state(&self, track: TrackId) -> TrackState {
         match self.rig.conductor.tracks().get(track) {
@@ -529,6 +613,11 @@ impl Bench {
     /// What `frame.history.read` answers to `args`, or why it refused.
     pub(super) fn history(&self, args: &str) -> Result<HistoryPage, String> {
         t3dd_command::test_support::result_now(&self.status, FrameHistoryReadCommand::NAME, args)
+    }
+
+    /// The registry whose commands the boundaries of the tracks play.
+    pub(super) fn registry(&self) -> &Registry {
+        &self.registry
     }
 
     /// The steps `track` played.
@@ -602,7 +691,7 @@ fn refused_node(scheduler: &Scheduler) -> NodeSpec {
     node
 }
 
-/// The detail `name` of the error of `answer`, built by node 1 (`frame.md` amendment 69 point
+/// The detail `name` of the error of `answer`, built by node 1 (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 69 point
 /// 14 (c)) or encoded; none when the error does not give it.
 pub(super) fn detail(answer: &Envelope, name: &str) -> Option<String> {
     let error = &answer.error.as_ref()?.0;

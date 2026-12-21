@@ -61,12 +61,12 @@ veut) vérifier l'affichage de Tracy (`docs/help/en/tools/profiling.md`). Les 27
 son absence » de P0 lui ont été reposés un par un : 25 gardés, 2 changés (voir §3.3).
 
 ### P1 — étape 4 du « Déroulé » atteinte : STOP-design
-- Les sept designs de `docs/design/` (`core.md`, `commandes.md`, `ordonnanceur.md`,
-  `ecs.md`, `frame.md`, `reglages.md`, `scene.md`) portent **`Statut : SOUMIS`** (commit
+- Les sept designs de `docs/design/` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`,
+  `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`) portent **`Statut : SOUMIS`** (commit
   `3c3cd7e`). Chacun a été relu par la conformité, corrigé, relu une seconde fois ; les
-  passages qui bougeaient encore (copie de secours commune `commandes.md` §3.4.1 ;
-  mécanisme des graphes « compilé, lié, installé » entre `ordonnanceur.md`, `frame.md` et
-  `ecs.md`) l'ont été jusqu'à quatre fois. Ce qui n'a pas été relu après sa dernière
+  passages qui bougeaient encore (copie de secours commune `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md` §3.4.1 ;
+  mécanisme des graphes « compilé, lié, installé » entre `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` et
+  `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`) l'ont été jusqu'à quatre fois. Ce qui n'a pas été relu après sa dernière
   retouche est listé dans `ETAT.md`, « En attente du mainteneur ».
 - Une présentation en mots simples des sept plans et de leurs 41 questions :
   `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/002-explication-des-designs.md`.
@@ -138,12 +138,12 @@ Laissé au lot d'outillage LT (à inscrire dans `ETAT.md`, ne pas corriger ici) 
 voisins ; `include!` et `#[path]` vers un fichier non `.rs` ; les liens symboliques non lus ;
 le nom d'une crate (`name = "…"`, `tools/crates.tsv`) jamais passé au contrôle des noms ;
 `mesh`/`task` ; la liste des langages généraux (`py`, `js`…) ; le contrôle « chemins
-locaux » ; le nom de composant de l'app de référence trouvé dans `core.md` à ajouter à la liste du script.
+locaux » ; le nom de composant de l'app de référence trouvé dans `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` à ajouter à la liste du script.
 
 ### 2.2 Lot `lot/P1-prep-maths` — banc préparatoire des maths
 
 Ce que fait le lot : `bench/prep-maths/` (lanceur + programme de boucles `kernels/`),
-qui compare les bibliothèques de maths candidates de `core.md` (glam, ultraviolet, wide,
+qui compare les bibliothèques de maths candidates de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (glam, ultraviolet, wide,
 la bibliothèque de Trillion3D, nos formes) sur les boucles M1 à M11 ; la partie commune
 `bench/shared/` (`bench-runner` : état de la machine, verrou, attente du calme, conditions,
 masquage) ; une étape `bench` de `tools/check.sh` (écrite en avance sur le lot LT, déclarée
@@ -209,7 +209,7 @@ une lecture de conformité courte avant d'être représenté.
 ### 3.2 Les 41 questions des designs
 Conseil de l'architecte suivi partout, **sauf les lignes en gras**.
 
-**`core.md`**
+**`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`**
 - Q1 maths de Trillion3D (licence non commerciale) : **la verser dans ce dépôt**, comme
   partie du moteur, sous nos noms et nos règles (pas « la publier sous licence libre »).
   Vaut si le banc des maths la garde. Attention : rien de ce qu'elle tient de l'app de référence n'entre.
@@ -217,7 +217,7 @@ Conseil de l'architecte suivi partout, **sauf les lignes en gras**.
 - Q3 choix des modules : **une fenêtre de l'éditeur liste les modules avec un interrupteur
   par module** (« comme l'app de référence, une modale de la liste des modules/plugins ») ; derrière,
   la liste générée par l'outil, sans recompiler le moteur ; chaque clic est une commande.
-  → exigence pour `editeur.md` (P3b) et pour les commandes `module.*` de `core.md`.
+  → exigence pour `docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md` (P3b) et pour les commandes `module.*` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`.
 - Q4 quatre crates de plus : acceptées.
 - Q5 temps de compilation : **aucun chiffre promis maintenant** ; objectif « le plus rapide
   possible » ; les seuils se fixent au rapport de P1 après la première mesure et lui sont
@@ -229,7 +229,7 @@ Conseil de l'architecte suivi partout, **sauf les lignes en gras**.
 - Q8 pression mémoire : le moteur regarde lui-même, aucun `unsafe`.
 - Q9 module « développement seulement » : oui, par une marque posée par commande.
 
-**`commandes.md`**
+**`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`**
 - Q1 outils de référence MCP/UTCP : lancés hors du dépôt à chaque fin de chantier.
 - Q2 module `link` dans un jeu livré, et Q6 explications des commandes : **deux sorties à
   la préparation du jeu livré** — *test* : `link` présent (éteint au lancement) et
@@ -239,13 +239,13 @@ Conseil de l'architecte suivi partout, **sauf les lignes en gras**.
 - Q4 confirmation d'un effacement demandé par une IA : une personne.
 - Q5 Windows sans contrôle du pair : accepté.
 
-**`ordonnanceur.md`** : Q1 cœurs lents au fond ; Q2 garder la classe du système ; Q3 prendre
+**`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`** : Q1 cœurs lents au fond ; Q2 garder la classe du système ; Q3 prendre
 `gdt-cpus`, enfermée ; Q4 tous les cœurs rapides, au moins la moitié de la machine. Il
 **accepte de basculer lui-même le mode basse consommation** pendant la partie E de
 `prep-ordonnanceur` : préviens-le au bon moment (ne touche jamais toi-même aux réglages du
 système).
 
-**`ecs.md`** : Q1 l'écrire nous-mêmes en Rust sûr, si le banc confirme ; Q2 positions en
+**`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`** : Q1 l'écrire nous-mêmes en Rust sûr, si le banc confirme ; Q2 positions en
 double précision partout ; Q3 suivi des changements objet par objet si < 10 % à l'écriture ;
 **Q4 (si le Rust sûr est plus lent de plus de 10 % sur une opération chaude) : prendre une
 bibliothèque éprouvée pour le seul rangement des données** (pas « accepter sous 25 % ») ;
@@ -253,19 +253,19 @@ Q5 possession partagée d'infrastructure admise et écrite dans la règle, aux t
 conditions (une par monde, prise hors d'une image, visible par commande) → amender
 `docs/regles/07-conventions-rust.md` (« pas de `Rc` ni d'`Arc` »).
 
-**`frame.md`** : **Q1 le monde d'un nouveau jeu avance 120 fois par seconde** (pas 60). Et
+**`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`** : **Q1 le monde d'un nouveau jeu avance 120 fois par seconde** (pas 60). Et
 pour l'export web : **la cadence s'adapte à la puissance du moteur web et du navigateur**
-(ni 120 ni 60 imposés) → exigence pour `export-web.md` (P8b) et `frame.md` §13. Revoir dans
+(ni 120 ni 60 imposés) → exigence pour `docs/specs/P8-editeur-complet-export-web-et-ia/374-export-web/003-export-web-sommaire-et-validation.md` (P8b) et `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §13. Revoir dans
 les sept designs les défauts exprimés « à 60 Hz » ou en pas. Q2 le jeu s'endort quand rien
 ne bouge ; Q3 le ralenti ne change pas le résultat ; Q4 caméra et objets marqués affichés
 depuis le dernier geste.
 
-**`reglages.md`** : Q1 le joueur l'emporte sauf réservé à l'auteur ; Q2 tout choix est
+**`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`** : Q1 le joueur l'emporte sauf réservé à l'auteur ; Q2 tout choix est
 gardé ; Q3 fichier texte lisible ; Q4 seulement les réglages marqués « au joueur », par
 menu, fichier et ligne de commande ; Q5 le contrôle des valeurs en dur **bloque** ; Q6 le
 code du jeu ne change pas un réglage en pleine partie.
 
-**`scene.md`** : Q1 module au choix, pris par défaut ; Q2 valeur égale au défaut écrite ;
+**`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`** : Q1 module au choix, pris par défaut ; Q2 valeur égale au défaut écrite ;
 Q3 chargement petit à petit ; Q4 chacun annule le sien ; Q5 la dernière modification
 l'emporte, contrôle à la demande ; Q6 un fichier sauf demande ; Q7 les anciennes scènes
 prennent le défaut.
@@ -293,17 +293,17 @@ prennent le défaut.
     du §2, et **pas pendant une mesure**.
 
 ### 3.4 Points ouverts déjà écrits (sans tour de plus, à régler dans les lots)
-- Lot L0 de `core.md` : le `Cargo.toml` racine déclare déjà `serde` (derive), `clap`
+- Lot L0 de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` : le `Cargo.toml` racine déclare déjà `serde` (derive), `clap`
   (derive, défauts), `schemars`, `rmcp` depuis la préparation, avec des options contraires
-  au §10 de `commandes.md` → L0 **remplace** ces clés au lieu de les redéclarer, et retire
+  au §10 de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` → L0 **remplace** ces clés au lieu de les redéclarer, et retire
   `schemars` si aucune crate ne s'en sert.
-- `reglages.md` doit déclarer le fait de machine `os.user_data_dir` (demande de
+- `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` doit déclarer le fait de machine `os.user_data_dir` (demande de
   `commandes.md` §13 ; repli écrit).
-- `commandes.md` n'offre pas encore de quoi réserver la table d'attente d'une piste (repli
-  écrit dans `frame.md` §13).
+- `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` n'offre pas encore de quoi réserver la table d'attente d'une piste (repli
+  écrit dans `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §13).
 - Le propriétaire de `examples/p1-simulation` est à fixer dans l'ordre des lots.
 - Le vidage des modules au nœud S5 se fait dans un nœud exclusif (forme retenue, écrite dans
-  `core.md`, `frame.md`, `ordonnanceur.md`).
+  `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`).
 
 ---
 

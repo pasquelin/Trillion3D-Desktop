@@ -1,4 +1,4 @@
-//! The commands `frame.*` that read the state of the loop (`docs/design/frame.md` §9): global,
+//! The commands `frame.*` that read the state of the loop (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/009-surface-de-commande.md` §9): global,
 //! immediate, read on the caller's thread from the board the conductor writes at each cycle,
 //! which the host publishes with the registry (`StatusReader`).
 
@@ -10,10 +10,11 @@ pub use set::{
     HistoryPage, HistoryQuotaEntry, HistoryReadArgs, HistoryRecordEntry, IdleCheckArgs,
     IdleCheckResult, IdleWriterEntry, LATE_OVERFLOW, MemberStep, OUTPUT_ACTIVITY_RELEASED,
     OUTPUT_ADDED, OUTPUT_REMOVED, OutputActivityList, OutputEntry, PHASE_MASTER_FALLBACK,
-    PauseResult, RELOAD_OVERRAN, ResumeResult, SET, STAGE_FAILED, STATE_PUBLISHED, SourceEntry,
-    StatusArgs, StepArgs, StepResult, TRACK_PAUSED, TRACK_RATE_CHANGED, TRACK_RESUMED, TRACK_SLEPT,
-    TRACK_STEPPED, TRACK_TICKED, TRACK_TIME_DROPPED, TRACK_WOKE, TrackArgs, TrackEntry, TrackList,
-    TrackListEntry, ViewRunEntry, WaitArgs, WaitResult,
+    PauseResult, RELOAD_OVERRAN, ResumeResult, SET, STAGE_FAILED, STATE_PUBLISHED, SYSTEM_DISABLED,
+    SYSTEM_ENABLED, SourceEntry, StatusArgs, StepArgs, StepResult, TRACK_PAUSED,
+    TRACK_RATE_CHANGED, TRACK_RESUMED, TRACK_SLEPT, TRACK_STEPPED, TRACK_TICKED,
+    TRACK_TIME_DROPPED, TRACK_WOKE, TrackArgs, TrackEntry, TrackList, TrackListEntry, ViewRunEntry,
+    WaitArgs, WaitResult,
 };
 
 pub use set::markers;
@@ -51,6 +52,7 @@ mod set {
         QuotaRecord, StepRecord,
     };
     use crate::settings::{FrameCommandSettings, STEP_MAX_HIGHEST};
+    use crate::step::codes::{SYSTEM_SWITCH_DIVERGES, UNKNOWN_SYSTEM};
 
     use super::super::board::{
         ConductorCycle, ConductorHolds, ConductorRecord, ConductorTallies, CycleCounts,
@@ -58,6 +60,9 @@ mod set {
         TrackCounts, TrackProgress, TrackRecord, ViewRecord, count_of,
     };
     use super::super::consumers::{ChannelList, ConsumerList};
+    use super::super::systems::{
+        self, SystemArgs, SystemDescription, SystemList, SystemListArgs, SystemSwitched,
+    };
     use crate::clock::{ClockMode, StepMode};
     use crate::clock_source::ClockSourceKind;
     use crate::conductor::codes::{UNKNOWN_ACTIVITY_HOLDER, UNKNOWN_OUTPUT};
@@ -1156,7 +1161,7 @@ mod set {
         }
     }
 
-    /// A call of control on a track of a group (`frame.md` amendment 17 point 151), or a resume
+    /// A call of control on a track of a group (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17 point 151), or a resume
     /// judged on the return of its lot (`ControlView::served`): only the conductor sees the group,
     /// the graph that lot brings and its failure, so the handler never answers itself. It holds
     /// the answer and leaves `ask` with its receipt; the conductor judges it when the lot comes
@@ -1291,7 +1296,10 @@ mod set {
         if view.grouped {
             return hold_for_conductor(ctx, ControlAsk::Pause);
         }
+        // Said before the answer goes out: a replay gives its next line then, whether this pass
+        // opened the step or not.
         if let ControlState::Paused { at } = view.state {
+            ctx.registry().track_paused_at(track, at);
             result.paused_at = at.0;
             return Ok(Applied::Unchanged);
         }
@@ -1303,6 +1311,7 @@ mod set {
             stall_after_ms: 0,
             by,
         });
+        ctx.registry().track_paused_at(track, tick);
         result.paused_at = tick.0;
         Ok(Applied::Done)
     }
@@ -1591,6 +1600,8 @@ mod set {
             stall_after_ms: 0,
             by,
         });
+        // Said before the answer goes out: a replay waits for the steps again.
+        ctx.registry().track_resumed(track);
         result.resumed_at = at.0;
         Ok(Applied::Done)
     }
@@ -1602,7 +1613,7 @@ mod set {
     }
 
     /// The plan of a command of control: judged at node 2, where the cell is not lent
-    /// (`commandes.md` §3.7.1); what the call would do, without a promise: the
+    /// (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.7.1); what the call would do, without a promise: the
     /// boundary judges it on the state of the track then.
     fn control_plan(would: &str) -> Plan {
         Plan {
@@ -2321,7 +2332,7 @@ mod set {
     const WAIT_UNTIL_PAUSED: u64 = 2;
 
     /// The condition of `frame.wait`, judged on the board the host published
-    /// (`docs/design/frame.md` amendment 17 point 159): words `{track, condition, step}`;
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17 point 159): words `{track, condition, step}`;
     /// what it finds, `{next step, state, reached}`.
     struct WaitCondition;
 
@@ -2487,7 +2498,7 @@ mod set {
         let registry = ctx.registry();
         let topic = |name: &str| registry.topic(name);
         // Its own topic, and the publication of the state it asks when its condition is not
-        // true at once (`docs/design/frame.md` amendment 19 point 176): two topics at most.
+        // true at once (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 19 point 176): two topics at most.
         let own = match condition {
             WAIT_UNTIL_TICK => TRACK_TICKED.name,
             WAIT_UNTIL_ASLEEP => TRACK_SLEPT.name,
@@ -2507,15 +2518,119 @@ mod set {
             out,
         )
     }
+
+    // ----- the systems of a track ------------------------------------------------------------
+
+    /// The systems of a track: their state, their runs, their skips and their times.
+    ///
+    /// In the order of their ranks: the module, the phase, the family, the policy and the classes
+    /// of each, whether it is on, off or suspended after a panic, the steps it ran in and those it
+    /// skipped, the time it took (when `task.node_timing` is on) and the version of the world at
+    /// its last plan. A system compiled in passes has a row per pass. The systems of the authority
+    /// a world leaves out of its graph come last, `in_graph` false. `system.describe` says more of
+    /// one.
+    #[command(
+        name = "system.list",
+        effect = observe,
+        idempotent,
+        example(args = r#"{"phase":"simulate","limit":100}"#),
+    )]
+    fn system_list(
+        args: &SystemListArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<SystemList, CommandError> {
+        systems::list(args, ctx)
+    }
+
+    /// One system of a track: its nodes, what it writes, its order and its conflicts.
+    ///
+    /// Its rows, as `system.list` gives them; the types and resources it writes; the systems and
+    /// modules its declaration orders it after or before; the systems of its phase a constraint
+    /// places after it; and those of its phase that never run at the same time as it.
+    #[command(
+        name = "system.describe",
+        effect = observe,
+        idempotent,
+        errors(UNKNOWN_SYSTEM),
+        example(args = r#"{"name":"flock.advance"}"#),
+    )]
+    fn system_describe(
+        args: &SystemArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<SystemDescription, CommandError> {
+        systems::describe(args, ctx)
+    }
+
+    /// Switch a system of a track on again, from the step of the boundary.
+    ///
+    /// It then sees everything that changed since its last run. A system suspended after a panic
+    /// stays so: `task.system.resume` runs it again. `system.disable` switches it back.
+    #[command(
+        name = "system.enable",
+        effect = control,
+        errors(UNKNOWN_SYSTEM, SYSTEM_SWITCH_DIVERGES),
+        example(args = r#"{"name":"flock.advance"}"#),
+    )]
+    fn system_enable(
+        args: &SystemArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<SystemSwitched, CommandError> {
+        systems::switch(args, ctx, true)
+    }
+
+    /// Whether `system.enable` would switch the system.
+    #[plan]
+    fn system_enable_plan(args: &SystemArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        systems::switch_plan(args, ctx, true)
+    }
+
+    /// Switch a system of a track off, from the step of the boundary.
+    ///
+    /// It plans nothing until `system.enable`, the other systems run as usual, and it stays off
+    /// when the graph of the track is compiled again. The answer names the systems ordered after
+    /// it, which run without it. A system predicted or of the authority is refused while another
+    /// world plays the same steps (`frame.system_switch_diverges`).
+    #[command(
+        name = "system.disable",
+        effect = control,
+        errors(UNKNOWN_SYSTEM, SYSTEM_SWITCH_DIVERGES),
+        example(args = r#"{"name":"flock.advance"}"#),
+    )]
+    fn system_disable(
+        args: &SystemArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<SystemSwitched, CommandError> {
+        systems::switch(args, ctx, false)
+    }
+
+    /// Whether `system.disable` would switch the system.
+    #[plan]
+    fn system_disable_plan(args: &SystemArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        systems::switch_plan(args, ctx, false)
+    }
+
+    /// A system of a track was switched on.
+    ///
+    /// Its words: `{name, module}`, each by the first eight bytes of the hash of its text; the
+    /// track, the step and the call are those of the event.
+    #[event_topic(name = "system.enabled")]
+    pub type SystemEnabled;
+
+    /// A system of a track was switched off.
+    ///
+    /// Its words: `{name, module}`, each by the first eight bytes of the hash of its text; the
+    /// track, the step and the call are those of the event.
+    #[event_topic(name = "system.disabled")]
+    pub type SystemDisabled;
 }
 
-/// The public names of the commands `frame.*`, written in clear: besides their declarations, the
-/// one place they are written, since every other citation takes `<Function>Command::NAME`; a
-/// renaming fails here.
+/// The public names of the commands `frame.*` and `system.*`, written in clear: besides their
+/// declarations, the one place they are written, since every other citation takes
+/// `<Function>Command::NAME`; a renaming fails here.
 #[cfg(test)]
 mod declared_names {
     /// The names of the set, in their order.
-    const NAMES: [&str; 13] = [
+    const NAMES: [&str; 17] = [
         "frame.channel.list",
         "frame.consumer.list",
         "frame.history.read",
@@ -2529,6 +2644,10 @@ mod declared_names {
         "frame.track.describe",
         "frame.track.list",
         "frame.wait",
+        "system.describe",
+        "system.disable",
+        "system.enable",
+        "system.list",
     ];
 
     #[test]

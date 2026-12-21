@@ -1,4 +1,4 @@
-//! The hierarchy read as the link `spatial.parent` (docs/design/ecs.md §3.18): a tool reads
+//! The hierarchy read as the link `spatial.parent` (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md §3.18): a tool reads
 //! the links of an entity one way, whether they are pairs of a type of link or the hierarchy.
 //! The child is the source of the link, its parent the target; the sources of a target are its
 //! children, in the order of their attachment. Read only: a parent is changed by its link
@@ -34,7 +34,7 @@ impl World {
     /// its link `spatial.parent`, as `for_each_source` gives those of a type of link, with the
     /// link of each as its payload. No allocation.
     ///
-    /// The order of attachment is not a simulated state (docs/design/ecs.md amendment 75 point
+    /// The order of attachment is not a simulated state (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md amendment 75 point
     /// 21): a going back gives each child its parent back and the table is built again from
     /// the records, so the order may change, while the placement of each entity in the world
     /// does not; neither the fingerprints nor the photo read it. A game that needs an order of
@@ -54,7 +54,7 @@ impl World {
     /// among its siblings, has its link taken off, then given again: two changes of structure.
     /// An exclusive node, a tool or a test.
     ///
-    /// The parent is checked first, and nothing changes when it is refused (docs/design/ecs.md
+    /// The parent is checked first, and nothing changes when it is refused (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md
     /// amendment 29 point 7): `ParentRefused` with `NotLive`, `Itself`, `Descendant` (by a walk
     /// up the parents of the table, in the depth of the parent) or `TooDeep` (the depth of the
     /// parent, plus one, plus the height of the subtree of `child`, read in the slots of its
@@ -192,7 +192,7 @@ impl WorldCells {
     }
 }
 
-/// Where a child is attached among the children of its parent (docs/design/ecs.md amendment
+/// Where a child is attached among the children of its parent (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment
 /// 27 point 19).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ChildPlace {

@@ -1,4 +1,4 @@
-//! The tests of where the window of settings keeps a value (docs/design/editeur-reglages.md §14,
+//! The tests of where the window of settings keeps a value (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/005-editeur-reglages-decoupage-en-lots.md §14,
 //! lot L2), each named with the fault it catches. Those that write a file start a host of their
 //! own on a folder of their own (`HostTestFolder`): the host the tests share keeps its project as it
 //! is.

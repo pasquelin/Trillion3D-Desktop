@@ -1,4 +1,4 @@
-//! The commands of the foundation (`docs/design/core.md` §9, amendment 28 point 2 (c)): those
+//! The commands of the foundation (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/014-core-surface-de-commande.md` §9, amendment 28 point 2 (c)): those
 //! that read nothing of the conductor, inscribed in every host — a host without a track serves
 //! them too —: `journal.*`, `memory.*`, `error.list`, `name.*`, `engine.info`, `engine.stop` and
 //! `profiling.status`. What they read of the host is published with the registry at the start:
@@ -64,7 +64,7 @@ const MULTIPLAYER_OPTIONS: &[(&str, bool)] = &[
     ("replication", t3dd_ecs::REPLICATION_BUILT),
 ];
 
-/// What a program is made as (docs/design/core.md §3.12): a server for the role `server`; a game
+/// What a program is made as (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/009-core-le-multijoueur-par-defaut-compo.md §3.12): a server for the role `server`; a game
 /// in network for a role played with others, or a build with an option of the multiplayer; a
 /// solo game otherwise.
 fn composition(role: RoleChoice) -> &'static str {

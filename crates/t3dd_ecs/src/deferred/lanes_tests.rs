@@ -1,4 +1,4 @@
-//! The handles that stand for an entity not made yet (docs/design/ecs.md §3.8): the pending
+//! The handles that stand for an entity not made yet (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md §3.8): the pending
 //! entities of a lane and the local references of a creation batch, two families that never
 //! meet; and the size of a deferred record.
 

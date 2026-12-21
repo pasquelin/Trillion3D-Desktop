@@ -1016,7 +1016,7 @@ impl<'a> ReflectReader<'a> {
     }
 
     /// Reads every 64-bit integer in the one form of the schema of the commands, and refuses
-    /// the other with `TypeMismatch` (docs/design/commandes.md §3.3.1): a decimal text when
+    /// the other with `TypeMismatch` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md §3.3.1): a decimal text when
     /// the ranges of its field pass ±2⁵³, a number when they keep within.
     pub fn with_one_integer_form(mut self) -> Self {
         self.one_integer_form = true;

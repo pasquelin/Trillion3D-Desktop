@@ -51,7 +51,7 @@ static KEYS: OnceLock<(ComponentKey, ComponentKey)> = OnceLock::new();
 
 /// Carries out the orders by deferred changes: a link given or taken off, an entity destroyed;
 /// the order taken off. Each row the view gives says itself: the records of a row are keyed by
-/// it (docs/design/ecs.md amendment 35 point 1).
+/// it (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 35 point 1).
 #[system(module = "rearrange", always)]
 pub fn rearrange(
     mut orders: Query<'_, &Order>,
@@ -129,7 +129,7 @@ fn order(world: &mut World, entity: EntityHandle, kind: u8, other: EntityHandle)
 /// A forest rearranged by a system during the steps — attachments, detachments, entities
 /// destroyed — then moved: the keeper follows, and the global placements are those of the
 /// recursive computation, the same to the bit by both forms and on 1 and 4 workers. The two
-/// forms compared after attachments, detachments and destructions (docs/design/ecs.md
+/// forms compared after attachments, detachments and destructions (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md
 /// amendment 27): see also `propagation_forms_agree`.
 #[test]
 fn deferred_changes_in_a_step_keep_the_hierarchy() -> Outcome {
@@ -238,7 +238,7 @@ fn a_child_moved_under_another_parent_is_recomputed() -> Outcome {
 }
 
 /// An entity attached by a system under a parent the same system destroys, in one application:
-/// a detachment, not a refusal (docs/design/ecs.md amendment 29 point 7): nothing counted, the
+/// a detachment, not a refusal (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 29 point 7): nothing counted, the
 /// entity alone, its global placement its own; in both forms.
 #[test]
 fn a_child_of_a_parent_destroyed_in_the_same_application_is_not_refused() -> Outcome {

@@ -1,5 +1,5 @@
 //! The synthetic machines: the proof that no default supposes the machine (DEC-105,
-//! `docs/design/reglages.md` §3.6). Every setting of every crate resolves on each, within its
+//! `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.6). Every setting of every crate resolves on each, within its
 //! bounds; the machine of measure is one example among them, never a target.
 //!
 //! The table is data, not code (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 28, 36 and 42):
@@ -61,7 +61,7 @@ pub(crate) struct TableError {
     pub(crate) message: String,
 }
 
-/// The table of synthetic machines of `docs/design/reglages.md` §3.6, with the sound devices
+/// The table of synthetic machines of `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.6, with the sound devices
 /// of §3.18 and the facts of the third pass: each fact present and absent, each choice in
 /// two of its values. The table ships checked: `the_table_covers_each_fact_present_and_absent`
 /// fails at the place of a line that does not read; for such a table this gives no machine,

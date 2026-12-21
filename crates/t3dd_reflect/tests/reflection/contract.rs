@@ -1,4 +1,4 @@
-//! The contract of the reflection is a datum (docs/design/ecs.md §3.14): descriptors written
+//! The contract of the reflection is a datum (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md §3.14): descriptors written
 //! by hand pass the tests of the reader, of the writer and of the fingerprint of the shape.
 //! A writer built on the walk alone (`recorder.rs`) gives events that the reader turns back
 //! into the same value.

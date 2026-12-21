@@ -1,4 +1,4 @@
-//! The commands `window.*` of the module, and the state they read (`docs/design/presentation.md`
+//! The commands `window.*` of the module, and the state they read (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/026-presentation-surface-de-commande.md`
 //! §9). They are global: the windows belong to the process. Accepted at the boundary of the main
 //! track, they run at node S2 of its service lot, on the state of the module in its world: a read
 //! takes the table and the displays without a lock, a change is a request the main thread applies

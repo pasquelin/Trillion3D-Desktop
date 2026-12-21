@@ -3,6 +3,8 @@
 
 use super::*;
 use crate::history::Point;
+use crate::kept_files::Locking;
+use crate::scene_file::RestoredEnd;
 use crate::swarm::{EntityValues, test_id};
 use crate::test_kit::{HostTestFolder, until};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -631,10 +633,25 @@ fn end_rescue(
     }
 }
 
+/// The copy found of a scene of `session` restored, as read on a disk that keeps no lock.
+fn restore_unlocked(session: &mut Session) {
+    let Some(mut restored) = found(session) else {
+        panic!("the copy is found");
+    };
+    let unsupported = std::io::Error::from(std::io::ErrorKind::Unsupported);
+    restored.unlocked = Some(unsupported.to_string());
+    session.editor.rescue.restored = Some(restored);
+}
+
 /// The copy found of a scene of `session`, held.
 fn found(session: &Session) -> Option<crate::rescue::Offer> {
     let folder = session.editor.rescue.folder.as_deref()?;
-    crate::rescue::find(folder, &session.editor.scene.project, u64::MAX).offer
+    crate::rescue::find(
+        folder,
+        &session.editor.scene.project,
+        crate::test_kit::rescue_bounds(),
+    )
+    .offer
 }
 
 /// The editor fails with changes not saved: their copy is written, the file left as it was, what
@@ -656,7 +673,10 @@ fn an_editor_that_fails_keeps_its_changes_in_a_rescue_copy() {
     let Some(RescueEnd::Written(rescued)) = end_rescue(&mut session, true, start, later()) else {
         panic!("a copy is written");
     };
-    assert_eq!((rescued.written, rescued.partial), (Ok(()), None));
+    assert_eq!(
+        (rescued.written, rescued.partial),
+        (Ok(Locking::Held), None)
+    );
     assert_eq!(crate::test_kit::text_of(&hall), saved, "the file is left");
     let Some(offer) = found(&session) else {
         panic!("the copy is offered");
@@ -703,7 +723,7 @@ fn a_rescue_copy_is_written_without_the_file_of_its_scene() {
         else {
             panic!("a copy is written");
         };
-        assert_eq!(rescued.written, Ok(()));
+        assert_eq!(rescued.written, Ok(Locking::Held));
         assert_eq!(rescued.partial.is_some(), file.is_some(), "said");
         assert!(found(&session).is_some_and(|offer| offer.remove().is_ok()));
     }
@@ -758,7 +778,7 @@ fn a_restored_copy_goes_only_when_nothing_is_left_to_lose() {
         panic!("a copy is written");
     };
     assert_eq!(second.copy, first.copy, "one copy a scene");
-    assert_eq!((second.written, second.partial), (Ok(()), None));
+    assert_eq!((second.written, second.partial), (Ok(Locking::Held), None));
     let point = session.editor.history.point();
     let mut close = crate::closing::CloseCall {
         by: t3dd_command::InvocationId::NONE,
@@ -781,6 +801,115 @@ fn a_restored_copy_goes_only_when_nothing_is_left_to_lose() {
         "{ended:?}"
     );
     assert!(!first.copy.exists());
+}
+
+/// A second failure after a copy restored without its lock, on a disk that keeps none, writes a
+/// copy of its own, then removes the one restored: it holds all that one held. The fault (issue
+/// #70): the copy restored stayed, and was offered again later with older work.
+#[test]
+fn a_copy_restored_without_its_lock_goes_once_a_new_one_is_written() {
+    let folder = HostTestFolder::new(None);
+    let start = || SceneFiles::start(|| {});
+    let mut session = changed_in(&folder);
+    let Some(RescueEnd::Written(first)) = end_rescue(&mut session, true, start, later()) else {
+        panic!("a copy is written");
+    };
+    restore_unlocked(&mut session);
+    let Some(RescueEnd::Written(second)) = end_rescue(&mut session, true, start, later()) else {
+        panic!("a copy is written");
+    };
+    assert_ne!(second.copy, first.copy, "a copy of its own");
+    assert_eq!((second.written, second.partial), (Ok(Locking::Held), None));
+    assert!(second.copy.is_file(), "the new copy kept");
+    assert!(!first.copy.exists(), "the copy restored gone");
+}
+
+/// A copy restored that is gone at a failure (another editor that restored it too removed it, on a
+/// disk that keeps no lock): the new copy is made from the file of the scene, whole, with what the
+/// editor does not show. The fault (issue #70): it was made of what the editor shows alone.
+#[test]
+fn a_copy_restored_and_gone_is_made_again_from_the_file_of_its_scene() {
+    let folder = HostTestFolder::new(None);
+    let hall = folder.project().join("Hall.scene.toml");
+    let mut thread = SceneThread::default();
+    let start = || SceneFiles::start(|| {});
+    assert!(thread.give(saving(1, &hall), start).is_ok());
+    assert_eq!(answers(&mut thread, 1).len(), 1);
+    let saved = format!("{}\n# Of the hall\n", crate::test_kit::text_of(&hall));
+    assert!(std::fs::write(&hall, &saved).is_ok());
+    let mut session = changed_in(&folder);
+    session.editor.scene.shows(Some(hall.clone()));
+    let Some(RescueEnd::Written(first)) = end_rescue(&mut session, true, start, later()) else {
+        panic!("a copy is written");
+    };
+    restore_unlocked(&mut session);
+    assert!(std::fs::remove_file(&first.copy).is_ok());
+    let Some(RescueEnd::Written(second)) = end_rescue(&mut session, true, start, later()) else {
+        panic!("a copy is written");
+    };
+    assert_eq!((second.written, second.partial), (Ok(Locking::Held), None));
+    assert_eq!(second.restored, None, "one gone has done its work");
+    let text = crate::rescue::text_of(&second.copy, u64::MAX);
+    assert!(
+        text.is_ok_and(|text| text.contains("# Of the hall")),
+        "what the editor does not show kept"
+    );
+}
+
+/// A copy restored without its lock that another editor wrote since stays, and the end of the
+/// copies says so, for the journal. The fault (issue #80): the work the other editor wrote was
+/// removed, or a removal that failed was said on the stream of errors alone.
+#[test]
+fn a_copy_restored_that_another_editor_wrote_since_stays_and_is_told() {
+    let folder = HostTestFolder::new(None);
+    let start = || SceneFiles::start(|| {});
+    let mut session = changed_in(&folder);
+    let Some(RescueEnd::Written(first)) = end_rescue(&mut session, true, start, later()) else {
+        panic!("a copy is written");
+    };
+    restore_unlocked(&mut session);
+    let scene = crate::rescue::text_of(&first.copy, u64::MAX).unwrap_or_default();
+    let project = folder.project();
+    let newer = format!("{scene}# Theirs\n");
+    assert!(crate::rescue::write(&first.copy, (&project, None), &newer).is_ok());
+    let Some(RescueEnd::Written(second)) = end_rescue(&mut session, true, start, later()) else {
+        panic!("a copy is written");
+    };
+    assert_eq!(second.written, Ok(Locking::Held));
+    assert!(
+        matches!(&second.restored, Some(RestoredEnd::NotRemoved(why)) if why.contains("another editor")),
+        "{second:?}"
+    );
+    assert_eq!(crate::rescue::text_of(&first.copy, u64::MAX), Ok(newer));
+}
+
+/// A copy restored that is still there and does not read at a failure is told with why, the new
+/// copy made from the file of the scene, and it stays. The fault (issue #80): the new copy was said
+/// whole, and nothing said why it was not made from the one restored.
+#[test]
+fn a_copy_restored_that_does_not_read_is_told_with_why() {
+    let folder = HostTestFolder::new(None);
+    let hall = folder.project().join("Hall.scene.toml");
+    let mut thread = SceneThread::default();
+    let start = || SceneFiles::start(|| {});
+    assert!(thread.give(saving(1, &hall), start).is_ok());
+    assert_eq!(answers(&mut thread, 1).len(), 1);
+    let mut session = changed_in(&folder);
+    session.editor.scene.shows(Some(hall));
+    let Some(RescueEnd::Written(first)) = end_rescue(&mut session, true, start, later()) else {
+        panic!("a copy is written");
+    };
+    restore_unlocked(&mut session);
+    assert!(std::fs::write(&first.copy, "unread").is_ok());
+    let Some(RescueEnd::Written(second)) = end_rescue(&mut session, true, start, later()) else {
+        panic!("a copy is written");
+    };
+    assert_eq!((second.written, second.partial), (Ok(Locking::Held), None));
+    let Some(RestoredEnd::Unread(why)) = second.restored else {
+        panic!("told: {:?}", second.restored);
+    };
+    assert!(why.contains(&first.copy.display().to_string()), "{why}");
+    assert!(first.copy.is_file(), "it stays");
 }
 
 /// A close that leaves a saving to a silent disk, at its limit or asked without waiting, keeps the
@@ -846,7 +975,10 @@ fn a_saving_left_to_the_disk_is_kept_in_a_rescue_copy_until_it_finishes() {
         let Some(RescueEnd::Written(rescued)) = begun.end(later()) else {
             panic!("the copy is answered");
         };
-        assert_eq!((rescued.written, rescued.partial), (Ok(()), None));
+        assert_eq!(
+            (rescued.written, rescued.partial),
+            (Ok(Locking::Held), None)
+        );
         let offered = found(&session).map(|offer| offer.file.clone());
         assert_eq!(
             offered,

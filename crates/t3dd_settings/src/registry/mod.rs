@@ -1,5 +1,5 @@
 //! The registry: one owner, held by the conductor and moved into the settings task when work
-//! waits (`docs/design/reglages.md` §3.1, §3.10). Seven sources, one rule of composition for the
+//! waits (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/165-reglages-architecture.md` §3.1, §3.10). Seven sources, one rule of composition for the
 //! profiles, the limits of the device, the derived defaults, the provenance, the versions.
 //!
 //! The values live densely: one resolved value per setting for the common context, and one

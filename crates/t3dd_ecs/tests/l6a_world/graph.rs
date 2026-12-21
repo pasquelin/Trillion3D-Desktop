@@ -1,4 +1,4 @@
-//! The systems in a graph of the scheduler, on real workers (docs/design/ecs.md §3.9, amendment
+//! The systems in a graph of the scheduler, on real workers (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md §3.9, amendment
 //! 20 point 19): the same world as the same systems run alone, one after the other, on the
 //! calling thread; the same world whatever the count of workers.
 

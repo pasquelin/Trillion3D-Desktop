@@ -1,5 +1,5 @@
-//! `#[derive(SystemNeeds)]`: a grouping of parameters used as one parameter (docs/design/
-//! ecs.md §3.9). Each field is a parameter; the grouping builds, plans and takes them in the
+//! `#[derive(SystemNeeds)]`: a grouping of parameters used as one parameter (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md
+//! §3.9). Each field is a parameter; the grouping builds, plans and takes them in the
 //! order of its fields. The implementation is named by the type with its lifetimes made
 //! `'static`, as the system names each parameter; what a task receives is the type at the
 //! lifetimes of the task, each field made from its parameter at those lifetimes. A grouping

@@ -2,7 +2,7 @@
 Index : [Sommaire et validation](009-animation-sommaire-et-validation.md)
 
 Tout ce qui suit vit dans `t3dd_animation` (passes et shaders), sauf mention. Les passes sont des
-**contributions** au graphe de rendu (`render-graph.md` §4 : `ContributionSink`, `PassSet`) ; leurs
+**contributions** au graphe de rendu (`docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/001-render-graph-sommaire-et-validation.md` §4 : `ContributionSink`, `PassSet`) ; leurs
 barrières sont posées par le graphe (D8) ; leurs pipelines sont compilés au chargement par la chaîne de
 `013-shaders-et-pipelines` (C-3 : zéro compilation après le chargement).
 
@@ -53,7 +53,7 @@ un module éteint, après P8 (T-ANI-10).
 calculées sur le processeur. La carte fait la cinématique directe et les matrices de peau, pour tous
 les personnages et tous les niveaux : **un seul chemin**.
 
-**Le canal de publication** (`PoseSampleChannel`, `ChannelValue` de `frame.md`, A57) : à la phase
+**Le canal de publication** (`PoseSampleChannel`, `ChannelValue` de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, A57) : à la phase
 `publish`, `anim_publish` écrit, pour chaque personnage dont la pose a **changé** au pas (comparaison
 au bit avec le dernier échantillon publié), un en-tête de 32 octets (entité, pas, nombre d'os, niveau,
 drapeaux) suivi de la pose locale du préfixe du niveau et de ses poids de formes non nuls ; pour un
@@ -63,7 +63,7 @@ personnage du niveau 2, seule sa classe A d'affichage (clips, ticks, poids, grai
 par appareil et par pas (idempotent par le numéro de pas). L'animation ajoute à sa liste un consommateur
 (ligne partagée, §14).
 
-**La mémoire sur la carte**, par personnage visible (`RangeBuffer` par blocs, `gpu.md`) :
+**La mémoire sur la carte**, par personnage visible (`RangeBuffer` par blocs, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`) :
 
 | Tableau | Forme | Écrit |
 |---------|-------|-------|
@@ -108,7 +108,7 @@ ses sommets déformés et ses matrices ; la passe de peau ne lance aucun groupe 
 à la courante : vitesse nulle, juste.
 
 **Première image et téléportation** (CL-10) : à l'ajout, ou quand la racine est marquée « sautée »
-(`mark_jump`, `ecs.md` §3.12), les matrices précédentes et la position précédente reçoivent les
+(`mark_jump`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.12), les matrices précédentes et la position précédente reçoivent les
 courantes : aucun flou de mouvement faux.
 
 ### 3.32 Les morphs creux (EX-14)
@@ -140,7 +140,7 @@ entité attachée.
 1. **Décodage** : un fil par (figurant visible, os du préfixe de son niveau d'os) décode son clip au
    tick affiché (tick de début + vitesse × (τ − instant de début)), avec le **décodeur Slang du même
    format** (§3.10) ; les ticks sont ramenés par le CPU à un décalage de 32 bits depuis le début du clip
-   sur une carte sans entiers de 64 bits (`scene.md` §3.20).
+   sur une carte sans entiers de 64 bits (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.20).
 2. **Mélange** : couches (remplacement ou additif, masque d'os cuit), jusqu'à `max_players` lecteurs ;
    transition par **fondu court** de deux lecteurs sur `anim.crowd.transition_ms` (défaut 200 ms) : la
    foule n'a pas d'inertialisation (pas d'état par os sur la carte) ; un figurant qui monte au niveau 1
@@ -236,7 +236,7 @@ section Geometry (014) et toutes les passes qui lisent des sommets
 Les dépendances sont déclarées par les ressources de chaque passe (`PassSetBuilder` : tampons importés
 et écrits) ; le graphe de rendu pose les barrières, et peut placer `anim_crowd_sample`,
 `anim_pose_resolve`, `anim_morph` et `anim_deform` dans la file de calcul asynchrone quand l'appareil
-en a une (`render-graph.md`), le rendu de l'image précédente se recouvrant avec eux.
+en a une (`docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/001-render-graph-sommaire-et-validation.md`), le rendu de l'image précédente se recouvrant avec eux.
 
 ### 3.35.3 Ce que la carte coûte, cibles (toutes à mesurer)
 

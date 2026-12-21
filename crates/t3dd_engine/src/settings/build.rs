@@ -1,4 +1,4 @@
-//! The settings fixed by the build (docs/design/core.md §9): read by `setting.get`, refused on a
+//! The settings fixed by the build (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/014-core-surface-de-commande.md §9): read by `setting.get`, refused on a
 //! write with `setting.build_time`. Each holds the value this build was compiled with, read from
 //! the constant of the crate that compiles it: the option of a crate, or the variable of the build
 //! its crate reads.
@@ -55,7 +55,7 @@ pub struct PatternSettings {
     /// The instructions of one compiled pattern.
     #[reflect(range(PATTERN_PROGRAM_CAPACITY_MIN..=PATTERN_PROGRAM_CAPACITY_MAX), unit = "count(instructions)")]
     #[setting(default = DEFAULT_PATTERN_PROGRAM_CAPACITY, machine = none,
-              origin = "reasoning: the patterns of the engine compile in a few dozen instructions",
+              origin = "reasoning: room above the longest pattern of the engine (141 instructions, the least bound) for the longer patterns of a game",
               writer = author,
               takes_effect = build(value = compiled(PATTERN_PROGRAM_CAPACITY),
                                    reason = "the derivation compiles each pattern when its crate compiles"))]

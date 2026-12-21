@@ -1,5 +1,5 @@
 //! The program of the tests is the test binary itself, launched again with arguments that choose
-//! its role (`001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md`, point 16): write lines, launch a grandchild, wait
+//! its role (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, point 16): write lines, launch a grandchild, wait
 //! for a file, freeze. No interpreter nor program of the system is supposed: the same everywhere.
 //!
 //! The transport launches `<this binary> <lead…> catalog`, or `<lead…> call dev.trial.run --args
@@ -12,7 +12,6 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -297,16 +296,9 @@ fn mark(dir: &Path, name: &str) -> Option<File> {
 /// Launches a grandchild that plays `role` in `dir`, named `name`, its error stream inherited; in a
 /// group of its own when `escaped`. Waits until it is ready.
 fn launch_grandchild(dir: &Path, role: &str, name: &str, escaped: bool) {
-    let Ok(program) = std::env::current_exe() else {
+    let Ok(mut command) = super::role_command(role, dir, name) else {
         return;
     };
-    let mut command = Command::new(program);
-    command
-        .args(lead("plain"))
-        .args([CALL_ENTRY, TRIAL_COMMAND, ARGS_OPTION])
-        .arg(args_of(role, dir, name))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null());
     #[cfg(unix)]
     if escaped {
         use std::os::unix::process::CommandExt;

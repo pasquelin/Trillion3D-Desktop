@@ -1,4 +1,4 @@
-//! The one gate (docs/design/commandes.md §3.5.1): `Registry::call`, for every origin. It
+//! The one gate (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1): `Registry::call`, for every origin. It
 //! never panics and always gives an envelope. In order: the name, the scopes, the
 //! availability, the arguments (read and bounded in one pass by the reflection), the key of
 //! request, the stamp of a game action, the confirmation, then the queue of the phase. The
@@ -26,6 +26,7 @@ use crate::ids::{CallOrigin, InvocationId, SourceId, StepGroup};
 use crate::play::{DateKind, DateTarget, PlayStamp, StampTarget, TimeBaseIndex};
 use crate::registry::{Registry, Standing, TrackInbound};
 use crate::settings::LiveSettings;
+use crate::value::ValueSlots;
 
 /// The template of the refusal of a class of effect the session is not granted: what to call.
 static NOT_GRANTED: t3dd_base::MessageTemplate = t3dd_base::MessageTemplate::checked(
@@ -51,7 +52,7 @@ pub enum CallArgs<'a> {
     /// A value of the type of the arguments.
     Value(Box<dyn Reflect>),
     /// A value of the type of the arguments, lent by its caller, which keeps it from one call
-    /// to the next: the gate copies it into a box its source keeps (docs/design/commandes.md,
+    /// to the next: the gate copies it into a box its source keeps (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md,
     /// §3.5.1).
     Lent(&'a dyn Reflect),
 }
@@ -640,10 +641,15 @@ static BUSY: MessageTemplate = MessageTemplate::checked(
 
 /// `busy`, the delay advised `retry_after_ms`.
 fn busy_after(retry_after_ms: u64) -> CommandError {
+    busy_as(&BUSY, retry_after_ms)
+}
+
+/// `busy` said by `template`, whose one value is the delay advised `retry_after_ms`.
+fn busy_as(template: &'static MessageTemplate, retry_after_ms: u64) -> CommandError {
     CommandError::new(
         codes::BUSY,
         t3dd_base::ErrorMessage::Encoded {
-            template: &BUSY,
+            template,
             args: {
                 let mut args = t3dd_base::MessageArgs::EMPTY;
                 args.writer().write_all(&[&retry_after_ms]);
@@ -652,6 +658,21 @@ fn busy_after(retry_after_ms: u64) -> CommandError {
         },
     )
     .worth_retrying()
+}
+
+/// The template of `busy` for a call that would wait for a long undo, with the delay advised.
+static UNDO_LINE_FULL: MessageTemplate = MessageTemplate::checked(
+    "a long undo or redo holds a document this call touches, or that a call before it touches, and the calls that wait for it fill their share of the queue (`command.undo_wait_permille`); calls on other documents pass; retry in {retry_after_ms} ms",
+    &["retry_after_ms"],
+    None,
+    Some("history.list"),
+);
+
+/// `busy` for a call that touches a document another call undoes or redoes over several
+/// boundaries, the calls that wait for its end filling their share of the queue of the track: not
+/// applied, the delay of `budget` advised.
+pub(crate) fn undo_line_full(budget: crate::settings::BoundaryBudget) -> CommandError {
+    busy_as(&UNDO_LINE_FULL, budget.retry_after_ms())
 }
 
 /// `busy` for a key of request when every place of keys of its source holds a call still in
@@ -679,7 +700,7 @@ pub(crate) fn key_out_of_bounds() -> CommandError {
 }
 
 /// The template of a refused argument.
-static INVALID_ARGUMENTS: MessageTemplate = MessageTemplate::checked(
+pub(crate) static INVALID_ARGUMENTS: MessageTemplate = MessageTemplate::checked(
     "{what}",
     &["what"],
     Some("read the schema of the arguments"),
@@ -698,11 +719,11 @@ impl Registry {
         let invocation = source.next_invocation();
         let track = request.track.unwrap_or(TrackId::MAIN);
         // 1. The name, looked up in the index before the envelope is born: an envelope its
-        // source keeps for that command, made new, or a new one (commandes.md §3.5.1).
+        // source keeps for that command, made new, or a new one (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1).
         let found = self.find(request.name);
         // A name the host does not know, looked up among the commands its providers inscribed,
         // under the option and once a provider is declared only: a call of a command of the host
-        // reads nothing more (docs/design/commandes.md, §3.14.1).
+        // reads nothing more (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1).
         #[cfg(feature = "federation")]
         if found.is_none()
             && let Some(federated) = self.find_federated_call(request.name)
@@ -733,7 +754,7 @@ impl Registry {
             }
             Err(error) => {
                 // Refused once its arguments were read: their box goes back to the boxes the
-                // envelope keeps, for the next call of its command (commandes.md §3.5.1).
+                // envelope keeps, for the next call of its command (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1).
                 if let Some(boxes) = envelope.kept.as_deref_mut()
                     && let Some(args) = envelope.args.take()
                 {
@@ -774,7 +795,7 @@ impl Registry {
             CallArgs::Json(text) => {
                 // In the envelope from here: a call that stops before it runs gives its box
                 // back with the envelope; a refusal moves it to its kept boxes.
-                envelope.args = Some(read_args(decl, text)?);
+                envelope.args = Some(self.read_call_args(id, decl, text)?);
                 None
             }
             CallArgs::Value(value) => Some(checked_args(decl, bounded, value.as_ref())?),
@@ -784,6 +805,9 @@ impl Registry {
             Some(value) => value,
             None => envelope.args.as_deref().ok_or_else(internal)?,
         };
+        if !decl.lends_tracks.is_empty() {
+            self.check_lent_tracks(id, args)?;
+        }
         if let Some(check) = decl.gate_check {
             confirm = check(self, args, source.grants)?;
             // The steps of a batch are available or not on its own track, which no check of a
@@ -799,9 +823,9 @@ impl Registry {
     }
 
     /// The envelope of a call of the command `command`: one its source keeps for that command,
-    /// made new, or a new one (commandes.md §3.5.1). A source that gives nothing back reads one
+    /// made new, or a new one (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1). A source that gives nothing back reads one
     /// word here, the capacity of its reserve; one that keeps envelopes reads the setting too
-    /// (commandes.md §3.5.1, line D16).
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1, line D16).
     #[inline]
     fn reserved_envelope(
         &self,
@@ -827,7 +851,7 @@ impl Registry {
         }
     }
 
-    /// The gate of a command a provider inscribed (docs/design/commandes.md, §3.14.1), the same steps: its class and `admin` from its entry of the catalogue; no
+    /// The gate of a command a provider inscribed (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1), the same steps: its class and `admin` from its entry of the catalogue; no
     /// module; its arguments passed in JSON as given, never read here (the gate of the provider
     /// reads them, and its refusal is relayed); the key of request; the approval of a person for
     /// a tool newer than what the connection saw, by the generation of the name; the places of a
@@ -939,7 +963,7 @@ impl Registry {
         Ok(Checked::Run(decl))
     }
 
-    /// The one scope that follows from an argument (§3.5.1, step 4; commandes.md §3.7.3): a
+    /// The one scope that follows from an argument (§3.5.1, step 4; docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.3): a
     /// command that switches a module on or off, for a module whose switch needs the scope
     /// `admin` (`RegistryBuilder::admin_switched`), is refused to a caller without it. Read for
     /// these commands only: the argument `field` names the module.
@@ -1088,7 +1112,7 @@ impl Registry {
         confirm: bool,
     ) -> Result<Checked, CommandError> {
         // 6. The key of request, read before the confirmation, the step 5 below
-        // (docs/design/commandes.md §3.5.1): a call again is never asked of a person twice.
+        // (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1): a call again is never asked of a person twice.
         let noted = match self.read_request_key(source, request, id)? {
             ControlFlow::Continue(noted) => noted,
             ControlFlow::Break(answered) => return Ok(answered),
@@ -1107,7 +1131,7 @@ impl Registry {
         let new_tool = generation > seen && !source.approved.contains(&decl.name);
         let asks_person = (confirm || new_tool) && !request.dry_run;
         // The places of the answers of a local source, before anything is noted, logged or
-        // stamped: refused, the call ran nothing (commandes.md §3.5.1).
+        // stamped: refused, the call ran nothing (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1).
         if let Some(local) = source.local {
             self.reserve_local_places(local, envelope, decl, asks_person)?;
         }
@@ -1121,10 +1145,13 @@ impl Registry {
         let args = envelope.args.as_deref().ok_or_else(internal)?;
         if !solo_play {
             let log_bytes = self.args_log_bytes();
-            envelope.args_ref = if crate::batch::carries_nested_args(decl) {
-                // A batch or a script: the one call that keeps its pass through a value of JSON.
+            let places = &self.commands[id.index()].places;
+            envelope.args_ref = if !places.is_empty() {
+                // A command with places (a batch, a call by name, a value of a type the call
+                // names): the one call that keeps its pass through a value of JSON, its places
+                // kept as the objects the client wrote.
                 let mut value = serde_json::to_value(ValueToSerde(args)).unwrap_or_default();
-                crate::batch::nested_args_as_objects(decl, &mut value);
+                places.as_objects(&mut value);
                 let canonical = serde_json::to_vec(&value).unwrap_or_default();
                 source.args_log.write(&canonical, log_bytes)
             } else {
@@ -1402,7 +1429,7 @@ impl Registry {
     }
 
     /// The one place an answer is sent from off the frame, in constant time
-    /// (docs/design/commandes.md, §3.5.1): to the queue of its local source, by
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1): to the queue of its local source, by
     /// the number of the source; any other answer, an answer of a replay first, to the outbound
     /// queue, or past it, its overflow, read after it, never lost; the endpoint is woken. Off the
     /// frame: the overflow is under a lock. While the overflow holds anything, an answer goes
@@ -1648,7 +1675,7 @@ impl Registry {
     }
 
     /// Takes the places of the answers a call of the local source `local` may give, at the gate,
-    /// before its deposit (commandes.md §3.5.1): its answer; one more when it waits for a
+    /// before its deposit (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1): its answer; one more when it waits for a
     /// person; one more when its declaration may start a job; one more when it may end on an
     /// event. Refused `busy`, with the delay advised on its track, when they do not hold under
     /// `command.local.answers_capacity`: nothing is deposited.
@@ -1675,7 +1702,7 @@ impl Registry {
     }
 
     /// Gives back the places of answers `envelope` still holds in the queue of its local source:
-    /// an answer given now, at the gate, that takes no place (commandes.md §3.5.1).
+    /// an answer given now, at the gate, that takes no place (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1).
     /// Nothing once the generation of its place changed: the count is the next generation's.
     pub(crate) fn release_local(&self, envelope: &mut Envelope) {
         let promised = core::mem::take(&mut envelope.local_promised);
@@ -1838,7 +1865,7 @@ impl Registry {
             && (decl.phase == Phase::Background
                 || matches!(decl.entry, Entry::Persist(_) | Entry::Background { .. }));
         // A command a provider inscribed is a job in a dry run too: the provider answers the
-        // dry run itself (docs/design/commandes.md, §3.14.1). Read for a dry run
+        // dry run itself (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1). Read for a dry run
         // of a job only.
         if to_job && (!envelope.dry_run || is_federation_carrier(decl)) {
             self.start_recorded(&mut envelope, decl, source.as_deref_mut(), Self::start_job);
@@ -1986,7 +2013,7 @@ impl Registry {
         if self.stop_state.load(Ordering::Relaxed) == crate::registry::STOP_RELEASED {
             self.wake_service();
         } else if self.main_held_by_program().is_some() && !self.track_ready(TrackId::MAIN) {
-            // A host whose program holds the main track (commandes.md §3.5.1), the track not
+            // A host whose program holds the main track (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1), the track not
             // ready after the barrier: no boundary will release the stop, node S2 does, at the
             // head of its next pass (`release_stop_without_main_track`). Against the
             // closing, which makes its exchange, passes a sequentially consistent barrier,
@@ -2004,7 +2031,7 @@ impl Registry {
     }
 
     /// The stop of the host when the main track is not open, in a host whose program holds it
-    /// (commandes.md §3.5.1): it takes its place all the same, never refused for want of a
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1): it takes its place all the same, never refused for want of a
     /// track; node S2 releases it at the head of its next pass. Any other call, or in any other
     /// host, comes back, refused as before.
     fn stop_without_its_track(
@@ -2260,8 +2287,8 @@ impl Registry {
 
 impl Registry {
     /// Starts the job of `envelope` by `launch` and writes its start in the ring of `source`
-    /// (docs/design/commandes.md, §3.8.3): the date read before the launch, the
-    /// start written after it (commandes.md §3.8.3), the one order for every start at the gate.
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.8.3): the date read before the launch, the
+    /// start written after it (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.8.3), the one order for every start at the gate.
     pub(crate) fn start_recorded(
         &self,
         envelope: &mut Envelope,
@@ -2278,7 +2305,7 @@ impl Registry {
         }
     }
 
-    /// The date of a job about to start at the gate for `source` (docs/design/commandes.md,
+    /// The date of a job about to start at the gate for `source` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md,
     /// §3.8.3), its ring of starts following `session.starts_capacity`:
     /// read before the job is launched, so that its end, applied at a boundary however soon,
     /// never ranks before its start. Nothing for a dry run, which writes nothing, nor for a
@@ -2332,7 +2359,7 @@ fn note_start(mut date: crate::record::JobStart, envelope: &Envelope, source: &m
 }
 
 /// Whether `decl` is the declaration the jobs of the commands a provider inscribed run under
-/// (docs/design/commandes.md, §3.14.1): never without the option `federation`.
+/// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1): never without the option `federation`.
 pub(crate) fn is_federation_carrier(decl: &CommandDecl) -> bool {
     #[cfg(feature = "federation")]
     {
@@ -2438,7 +2465,7 @@ fn checked_args<'v>(
 }
 
 /// Typed arguments `value` of `decl`, checked already (`checked_args`), copied into the box of
-/// arguments `envelope` keeps, or into a new box when it keeps none (docs/design/commandes.md,
+/// arguments `envelope` keeps, or into a new box when it keeps none (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md,
 /// §3.5.1): a copy that takes again the room of the box, a text growing only
 /// past its longest value seen.
 fn copied_args(
@@ -2465,7 +2492,7 @@ fn copied_args(
 }
 
 /// The box of the result of a call of `decl`, at its default: the box `envelope` keeps, set
-/// back by a copy of the default it keeps, made once (docs/design/commandes.md, §3.5.1); a new box when it keeps none, or one of another type (the plan of a dry run).
+/// back by a copy of the default it keeps, made once (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1); a new box when it keeps none, or one of another type (the plan of a dry run).
 fn result_box(
     decl: &'static CommandDecl,
     envelope: &mut Envelope,
@@ -2482,19 +2509,112 @@ fn result_box(
     Ok(make())
 }
 
-/// Reads the arguments of `decl` from JSON, in one pass, bounds checked as they are read.
+/// Reads the arguments of `decl` from JSON, in one pass, bounds checked as they are read; each
+/// place of a value whose type the call names taken as its text, unbounded: the bound
+/// `command.value_max_bytes` is the gate's (`Registry::read_call_args`).
 pub(crate) fn read_args(
     decl: &'static CommandDecl,
     text: &str,
 ) -> Result<Box<dyn Reflect>, CommandError> {
-    match crate::batch::nested_args_as_text(decl, text)? {
+    // Places out of reach are refused when the set is registered.
+    let places = ValueSlots::of(decl.args).unwrap_or_default();
+    read_placed_args(decl, &places, text, None)
+}
+
+/// Reads the arguments of `decl`, whose places are `places`, from JSON: each place turned into
+/// its text first, at most `max_bytes` long when given.
+fn read_placed_args(
+    decl: &'static CommandDecl,
+    places: &ValueSlots,
+    text: &str,
+    max_bytes: Option<u64>,
+) -> Result<Box<dyn Reflect>, CommandError> {
+    match places.as_texts(text, max_bytes)? {
         Some(text) => read_reflected_args(decl, &text),
         None => read_reflected_args(decl, text),
     }
 }
 
+impl Registry {
+    /// Reads the arguments of the command `id` at the gate: a command without a place reads
+    /// them as they are, after a look at its empty list of places; one with places takes each
+    /// as its text, bounded by `command.value_max_bytes` (one atomic read).
+    pub(crate) fn read_call_args(
+        &self,
+        id: CommandId,
+        decl: &'static CommandDecl,
+        text: &str,
+    ) -> Result<Box<dyn Reflect>, CommandError> {
+        let places = &self.commands[id.index()].places;
+        if places.is_empty() {
+            return read_reflected_args(decl, text);
+        }
+        let most = self.live.value_max_bytes.load(Ordering::Relaxed);
+        read_placed_args(decl, places, text, Some(most))
+    }
+
+    /// Reads the arguments of `decl` off the gate (a step of a batch, a line of a script, a
+    /// checkpoint), with the places its registration computed: a command without a place pays
+    /// a look at its empty list; places are unbounded there. A declaration the host did not
+    /// register has its places found again.
+    pub(crate) fn read_registered_args(
+        &self,
+        decl: &'static CommandDecl,
+        text: &str,
+    ) -> Result<Box<dyn Reflect>, CommandError> {
+        match self
+            .find(decl.name)
+            .and_then(|id| self.commands.get(id.index()))
+            .filter(|command| core::ptr::eq(command.decl, decl))
+        {
+            Some(command) => read_placed_args(decl, &command.places, text, None),
+            None => read_args(decl, text),
+        }
+    }
+
+    /// The tracks a call of the command `id` needs the worlds of, at its acceptance: each open
+    /// (else `not_found`, as an unknown track), and two distinct ones (else
+    /// `invalid_arguments`). Nothing is kept: node S2 reads them again when it serves the call.
+    fn check_lent_tracks(&self, id: CommandId, args: &dyn Reflect) -> Result<(), CommandError> {
+        let tracks = self.open_lent_tracks(&self.commands[id.index()], args)?;
+        for (rank, track) in tracks.iter().enumerate() {
+            let Some(track) = *track else {
+                break;
+            };
+            if tracks[..rank].contains(&Some(track)) {
+                return Err(invalid(
+                    format!(
+                        "the call needs the worlds of two distinct tracks; both name track {}",
+                        track.to_raw()
+                    ),
+                    None,
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The tracks the arguments `args` of `command` name in its `lends_tracks`, each open (else
+    /// `not_found`, as an unknown track): read at the gate and again at node S2.
+    pub(crate) fn open_lent_tracks(
+        &self,
+        command: &crate::registry::Command,
+        args: &dyn Reflect,
+    ) -> Result<[Option<TrackId>; crate::decl::LENT_TRACKS_MOST], CommandError> {
+        let tracks = command.lent_tracks(args)?;
+        match tracks
+            .iter()
+            .flatten()
+            .find(|track| self.track_open(**track).is_none())
+        {
+            Some(closed) => Err(unknown_track(*closed)),
+            None => Ok(tracks),
+        }
+    }
+}
+
 /// Reads arguments already in the form of their reflection.
-fn read_reflected_args(
+pub(crate) fn read_reflected_args(
     decl: &'static CommandDecl,
     text: &str,
 ) -> Result<Box<dyn Reflect>, CommandError> {
@@ -2539,7 +2659,7 @@ fn refused_text(
     text
 }
 
-fn invalid(text: String, field: Option<t3dd_base::FieldPath>) -> CommandError {
+pub(crate) fn invalid(text: String, field: Option<t3dd_base::FieldPath>) -> CommandError {
     let error = CommandError::built(
         codes::INVALID_ARGUMENTS,
         &INVALID_ARGUMENTS,
@@ -2703,7 +2823,7 @@ pub(crate) fn unknown_track(track: TrackId) -> CommandError {
 }
 
 /// A call still in the queue of a track when its table closed: never played
-/// (`commandes.md` §3.9.2).
+/// (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md` §3.9.2).
 pub(crate) fn track_closed(track: TrackId) -> CommandError {
     CommandError::new(
         codes::UNAVAILABLE,

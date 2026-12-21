@@ -1,4 +1,4 @@
-//! The call by name and the batch (docs/design/commandes.md §3.7.2, §9.1). `command.call`
+//! The call by name and the batch (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.2, §9.1). `command.call`
 //! is the meta-tool of the mode `search`: the gate unwraps it and runs the command it
 //! names, every step of the gate included, and answers that command's envelope.
 //! `command.run_batch` applies up to `command.batch_max_steps` calls at one boundary, the
@@ -17,15 +17,16 @@ use t3dd_reflect::{Reflect, ValueToSerde, value_as};
 
 use crate::codes;
 use crate::context::{CallSite, ControlCtx, DestroyCtx, EditCtx, ObserveCtx, with_resource_mut};
-use crate::decl::{Applied, CommandDecl, Entry, HandlerResult, Phase, PlayKind, Scope, UndoKind};
+use crate::decl::{Applied, Entry, HandlerResult, Phase, PlayKind, Scope, UndoKind};
 use crate::endpoint::{CallSource, Grants};
 use crate::envelope::{Envelope, Warnings};
 use crate::error::{CommandError, built};
 use crate::gate::{CallRequest, CallTicket};
-use crate::history::{HistoryStore, OpenDocuments};
+use crate::history::{HistoryStore, OpenDocuments, StepPlace};
 use crate::ids::{BatchId, DocumentId, StepGroup, StepScope};
 use crate::registry::Registry;
 use crate::settings::{LiveSettings, names};
+use crate::value::ArgsText;
 
 /// The name of the call by name, unwrapped by the gate.
 pub const CALL_BY_NAME: &str = "command.call";
@@ -55,7 +56,7 @@ pub(crate) const CALL_BY_NAME_WAIT_FIELD: &str = "wait_ms";
 /// The wait a call of `name` with the arguments `args` asks through the arguments of
 /// `command.call` (its field `wait_ms`): 0 for any other command, or arguments without it. What a
 /// host reads before the gate, off every lock, to bound a call again joined under its key of
-/// request (docs/design/commandes.md, §3.9.3): that field alone
+/// request (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md, §3.9.3): that field alone
 /// is read, no tree of values is made and no name is copied. Written once, for every host.
 pub fn call_by_name_wait_ms(name: &str, args: &str) -> u32 {
     if name != CALL_BY_NAME {
@@ -134,7 +135,7 @@ pub struct CallByNameArgs {
     #[reflect(length(1..=crate::commands::NAME_ARG_MAX_BYTES))]
     pub name: String,
     /// Its arguments, a JSON object.
-    pub args: String,
+    pub args: ArgsText,
     /// A dry run: the plan, nothing applied.
     pub dry_run: bool,
     /// How long to wait for a job, in milliseconds.
@@ -156,7 +157,7 @@ pub struct BatchStep {
     /// Its arguments, a JSON object; a value `{"$step": n, "pointer": "/p"}` cites
     /// the result of the step `n`, before this one; a key `$step` of the arguments
     /// themselves is written `$$step`.
-    pub args: String,
+    pub args: ArgsText,
 }
 
 /// The arguments of `command.run_batch`.
@@ -191,6 +192,9 @@ pub struct BatchStepResult {
     /// The code of its error, when failed.
     #[reflect(trusted)]
     pub error: String,
+    /// What its error says, when failed.
+    #[reflect(untrusted)]
+    pub message: String,
     /// Its result, JSON.
     #[reflect(untrusted)]
     pub result: String,
@@ -211,99 +215,6 @@ pub struct BatchResult {
     pub applied: u32,
     /// The steps asked by `return`.
     pub steps: Vec<BatchStepResult>,
-}
-
-/// The arguments of a command that carries arguments of other commands, with every nested
-/// `args` given as an object turned into its text; `None` for any other command.
-pub(crate) fn nested_args_as_text(
-    decl: &'static CommandDecl,
-    text: &str,
-) -> Result<Option<String>, CommandError> {
-    if !carries_nested_args(decl) {
-        return Ok(None);
-    }
-    // Not JSON: the reader of the reflection says why, with the place.
-    let Ok(mut value) = serde_json::from_str::<Value>(text) else {
-        return Ok(None);
-    };
-    for_each_nested(decl, &mut value, |args| match args {
-        Value::Object(_) => {
-            *args = Value::from(args.to_string());
-            Ok(())
-        }
-        Value::Null => {
-            *args = Value::from("{}");
-            Ok(())
-        }
-        _ => Err(built(
-            codes::INVALID_ARGUMENTS,
-            "`args` is a JSON object of the arguments of the command it names".to_owned(),
-        )
-        .at_field(t3dd_base::FieldPath::EMPTY)),
-    })?;
-    Ok(Some(value.to_string()))
-}
-
-/// The arguments of `decl` as the wire carries them, from their reflected JSON: every nested
-/// `args` text given back as its object. What the journal of arguments keeps.
-pub(crate) fn nested_args_as_objects(decl: &'static CommandDecl, value: &mut Value) {
-    if !carries_nested_args(decl) {
-        return;
-    }
-    // The closure never fails: a text that is not JSON stays a text.
-    let _ = for_each_nested(decl, value, |args| {
-        if let Value::String(text) = args
-            && let Ok(object) = serde_json::from_str::<Value>(text)
-        {
-            *args = object;
-        }
-        Ok(())
-    });
-}
-
-/// Whether `decl` carries the arguments of other commands.
-pub(crate) fn carries_nested_args(decl: &'static CommandDecl) -> bool {
-    decl.name == RUN_BATCH || decl.name == CALL_BY_NAME
-}
-
-/// Calls `f` on every nested `args` of `value`, added as null when absent.
-fn for_each_nested(
-    decl: &'static CommandDecl,
-    value: &mut Value,
-    mut f: impl FnMut(&mut Value) -> Result<(), CommandError>,
-) -> Result<(), CommandError> {
-    let Some(map) = value.as_object_mut() else {
-        return Ok(());
-    };
-    if decl.name == CALL_BY_NAME {
-        return f(map.entry("args").or_insert(Value::Null));
-    }
-    if let Some(steps) = map.get_mut("steps").and_then(Value::as_array_mut) {
-        for step in steps {
-            if let Some(step) = step.as_object_mut() {
-                f(step.entry("args").or_insert(Value::Null))?;
-            }
-        }
-    }
-    Ok(())
-}
-
-/// The schema of `decl` with its nested `args` an object, as the gate reads them.
-pub(crate) fn nested_args_in_schema(decl: &'static CommandDecl, schema: &mut Value) {
-    if !carries_nested_args(decl) {
-        return;
-    }
-    let slot = if decl.name == CALL_BY_NAME {
-        schema.pointer_mut("/properties/args")
-    } else {
-        schema.pointer_mut("/properties/steps/items/properties/args")
-    };
-    if let Some(Value::Object(field)) = slot {
-        field.remove("minLength");
-        field.remove("maxLength");
-        field.remove(crate::schema::VALUE_KIND_MARK);
-        field.insert("type".to_owned(), Value::from("object"));
-    }
 }
 
 /// The call that the arguments `args` of `command.call` name, as the gate unwraps it: refused
@@ -349,9 +260,9 @@ impl Registry {
             crate::gate::CallArgs::Json(text) => {
                 let outcome = self
                     .find(CALL_BY_NAME)
-                    .and_then(|id| self.decl(id))
+                    .and_then(|id| self.decl(id).map(|decl| (id, decl)))
                     .ok_or_else(crate::gate::internal)
-                    .and_then(|decl| crate::gate::read_args(decl, text));
+                    .and_then(|(id, decl)| self.read_call_args(id, decl, text));
                 read = match outcome {
                     Ok(read) => read,
                     Err(error) => return refused(error),
@@ -365,8 +276,8 @@ impl Registry {
             Ok(inner) => inner,
             Err(error) => return refused(error),
         };
-        let mut call =
-            CallRequest::json(&inner.name, &inner.args).wait(inner.wait_ms.max(request.wait_ms));
+        let mut call = CallRequest::json(&inner.name, inner.args.json())
+            .wait(inner.wait_ms.max(request.wait_ms));
         call.at = request.at;
         call.group = request.group;
         if inner.dry_run || request.dry_run {
@@ -475,7 +386,7 @@ fn check_step(
 ) -> Result<bool, CommandError> {
     let Some(id) = registry.find(&step.name) else {
         // A command a provider outside the host inscribed is a job, whatever its class: never a
-        // step (docs/design/commandes.md, §3.14.1).
+        // step (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1).
         #[cfg(feature = "federation")]
         if registry.find_federated_call(&step.name).is_some() {
             return Err(not_a_step(&step.name));
@@ -506,6 +417,10 @@ fn check_step(
         Entry::Control(_) | Entry::Destroy(_) => !atomic,
         Entry::External(_) | Entry::Persist(_) | Entry::Background { .. } | Entry::Play(_) => false,
     };
+    // Atomic, a batch with a long edit fails whatever: refused here, before any step applies.
+    if atomic && decl.is_long_edit() {
+        return Err(too_long_in_batch(decl.name, decl.name));
+    }
     // A confirmation and `command.call` are refused by their phase, `immediate`, which
     // `commands.rs` checks at compile time.
     if !allowed
@@ -526,7 +441,7 @@ fn check_step(
         Ok(Value::Null)
     })?;
     if !cites {
-        crate::gate::read_args(decl, &text)?;
+        registry.read_registered_args(decl, &text)?;
     }
     Ok(confirm)
 }
@@ -537,6 +452,18 @@ fn not_a_step(name: &str) -> CommandError {
         codes::INVALID_ARGUMENTS,
         format!(
             "{name} cannot be a step of a batch: a batch applies at one boundary, undoes what it applied when atomic, and holds no job, write of files, external call, game action, confirmation, global command or command played at once on the caller's thread"
+        ),
+    )
+}
+
+/// The refusal, before any effect, of a step of a batch that takes several boundaries, while a
+/// batch ends at one: `what` is the step, `alone` the command to call alone, out of the batch.
+pub(crate) fn too_long_in_batch(what: &str, alone: &str) -> CommandError {
+    // Built, not a template: a name of a command runs past the room of the values of a template.
+    built(
+        codes::INVALID_ARGUMENTS,
+        format!(
+            "{what} takes several steps of the engine and a batch ends at one: nothing was changed; call {alone} alone, out of the batch"
         ),
     )
 }
@@ -568,10 +495,15 @@ pub(crate) fn run_batch(
         group: batch.0,
         ..BatchResult::default()
     };
+    let place = if args.atomic {
+        StepPlace::AtomicBatch
+    } else {
+        StepPlace::Batch
+    };
     for (number, step) in args.steps.iter().enumerate() {
         let number = t3dd_base::saturated_u32(number);
         let wanted = args.returned.is_empty() || args.returned.contains(&number);
-        match run_step(ctx, &scope, step, &results) {
+        match run_step(ctx, &scope, step, &results, place) {
             Ok((applied, value)) => {
                 report.applied += 1;
                 if wanted {
@@ -604,6 +536,7 @@ pub(crate) fn run_batch(
                     name: step.name.clone(),
                     status: "failed".to_owned(),
                     error: error.code().as_str().to_owned(),
+                    message: crate::envelope::message_text(&error),
                     ..BatchStepResult::default()
                 });
                 results.push(None);
@@ -617,18 +550,25 @@ pub(crate) fn run_batch(
     Ok(Applied::Done)
 }
 
-/// Runs one step of a batch on the world of the batch, under the scope of the batch.
+/// Runs one step of a batch on the world of the batch, under the scope of the batch; `place` says
+/// whether the batch is all or nothing.
 fn run_step(
     ctx: &mut EditCtx<'_>,
     scope: &StepScope,
     step: &BatchStep,
     results: &[Option<Value>],
+    place: StepPlace,
 ) -> Result<(Applied, Value), CommandError> {
     let registry = ctx.site.registry;
-    let decl = registry
+    let id = registry
         .find(&step.name)
-        .and_then(|id| registry.decl(id))
         .ok_or_else(|| registry.unknown(&step.name))?;
+    let decl = registry
+        .decl(id)
+        .ok_or_else(|| registry.unknown(&step.name))?;
+    if decl.is_long_edit() {
+        return Err(too_long_in_batch(decl.name, decl.name));
+    }
     let text = cited_args(step, &mut |cited, pointer| {
         results
             .get(cited)
@@ -648,12 +588,16 @@ fn run_step(
             return Err(crate::history::sliced());
         }
     }
-    let args = crate::gate::read_args(decl, &text)?;
+    let args = registry.read_registered_args(decl, &text)?;
     let mut result = (decl
         .result
         .default_value
         .ok_or_else(crate::gate::internal)?)();
     let mut warnings = Warnings::default();
+    // No deadline: a step of a batch ends at the boundary of the batch. An edit that says it may
+    // take several boundaries is refused above, before any effect; one that says no runs to its
+    // end, never stopped halfway then refused: it reads no deadline, and its `again` runs it again
+    // here, in at most `history.max_slices` runs.
     let site = CallSite::plain(
         registry,
         ctx.site.track,
@@ -688,7 +632,7 @@ fn run_step(
             },
         ),
         Entry::Edit(handler) => {
-            let mut inner = EditCtx {
+            let mut edit = EditCtx {
                 site,
                 world: &mut *ctx.world,
                 steps: &mut *ctx.steps,
@@ -699,26 +643,77 @@ fn run_step(
                 undo: None,
                 again: false,
             };
-            let applied = handler(args.as_ref(), result.as_mut(), &mut inner);
-            if inner.again {
-                put_back(ctx)?;
-                return Err(built(
-                    codes::INVALID_ARGUMENTS,
-                    format!(
-                        "{} goes on over several boundaries: it is not a step of a batch",
-                        decl.name
-                    ),
-                ));
-            }
-            applied
+            run_to_its_end(
+                handler,
+                args.as_ref(),
+                result.as_mut(),
+                &mut edit,
+                decl.name,
+                place,
+            )
         }
         _ => Err(crate::gate::internal()),
     }?;
     for code in warnings.codes() {
         ctx.site.warn(*code);
     }
-    let value = serde_json::to_value(ValueToSerde(result.as_ref())).unwrap_or(Value::Null);
+    let mut value = serde_json::to_value(ValueToSerde(result.as_ref())).unwrap_or(Value::Null);
+    // A place of the result is the JSON it holds, as a client reads it and `$step` cites it.
+    if let Some(places) = registry.result_places(id) {
+        places.as_objects(&mut value);
+    }
     Ok((applied, value))
+}
+
+/// Runs the edit `handler` of the command `name` as a step of a batch, to its end: an edit said
+/// to end at one boundary that asks to run again all the same (`EditCtx::again`) is run again
+/// here, as its boundary would, on the same arguments and result. Its declaration is false: a
+/// debug build says it once the edit is over. An edit still asking after `history.max_slices` runs
+/// fails its step, its text said at `place`.
+fn run_to_its_end(
+    handler: crate::decl::EditFn,
+    args: &dyn Reflect,
+    result: &mut dyn Reflect,
+    edit: &mut EditCtx<'_>,
+    name: &str,
+    place: StepPlace,
+) -> HandlerResult {
+    let registry = edit.site.registry;
+    let (outcome, runs) = run_while_asked(
+        || {
+            let run = handler(args, result, edit);
+            (run, core::mem::take(&mut edit.again))
+        },
+        || registry.history_bounds().max_slices,
+        place,
+    );
+    debug_assert!(
+        runs == 0,
+        "{name} says takes_several_boundaries = false, yet asked to run again {runs} times in a step of a batch"
+    );
+    outcome
+}
+
+/// Runs `run` again as long as it succeeds and asks it (its second answer), counted as the slices
+/// of an undo: once it asked `most()` times, it fails (`history::never_ends`, said at `place`).
+/// Gives its last outcome and how many times it asked. `most` is read only when it asks.
+pub(crate) fn run_while_asked(
+    mut run: impl FnMut() -> (HandlerResult, bool),
+    most: impl Fn() -> u32,
+    place: StepPlace,
+) -> (HandlerResult, u32) {
+    let mut runs: u32 = 0;
+    loop {
+        let (outcome, again) = run();
+        if outcome.is_err() || !again {
+            return (outcome, runs);
+        }
+        runs = runs.saturating_add(1);
+        let most = most();
+        if runs >= most {
+            return (Err(crate::history::never_ends(most, place)), runs);
+        }
+    }
 }
 
 /// Adds to `out` the documents the steps of a batch name, and those of the groups they name; a
@@ -729,7 +724,7 @@ pub(crate) fn documents_of_steps(
     out: &mut Vec<DocumentId>,
 ) {
     for step in &args.steps {
-        documents_named(&step.args, store, out);
+        documents_named(step.args.json(), store, out);
     }
 }
 
@@ -748,28 +743,6 @@ fn documents_named(args: &str, store: &HistoryStore, out: &mut Vec<DocumentId>) 
     }
 }
 
-/// Puts back what a step of a batch that goes on over several boundaries undid or redid before
-/// it is refused: its documents are as before it, and free.
-fn put_back(ctx: &mut EditCtx<'_>) -> Result<(), CommandError> {
-    let (by, tick) = (ctx.scope.invocation, ctx.site.tick);
-    let EditCtx {
-        site, world, steps, ..
-    } = ctx;
-    let Some(store) = steps.store().filter(|store| store.has_cuts()) else {
-        return Ok(());
-    };
-    let (failed, changed) = with_resource_mut::<OpenDocuments, _>(&mut **world, |documents| {
-        let failed = store.put_back(by, documents, tick).err();
-        let changed = failed
-            .as_ref()
-            .map_or_else(Vec::new, |failed| documents.revisions_of(&failed.changed()));
-        (failed, changed)
-    })?;
-    site.registry
-        .history_changed(site.track, tick, by, &changed);
-    failed.map_or(Ok(()), |failed| Err(failed.said()))
-}
-
 /// The refusal of a reference to a step that gave no result before this one.
 const CITED_TOO_LATE: &str = "the step cited did not run before, or failed";
 
@@ -779,10 +752,10 @@ type Cited<'a> = &'a mut dyn FnMut(usize, &str) -> Result<Value, CommandError>;
 /// The text of the arguments of `step`, each reference replaced by what `cited` gives for it and
 /// each key that escapes `$step` read back: the text itself when it holds neither.
 fn cited_args<'s>(step: &'s BatchStep, cited: Cited<'_>) -> Result<Cow<'s, str>, CommandError> {
-    if !step.args.contains(STEP_KEY) {
-        return Ok(Cow::Borrowed(step.args.as_str()));
+    if !step.args.json().contains(STEP_KEY) {
+        return Ok(Cow::Borrowed(step.args.json()));
     }
-    let mut value: Value = serde_json::from_str(&step.args)
+    let mut value: Value = serde_json::from_str(step.args.json())
         .map_err(|error| built(codes::INVALID_ARGUMENTS, error.to_string()))?;
     cite(&mut value, cited)?;
     Ok(Cow::Owned(value.to_string()))

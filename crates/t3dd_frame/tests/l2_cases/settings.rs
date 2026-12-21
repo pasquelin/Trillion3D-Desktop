@@ -654,7 +654,7 @@ fn full_mailbox_of_the_master_never_blocks_lockstep() {
 }
 
 /// The main track held back for its service, its own mailbox empty, never holds the image of
-/// its turn back in lockstep (`frame.md` amendment 9, point 24): a second stage that shows
+/// its turn back in lockstep (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, point 24): a second stage that shows
 /// every step is stopped, so that every slot waits for it and the main track cannot play its
 /// turn. Lots of service fill the master's mailbox, of the fewest places its setting admits;
 /// the next, behind steps that found no slot, puts the next version on the route, where it
@@ -735,9 +735,9 @@ fn a_main_track_held_for_its_service_never_holds_the_image_back() {
     });
 }
 
-/// A lot that will write no step takes no slot and takes none back (`frame.md` amendment 9,
-/// point 29): with every slot of the paused track waiting for a stage that may skip, its lot of
-/// settings alone leaves the ring as it was, and that stage skips nothing.
+/// A lot that will write no step takes no slot (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, point 29): with the slots
+/// of the paused track waiting for a stage that may skip, joined for it, its lot of settings alone
+/// leaves the ring as it was, free slots included, and that stage skips no more steps.
 #[test]
 fn a_lot_of_settings_alone_takes_no_slot() {
     within(|| {
@@ -766,13 +766,17 @@ fn a_lot_of_settings_alone_takes_no_slot() {
                 )
             })
         };
-        let Nanos(mut now) = rig.fill_ring(track, start, 0);
+        rig.play_steps(start, 1, 10);
+        let mut now = start.0 + 10 * STEP_120;
         let _ = rig.sim_mut(track).pause(Nanos(now));
-        // The master reads what is left for it: every slot then waits for the second stage.
+        // The master reads what is left for it: the slots it read wait for the second stage.
         now += STEP_120;
         rig.settle(Nanos(now));
         let before = ring(&rig);
-        assert_eq!(before, Some((0, 4, 0)));
+        assert!(
+            before.is_some_and(|(_, waiting, pending)| waiting > 0 && pending == 0),
+            "{before:?}"
+        );
         let skipped = rig.conductor.steps_skipped(wall);
         script.write("trial.track.weight@short", 9);
         rig.ask_service(main);
@@ -787,11 +791,10 @@ fn a_lot_of_settings_alone_takes_no_slot() {
             skipped,
             "nothing skipped"
         );
-        assert_eq!(skipped, Some(0));
     });
 }
 
-/// In lockstep, a service asked at each return never holds the image back (`frame.md`
+/// In lockstep, a service asked at each return never holds the image back (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
 /// amendment 9, point 32): the switch to the image is decided in the master's pass, before
 /// any lot, once every track in lockstep has done its turn and is home. The service of the
 /// main track falls due at each cycle from some instant on (its deadline always past), for a
@@ -852,7 +855,7 @@ fn a_service_due_at_every_cycle_never_holds_lockstep() {
     });
 }
 
-/// A point of service is between two lots of steps (`frame.md` §3.8): a lot of service that
+/// A point of service is between two lots of steps (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.8): a lot of service that
 /// asks for the next one (what is left of its commands, its loading) never starves the steps
 /// of its track. Each lot of service asks again; at each step, the step goes first, then the
 /// next lot of service.

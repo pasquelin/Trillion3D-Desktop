@@ -13,7 +13,7 @@ chantier = "P1"
 couche = 1
 design = "docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md"
 kind = "socle"
-# A central crate of the web export (workspace.md §15.18): compiled for wasm32-unknown-unknown.
+# A central crate of the web export (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md §15.18): compiled for wasm32-unknown-unknown.
 web-target = true
 # t3dd_base is public: the handles of entities and assets, the stable identities, the asset
 # identities and the names of modules are its types. t3dd_collections through the content

@@ -78,9 +78,9 @@ geste envoie toujours la valeur finale. Le pas d'annulation reste un seul pas (f
   d'un autre sur **ce même champ** est retenu, pas affiché ; à l'accord, l'ordre de l'hôte s'applique.
   Personne ne voit sa valeur sauter en arrière puis revenir (test `pending_local_value_not_flickered`).
 - La création d'un objet passe toujours : les identités de 128 bits tirées avec une graine de session
-  ne se rencontrent pas (`scene.md` §3.8). Le retrait d'un objet gagne sur un changement ultérieur d'un
+  ne se rencontrent pas (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.8). Le retrait d'un objet gagne sur un changement ultérieur d'un
   autre : l'hôte refuse ce changement (`target_removed`).
-- Le rang d'un frère est une clé d'indexation fractionnaire (`scene.md` §3.4) : deux insertions au même
+- Le rang d'un frère est une clé d'indexation fractionnaire (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.4) : deux insertions au même
   endroit gardent les deux objets, dans un ordre stable.
 
 ### 3.17 Repères, pas verrous
@@ -100,14 +100,14 @@ le repère (couleur du membre, nom), **et peuvent quand même éditer** : le rep
    réserve (`EQP-F8`). Rien ne s'écrase.
 3. L'hôte envoie un **instantané** de chaque document de la session à son numéro courant (le texte
    canonique, compressé, sur un flux `BigState`), puis la suite du journal depuis ce numéro.
-4. Le membre vérifie l'empreinte de chaque document reçu (`scene.md` §3.18). Une différence rend
+4. Le membre vérifie l'empreinte de chaque document reçu (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.18). Une différence rend
    `team.session.snapshot_mismatch` et redemande l'instantané.
 
 **Fichiers lourds.** Une texture ou un son neufs, désignés par un document de la session, voyagent par
 **empreinte** (`blake3`) en morceaux de `team.session.chunk_bytes`, sur un flux `BigState`, en fond
 (D13). Un membre qui a déjà l'empreinte (dans son arbre ou dans le cache de P4) ne la reçoit pas. Le pas
 qui désigne le fichier s'applique tout de suite ; la vue montre l'asset en attente jusqu'à l'arrivée des
-morceaux (P4). Un pinceau de terrain envoie ses tuiles de la même façon (`scene.md` §3.22.7, `EQP-F14`).
+morceaux (P4). Un pinceau de terrain envoie ses tuiles de la même façon (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.22.7, `EQP-F14`).
 
 ### 3.19 La présence
 
@@ -119,7 +119,7 @@ ticks entiers (T-EDI-15) ; document actif.
 valeur porte son numéro, une valeur plus vieille que la dernière reçue est jetée (D15). Elle n'est
 envoyée que si elle a changé, au plus `team.presence.rate_hz` fois par seconde. Sur WebSocket (pas de
 datagrammes, 028), elle passe en fiable, l'ancienne valeur jetée avant l'envoi. Elle n'est **jamais**
-écrite dans un document (`scene.md` §3.22.7, test `selection_never_written`).
+écrite dans un document (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.22.7, test `selection_never_written`).
 
 **Ce que voit chacun.** Les caméras des autres, en petits repères dans la vue ; leurs sélections
 surlignées à leur couleur ; leur nom sur l'objet qu'ils éditent. `team.follow.enable {member}` suit la

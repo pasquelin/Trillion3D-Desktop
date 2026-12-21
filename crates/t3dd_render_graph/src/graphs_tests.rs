@@ -1,5 +1,5 @@
 //! The tests of the outputs and their point of service on the reference backend
-//! (`docs/design/render-graph.md` §3.3, §3.7, §3.9, §3.10, §12), each named by the fault it
+//! (`docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/002-architecture.md` §3.3, §3.7, §3.9, §3.10, §12), each named by the fault it
 //! catches.
 
 use core::num::NonZeroUsize;
@@ -2596,7 +2596,10 @@ fn a_code_deposited_as_the_arena_changes_is_bound_again_with_it() {
     );
     let (mut me, slot) = opened.install_ready();
     run_once(&mut me, slot);
-    assert_eq!(said(&opened.log), ["new", "show"]);
+    // Two passes, recorded each on a worker: which one is recorded first is free.
+    let mut said = said(&opened.log);
+    said.sort_unstable();
+    assert_eq!(said, ["new", "show"]);
 }
 
 /// A contribution deposited again with the same declarations while a compilation of other words

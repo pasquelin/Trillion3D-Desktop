@@ -1204,7 +1204,7 @@ const DRIVER_HANG: std::time::Duration = std::time::Duration::from_secs(600);
 ///
 /// The work a call waits for — the writing of a file, a preparation, the pump of the scheduler
 /// that tells its topics — runs on the workers of service, at the class `task.service_class`
-/// (at least `economy` under the systems of Apple, `ordonnanceur.md` amendment 64): on a
+/// (at least `economy` under the systems of Apple, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` amendment 64): on a
 /// machine under load, the system may keep them from a core for tens of seconds, the engine
 /// owing nothing meanwhile. The time a worker of service is awake — at work, or woken and waiting
 /// for a core — is the machine's; only the time none of them is, the engine with nothing left to
@@ -1505,8 +1505,8 @@ fn switched_off_then_on(
 
 /// A module switched on while the main track sleeps wakes it: the request deposited by
 /// `module.enable` raises the word of work of the host and wakes the conductor, so that node S3
-/// decides the switch and installs the module without any other wake (`frame.md` amendment 13
-/// point 92 (f), `core.md` amendment 25 point 52). The other wakes are put out (`QUIET`): a
+/// decides the switch and installs the module without any other wake (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 13
+/// point 92 (f), `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 25 point 52). The other wakes are put out (`QUIET`): a
 /// deposit that wakes nobody leaves the switch undecided.
 #[test]
 fn a_module_switched_on_wakes_a_sleeping_track() {
@@ -1542,7 +1542,7 @@ impl ModuleDefinition for Slow {
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
         // The instants of the start and of the end of the preparation, on its clock: what a
-        // failure says (`core.md` amendment 35 point 4 (f)).
+        // failure says (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 4 (f)).
         let clock = context.clock();
         SLOW_BEGAN.store(clock.now().0, Ordering::Relaxed);
         SLOW_PREPARING.store(true, Ordering::Release);
@@ -1575,7 +1575,7 @@ static SLOW_LIST: [&PresentModule; 1] = [&SLOW];
 
 /// The end of a preparation wakes a sleeping track: the outcome of the preparation of a module
 /// switched on, which ends while the conductor sleeps, wakes it through the board of the host, so
-/// that the module is installed without any other wake (`core.md` amendment 25 point 184). The
+/// that the module is installed without any other wake (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 25 point 184). The
 /// other wakes are put out (`QUIET`), and the preparation ends only once the main track sleeps:
 /// an outcome that wakes nobody leaves the module uninstalled.
 #[test]
@@ -1604,41 +1604,41 @@ fn a_preparation_ending_wakes_a_sleeping_track() {
     found.unwrap_or_else(|said| panic!("{said}"));
 }
 
-/// Fixed (test): the rest after each call, whose waits are counted apart (`core.md` amendment 31
+/// Fixed (test): the rest after each call, whose waits are counted apart (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 31
 /// point 5 (e)).
 const IDLE_REST: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// Fixed (test): how long the waits of the conductor stay the same for it to be at rest
-/// (`core.md` amendment 35 point 5 (a)).
+/// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 5 (a)).
 const IDLE_QUIET: std::time::Duration = std::time::Duration::from_millis(60);
 
-/// Fixed (test, `core.md` amendment 34): the waits of a `setting.project.set` of a key that
+/// Fixed (test, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 34): the waits of a `setting.project.set` of a key that
 /// takes effect at the next launch only, no version sent.
 const SET_WITHOUT_VERSION_WAITS_MOST: u64 = 5;
 
-/// Fixed (test, `core.md` amendment 34): the same for a key changed in play, a version sent.
+/// Fixed (test, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 34): the same for a key changed in play, a version sent.
 const SET_WITH_VERSION_WAITS_MOST: u64 = 6;
 
-/// Fixed (test, `core.md` amendment 35 point 5 (c)): `module.disable` of a module that forms no
+/// Fixed (test, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 5 (c)): `module.disable` of a module that forms no
 /// graph: W1 the sleep at rest ended by the call, W2 the sleep during the lot of steps that takes
 /// it, W3 the sleep during the lot of service that stops the module.
 const DISABLE_WITHOUT_GRAPHS_WAITS_MOST: u64 = 3;
 
-/// Fixed (test, `core.md` amendment 35 point 5 (c)): `module.enable` of a module that forms no
+/// Fixed (test, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 5 (c)): `module.enable` of a module that forms no
 /// graph: W1 to W3, W4 the sleep to the end of the preparation, W5 the sleep during the lot that
 /// installs.
 const ENABLE_WITHOUT_GRAPHS_WAITS_MOST: u64 = 5;
 
-/// Fixed (test, `core.md` amendment 35 point 5 (d)): `module.disable` of a module that forms the
+/// Fixed (test, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 5 (d)): `module.disable` of a module that forms the
 /// graphs: W1 to W3, W4 the sleep to the compilation ended, W5 the lot that carries the graphs.
 const DISABLE_WITH_GRAPHS_WAITS_MOST: u64 = 5;
 
-/// Fixed (test, `core.md` amendment 35 point 5 (d)): `module.enable` of a module that forms the
+/// Fixed (test, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 5 (d)): `module.enable` of a module that forms the
 /// graphs: W1 to W3, the end of the preparation, the lot that takes its outcome, the
 /// compilation ended, the lot that carries the graphs, the lot that installs.
 const ENABLE_WITH_GRAPHS_WAITS_MOST: u64 = 8;
 
-/// Fixed (test, `core.md` amendment 31 point 5 (e)): the waits of a rest of `IDLE_REST` after a
+/// Fixed (test, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 31 point 5 (e)): the waits of a rest of `IDLE_REST` after a
 /// call: the sleep taken again after the drain of the journal, and after the reading of the
 /// pressure when its timer falls in the rest.
 const REST_WAITS_MOST: u64 = 2;
@@ -1649,7 +1649,7 @@ const REST_WAITS_MOST: u64 = 2;
 const PROBE_OFF: &str = "--set=task.throttle.probe=off";
 
 /// The settings of the tests that count waits, which put out the wakes that do not come from a
-/// call (`core.md` amendment 35 point 5 (b)): the reading of the pressure not armed; each
+/// call (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 5 (b)): the reading of the pressure not armed; each
 /// channel the host, the conductor, the scheduler, the host of the modules and the settings
 /// write, named, at the level `warning`, so that no record written at rest wakes the loop; and
 /// the speed probe off, with it the measure of the ratio of the levels: their facts
@@ -1752,7 +1752,7 @@ fn module_state(registry: &Registry, module: &str) -> String {
 }
 
 /// What a call of the tests waits for besides its final answer: nothing, the module on at the
-/// generation wanted, or the module off at the generation wanted (`core.md` amendment 35
+/// generation wanted, or the module off at the generation wanted (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35
 /// point 5 (a)), read by immediate commands, which cost the conductor no wait.
 #[derive(Clone, Copy)]
 enum Effect {
@@ -1885,7 +1885,7 @@ fn calls_of(
 /// of a key that takes effect at the next launch, one of a key changed in play, a
 /// `module.disable` and a `module.enable` of the module of the tests, which forms no graph, each
 /// waited for to its final answer and its effect, with a rest of `IDLE_REST` after each
-/// (`core.md` amendment 31 point 5 (e), amendment 34, amendment 35 point 5 (a) to (c)).
+/// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 31 point 5 (e), amendment 34, amendment 35 point 5 (a) to (c)).
 #[test]
 fn a_waiting_call_costs_no_idle_lot() {
     let _alone = alone();
@@ -1917,21 +1917,21 @@ fn count_of(value: &serde_json::Value) -> Option<u64> {
         .or_else(|| value.as_u64())
 }
 
-/// Fixed (test, `core.md` amendment 35 point 6): the gap the module of the tests asks between
+/// Fixed (test, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 6): the gap the module of the tests asks between
 /// the end of a service and the next.
 const TICK_EVERY: std::time::Duration = std::time::Duration::from_millis(20);
 
-/// Fixed (test, `core.md` amendment 35 point 6): the rest during which the services of the
+/// Fixed (test, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 6): the rest during which the services of the
 /// module that ticks are counted: long enough for a few services late under the load of the
 /// machine to weigh little in their mean.
 const TICK_REST: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Fixed (test, `core.md` amendment 35 point 6): the most the services may come after their due,
+/// Fixed (test, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 6): the most the services may come after their due,
 /// in their mean. A clock of the wait whose origin is behind the host's makes each service late
 /// by the gap; a few services late on a loaded machine move the mean little.
 const MEAN_LATE_MOST: std::time::Duration = std::time::Duration::from_millis(10);
 
-/// Fixed (test, `core.md` amendment 35 point 6): the most one service may come after its due: a
+/// Fixed (test, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 6): the most one service may come after its due: a
 /// due the wait misses, served only by a later wake, never a pause of a loaded machine.
 const ONE_LATE_MOST: std::time::Duration = std::time::Duration::from_millis(250);
 
@@ -2131,7 +2131,7 @@ impl TickRest {
     }
 }
 
-/// A due at rest is served on time (`core.md` amendment 35 point 6): the main track asleep, the
+/// A due at rest is served on time (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 6): the main track asleep, the
 /// module that ticks served every `TICK_EVERY` after the end of its service, during a rest of
 /// `TICK_REST`: its services come between the counts the bounds name, late by `MEAN_LATE_MOST`
 /// at most in their mean and by `ONE_LATE_MOST` at most each, each costing the conductor at
@@ -2234,7 +2234,7 @@ fn one_origin(first: t3dd_base::MonotonicClock, second: t3dd_base::MonotonicCloc
     before <= read && read <= after
 }
 
-/// Every clock of a host reads one origin (`core.md` amendment 31 point 1 (d), amendment 35
+/// Every clock of a host reads one origin (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 31 point 1 (d), amendment 35
 /// point 8 (c)): two engines started one after the other in the process of the tests; for each,
 /// the clock the journal keeps, the registry's, the host of the modules', and the scheduler's,
 /// which the conductor and its wait read (the instant of its last cycle, `frame.status`), read
@@ -2278,7 +2278,7 @@ fn every_clock_of_the_host_reads_one_origin() {
 }
 
 /// A host without a track stopped by `engine.stop` ends in success, whatever its server gives
-/// back as it is stopped (`core.md` amendment 30 point 3).
+/// back as it is stopped (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 30 point 3).
 #[test]
 fn engine_stop_ends_a_host_without_a_track_in_success() {
     let _alone = alone();
@@ -2304,7 +2304,7 @@ fn engine_stop_ends_a_host_without_a_track_in_success() {
 }
 
 /// The switches of a module that forms the graphs cost the conductor the waits of their path,
-/// the compilation and the lot that carries the graphs included (`core.md` amendment 35 point 5
+/// the compilation and the lot that carries the graphs included (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 5
 /// (d)).
 #[test]
 fn a_switch_with_graphs_costs_its_named_waits() {
@@ -2348,7 +2348,7 @@ fn stopped_after_two_recipes(project_toml: Option<&str>) -> t3dd_engine::ExitRep
 }
 
 /// A host with a conductor ends its registry of commands on the thread of the facade, after
-/// recipes compiled and replaced (`core.md` amendment 30 point 1 (g)): the stop frees the bodies
+/// recipes compiled and replaced (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 30 point 1 (g)): the stop frees the bodies
 /// retired on its thread before it lets the registry go.
 #[test]
 fn a_host_with_a_conductor_ends_its_registry_here() {
@@ -2375,18 +2375,18 @@ fn a_host_with_a_conductor_ends_its_registry_here_when_service_helps_frame() {
     assert!(stop.registry_ended_here, "{stop:?}");
 }
 
-/// Fixed (test, `core.md` amendment 35 point 5 (g)): the interval of the reading of the pressure
+/// Fixed (test, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 5 (g)): the interval of the reading of the pressure
 /// in the test of the rest: the lowest the setting admits.
 const REST_POLL_MS: u64 = 50;
 
 /// Fixed (test): the records the test writes at the opening of each rest, at `warning`.
 const REST_RECORDS: u32 = 3;
 
-/// Fixed (test, `core.md` amendment 35 point 5 (g)): the rest of the test with both sources of
+/// Fixed (test, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 5 (g)): the rest of the test with both sources of
 /// its wakes on: long enough for the readings of the pressure to be counted by the dozen.
 const SOURCES_REST: std::time::Duration = std::time::Duration::from_millis(600);
 
-/// Fixed (test, `ordonnanceur.md` amendment 38): one reading of the pressure out of this many
+/// Fixed (test, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` amendment 38): one reading of the pressure out of this many
 /// due in a rest at least falls in it. A reading that never falls at rest, or that waits for a
 /// core of the class of the workers of service, falls far fewer times; a timekeeper late by a
 /// pause of a loaded machine loses one or two.
@@ -2400,7 +2400,7 @@ const REST_ATTEMPTS: u32 = 5;
 /// three records written at its opening, the reading of the pressure falling during it. Its
 /// waits, and the readings that fell. The three records are one source only while no drain
 /// takes the first before the others are written: the engine wakes its loop once per rest
-/// (`core.md` §3.5), and a writer kept off its core between two records — on a loaded machine,
+/// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.5), and a writer kept off its core between two records — on a loaded machine,
 /// often by the loop it just woke — meets a loop that drained and rests again, which the next
 /// record wakes once more. Such a rest proves nothing of the bound: it is seen by the history,
 /// whose newest number, read again just after the last record, moved since the opening of the
@@ -2438,13 +2438,13 @@ fn a_rest_with_its_sources(registry: &Registry) -> Result<(u64, u64), String> {
     ))
 }
 
-/// The bound of the rests holds with both its sources on (`core.md` amendment 35 point 5 (g)):
+/// The bound of the rests holds with both its sources on (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 5 (g)):
 /// after each call of the test (e), a rest of `SOURCES_REST` where three records are written to
 /// the journal at its opening and the reading of the pressure falls every `REST_POLL_MS` (at
 /// least one reading out of `READINGS_DUE_PER_ONE_FALLEN` due), costs at most `REST_WAITS_MOST`
 /// waits, and no lot of service for nothing. The speed probe is off (`PROBE_OFF`): a fact it
 /// gives during a rest would count a wake no source of the rest asked. The floor of the class is
-/// lowered to `idle`, so that the class asked is the class posed (`ordonnanceur.md` amendment 64).
+/// lowered to `idle`, so that the class asked is the class posed (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` amendment 64).
 fn a_rest_with_its_sources_costs_at_most_two_waits_at(class: &str) {
     let _alone = alone();
     let project = Project::new(Some(&format!(
@@ -2499,14 +2499,14 @@ fn a_rest_with_its_sources_costs_at_most_two_waits() {
 }
 
 /// The same at the class `economy`: the timekeeper, at its own class, keeps the reading of the
-/// pressure on time (`ordonnanceur.md` amendment 38).
+/// pressure on time (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` amendment 38).
 #[test]
 fn a_rest_with_its_sources_costs_at_most_two_waits_in_economy() {
     a_rest_with_its_sources_costs_at_most_two_waits_at("economy");
 }
 
 /// The same at the class `idle`: the timekeeper, at its own class, fires the reading of the
-/// pressure itself, which waits for no core of the class `idle` (`ordonnanceur.md` amendment 38).
+/// pressure itself, which waits for no core of the class `idle` (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` amendment 38).
 #[test]
 fn a_rest_with_its_sources_costs_at_most_two_waits_at_idle() {
     a_rest_with_its_sources_costs_at_most_two_waits_at("idle");
@@ -2533,10 +2533,10 @@ fn waited_tasks_run(registry: &Registry) -> Result<u64, String> {
 }
 
 /// A `setting.project.set` played by a host whose project asks `idle` for its workers of service
-/// — lifted to `economy` under the systems of Apple (`ordonnanceur.md` amendment 64) —, with
-/// `waited` waited workers (`task.waited_workers`, `ordonnanceur.md` amendment 42): it answers,
+/// — lifted to `economy` under the systems of Apple (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` amendment 64) —, with
+/// `waited` waited workers (`task.waited_workers`, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` amendment 42): it answers,
 /// done; the steps the waited workers played meanwhile. The bounded load of computation of the
-/// measure (`ordonnanceur.md` amendment 38 point 4) is laid by the agent of measures around the
+/// measure (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` amendment 38 point 4) is laid by the agent of measures around the
 /// run, never by the test.
 fn a_project_setting_saved_with(waited: u32) -> u64 {
     let _alone = alone();
@@ -2562,7 +2562,7 @@ fn a_project_setting_saved_with(waited: u32) -> u64 {
 }
 
 /// (l) A setting of the project saved with the workers of service asked at `idle` answers, its
-/// writing played by the waited worker (`ordonnanceur.md` amendment 42 point 13 (l)).
+/// writing played by the waited worker (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` amendment 42 point 13 (l)).
 #[test]
 fn a_project_setting_saved_under_load_answers() {
     let run = a_project_setting_saved_with(1);
@@ -2574,7 +2574,7 @@ fn a_project_setting_saved_under_load_answers() {
 
 /// The same without a waited worker, the conduct before amendment 42: the writing runs on the
 /// workers of service. Its writing waits for a worker of service asked at `idle`: under the
-/// systems of Apple that class is lifted to `economy` by the floor of `ordonnanceur.md`
+/// systems of Apple that class is lifted to `economy` by the floor of `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
 /// amendment 64, so that a loaded machine no longer keeps it off the cores for minutes (at
 /// least 600 s seen here before that amendment); elsewhere it stays `idle`, which a nice of 19
 /// or the boost of a starved thread never leaves without a share (amendment 62 point 6).
@@ -2648,7 +2648,7 @@ fn service_held(registry: &Registry) -> Result<Lift<'static>, String> {
 }
 
 /// The count `field` of the main track of the engine of `registry`, as `frame.status` says it;
-/// `None` before the first cycle of the loop, when it answers `command.unavailable` (`core.md`),
+/// `None` before the first cycle of the loop, when it answers `command.unavailable` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`),
 /// any other failure an error.
 fn main_track_count_yet(registry: &Registry, field: &str) -> Result<Option<u64>, String> {
     let status = answer(registry, FrameStatusCommand::NAME, "{}")
@@ -2700,7 +2700,7 @@ macro_rules! one_service_one_waited {
 
 /// Fixed (test condition): the settings of a project with one worker of service asked at `idle` —
 /// the class a loaded system keeps off the cores, lifted to `economy` under the systems of Apple
-/// (`ordonnanceur.md` amendment 64) — and one waited worker (`ordonnanceur.md`
+/// (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` amendment 64) — and one waited worker (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
 /// amendment 51).
 const ONE_SERVICE_ONE_WAITED: &str = one_service_one_waited!();
 
@@ -2717,13 +2717,13 @@ const LAUNCH_ONE_SERVICE_ONE_WAITED: &str = concat!(
 );
 
 /// An engine whose main track plays without rest (`frame.idle.sleep = false`), with one worker of
-/// service asked at `idle` and one waited worker (`ordonnanceur.md` amendment 51), its module the
+/// service asked at `idle` and one waited worker (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` amendment 51), its module the
 /// noting one: `drive` runs once that one worker of service is held; the main track goes on
-/// playing its steps. A switch of a module answers without a boundary of the track (`core.md`
+/// playing its steps. A switch of a module answers without a boundary of the track (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 /// amendment 62 point 11): the drive may end within one step, so the track is seen playing a step
 /// past the count read before it, within the patience of the driver, never stuck. The driver
 /// waits for the count first: `frame.status` answers `command.unavailable` before the first cycle
-/// of the loop (`core.md`).
+/// of the loop (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
 fn held_service_in_play(drive: impl FnOnce(&Registry) -> Result<(), String> + Send + 'static) {
     let _alone = alone();
     let project = Project::new(Some(ONE_SERVICE_ONE_WAITED));
@@ -2750,7 +2750,7 @@ fn held_service_in_play(drive: impl FnOnce(&Registry) -> Result<(), String> + Se
 /// A module switched on in play while the one worker of service is held: its preparation, and
 /// the compilation of the graphs that follows, are played by the waited worker, at its class, and
 /// the module is installed while the main track goes on playing its steps; nothing is played by
-/// the thread that plays the images (`ordonnanceur.md` amendment 51, `core.md` amendment 50). Fault
+/// the thread that plays the images (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` amendment 51, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 50). Fault
 /// posed: the preparation posted of priority `normal` — it waits for the worker of service held,
 /// and the module never comes back on.
 #[test]
@@ -2784,8 +2784,8 @@ fn a_module_switched_on_in_play_is_prepared_by_the_waited_worker() {
 
 /// A person waits for the launch: its preparation is posted `interactive`, taken by the waited
 /// worker, at its class, or by the thread of the launch that helps — never by the worker of
-/// service at `idle`, which a loaded system keeps off the cores (`ordonnanceur.md` amendments 56
-/// and 62, `core.md` amendment 58). Which of the two takes it is not decided: the thread of the
+/// service at `idle`, which a loaded system keeps off the cores (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` amendments 56
+/// and 62, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 58). Which of the two takes it is not decided: the thread of the
 /// launch takes the waited shelf when no waited worker is free (amendment 56 point 3 (b)) — past
 /// the bound of the start, or in the instant the waited worker, woken by the post, has its count
 /// given back (T1) before its take (T3) —; seen once in a whole suite under load (amendment 62).
@@ -2816,8 +2816,8 @@ fn the_preparation_of_the_launch_never_runs_on_a_worker_of_service() {
 }
 
 /// A value of `task.*` set in play while the one worker of service is held: the scheduler takes it
-/// — a second worker of service — while the main track goes on playing its steps (`ordonnanceur.md`
-/// amendment 51, `core.md` amendment 50). The host gives no way to read the thread of the
+/// — a second worker of service — while the main track goes on playing its steps (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
+/// amendment 51, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 50). The host gives no way to read the thread of the
 /// application: what this test sees is the value taken past the worker of service held, which the
 /// waited path alone allows here — the conductor never plays the service, and an attached thread
 /// takes no waited work while the service family has a worker —; the facade's own test
@@ -2850,7 +2850,7 @@ fn paused_for_low_power(registry: &Registry) -> bool {
     })
 }
 
-/// The energy follows the facts of the power in a host with a conductor (`core.md` amendment 30
+/// The energy follows the facts of the power in a host with a conductor (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 30
 /// point 2 (d), (f)): a simulated low power mode reaches the scheduler, by node S3 and the pump,
 /// which pauses its background for it.
 #[test]
@@ -2908,7 +2908,7 @@ fn journal_says(registry: &Registry, text: &str, after: u64) -> bool {
 /// What the journal says when the scheduler takes a topology read again.
 const TOPOLOGY_TAKEN: &str = "the scheduler runs on the topology read again";
 
-/// A rereading asked at rest ends at rest in a host with a conductor (`core.md` amendment 30
+/// A rereading asked at rest ends at rest in a host with a conductor (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 30
 /// point 2 (c)): no other command after `task.topology.reread`, the topology read is taken —
 /// the machine read twice, its facts move nothing, it goes with the configuration in force —
 /// and the main track falls asleep again.
@@ -2942,10 +2942,10 @@ fn a_topology_reread_ends_at_rest_with_a_conductor() {
 /// Fixed (test): the most events a test of the topics reads at once.
 const EVENTS_READ_AT_MOST: usize = 64;
 
-/// The topics of the state of the scheduler are served in a host with a conductor (`core.md`
+/// The topics of the state of the scheduler are served in a host with a conductor (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 /// amendment 30 point 2 (f)): the numbers of the workers of service written, the scheduler
 /// raises `task.workers.changed`, which the pump tells the registry at the return of a lot, from
-/// a worker; the conductor, woken by that emitter, sorts it (`core.md` amendment 66).
+/// a worker; the conductor, woken by that emitter, sorts it (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 66).
 #[test]
 fn the_scheduler_topics_are_served_with_a_conductor() {
     let _alone = alone();
@@ -3066,7 +3066,7 @@ fn list_limit_write(write: u32) -> String {
 /// A driver that writes in a loop, past what the queues of the commands hold, still ends the run
 /// by `engine.stop`: it takes the answer of each write (`written_asleep`). Left in the outbound
 /// queue, the answers fill it, then the table of node S2 behind it; node S2 then begins nothing
-/// more until a place is made (`commandes.md`, the room of the answers): what held
+/// more until a place is made (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`, the room of the answers): what held
 /// `the_scheduler_topics_are_served_with_a_conductor` for good, its writes looping while the
 /// workers of service waited for a core.
 #[test]
@@ -3110,7 +3110,7 @@ fn write_taken(registry: &Registry, write: u32) -> Result<bool, String> {
 /// at the refusal may have read the queue before it; a lot that returns past the second count was
 /// launched after one returned past the first, so after the refusal. The track asleep: the queue
 /// of the main track refuses and its table is full of answers waiting for room in the outbound
-/// queue (`frame.md` amendment 43), so no lot comes until a take; the table of node S2 may still
+/// queue (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 43), so no lot comes until a take; the table of node S2 may still
 /// have places. Either way, ordinary calls are refused, and the stop must pass by its reserved
 /// place. Asleep is read before the write (`Registry::calls_waiting` false, a state the boundary
 /// publishes, never judged after a duration): read after a refusal, a boundary in flight could
@@ -3174,7 +3174,7 @@ fn filled_without_reading(registry: &Registry) -> Result<(), String> {
 
 /// A caller of the process that never reads its answers fills every queue on the way of a global
 /// call until the gate refuses it; `engine.stop` asked then still ends the run, in order: the
-/// stop has a place of its own on its way to node S2, and one for its answer (`commandes.md`
+/// stop has a place of its own on its way to node S2, and one for its answer (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`
 /// §5). Without it, the stop was refused `busy`, or waited behind the writes for good.
 #[test]
 fn a_stop_passes_the_queues_of_a_caller_that_never_reads() {
@@ -3231,7 +3231,7 @@ fn a_worker_panics_within(registry: &Registry, patience: &mut Patience) -> Resul
     })
 }
 
-/// Listens to `engine.stopped_on_panic` on `registry`, whose host sorts its events (`core.md`
+/// Listens to `engine.stopped_on_panic` on `registry`, whose host sorts its events (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 /// amendments 64 to 66): a loss of its events fails the test that reads them (`Heard`), so that
 /// no reading passes for one without a stop told.
 fn listening(registry: &Registry) -> Result<Heard, String> {
@@ -3284,7 +3284,7 @@ fn worker_panic_stop_lines(opened: (u64, t3dd_base::Nanos)) -> usize {
 }
 
 /// The engine stops in order on a panic of a worker under `task.panic.on_system = stop`
-/// (`core.md` amendment 25 point 278 (n), amendment 30 point 5, amendment 55): the conductor
+/// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 25 point 278 (n), amendment 30 point 5, amendment 55): the conductor
 /// reads the panic at its next cycle, the run ends on `StoppedOnPanic`, and
 /// `engine.stopped_on_panic`, read again once the run ended — every lot whose return could tell
 /// it again returned —, was told once, with the source `worker`, and the journal said it once:
@@ -3341,7 +3341,7 @@ fn stops_once_on_a_worker_panic(
 /// A panic of a worker under `task.panic.on_system = stop` stops the engine while the one
 /// worker of service is held — as a loaded system keeps a thread of the class `idle` off the
 /// cores —, so that the pump of the scheduler never runs: the conductor reads the panic itself,
-/// at its next cycle (`core.md` amendment 55, decision of the maintainer of 2026-12-10).
+/// at its next cycle (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 55, decision of the maintainer of 2026-12-10).
 /// `at_rest`: the main track asleep, no command asked after the panic, the conductor woken by
 /// the panic; otherwise in play, the main track never resting. The run ends on
 /// `StoppedOnPanic`, told once, from a worker, and said once by the journal. Fault posed: the
@@ -3381,7 +3381,7 @@ fn a_worker_panic_in_play_stops_the_engine_without_the_pump() {
     a_worker_panic_stops_without_the_pump(false);
 }
 
-/// A run stopped on a panic ends in failure (`core.md` amendment 30 point 5 (d)): the cause
+/// A run stopped on a panic ends in failure (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 30 point 5 (d)): the cause
 /// carried by the request of the stop, `ExitReport::exit_code` says `FAILURE`, for the run and
 /// for the stop.
 #[test]
@@ -3399,7 +3399,7 @@ fn a_panic_stop_ends_in_failure() {
     assert_eq!(stop.exit_code(), std::process::ExitCode::FAILURE);
 }
 
-/// A host without a track stopped on a panic ends in failure (`core.md` amendment 30 point 3):
+/// A host without a track stopped on a panic ends in failure (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 30 point 3):
 /// a worker panics under `task.panic.on_system = stop`, the next lot reads it and asks the stop
 /// with its cause; the loop ends on it, whatever the server gives back.
 #[test]
@@ -3430,8 +3430,8 @@ fn a_panic_stop_ends_a_host_without_a_track_in_failure() {
 /// A panic of a worker caught under `task.panic.on_system = suspend` in a host without a track,
 /// then the rule changed to `stop` by a lot, which puts it in force before it serves the
 /// scheduler, stops nothing: whether a panic stops the engine is the rule in force when the
-/// frontier of the worker caught it, never the one in force when the host reads it (`core.md`
-/// amendment 55, `ordonnanceur.md` amendment 59). A lot after the change is served, and the host
+/// frontier of the worker caught it, never the one in force when the host reads it (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
+/// amendment 55, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` amendment 59). A lot after the change is served, and the host
 /// ends in success. Fault posed: the rule read at the look → the panic under `suspend` stops the
 /// host, which ends in failure.
 ///
@@ -3621,7 +3621,7 @@ static PANICS_AT_STOP_LIST: [&PresentModule; 1] = [&PANICS_AT_STOP];
 
 /// A panic of a worker under `task.panic.on_system = stop` that comes while the modules stop —
 /// after the end of the run, which ended on `engine.stop` — is read by the stop, after the
-/// modules stopped and the conductor closed, and fails the exit (`core.md` amendment 55 point
+/// modules stopped and the conductor closed, and fails the exit (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 55 point
 /// 3). Fault posed: the stop reads the panics only before the modules stop → the exit a
 /// success.
 #[test]
@@ -3649,7 +3649,7 @@ fn a_worker_panic_at_the_stop_of_a_module_fails_the_exit() {
 
 /// Two panics of workers under `task.panic.on_system = stop`, the first read by a cycle of the
 /// conductor, which ends the run on it, the second after the run, read by the stop: the engine
-/// tells `engine.stopped_on_panic` once and the journal says it once (`core.md` amendment 30
+/// tells `engine.stopped_on_panic` once and the journal says it once (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 30
 /// point 5). Faults posed: the line of the journal written before the guard of the first panic
 /// → two lines; the stop telling the panic again after a run that told one → two events.
 #[test]
@@ -3766,7 +3766,7 @@ fn stopped_in_order_on_panic(
 }
 
 /// A system of a module that panics, under `task.panic.on_system = stop`, stops a host that
-/// runs a conductor in order, from end to end (`core.md` amendment 30 point 5 (d)): the run of
+/// runs a conductor in order, from end to end (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 30 point 5 (d)): the run of
 /// the main track fails on the node of the system, the conductor gives it back to the facade,
 /// which asks the stop on the panic; the run ends on its own with the cause `StoppedOnPanic`,
 /// and the stop, in order, fails the exit.
@@ -3779,7 +3779,7 @@ fn engine_stops_in_order_on_a_system_panic_when_on_system_is_stop_in_a_host() {
 }
 
 /// A node of the template of the steps of the main track that panics stops a host that runs a
-/// conductor in order, from end to end, whatever `task.panic.on_system` says (`core.md`
+/// conductor in order, from end to end, whatever `task.panic.on_system` says (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 /// amendment 30 point 5 (d)): the run of the step fails on the node, of the origin `template`,
 /// the conductor gives it back to the facade, which asks the stop on the panic; the run ends on
 /// its own with the cause `StoppedOnPanic`, and the stop, in order, fails the exit.
@@ -3930,9 +3930,9 @@ static PLACER: PresentModule = PresentModule {
 /// The modules of a program of the tests whose module places an entity.
 static PLACER_LIST: [&PresentModule; 1] = [&PLACER];
 
-/// A world of a host holds the placement, as every world (`ecs.md` amendment 27 point 6) and
+/// A world of a host holds the placement, as every world (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` amendment 27 point 6) and
 /// the sets of the display: it publishes from its first step, its copy of `frame.publish`
-/// installed, never refused for a missing one (`frame.md` amendment 21 point 16; `core.md`
+/// installed, never refused for a missing one (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 21 point 16; `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 /// amendment 38 point 9 (f)). An entity placed before the first step, then moved, has its
 /// global placement computed by a step of the main track, the propagation in its graph; the
 /// journal says neither that the world publishes nothing nor that its copy is missing.
@@ -3987,7 +3987,7 @@ fn service_classes_of(registry: &Registry) -> Result<Vec<String>, String> {
 /// A host that plays images never puts a worker of service at the class `idle` where the system
 /// keeps such a thread off the cores for minutes under load (at least 600 s seen here) — macOS and the mobile systems of
 /// Apple, whose quality of service `background` it is —, even when the project writes `idle`: the
-/// floor of the class (`task.service_class_floor`, `ordonnanceur.md` amendment 64), which holds
+/// floor of the class (`task.service_class_floor`, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` amendment 64), which holds
 /// for every host there, lifts it to `economy`. Elsewhere the class written is the class asked:
 /// nothing changes under Linux and Windows. Fault seen failing: the floor not applied — the
 /// workers of service asked `idle`.
@@ -4022,7 +4022,7 @@ fn events_read(registry: &Registry, topic: &str) -> Option<usize> {
     read["result"]["events"].as_array().map(Vec::len)
 }
 
-/// A host with a conductor sorts its events (`core.md` amendments 64 and 66): a `setting.set`
+/// A host with a conductor sorts its events (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendments 64 and 66): a `setting.set`
 /// emits `setting.changed` in its lot of service, which sorts it at its return, and `event.read`
 /// gives it. Fault posed: no sorter in the facade → the read gives nothing, and the driver's
 /// patience fails.
@@ -4164,7 +4164,7 @@ fn served_with_one_event(
 
 /// A read of `setting.changed` that waits, then a `setting.set` made after it, in a host with a
 /// conductor: the lot of the write sorts its event at its return, which serves the read with
-/// that event, well before its deadline (`core.md` amendments 64 point 5 and 66). Two events of
+/// that event, well before its deadline (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendments 64 point 5 and 66). Two events of
 /// the topic emitted out of a lot first, as the facts of the machine may bring at any time, do
 /// not hide it. Fault posed: no sorter in the facade → the read is answered at its deadline,
 /// without an event.
@@ -4211,7 +4211,7 @@ fn emitted_out_of_a_lot(registry: &Registry, topic: &str) -> Result<(), String> 
 
 /// An event emitted on another thread than the conductor's, out of any lot, while the conductor
 /// rests, wakes it — a wake ends its wait —, whose cycle sorts it at its end and launches no lot
-/// for it (`core.md` amendments 65 point 12 and 66). Fault posed: the wake of an emitter of
+/// for it (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendments 65 point 12 and 66). Fault posed: the wake of an emitter of
 /// events that wakes nothing → the conductor asleep never sorts the event, and the driver's
 /// patience fails.
 ///
@@ -4301,7 +4301,7 @@ const LONGEST_SORT_INTERVAL_US: u64 =
     t3dd_command::settings::bounds::EVENT_SORT_INTERVAL_US_MOST as u64;
 
 /// At rest, an event emitted on another thread serves a read of its topic that waits within the
-/// interval between two passes at rest (`core.md` amendments 65 point 13 and 66): the conductor,
+/// interval between two passes at rest (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendments 65 point 13 and 66): the conductor,
 /// which waits for a wake alone, is woken by the emitter. Fault posed: an emitter that never
 /// wakes a conductor waiting for a wake alone → the read answered at its deadline.
 #[test]

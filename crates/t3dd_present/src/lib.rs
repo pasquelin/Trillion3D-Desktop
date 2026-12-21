@@ -1,4 +1,4 @@
-//! Presentation: the module `present` (`docs/design/presentation.md` §3.6, §3.7, §3.12, §3.13, §4,
+//! Presentation: the module `present` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/017-presentation-les-fils-qui-recoit-qui-presente.md` §3.6, §3.7, §3.12, §3.13, §4,
 //! §9; amendments 22 and 23).
 //!
 //! One output per window: its stage, which asks an image at each refresh the bound of the images
@@ -10,7 +10,7 @@
 //! on the main thread before its window closes. An output whose thread fails starts again, a
 //! bounded number of times.
 
-// The crate of the module `gpu`, which `requires = ["gpu"]` asks as a dependency (gpu.md
+// The crate of the module `gpu`, which `requires = ["gpu"]` asks as a dependency (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md
 // amendment 10 line 28): linked, its code reached through `t3dd_gpu`.
 use t3dd_gpu_module as _;
 

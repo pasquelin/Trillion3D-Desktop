@@ -67,13 +67,13 @@ l'interface.
 
 | Design | Section | Réserve proposée |
 |--------|---------|------------------|
-| `ecs.md` | relations et suivi des changements | l'arbre d'interface est une relation parent-enfant de première classe (T-ECS-2) avec index inverse ; le suivi de changement est **par composant**, pour que l'interface s'abonne à un champ sans lire tout |
-| `ecs.md` | opérations en masse | créer et détruire des écrans entiers depuis un modèle (T-ECS-3) : EX-8 de la spec |
-| `frame.md` | §3.12, horloge de l'interface ; ordre de la frame | une étape « interface » après la simulation, avant la présentation, avec un **budget en temps** réglable ; les tâches de mise en forme et de mise en page sont de fond ; **jamais** dans la photo du monde |
-| `commandes.md` | §3.10 « L'interface est un client » | espace de noms `ui.*` réservé ; chaque élément a un **chemin stable** ; les actions d'assistance (activer, cocher, saisir) passent par les mêmes commandes ; test de parité |
-| `reglages.md` | portées | une **portée « utilisateur »** (profil) distincte du projet, pour taille de texte, contraste, filtre de daltonisme, réduction de mouvement, sous-titres ; lue de la plateforme au premier lancement |
-| `core.md` | modules (§3), mémoire | modules `ui`, `ui-texte`, `ui-accessibilite`, `ui-debogage`, `ui-vecteurs` ; une arène d'interface réinitialisée par étape (EX-4) |
-| `scene.md` | document de scène | un écran d'interface est un **document** à identifiants stables (liaison, accessibilité, localisation) ; clés de texte, jamais de chaîne en dur |
+| `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` | relations et suivi des changements | l'arbre d'interface est une relation parent-enfant de première classe (T-ECS-2) avec index inverse ; le suivi de changement est **par composant**, pour que l'interface s'abonne à un champ sans lire tout |
+| `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` | opérations en masse | créer et détruire des écrans entiers depuis un modèle (T-ECS-3) : EX-8 de la spec |
+| `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` | §3.12, horloge de l'interface ; ordre de la frame | une étape « interface » après la simulation, avant la présentation, avec un **budget en temps** réglable ; les tâches de mise en forme et de mise en page sont de fond ; **jamais** dans la photo du monde |
+| `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` | §3.10 « L'interface est un client » | espace de noms `ui.*` réservé ; chaque élément a un **chemin stable** ; les actions d'assistance (activer, cocher, saisir) passent par les mêmes commandes ; test de parité |
+| `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` | portées | une **portée « utilisateur »** (profil) distincte du projet, pour taille de texte, contraste, filtre de daltonisme, réduction de mouvement, sous-titres ; lue de la plateforme au premier lancement |
+| `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` | modules (§3), mémoire | modules `ui`, `ui-texte`, `ui-accessibilite`, `ui-debogage`, `ui-vecteurs` ; une arène d'interface réinitialisée par étape (EX-4) |
+| `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` | document de scène | un écran d'interface est un **document** à identifiants stables (liaison, accessibilité, localisation) ; clés de texte, jamais de chaîne en dur |
 
 ---
 
@@ -85,7 +85,7 @@ Le détail en une ligne par chantier est en §9 ; ici, ce qui n'y tient pas.
 - **P2** : lecture des réglages système (échelle de texte, haut contraste, réduction de
   mouvement, lecteur d'écran actif, zones sûres) ; manette (`gilrs`), tactile, IME,
   presse-papiers ; HDR et blanc de papier (T-LAT-12) ; curseur matériel.
-- **P3b** (cœur de l'étude) : le design `interface-de-jeu.md` reprend la §3 ; les bancs
+- **P3b** (cœur de l'étude) : le design `docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/039-interface-en-jeu-sommaire-et-validation.md` reprend la §3 ; les bancs
   `prep-ui-*` passent avant la validation (DEC-107).
 - **P6b** : panneaux du monde (trois modes), liaison HUD par abonnements, lecteur intégré sur
   console, sous-titres, contrôles XAG automatiques.
@@ -144,14 +144,14 @@ navigation spatiale, ordre de focus, contrôles de contraste et de taille XAG su
 
 | Chantier | Changement en une ligne |
 |----------|------------------------|
-| **P1** `ecs.md` | arbre d'interface en relation de première classe, suivi de changement par composant |
-| **P1** `frame.md` | étape « interface » avec budget réglable, tâches de fond, hors de la photo |
-| **P1** `commandes.md` | espace `ui.*`, chemins stables, actions d'assistance par commandes |
-| **P1** `reglages.md` | portée « utilisateur » pour les réglages d'accessibilité |
-| **P1** `core.md`, `scene.md` | modules `ui*`, arène d'interface, documents d'écran à identifiants stables |
+| **P1** `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` | arbre d'interface en relation de première classe, suivi de changement par composant |
+| **P1** `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` | étape « interface » avec budget réglable, tâches de fond, hors de la photo |
+| **P1** `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` | espace `ui.*`, chemins stables, actions d'assistance par commandes |
+| **P1** `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` | portée « utilisateur » pour les réglages d'accessibilité |
+| **P1** `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` | modules `ui*`, arène d'interface, documents d'écran à identifiants stables |
 | **P2** | réglages système, manette, tactile, IME, HDR et blanc de papier |
 | **P3** | passe d'interface instanciée après la mise à l'échelle, shader de courbes réservé |
-| **P3b** | design `interface-de-jeu.md` : §3 et les huit bancs `prep-ui-*` avant la porte |
+| **P3b** | design `docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/039-interface-en-jeu-sommaire-et-validation.md` : §3 et les huit bancs `prep-ui-*` avant la porte |
 | **P4** | polices, icônes, courbes de glyphes cuites, tables de messages |
 | **P6b** | panneaux du monde, HUD, lecteur sur console, sous-titres, contrôles XAG |
 | **P7** | liaisons typées, sans script |
@@ -189,7 +189,7 @@ navigation spatiale, ordre de focus, contrôles de contraste et de taille XAG su
 - Brevet Loop-Blinn : date d'expiration lue seulement dans un fil de discussion.
 - Brevets sur le sous-pixel hors ClearType, sur l'encodage de glyphes, sur la navigation spatiale,
   sur les cartes de distance : aucune recherche d'antériorité faite ; à faire relire avec
-  `etude-brevets-rendu.md`.
+  `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/002-etudes-etude-brevets-rendu.md`.
 - Licence de `hb-gpu`, de RmlUi, de Dear ImGui, de Godot, de Clay, de msdfgen : de mémoire.
 - Arbre transitif complet des dépendances (seules les dépendances directes ont été relevées).
 - État de MF2 dans ICU4X ; maintenance de Fluent depuis mai 2025 ; état de `tts`.

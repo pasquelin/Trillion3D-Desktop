@@ -203,7 +203,7 @@ reflect_choice!(
     DEFAULT_ALLOCATOR,
     doc = "The global allocator chosen at build time (`memory.allocator`)."
 );
-// Named by the foundation, which declares it (`ecs.md` §3.4); its former name, from when the
+// Named by the foundation, which declares it (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.4); its former name, from when the
 // scheduler held a copy of it, is kept as an alias.
 reflect_choice!(
     Placement,

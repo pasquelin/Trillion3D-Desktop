@@ -14,7 +14,7 @@
 | P1 | `core-modele-objet` | Le modèle objet de l'app de référence (ramasse-miettes, réflexion), Engine (Actor, Component), son ECS en survol |
 | P1 | `pilotage-et-automatisation` | Core (console, ligne de commande, tests d'automatisation), commandlets, scripting Python de l'éditeur, contrôle à distance, commandes de la boîte d'interface, Messaging |
 | P1 | `modules-et-compilation` | Son outil de compilation, son outil d'en-têtes, son accélérateur de compilation, gestion des modules de Core, Projects, Launch, rechargement à chaud, compilation en direct |
-| P2 | `rhi` | RHI, RHICore, MetalRHI en priorité, D3D12RHI et VulkanRHI en survol |
+| P2 | `rhi` | RHI, RHICore, MetalRHI, D3D12RHI et VulkanRHI, lus à égalité (DEC-148) |
 | P2 | `render-graph` | RenderCore : thread de rendu, RDG, pool de cibles de rendu ; allocateur transitoire de RHICore |
 | P2 | `shaders-et-pipelines` | RenderCore (types de shaders, bibliothèque de code), RHI (caches de pipelines), Engine (matériaux, compilation, précache de PSO), Renderer (shaders par géométrie), outils de compilation de shaders |
 | P2 | `presentation-et-latence` | ApplicationCore, la boîte d'interface (routage des entrées), Engine (viewport, entrée du joueur, cadence), viewports des trois RHI, intégration basse latence, Enhanced Input |
@@ -41,8 +41,7 @@
 
 Systèmes de l'app de référence qu'aucune spec ne lit encore. Particules (son système de particules), terrain et végétation
 ont leur chantier (DEC-139 : tous dans P6) : leur spec s'écrit au début de ce chantier.
-Sans chantier : séquenceur (la question O-3 est tranchée par DEC-170 : navigation et IA ont leur chantier, dans P6) ; et localisation, plateformes en
-ligne.
+Sans chantier : localisation, plateformes en ligne (le séquenceur est au chantier P6e, DEC-182).
 
 L'export web (P8) n'a pas de spec de l'app de référence : sa référence est Trillion3D.
 

@@ -1,5 +1,5 @@
 //! The manifest of a game: its dependencies on the crates of modules are its choice of
-//! modules, with no second list (docs/design/core.md §3.6). A module marked `test` or
+//! modules, with no second list (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/005-core-t3dd-journal-le-journal-du-moteu.md §3.6). A module marked `test` or
 //! `development` is an optional dependency turned on by the game's feature of that mark
 //! (§3.2). The manifest is edited in place: what this crate does not touch keeps its text
 //! and its comments. The dependencies are kept in the order of their names, one per line,
@@ -60,7 +60,7 @@ pub(crate) struct TakenModule {
     pub only_in: OnlyIn,
 }
 
-/// The module a game declares in its own manifest (`001-socle-du-moteur-et-reglages/amendements/047-ce-que-la-facade-doit-aux-commandes-du-monde-le-module.md`,
+/// The module a game declares in its own manifest (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`,
 /// point 4): its code declares the game's types, systems and commands through it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GameModule {
@@ -612,13 +612,13 @@ impl GameManifest {
     }
 
     /// Makes the feature `t3dd-test` turn on the option `descriptions` of each dependency of
-    /// the game that offers it, as `catalog` says (docs/design/core.md §3.2, `001-socle-du-moteur-et-reglages/amendements/023-l-audit-tout-est-reglable-du-socle-et-du-projet.md`,
+    /// the game that offers it, as `catalog` says (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/003-core-architecture.md §3.2, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`,
     /// point 16): `key/descriptions` for a dependency kept in every output,
     /// `key?/descriptions` for an optional one, which the feature then never turns on: a
     /// module keeps the outputs of its mark. The other form, which a change of mark leaves,
     /// goes. A dependency the workspace renames (`workspace = true`) is left to
     /// `project.module.generate`, which the commands that edit the manifest all call: it reads
-    /// its package from Cargo's description of the game (`001-socle-du-moteur-et-reglages/amendements/023-l-audit-tout-est-reglable-du-socle-et-du-projet.md`,
+    /// its package from Cargo's description of the game (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`,
     /// point 39 (a)).
     pub fn turn_on_descriptions(&mut self, catalog: &ModuleCatalog) -> Result<(), EngineError> {
         let entries = descriptions_wanted(&self.declared_dependencies(), catalog);
@@ -716,7 +716,7 @@ pub(crate) struct DescriptionsEntry {
 /// The entries of the feature `t3dd-test` that turn on the option `descriptions` of each of
 /// `dependencies` that `catalog` says offers it, each once, in their order: the one rule
 /// that the edits of the manifest, `project.module.check` and `project.module.generate`
-/// follow (`001-socle-du-moteur-et-reglages/amendements/023-l-audit-tout-est-reglable-du-socle-et-du-projet.md`, point 38 (b)).
+/// follow (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, point 38 (b)).
 pub(crate) fn descriptions_wanted(
     dependencies: &[DeclaredDependency],
     catalog: &ModuleCatalog,

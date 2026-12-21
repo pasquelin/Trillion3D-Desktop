@@ -1,5 +1,5 @@
 //! `#[derive(Component)]`: the static declaration of a type of component, written as a person
-//! would write it with the constructors of `ComponentDecl` (docs/design/ecs.md §3.4, §4), and
+//! would write it with the constructors of `ComponentDecl` (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md §3.4, §4), and
 //! its `SameBits` (amendment 24 point 6). The attributes of the prediction, the classes of
 //! state, the groups and the links (§3.17.1, §3.18 to §3.20, §3.22.3) are lot L6b's.
 
@@ -473,7 +473,7 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
         .map(|_| quote!(.switched_off_at_birth()));
     let shape_checks = shape_checks(&attrs, ty);
     let replicated = attrs.replicated.then(|| quote!(.replicated()));
-    // The type itself, `Copy`: the photo of its rows is made for it (docs/design/ecs.md
+    // The type itself, `Copy`: the photo of its rows is made for it (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md
     // amendment 75 point 3).
     let predicted = attrs
         .predicted

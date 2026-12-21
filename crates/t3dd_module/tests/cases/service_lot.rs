@@ -1,4 +1,4 @@
-//! The share of the service lot node S3 takes (docs/design/core.md §3.7, `frame.md` §3.8): it
+//! The share of the service lot node S3 takes (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md §3.7, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.8): it
 //! counts from the entry in node S3, never from the start of the lot; at least one unit is done
 //! at each pass, so that the work of the modules goes on under a lot whose budget is spent; a
 //! unit past its share is said and counted; the trim of the modules, cut by the end of the lot,
@@ -10,10 +10,11 @@ use t3dd_base::test_support::Outcome;
 
 use super::common::{
     Bench, KeptOpener, Log, SPENT_LOT, Step, Witness, ask, install_launch, present, result, serve,
-    serve_in, until, witness,
+    serve_in, trim_all, until, witness,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, NanoDuration, Nanos};
+use t3dd_ecs::RoomToFree;
 use t3dd_frame::conductor::LotBudget;
 use t3dd_module::commands::HostStatus;
 use t3dd_module::commands::ModuleStatusCommand;
@@ -286,10 +287,7 @@ fn module_trim_resumes_at_its_cursor() -> Outcome {
         (vec!["trim_a", "trim_b", "trim_c"], true),
     ];
     for (trimmed, finished) in expected {
-        assert_eq!(
-            bench.host.trim(TrimScope::All, &mut report, ended),
-            finished
-        );
+        assert_eq!(trim_all(&mut bench.host, &mut report, ended), finished);
         assert_eq!(TRIM_LOG.of(Step::Trim), trimmed);
         assert_eq!(
             bench
@@ -300,7 +298,7 @@ fn module_trim_resumes_at_its_cursor() -> Outcome {
             !finished
         );
     }
-    assert!(bench.host.trim(TrimScope::All, &mut report, None));
+    assert!(trim_all(&mut bench.host, &mut report, None));
     assert_eq!(TRIM_LOG.of(Step::Trim).len(), 6);
     assert_eq!(bench.host.board().state_of("trim_a"), Some(ModuleState::On));
     assert!(bench.close_idle(), "the host kept its board");
@@ -326,11 +324,11 @@ fn a_trim_passes_a_module_off_without_counting_it() -> Outcome {
     ask(&bench.host, "skip_off", false, SKIP_OFF_INVOCATION)?;
     assert_eq!(serve(&mut bench.host, &mut ctx).stopped, 1);
     let mut report = TrimReport::new();
-    assert!(
-        bench
-            .host
-            .trim(TrimScope::All, &mut report, Some(SPENT_LOT.end()))
-    );
+    assert!(trim_all(
+        &mut bench.host,
+        &mut report,
+        Some(SPENT_LOT.end())
+    ));
     assert_eq!(SKIP_LOG.of(Step::Trim), ["skip_on"]);
     assert!(
         !bench
@@ -339,6 +337,74 @@ fn a_trim_passes_a_module_off_without_counting_it() -> Outcome {
             .demand()
             .contains(ModuleDemand::TRIM_LEFT)
     );
+    assert!(bench.close_idle(), "the host kept its board");
+    Ok(())
+}
+
+/// Fixed (structure): the values the module of the trim keeps room for, a block well past the
+/// small boxes the trim makes.
+const SHED_ROOM: usize = 4_096;
+
+/// A module whose running value keeps a block of `SHED_ROOM` values in reserve, which its trim
+/// gives up whole.
+struct Shedding;
+
+/// The running module of [`Shedding`]: the block it keeps.
+struct SheddingRunning {
+    kept: Vec<u64>,
+}
+
+impl ModuleDefinition for Shedding {
+    t3dd_module::declares_nothing!();
+
+    fn prepare(
+        &self,
+        _context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        Ok(Box::new(SheddingRunning {
+            kept: Vec::with_capacity(SHED_ROOM),
+        }))
+    }
+}
+
+impl PreparedModule for SheddingRunning {
+    t3dd_module::installs_as_is!();
+}
+
+impl RunningModule for SheddingRunning {
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport, gone: &mut RoomToFree) {
+        gone.add(Box::new(core::mem::take(&mut self.kept)));
+    }
+
+    t3dd_module::stops_nothing!();
+}
+
+static SHEDDING: Shedding = Shedding;
+static P_SHEDDING: PresentModule = present("shedding", &[], &SHEDDING);
+
+/// The trim of the modules frees nothing where it runs, in the lot of service: the block a module
+/// gives up waits in what the trim was given, until whoever holds it lets it go. Fault seen
+/// failing: the trim of each module had its own room, dropped once the module trimmed, and the
+/// block was freed in the lot.
+#[test]
+fn a_module_trim_frees_nothing_in_the_lot() -> Outcome {
+    let mut bench = Bench::prepared(&[&P_SHEDDING], true)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
+    let (mut report, mut gone) = (TrimReport::new(), RoomToFree::default());
+    let trimmed = allocation_counter::measure(|| {
+        assert!(
+            bench
+                .host
+                .trim(TrimScope::All, &mut report, &mut gone, None)
+        );
+    });
+    let frees = i64::try_from(trimmed.count_total)? - trimmed.count_current;
+    assert_eq!(frees, 0, "{trimmed:?}");
+    assert!(!gone.is_empty(), "the block waits");
+    let held = i64::try_from(SHED_ROOM * size_of::<u64>())?;
+    let freed = allocation_counter::measure(|| drop(gone)).bytes_current;
+    assert!(freed <= -held, "{freed} bytes freed of {held}");
     assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }

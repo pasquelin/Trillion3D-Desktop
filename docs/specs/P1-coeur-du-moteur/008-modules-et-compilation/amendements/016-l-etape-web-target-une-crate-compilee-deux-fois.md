@@ -12,7 +12,7 @@ compilation avec ses listes et refusait trois appels qui ne tournent jamais dans
    (la règle « aucun `#[allow]` » reste entière, et une attente `#[expect]` posée à demeure ne serait
    jamais remplie hors de cette étape) : l'analyse du web dit à la compilation qu'elle est l'analyse du
    web, par une condition de compilation à elle (`t3dd_web_analysis`, déclarée une fois pour l'espace de
-   travail, que rien d'autre ne pose) ; le code d'une crate de la sélection que la condition de `core.md`
+   travail, que rien d'autre ne pose) ; le code d'une crate de la sélection que la condition de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
    exclut de la cible web porte, sous ces deux conditions réunies, une attente écrite avec sa raison
    (`#[expect(…, reason = "…")]` : ce chemin n'est jamais compilé pour le navigateur), là où il appelle
    ce que les listes refusent. Dans `t3dd_base` : l'horloge monotone et la date, du côté de l'hôte.

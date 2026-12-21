@@ -1,4 +1,4 @@
-//! The files of settings on the storage (`docs/design/reglages.md` §3.11, §3.19; DEC-215):
+//! The files of settings on the storage (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md` §3.11, §3.19; DEC-215):
 //! every file is read through `StorageBackend`, by a logical path, never an absolute path of
 //! the system; every write goes through the one way of `t3dd_command::persist`
 //! (`PersistCtx::replace_file` in a command), which keeps the former version. This module

@@ -1,4 +1,4 @@
-//! Who refers to whom (docs/design/scene.md §6, §9, amendment 13 point 11): for each identity
+//! Who refers to whom (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md §6, §9, amendment 13 point 11): for each identity
 //! a value of the document names, the values that name it — their object and their type.
 //! Built by the reading, kept by each change of a value (set, taken away, copied, given
 //! back): the references a removal leaves dangling are read here, without a walk of the

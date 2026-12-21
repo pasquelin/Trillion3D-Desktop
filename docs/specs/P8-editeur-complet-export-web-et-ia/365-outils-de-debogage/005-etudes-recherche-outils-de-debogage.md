@@ -45,7 +45,7 @@ meilleure technique connue à la date :
   et on repart. L'article montre aussi l'**information prise dans le passé** : « je décide après coup
   que je capturais le trafic depuis le début ». **source**.
 
-**Ce que cela donne pour nous.** Notre rejeu est exact par contrat (`frame.md` §3.11, `FRM-F5`). Un
+**Ce que cela donne pour nous.** Notre rejeu est exact par contrat (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.11, `FRM-F5`). Un
 débogueur de processus est donc inutile pour l'état du jeu. La méthode « photo + rejeu » d'Antithesis
 et de TARDIS s'applique telle quelle, avec un avantage : notre photo est celle du monde (ECS), pas
 celle d'un processus. Elle est plus petite et typée. **inférence**
@@ -100,7 +100,7 @@ pas k » en temps logarithmique. L'axe est le numéro de pas ; l'heure murale es
   en mémoire. **inférence**
 
 **Ce que cela donne pour nous.** Le point d'arrêt se teste à la frontière du pas, sur les seules
-colonnes que la détection de changement de P1 (`ecs.md` §3.6) marque. Le coût suit donc le nombre de
+colonnes que la détection de changement de P1 (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.6) marque. Le coût suit donc le nombre de
 changements. Pour dire **quel système** a écrit, on resimule le pas dans un monde d'examen, système par
 système, sans rien payer en jeu. Le rejeu exact rend cela possible ; ni Unity ni Bevy ne le font.
 **inférence**
@@ -149,7 +149,7 @@ segments. (4) Un tampon d'ajout sur la carte pour les formes écrites par les sh
 - **Bevy Remote Protocol** : JSON-RPC 2.0, sans transport imposé ; méthodes `get+watch` et
   `list+watch` pour suivre un composant. En 0.18, les noms deviennent `world.query`,
   `world.list_components+watch`. **source**. Rien n'y est dit d'une authentification. **source**.
-- Notre fil `link` a déjà jeton et portées (`commandes.md`). Le réseau (028) a QUIC en natif,
+- Notre fil `link` a déjà jeton et portées (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`). Le réseau (028) a QUIC en natif,
   WebTransport au web, WebSocket en repli (DEC-355). **source** (dépôt). **inférence** : le débogage à
   distance prend ces transports ; aucun second protocole.
 

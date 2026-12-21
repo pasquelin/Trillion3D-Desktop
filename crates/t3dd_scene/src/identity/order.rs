@@ -1,4 +1,4 @@
-//! The order of siblings (docs/design/scene.md §3.8, §8): one key per child, a text compared
+//! The order of siblings (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/004-identites-compositions-et-documents.md §3.8, §8): one key per child, a text compared
 //! byte by byte over the digits `0-9A-Za-z`. Inserting between two siblings picks a key
 //! between theirs, without renumbering anyone (fractional indexing, written here, without a
 //! dependency).

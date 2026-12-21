@@ -1,5 +1,5 @@
-//! The reading of the pressure of memory in a host with a conductor (`docs/design/frame.md`
-//! amendment 7 point 11, `docs/design/core.md` amendment 28 point 5): not the conductor's, a timer
+//! The reading of the pressure of memory in a host with a conductor (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md`
+//! amendment 7 point 11, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 28 point 5): not the conductor's, a timer
 //! of the scheduler the facade arms, whose task backs off by itself while the loop rests. It knows
 //! the loop rests by `t3dd_frame::idle::rest_turns()`, the count of the passages of the process to
 //! and from its rest (every conductor of it at rest): odd at rest. A reading backs off only when
@@ -9,7 +9,7 @@
 //! it.
 //!
 //! The task runs on the keeper of time, in the band of service, never on a worker of the frame;
-//! its watcher is held in a cell of the process — one conductor per process (`core.md`
+//! its watcher is held in a cell of the process — one conductor per process (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 //! amendment 25 point 205) — which only the task and the stop of the host take, never a thread of
 //! the frame. The values of `memory.*` node S3 puts in force come to it through a passage of one
 //! place; the conductor's thread arms and disarms its timer on a change only, lock-free.
@@ -125,7 +125,7 @@ pub(crate) struct PressureOut {
     /// Wakes the conductor when a fact changed.
     wake: WakeHandle,
     /// The window of preparation of the scheduler while a window of loading is open: given the
-    /// memory at its opening and at each reading (`ordonnanceur.md` amendment 72 point 2). Taken
+    /// memory at its opening and at each reading (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` amendment 72 point 2). Taken
     /// only by the tasks of service of the reading and of the window (`SYNC_PREPARATION`): never
     /// on node S3, never by a thread of the frame (amendment 76 point 3).
     preparation: Mutex<Option<PreparationWindow>>,

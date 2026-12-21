@@ -31,11 +31,11 @@ Douze principes. Ils tranchent quand un cas n'est pas prévu.
    allocation dans une boucle chaude.
 9. **Tout est réglable.** Rien n'est en dur : chaque valeur a un défaut et se modifie.
 10. **Tout est en Rust, et du Rust propre.** Ni script visuel, ni C++, y compris pour les
-    jeux ; seuls les shaders peuvent s'écrire en Slang. Aucun `unsafe`, rien qui
-    contourne le compilateur.
+    jeux ; seuls les shaders peuvent s'écrire en Slang. Aucun `unsafe` hors d'une
+    crate-frontière, dossier fait (DEC-083, DEC-086) ; rien qui contourne le compilateur.
 11. **Rien ne se recalcule quand rien ne change, rien ne bloque une frame.**
 12. **Le doute remonte.** Un design incomplet, une spec incertaine, un critère hors
-    d'atteinte : on s'arrête et on le dit, on ne contourne pas.
+    d'atteinte : on s'arrête et on le dit, on ne contourne pas. Mainteneur absent : `AGENTS.md`, « Les portes » (DEC-090).
 
 ## Les chantiers
 
@@ -45,35 +45,34 @@ ajoutés par le mainteneur (DEC-063, DEC-065, DEC-159, DEC-022, DEC-139, DEC-170
 | # | Chantier | Specs d'entrée | Designs à valider | Critères propres | Brief |
 |:---:|----------|:---:|:---:|------------------|-------|
 | P0 | Squelette du workspace | 1 | 1 (remis avec le rapport) | C-1 | `P0-squelette.md` |
-| P1 | Cœur : mémoire, ordonnanceur, ECS, document de scène, frame, commandes, réglages | 11 (dont 8 relues pour P1) | 7 | C-2, C-4, C-5 (CPU), C-8, C-9 | `P1-coeur.md` |
-| P2 | Couche GPU, render graph, pipelines, présentation | 4 | 4 | C-3, C-5 (GPU), C-6, C-7 | `P2-gpu-et-presentation.md` |
-| P3 | Renderer piloté par le GPU, niveaux de rendu | 3 | 4 | C-S1, CMP-1, CMP-2, C-10 | `P3-renderer.md` |
-| P3b | Premier éditeur : socle d'interface, vue 3D, arbre de scène, inspecteur, annulation | 2 | 2 | C-5 (interface, éditeur), coût de l'éditeur sur la vue 3D | `P3b-premier-editeur.md` |
-| P3c | Image complète : ombres, lumière indirecte sans rayons matériels, ciel et atmosphère, transparence, post-traitement | 1, à écrire, plus l'étude `etude-rendu.md` | 4 | C-S1, CMP-1, CMP-2, C-10 et C-11 sur image complète | `P3c-image-complete.md` |
-| P3d | Personnages : peau, cheveux et fourrure, yeux, tissu (DEC-159) | aucune spec de l'app de référence ; études `etude-matieres-eclairage.md`, `etude-brevets-rendu.md`, `etude-ombres.md` | 2 | peau, cheveux, calibration, C-11 sur un visage | `P3d-personnages.md` |
-| P4 | Pipeline d'assets | 2 | 2 | C-S2, CMP-3 (premier volet), C-10 | `P4-assets.md` |
-| P5 | Physique | 1 | 1 | C-4, CMP-1, C-10 | `P5-physique.md` |
-| P6 | Monde | 1 | 1 | CMP-3, C-10, C-11 | `P6-monde.md` |
-| P6c | Terrain et végétation | 1, à écrire | 2 | coût du terrain et de la végétation, streaming, CMP-3, C-10, C-11 | `P6c-terrain-vegetation.md` |
-| P6b | Animation, particules, audio, interface des jeux | 2, plus 1 à écrire (particules) | 3, plus les lots de jeu de l'interface | coût par personnage, retard du son, C-5 (interface) | `P6b-animation-audio-interface.md` |
-| P6d | Personnages non joueurs, navigation et foules (DEC-170) | aucune spec de l'app de référence ; étude `etude-pnj-navigation.md` | 4 | PNJ sous le budget de temps d'IA, `foule-120` | `P6d-pnj-navigation-foules.md` |
-| P6e | Séquenceur et film : séquenceur, caméras de cinéma, rendu image par image, file de rendu et export, passes de composition, couleurs (DEC-182) | aucune spec de l'app de référence ; étude `etude-usages-hors-jeu.md` | 3 | temps rationnel, image par image sans saut, export | `P6e-sequenceur-et-film.md` |
-| P7 | Code de jeu en Rust, application native | 1 | 3 | délai d'itération, durée de build, démarrage | `P7-code-de-jeu.md` |
-| P8 | Éditeur complet et mode Play | 1, plus celle du pilotage | 2 | C-5 (éditeur), survie au crash | `P8-editeur.md` |
-| P8b | Export web par Trillion3D, puis notre moteur dans le navigateur (DEC-215) | référence Trillion3D ; `etude-export-web.md` | 2 | le jeu exporté démarre, couverture de l'export | `P8b-export-web.md` |
-| P8c | Modèles d'IA de l'éditeur | étude d'une application tierce (aucune spec de l'app de référence) | 1 | banc de préparation du moteur d'inférence, impact sur la vue 3D | `P8c-modeles-ia.md` |
-| P9 | Réseau | 1 | 1 | coût serveur, bande passante | `P9-reseau.md` |
-| P9b | Serveur de simulation et protocole des services en ligne (les services eux-mêmes : projet Trillion3D Server, DEC-137) | étude `etude-multijoueur.md` | 1 | joueurs par canal, passage d'un canal à l'autre | `P9b-serveurs.md` |
-| P9c | Production virtuelle et grappes synchronisées : murs LED, suivi de caméra, code temporel, genlock, vidéo professionnelle, incrustation (DEC-182) | aucune spec de l'app de référence ; étude `etude-usages-hors-jeu.md` | 3 | écart de synchro entre nœuds, retard du suivi de caméra | `P9c-production-virtuelle.md` |
-| P10 | Rendu avancé | 4 | 4 | CMP-2, C-5, C-10, C-11 | `P10-rendu-avance.md` |
-| P11 | Configurateurs, jumeaux numériques et revue : variantes, données en direct, revue en réalité virtuelle, grandes maquettes (DEC-182) | aucune spec de l'app de référence ; étude `etude-usages-hors-jeu.md` | 3 | maquette de 10⁷ pièces, bascule de variante | `P11-configurateurs-jumeaux.md` |
+| P1 | Cœur : mémoire, ordonnanceur, ECS, document de scène, frame, commandes, réglages | 11 (dont 8 relues pour P1) | 7 | C-2, C-4, C-5 (CPU), C-8, C-9 | `P1-coeur-du-moteur/000-presentation-du-chantier/001-chantier-coeur.md` |
+| P2 | Couche GPU, render graph, pipelines, présentation | 4 | 4 | C-3, C-5 (GPU), C-6, C-7 | `P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/001-chantier-gpu-et-presentation.md` |
+| P3 | Renderer piloté par le GPU, niveaux de rendu | 3 | 4 | C-S1, CMP-1, CMP-2, C-10 | `P3-rendu-3d-editeur-et-personnages/000-presentation-du-chantier/001-chantier-renderer.md` |
+| P3b | Premier éditeur : socle d'interface, vue 3D, arbre de scène, inspecteur, annulation | 2 | 2 | C-5 (interface, éditeur), coût de l'éditeur sur la vue 3D | `P3-rendu-3d-editeur-et-personnages/000-presentation-du-chantier/002-chantier-premier-editeur.md` |
+| P3c | Image complète : ombres, lumière indirecte sans rayons matériels, ciel et atmosphère, transparence, post-traitement | 1, à écrire, plus l'étude `etude-rendu.md` | 4 | C-S1, CMP-1, CMP-2, C-10 et C-11 sur image complète | `P3-rendu-3d-editeur-et-personnages/000-presentation-du-chantier/003-chantier-image-complete.md` |
+| P3d | Personnages : peau, cheveux et fourrure, yeux, tissu (DEC-159) | aucune spec de l'app de référence ; études `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/005-etudes-etude-matieres-eclairage.md`, `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/002-etudes-etude-brevets-rendu.md`, `docs/specs/P10-rendu-avance/025-ombres-detaillees/002-etudes-etude-ombres.md` | 2 | peau, cheveux, calibration, C-11 sur un visage | `P3-rendu-3d-editeur-et-personnages/000-presentation-du-chantier/004-chantier-personnages.md` |
+| P4 | Pipeline d'assets | 2 | 2 | C-S2, CMP-3 (premier volet), C-10 | `P4-assets-et-chargement/000-presentation-du-chantier/001-chantier-assets.md` |
+| P5 | Physique | 1 | 1 | C-4, CMP-1, C-10 | `P5-physique/000-presentation-du-chantier/001-chantier-physique.md` |
+| P6 | Monde | 1 | 1 | CMP-3, C-10, C-11 | `P6-monde-animation-audio-terrain-foules-film/000-presentation-du-chantier/001-chantier-monde.md` |
+| P6c | Terrain et végétation | 1, à écrire | 2 | coût du terrain et de la végétation, streaming, CMP-3, C-10, C-11 | `P6-monde-animation-audio-terrain-foules-film/000-presentation-du-chantier/003-chantier-terrain-vegetation.md` |
+| P6b | Animation, particules, audio, interface des jeux | 2, plus 1 à écrire (particules) | 3, plus les lots de jeu de l'interface | coût par personnage, retard du son, C-5 (interface) | `P6-monde-animation-audio-terrain-foules-film/000-presentation-du-chantier/002-chantier-animation-audio-interface.md` |
+| P6d | Personnages non joueurs, navigation et foules (DEC-170) | aucune spec de l'app de référence ; étude `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/008-etudes-etude-pnj-navigation.md` | 4 | PNJ sous le budget de temps d'IA, `foule-120` | `P6-monde-animation-audio-terrain-foules-film/000-presentation-du-chantier/004-chantier-pnj-navigation-foules.md` |
+| P6e | Séquenceur et film : séquenceur, caméras de cinéma, rendu image par image, file de rendu et export, passes de composition, couleurs (DEC-182) | aucune spec de l'app de référence ; étude `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/012-etudes-etude-usages-hors-jeu.md` | 3 | temps rationnel, image par image sans saut, export | `P6-monde-animation-audio-terrain-foules-film/000-presentation-du-chantier/005-chantier-sequenceur-et-film.md` |
+| P7 | Code de jeu en Rust, application native | 1 | 3 | délai d'itération, durée de build, démarrage | `P7-code-de-jeu/000-presentation-du-chantier/001-chantier-code-de-jeu.md` |
+| P8 | Éditeur complet et mode Play | 1, plus celle du pilotage | 2 | C-5 (éditeur), survie au crash | `P8-editeur-complet-export-web-et-ia/000-presentation-du-chantier/001-chantier-editeur.md` |
+| P8b | Export web par Trillion3D, puis notre moteur dans le navigateur (DEC-215) | référence Trillion3D ; `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/002-etudes-etude-export-web.md` | 2 | le jeu exporté démarre, couverture de l'export | `P8-editeur-complet-export-web-et-ia/000-presentation-du-chantier/002-chantier-export-web.md` |
+| P8c | Modèles d'IA de l'éditeur | étude d'une application tierce (aucune spec de l'app de référence) | 1 | banc de préparation du moteur d'inférence, impact sur la vue 3D | `P8-editeur-complet-export-web-et-ia/000-presentation-du-chantier/003-chantier-modeles-ia.md` |
+| P9 | Réseau | 1 | 1 | coût serveur, bande passante | `P9-reseau-serveurs-et-production-virtuelle/000-presentation-du-chantier/001-chantier-reseau.md` |
+| P9b | Serveur de simulation et protocole des services en ligne (les services eux-mêmes : projet Trillion3D Server, DEC-137) | étude `docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/002-etudes-etude-multijoueur.md` | 1 | joueurs par canal, passage d'un canal à l'autre | `P9-reseau-serveurs-et-production-virtuelle/000-presentation-du-chantier/002-chantier-serveurs.md` |
+| P9c | Production virtuelle et grappes synchronisées : murs LED, suivi de caméra, code temporel, genlock, vidéo professionnelle, incrustation (DEC-182) | aucune spec de l'app de référence ; étude `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/012-etudes-etude-usages-hors-jeu.md` | 3 | écart de synchro entre nœuds, retard du suivi de caméra | `P9-reseau-serveurs-et-production-virtuelle/000-presentation-du-chantier/003-chantier-production-virtuelle.md` |
+| P10 | Rendu avancé | 4 | 4 | CMP-2, C-5, C-10, C-11 | `P10-rendu-avance/000-presentation-du-chantier/001-chantier-rendu-avance.md` |
+| P11 | Configurateurs, jumeaux numériques et revue : variantes, données en direct, revue en réalité virtuelle, grandes maquettes (DEC-182) | aucune spec de l'app de référence ; étude `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/012-etudes-etude-usages-hors-jeu.md` | 3 | maquette de 10⁷ pièces, bascule de variante | `P11-configurateurs-et-jumeaux-numeriques/000-presentation-du-chantier/001-chantier-configurateurs-jumeaux.md` |
 
-Soixante designs en tout (trente-neuf, plus `lumiere-indirecte.md` en P3c, `particules.md` en P6b, les deux designs de P6c, les deux de P3d, les quatre de P6d, les trois de P6e, `mecaniques-de-jeu.md` en P7, `export-web-webgpu.md` en P8b, les trois de P9c et les trois de P11). Chacun a sa porte STOP, sauf `workspace.md`, écrit pendant
-P0 : le code de P0 n'avait pas de design à valider avant lui (DEC-013), mais son amendement 1
-(le lot d'outillage LT de P1) a sa porte : il ne part qu'une fois cet amendement validé par
-le mainteneur (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`, §6).
+Soixante designs en tout (trente-neuf, plus `docs/specs/P3-rendu-3d-editeur-et-personnages/370-lumiere-indirecte/003-lumiere-indirecte-sommaire-et-validation.md` en P3c, `docs/specs/P6-monde-animation-audio-terrain-foules-film/026-particules/011-particules-sommaire-et-validation.md` en P6b, les deux designs de P6c, les deux de P3d, les quatre de P6d, les trois de P6e, `mecaniques-de-jeu.md` en P7, `export-web-webgpu.md` en P8b, les trois de P9c et les trois de P11). Chacun a sa porte STOP, sauf `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, écrit pendant
+P0 : le code de P0 n'avait pas de design à valider avant lui (DEC-013), mais le lot
+d'outillage LT de P1, ajouté à son texte, a sa porte : il ne part qu'une fois ce texte validé (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`, §6).
 
-**L'éditeur existe avant P3b (décision du mainteneur, questionnaire du 2026-12-03 : « on le jete pas on a travailler dessus et il est en review logiquement on a remplacé l'etat apercu par l'editeur directement et sont design, fini le moteur et place les mires apres (au plus vite) du moins la base du moteur, on fera les modules ensuite step by step », puis « Oui, mets le plan à jour »).** L'aperçu devient l'éditeur : relu, doté de son design `editeur.md`, fusionné ; la base du moteur d'abord, les mires dans l'éditeur aussitôt après, les modules ensuite un par un. P3b branche sa vue 3D sur le rendu (`P3b-premier-editeur.md`).
+**L'éditeur existe avant P3b (décision du mainteneur, questionnaire du 2026-12-03 : « on le jete pas on a travailler dessus et il est en review logiquement on a remplacé l'etat apercu par l'editeur directement et sont design, fini le moteur et place les mires apres (au plus vite) du moins la base du moteur, on fera les modules ensuite step by step », puis « Oui, mets le plan à jour »).** L'aperçu devient l'éditeur : relu, doté de son design `docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md`, fusionné ; la base du moteur d'abord, les mires dans l'éditeur aussitôt après, les modules ensuite un par un. P3b branche sa vue 3D sur le rendu (`P3-rendu-3d-editeur-et-personnages/000-presentation-du-chantier/002-chantier-premier-editeur.md`).
 
 **L'éditeur grandit avec le moteur (DEC-063).** P3b livre un premier éditeur dès que le
 renderer existe. À partir de P3c, chaque design dit ce que son système montre dans
@@ -113,8 +112,8 @@ L'ordre est séquentiel : jamais deux chantiers enchaînés sans validation. À 
 d'un chantier, en revanche, beaucoup se parallélise. **Une exception, décidée par le
 mainteneur (DEC-240)** : les designs de P2 s'écrivent pendant la fin de P1, sur une neuvième
 place d'agent ; aucun code de P2 avant la validation de son design. **Seconde exception
-(DEC-242)** : le code des seules crates-frontière de `gpu.md` part dès ce design validé,
-sur deux places de plus ; le reste du code de P2 attend la porte de P1.
+(DEC-242)** : le code des seules crates-frontière de `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` part dès ce design validé,
+sur deux places de plus ; le reste du code de P2 attend la porte de P1. **Troisième exception (DEC-258)** : les lots du chemin de la première fenêtre partent avant la porte de P1 ; leur liste est dans `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md`.
 
 Ce qu'un chantier doit préparer pour un chantier ultérieur :
 
@@ -143,13 +142,13 @@ Identique pour tous, sauf P0 (pas de porte design avant le code).
 | 1. Relire les specs et les références Trillion3D, lever les `[à vérifier]` décisifs | lecteur-spec | specs et références amendées | — |
 | 2. Rédiger les designs | architecte | designs `BROUILLON` | — |
 | 3. Relire | conformité | designs `SOUMIS` | — |
-| 4. Valider | **mainteneur** | designs `VALIDÉ` | **STOP-design** |
+| 4. Valider | **mainteneur**, ou l'agent qui conduit, par délégation (`CLAUDE.md`) | designs `VALIDÉ` | **STOP-design** |
 | 5. Implémenter par lots | implémenteurs, en parallèle, un arbre de travail git par lot | code, tests, exemple | — |
 | 5 bis. Relecture complète de chaque livraison de code (DEC-078) | l'agent qui a lancé l'auteur, avec des relecteurs qui n'ont rien écrit du code | corrections committées par l'implémenteur sur la branche du lot, compte rendu | — |
 | 6. Relire le code final | conformité | liste des écarts, lot par lot | — |
 | 6 bis. Fusionner chaque lot relu | l'agent qui conduit le chantier, sans attendre de demande (DEC-079) | lots fusionnés dans `develop`, contrôles repassés sur `develop` (DEC-089) | — |
 | 7. Mesurer | mesures, un banc à la fois | résultats JSON | — |
-| 8. Rapporter | mesures | `RAPPORT-P#.md` | — |
+| 8. Rapporter | mesures | `rapport.md` du dossier de présentation du chantier | — |
 | 9. Valider | **mainteneur** | accord | **STOP-chantier** |
 
 Détail des rôles et consignes de lancement : `docs/regles/12-lancer-les-agents.md`.
@@ -182,27 +181,11 @@ La préparation a livré, sans une ligne de logique :
 
 Les designs vivent dans le dossier de leur spec (fichier `*-sommaire-et-validation.md` et ses parties) ; ceux qui ne sont pas écrits sont à écrire, chacun à l'ouverture de son chantier.
 
-## Prochaines actions
+## Au début d'un chantier
 
-Au 2026-11-19. Le mainteneur a tranché les questions de démarrage ; P0 est accepté (DEC-091).
-Il reste, dans l'ordre :
+L'ordre du travail vient seulement de `docs/specs/A-FAIRE-DANS-L-ORDRE.md`.
 
-1. **P0** : fait. `RAPPORT-P0.md` accepté le 2026-11-17, porte STOP-P0 franchie.
-2. **P1, designs** (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/001-chantier-coeur.md`) : les sept designs sont `SOUMIS`, amendés trois
-   fois depuis. Le mainteneur valide chaque design après ses bancs préparatoires (DEC-107) ;
-   `scene.md` repasse devant lui (DEC-219). Les bancs préparatoires encore à mesurer ou à
-   remesurer sont listés dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md` et `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md` §1.8.
-3. **P1, code** : après les validations, implémentation par lots (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md` :
-   67 lots, 20 vagues), mesures, `RAPPORT-P1.md`, STOP.
-4. Pendant P2 : un agent prépare les scènes de comparaison avec l'app de référence, que le
-   mainteneur lance (DEC-050).
-5. Au début de chaque chantier : l'étude de recherche (DEC-140), puis la relecture des specs.
-   Au début de P3b : compléter la lecture des specs `interface-en-jeu` et `editeur`
-   (leur section 15 dit quoi). Au début de P3c : lire l'étude `etude-rendu.md` et écrire la spec `ombres-ciel-et-image`. Au début de P6c : écrire la spec `terrain-et-vegetation` ; au début de P6b : celle des particules.
-6. La place de la navigation et de l'IA est décidée : chantier P6d, et celle du séquenceur :
-   chantier P6e (O-3 tranchée par DEC-170 et DEC-182) ; particules, terrain et végétation
-   sont placés par DEC-139 ; l'audio est tranché (DEC-185 : mélangeur écrit par nous sur `cpal`,
-   O-17 fermée).
+- Pendant P2 : un agent prépare les scènes de comparaison avec l'app de référence. Le mainteneur les lance (DEC-050).
 
 ## Ce que ce plan ne dit pas
 
@@ -217,8 +200,8 @@ Il reste, dans l'ordre :
 | Événement | Fichier à mettre à jour |
 |-----------|-------------------------|
 | Une étape se termine | `docs/specs/A-FAIRE-DANS-L-ORDRE.md` |
-| Le mainteneur décide | `decisions.md`, et le brief ou la règle concernés |
-| Un risque apparaît ou se lève | `risques.md` |
-| Une spec est amendée | la spec, puis `cargo xtask call dev.spec_index.generate` |
+| Le mainteneur décide | la spec du sujet, sous « Choix du mainteneur » ; une règle de travail va dans `AGENTS.md` |
+| Un risque apparaît ou se lève | la spec du sujet |
+| Une spec est précisée ou corrigée | la spec, puis `cargo xtask call dev.spec_index.generate` |
 | Une étude de Trillion3D est complétée | le dossier de sa spec, sous `docs/specs/` |
 | Un design change le découpage en crates | `tools/crates.tsv`, puis `cargo xtask call dev.crate_skeleton.create` et `cargo xtask call dev.crate_map.generate` |

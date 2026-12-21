@@ -1,4 +1,4 @@
-//! The contract a realisation of the loop fills (`docs/design/presentation.md` §3.20, §4): winit
+//! The contract a realisation of the loop fills (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/023-presentation-la-latence-mesuree-marqueurs-er.md` §3.20, §4): winit
 //! here, the kit of a console elsewhere. Cold calls only: the loop is made once, on the main
 //! thread, and runs until the engine stops; the shared code (the table of the windows, the rings,
 //! the requests, the turns asked) is never written again by a realisation.

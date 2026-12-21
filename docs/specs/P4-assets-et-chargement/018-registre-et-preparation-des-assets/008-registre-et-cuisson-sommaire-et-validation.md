@@ -142,7 +142,7 @@ nœud du graphe d'image d'un jeu, sauf la lecture des événements de cuisson pa
 
 | Travail | Où | Quand | Synchronisation |
 |---------|----|-------|-----------------|
-| index, surveillance, planification des actions, magasin, cache d'équipe | le **programme de cuisson** `t3dd-cook`, un par projet et par machine (verrou de fichier) ; ses fils viennent de l'ordonnanceur (`t3dd_tasks`, `spawn_dedicated`) | lancé par le premier client (éditeur, `t3dd`, CI) ; vit tant qu'un client est relié, puis `cook.service.idle_exit_s` | les tables de l'index et des actions n'ont qu'un écrivain : le fil `cook-plan` ; les lectures passent par un instantané publié (`SequencedRing`, `core.md`) |
+| index, surveillance, planification des actions, magasin, cache d'équipe | le **programme de cuisson** `t3dd-cook`, un par projet et par machine (verrou de fichier) ; ses fils viennent de l'ordonnanceur (`t3dd_tasks`, `spawn_dedicated`) | lancé par le premier client (éditeur, `t3dd`, CI) ; vit tant qu'un client est relié, puis `cook.service.idle_exit_s` | les tables de l'index et des actions n'ont qu'un écrivain : le fil `cook-plan` ; les lectures passent par un instantané publié (`SequencedRing`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) |
 | fil de surveillance | fil de `notify` 9.0.0 (créé par la bibliothèque, comme dans `t3dd_shader_build`) | à chaque événement du système | il ne fait que déposer un chemin dans une file bornée (`BoundedQueue`) et réveiller `cook-plan` ; aucun travail sur ce fil |
 | balayage de rattrapage | tâches de fond du programme de cuisson, au plus `scan.threads` | au démarrage du programme, après une perte signalée, sur un dossier sans événements (période `scan.poll_s`) | lots de résultats rendus par la file de fin à `cook-plan` |
 | exécution d'une action (cuiseur) | un **travailleur** : processus `t3dd-cook --worker`, au plus `cook.workers.count` ; relié par le transport commun (`t3dd_process_transport`, `ChildTransport`) | dès qu'une action est prête et qu'un travailleur est libre | le travailleur ne lit que ses entrées (empreintes du magasin), écrit ses sorties dans un dossier de dépôt, rend leurs empreintes ; `cook-plan` vérifie et range |
@@ -160,7 +160,7 @@ est celle de 017 (partie 011 de 017, §3.23).
 
 - **Programme de cuisson** : l'index tient en mémoire (environ 160 octets par asset plus les chaînes
   partagées : 10⁶ assets ≈ 200 Mio, à mesurer par `bench/index-assets`) ; il est borné par
-  `registry.memory_max_bytes` (règle : un huitième de `memory.allowed_bytes`, `core.md`) ; au-delà, les
+  `registry.memory_max_bytes` (règle : un huitième de `memory.allowed_bytes`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) ; au-delà, les
   étiquettes rares sont relues du disque à la demande, et c'est dit (`registry.memory_spilled`).
 - **Travailleurs** : chacun a un plafond `cook.workers.memory_max_bytes` (règle : mémoire permise ÷
   nombre de travailleurs, au moins 2 Gio) ; une action déclare sa mémoire prévue (taille des entrées ×
@@ -183,11 +183,11 @@ est celle de 017 (partie 011 de 017, §3.23).
 | D1 | oui | Aucun ramasse-miettes : la cuisson n'est pas un graphe d'objets d'éditeur chargés puis collectés (`AST-F1`) ; chaque action reçoit ses entrées par empreinte, rend ses sorties, et son travailleur libère tout à la fin. La poignée d'asset (`AssetHandle`, de `t3dd_ecs`, réexportée) est générationnelle, sans `Rc` ni `Arc`. | essai `worker_holds_nothing_between_actions` ; revue : aucun `Rc`/`Arc` dans `t3dd_asset` |
 | D2 | oui | Index, surveillance et planification dans un programme à part ; actions sur N travailleurs ; aucune étape d'import sur un fil de l'éditeur (`AST-F10`, `AST-F20`). | `bench/import-isole` (images de l'éditeur pendant l'import) ; essai `editor_runs_no_import_step` |
 | D3 | non | Sans objet : ce système vit hors des images ; le rechargement passe par la permutation de 017. | — |
-| D4 | oui | Hôte de développement : `cook_link` sans allocation par événement ; vue de l'index : capacité réservée, doublée hors image. Le programme de cuisson est un outil : ses allocations sont bornées en octets, mesurées, jamais dans une image. | essai `cook_link_allocates_nothing` (allocateur qui compte, `core.md`) |
+| D4 | oui | Hôte de développement : `cook_link` sans allocation par événement ; vue de l'index : capacité réservée, doublée hors image. Le programme de cuisson est un outil : ses allocations sont bornées en octets, mesurées, jamais dans une image. | essai `cook_link_allocates_nothing` (allocateur qui compte, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) |
 | D5 | oui | Aucune réflexion lourde au runtime : le cuit se lit en place (`zerocopy`, `rkyv` validé) ; les réglages des recettes passent par la réflexion à la compilation (`t3dd_reflect`). | revue ; `bench/cuisson-formats` |
 | D6 | oui | Chaque paquet liste ses pipelines (F-14), donnés par la cuisson des matières et des shaders (`t3dd_shader_build` appelé comme action). | C-3 lu par `bench/chargement-niveau` (017) sur un niveau cuit ici |
 | D7 | non | Sans objet : ce système ne dessine pas (les vignettes 3D passent par le rendu existant). | — |
-| D8 | non | Sans objet : l'aperçu sur la carte passe par le graphe et les files de `gpu.md` ; aucune barrière écrite ici. | — |
+| D8 | non | Sans objet : l'aperçu sur la carte passe par le graphe et les files de `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` ; aucune barrière écrite ici. | — |
 | D9 | non | Sans objet : aucune étape d'import n'est un script ; les étapes de recette sont du Rust (partie 014). | — |
 | D10 | oui | Cuisson adressée par contenu, coupure précoce, durabilité, cuisson à vide en temps quasi constant, rechargement à chaud orchestré, aperçu de texture en millisecondes. | `bench/cuisson-vide`, `bench/cuisson-coupure-precoce`, `bench/cook-incremental`, `bench/rechargement` (017) |
 | D11 | oui | Un importeur ou un encodeur qui plante n'emporte que son processus (`AST-F22`) ; le travail est rendu en échec nommé, l'éditeur continue. | essai `translator_crash_leaves_editor_running` ; `bench/import-isole` (panne simulée) |
@@ -213,7 +213,7 @@ Défauts locaux relevés par la spec :
 | `AST-F10`, `AST-F20` import sur le fil de jeu | importeurs hors processus, aucune étape sur un fil de l'éditeur | `bench/import-isole` |
 | `AST-F11` copie optimisée des sources pour l'éditeur | aucune (DEC-329) : le format source se lit sans conversion | revue |
 | `AST-F12` configuration du cache dispersée | réglages déclarés une fois (`t3dd_settings`), valeur effective et origine lues par `setting.get` (EX-45) | C-9 |
-| `AST-F13` événements sans abonnement hors processus | sujets d'événements de `commandes.md` (`asset.changed`, `cook.*`, `watch.*`) | parité des commandes (C-8) |
+| `AST-F13` événements sans abonnement hors processus | sujets d'événements de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (`asset.changed`, `cook.*`, `watch.*`) | parité des commandes (C-8) |
 | `AST-F14` sortie décrite par chaque type | un contrat commun par type (partie 013 §3.38) ; rapport de cuisson par asset (EX-23) | essai `cook_report_lists_inline_streamed_optional` |
 | `AST-F15`, `AST-F19` surveillance macOS sans pertes traitées | événements spéciaux jamais filtrés ; relecture bornée ; racine surveillée (partie 011 §3.14) | `bench/surveillance-pertes` ; essai `rescan_flag_triggers_bounded_rescan` |
 | `AST-F16` hachage complet des sources | date et taille, règle de la même seconde, empreinte seulement en cas de doute (DEC-295, DEC-332) | `bench/date-taille-meme-seconde` |
@@ -390,7 +390,7 @@ Aucune dépendance de ce design n'est sous GPL, LGPL, MPL ou CDLA. `symphonia` (
 
 
 **Comment le C et le C++ se construisent** : par `cc` dans le script de build de la crate-frontière,
-depuis une source épinglée par commit et gardée dans la crate (comme `mimalloc` le fait déjà pour le
+depuis une source épinglée par commit, hors du dépôt (choix du mainteneur, 2026-12-21 : aucun fichier C ou C++ n'entre dans le dépôt, le contrôle de conformité les refuse sans exception ; `mimalloc` le fait déjà ainsi pour le
 socle, `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/006-workspace-lot-outillage-precisions.md`, §15.27). Le design de 017
 écrit au contraire « aucun script de build ne compile de C » pour sa bibliothèque zstd : les deux
 lectures se contredisaient ; **DEC-344 tranche** : C et C++ compilés par `cc` dans leur crate-frontière, comme `mimalloc`.

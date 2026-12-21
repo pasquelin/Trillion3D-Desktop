@@ -33,10 +33,13 @@ mod bench_run;
 mod build_settings;
 mod build_time;
 mod cargo_configuration;
+mod changed_crates;
 mod commands;
 mod crate_graph;
 mod crate_skeleton;
 mod document;
+#[cfg(test)]
+mod engine_sets;
 mod error;
 mod features;
 mod hardcoded;

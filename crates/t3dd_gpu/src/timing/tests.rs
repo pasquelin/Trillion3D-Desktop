@@ -1,4 +1,4 @@
-//! The test of time on the reference backend (`docs/design/gpu.md` §14, line `gpu-L7`): its
+//! The test of time on the reference backend (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/042-gpu-suite-metal-pont-l1-frontiere-metal.md` §14, line `gpu-L7`): its
 //! invented clock calibrated, the ranges of a tape timed on the monotonic clock of the engine,
 //! nested ranges kept by `gpu.timing.scopes` and never recorded when dropped, each range
 //! carrying the image of the conductor its submission noted, a batch not ended never read, the

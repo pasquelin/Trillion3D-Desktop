@@ -1,5 +1,5 @@
 //! The residency set of a device and the service point that alone changes it
-//! (`docs/design/gpu.md` §3.7, §3.8, §3.12; P27, P29, P82 of the audit; the mark P175 of the
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/003-gpu-table-des-chemins-dec-142-dec-14.md` §3.7, §3.8, §3.12; P27, P29, P82 of the audit; the mark P175 of the
 //! `unsafe` of structure).
 //!
 //! **One** residency set per device holds the heaps and the resources of their own allocation;
@@ -131,7 +131,7 @@ pub(crate) struct ServiceHome {
     /// The oldest end the service point found not reached, put back for its next call.
     waiting: ArrayQueue<SurfaceEnd>,
     /// The inscriptions of the textures of layers their surfaces retired while the device lives
-    /// (`010-carte-graphique/amendements/016-la-forme-de-la-surface-et-le-contrat-que-sa-realisation.md` line 16 (b)): each is given back by the service point
+    /// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 16 (b)): each is given back by the service point
     /// once the epoch of its retirement is reached. Pushed by a surface on the path `compose`,
     /// off the steady state (a push may allocate a segment); popped by the service point, without
     /// an allocation.
@@ -204,7 +204,7 @@ impl ServiceHome {
         }
     }
 
-    /// An inscription of a texture of a layer its surface retired (`docs/design/gpu.md` amendment
+    /// An inscription of a texture of a layer its surface retired (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` amendment
     /// 16 line 16 (b)), on the thread of the surface, never waiting: the device open, the service
     /// point gives it back once the epoch of its retirement is reached; the device destroyed,
     /// nothing is left to give back (the table went with the device, or keeps its objects).

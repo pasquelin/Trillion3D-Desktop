@@ -1,4 +1,4 @@
-//! A system without a scheduler (docs/design/ecs.md §3.9): `World::run_system_alone` plays
+//! A system without a scheduler (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md §3.9): `World::run_system_alone` plays
 //! its plan then its run over every block, one after the other, on the calling thread, in a
 //! step of one node; `World::write_queued_now` then applies the three nodes of application in
 //! series. The result is the same as in the graph (invariance, §3.8). `TestWorld` makes a world
@@ -320,7 +320,7 @@ impl TestWorld {
         rebuilt.map(|()| report)
     }
 
-    /// Sets the mode of authority of the world as a host does (docs/design/ecs.md amendment 25
+    /// Sets the mode of authority of the world as a host does (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md amendment 25
     /// point 32 (b)): the nodes of the systems kept, bound to the world, are let go first, the
     /// mode set (`World::set_authority_check`, refused while a graph is bound), then every
     /// system kept built again for it, or, refused, for the mode the world keeps. The mode the
@@ -417,7 +417,7 @@ mod tests {
     }
 
     /// A mode refused while a graph is bound elsewhere leaves the systems kept running in the
-    /// mode the world keeps, the refusal said (docs/design/ecs.md amendment 25 point 34 (f)).
+    /// mode the world keeps, the refusal said (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md amendment 25 point 34 (f)).
     #[test]
     fn a_mode_refused_leaves_the_systems_kept_running() -> Result<(), EcsError> {
         let mut world = TestWorld::new(&[], &[], &EcsRules::with_rules(small_test_facts()))?;

@@ -1,4 +1,4 @@
-//! The propagation of the placement (docs/design/ecs.md §3.12, amendment 27 points 1, 3 and
+//! The propagation of the placement (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md §3.12, amendment 27 points 1, 3 and
 //! 4): the system `spatial.propagate`, of the phase `react`, `predicted` and `derived`, which
 //! deduces `GlobalPlacement` from `Placement` and the hierarchy, only where something changed.
 //!
@@ -11,7 +11,7 @@
 //!   series otherwise, and in series until the costs are known. The plan stops marking as soon
 //!   as the nodes marked pass what the series can win; else it counts the union of their
 //!   subtrees exactly (amendment 29 point 5), and the form is chosen on that count.
-//! - **The inputs of a row** (docs/design/ecs.md amendment 29 point 1 (f)): its rows of
+//! - **The inputs of a row** (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 29 point 1 (f)): its rows of
 //!   `Placement`, of `ParentLink` and of `HierarchyDepth`, and the global placement of its
 //!   parent. `HierarchyLinks` is not one: its siblings change without moving it. A node without
 //!   `Placement` has the neutral placement (`Placement::default()`), by the same composition
@@ -33,7 +33,7 @@
 //!   deeper depths. A system compiled in one pass gives one block that does every depth:
 //!   exact, not parallel between depths, and the choice counts it on one worker.
 //! - **The places of the rows**: a slot of the table holds the archetype and the row of its
-//!   node, which the keeper follows at each move (docs/design/ecs.md amendment 27 point 12):
+//!   node, which the keeper follows at each move (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 12):
 //!   the series reads the rows there, never in the table of the entities.
 //! - **The jump** (amendment 31 point 43): a row whose bit of the jump says it jumped has its
 //!   global placement marked even when its value does not change, so that the publication sees
@@ -121,7 +121,7 @@ fn form_past(dirty: u32, limit: f64) -> PropagationForm {
 
 /// The costs as the form by depths pays them when the system is compiled in `compiled`
 /// passes: in one pass, the form is one task, on one worker and without a wake
-/// (docs/design/ecs.md amendment 27 point 20 (c)).
+/// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 20 (c)).
 fn as_compiled(costs: PropagationCosts, compiled: u32) -> PropagationCosts {
     if compiled > 1 {
         costs
@@ -189,7 +189,7 @@ pub(crate) struct StepWork {
     /// The dirty nodes, by their bit in the table: the room made by the keeper.
     pub(crate) dirty: DirtyNodes,
     /// The version of the last decision whose blocks all finished: what a run compares with;
-    /// none before the first (docs/design/ecs.md amendment 27 point 20 (b)).
+    /// none before the first (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 20 (b)).
     since: Option<u64>,
     /// The version of the last decision, until it is known to have finished.
     pending: Option<u64>,
@@ -197,7 +197,7 @@ pub(crate) struct StepWork {
     planned: u32,
     /// The plans of the last decision, of the passes that have work: one per pass.
     plans: u32,
-    /// The passes of the last decision that have work (docs/design/ecs.md amendment 29 point
+    /// The passes of the last decision that have work (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 29 point
     /// 12): the first, and every pass by depths of a system compiled in passes; a pass past
     /// them plans nothing and is not waited for.
     working: u32,
@@ -246,7 +246,7 @@ pub(crate) struct StepWork {
 }
 
 /// An archetype of nodes of trees, with what the plan read of it once, when it first saw it
-/// (docs/design/ecs.md amendment 29 point 4): whether it holds `Placement` (a node without one
+/// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 29 point 4): whether it holds `Placement` (a node without one
 /// has the neutral placement) and `ParentLink` (a root has none).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct NodeArchetype {
@@ -324,7 +324,7 @@ impl StepWork {
     }
 }
 
-/// The set of the dirty nodes, a bit each, on two levels (docs/design/ecs.md amendment 31
+/// The set of the dirty nodes, a bit each, on two levels (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31
 /// point 5): a word of bits per 64 nodes, and a bit per word that holds one. Its walk and its
 /// clear read only the words set, found by the second level, whatever the size of the forest;
 /// of the second level, only the words between the first and the last it set, 1 / 4096 of the
@@ -550,7 +550,7 @@ type HeldGlobal<'a> = Held<(ChunkExclusive<'a, GlobalPlacement>, bool)>;
 
 /// The chunks a task in series keeps for one depth: since a chunk holds the rows of one depth,
 /// a walk that goes down and up its trees borrows again only when it really changes chunk
-/// (docs/design/ecs.md amendment 27 point 20 (e)). The chunk of `Placement` is none for an
+/// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 20 (e)). The chunk of `Placement` is none for an
 /// archetype without it.
 #[derive(Default)]
 pub(crate) struct DepthHeld<'a> {
@@ -590,7 +590,7 @@ fn recycle<'a, 'b>(mut list: Vec<DepthHeld<'a>>) -> Vec<DepthHeld<'b>> {
 /// Plans the pass `pass` of a system compiled in `compiled` passes, at `version`: the first
 /// takes the decision of the step (the archetypes matched, the chunks of entities alone, the
 /// form of the trees and their dirty nodes) and moves the comparison on; every pass gives the
-/// blocks of its own work by that decision (docs/design/ecs.md amendment 27 point 20 (d)).
+/// blocks of its own work by that decision (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 20 (d)).
 /// Returns the blocks of the pass: in the first, one per chunk of entities alone, then those of
 /// the trees. What says the decision taken and the pass planned is written last, once the plan
 /// succeeded: a plan that fails leaves nothing to move the comparison on (amendment 29
@@ -608,7 +608,7 @@ fn plan_pass(
     } else {
         step.lone_blocks = 0;
         // Only on the decision of this step: a first pass that failed, or did not run, leaves
-        // nothing to plan by (docs/design/ecs.md amendment 31 point 12).
+        // nothing to plan by (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 12).
         if step.decided != Some(run.cells.run_versions.step_start()) || pass >= step.working {
             step.work = PassWork::Nothing;
             return Ok(0);
@@ -636,7 +636,7 @@ fn plan_pass(
     Ok(blocks)
 }
 
-/// Whether the keeper has writes of the world left (docs/design/ecs.md amendment 29 point
+/// Whether the keeper has writes of the world left (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 29 point
 /// 6 (c)): the trees wait for them.
 fn writes_waiting(table: &HierarchyTable) -> bool {
     table.postponed.load(Ordering::Acquire) > 0
@@ -860,7 +860,7 @@ fn plan_alone(
 }
 
 /// Marks the dirty nodes: each node whose row of `Placement`, of `ParentLink` or of
-/// `HierarchyDepth` changed since the last run (docs/design/ecs.md amendment 29 point 1 (f)), a
+/// `HierarchyDepth` changed since the last run (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 29 point 1 (f)), a
 /// column read only in an archetype that holds it; every root at the first run. Returns the
 /// nodes to compute in series (amendment 29 point 5): the nodes marked, a lower bound, as soon
 /// as they pass `limit`, the marking stopped there; without a finite `limit` (no costs given),
@@ -906,7 +906,7 @@ fn mark_dirty(
         let column_moved =
             |store: &StoreGuard<'_>| store.column_version(id).map(|version| version > compare);
         // Only the columns whose version passed the comparison can have a chunk or a row that
-        // did: the others are not borrowed, chunk by chunk (docs/design/ecs.md amendment 31
+        // did: the others are not borrowed, chunk by chunk (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31
         // point 6).
         let placed_moved = archetype.placed && column_moved(placement)?;
         let linked_moved = archetype.linked && column_moved(&parents)?;
@@ -995,7 +995,7 @@ fn meta_if<'g>(
     column.map(|column| column.meta(block)).transpose()
 }
 
-/// Whether one of the inputs of the row `row` changed after `compare` (docs/design/ecs.md
+/// Whether one of the inputs of the row `row` changed after `compare` (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md
 /// amendment 29 point 1 (f)): its depth, its placement, its link to its parent, by the marks of
 /// its chunk of each; a column is none in an archetype that does not hold it. The one rule of
 /// the marking and of the form by depths.
@@ -1186,7 +1186,7 @@ fn compose(parent: Option<&ParentFrame>, local: &Placement) -> GlobalPlacement {
 
 /// Writes `global` in `slot`, the row `row` of its chunk, when its bits differ; the row marked
 /// in `marks` at `version` when it wrote or when the row `jumped`, its value unchanged
-/// (docs/design/ecs.md amendment 31 point 43). What it did.
+/// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 43). What it did.
 fn write_changed(
     slot: &mut GlobalPlacement,
     marks: &mut ChunkMarks,
@@ -1227,7 +1227,7 @@ fn row_jumped(meta: &ChunkMeta, row: usize) -> bool {
 }
 
 /// Where the row of the node of `node` is: the place its slot holds, which the keeper follows at
-/// every move (docs/design/ecs.md amendment 27 point 12): no check at the read, but in a debug
+/// every move (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 12): no check at the read, but in a debug
 /// build.
 fn place_of(
     trees: &TreeStores<'_>,
@@ -1284,7 +1284,7 @@ fn by_dirty_subtrees(task: TreeTask<'_, '_>, ran: &mut Ran) -> Result<(), EcsErr
 /// slot just before it when it is the first child, widened then, once, for all its children.
 /// The parent of the root of a subtree is read by the table, unless the frame of its depth is
 /// its own already: each frame says whose it is, so that a parent that does not move is read
-/// once in the step, whatever the order of the dirty roots under it (docs/design/ecs.md
+/// once in the step, whatever the order of the dirty roots under it (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md
 /// amendment 31 point 13 (d)).
 fn walk_dirty_subtrees<'s>(
     task: TreeTask<'s, '_>,
@@ -1670,7 +1670,7 @@ impl SystemNeed for Propagation<'_> {
     fn build(need: &mut NeedBuild<'_>) -> Result<Self::State, EcsError> {
         let keys = SpatialKeys::of(need.types()).ok_or(EcsError::UnknownType)?;
         // The table read at each plan by its key, never looked for by its type
-        // (docs/design/ecs.md amendment 31 point 14 (e)).
+        // (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 14 (e)).
         let table = need
             .types()
             .resources()
@@ -1736,7 +1736,7 @@ impl PropagationState {
     /// The state of the types of `world`, for the pass `pass` of a system compiled in
     /// `passes`: built as the graph builds the node of that pass, through the setup the
     /// template gives it (`SystemSetup::with_pass`, `SystemSetup::with_passes`), so that the
-    /// state holds the count the build read (docs/design/ecs.md amendment 46 point 1).
+    /// state holds the count the build read (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 46 point 1).
     #[cfg(test)]
     pub(crate) fn for_pass(
         world: &crate::entity::world::World,
@@ -1781,7 +1781,7 @@ impl Propagation<'_> {
     /// The blocks of this task, by the decision of the plan, over the table `table`: what it
     /// did added to the counters of the table once, and the version of `GlobalPlacement` raised
     /// when it wrote, even when it fails; its blocks count as finished only when it did not
-    /// (docs/design/ecs.md amendment 29 point 6 (b)).
+    /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 29 point 6 (b)).
     ///
     /// # Errors
     ///
@@ -1817,7 +1817,7 @@ impl Propagation<'_> {
 /// The propagation of the placement: `GlobalPlacement` deduced from `Placement` and the
 /// hierarchy, for what changed since the last run; compiled in the passes of
 /// `ecs.spatial.depth_passes`, pass d doing the depth d of the form by depths, the last one the
-/// deeper depths (docs/design/ecs.md amendment 27 points 1 (b) and 2).
+/// deeper depths (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 points 1 (b) and 2).
 #[crate::system(
     module = "spatial",
     phase = "react",

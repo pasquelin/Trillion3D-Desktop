@@ -1,4 +1,4 @@
-//! The port of end of the conductor's lots (`docs/design/frame.md` §3.5, §3.7, §6): a
+//! The port of end of the conductor's lots (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.5, §3.7, §6): a
 //! lock-free queue of fixed capacity, the flag « wake me » of each lot, and one slot of hook
 //! per kind of lot, called on the worker before the lot is deposited.
 
@@ -10,6 +10,11 @@ use t3dd_tasks::{CompletionPort, RunInput, RunOutcome, RunReport};
 
 use super::lot::{ImageInput, TrackLot};
 use super::waiter::WakeHandle;
+
+/// Fixed (format): the resource whose reload reserves the port of end anew for a new
+/// `frame.tracks.limit`, as its declaration names it.
+pub(crate) const COMPLETION_PORT: t3dd_settings::ReloadTarget =
+    t3dd_settings::ReloadTarget::Resource("completion_port");
 
 /// The kinds of lots the conductor launches.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -51,9 +56,22 @@ impl core::fmt::Debug for LotKinds {
 }
 
 /// The hook of end of a run: called by the port on the worker that ends the run, before the
-/// input is deposited, when the run did not end `Done` (`frame.md` §3.7). The step lot's
+/// input is deposited, when the run did not end `Done` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.7). The step lot's
 /// closes a step its world is still in (`World::abandon_step`); written by frame-L3.
 pub type RunEndHook = fn(input: &mut dyn RunInput, outcome: &RunOutcome);
+
+/// A port of end replaced by another, kept until its lots in flight came back.
+pub(crate) struct RetiredPort {
+    /// The port replaced.
+    pub(crate) port: std::sync::Arc<FrameCompletionPort>,
+    /// Its registration in the scheduler.
+    pub(crate) id: t3dd_tasks::PortId,
+    /// Its lots still in flight.
+    pub(crate) flight: usize,
+    /// Unregistered, its lots all back: it waits for the next lot of service of the main track,
+    /// whose node S6 drops it, never the thread of the conductor.
+    pub(crate) released: bool,
+}
 
 /// A lot that came back: its input, its report, how it ended.
 pub(crate) struct Returned {
@@ -95,12 +113,18 @@ impl FrameCompletionPort {
         before: &FrameCompletionPort,
     ) -> Self {
         let port = Self::new(capacity, wake);
-        for (slot, hook) in port.hooks.iter().zip(&before.hooks) {
+        port.take_hooks_of(before);
+        port
+    }
+
+    /// Places here each hook placed in `before`, the port this one takes the place of: a port
+    /// made off the conductor's thread takes them as it takes that place. No allocation.
+    pub(crate) fn take_hooks_of(&self, before: &FrameCompletionPort) {
+        for (slot, hook) in self.hooks.iter().zip(&before.hooks) {
             if let Some(hook) = hook.get() {
                 let _ = slot.set(*hook);
             }
         }
-        port
     }
 
     /// Places the hook of `kind`; once only: `false` when one is already placed.

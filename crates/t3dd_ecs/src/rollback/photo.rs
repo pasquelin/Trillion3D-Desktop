@@ -1,4 +1,4 @@
-//! The photo of the rows of one type `predicted` (docs/design/ecs.md §3.17.2, amendment 75
+//! The photo of the rows of one type `predicted` (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md §3.17.2, amendment 75
 //! point 3): a **shadow**, the value of each row at the last photo, by the index of its entity,
 //! so that it follows a row that moves between archetypes without a copy; and the **segments**,
 //! the old values `(entity, value)` of the rows a step changed, in the order they were taken,

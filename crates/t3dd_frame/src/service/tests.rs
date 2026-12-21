@@ -1,5 +1,5 @@
 //! The service lot of the main track on the test's thread, where the allocations are counted
-//! (`docs/design/frame.md` §6: a service with no module to install allocates nothing).
+//! (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §6: a service with no module to install allocates nothing).
 
 use core::num::NonZeroUsize;
 use std::sync::Arc;
@@ -425,6 +425,37 @@ fn a_whole_trim_leaves_the_memory_of_the_world_to_a_task() -> Outcome {
     // rows, kept above half of its block, is cut in place.
     assert!(freed < -given / 3, "{freed} freed by the task of {given}");
     assert!(tasks.all(|task| task.is_none()), "nothing left to give");
+    Ok(())
+}
+
+/// Fixed (structure): the values of the block a node after S5 gives up in the test of
+/// `ServiceLoad::free_apart`, and of the buffer node S5 gave up before it.
+const APART_ROOM: usize = 4_096;
+
+/// What a node after S5 gives up (the trim of the modules) joins the task node S5 made: the lot
+/// frees nothing, neither of it nor of that task, and the task frees both. An empty room changes
+/// nothing. Fault seen failing: the task of node S5 was replaced, and its buffer freed in the
+/// lot.
+#[test]
+fn what_a_node_after_the_trim_gives_up_joins_the_task() -> Outcome {
+    let mut load = crate::conductor::ServiceLoad::default();
+    load.free_apart(t3dd_ecs::RoomToFree::default());
+    assert!(load.gone.is_none(), "nothing to free");
+    let mut lanes = GoneLanes::default();
+    lanes.add(&mut vec![FrameBuffer::<u64>::new(
+        lanes_account(),
+        APART_ROOM,
+    )]);
+    load.gone = lanes.into_task();
+    let mut room = t3dd_ecs::RoomToFree::default();
+    room.add(Box::new(Vec::<u64>::with_capacity(APART_ROOM)));
+    let handed = allocation_counter::measure(|| load.free_apart(room));
+    let frees = i64::try_from(handed.count_total)? - handed.count_current;
+    assert_eq!(frees, 0, "{handed:?}");
+    let task = load.gone.take().ok_or("the task")?;
+    let both = i64::try_from(2 * APART_ROOM * size_of::<u64>())?;
+    let freed = allocation_counter::measure(|| drop(task)).bytes_current;
+    assert!(freed <= -both, "{freed} bytes freed of {both}");
     Ok(())
 }
 

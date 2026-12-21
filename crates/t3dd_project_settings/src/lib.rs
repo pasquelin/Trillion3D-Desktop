@@ -2,7 +2,7 @@
 //! marks, the proof of presence, the creation, the programs of the toolchain and of git;
 //! linked by the tool and by the editor, never by a game.
 //!
-//! Work package P1. Design: `docs/design/core.md` (§9, amendment 24 point 13, amendment 73).
+//! Work package P1. Design: `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/014-core-surface-de-commande.md` (§9, amendment 24 point 13, amendment 73).
 //!
 //! Six sets of settings, declared by the derivation of `t3dd_settings` with the reflection
 //! every set derives ([`SETTING_SETS`]): a host that is not the tool, the editor, takes them

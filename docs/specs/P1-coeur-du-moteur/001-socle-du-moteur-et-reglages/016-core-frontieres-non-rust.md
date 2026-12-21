@@ -8,14 +8,14 @@ inscrite dans `tools/frontieres-autorisees.txt` avant son dossier, qui ne se fai
 `prep-recharge-code` (P7) ; si le correctif binaire (`subsecond`) gagne, son `unsafe` reste dans la
 dépendance publiée et aucune crate-frontière à nous n'est créée (T-JEU-2). Rien de cela n'entre en P1.
 
-**Remplacé en partie par le amendement [`045-la-pression-des-systemes-d-apple-sans-allocation-le-signal`](amendements/045-la-pression-des-systemes-d-apple-sans-allocation-le-signal.md) (DEC-311)** : ce design demande désormais une
+**Remplacé en partie par le amendement [`045-la-pression-des-systemes-d-apple-sans-allocation-le-signal`](001-core-sommaire-et-validation.md) (DEC-311)** : ce design demande désormais une
 crate-frontière, `t3dd_apple_pressure_signal`, pour la source d'événements de pression mémoire
-des systèmes d'Apple ; son dossier (DEC-083, DEC-086) est au amendement [`045-la-pression-des-systemes-d-apple-sans-allocation-le-signal`](amendements/045-la-pression-des-systemes-d-apple-sans-allocation-le-signal.md). La phrase qui suit
+des systèmes d'Apple ; son dossier (DEC-083, DEC-086) est au amendement [`045-la-pression-des-systemes-d-apple-sans-allocation-le-signal`](001-core-sommaire-et-validation.md). La phrase qui suit
 vaut pour tout le reste.
 
-**Remplacé en partie par le amendement [`051-l-arret-sur-un-signal-du-systeme`](amendements/051-l-arret-sur-un-signal-du-systeme.md)** : ce design demande aussi une crate-frontière,
+**Remplacé en partie par le amendement [`051-l-arret-sur-un-signal-du-systeme`](001-core-sommaire-et-validation.md)** : ce design demande aussi une crate-frontière,
 `t3dd_unix_signal_disposition`, qui lit la disposition d'un signal sous les systèmes de la famille
-Unix (`sigaction` sans action neuve) ; son dossier (DEC-083, DEC-086) est au amendement [`051-l-arret-sur-un-signal-du-systeme`](amendements/051-l-arret-sur-un-signal-du-systeme.md),
+Unix (`sigaction` sans action neuve) ; son dossier (DEC-083, DEC-086) est au amendement [`051-l-arret-sur-un-signal-du-systeme`](001-core-sommaire-et-validation.md),
 point 12. La phrase qui suit vaut pour tout le reste.
 
 **Aucune crate-frontière demandée par ce design.** La mesure en a fait naître une
@@ -45,7 +45,7 @@ crate-frontière des appels de Windows y ajoutera ces lectures, après sa propre
 |-------|--------|-----------------|---------|
 | `stats_alloc` 0.1.10 (MIT, 2022) | https://crates.io/crates/stats_alloc ; source lue | compte allocations, libérations, réallocations et octets, sur tous les threads ; constructeur `const` seulement autour de l'allocateur du système en stable | convient ; **écartée par Q-E1** : exacte comme `cap` (`prep-memoire` E), mais n'enveloppe pas mimalloc |
 | `cap` 0.1.2 (MIT OR Apache-2.0, 2023) | https://crates.io/crates/cap ; source lue | enveloppe n'importe quel allocateur global, constructeur `const` ; avec `stats`, compte les octets alloués au total (donc toute allocation non vide) | **retenue par Q-E1** : exacte sur un travail connu (allocations et réallocations, trois relevés sur trois), enveloppe mimalloc 3 ; elle compte tout le processus, donc pas un thread seul quand d'autres allouent, comme attendu |
-| `allocation-counter` 0.8.1 (MIT/Apache-2.0) | https://docs.rs/crate/allocation-counter/latest ; source lue | compte **par thread et par portée** (`measure(|| …)`, `opt_out`) ; déclare lui-même l'allocateur global du programme (autour de l'allocateur du système) | **convient pour compter par thread** : dans un binaire de test à lui seul, où l'ordonnanceur enveloppe chaque tâche de la frame dans une portée (les threads hors de la frame, comme le point d'entrée de `commandes.md`, ne sont pas comptés). Essai du 2026-11-17, `unsafe_code = "forbid"` : une allocation comptée, mille d'un autre thread ignorées ; licences contrôlées : ok. **Retenue par Q-E2** : exacte aussi quand 7 autres threads allouent sans pause (`prep-memoire` E, trois relevés sur trois) ; coût, sans seuil : 1,1 à 1,5 fois l'allocateur du système sur un thread, dans le bruit à 8 threads sauf à 16 octets (1,45 fois) |
+| `allocation-counter` 0.8.1 (MIT/Apache-2.0) | https://docs.rs/crate/allocation-counter/latest ; source lue | compte **par thread et par portée** (`measure(|| …)`, `opt_out`) ; déclare lui-même l'allocateur global du programme (autour de l'allocateur du système) | **convient pour compter par thread** : dans un binaire de test à lui seul, où l'ordonnanceur enveloppe chaque tâche de la frame dans une portée (les threads hors de la frame, comme le point d'entrée de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`, ne sont pas comptés). Essai du 2026-11-17, `unsafe_code = "forbid"` : une allocation comptée, mille d'un autre thread ignorées ; licences contrôlées : ok. **Retenue par Q-E2** : exacte aussi quand 7 autres threads allouent sans pause (`prep-memoire` E, trois relevés sur trois) ; coût, sans seuil : 1,1 à 1,5 fois l'allocateur du système sur un thread, dans le bruit à 8 threads sauf à 16 octets (1,45 fois) |
 | `assert_no_alloc` 1.1.2 | https://crates.io/crates/assert_no_alloc | interdit l'allocation dans une portée, par thread | licence BSD-1-Clause absente de la liste blanche ; par thread |
 | `tracking-allocator` 0.4.0 | https://crates.io/crates/tracking-allocator | groupes d'allocation | MPL-2.0, refusée |
 | `dhat` 0.3.3 | https://crates.io/crates/dhat | profilage du tas, mode test | lourd ; outil de diagnostic, pas de garde |

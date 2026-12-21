@@ -90,9 +90,9 @@ Aucune de ces questions n'est tranchée par une décision (DEC-185, 186, 187, 29
 
 | Design | À prévoir `[inférence]` |
 |--------|-------------------------|
-| `audio.md` | classes de coût de voix (complète, légère, virtuelle) ; descripteurs de sonie par échantillon au cook (1 à 4 Kio par seconde) ; limiteur à anticipation sur le bus final avec retard déclaré ; rééchantillonneur sinc par catégorie ; Doppler par ligne à retard variable avec retard interpolé |
-| `ordonnanceur.md` | fils auxiliaires temps réel de l'audio : groupe de travail Apple, dossier d'`unsafe` (DEC-083) ; sinon aucun fil de ce type |
-| `physique.md` (027) | matériau acoustique lié au matériau physique ; requêtes de rayons groupés en rafales pour l'audio |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/010-audio-sommaire-et-validation.md` | classes de coût de voix (complète, légère, virtuelle) ; descripteurs de sonie par échantillon au cook (1 à 4 Kio par seconde) ; limiteur à anticipation sur le bus final avec retard déclaré ; rééchantillonneur sinc par catégorie ; Doppler par ligne à retard variable avec retard interpolé |
+| `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` | fils auxiliaires temps réel de l'audio : groupe de travail Apple, dossier d'`unsafe` (DEC-083) ; sinon aucun fil de ce type |
+| `docs/specs/P5-physique/027-physique/009-physique-sommaire-et-validation.md` (027) | matériau acoustique lié au matériau physique ; requêtes de rayons groupés en rafales pour l'audio |
 | cuiseur (018, P4) | cuisson de sondes à partir de rayons, jamais de champ de pression simulé ; paramètres par bande ; FDN-compatibles |
-| `reglages.md` | curseurs de réalisme par catégorie, qualité du rééchantillonneur, anticipation du limiteur, cible de sonie par plateforme |
+| `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` | curseurs de réalisme par catégorie, qualité du rééchantillonneur, anticipation du limiteur, cible de sonie par plateforme |
 | carte `03-techniques-de-pointe/03-physique.md` | T-AUD-8 à amender (FDN à coefficients, non filtres fixes) ; T-AUD-5 : noter Opus 1.6 ; T-AUD-6 : noter MagLS ; sur demande seulement |

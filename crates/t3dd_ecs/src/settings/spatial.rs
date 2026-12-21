@@ -1,4 +1,4 @@
-//! The settings of the placement and the hierarchy (`ecs.spatial.*`, docs/design/ecs.md §9,
+//! The settings of the placement and the hierarchy (`ecs.spatial.*`, docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md §9,
 //! §3.12): declared once here, with their reader, by the lot ecs-L7.
 //!
 //! - `ecs.spatial.level_pass_margin`: the multiple of the two costs calibrated at start on
@@ -11,7 +11,7 @@
 //! - `ecs.spatial.calibration_nodes`, `calibration_children`, `calibration_rounds`,
 //!   `calibration_tick_reads`, `calibration_min_ticks`: the shape of the tree the calibration
 //!   times at start, the rounds it times each form in, the gaps of the clock it reads its tick
-//!   in, and the ticks of the clock each round covers (docs/design/ecs.md amendment 27 point 9,
+//!   in, and the ticks of the clock each round covers (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 9,
 //!   amendment 31 points 10 and 13).
 //! - `ecs.spatial.spare_pages`: the emptied pages of the table of the hierarchy a trim keeps.
 //! - `ecs.spatial.page_merge_fill`: the fill under which a page of the table gives its slots

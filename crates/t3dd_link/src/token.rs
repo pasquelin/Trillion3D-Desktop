@@ -1,4 +1,4 @@
-//! The token of a session (docs/design/commandes.md §3.9.1): 32 random bytes of the system,
+//! The token of a session (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md §3.9.1): 32 random bytes of the system,
 //! drawn when the endpoint opens, written in a file of the private folder that only the user
 //! reads, always asked of a connection, compared in constant time. It is never written in the
 //! journal nor in a message of error: its `Debug` says nothing of it.

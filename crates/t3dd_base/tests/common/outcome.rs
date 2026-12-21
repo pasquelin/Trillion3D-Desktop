@@ -1,5 +1,5 @@
 //! How a test of a program without the standard harness ended, written once
-//! (`011-affichage-a-l-ecran-et-latence/amendements/032-le-harnais-d-un-essai-en-fenetre-ne-lit-plus-les-arguments.md`, `005-ordonnanceur-de-taches/amendements/077-les-fenetres-sans-allocation-seules-dans-leur-programme.md`):
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`):
 //! included by path by the runner of those programs (`main_thread_runner.rs`, beside it) and by the
 //! aids of the tests of `t3dd_platform` (`src/test_support.rs`, its module `outcome`), never a
 //! module of a crate's own aids, so that a program built without them (the programs of the bridge

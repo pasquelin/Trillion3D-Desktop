@@ -1,4 +1,4 @@
-//! The editor of the engine (docs/design/editeur.md): a real window laid out as the editor of the
+//! The editor of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md): a real window laid out as the editor of the
 //! style, its panels, its windows of the system, its settings, its commands and its session, and a
 //! view of a scene of the engine's ECS in 3D, composed on the processor until the engine renders
 //! one (§3.10) and presented through the engine's bridge to Metal (`t3dd_metal_bridge`). Its
@@ -176,7 +176,7 @@ use std::ffi::OsString;
 use std::process::ExitCode;
 
 /// What the editor is opened with: the arguments of its command line, read with the settings of
-/// the editor (`editor.*`), of which the command line is one source (docs/design/editeur.md §9).
+/// the editor (`editor.*`), of which the command line is one source (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/011-editeur-surface-de-commande.md §9).
 #[derive(Debug, Clone, Default)]
 pub struct EditorOptions {
     /// The arguments, the name of the program left out.
@@ -199,7 +199,7 @@ pub fn run_windowed(options: EditorOptions) -> ExitCode {
 }
 
 /// Elsewhere than on macOS the editor has no display yet (its presentation goes through the bridge
-/// to Metal, docs/design/editeur.md §3.16): it says so, and stops.
+/// to Metal, docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.16): it says so, and stops.
 #[cfg(not(target_os = "macos"))]
 pub fn run_windowed(options: EditorOptions) -> ExitCode {
     let EditorOptions { arguments: _ } = options;

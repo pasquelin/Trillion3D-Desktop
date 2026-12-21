@@ -1,4 +1,4 @@
-//! The tests of the lot ecs-L7c of `docs/design/ecs.md` (amendments 27, 29 and 31): the
+//! The tests of the lot ecs-L7c of `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md` (amendments 27, 29 and 31): the
 //! placement in every world; `Placement` switched off at birth, with its companion; the link
 //! to a parent recorded at each replacement, which moves the subtree; the jump read as the
 //! declaration says; the setting of the passes taken at a reload; the rules of `ecs.spatial.*`
@@ -82,7 +82,7 @@ fn world_of(components: &[&'static ComponentSet]) -> Result<TestWorld, EcsError>
 
 /// A registry of no module freezes the types of the placement, and every world made of them
 /// keeps its hierarchy: a parent given, the table follows, the propagation computes the place
-/// of each node (docs/design/ecs.md amendment 27 point 6).
+/// of each node (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 6).
 #[test]
 fn every_world_keeps_its_hierarchy() -> Outcome {
     let types = TypeRegistry::new().freeze()?;
@@ -102,7 +102,7 @@ fn every_world_keeps_its_hierarchy() -> Outcome {
 }
 
 /// An entity born with its placement alone receives its global placement in the same move
-/// (docs/design/ecs.md amendment 27 point 15).
+/// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 15).
 #[test]
 fn a_placed_birth_gets_its_global_placement() -> Outcome {
     let mut world = world_of(&[])?;
@@ -116,7 +116,7 @@ fn a_placed_birth_gets_its_global_placement() -> Outcome {
 
 /// A child born under a parent placed at x = 100 is in its place from its birth: its global
 /// placement is the one of its parent composed with its own, before any propagation; so is the
-/// parent's (docs/design/ecs.md amendment 29 point 4).
+/// parent's (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 29 point 4).
 #[test]
 fn a_child_born_under_a_parent_is_in_its_place_at_once() -> Outcome {
     let mut world = world_of(&[])?;
@@ -155,7 +155,7 @@ impl StructureObserver for Counting {
 
 /// Two trees, a subtree of the first moved under the second by a link replaced at once: one
 /// application, the record `Replace`; the table and the propagation follow, in series and by
-/// depths; `set_parent_now` to another parent is one application too (docs/design/ecs.md
+/// depths; `set_parent_now` to another parent is one application too (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md
 /// amendment 27 points 11 and 20).
 #[test]
 fn parent_replaced_now_moves_the_subtree() -> Outcome {
@@ -218,7 +218,7 @@ fn adopt(
 
 /// A subtree moved under another tree by a link replaced by the deferred writer, applied at the
 /// point of application: the keeper reads `Replace` as an attachment, the propagation follows,
-/// in series and by depths (docs/design/ecs.md amendment 27 point 11).
+/// in series and by depths (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 11).
 #[test]
 fn parent_replaced_by_the_writer_moves_the_subtree() -> Outcome {
     for costs in [series(), by_depths()] {
@@ -262,7 +262,7 @@ fn by_depths() -> t3dd_ecs::spatial::PropagationCosts {
 }
 
 /// The sense of the bit of the jump is the one the declaration of `Placement` says: off at
-/// birth, so that the rows that jumped are the ones switched on (docs/design/ecs.md amendment
+/// birth, so that the rows that jumped are the ones switched on (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment
 /// 31 point 21).
 #[test]
 fn the_jump_reads_as_the_declaration_says() -> Outcome {
@@ -298,7 +298,7 @@ fn leap(mut placed: Query<'_, &mut Placement, With<Leaper>>) -> Result<(), EcsEr
 }
 
 /// A system marks a jump through its row (`TrackedMut::mark_jump`): the world reads it, and the
-/// propagation marks the global placement of the row, its value unchanged (docs/design/ecs.md
+/// propagation marks the global placement of the row, its value unchanged (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md
 /// amendment 27 point 7).
 #[test]
 fn a_system_marks_a_jump() -> Outcome {
@@ -333,7 +333,7 @@ fn spread_at_a_reload(_placed: Query<'_, &Placement>) {}
 
 /// The count of passes is read when the graph is compiled: a setting taken at the next boundary
 /// is refused, said why; `ecs.spatial.depth_passes`, taken at a reload of the graph of the
-/// step, is its key (docs/design/ecs.md amendment 31 point 15).
+/// step, is its key (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 15).
 #[test]
 fn a_passes_setting_takes_effect_at_a_reload() -> Outcome {
     let mut builder = SettingsBuilder::new(&[], HostKind::Tool, HostProfile::Development);
@@ -354,7 +354,7 @@ fn a_passes_setting_takes_effect_at_a_reload() -> Outcome {
 /// Ten trees of ten nodes, two of them moved at their root: 20 dirty nodes of 100, a node four
 /// times cheaper by depths. The margin of `ecs.spatial.level_pass_margin` set in the copies of
 /// the settings, then changed by a version of the settings, changes the form at the next run,
-/// without a call of `World::apply_spatial_rules` (docs/design/ecs.md amendment 27 point 8).
+/// without a call of `World::apply_spatial_rules` (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 8).
 #[test]
 fn spatial_rules_follow_a_settings_version() -> Outcome {
     let mut registry = registry_of_sets(

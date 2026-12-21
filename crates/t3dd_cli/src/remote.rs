@@ -1,5 +1,5 @@
-//! The host the tool is attached to, through the link (docs/design/commandes.md §3.1, §3.12;
-//! commandes.md §3.12.2; commandes.md §3.9.2): connections made on demand and kept idle, one per
+//! The host the tool is attached to, through the link (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/003-commandes-architecture.md §3.1, §3.12;
+//! docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2; docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md §3.9.2): connections made on demand and kept idle, one per
 //! call in flight, so that no lock is held while a call waits for its answer; the catalogue read
 //! once per fingerprint and kept on the disk; the bound of the host compared to the tool's. When
 //! the tool stops, every call in flight is cut ([`RemoteHost::cut`]): none waits for its answer

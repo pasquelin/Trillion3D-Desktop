@@ -1,5 +1,5 @@
 //! The aids of the tests behind the barrier of the debug assertions: everything [`super`] gives
-//! but the bound of a wait, which it holds itself (`001-socle-du-moteur-et-reglages/amendements/067-les-aides-d-essai-du-socle-de-la-facade-et-de-l-hote.md` point 7).
+//! but the bound of a wait, which it holds itself (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 7).
 
 use core::fmt::Debug;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -9,11 +9,11 @@ use crate::mix::xorshift;
 
 /// The outcome of a test, or of a step of one that gives a value: a failure says what went
 /// wrong. Generic for that value alone, `()` by default: an alias makes no code (no
-/// monomorphisation), so it costs nothing to the crates that name it (`001-socle-du-moteur-et-reglages/amendements/067-les-aides-d-essai-du-socle-de-la-facade-et-de-l-hote.md`).
+/// monomorphisation), so it costs nothing to the crates that name it (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
 pub type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// The key `text`; a failure of the test when it is not one. The one writing of a key of the
-/// tests of every crate (`001-socle-du-moteur-et-reglages/amendements/069-les-aides-d-essai-restantes-ecrites-une-fois-nom-de-la-piste.md`).
+/// tests of every crate (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
 pub fn name_key(text: &str) -> crate::NameKey {
     match crate::NameKey::new(text) {
         Ok(key) => key,
@@ -30,7 +30,7 @@ static FOLDERS: AtomicU64 = AtomicU64::new(0);
 const NAME_TRIES: u32 = 64;
 
 /// A folder of a test, its own, removed with what it holds when the test ends, failed or not. The
-/// one writing of the folder of a test of every crate (`001-socle-du-moteur-et-reglages/amendements/067-les-aides-d-essai-du-socle-de-la-facade-et-de-l-hote.md`): what has no
+/// one writing of the folder of a test of every crate (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`): what has no
 /// dependency on the engine (the benches, `tools/conformity`) takes that of `bench-runner`,
 /// `bench_runner::test_support::TestFolder`.
 #[must_use = "the folder is removed when the value goes"]
@@ -151,18 +151,18 @@ impl Draws {
     }
 }
 
-/// The name of the module that owns the nodes and works of a test (`001-socle-du-moteur-et-reglages/amendements/102-le-repertoire-vide-et-le-module-d-un-essai-ecrits-une-fois.md`).
+/// The name of the module that owns the nodes and works of a test (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
 pub const TEST_MODULE: crate::ModuleName = crate::ModuleName("test");
 
 /// The handle of slot `index`, of its first generation: what a test names when it needs a handle
-/// and no table gave it one (`001-socle-du-moteur-et-reglages/amendements/106-une-seule-mesure-des-allocations-des-essais-et-la-poignee.md`).
+/// and no table gave it one (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
 pub const fn handle_at(index: u32) -> crate::RawHandle {
     handle_at_generation(index, 1)
 }
 
 /// The handle of slot `index`, of generation `generation` (1 or more; 0 is read as 1): what a test
-/// names when the generation it writes and reads back must be another than the first (core.md
-/// `001-socle-du-moteur-et-reglages/amendements/106-une-seule-mesure-des-allocations-des-essais-et-la-poignee.md`).
+/// names when the generation it writes and reads back must be another than the first (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md
+/// `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
 pub const fn handle_at_generation(index: u32, generation: u32) -> crate::RawHandle {
     crate::RawHandle::new(
         index,
@@ -171,7 +171,7 @@ pub const fn handle_at_generation(index: u32, generation: u32) -> crate::RawHand
 }
 
 /// The allocations `work` makes on this thread, counted by `allocation-counter`: the one measure of
-/// the allocations of the tests (`001-socle-du-moteur-et-reglages/amendements/106-une-seule-mesure-des-allocations-des-essais-et-la-poignee.md`). A macro, not a function: the crate of the
+/// the allocations of the tests (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`). A macro, not a function: the crate of the
 /// counter replaces the global allocator of every program it is linked into, so this crate never
 /// names it; the expansion names it in the test that measures, whose `[dev-dependencies]` declare
 /// `allocation-counter` (a program of tests that installs its own allocator never links it).
@@ -184,6 +184,33 @@ macro_rules! allocations_of {
     };
 }
 pub use crate::allocations_of;
+
+/// The blocks a measure of the allocations saw freed, whoever allocated them: the `count_total`
+/// allocations it counted, less the `count_current` it still holds (a free is an allocation less
+/// in the count held). The one writing of the frees of the tests, taken by
+/// [`allocations_and_frees_of!`]: a test counts its frees through that macro.
+#[must_use]
+pub const fn frees_counted(count_total: u64, count_current: i64) -> u64 {
+    count_total.saturating_add_signed(count_current.saturating_neg())
+}
+
+/// The allocations `work` makes on this thread and the blocks it frees there, whoever allocated
+/// them, by one measure of `allocation-counter`, as [`allocations_of!`] counts, the frees by
+/// [`frees_counted`]. For a test that must see nothing dropped on a thread either. A macro, for
+/// the reason [`allocations_of!`] is one. Named by its place,
+/// `t3dd_base::test_support::allocations_and_frees_of!`.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! allocations_and_frees_of {
+    ($work:expr) => {{
+        let counted = ::allocation_counter::measure($work);
+        (
+            counted.count_total,
+            $crate::test_support::frees_counted(counted.count_total, counted.count_current),
+        )
+    }};
+}
+pub use crate::allocations_and_frees_of;
 
 /// Fixed (structure): the bound of a wait made inside one other wait bound by
 /// [`super::TEST_WAIT_LIMIT`] (a task held at a gate, a meeting of two elements, a thread held
@@ -248,7 +275,7 @@ pub fn until_within(
 /// A flag of a test set to a value when the guard falls: a hold, a gate or a block the test
 /// placed is lifted at its place in the test, or as the test unwinds after a failure, a panic or
 /// a `?`, so that it never holds a thread past the test. The one writing of that guard of the
-/// tests of every crate (`001-socle-du-moteur-et-reglages/amendements/069-les-aides-d-essai-restantes-ecrites-une-fois-nom-de-la-piste.md` point 2): what a hold waits for at most is
+/// tests of every crate (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 2): what a hold waits for at most is
 /// [`TEST_RUN_LIMIT`], a bound of last resort, the guard letting it go.
 #[must_use = "the flag is set when the guard falls"]
 pub struct Lift<'a> {
@@ -276,7 +303,7 @@ impl Drop for Lift<'_> {
 }
 
 /// Holds the calling thread while the hold `flag` is raised ([`Lift::holding`]). The one wait of
-/// a hold of the tests of every crate, with [`held_until`] (`001-socle-du-moteur-et-reglages/amendements/069-les-aides-d-essai-restantes-ecrites-une-fois-nom-de-la-piste.md` point 2): the
+/// a hold of the tests of every crate, with [`held_until`] (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 2): the
 /// pause between two looks is [`TEST_PAUSE`], the bound of last resort [`TEST_RUN_LIMIT`], above
 /// every wait of the test, so that a hold never lets go by itself before the test saw what it
 /// must.
@@ -397,7 +424,7 @@ pub fn within_limit<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static
 /// is a `match` without a wildcard, written by the test, that gives each variant the one that
 /// follows it and the last `None`: a variant added stops the compilation there until it is
 /// given an arm. The guard of the `ALL` of a set of members (`define_flags!`,
-/// `001-socle-du-moteur-et-reglages/amendements/065-un-ensemble-de-drapeaux-ecrit-une-fois.md` point 1 (b)), the one writing of that chain for every
+/// `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 1 (b)), the one writing of that chain for every
 /// enumeration that has one.
 ///
 /// What it does not hold: a variant added whose arm says `None` while the last before it still
@@ -529,9 +556,110 @@ fn raw_string_end(bytes: &[u8], at: usize) -> Option<Option<usize>> {
     })
 }
 
+/// Fixed (format, the language): what opens a module of tests, as the guards that read a source
+/// look for it.
+const TEST_MODULE_START: &str = "#[cfg(test)]\nmod ";
+
+/// The code of the Rust source `source` as the guards that read sources compare it: without its
+/// lines of comments ([`is_comment_line`]) and its modules of tests (wherever they lie, the code
+/// after them read too), without spaces, so that a call cut over several lines reads whole. The
+/// one writing of that reading, for the guards of the editor and of the tooling.
+pub fn bare_code(source: &str) -> String {
+    let mut body = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some(at) = rest.find(TEST_MODULE_START) {
+        body.push_str(&rest[..at]);
+        rest = &rest[at..];
+        rest = &rest[module_end(rest)..];
+    }
+    body.push_str(rest);
+    body.lines()
+        .filter(|line| !is_comment_line(line))
+        .flat_map(|line| line.chars().filter(|one| !one.is_whitespace()))
+        .collect()
+}
+
+/// The byte just past the module that starts `module`: past its semicolon (a module in a file of
+/// its own), or past the brace that closes its first (the braces of its comments, its texts, its
+/// raw texts and its characters in quotes not counted); its end when it is never closed. What
+/// [`bare_code`] passes over, and the guards that leave the modules of tests out of a source.
+pub fn module_end(module: &str) -> usize {
+    // Every sign looked for is ASCII, which no byte of another character is: read by bytes.
+    let bytes = module.as_bytes();
+    let mut depth = 0_usize;
+    let mut at = 0;
+    while let Some(&one) = bytes.get(at) {
+        at += 1;
+        match one {
+            // A comment is not code: passed to the end of its line.
+            b'/' if bytes.get(at) == Some(&b'/') => {
+                at = bytes[at..]
+                    .iter()
+                    .position(|sign| *sign == b'\n')
+                    .map_or(bytes.len(), |end| at + end);
+            }
+            // A raw text (`r"…"`, `r#"…"#`) is not code: passed to its quote and as many `#`;
+            // nothing passed when none opens there or it is never closed.
+            b'r' => {
+                if let Some(Some(end)) = raw_string_end(bytes, at - 1) {
+                    at = end;
+                }
+            }
+            // A text is not code: passed to its closing quote, each sign escaped passed over.
+            b'"' => {
+                while let Some(&inner) = bytes.get(at) {
+                    at += if inner == b'\\' { 2 } else { 1 };
+                    if inner == b'"' {
+                        break;
+                    }
+                }
+            }
+            // A character in quotes (`'{'`, `'"'`, `'\''`) is not code: passed whole. A quote
+            // that opens none (a lifetime) is passed alone.
+            b'\'' => {
+                let after = &module[at..];
+                at += match after.as_bytes() {
+                    // Past the sign escaped, to the quote that closes it.
+                    [b'\\', _, rest @ ..] => rest
+                        .iter()
+                        .position(|sign| *sign == b'\'')
+                        .map_or(0, |end| end + 3),
+                    _ => after
+                        .chars()
+                        .next()
+                        .filter(|first| after[first.len_utf8()..].starts_with('\''))
+                        .map_or(0, |first| first.len_utf8() + 1),
+                };
+            }
+            b';' if depth == 0 => return at,
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return at;
+                }
+            }
+            _ => {}
+        }
+    }
+    module.len()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{is_comment_line, without_line_comment};
+    use super::{bare_code, is_comment_line, without_line_comment};
+
+    /// The code after a module of tests in the middle of a file is read; the module, its
+    /// braces and quotes passed over, is not; nor is a comment; the spaces go.
+    #[test]
+    fn the_bare_code_leaves_out_the_comments_and_the_modules_of_tests() {
+        let source = "fn a() {}\n#[cfg(test)]\nmod tests {\n    let open = '{';\n    \
+                      let words = \"}}\";\n    let quote = '\\'';\n    // a brace } and a quote \"\n    \
+                      let raw = r#\"}\" } \"#;\n    fn b() { hidden(); }\n}\n\
+                      fn c() {\n    // a comment\n    seen(1, 2);\n}\n\
+                      #[cfg(test)]\nmod more;\nfn d() { also(); }";
+        assert_eq!(bare_code(source), "fna(){}fnc(){seen(1,2);}fnd(){also();}");
+    }
 
     /// The counter sees an allocation: a count of zero in a test of allocations means something.
     #[test]
@@ -540,6 +668,14 @@ mod tests {
             allocations_of!(|| drop(std::hint::black_box(Box::new(1_u64)))),
             1
         );
+    }
+
+    /// The counter sees a block freed on the thread, allocated before the count: a count of no
+    /// free means something.
+    #[test]
+    fn the_counter_sees_a_free() {
+        let held = std::hint::black_box(Box::new(1_u64));
+        assert_eq!(allocations_and_frees_of!(|| drop(held)), (0, 1));
     }
 
     #[test]

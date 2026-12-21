@@ -1,4 +1,4 @@
-//! The header of a document, written by an edit (docs/design/scene.md §3.9, §3.10, §9; scene
+//! The header of a document, written by an edit (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/004-identites-compositions-et-documents.md §3.9, §3.10, §9; scene
 //! amendment 29 point 26): its inclusions (`[[include]]`), the values of its scene settings
 //! (`[settings.values]`), the identity of the document, and the header of another document
 //! taken whole. A writing builds the header again from the one before, every table it does

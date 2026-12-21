@@ -1,4 +1,4 @@
-//! The calibration of the propagation (docs/design/ecs.md §3.12): on the machine where the
+//! The calibration of the propagation (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md §3.12): on the machine where the
 //! world runs, out of a frame, the cost of one node by each form, timed on a tree of trial, so
 //! that the choice between them at each step follows this machine and no threshold written for
 //! another. The tree is made in one creation batch (its keeper builds it once: a cost linear
@@ -111,7 +111,7 @@ pub(crate) fn calibrate(
     clock: &dyn Fn() -> u64,
 ) -> Result<Calibration, EcsError> {
     let (workers, wake_ns) = scheduler;
-    // Every registry holds the module `spatial` (docs/design/ecs.md amendment 27 point 6): the
+    // Every registry holds the module `spatial` (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 6): the
     // keys are always there; `UnknownType` only says a registry made some other way.
     let keys = SpatialKeys::of(types).ok_or(EcsError::UnknownType)?;
     let nodes = spatial.calibration_nodes;

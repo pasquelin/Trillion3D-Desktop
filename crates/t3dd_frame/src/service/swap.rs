@@ -1,4 +1,4 @@
-//! The swap of the game code between two steps (`docs/design/frame.md` §3.17): a hook of the
+//! The swap of the game code between two steps (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/007-temps-du-film-et-horloges.md` §3.17): a hook of the
 //! service lot of the main track, `ServiceHook::CodeSwap`, called when no system runs. Its whole
 //! pause is capped by `frame.reload.max_pause_steps` nominal steps and its photo of reload by
 //! `frame.reload.snapshot_max_permille` of a nominal step, both read in the copies of the main
@@ -31,7 +31,7 @@ pub struct ServiceContext<'a> {
     pub track: TrackId,
     /// Its world, out of a step.
     pub world: &'a mut World,
-    /// The board of the outputs (`frame.md` amendment 24 point 4): a module installed keeps a
+    /// The board of the outputs (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 24 point 4): a module installed keeps a
     /// clone of it, off the frame, and takes from it its handle of image requests and, for each
     /// stage it knows, its activity. `None` in a host without a conductor (a loop without a
     /// track, a test without an image): the module asks no image.

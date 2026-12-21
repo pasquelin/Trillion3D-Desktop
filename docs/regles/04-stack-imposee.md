@@ -14,8 +14,9 @@ moteur (DEC-010).
 - Un graphe de matière est admis (DEC-052) : il décrit l'apparence d'une surface, en
   données, et se compile en shader à la préparation des assets.
 - Aucun C++ dans les projets, ni côté moteur ni côté jeu.
+- Exceptions accordées par le mainteneur : le module Jolt de la physique, partagé avec le web (DEC-296) ; les encodeurs C et C++ des textures, derrière un pont natif dans une crate-frontière (DEC-332) ; une couche minuscule en Swift et en Kotlin pour les achats intégrés et les paquets hébergés des boutiques, appelée par une crate-frontière (DEC-366) ; le C tiers compilé par `cc` dans une crate-frontière : `mimalloc` et `blake3` (DEC-233), `zstd` (DEC-344).
 - Les shaders s'écrivent en Slang ou en Rust, au choix, par un réglage (DEC-026). Slang
-  est le seul langage admis en dehors de Rust, et celui des shaders du moteur (DEC-031).
+  est le seul langage de shader admis hors de Rust (DEC-031) ; les autres exceptions sont dans la liste ci-dessus.
 - Les bibliothèques tierces imposées par le brief restent ce qu'elles sont (meshoptimizer,
   Slang, mimalloc, Tracy sont écrits en C ou C++) : on les utilise par bindings, on n'écrit pas de C++ nous-mêmes.
 - Le seul script de lancement du dépôt est en bash : `tools/check.sh` (DEC-100, DEC-224),
@@ -47,7 +48,7 @@ sont centralisées dans le `Cargo.toml` racine (`[workspace.dependencies]`).
 | Géométrie | meshoptimizer | `meshopt` 0.7 | MIT OR Apache-2.0 | P3 |
 | Textures | KTX2 + Basis Universal | `ktx2` 0.5, `basis-universal` 0.3 | Apache-2.0 ; MIT OR Apache-2.0 | P4 |
 | Import | gltf | `gltf` 1.4 | MIT OR Apache-2.0 | P4 |
-| Physique | Jolt via bindings, sur l'ordonnanceur du moteur | **non imposé** : le moteur physique se choisit par le banc `prep-physique-moteurs` avant le design de P5 (Rapier, Box3D, Jolt, PhysX, sur nos scènes), la voie en Rust sûr d'abord ; une voie hors Rust passe par une crate-frontière après la recherche de DEC-083 ; les ponts Rust actuels de Jolt ne sont pas repris ; écrire le nôtre reste ouvert si tous perdent (DEC-175) | selon le moteur retenu, liste blanche de `deny.toml` | P5 |
+| Physique | Jolt via bindings, sur l'ordonnanceur du moteur | **imposé** : la bibliothèque Trillion3D-Physics, le module Jolt partagé avec le moteur web (DEC-296, DEC-346) ; le banc `prep-physique-moteurs` donne ses chiffres dans notre moteur, avec Rapier et PhysX en repère, il ne choisit pas (DEC-175 lu sous DEC-296 et DEC-346) ; les ponts Rust actuels de Jolt ne sont pas repris ; détail : `docs/specs/P5-physique/027-physique/` | MIT | P5 |
 | Audio | kira ; le mainteneur écarte FMOD et Wwise pour la première version (DEC-023) | **mélangeur écrit par nous sur `cpal`, sans son option `realtime`** (DEC-185, qui tranche DEC-064) : kira et Firewheel tirent `triple_buffer` (MPL-2.0) et `cpal` `realtime` tire `audio_thread_priority` (MPL-2.0), refusées par DEC-061 ; on reprend leurs idées, pas leur code ; files sans attente `rtrb` entre le jeu et le fil audio | MIT OR Apache-2.0 (`cpal`, `rtrb`) | P6b |
 | Interface en jeu | aucune dépendance imposée : système à nous (DEC-025, DEC-030) | — | — | P3b |
 | Sérialisation runtime | rkyv | `rkyv` 0.8 | MIT | P1, P4 |
@@ -58,7 +59,7 @@ sont centralisées dans le `Cargo.toml` racine (`[workspace.dependencies]`).
 | SIMD | `core::arch` / wide | `wide` 1 | Zlib OR Apache-2.0 OR MIT | P1 |
 | Profilage | Tracy, CPU et GPU, dès le premier commit | `tracy-client` 0.19 | MIT / Apache-2.0 | P0 |
 | Interface de l'éditeur | le brief imposait egui + egui_dock ; **remplacés** par le système d'interface du moteur (DEC-040), dans le style de Trillion3D (DEC-019) | aucune : `t3dd_ui` | — | P3b, P8 |
-| Mise en forme du texte | ajout : écritures complexes et de droite à gauche, pour l'éditeur et les jeux | bibliothèque en Rust à choisir dans `interface-de-jeu.md` ; licence de la liste blanche | à vérifier en P3b | P3b |
+| Mise en forme du texte | ajout : écritures complexes et de droite à gauche, pour l'éditeur et les jeux | pile de texte Parley : Fontique, HarfRust, Skrifa, ICU4X (T-UI-3, DEC-192) ; licence de la liste blanche | à vérifier en P3b | P3b |
 | Menus natifs | muda | `muda` 0.21 | Apache-2.0 OR MIT | P3b |
 | Dialogues natifs | rfd | `rfd` 0.18 | MIT | P3b |
 | Transport réseau | QUIC (quinn) ou UDP maison | `quinn` 0.11, sans son option `platform-verifier`, qui tire une dépendance sous CDLA-Permissive-2.0 (DEC-061) | MIT OR Apache-2.0 | P9 |
@@ -67,14 +68,14 @@ sont centralisées dans le `Cargo.toml` racine (`[workspace.dependencies]`).
 
 Le brief prévoyait un script sandboxé et un graphe visuel compilés vers WASM. Le graphe
 visuel est abandonné. wasmtime reste dans la stack pour une seule raison possible :
-exécuter du **code de jeu Rust compilé vers WASM**, isolé et rechargeable. Le design P7
-tranche entre code de jeu natif rechargé à chaud, code de jeu en WASM, ou les deux selon
-le contexte (développement, livraison, mods).
+exécuter du **code de jeu Rust compilé vers WASM**, isolé et rechargeable. Le choix est fait
+(T-JEU-1, DEC-203) : le code Rust se recharge sur le poste de développement, le code non
+fiable et les mods tournent en WASM, et le jeu livré est statique.
 
 Le web ajoute une raison (DEC-041) : pour l'export par Trillion3D, la logique de jeu est
 compilée en WebAssembly et exécutée par le navigateur. L'interface entre le jeu et le
-moteur doit donc exister des deux côtés. L'outil qui génère le pont vers la page est à
-choisir dans `export-web.md`.
+moteur doit donc exister des deux côtés. L'outil qui génère le pont vers la page est
+`wasm-bindgen` (T-WEB-10, DEC-212).
 
 ## Dépendances ajoutées par la règle n°3
 
@@ -107,17 +108,28 @@ se traite à l'export (DEC-122 (4)).
 Le choix se fait calcul par calcul, sur les trois critères de DEC-102 (« Ajouter ou changer une dépendance »,
 point 5) : ce que chaque candidate sait faire face à ce dont le moteur aura besoin, sa
 vitesse, et la liberté d'en changer. Pour la vitesse,
-`core.md` les fait mesurer sur la machine de mesure, boucle chaude par boucle chaude,
+`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` les fait mesurer sur la machine de mesure, boucle chaude par boucle chaude,
 par un banc préparatoire (`docs/regles/03-techniques-de-pointe/00-sommaire.md`, « Mesurer avant la porte ») : il
 compare les formes, sans code du moteur. Le design écrit laquelle sert où. Le
 SIMD portable (`wide`) passe lui aussi par `t3dd_math` : les lots de calcul vectorisés y
 vivent (T-CPU-2). Un gain, même petit, compte dès qu'il sort du bruit (DEC-130).
 
+## Outils du contrôle
+
+Ces outils servent `tools/check.sh` et la CI. Aucun n'entre dans le moteur ni dans un jeu.
+La CI épingle leur version dans `.github/workflows/ci.yml` ; `tools/check.sh` la lit à cet endroit.
+
+| Outil | Rôle | Version | Licence |
+|-------|------|---------|---------|
+| `cargo-deny` | licences, sources, interdits et avis des dépendances (étapes `deny` et `advisories`) | `CARGO_DENY_VERSION` ; installation : `tools/check.sh --cargo-deny-install` | MIT OR Apache-2.0 |
+| `cargo-nextest` | lance les essais des étapes `test`, `test-all-features` et `settings-no-default`, chaque essai dans son processus ; signale les essais lents (mainteneur, 2026-12-21). Les essais de la documentation restent à `cargo test --doc` | `CARGO_NEXTEST_VERSION` (0.9.154 le 2026-12-21) ; installation : `tools/check.sh --cargo-nextest-install` | Apache-2.0 OR MIT |
+| `sccache` | cache facultatif des objets compilés, éteint par défaut (`T3DD_CHECK_SCCACHE=1` l'allume). Essai du 2026-12-21 : aucun objet partagé entre deux arbres de travail, car leurs chemins diffèrent ; il faut lancer son serveur avec chaque arbre dans `SCCACHE_BASEDIRS` | non épinglée | Apache-2.0 |
+
 ## Licences admises (DEC-061)
 
 Seules les licences permissives de la liste blanche de `deny.toml` sont admises. GPL et
 LGPL étaient interdites par le brief ; le mainteneur refuse aussi **MPL-2.0** et
-**CDLA-Permissive-2.0**. La liste blanche ne s'allonge que par décision du mainteneur.
+**CDLA-Permissive-2.0**. La liste blanche ne s'allonge que par décision du mainteneur. Deux exceptions accordées : la licence TOSL 1.0 d'OpenUSD (DEC-183) et les deux fichiers GameInput de Microsoft (DEC-273).
 
 La stack entière a été résolue une fois, le 2026-11-16, hors du workspace : 820 paquets,
 aucune licence GPL ou LGPL imposée. Trois dépendances tirent une licence refusée :
@@ -153,7 +165,7 @@ résolution change avec le temps.
 |----------|--------------|
 | Toute dépendance GPL, LGPL, MPL ou CDLA, directe ou transitive : toute licence absente de la liste blanche (DEC-061) | `cargo deny check bans licenses sources` (étape `deny` de `tools/check.sh`), configuration `deny.toml`, avant chaque fusion de lot et en CI |
 | Tout code repris de l'app de référence | règle n°1, relecture de conformité, contrôle de conformité (`tools/check.sh conformity`) |
-| C++ ou script visuel dans les projets | le contrôle de conformité (`tools/check.sh conformity`) refuse les fichiers C et C++ dans le dépôt |
+| C++ ou script visuel dans les projets | le contrôle de conformité (`tools/check.sh conformity`) refuse les fichiers C et C++ dans le dépôt ; le C et le C++ admis par exception vivent hors du dépôt, dans une source épinglée à un commit (mainteneur, 2026-12-21) |
 | Tout nom venu de l'app de référence dans le moteur | contrôle de conformité (`tools/check.sh conformity`), section du vocabulaire |
 
 ## Ajouter ou changer une dépendance
@@ -181,11 +193,11 @@ résolution change avec le temps.
 
 ## SDK propriétaires
 
-DLSS, XeSS, Reflex, Anti-Lag 2, DirectStorage, Aftermath, FMOD et Wwise ont leurs propres
+DLSS, XeSS, Reflex, Anti-Lag 2, DirectStorage et Aftermath ont leurs propres
 licences. Aucune n'est GPL, mais chacune pose des conditions de redistribution : le design
 qui en intègre une cite sa licence et isole le SDK par un `cfg` de plateforme, pas par
 une feature Cargo : toute feature compile sur les trois systèmes, sauf celle marquée
 explicitement « propre à une plateforme » (DEC-099, DEC-117). Il dit aussi
-comment le code compile sur une machine qui n'a pas le SDK.
+comment le code compile sur une machine qui n'a pas le SDK. FMOD et Wwise : aucun pont (T-NON-22).
 Aucun de ces SDK n'est utilisable sur la machine de mesure, à l'exception des
 frameworks Apple (MetalFX, Metal IO), fournis par le système.

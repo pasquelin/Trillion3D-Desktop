@@ -31,7 +31,7 @@ pub enum FinalCopyChoice {
 }
 
 /// Setting default (gpu.surface.max): the windows the rule counts when it reads no `window.max`,
-/// a commented copy of the default `presentation.md` gives that setting. The setting is declared,
+/// a commented copy of the default `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` gives that setting. The setting is declared,
 /// by the window module (`t3dd_platform`), which this crate does not see: a host that carries no
 /// window module, and the registries of this crate's own tests, declare no `window.max`, and the
 /// rule counts this many. Read by the rule alone.

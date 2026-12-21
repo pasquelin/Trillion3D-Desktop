@@ -1,16 +1,17 @@
-//! The answers of `frame.status` that flatten parts of the records of the board (`frame.md`
+//! The answers of `frame.status` that flatten parts of the records of the board (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
 //! amendment 53) keep the form they had when they wrote every field themselves: the conductor, a
 //! track and an output stage, the same schema, documentation included, the same fingerprint, the
 //! same JSON for the same values. Each form is kept in `forms/`: the form of the structures as
 //! `develop` held them at `c1b2614e5`, before the parts, passed through the `form_of` of this
 //! branch, for the values below and the default value. The form of a track gained since the four
-//! fields of its control (`hold`, `hold_until`, `held_answers`, `aligned`, `frame.md` amendment 14
+//! fields of its control (`hold`, `hold_until`, `held_answers`, `aligned`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14
 //! point 137 (e), amendment 19 point 177), written once more, then the values asked of its clock
 //! and the systems that keep it awake (spec 343), written once more,
 //! then the step mode asked (spec 343, precision 21), written once more; the
 //! form of the conductor gained the time of its last cycle (`cycle_ns`, amendment 14 point 137
 //! (d)), written once more, then the name of the phase master asked (point 135, amendment 69
-//! point 11), written once more; then the names of stages not kept, written once more; the form of a
+//! point 11), written once more; then the names of stages not kept, written once more; then the waits
+//! of a track for the line of a replay (`replay_waits`, spec 379), written once more; the form of a
 //! stage gained its name (point 137 (c)), written once more, and says since why it may be empty.
 
 use t3dd_command::test_support::written_as_kept;
@@ -64,6 +65,7 @@ fn the_conductor_is_answered_as_before() -> Result<(), String> {
             slot_blocked: 17,
             pending_blocked: 18,
             service_graphs_refused: 19,
+            replay_waits: 48,
         },
         main_track: Some(20),
         phase_master: Some(21),

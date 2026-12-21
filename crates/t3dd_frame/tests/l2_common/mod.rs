@@ -50,7 +50,7 @@ pub fn wait_for(what: &str, done: impl FnMut() -> bool) {
 
 /// Waits until `done`, failing with `what` past `deadline`: the waits that follow one another
 /// inside one other wait share one deadline, shorter than that wait, rather than a bound each
-/// (core.md amendment 71 point 2).
+/// (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md amendment 71 point 2).
 pub fn wait_by(deadline: Instant, what: &str, mut done: impl FnMut() -> bool) {
     assert!(
         t3dd_base::test_support::until_within(
@@ -68,7 +68,7 @@ pub fn wait_by(deadline: Instant, what: &str, mut done: impl FnMut() -> bool) {
 /// of the loop ends, and runs `lower`, which lowers those holds: a loop held by a step that never
 /// came is let go, drains, and the test fails with its own message, at its own bound. The stop of
 /// the loop when a check of a step fails is asked by the watch of `run_until` alone, its own
-/// guard: the loop drains and the test fails at once, with the message of that check (core.md
+/// guard: the loop drains and the test fails at once, with the message of that check (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md
 /// amendment 71 point 2).
 pub struct LetGo {
     lower: Option<Box<dyn FnOnce() + Send>>,

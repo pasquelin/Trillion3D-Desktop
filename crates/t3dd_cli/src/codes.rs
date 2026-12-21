@@ -1,4 +1,4 @@
-//! The error codes of the tool (docs/design/commandes.md §3.5.3): the domain `host`, what the
+//! The error codes of the tool (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.3): the domain `host`, what the
 //! tool answers when it cannot reach a host, each one exiting with the status of the link (4,
 //! §3.12.1); the domain `http`, what its server of HTTP answers a request it refuses before any
 //! call, in the body of its status of HTTP.

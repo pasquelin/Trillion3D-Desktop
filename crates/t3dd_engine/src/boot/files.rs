@@ -1,9 +1,9 @@
-//! The files of settings read at the start (docs/design/reglages.md §3.11 and §3.20):
+//! The files of settings read at the start (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md §3.11 and §3.20):
 //! `settings/project.toml`,
 //! `settings/platforms/*.toml` and `settings/profiles/*.toml` of the folder of the project, the
 //! file of the player, the files of `--settings-file`, the file for all the projects of the
 //! person on a host of development (shown « Global », `setting.all_projects_file`, read after the
-//! files of the session, ranked by its layer at the freeze, docs/design/reglages.md amendments
+//! files of the session, ranked by its layer at the freeze, docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md amendments
 //! 26 and 49) and the file of `setting.facts_override`. Every file goes through the storage of the host, by a logical path,
 //! with the limits of the files; nothing of the facade touches the file system itself. What cannot
 //! be read is said after the freeze, which knows `setting.strict_files`.
@@ -164,7 +164,7 @@ impl Reader<'_> {
                 out.parsed.push(parsed);
             }
             // The file for all the projects, not read at all, is handed to the registry all the
-            // same: its row says it cannot be read, and why (docs/design/reglages.md,
+            // same: its row says it cannot be read, and why (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/227-reglages-decision-049-la-source-global-telle-que-le-lot-lecrit.md,
             // amendment 49).
             Err(refused) if layer == FileLayer::AllProjects => {
                 out.parsed.push(unread_file(layer, path, refused));

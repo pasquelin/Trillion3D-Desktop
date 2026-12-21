@@ -303,7 +303,7 @@ pub(crate) const PROJECT_VALUE: (&str, t3dd_settings::SettingValue) = (
 /// that no test reads or writes the person's own; removed with it. Not
 /// `t3dd_base::test_support::TestFolder`, which it does more than: a lock held beside it while
 /// its program lives, so that the folder of a host that lives until the end of its process is
-/// cleaned by the next program of tests once that lock is free (`001-socle-du-moteur-et-reglages/amendements/069-les-aides-d-essai-restantes-ecrites-une-fois-nom-de-la-piste.md`).
+/// cleaned by the next program of tests once that lock is free (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
 pub(crate) struct HostTestFolder {
     root: std::path::PathBuf,
     /// The lock of the folder, held while it lives.
@@ -419,14 +419,30 @@ impl HostTestFolder {
     }
 }
 
+/// The most takings of a lock of a test: the default of its setting (`editor.lock_tries_most`).
+pub(crate) fn lock_tries() -> u32 {
+    crate::settings::EditorSettings::default().lock_tries_most
+}
+
+/// The bounds of a search of a rescue copy of a test: any size of scene, the defaults of the
+/// settings of its locks.
+pub(crate) fn rescue_bounds() -> crate::rescue::Bounds {
+    let settings = crate::settings::EditorSettings::default();
+    crate::rescue::Bounds {
+        most_bytes: u64::MAX,
+        lock_tries: settings.lock_tries_most,
+        lock_pause: std::time::Duration::from_millis(u64::from(settings.lock_pause_ms)),
+    }
+}
+
 /// The lock at `lock`, made and held ([`crate::child::take_lock`]). The cleaning of another
 /// program ([`remove_leftovers`]) may hold it a moment, or remove it while it holds it, between its
-/// making and its taking: the lock is then made and taken again.
+/// making and its taking: the lock is then made and taken again, past the bound of its takings too.
 fn hold_lock(lock: &std::path::Path) -> std::fs::File {
     let mut held = None;
     // Taken or not by the bound of a wait, what was taken last says.
     let _taken = until(|| {
-        held = crate::child::take_lock(lock);
+        held = crate::child::take_lock(lock, lock_tries()).ok().flatten();
         held.is_some()
     });
     match held {
@@ -442,7 +458,7 @@ fn hold_lock(lock: &std::path::Path) -> std::fs::File {
 fn the_lock_of_a_folder_is_held_whatever_a_cleaning_does() {
     let folder = t3dd_base::test_support::TestFolder::new("lock-of-a-test");
     let lock = folder.path().join("held");
-    let cleaning = crate::child::take_lock(&lock);
+    let cleaning = crate::child::take_lock(&lock, lock_tries()).ok().flatten();
     assert!(cleaning.is_some());
     let waited = std::thread::spawn(move || {
         std::thread::sleep(4 * t3dd_base::test_support::TEST_PAUSE);
@@ -459,7 +475,7 @@ fn the_lock_of_a_folder_is_held_whatever_a_cleaning_does() {
                 while !over.load(std::sync::atomic::Ordering::Relaxed)
                     && began.elapsed() < TEST_WAIT_LIMIT
                 {
-                    crate::child::remove_if_free(&lock, &lock);
+                    crate::child::remove_if_free(&lock, &lock, lock_tries());
                 }
             });
         }
@@ -514,7 +530,7 @@ fn remove_leftovers() {
                 let _removed = std::fs::remove_dir_all(entry.path());
             }
         } else {
-            crate::child::remove_if_free(&entry.path(), &lock);
+            crate::child::remove_if_free(&entry.path(), &lock, lock_tries());
         }
     }
 }

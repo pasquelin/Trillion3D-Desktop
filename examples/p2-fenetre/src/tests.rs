@@ -1,4 +1,4 @@
-//! The example run by the CI, without a window of the system (`docs/design/presentation.md`
+//! The example run by the CI, without a window of the system (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/023-presentation-la-latence-mesuree-marqueurs-er.md`
 //! §3.19, §14 line `exemple-L1`, amendment 25 lines 1 and 3): the facade starts the game of the
 //! example on the reference backend; a module of the test, served at each lot, plays a script —
 //! it calls commands, reads their answers, waits for what they say — then stops the game by
@@ -593,7 +593,7 @@ fn without_a_window_the_module_is_served_once_per_wait() {
         ],
         &WINDOW_OFF,
     );
-    // The switch-off answers at the end of its request (`core.md` amendment 25 points 48 and
+    // The switch-off answers at the end of its request (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 25 points 48 and
     // 265, amendment 62): asked from the point of service of the module, which cannot wait, it
     // answers `pending` at once and names what reads its outcome; the module is off once watched.
     let disabled = seen.answer("module.disable");

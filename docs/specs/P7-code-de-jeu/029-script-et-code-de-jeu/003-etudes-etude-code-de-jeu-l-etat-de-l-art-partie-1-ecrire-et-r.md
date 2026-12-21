@@ -116,17 +116,17 @@ données qu'il manipule.
   une migration par code appliqué à chaud (source : « Exile: Hot Reloading »).
 
 **Inférence pour nous.** Notre design a déjà la bonne forme : l'état de jeu vit dans le
-monde de l'ECS, qui appartient au moteur, pas au module de jeu (`ecs.md`). Reste deux
+monde de l'ECS, qui appartient au moteur, pas au module de jeu (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`). Reste deux
 exigences :
 
 1. **Identifier un type par un nom stable, jamais par `TypeId`** pour tout ce qui doit
-   traverser un rechargement. `ecs.md` utilise des clés par ordre d'inscription et note
+   traverser un rechargement. `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` utilise des clés par ordre d'inscription et note
    (§« stable entre processus ») que les noms stables sont pour P8 et P9 ; le
    rechargement est un troisième besoin de la même chose.
 2. **Quand la disposition d'un composant change, passer par la voie de la scène** : écrire
-   les champs `saved` par la sérialisation de `scene.md`, remplacer le code, relire avec le
+   les champs `saved` par la sérialisation de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`, remplacer le code, relire avec le
    pas de migration de version par type. Le moteur a déjà ce mécanisme (versions par type,
-   alias, migrations rejouables, `scene.md` §3.5) ; l'utiliser pour le rechargement évite un
+   alias, migrations rejouables, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.5) ; l'utiliser pour le rechargement évite un
    second chemin de migration (D12) et rend le cas dangereux testable par les mêmes fichiers
    d'or (T-DOC-6).
 
@@ -220,7 +220,7 @@ terrain, (4) le fichier d'or d'une sauvegarde. Un seul format, quatre usages.
 
 ### 3.7 Débogage du code de jeu
 
-`etude-debug.md` couvre les outils généraux et DEC-144 en tire les modules. Ce que le code
+`docs/specs/P8-editeur-complet-export-web-et-ia/365-outils-de-debogage/001-etude-debug.md` couvre les outils généraux et DEC-144 en tire les modules. Ce que le code
 de jeu ajoute, d'après la spec (§16, « trous à ne pas reproduire ») : minuteries, actions
 différées et services doivent être **interrogeables par commande** ; une erreur de code de
 jeu doit être attribuée à une source et bornée dans ses effets (EX-18), **y compris en
@@ -267,7 +267,7 @@ La plus grosse partie de l'itération de jeu n'est pas du code. C'est : les vale
 quêtes, cartes d'entrées), les scènes, les compositions d'objets (« prefabs »). Pour tout
 cela, la seule exigence est un **rechargement de ressource à la frontière d'image** par
 poignées (T-IO-11, déjà verrouillé) et un schéma qui accepte des champs nouveaux avec leur
-défaut (`scene.md`). **Inférence** : c'est ce qui sert sur toutes les plateformes, consoles
+défaut (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`). **Inférence** : c'est ce qui sert sur toutes les plateformes, consoles
 et iOS compris, parce qu'il ne charge pas de code. Un jeu livré peut même le garder pour
 ses correctifs d'équilibrage (données signées), ce que la règle d'Apple sur le code
 téléchargé ne gêne pas tant qu'il n'y a pas de code (voir §7, avec la réserve).

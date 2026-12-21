@@ -54,7 +54,7 @@ pub fn test_world(types: TypeRegistry) -> Result<World, EcsError> {
 }
 
 /// A world without a type, under the rules of the machine of the tests: the world a test of a
-/// host, a module or a link lends to what it runs (ecs.md amendment 78).
+/// host, a module or a link lends to what it runs (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md amendment 78).
 pub fn empty_world() -> Result<World, EcsError> {
     test_world(TypeRegistry::new())
 }

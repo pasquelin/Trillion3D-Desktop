@@ -1,6 +1,6 @@
 //! The settings `project.*` of the build mark, of the proof of presence, of the creation and
-//! of each program of the toolchain (docs/design/core.md §9, `001-socle-du-moteur-et-reglages/amendements/023-l-audit-tout-est-reglable-du-socle-et-du-projet.md` points 13 to 15,
-//! `001-socle-du-moteur-et-reglages/amendements/071-les-reglages-project-declares-dans-une-crate-qu-un-hote-lie.md`): declared here, by the derivation of `t3dd_settings`, each default and each
+//! of each program of the toolchain (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/014-core-surface-de-commande.md §9, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` points 13 to 15,
+//! `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`): declared here, by the derivation of `t3dd_settings`, each default and each
 //! bound written once, in the attributes of its field (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 8). A
 //! set has one domain, and a field one segment of a name (`001-socle-du-moteur-et-reglages/186-reglages-decision-011-validation.md`, point 2):
 //! each is a set of its own. The host that inscribes them takes them all ([`SETTING_SETS`]).
@@ -41,7 +41,7 @@ pub struct BuildMarkSettings {
     #[setting(default = 64, machine = none,
               origin = "reasoning: the marks double with each feature of the game that changes \
                         its graph; a bound that a game of six such features reaches \
-                        (docs/design/core.md, amendment 14, point 3)",
+                        (docs/specs/P1-coeur-du-moteur/216-socle-crate-projet/001-socle-crate-projet.md)",
               sources = "project, session", writer = author)]
     pub max_variants: u32,
 }
@@ -58,7 +58,7 @@ pub struct PresenceSettings {
     #[setting(default = 1_048_576, machine = none,
               origin = "reasoning: a read of a tool, outside any frame, that costs little \
                         against the search and never holds a binary whole \
-                        (docs/design/core.md, amendment 17, point 5)",
+                        (docs/specs/P1-coeur-du-moteur/216-socle-crate-projet/001-socle-crate-projet.md)",
               sources = "user, session", writer = author)]
     pub read_block_bytes: u32,
 }
@@ -78,7 +78,7 @@ pub struct CreateSettings {
                         between an opening and its check, and eight in a row are not seen in \
                         practice; or that a file is held, and eight waits of the default of \
                         project.create.lock_retry_wait_ms outlast a program that reads it for a \
-                        moment (docs/design/core.md, amendment 23, point 1)",
+                        moment (docs/specs/P1-coeur-du-moteur/216-socle-crate-projet/001-socle-crate-projet.md)",
               sources = "user, session", writer = author)]
     pub lock_reopen_tries: u32,
     /// How much longer than the one before each wait of a lock file that another program holds
@@ -104,7 +104,7 @@ pub struct CargoSettings {
     /// a build of it links: a path, or a name found on the search path.
     #[setting(default = String::from("cargo"), machine = none,
               origin = "reasoning: the program of the system, found on the search path \
-                        (docs/design/core.md, amendment 14, point 7)",
+                        (docs/specs/P1-coeur-du-moteur/216-socle-crate-projet/001-socle-crate-projet.md)",
               sources = "user, session", writer = author, admin)]
     pub program: String,
 }
@@ -118,7 +118,7 @@ pub struct RustcSettings {
     /// name found on the search path.
     #[setting(default = String::from("rustc"), machine = none,
               origin = "reasoning: the program of the system, found on the search path \
-                        (docs/design/core.md, amendment 14, point 7)",
+                        (docs/specs/P1-coeur-du-moteur/216-socle-crate-projet/001-socle-crate-projet.md)",
               sources = "user, session", writer = author, admin)]
     pub program: String,
 }

@@ -1,4 +1,4 @@
-//! The module `link` (docs/design/commandes.md §3.1.1, §3.2, §5): the entry point of a host as
+//! The module `link` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/003-commandes-architecture.md §3.1.1, §3.2, §5): the entry point of a host as
 //! a feature a project chooses. It declares its settings and its codes; its preparation, off
 //! the frame, opens the endpoint and starts its one thread; a change of its settings gives the
 //! loop, through atomic words, the values that take effect without a restart; its stop asks

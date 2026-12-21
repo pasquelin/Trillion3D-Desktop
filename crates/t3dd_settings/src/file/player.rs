@@ -1,4 +1,4 @@
-//! The file of the player, in JSON (`docs/design/reglages.md` §3.11, « Le fichier du joueur »):
+//! The file of the player, in JSON (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md` §3.11, « Le fichier du joueur »):
 //! read by our reader, its values by the reader of the reflection; written whole by our
 //! writer, one key per line in the order of the registry, and every entry the last reading
 //! did not apply as written copied back as it was.

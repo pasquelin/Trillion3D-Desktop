@@ -1,5 +1,5 @@
 //! The refusals of `#[derive(Settings)]` and `#[derive(SettingChoice)]` at compile time
-//! (docs/design/reglages.md §14, lot L2): each an example of documentation that must not
+//! (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/175-reglages-decoupage-en-lots.md §14, lot L2): each an example of documentation that must not
 //! compile, in a module named after its test. Read only by the tests of the documentation
 //! (`cfg(doctest)`). They live here, and not in `t3dd_settings_macros`, because they need the
 //! registry, which that crate may not depend on: the registry depends on it.

@@ -1,6 +1,6 @@
-// The header of a meshlet: 64 bytes, one per meshlet of a built mesh (renderer.md §3.7).
+// The header of a meshlet: 64 bytes, one per meshlet of a built mesh (docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md §3.7).
 // The one source of its layout: the Rust structure of `src/shaders/generated.rs` follows it, field
-// for field, in scalar alignment (shaders-et-pipelines.md §3.7). The format is versioned by
+// for field, in scalar alignment (docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md §3.7). The format is versioned by
 // MESHLET_FORMAT_VERSION on the Rust side; a change here is a new version.
 //
 // Every field is a 32-bit word or a vector of them, so that the three graphics interfaces read

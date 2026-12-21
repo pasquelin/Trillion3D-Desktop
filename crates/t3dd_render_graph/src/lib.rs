@@ -1,5 +1,5 @@
 //! The render graph: passes declared once, compiled off the image, recorded only when they
-//! change (`docs/design/render-graph.md`).
+//! change (`docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/001-render-graph-sommaire-et-validation.md`).
 //!
 //! - **Declaring** (`declare`): a contribution of an author to an output, made off the image by
 //!   `PassSetBuilder`: its resources, imports, exports, histories, image blocks and passes, each
@@ -67,7 +67,7 @@ pub use record::{
 };
 pub use version::VersionCell;
 
-// The crate of the module `gpu`, which `requires = ["gpu"]` asks as a dependency (`core.md`
+// The crate of the module `gpu`, which `requires = ["gpu"]` asks as a dependency (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 // §3.6): linked, its code reached through `t3dd_gpu`.
 use t3dd_gpu_module as _;
 

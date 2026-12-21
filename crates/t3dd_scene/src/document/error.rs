@@ -6,7 +6,7 @@ use t3dd_base::{BaseError, ErrorCode, HasErrorCode, StableId};
 use t3dd_ecs::EcsError;
 
 /// The codes of the document: what its reading says (each goes out by its channel,
-/// docs/design/scene.md §9, the table of the reports), and what its changes refuse.
+/// docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/009-surface-de-commande.md §9, the table of the reports), and what its changes refuse.
 pub mod codes {
     t3dd_base::error_codes! {
         /// An order key read outside the alphabet `0-9A-Za-z`: kept as it is, a sibling still

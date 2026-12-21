@@ -1,4 +1,4 @@
-//! The step of a world, seen from its versions (docs/design/ecs.md §3.6, §3.9): open at the
+//! The step of a world, seen from its versions (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.6, §3.9): open at the
 //! base of its versions by node 1, with the step of its track and the anchor of its rate,
 //! closed by the node that reads the step's write summary (`written_in`), or left by a run
 //! that fails; the versions of the nodes that make changes at once; the version of the
@@ -302,7 +302,7 @@ impl GraphWrites {
 /// (those after the last point of application applied in each), so that the node takes
 /// back, at its next plan, the state it had before a plan made in them; and what the world
 /// gives back at once, at the abandon: the deadline of the node and the cursors of the
-/// readers of its inboxes (docs/design/ecs.md amendment 24 points 14 to 18). Nothing is
+/// readers of its inboxes (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md amendment 24 points 14 to 18). Nothing is
 /// written in it at a plan, but for a node that asks to be called back; the readers are kept
 /// by the runs.
 #[derive(Debug)]
@@ -321,7 +321,7 @@ pub(crate) struct NodeRewind {
     /// The version of the last plan of the node; `u64::MAX` before the first. Written at every
     /// plan that runs the node: in `Release` with the deadline before it for a node with a
     /// deadline, relaxed otherwise (`note_planned`); read by the view of the systems
-    /// (`SystemView::last_plan_version`, docs/design/ecs.md amendment 52 point 5). An abandoned
+    /// (`SystemView::last_plan_version`, docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 52 point 5). An abandoned
     /// step keeps it, the node with a deadline as the node without: the version of the plan
     /// undone, until the next plan.
     planned: AtomicU64,
@@ -653,7 +653,7 @@ impl World {
     /// for another reason (a quota of zero, a module off) gives nothing: it waits in its node
     /// for the gate to open, and the family keeps its track awake meanwhile. The next step only
     /// in a world no track stepped yet, which has no anchor to make a step of the reopening
-    /// (docs/design/ecs.md §3.6, amendment 77 point 1). A deadline in simulated time is the
+    /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.6, amendment 77 point 1). A deadline in simulated time is the
     /// step it falls on at a fixed step; under a variable step it gives the next step while it
     /// waits, the step it falls on known only when that step comes.
     pub fn next_deadline(&self, graph: GraphSlot) -> Option<TickIndex> {
@@ -829,7 +829,7 @@ impl World {
         {
             return true;
         }
-        // The resources the nodes that ran write, other than the clock (docs/design/ecs.md
+        // The resources the nodes that ran write, other than the clock (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md
         // §3.6).
         if self.resources_written_in(step, executed) {
             return true;
@@ -837,7 +837,7 @@ impl World {
         if self.cells.log_unwritten_until.load(Ordering::Acquire) > step.start.0 {
             return true;
         }
-        // An event ranged in the step: its readers have something to read (docs/design/ecs.md
+        // An event ranged in the step: its readers have something to read (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md
         // §3.10).
         if step.contains(WorldVersion(self.cells.events.ranged())) {
             return true;
@@ -997,7 +997,7 @@ impl World {
     /// `ecs.rules_out_of_range`: the setting, the value, the range of a request), the request of
     /// the reader before left in place; who wants the longest reads the bound of the declaration. A
     /// call of the boundary: refused inside a step (`StepOpen`), so that the room of the log never
-    /// grows in one (docs/design/ecs.md amendment 25 point 34 (a)).
+    /// grows in one (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md amendment 25 point 34 (a)).
     pub fn require_log_window(&mut self, reader: LogReaderId, ticks: u32) -> Result<(), EcsError> {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
@@ -1015,7 +1015,7 @@ impl World {
     /// does not cover (destructions, components removed), out of a frame, in the ring of every
     /// record and in that of the removals. Never past the records `ecs.log.max_bytes` holds;
     /// `Full` when the memory is refused. Refused inside a step (`StepOpen`): a call of the
-    /// boundary (docs/design/ecs.md amendment 25 point 34 (a)).
+    /// boundary (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md amendment 25 point 34 (a)).
     pub fn reserve_log(&mut self, records: u32) -> Result<(), EcsError> {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
@@ -1045,7 +1045,7 @@ impl World {
     /// destroyed, a component removed —, in order, with its version; never a creation, an
     /// addition or a link. Without a removal after `since`, one atomic load, and the log is not
     /// borrowed; else a walk of the removals alone. The gap and `Busy` as `log_since`
-    /// (docs/design/ecs.md amendment 31 point 45).
+    /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 45).
     pub fn removals_since(
         &self,
         since: WorldVersion,
@@ -1306,7 +1306,7 @@ mod tests {
     /// Without a removal after its version, a reader of the removals reads one word and never
     /// borrows the log: it answers while the log is held by a writer, with nothing; past a
     /// removal, it borrows the log, and a log held is refused, `Busy`, as `log_since` is
-    /// (docs/design/ecs.md amendment 31 point 45).
+    /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 45).
     #[test]
     fn removals_since_reads_one_word_without_removal() -> Result<(), EcsError> {
         use crate::test_support::{Nothing, close_step, test_world};

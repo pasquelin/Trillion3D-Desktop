@@ -16,7 +16,7 @@ use std::sync::Arc;
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HasErrorCode as _, ModuleName, MonotonicClock, Nanos};
 use t3dd_command::EventPayload;
-use t3dd_ecs::{Resource, ResourceSet};
+use t3dd_ecs::{Resource, ResourceSet, RoomToFree};
 use t3dd_module::{
     BackgroundDone, BackgroundTicket, HeldResource, JobTraits, ModuleDeclarations,
     ModuleDefinition, ModuleOpener, PrepareContext, PreparedModule, RunningModule, ServiceContext,
@@ -78,7 +78,7 @@ pub static MODULE: RenderGraphModule = RenderGraphModule;
 pub struct RenderGraphModule;
 
 /// What reads the footprints of a device for the module, a frozen value shared by every
-/// compilation in flight: none yet (`gpu.md` demand G6, in amendment 1 of `render-graph.md`); a
+/// compilation in flight: none yet (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` demand G6, in amendment 1 of `docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/001-render-graph-sommaire-et-validation.md`); a
 /// form that holds a resource of its own is refused by its budget, and said, until the device
 /// gives them.
 fn device_footprints() -> Arc<dyn FootprintSource + Send + Sync> {
@@ -285,7 +285,7 @@ impl RunningModule for Running {
     /// The arenas of the transients past the forms in place are given back at the point of
     /// service this asks, with the world in hand: the trim of the memory of the card, under the
     /// scopes of the buffers and of everything.
-    fn trim(&mut self, scope: TrimScope, _report: &mut TrimReport) {
+    fn trim(&mut self, scope: TrimScope, _report: &mut TrimReport, _gone: &mut RoomToFree) {
         if scope.covers_buffers() {
             self.trim_asked = true;
             self.opener.request_service();

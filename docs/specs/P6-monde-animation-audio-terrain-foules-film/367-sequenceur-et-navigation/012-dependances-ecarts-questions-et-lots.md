@@ -71,7 +71,7 @@ Les crates tierces qui contiennent de l'`unsafe` : `exr` n'en a pas selon son d�
 
 **Pourquoi aucune bibliothèque de séquenceur n'est prise.** Aucune crate Rust publiée ne porte un
 temps rationnel exact, une évaluation sur un monde ECS et des commandes datées ; les séquenceurs
-publiés sont liés à leur moteur (`005` §2.2). Le modèle de pistes est déjà celui de `scene.md`.
+publiés sont liés à leur moteur (`005` §2.2). Le modèle de pistes est déjà celui de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`.
 
 ## 13. Écarts, risques, questions ouvertes
 
@@ -115,8 +115,8 @@ Chaque demande est petite ; elle s'écrit dans le texte du design visé, sur la 
 | `027-physique` | le régime `checkpointed` de ses systèmes (`SolverState` est déjà dans la photo) ; le passage d'un corps en cinématique et retour par commande, pour une séquence | §3.5, §3.11 |
 | `017-chargement` | **accordée** (017, partie 014 §9, partie 015) : `stream.view.settled {view}`, lot `stream-residence`, essai `view_settles_when_all_wanted_levels_are_resident` | §3.13 |
 | `015-eclairage-et-matieres` | la surcharge de matière d'un objet et les champs des lumières se déclarent animables (chemin typé) | §3.5 |
-| `ecs.md` (P1, validé) | la photo complète (`capture_full`) s'écrit en octets et se relit dans un monde neuf de même catalogue, pour un point de contrôle sur disque ; précision au texte si la forme actuelle est seulement en mémoire `[à vérifier au lot]` | §3.11 |
-| `commandes.md` (P1, validé) | une ligne `("render.job", "film")` dans `CEDED_SUBDOMAINS` | §9 |
+| `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (P1, validé) | la photo complète (`capture_full`) s'écrit en octets et se relit dans un monde neuf de même catalogue, pour un point de contrôle sur disque ; précision au texte si la forme actuelle est seulement en mémoire `[à vérifier au lot]` | §3.11 |
+| `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (P1, validé) | une ligne `("render.job", "film")` dans `CEDED_SUBDOMAINS` | §9 |
 | `029-script-et-code-de-jeu` | la couche `shot` lit `ViewClaims` ; le module d'entrées offre la suspension d'une couche d'entrées du joueur, pour `blocks_player_input` | §3.8, §3.7 |
 | `020-audio` | rien de neuf : la piste de son et le rendu hors temps réel suffisent ; une source d'enregistrement « micro » est bienvenue (`RecordingSource`) | §3.9 |
 | P9 (ferme, régie) | le coordinateur de la ferme lit les fiches d'image ; la piste LTC | §3.15 |
@@ -179,7 +179,7 @@ Le défaut se code sans attendre le banc (DEC-223) ; le banc change la valeur, j
 | Notion | Traitement |
 |--------|------------|
 | film à part de la façon de le jouer (version 2) | retenue (§3.2, §3.7) |
-| temps entiers, jamais de secondes flottantes | dépassée : temps rationnel exact (`core.md`) |
+| temps entiers, jamais de secondes flottantes | dépassée : temps rationnel exact (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) |
 | arbitre de vue (dernière lecture l'emporte) | dépassée : table des plans par vue, priorité puis ordre de départ |
 | fondu de caméra intégré | retenu, avec toute courbe du document |
 | clé automatique en un pas d'annulation | retenue (`sequence.key.set`, transaction) |
@@ -200,7 +200,7 @@ Le défaut se code sans attendre le banc (DEC-223) ; le banc change la valeur, j
 | suite de points au banc (§2.6) | suite temporelle fixée : van der Corput en base 2 ; gigue spatiale : celle de la vue, par `JitterPlan::offset_for_key` (032) | la suite temporelle doit donner des instants **exacts** et **progressifs** ; la base 2 est la seule qui donne les deux avec une cadence fille sous 2³² |
 | « copie à l'écriture » de la scène (§2.3) | projection partielle dans un monde secondaire | l'ECS n'a pas de copie à l'écriture ; la projection existe et se mesure (`bench/sequenceur-copie`) |
 | mode `safe` de Metal pour le film (§2.5) | seulement si le banc montre un écart entre deux lancements | un même binaire est reproductible d'un lancement à l'autre **[inférence]** ; le banc tranche |
-| aide « cadence fille » dans `core.md` (§5) | non demandée | `Rate::new(num × m, den)` suffit, avec son refus |
+| aide « cadence fille » dans `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (§5) | non demandée | `Rate::new(num × m, den)` suffit, avec son refus |
 
 ## 14. Découpage en lots
 
@@ -216,7 +216,7 @@ seules de leur sorte dans ce fichier, et l'agent qui conduit les fusionne.
 | `sequenceur-plans-et-vues` | genre `shot` ; `ViewClaims` ; fondus ; visée, suivi, mise au point ; branchement à la couche de 029 quand elle existe | `S/src/shot/**`, `S/src/views/**`, `S/tests/shots.rs` | les lignes `mod …;` de `S/src/lib.rs` | `sequenceur-evaluation` | `two_views_two_shots`, `shot_blend_keeps_its_curve`, `t3d_s7`, `s8`, `s9`, `s10` |
 | `sequenceur-apercu-et-enregistrement` | monde d'évaluation de l'éditeur ; auto-clé ; `RecordingSource` ; outils de clés ; sous-séquences et prises | `S/src/preview/**`, `S/src/record/**`, `S/src/keys/**`, `S/tests/preview.rs` | les lignes `mod …;` de `S/src/lib.rs` | `sequenceur-evaluation` ; `reduce_keys` (019, accordée) fusionné | `evaluation_never_writes_document` ; `t3d_s2`, `s3`, `s5`, `s11` |
 | `sequenceur-film-travail` | crate `t3dd_film` ; hôte `film` ; soumission, étapes, essai à blanc ; recette ; fiches ; reprise ; plages | `F/Cargo.toml`, `F/src/lib.rs`, `F/src/job/**`, `F/src/host/**`, `F/src/recipe/**`, `F/src/records/**`, `F/src/ranges/**`, `F/tests/job.rs` | `Cargo.toml` racine (membre) ; rôle d'hôte `film` dans la façade (une ligne) ; `CEDED_SUBDOMAINS` (une ligne, demande §13.3) | `sequenceur-evaluation` | `film_job_touches_no_global_setting`, `frame_without_record_is_redone`, `recipe_mismatch_refuses_resume` |
-| `sequenceur-film-etats` | régimes d'état, registre, passe d'état, points de contrôle | `F/src/state/**`, `F/tests/state.rs` | les lignes `mod …;` de `F/src/lib.rs` | `sequenceur-film-travail` ; demande à `ecs.md` faite | `film_frame_n_alone_equals_frame_n_in_order`, `state_regime_missing_refused` |
+| `sequenceur-film-etats` | régimes d'état, registre, passe d'état, points de contrôle | `F/src/state/**`, `F/tests/state.rs` | les lignes `mod …;` de `F/src/lib.rs` | `sequenceur-film-travail` ; demande à `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` faite | `film_frame_n_alone_equals_frame_n_in_order`, `state_regime_missing_refused` |
 | `sequenceur-film-echantillons` | `SampleKey`, cadence fille, profil d'obturateur, conduite de l'accumulation, affinage | `F/src/samples/**`, `F/src/accumulate/**`, `F/tests/samples.rs` | les lignes `mod …;` de `F/src/lib.rs` | `sequenceur-film-travail` ; demandes à 014 et 024 faites | `shutter_instants_exact_on_child_rate`, `refine_equals_one_go`, `film_run_twice_same_bits` |
 | `sequenceur-film-sorties` | EXR, PNG, image d'affichage, étape `encode`, Matroska, table des encodeurs | `F/src/output/**`, `F/src/encode/**`, `F/tests/output.rs` | les lignes `mod …;` de `F/src/lib.rs` ; `exr` et `png` dans `[workspace.dependencies]` | `sequenceur-film-travail` | `exr_round_trip_identical`, `encoder_fallback_is_reported`, `matroska_written_is_read_by_reference_parser` |
 | `sequenceur-video-apple` | crate-frontière Apple | `crates/t3dd_film_video_apple/**` | `Cargo.toml` racine (membre, dépendances `objc2-*`) ; `tools/frontieres-autorisees.txt` (agent qui conduit seul) | `sequenceur-film-sorties` | encodage H.264, HEVC, ProRes mesuré ici |
@@ -249,12 +249,12 @@ DEC-260 : la consigne d'un lot porte la spec, l'étude et le design du sujet.
 
 | Lot | Lit en plus de ce design |
 |-----|--------------------------|
-| `sequenceur-document-et-plan` | `scene.md` §3.20, §3.22.3 ; `core.md` §3.13 ; 019 §3.36, §3.41 |
-| `sequenceur-evaluation` | `frame.md` §3.7, §3.16 ; `commandes.md` §3.16 (dates) ; `ecs.md` (accès réfléchi) ; 027 (cibles cinématiques) |
+| `sequenceur-document-et-plan` | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.20, §3.22.3 ; `core.md` §3.13 ; 019 §3.36, §3.41 |
+| `sequenceur-evaluation` | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.7, §3.16 ; `commandes.md` §3.16 (dates) ; `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (accès réfléchi) ; 027 (cibles cinématiques) |
 | `sequenceur-plans-et-vues` | 014 §3.8 (vues), 024 §3.67 et API §4.6 (`CameraLens`) ; 029 §3.44, §3.45 |
-| `sequenceur-apercu-et-enregistrement` | `scene.md` §3.15 (projections) ; 019 §3.37 (réduction) ; lots P1 des mondes secondaires |
-| `sequenceur-film-travail` | `commandes.md` §3.4.1 (`persist`), §3.7.1 (travaux reprenables) ; `core.md` §3.13 (hôte sans fenêtre) |
-| `sequenceur-film-etats` | `ecs.md` §3.17.2 ; 026 §3.16, §3.20, §3.21 ; 027 (photo) |
+| `sequenceur-apercu-et-enregistrement` | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.15 (projections) ; 019 §3.37 (réduction) ; lots P1 des mondes secondaires |
+| `sequenceur-film-travail` | `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md` §3.4.1 (`persist`), §3.7.1 (travaux reprenables) ; `core.md` §3.13 (hôte sans fenêtre) |
+| `sequenceur-film-etats` | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17.2 ; 026 §3.16, §3.20, §3.21 ; 027 (photo) |
 | `sequenceur-film-echantillons` | 014 §3.19 ; 024 §3.66, §3.67 ; `core.md` §3.16 point 2 (Philox) |
 | `sequenceur-film-sorties` | 024 API §4.6 (`capture`) ; 020 §3.49 (WAV) ; RFC 9559 |
 | `sequenceur-video-*` | §10.3 ; la documentation du système, relue au lot |

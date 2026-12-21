@@ -1,4 +1,4 @@
-//! The objects Metal gives to be released later (`docs/design/gpu.md` §3.11; P181 of the audit).
+//! The objects Metal gives to be released later (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/007-gpu-soumission-fil-de-veille-attent.md` §3.11; P181 of the audit).
 //!
 //! By the rules of memory of Objective-C, the caller owns only what a method of the families
 //! `alloc`, `new`, `copy`, `mutableCopy` and `init` gives; any other object may be put in the

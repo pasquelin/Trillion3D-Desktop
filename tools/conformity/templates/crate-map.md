@@ -1,7 +1,7 @@
 # Découpage en crates
 
 > **Provisoire** (DEC-015). Ce découpage a été posé avant les designs pour que le
-> squelette existe. Chaque design peut l'amender : ajouter, fusionner, scinder ou
+> squelette existe. Chaque design peut le changer : ajouter, fusionner, scinder ou
 > renommer une crate, dans sa section « Architecture ».
 >
 > Fichier produit par la commande `dev.crate_map.generate` à partir de `tools/crates.tsv` :
@@ -9,7 +9,7 @@
 
 ## Principes
 
-Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
+Ils répondent à D14 (temps de compilation) et à la spec `P1-coeur-du-moteur/008-modules-et-compilation/`.
 
 - **Petites crates**, une responsabilité chacune, préfixe `t3dd_`.
 - **En couches.** Une crate ne dépend que de crates de sa couche ou d'une couche

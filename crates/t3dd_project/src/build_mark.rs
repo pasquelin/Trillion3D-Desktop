@@ -1,5 +1,5 @@
 //! The build mark: a constant text that the generated module list puts in the game, so
-//! that the binary says what it was built with (docs/design/core.md §3.6, §3.12). The
+//! that the binary says what it was built with (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/005-core-t3dd-journal-le-journal-du-moteu.md §3.6, §3.12). The
 //! facade reads it at start and `engine.info` gives it, so the link keeps it; and
 //! `project.module.check_presence` finds it in a shipped binary, read as bytes, without
 //! running it.
@@ -26,7 +26,7 @@ use crate::error::{fail, io_failed, text};
 use t3dd_base::ShippedOutput;
 
 // The longest a mark may be (the limit of its format), declared with the setting it bounds
-// (`001-socle-du-moteur-et-reglages/amendements/071-les-reglages-project-declares-dans-une-crate-qu-un-hote-lie.md`, point 3).
+// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, point 3).
 use t3dd_project_settings::BUILD_MARK_MOST_BYTES;
 // The least block a binary is read by, which the tests of the reads by blocks start from.
 #[cfg(test)]
@@ -36,13 +36,13 @@ pub(crate) use t3dd_project_settings::LEAST_READ_BLOCK_BYTES;
 pub const BUILD_MARK_FORMAT: &str = "t3dd.build_mark.v1";
 
 /// Fixed (format): the options of the multiplayer that crates of the foundation carry
-/// (docs/design/core.md §3.12), each a field of the mark: a solo game is built without any
+/// (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/009-core-le-multijoueur-par-defaut-compo.md §3.12), each a field of the mark: a solo game is built without any
 /// of them, and its mark says so.
 pub const MULTIPLAYER_OPTIONS: [&str; 3] = ["rollback", "paired-tracks", "replication"];
 
 /// The option of a crate that puts the explanations of the commands in a build: the level
 /// "texts" of the reflection, and the option of a crate that turns it on
-/// (docs/design/core.md §3.2, `001-socle-du-moteur-et-reglages/amendements/023-l-audit-tout-est-reglable-du-socle-et-du-projet.md`, point 16).
+/// (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/003-core-architecture.md §3.2, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, point 16).
 pub(crate) const DESCRIPTIONS_OPTION: &str = "descriptions";
 
 /// The crate whose option [`DESCRIPTIONS_OPTION`] says whether the explanations of the

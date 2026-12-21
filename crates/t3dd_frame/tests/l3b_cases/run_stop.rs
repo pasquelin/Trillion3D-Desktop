@@ -1,4 +1,4 @@
-//! The loop that stops by itself (`docs/design/frame.md` amendment 17 point 164, amendment 69
+//! The loop that stops by itself (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17 point 164, amendment 69
 //! point 17): `frame.run.stop_after_ticks` stops it once its main track played that many steps
 //! in the run, read by the conductor in the copies of the main track after a version;
 //! `frame.run.stop_after_ms` stops it that long after the run started; at 0, it runs until it is
@@ -217,7 +217,7 @@ fn cycles_outside_the_run_say_its_end_and_ask_no_stop() {
 }
 
 /// The end of a run said once: the lots the stop takes back after it end nothing more, and a
-/// cycle called after the run starts its own (`docs/design/frame.md` amendment 69 point 18).
+/// cycle called after the run starts its own (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 69 point 18).
 #[test]
 fn the_end_of_a_run_is_not_said_again_after_it() {
     within(|| {

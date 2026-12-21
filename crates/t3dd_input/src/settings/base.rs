@@ -1,4 +1,4 @@
-//! The base settings of the input (`docs/design/presentation.md` §9): the rings, the table of
+//! The base settings of the input (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/026-presentation-surface-de-commande.md` §9): the rings, the table of
 //! the devices, the time of an event, the bounded reads, the grouped reports, the release on a
 //! loss of focus and the injection.
 

@@ -38,12 +38,46 @@
 #                               failed
 #   tools/check.sh <step>...    run only the named steps, in the order given, on-demand
 #                               steps included
+#   tools/check.sh --changed [--base <commit>] [<step>...]
+#                               the check by change of a lot: the steps that build or test
+#                               take only the crates the change reaches; the others run whole.
+#                               The change is read since <commit>, by default since the last
+#                               commit HEAD shares with develop (`dev.changed_crates.list`)
 #   tools/check.sh --help       list the steps
 #   tools/check.sh --cargo-deny-install
 #                               print the command that installs the pinned cargo-deny
+#   tools/check.sh --cargo-nextest-install
+#                               print the command that installs the pinned cargo-nextest
 #
 # A failed step does not stop the others. The exit status is 0 when every step run
 # passed, 1 when one failed, 2 when the command line is not understood.
+#
+# The check by change (the rule of the maintainer of 2026-12-21, AGENTS.md, « Contrôle par
+# changement »): a file common to every crate (`dev.changed_crates.common_paths`: the root
+# manifest, the lock, deny.toml, .cargo/, .config/, .github/, tools/, xtask/, the toolchain)
+# makes it the full check. Otherwise the steps that build or test the workspace take the crates the
+# change touched (a crate also touches the files it reads or compiles from outside its folder) and
+# every crate that depends on one of them, tests included; a step tied to some crates
+# runs when one of them is reached; the steps that read the whole repository (fmt, conformity,
+# deny, crate-graph, bench-locks, math-api, hardcoded) always run. The tests of the tooling, which
+# read the whole repository too, are the step `tooling-tests`: it runs when a file of the change
+# lies under `dev.changed_crates.tooling_test_paths` (crates/, examples/, bench/, docs/), without
+# building the crates that do not reach the tooling. A step that does not run says why, then
+# `== <step>: skipped`. The full check, without `--changed`, checks develop each night and before
+# main.
+#
+# What the script reads from its environment, each with its default:
+#   CARGO_BUILD_JOBS        the jobs of Cargo; unset, the logical cores of the machine divided
+#                           by T3DD_CHECK_JOBS_DIVISOR, one at least, so that the machine stays
+#                           usable. The tests take as many threads (RUST_TEST_THREADS,
+#                           NEXTEST_TEST_THREADS), unless those are set
+#   T3DD_CHECK_JOBS_DIVISOR 2; 1 takes every core (the CI)
+#   T3DD_CHECK_NICE         10, the niceness the script and what it starts run at; 0 leaves it
+#   T3DD_CHECK_SCCACHE      0; 1: when `sccache` is on the PATH and RUSTC_WRAPPER is unset, it
+#                           wraps the compiler, a cache of compiled objects. Off by default: tried
+#                           on 2026-12-21, it shares nothing between two working trees, whose paths
+#                           differ, unless its server lists every tree in SCCACHE_BASEDIRS. Never
+#                           for `build-time-tool` and `bench`, which time builds
 #
 # Written for the bash of macOS (3.2), of Linux, and Git Bash on Windows.
 
@@ -63,11 +97,55 @@ cd "$root" || exit "$usage_status"
 # `rustflags` of .cargo/config.toml and does not change what is compiled.
 export CARGO_BUILD_WARNINGS=deny
 
+# The machine stays usable while a check runs (see the head of this file): a lower priority for
+# the script and every program it starts, and, unless the caller chose them, half the logical
+# cores for the jobs of Cargo and for the threads of the tests. The cores are read here, never
+# supposed (DEC-142).
+check_nice="${T3DD_CHECK_NICE:-10}"
+if [ "$check_nice" != 0 ] && command -v renice >/dev/null 2>&1; then
+    renice -n "$check_nice" -p "$$" >/dev/null 2>&1 || true
+fi
+jobs_divisor="${T3DD_CHECK_JOBS_DIVISOR:-2}"
+case "$jobs_divisor" in
+    ''|*[!0-9]*|0)
+        printf 'T3DD_CHECK_JOBS_DIVISOR must be a whole number of 1 or more, not `%s`\n' \
+            "$jobs_divisor" >&2
+        exit "$usage_status" ;;
+esac
+if [ -z "${CARGO_BUILD_JOBS:-}" ]; then
+    cores="$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null \
+        || printf '%s' "${NUMBER_OF_PROCESSORS:-}")"
+    case "$cores" in
+        ''|*[!0-9]*) cores="$jobs_divisor" ;;
+    esac
+    jobs=$((cores / jobs_divisor))
+    [ "$jobs" -ge 1 ] || jobs=1
+    export CARGO_BUILD_JOBS="$jobs"
+fi
+# Only a count of jobs is a count of threads: Cargo also takes `default` and negative counts.
+case "$CARGO_BUILD_JOBS" in
+    ''|*[!0-9]*|0) ;;
+    *)
+        export RUST_TEST_THREADS="${RUST_TEST_THREADS:-$CARGO_BUILD_JOBS}"
+        export NEXTEST_TEST_THREADS="${NEXTEST_TEST_THREADS:-$CARGO_BUILD_JOBS}" ;;
+esac
+
+# The cache of compiled objects, when asked (T3DD_CHECK_SCCACHE=1), sccache installed, and the
+# caller set no wrapper of the compiler. It keeps the dependencies of the registry; the crates of
+# the workspace, built incrementally, go through it unchanged. `wrapped_by_script` keeps it out of
+# the steps that time builds.
+wrapped_by_script=false
+if [ -z "${RUSTC_WRAPPER:-}" ] && [ "${T3DD_CHECK_SCCACHE:-0}" = 1 ] \
+    && command -v sccache >/dev/null 2>&1; then
+    export RUSTC_WRAPPER=sccache
+    wrapped_by_script=true
+fi
+
 # The steps a run without argument takes, in this order. They are what a lot passes
 # before its merge: none of them depends on data that changes without a commit, but
 # `bench-locks`, which reads the index of the registry through the network when the cache
 # lacks an entry a bench needs (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 56, point 7).
-default_steps="fmt clippy clippy-all-features test test-all-features settings-no-default doc profiling-full command-parity settings-coverage conformity deny crate-graph bench-locks math-api bridge-alloc sealed-draw hardcoded release shipped-build test-optimized"
+default_steps="fmt clippy clippy-all-features test tooling-tests test-all-features settings-no-default doc profiling-full command-parity settings-coverage conformity deny crate-graph bench-locks math-api bridge-alloc sealed-draw hardcoded release shipped-build test-optimized"
 
 # Steps that run only when named: `advisories`, `build-time-tool`, `web-target`,
 # `mobile-targets` and `build-settings` each in a job of its own in the CI, `bench` never
@@ -102,8 +180,9 @@ unsealed_steps="fmt conformity deny advisories release shipped-build"
 # the step, never passes it with nothing run. `metal-pont-dessin` wrote the first sealed tests and
 # added `t3dd_metal_bridge`; `metal-dessin` adds `t3dd_gpu_metal`
 # (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 50, point 16); `shader-L1` adds `t3dd_shader`
-# (docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md, amendment 3).
-sealed_crates="t3dd_metal_bridge t3dd_gpu_metal t3dd_shader"
+# (docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md, amendment 3); `noyaux-L1` adds
+# `t3dd_gpu_kernels` (docs/specs/P3-rendu-3d-editeur-et-personnages/333-carte-graphique-noyaux-somme-prefixe-et-tri).
+sealed_crates="t3dd_metal_bridge t3dd_gpu_metal t3dd_shader t3dd_gpu_kernels"
 
 # What a test of the card says, after `skipped: `, on a machine where no adapter meets the floor:
 # read once from its one writing, `NO_ADAPTER_AT_THE_FLOOR`, so that the step `bridge-alloc` lets
@@ -134,16 +213,27 @@ build_time_measures="cold incremental no_change"
 system_temporary="${TMPDIR:-/tmp}"
 build_time_folder="${T3DD_BUILD_TIME_TOOL_DIR:-${system_temporary%/}/t3dd-build-time-tool}"
 
-# The file that pins the version of cargo-deny, written once there.
+# The file that pins the versions of cargo-deny and of cargo-nextest, each written once there.
 pinned_in=.github/workflows/ci.yml
 
-# Prints the command that installs the cargo-deny version the CI pins. The value may be
-# written bare or between single or double quotes: one reading of the version.
-cargo_deny_install_command() {
+# Prints the command that installs the version of the tool `$1` (a crate, `cargo-<command>`) the
+# CI pins in its variable `$2`. The value may be written bare or between single or double
+# quotes: one reading of the version.
+tool_install_command() {
     local version
-    version="$(sed -n "s/^[[:space:]]*CARGO_DENY_VERSION:[[:space:]]*[\"']\{0,1\}\([0-9][0-9.]*\)[\"']\{0,1\}[[:space:]]*\(#.*\)\{0,1\}$/\1/p" \
+    version="$(sed -n "s/^[[:space:]]*$2:[[:space:]]*[\"']\{0,1\}\([0-9][0-9.]*\)[\"']\{0,1\}[[:space:]]*\(#.*\)\{0,1\}$/\1/p" \
         "$pinned_in" 2>/dev/null | head -1)"
-    printf 'cargo install cargo-deny --version %s --locked\n' "${version:-<see $pinned_in>}"
+    printf 'cargo install %s --version %s --locked\n' "$1" "${version:-<see $pinned_in>}"
+}
+
+# Prints the command that installs the cargo-deny version the CI pins.
+cargo_deny_install_command() {
+    tool_install_command cargo-deny CARGO_DENY_VERSION
+}
+
+# Prints the command that installs the cargo-nextest version the CI pins.
+cargo_nextest_install_command() {
+    tool_install_command cargo-nextest CARGO_NEXTEST_VERSION
 }
 
 # Fails, saying how to install it, when cargo-deny is missing. Cargo itself is asked: it also looks
@@ -155,6 +245,24 @@ require_cargo_deny() {
         return 1
     fi
 }
+
+# Fails, saying how to install it, when cargo-nextest is missing, asked of Cargo as cargo-deny is.
+require_cargo_nextest() {
+    if ! cargo nextest --version >/dev/null 2>&1; then
+        printf 'cargo-nextest is missing. Install the pinned version: %s\n' \
+            "$(cargo_nextest_install_command)" >&2
+        return 1
+    fi
+}
+
+# Runs the command given without the wrapper of the compiler the script set (sccache): the steps
+# that time builds refuse a wrapper, and a cache would time nothing.
+without_script_wrapper() (
+    if [ "$wrapped_by_script" = true ]; then
+        unset RUSTC_WRAPPER
+    fi
+    "$@"
+)
 
 # Runs every measure of the build-time tool with one trial, all of them even when one
 # fails, and fails at the end if one failed. A failed measure keeps its logs, and says its
@@ -184,6 +292,12 @@ build_time_tool() {
 permitted_features=""
 permitted_features_read=false
 with_permitted_features() {
+    # In a check by change, those of the crates reached, which `dev.changed_crates.list` gave.
+    if [ "$changed_scope" = crates ]; then
+        # shellcheck disable=SC2086 # one word, or none
+        "$@" $changed_features
+        return
+    fi
     if [ "$permitted_features_read" = false ]; then
         permitted_features="$(cargo xtask call dev.features.list --result-text argument)" \
             || return 1
@@ -211,9 +325,62 @@ profiling_full() {
 # (`#[cfg(not(feature = "author-files"))]`) would never be checked.
 settings_no_default() {
     cargo clippy --package t3dd_settings --no-default-features --all-targets \
-        && cargo test --package t3dd_settings --no-default-features \
+        && run_tests --package t3dd_settings --no-default-features \
         && cargo xtask call dev.bare_graph.check --arg package t3dd_settings \
             --arg refused toml_edit --arg refused toml_parser
+}
+
+# Runs the tests of the selection and options given: every test but the documentation tests by
+# cargo-nextest, each test in a process of its own, the tests of all the selected crates at once
+# (.config/nextest.toml says which are slow); then the documentation tests by `cargo test --doc`,
+# which cargo-nextest does not run. Both build what `cargo test` builds, so neither compiles twice.
+# A selection with no library has no documentation test: the second command is left out, and said.
+run_tests() {
+    require_cargo_nextest || return 1
+    cargo nextest run --no-tests=warn "$@" || return 1
+    if [ "$changed_scope" = crates ] && [ -z "$changed_libraries" ]; then
+        printf 'no crate reached has a library: no documentation test to run\n'
+        return 0
+    fi
+    cargo test --doc "$@"
+}
+
+# The crates a step that builds or tests the workspace takes: `--workspace`, or, in a check by
+# change, `--package` for each crate reached; the crates of `left_out`, which the step sets, stay
+# out (`--exclude` for the workspace). Written into the array `selection`.
+selection=()
+left_out=""
+select_crates() {
+    local crate
+    selection=()
+    if [ "$changed_scope" != crates ]; then
+        selection=(--workspace)
+        for crate in $left_out; do
+            selection+=(--exclude "$crate")
+        done
+        return 0
+    fi
+    for crate in $changed_crates; do
+        case " $left_out " in
+            *" $crate "*) ;;
+            *) selection+=(--package "$crate") ;;
+        esac
+    done
+}
+
+# Runs `cargo <command>` (`$2`, after the word `cargo`) on the crates of `select_crates`, then the
+# other arguments given.
+on_crates() {
+    local command="$2"
+    shift 2
+    select_crates
+    cargo "$command" ${selection[@]+"${selection[@]}"} "$@"
+}
+
+# Runs `run_tests` on the crates of `select_crates`, then the other arguments given.
+tests_on_crates() {
+    select_crates
+    run_tests ${selection[@]+"${selection[@]}"} "$@"
 }
 
 # Builds the workspace in the release profile, then links the bench targets of its crates, which no
@@ -222,7 +389,21 @@ settings_no_default() {
 # of the seal are left out of it alone.
 release() (
     unset T3DD_GPU_SHADER_TRUST_KEY T3DD_TEST_SHADERS
-    cargo build --workspace --release || return 1
+    on_crates cargo build --release || return 1
+    # In a check by change, the bench targets of the crates reached, which `dev.changed_crates.list`
+    # read.
+    if [ "$changed_scope" = crates ]; then
+        [ -n "$changed_benches" ] || {
+            printf 'release: no crate reached has a bench target to link\n'
+            return 0
+        }
+        local -a benches=()
+        for crate in $changed_benches; do
+            benches+=(--package "$crate")
+        done
+        cargo build --release --bench '*' "${benches[@]}"
+        return
+    fi
     metadata="$(cargo metadata --no-deps --format-version 1)" || return 1
     case "$metadata" in
         *'"kind":["bench"]'*) cargo build --workspace --release --bench '*' ;;
@@ -331,6 +512,12 @@ frame_realtime() {
         printf 'the real-time tests of the conductor failed:%s\n' "$failed" >&2
         return 1
     fi
+}
+
+# The tests of the tooling alone, by cargo-nextest, as the step `test` runs them on the workspace.
+tooling_tests() {
+    require_cargo_nextest || return 1
+    cargo nextest run --no-tests=fail --package xtask
 }
 
 # The parity of the commands of the tooling: the catalogue follows its schema
@@ -528,27 +715,38 @@ step() {
             set -- cargo fmt --all --check ;;
         clippy)
             description="lints, default features"
-            set -- cargo clippy --workspace --all-targets ;;
+            shown="cargo clippy --workspace --all-targets"
+            set -- on_crates cargo clippy --all-targets ;;
         clippy-all-features)
             description="lints, every feature permitted on this system on (the profiler client, in C++, among them)"
             shown="cargo clippy --workspace --all-targets \$(cargo xtask call dev.features.list --result-text argument)"
-            set -- with_permitted_features cargo clippy --workspace --all-targets ;;
+            set -- with_permitted_features on_crates cargo clippy --all-targets ;;
         test)
-            description="tests, default features"
-            set -- cargo test --workspace ;;
+            description="tests, default features: cargo-nextest, then the documentation tests"
+            shown="cargo nextest run --no-tests=warn --workspace; then cargo test --doc --workspace"
+            set -- tests_on_crates ;;
+        tooling-tests)
+            # The tests of the tooling read the whole repository (the manifests and the code of
+            # every member, the benches, the specs, the manual): in a check by change they run on
+            # their own, building the tooling alone, when the change reaches files they read
+            # (`step_reached`). `xtask` has no library: no documentation test.
+            description="tests of the tooling (xtask), which read the whole repository: cargo-nextest; skipped when the step test of the run tests xtask"
+            shown="cargo nextest run --no-tests=fail --package xtask"
+            set -- tooling_tests ;;
         test-all-features)
             # `xtask` has no feature: its suite would only run a second time.
-            description="tests, every feature permitted on this system on, without xtask"
-            shown="cargo test --workspace --exclude xtask \$(cargo xtask call dev.features.list --result-text argument)"
-            set -- with_permitted_features cargo test --workspace --exclude xtask ;;
+            description="tests, every feature permitted on this system on, without xtask: cargo-nextest, then the documentation tests"
+            shown="cargo nextest run --no-tests=warn --workspace --exclude xtask \$(cargo xtask call dev.features.list --result-text argument); then cargo test --doc with the same selection"
+            left_out=xtask
+            set -- with_permitted_features tests_on_crates ;;
         settings-no-default)
             description="lints and tests of t3dd_settings without its default features (a shipped game: no file of the author), then its graph without options"
-            shown="cargo clippy --all-targets, then cargo test, --package t3dd_settings --no-default-features; then cargo xtask call dev.bare_graph.check (t3dd_settings; toml_edit, toml_parser refused)"
+            shown="cargo clippy --all-targets, then cargo nextest run --no-tests=warn and cargo test --doc, --package t3dd_settings --no-default-features; then cargo xtask call dev.bare_graph.check (t3dd_settings; toml_edit, toml_parser refused)"
             set -- settings_no_default ;;
         doc)
             description="documentation of the workspace's crates, every feature permitted on this system on, warnings refused"
             shown="cargo doc --workspace --no-deps \$(cargo xtask call dev.features.list --result-text argument)"
-            set -- with_permitted_features cargo doc --workspace --no-deps ;;
+            set -- with_permitted_features on_crates cargo doc --no-deps ;;
         profiling-full)
             description="lints and tests of the profiler recording from the start (instrumentation alone)"
             shown="cargo clippy --all-targets, then cargo test, --package t3dd_profiling --package p0-profilage --features p0-profilage/instrumentation"
@@ -618,13 +816,14 @@ step() {
         test-optimized)
             # The tests of every crate built in an optimised build with the debug assertions,
             # behind which the test aids sit (`[profile.test-optimized]` of Cargo.toml): the
-            # build `cargo test --profile test-optimized` runs (`001-socle-du-moteur-et-reglages/amendements/067-les-aides-d-essai-du-socle-de-la-facade-et-de-l-hote.md` point 9 (a)).
+            # build `cargo test --profile test-optimized` runs (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 9 (a)).
             description="the tests of the workspace compile in the optimised profile with the debug assertions (test-optimized)"
-            set -- cargo check --workspace --tests --profile test-optimized ;;
+            shown="cargo check --workspace --tests --profile test-optimized"
+            set -- on_crates cargo check --tests --profile test-optimized ;;
         build-time-tool)
             description="the build-time tool works end to end, one trial per measure (not a measure)"
             shown="cargo xtask call dev.build_time.measure, mode <$(printf '%s' "$build_time_measures" | tr ' ' '|')>, one trial, in \$T3DD_BUILD_TIME_TOOL_DIR"
-            set -- build_time_tool ;;
+            set -- without_script_wrapper build_time_tool ;;
         web-target)
             description="the crates marked web-target compiled and analysed for wasm32-unknown-unknown (target not installed by the tooling: the CI installs it)"
             shown="cargo xtask call dev.target.check (web); dev.ignored_test.run, test features::tests::web_target_refuses_what_fails_on_the_web of xtask"
@@ -643,7 +842,8 @@ step() {
             set -- frame_realtime ;;
         bench)
             description="the projects of bench/, outside the workspace: format, lints of their manifests, lock, lints, tests, licences"
-            set -- cargo xtask call dev.bench.check ;;
+            shown="cargo xtask call dev.bench.check"
+            set -- without_script_wrapper cargo xtask call dev.bench.check ;;
         build-settings)
             description="the tests of each crate that reads a numeric build setting, every one of its build settings at the least value it admits, then at the most"
             set -- cargo xtask call dev.build_settings.check ;;
@@ -661,7 +861,8 @@ step() {
 }
 
 usage() {
-    printf 'Usage: tools/check.sh [--help | --cargo-deny-install | <step>...]\n\n'
+    printf 'Usage: tools/check.sh [--help | --cargo-deny-install | --cargo-nextest-install |\n'
+    printf '                       [--changed [--base <commit>]] <step>...]\n\n'
     printf 'Without a step, runs the default steps:\n\n'
     for step_name in $default_steps; do
         step "$step_name" describe
@@ -672,32 +873,178 @@ usage() {
     done
 }
 
-# Reads the command line before running anything: a misspelt step fails at once.
-if [ "$#" -eq 0 ]; then
-    requested="$default_steps"
-else
-    requested=""
-    for argument in "$@"; do
-        case "$argument" in
-            -h|--help|help)
-                usage
-                exit 0 ;;
-            --cargo-deny-install)
-                cargo_deny_install_command
-                exit 0 ;;
+# Whether the step `$1` runs in a check by change: 0 when it does; 1 when the change reaches none
+# of what it checks, `skip_reason` saying why. The steps named only on demand, and those that read
+# the whole repository, always run; so does every step in a full check.
+skip_reason=""
+step_reached() {
+    local wanted="" crate
+    skip_reason=""
+    if [ "$1" = tooling-tests ]; then
+        tooling_tests_reached
+        return
+    fi
+    case "$changed_scope" in
+        crates|none) ;;
+        *) return 0 ;;
+    esac
+    case " $on_demand_steps " in
+        *" $1 "*) return 0 ;;
+    esac
+    case "$1" in
+        fmt|conformity|deny|crate-graph|bench-locks|math-api|hardcoded) return 0 ;;
+        settings-no-default) wanted="t3dd_settings" ;;
+        profiling-full) wanted="t3dd_profiling p0-profilage" ;;
+        command-parity) wanted="xtask t3dd_mcp t3dd_cli" ;;
+        bridge-alloc) wanted="t3dd_metal_bridge t3dd_gpu_metal" ;;
+        sealed-draw) wanted="$sealed_crates" ;;
+        shipped-build)
+            [ -n "$changed_programs" ] && return 0
+            skip_reason="no crate reached builds a program"
+            return 1 ;;
+        test-all-features)
+            [ -n "$changed_crates" ] || {
+                skip_reason="the change reaches no crate"
+                return 1
+            }
+            for crate in $changed_crates; do
+                [ "$crate" = xtask ] || return 0
+            done
+            skip_reason="no crate reached but xtask, which has no feature"
+            return 1 ;;
+        *)
+            [ -n "$changed_crates" ] && return 0
+            skip_reason="the change reaches no crate"
+            return 1 ;;
+    esac
+    for crate in $wanted; do
+        case " $changed_crates " in
+            *" $crate "*) return 0 ;;
         esac
-        if ! step "$argument" describe >/dev/null; then
-            printf 'unknown step `%s`. Steps: %s %s\n' "$argument" "$default_steps" \
-                "$on_demand_steps" >&2
-            exit "$usage_status"
-        fi
-        requested="$requested $argument"
     done
+    skip_reason="the change reaches none of $wanted"
+    return 1
+}
+
+# Whether the step `tooling-tests` runs: never when the step `test` of this run tests xtask (a full
+# check, or a change that reaches xtask), which would run its tests a second time; else in a full
+# check, and in a check by change when a file of the change lies under a path of
+# `dev.changed_crates.tooling_test_paths` (`changed_tooling_tests`). 1, `skip_reason` saying why,
+# when it does not run.
+tooling_tests_reached() {
+    local tested=false
+    case " $requested " in
+        *" test "*)
+            case "$changed_scope" in
+                crates|none)
+                    case " $changed_crates " in
+                        *" xtask "*) tested=true ;;
+                    esac ;;
+                *) tested=true ;;
+            esac ;;
+    esac
+    if [ "$tested" = true ]; then
+        skip_reason="the step test of this run runs every test of xtask"
+        return 1
+    fi
+    case "$changed_scope" in
+        crates|none) ;;
+        *) return 0 ;;
+    esac
+    [ "$changed_tooling_tests" = true ] && return 0
+    skip_reason="no file of the change lies under dev.changed_crates.tooling_test_paths"
+    return 1
+}
+
+# What the check by change reads, from `dev.changed_crates.list`: the scope (`everything`, `crates`
+# or `none`; empty in a full check), the base, why every crate is reached, the crates reached and,
+# among them, those with a library, a program or a bench target, the argument of their
+# features permitted on this system, and whether the tests of the tooling run.
+changed_scope=""
+changed_base=""
+changed_reason=""
+changed_crates=""
+changed_libraries=""
+changed_programs=""
+changed_benches=""
+changed_features=""
+changed_tooling_tests=false
+
+# Reads the change since the commit `$1`, empty for the default of the tooling. When it cannot be
+# read (a lot whose tooling does not compile), the check is the full one, and says why.
+read_change() {
+    local exports
+    local -a base_arguments=()
+    [ -n "$1" ] && base_arguments=(--arg base "$1")
+    if ! exports="$(cargo xtask call dev.changed_crates.list \
+        ${base_arguments[@]+"${base_arguments[@]}"} --result-text shell_exports)"; then
+        changed_scope=everything
+        changed_reason="the change could not be read (dev.changed_crates.list failed above)"
+    else
+        eval "$exports"
+    fi
+    case "$changed_scope" in
+        everything) printf 'check by change: every crate, %s\n' "$changed_reason" ;;
+        crates) printf 'check by change since %s: %s\n' "$changed_base" "$changed_crates" ;;
+        *) printf 'check by change since %s: no crate reached\n' "$changed_base" ;;
+    esac
+}
+
+# Reads the command line before running anything: a misspelt step fails at once.
+requested=""
+by_change=false
+base=""
+while [ "$#" -gt 0 ]; do
+    argument="$1"
+    shift
+    case "$argument" in
+        -h|--help|help)
+            usage
+            exit 0 ;;
+        --cargo-deny-install)
+            cargo_deny_install_command
+            exit 0 ;;
+        --cargo-nextest-install)
+            cargo_nextest_install_command
+            exit 0 ;;
+        --changed)
+            by_change=true
+            continue ;;
+        --base=*)
+            by_change=true
+            base="${argument#--base=}"
+            continue ;;
+        --base)
+            if [ "$#" -eq 0 ] || [ -z "$1" ]; then
+                printf '%s\n' '--base takes a commit' >&2
+                exit "$usage_status"
+            fi
+            by_change=true
+            base="$1"
+            shift
+            continue ;;
+    esac
+    if ! step "$argument" describe >/dev/null; then
+        printf 'unknown step `%s`. Steps: %s %s\n' "$argument" "$default_steps" \
+            "$on_demand_steps" >&2
+        exit "$usage_status"
+    fi
+    requested="$requested $argument"
+done
+[ -n "$requested" ] || requested="$default_steps"
+if [ "$by_change" = true ]; then
+    read_change "$base"
 fi
 
 failed=""
 for step_name in $requested; do
     printf '\n== %s\n' "$step_name"
+    left_out=""
+    if ! step_reached "$step_name"; then
+        printf '%s: not run, %s\n' "$step_name" "$skip_reason"
+        printf '== %s: skipped\n' "$step_name"
+        continue
+    fi
     if needs_seal "$step_name" && ! sealed_for_steps; then
         printf 'seal of the test shaders failed: %s\n' "$seal_failure" >&2
         printf '== %s: FAILED\n' "$step_name"

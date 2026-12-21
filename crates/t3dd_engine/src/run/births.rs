@@ -1,5 +1,5 @@
-//! The worlds the facade makes born and lets go on tracks of their own (`docs/design/core.md`
-//! amendment 59, `docs/design/frame.md` amendment 46): the births and the removals the commands
+//! The worlds the facade makes born and lets go on tracks of their own (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
+//! amendment 59, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 46): the births and the removals the commands
 //! `world.track.open` and `world.track.close` deposit, carried by the lot of the main track.
 //!
 //! A birth asked is prepared in the background, one at a time: its world's identity reserved,
@@ -194,6 +194,12 @@ impl WorldBirths {
         }
     }
 
+    /// `frame.tracks.limit` reloaded while the loop runs: the asks of the births take it. Atomic
+    /// writes, nothing allocated.
+    pub(crate) fn tracks_limit(&self, limit: core::num::NonZeroUsize) {
+        self.asks.set_limit(limit);
+    }
+
     /// The lot of the main track takes what waits: the births a lot refused gave back, the birth
     /// prepared, the removals asked since (read only when `ModuleDemand::TRACKS` was raised, and
     /// a removal asked twice handed once). Off a step: the lists grow only with births and
@@ -206,7 +212,7 @@ impl WorldBirths {
     ) {
         if board.take(ModuleDemand::TRACKS) {
             let removals = &mut bundle.removals;
-            board.take_track_closes(self.asks.places(), &mut |track| {
+            board.take_track_closes(&mut |track| {
                 removals.push(TrackRemoval::new(track));
             });
         }

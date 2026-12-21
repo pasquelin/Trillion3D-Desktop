@@ -1,4 +1,4 @@
-//! The serialization of a save (docs/design/scene.md §3.13 step 3, §3.22.7): the canonical text
+//! The serialization of a save (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/005-projection-chargement-et-enregistrement.md §3.13 step 3, §3.22.7): the canonical text
 //! of a document, written by the one writer of the documents, after a check that no component
 //! writes heavy data inline. Off the frame: a job of the background, on the owned snapshot of
 //! the document, never on the document an edit track holds.

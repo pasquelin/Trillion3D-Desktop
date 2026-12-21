@@ -1,4 +1,4 @@
-//! What wakes the conductor's own loop (`frame.md` §3.5, amendment 9 points 1 to 3): an image
+//! What wakes the conductor's own loop (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.5, amendment 9 points 1 to 3): an image
 //! in flight whatever the mode of the tracks, a lot another track waits on, never a service
 //! held back; and a lot that comes back just before a wait, for each way of waiting.
 
@@ -389,7 +389,7 @@ fn waits_per_image(tracks: u16) -> Result<f64, String> {
 }
 
 /// While the loop waits for an image, a lot of steps that comes back, not due before its
-/// deadline, wakes nothing: the waits do not grow with the lots of steps (`frame.md`
+/// deadline, wakes nothing: the waits do not grow with the lots of steps (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
 /// amendment 9, point 17).
 #[test]
 #[ignore = "real-time timing, run at rest by the step frame-realtime of tools/check.sh"]
@@ -411,7 +411,7 @@ fn step_lots_do_not_wake_a_conductor_waiting_for_an_image() {
 
 /// An image longer than the period of its stage never delays the steps: the loop sleeps at
 /// most to the next pass of the stage, the ring keeps a free slot in reserve, and a stage
-/// beyond the first skips steps rather than hold the track (`frame.md` amendment 9, points
+/// beyond the first skips steps rather than hold the track (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, points
 /// 23, 27, 28, 29 and 30; DEC-069). One stage with the slots of the defaults, then with eight; two
 /// stages, the master long, then the second long, then the master long and declared second.
 ///
@@ -472,7 +472,7 @@ fn long_images_try(stages: Stages) -> Result<(), String> {
 }
 
 /// A stage that must show every step never skips one: its slots are never taken back, and it
-/// holds the track by two back-pressures, counted apart (`frame.md` amendment 9, points 28
+/// holds the track by two back-pressures, counted apart (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, points 28
 /// and 30): `max_pending_ticks` (`pending_blocked`), shown here with slots to spare and few
 /// steps pending allowed, and the want of a slot (`slot_blocked`). With the defaults, the
 /// master's image leaves the lot its newest slot when the track has none (point 30): the
@@ -523,7 +523,7 @@ fn every_step_try(settings: &FrameSettings) -> ConductorStatus {
     status
 }
 
-/// The master's list of returns is gathered when its image comes back (`frame.md` amendment 9,
+/// The master's list of returns is gathered when its image comes back (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9,
 /// point 32): a master whose images last longer than its period leaves again as soon as it is
 /// back, before the lots of the cycle, and is never home when the lot of service leaves. Its
 /// returns still go back, and the service is never held back by them: twenty versions in a

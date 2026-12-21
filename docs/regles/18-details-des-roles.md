@@ -20,8 +20,8 @@ Les règles communes à tous les rôles sont dans `AGENTS.md` : on ne les répè
 - Ne code pas, même pour mesurer. Pour une mesure avant la porte (`03-techniques-de-pointe/00-sommaire.md`, « Mesurer avant la porte ») : un banc préparatoire écrit par l'agent de mesures, seulement pour des bibliothèques tierces ou des appels de plateforme ; sinon le banc que ton design annonce.
 - Nos noms. L'app de référence n'apparaît que pour dire ce que le design évite ou dépasse. Une origine « à établir » dans une étude est un indice : mesure avant tout usage (DEC-073). Ce qu'une étude établit venir de l'app de référence ne se reprend jamais (DEC-071). La correspondance avec Trillion3D se fait à l'export.
 - Lis en entier les études de Trillion3D du dossier de ta spec (`11-trillion3d.md` dit lesquelles). Prends-y des notions (problèmes, réglages utiles, cas de test), pas de plafond ni d'architecture. Ce que le web ne sait pas faire reste à l'export.
-- Un seul endroit pour le commun (DEC-072) : maths de `t3dd_math` ; un besoin partagé par plusieurs crates vit dans le socle. Un outil commun qui manque se demande par une précision du texte de `core.md`.
-- Rust sûr. Pour appeler du code non Rust, demande une crate-frontière dans « Frontières non Rust », après avoir cherché une bibliothèque à interface sûre. N'`unsafe` pour la vitesse qu'en dernier recours, avec une mesure rejouable (DEC-086). Ta demande porte la recherche web faite (ce que tu as cherché, sources, date) et dit pourquoi aucune piste ne convient (DEC-083).
+- Un seul endroit pour le commun (DEC-072) : maths de `t3dd_math` ; un besoin partagé par plusieurs crates vit dans le socle. Un outil commun qui manque se demande par une précision du texte de la spec `P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/`.
+- Rust sûr. Pour appeler du code non Rust, demande une crate-frontière dans « Frontières non Rust », après avoir cherché une bibliothèque à interface sûre. Un gain de vitesse justifie un `unsafe` quand une mesure rejouable montre qu'aucune voie sûre ne fait aussi bien ; alors la voie la plus rapide prime, dans une crate-frontière (DEC-086, DEC-311). Ta demande porte la recherche web faite (ce que tu as cherché, sources, date) et dit pourquoi aucune piste ne convient (DEC-083).
 - Rien en dur : chaque valeur qui influe sur comportement, qualité, coût ou limites est un réglage (nom, défaut et provenance, bornes, portée, prise d'effet, valeur par niveau de rendu ; `10-tout-reglable.md`).
 - Réponds à chaque `EX-#` et `Q-#` des specs : une réponse ou un renvoi.
 - Coche les seize défauts. Chaque « oui » dit comment le défaut est évité et comment on le vérifie. Réponds ensuite à chaque défaut local de la spec.
@@ -115,17 +115,13 @@ Les règles communes à tous les rôles sont dans `AGENTS.md` : on ne les répè
 
 ## implémenteur
 
-**Avant la première ligne** (si une condition manque, arrête-toi et dis-le).
-1. Le design du lot porte `Statut : VALIDÉ`.
-2. Le chantier précédent est validé.
-3. Le lot t'est attribué ; tu connais ses fichiers.
-4. Tu travailles dans l'arbre git du lot, sur sa branche.
+**Avant la première ligne.** Si une condition manque, arrête-toi et dis-le. La liste est dans la fiche `.claude/agents/implementeur.md`, section « Avant la première ligne ».
 
 **Lire.** Le design en entier ; les specs qu'il cite ; `07-conventions-rust.md` et `09-tout-pilotable.md` ; les designs validés des crates dont tu dépends.
 
 **Le source de l'app de référence.** `.ue-ref/chemins.md` donne son chemin. Le dossier est ignoré par git, donc absent de ton arbre : lis-le dans l'arbre principal. Il aide à comprendre un piège ; ton guide est le design. Si ton code prend la forme de ce que tu viens de lire, arrête-toi et suis le design. Un comportement que la spec ignore : fais-le ajouter à la spec, en mots propres.
 
-**Ton arbre.** Branche `lot/<P#>-<design>-<lot>` (exemple `lot/P1-ecs-L2`). Fais de petits commits cohérents au format `P1(ecs): add archetype storage`. Tu peux fusionner `develop` dans ta branche quand celui qui t'a lancé le demande. Ne réécris pas l'historique. Ton arbre part du dernier `develop` : ce qui n'y est pas committé n'existe pas pour toi ; s'il manque le design ou un fichier, arrête-toi. `docs/specs/A-FAIRE-DANS-L-ORDRE.md` ne se modifie pas dans un arbre de lot.
+**Ton arbre.** Branche `lot/<nom du dossier du lot>`, comme dans la fiche. Fais de petits commits cohérents au format `P1(ecs): add archetype storage`. Tu peux fusionner `develop` dans ta branche quand celui qui t'a lancé le demande. Ne réécris pas l'historique. Ton arbre part du dernier `develop` : ce qui n'y est pas committé n'existe pas pour toi ; s'il manque le design ou un fichier, arrête-toi. `docs/specs/A-FAIRE-DANS-L-ORDRE.md` ne se modifie pas dans un arbre de lot.
 
 **Produire.**
 - Le code du lot, dans ses fichiers seulement ; les tests unitaires à côté.
@@ -141,7 +137,7 @@ Les règles communes à tous les rôles sont dans `AGENTS.md` : on ne les répè
 - Les dépendances viennent de `[workspace.dependencies]`. N'en ajoute pas. N'active pas une option que le design ne nomme pas : elle peut tirer une licence refusée (DEC-061).
 - Si le compilateur refuse ton code, revois sa structure. Pas d'`#[allow]`. Si tu penses avoir besoin d'`unsafe`, n'en écris pas : rends ce que tu as cherché et trouvé (DEC-083, DEC-086).
 
-**Si le design est faux ou incomplet.** Arrête-toi, décris le problème, propose la précision à écrire dans le texte du design, rends la main. Elle repasse par la validation.
+**Si le design est muet, faux ou incomplet.** Le texte est muet sur un détail : écris la précision dans son texte, sur ta branche ; la conformité la relit. Le texte est faux, ou une promesse ne tient pas : arrête-toi, décris l'écart, rends la main. Une promesse ne se retire pas sans le mainteneur.
 
 **Avant de rendre.**
 - [ ] `tools/check.sh` passe dans ton arbre (cargo-deny : `tools/check.sh --cargo-deny-install`) ;
@@ -234,7 +230,7 @@ N'écris aucun autre fichier, aucune commande git, aucun fichier de travail ni d
 - La fiche décrit la scène assez précisément pour la reconstruire à l'identique. Mêmes réglages d'affichage, même protocole, mêmes conditions des deux côtés.
 - Le rapport rappelle que la comparaison se fait sur Mac, où le backend de l'app de référence est moins complet : un écart ne se transpose pas à une autre plateforme.
 - Tant que le moteur n'a ni ombres, ni ciel, ni post-traitement (jusqu'à P3c, DEC-065), règle l'app de référence sans eux ; la fiche liste ses réglages, le rapport le rappelle.
-- **Minimum (DEC-069).** Pour chaque scène `cmp-*`, publie ensemble : **C-10**, le rapport des images par seconde moteur / app de référence, en moyenne et sur le 1 % le plus lent (plancher « strictement plus », cible le double ; dis si le plancher est tenu, la cible atteinte, sinon ce qui manque) ; **C-11**, l'écart de chaque moteur à la même image de référence et la stabilité d'une image à l'autre (mesure de `image-finale.md` ; référence : rendu hors temps réel de l'app de référence, DEC-075). C-11 se mesure en P3c, P6 et P10, et en P3d et P6c (DEC-074). Ailleurs : « non mesuré », captures côte à côte, C-10 lu face au dernier C-11. Quand C-11 est manqué, C-10 l'est aussi.
+- **Minimum (DEC-069).** Pour chaque scène `cmp-*`, publie ensemble : **C-10**, le rapport des images par seconde moteur / app de référence, en moyenne et sur le 1 % le plus lent (plancher « strictement plus », cible le double ; dis si le plancher est tenu, la cible atteinte, sinon ce qui manque) ; **C-11**, l'écart de chaque moteur à la même image de référence et la stabilité d'une image à l'autre (mesure de `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/015-image-finale-exposition-tonalite-et-sortie.md` ; référence : rendu hors temps réel de l'app de référence, DEC-075). C-11 se mesure en P3c, P6 et P10, et en P3d et P6c (DEC-074). Ailleurs : « non mesuré », captures côte à côte, C-10 lu face au dernier C-11. Quand C-11 est manqué, C-10 l'est aussi.
 - Mesure l'app de référence dans son meilleur réglage raisonnable pour la scène, écrit dans la fiche : ne la bride jamais. Même résolution de sortie ; aucune image interpolée ne compte. Plus d'images pour une image moins belle s'écrit « manqué ».
 
 **Honnêteté.** Un critère non mesuré : « non mesuré » et la raison. Manqué : « manqué », avec chiffre et cause probable. Sans objet : « sans objet ». Ce qui ne s'exécute pas sur la machine : section « Conçu sans être mesuré » (écrit et validé en CI, pas mesuré, DEC-142). Une régression par rapport au rapport précédent est un écart à déclarer.

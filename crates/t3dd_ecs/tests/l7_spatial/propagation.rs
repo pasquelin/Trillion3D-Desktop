@@ -426,7 +426,7 @@ fn chain_all_moved(
 }
 
 /// A chain of twenty whose every node moves, as the bones of a skeleton: the subtrees of the
-/// nodes are nested, and their union, the chain, is counted once (docs/design/ecs.md amendment
+/// nodes are nested, and their union, the chain, is counted once (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment
 /// 29 point 5). With a node by depths costing the margin times a node in series, the rule
 /// stands at its equality, so the series is kept: every row found, every node computed once,
 /// exact. Counting each subtree apart would give 210 nodes, and the form by depths.
@@ -735,7 +735,7 @@ fn siblings_read_their_parent_once() -> Outcome {
 
 /// A node and its child under a root, two steps, then the `Placement` of the node taken off:
 /// at the next step the node and its child are those of the recursive computation, which puts
-/// the node at the place of its parent, in both forms (docs/design/ecs.md amendment 31
+/// the node at the place of its parent, in both forms (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31
 /// point 1).
 #[test]
 fn a_placement_removed_from_a_node_is_seen() -> Outcome {
@@ -768,7 +768,7 @@ fn a_placement_removed_from_a_node_is_seen() -> Outcome {
 
 /// In series, a hundred leaves of a root that does not move, all moved: each leaf is the root
 /// of a dirty subtree of its own, and the root, their parent, is read and widened once
-/// (docs/design/ecs.md amendment 31 point 4).
+/// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 4).
 #[test]
 fn moving_siblings_read_their_parent_once_in_series() -> Outcome {
     let mut world = world()?;
@@ -790,7 +790,7 @@ fn moving_siblings_read_their_parent_once_in_series() -> Outcome {
 /// with fifty children that stay, each with a child that moves: the dirty roots alternate
 /// between the root and the fifty children that stay. Each frame of the stack says whose it is:
 /// the root is read once in the step, and each child that stays once, for its child
-/// (docs/design/ecs.md amendment 31 point 13 (d)).
+/// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 13 (d)).
 #[test]
 fn alternating_dirty_roots_read_their_parent_once() -> Outcome {
     let mut world = world()?;

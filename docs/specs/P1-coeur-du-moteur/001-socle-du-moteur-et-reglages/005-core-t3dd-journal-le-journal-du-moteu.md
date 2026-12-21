@@ -4,7 +4,7 @@ Index : [core.md](001-core-sommaire-et-validation.md)
 ### 3.5 `t3dd_journal` : le journal du moteur, sans allocation ni dispute
 
 « Journal du moteur » (`journal.*`) : ce que le moteur dit de lui-même. Le journal **de
-session** des commandes appliquées est celui de `commandes.md` §3.8.2 ; ils ne se
+session** des commandes appliquées est celui de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.8.2 ; ils ne se
 confondent pas.
 
 État de l'art retenu : le formatage différé, côté lecteur (`defmt` pour Rust embarqué :
@@ -14,7 +14,7 @@ https://quillcpp.readthedocs.io/en/latest/index.html ; lus le 2026-11-17). Le th
 
 - Un **site** de journal est statique : niveau, canal, texte de format, fichier, ligne ; la
   macro `journal!` le crée une fois par endroit du code. Il porte aussi **son rang dans la
-  table des sites**, une valeur atomique à zéro tant qu'il n'en a pas (amendement [`001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible`](amendements/001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible.md)). Le rang
+  table des sites**, une valeur atomique à zéro tant qu'il n'en a pas (amendement [`001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible`](001-core-sommaire-et-validation.md)). Le rang
   est donné **par le service, au premier rangement d'un de ses enregistrements dans
   l'historique** : le service est le seul écrivain de l'historique, il lit le rang, et s'il vaut
   zéro, il ajoute le site à la table (un tableau en ajout seul, `boxcar`, lu sans verrou) et
@@ -32,7 +32,7 @@ https://quillcpp.readthedocs.io/en/latest/index.html ; lus le 2026-11-17). Le th
 - **Un enregistrement retenu** fait 128 octets, **une taille fixée par son format** : un
   en-tête de 24 octets (instant `Nanos`, site, thread, marques) et 104 octets
   d'arguments encodés par `EncodedArgs` (§3.3) — **12 places** de 8 octets et leurs étiquettes
-  (amendement [`001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible`](amendements/001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible.md) : la première forme annonçait 13 valeurs, sans place pour leurs étiquettes) :
+  (amendement [`001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible`](001-core-sommaire-et-validation.md) : la première forme annonçait 13 valeurs, sans place pour leurs étiquettes) :
   12 valeurs (entiers, flottants, booléens, handles, `NameId`, durées, instants), ou un texte
   de 95 octets au plus, copié jusqu'à la place restante et marqué tronqué ; un texte statique
   se copie comme les autres. **Deux formes du même enregistrement** : dans l'anneau de
@@ -49,7 +49,7 @@ https://quillcpp.readthedocs.io/en/latest/index.html ; lus le 2026-11-17). Le th
   Aucune ligne de cache n'est partagée entre deux écrivains, aucune boucle de
   compare-et-échange. Plein, l'anneau **perd l'enregistrement nouveau** et compte la perte,
   par niveau, sans jamais bloquer.
-- **L'instant d'un enregistrement vient de `MonotonicClock`** (amendement [`002-ce-que-la-compilation-de-core-l1-a-trouve`](amendements/002-ce-que-la-compilation-de-core-l1-a-trouve.md), DEC-228). Le
+- **L'instant d'un enregistrement vient de `MonotonicClock`** (amendement [`002-ce-que-la-compilation-de-core-l1-a-trouve`](001-core-sommaire-et-validation.md), DEC-228). Le
   service **fusionne les anneaux de tous les fils par instant** (ci-dessous), et un lecteur trie
   et filtre l'historique par instant : c'est une comparaison entre fils, la seule que l'horloge
   rapide ne tient pas. La première forme du design faisait lire `quanta` à l'écrivain, à chaque
@@ -100,7 +100,15 @@ https://quillcpp.readthedocs.io/en/latest/index.html ; lus le 2026-11-17). Le th
   d'une bibliothèque) reçoit le sien à sa **première écriture** ; un thread qui n'écrit
   jamais n'a pas d'anneau. La liste des anneaux est un tableau en ajout seul (`boxcar`), lu
   sans verrou par le service ; un anneau dont le thread s'est terminé est rendu au premier
-  vidage qui le trouve vide, et sa place resservira. **Il n'y a pas de nombre maximal
+  vidage qui le trouve vide, et sa place resservira. La fin d'un thread n'alloue rien :
+  l'inscription fait tout ce que l'entrée de son anneau garde, verrous compris : là où le
+  verrou du système est fait à sa première prise (mutex POSIX : macOS, iOS, d'autres), sa
+  case du tas naît à l'inscription. La fin d'un worker d'un ordonnanceur arrêté tombe donc
+  sans allocation dans la frame d'un autre (issue #57). L'essai
+  `the_end_of_a_thread_takes_the_lock_of_the_rest_without_an_allocation` le prouve sur ces
+  systèmes ; là où le verrou ne demande aucune case (Linux, Android, Windows), il passe aussi
+  sans la règle.
+  **Il n'y a pas de nombre maximal
   d'écrivains** : il suit les participants de l'ordonnanceur et ses threads dédiés.
   *Dans la première et la seconde passe*, un réglage le plafonnait à 64 : le 65ᵉ thread
   recevait une erreur à son inscription et tout ce qu'il écrivait était perdu, sans trou
@@ -117,12 +125,12 @@ https://quillcpp.readthedocs.io/en/latest/index.html ; lus le 2026-11-17). Le th
   budget 4 Mio ; 256 threads et 512 Gio → 32 Mio d'anneaux, budget 256 Mio ; la machine de
   référence (12 cœurs, 96 Gio) → environ 1,6 Mio.
 - **Vidage, sans réveil inutile et sans minuteur** (tour d'accord final, point 4). Tant
-  qu'un lot est en vol, le conducteur de `frame.md` regarde, à chaque point de service, si
+  qu'un lot est en vol, le conducteur de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` regarde, à chaque point de service, si
   un anneau est non vide (une lecture atomique par anneau) et ne poste le vidage que s'il y a
   quelque chose : une **tâche à charge fixe de la bande `Service`**, hors du lot de service et
-  sans monde (`frame.md` §3.8, `ordonnanceur.md` §3.12 ; passe de cohérence du 2026-11-19 : la
+  sans monde (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.8, `ordonnanceur.md` §3.12 ; passe de cohérence du 2026-11-19 : la
   première écriture la mettait dans le lot, qui part en bande `Frame`). Le conducteur **dort entre chaque pas**
-  (`frame.md` §3.10) : la condition du réveil par l'écrivain n'est donc pas « le conducteur
+  (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.10) : la condition du réveil par l'écrivain n'est donc pas « le conducteur
   dort », qui réveillerait jusqu'à une fois par pas et par thread, mais **« la boucle est au
   repos »** (plus aucun lot en vol). Le conducteur pose une valeur atomique **« réveil
   armé »** quand il entre au repos, et la retire quand il relance un lot. L'écrivain :
@@ -138,15 +146,15 @@ https://quillcpp.readthedocs.io/en/latest/index.html ; lus le 2026-11-17). Le th
   nombre d'écrivains ; un journal vide ne réveille rien : **zéro réveil par seconde au
   repos**. **Ce qui porte le réveil à la couche 0** : le journal (couche 0) ne dépend pas de
   `t3dd_frame`. Il garde lui-même la valeur « réveil armé » (une valeur atomique alignée, à
-  lui) et un `std::task::Waker`, type de la bibliothèque standard, posé par chaque hôte qui se lance et retiré à son arrêt (amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md) point 205) ; la première fois au démarrage
-  par la façade (`hold_idle_waker` à la première étape, puis `IdleWakerHold::set_waker`), qui le construit depuis le `WakeHandle` de `frame.md`. Le
+  lui) et un `std::task::Waker`, type de la bibliothèque standard, posé par chaque hôte qui se lance et retiré à son arrêt (amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](001-core-sommaire-et-validation.md) point 205) ; la première fois au démarrage
+  par la façade (`hold_idle_waker` à la première étape, puis `IdleWakerHold::set_waker`), qui le construit depuis le `WakeHandle` de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`. Le
   conducteur arme et désarme par les crochets de service que la façade implémente
   (`ServiceHooks`, §3.7, étape 8), qui appellent `arm_idle_wake` et `disarm_idle_wake` du
   journal. Le service fusionne
   les anneaux par instant dans l'**historique**, un `SequencedRing` où chaque enregistrement
   reçoit un numéro croissant **quand le service le range** : `journal.read` lit après un
   numéro, depuis n'importe quel thread, sans verrou partagé avec la frame.
-- **Le sujet `journal.record`** (`commandes.md`) : un crochet **appelé par le service**,
+- **Le sujet `journal.record`** (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`) : un crochet **appelé par le service**,
   après qu'il a numéroté et rangé un enregistrement, émet le sujet `journal.record` et, quand
   un anneau d'écrivain a perdu des enregistrements, un trou (combien, quel thread, quels
   niveaux). Il ne copie vers l'anneau d'événements que si un abonné existe (un compteur
@@ -157,7 +165,7 @@ https://quillcpp.readthedocs.io/en/latest/index.html ; lus le 2026-11-17). Le th
 - Les canaux se déclarent par module à l'étape `declare`, avec leur niveau par défaut
   (réglage). Le journal des bibliothèques tierces (`log`) s'y raccorde quand une dépendance
   l'émet (P2 : fenêtrage) ; ce raccord est un chemin froid.
-- **Un sujet facultatif** (seconde passe, DEC-144, étude `etude-debug.md` §4 point 2). Un
+- **Un sujet facultatif** (seconde passe, DEC-144, étude `docs/specs/P8-editeur-complet-export-web-et-ia/365-outils-de-debogage/002-etude-debug-ce-que-le-mainteneur-a-decide-et-l.md` §4 point 2). Un
   enregistrement peut nommer l'objet dont il parle et le pas où il est écrit :
   `journal!(warn, "ai", subject = entity, tick = tick, "target lost")`. Le sujet tient dans les
   arguments (un handle et un `TickIndex`, deux des douze places) et un bit
@@ -183,7 +191,7 @@ dépend des modules qu'il choisit, et qui les passe à la façade.**
    [package.metadata.t3dd]
    chantier = "P3c"
    couche = 3
-   design = "docs/design/ciel-et-atmosphere.md"
+   design = "docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/008-ombres-ciel-et-image-sommaire-et-validation.md"
    kind = "module"                     # "socle" pour le socle, "tool" pour un outil
    public-deps = ["t3dd_math"]         # EX-2, contrôlé par crate-graph
 
@@ -248,10 +256,10 @@ dépend des modules qu'il choisit, et qui les passe à la façade.**
 
 **Quel programme génère et vérifie la liste.** L'outil `t3dd` (`commandes.md` §3.1), par ses
 commandes `project.module.*`, parce qu'un vrai jeu vit hors du dépôt du moteur et n'a pas
-`cargo xtask`. L'outil existe dès P1 (`t3dd_cli`, `commandes.md`) : en P1 il sert
+`cargo xtask`. L'outil existe dès P1 (`t3dd_cli`, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`) : en P1 il sert
 l'exemple `p1-simulation`, et `tools/check.sh` lance `t3dd project.module.check` et
 `t3dd project.module.check_presence` sur lui (étape ajoutée par le lot d'outillage LT, §14) ; en P7, la commande de build d'un jeu
-(`application-native.md`) appelle la vérification avant chaque build. La logique de ces
+(`docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/025-jeu-livre-sommaire-et-validation.md`) appelle la vérification avant chaque build. La logique de ces
 commandes vit dans une crate d'outil, `t3dd_project` (couche 5, `kind = "tool"`, jamais dans
 un hôte), que ce design demande (§3.1) et que l'outil `t3dd` lie. `cargo xtask` ne garde que
 `dev.*`.
@@ -270,7 +278,7 @@ pas le voir : il ne connaît que ce qu'on lui passe.
 
 **L'annuaire des modules du moteur** (`commandes.md` §3.2 et §13). Pour répondre « module
 absent » sans lier le module, tout exécutable porte l'annuaire de **tous** les modules du
-moteur : `&'static [KnownModule]`, chaque entrée `{ name, extra_domains, hosts }` (les hôtes depuis DEC-136 : une scène chargée sur un serveur sait qu'un module de rendu y manque par construction, `scene.md` §3.18). C'est le **seul nom** de l'annuaire, dans tous les designs (pas de second type qui l'envelopperait). `KnownModule`, `HostSet`, `HostKind` et `HostProfile` sont des **formes de donnée sans comportement**, rangées dans `t3dd_base` à côté de `ModuleName` (passe de cohérence du 2026-11-19, §4) : `t3dd_command` et `t3dd_settings`, que `t3dd_module` nomme, les reçoivent ainsi sans dépendre de `t3dd_module` ni de la façade. C'est une **donnée**, pas une
+moteur : `&'static [KnownModule]`, chaque entrée `{ name, extra_domains, hosts }` (les hôtes depuis DEC-136 : une scène chargée sur un serveur sait qu'un module de rendu y manque par construction, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.18). C'est le **seul nom** de l'annuaire, dans tous les designs (pas de second type qui l'envelopperait). `KnownModule`, `HostSet`, `HostKind` et `HostProfile` sont des **formes de donnée sans comportement**, rangées dans `t3dd_base` à côté de `ModuleName` (passe de cohérence du 2026-11-19, §4) : `t3dd_command` et `t3dd_settings`, que `t3dd_module` nomme, les reçoivent ainsi sans dépendre de `t3dd_module` ni de la façade. C'est une **donnée**, pas une
 dépendance : `project.module.export_catalog` la tire des métadonnées de toutes les crates
 `kind = "module"` du dépôt du moteur dans un **catalogue des modules** versionné
 (`t3dd.modules.v1`, qui porte aussi, pour les outils et la fenêtre des modules de
@@ -290,19 +298,19 @@ appartenir à un seul module de l'annuaire ou au socle, sinon le démarrage éch
 
 **L'état des modules d'un hôte** (même entrée 7). Les modules présents forment une table
 fixée au démarrage ; l'état de chacun (éteint, allumé, en transition) est un octet atomique,
-écrit par l'hôte seul et lisible sans verrou à chaque appel de commande (amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md)
+écrit par l'hôte seul et lisible sans verrou à chaque appel de commande (amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](001-core-sommaire-et-validation.md)
 point 265). Chaque changement d'état et sa cause
 (défaut du projet, profil de l'hôte, commande et son numéro d'invocation, besoin d'une
 scène) entre dans l'historique des modules, un `SequencedRing` de
 `module.history_records` enregistrements (§9) lu par `module.list_changes`, où un
 enregistrement porte le **rang** du module dans la table des modules présents, jamais son nom
-(amendement [`001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible`](amendements/001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible.md), §3.4), et émet
+(amendement [`001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible`](001-core-sommaire-et-validation.md), §3.4), et émet
 `module.started` ou `module.stopped`. Ce que l'hôte décide de chaque demande d'allumage ou
 d'extinction (les modules basculés, les requérants d'un refus, la capacité et la raison d'un
 blocage, « rien à faire ») et sa réponse sont tenus par la place de la demande jusqu'à ce que la
 réponse finale de la commande les lise, et copiés à la réponse dans un second anneau, celui des
 issues (`module.switch_outcomes_kept` enregistrements), écrit par l'hôte seul, que relit
-`module.get_switch_outcome` (amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md) points 265, 267 et 269).
+`module.get_switch_outcome` (amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](001-core-sommaire-et-validation.md) points 265, 267 et 269).
 
 Contrôles ajoutés à `crate-graph` (amendement de `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, lot
 d'outillage de P1, §14) :

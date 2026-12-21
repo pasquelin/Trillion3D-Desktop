@@ -1,4 +1,4 @@
-//! The identities of the world, paid only by those who carry them (docs/design/ecs.md §3.3,
+//! The identities of the world, paid only by those who carry them (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md §3.3,
 //! §3.13, §3.17, §3.22): the stable identity of an object of a document and its index, the
 //! readable name, the authority and the group of the replication, the switch of the predicted
 //! entities, the link to an object of another document, the identity and the handle of an

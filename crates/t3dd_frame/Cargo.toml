@@ -14,7 +14,7 @@ couche = 1
 design = "docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md"
 # Always present: without the frame loop no host advances (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md §3.2).
 kind = "socle"
-# A central crate of the web export (workspace.md §15.18): compiled for wasm32-unknown-unknown.
+# A central crate of the web export (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md §15.18): compiled for wasm32-unknown-unknown.
 web-target = true
 # t3dd_base is public: steps, tracks, rates and real instants are its types, and so is the
 # error of the loop. t3dd_collections through the name of a track and the tracks of a group.
@@ -23,7 +23,7 @@ web-target = true
 # conductor launches its lots on, their inputs and their port of end; t3dd_command through
 # the global ring of the record of calls that the main track's service lot carries;
 # t3dd_reflect through the sets of settings `frame.*`, each a reflected value (levee-frame,
-# frame.md amendment 11 points 38 and 49).
+# docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md amendment 11 points 38 and 49).
 # t3dd_math through the positions, rotations and scales of the records a step publishes and of
 # the states the interpolation gives.
 public-deps = ["t3dd_base", "t3dd_collections", "t3dd_ecs", "t3dd_settings", "t3dd_tasks", "t3dd_command", "t3dd_reflect", "t3dd_math"]
@@ -35,15 +35,15 @@ public-deps = ["t3dd_base", "t3dd_collections", "t3dd_ecs", "t3dd_settings", "t3
 # Paired tracks in one process: the authority and its mirror.
 paired-tracks = ["t3dd_command/paired-tracks"]
 # The resimulation graph, the log of actions, the keys and ledger of emitted effects, rewind.
-# It turns on the photo of a step and going back in the world (frame.md amendment 2).
+# It turns on the photo of a step and going back in the world (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md amendment 2).
 rollback = ["t3dd_ecs/rollback", "t3dd_command/rollback"]
 # The aids the tests share (`OutputId::from_raw`: a stage named by its number in the tests of the
 # services of a host; `FrameConductor::play_slice_in_force`: the slice of the play in force;
 # `FrameConductor::track_mut`: a track changed from outside the commands;
 # `step::panic_a_template_node_once`: a node of the template of a step that panics, for the tests
 # of the stop of a host on a panic; `test_support::declare_test_family`: a family of the tests;
-# `test_support::OnDemandStage`: a stage drawn only when the system asks it, frame.md amendment 47;
-# `ServiceContext::main`: the context of the main track without a board, frame.md amendment 60).
+# `test_support::OnDemandStage`: a stage drawn only when the system asks it, docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md amendment 47;
+# `ServiceContext::main`: the context of the main track without a board, docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md amendment 60).
 # Asked only by a `[dev-dependencies]`; what it opens is under
 # `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds it
 # (docs/regles/07-conventions-rust.md).
@@ -53,22 +53,22 @@ test-support = []
 # tracks of a group), the world a group checks, and the versions of the settings a dated
 # queue holds. The conductor (frame-L2): the scheduler its lots run on, the record of calls
 # whose global ring the main service lot carries (and, with it, the two options of the
-# commands forwarded, frame.md amendment 2), the zones of the profiler, and the journal,
-# which says what the conductor decides for a track (frame.md amendment 8, point 9). The
+# commands forwarded, docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md amendment 2), the zones of the profiler, and the journal,
+# which says what the conductor decides for a track (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md amendment 8, point 9). The
 # lifting of the hard-coded values (levee-frame): the reflection, which the code that
 # `#[derive(Settings)]` writes names, for the sets of settings `frame.*`. Each later lot
 # adds what it uses (DEC-234).
 [dependencies]
 # The readers of the runs of the views on the board of the state, one table per track that
 # grows with the stages that may skip, swapped whole off the steady state and read without a
-# lock by the commands (frame.md amendment 38 point 15 (h)).
+# lock by the commands (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md amendment 38 point 15 (g)).
 arc-swap = { workspace = true }
 # The state of the plan of the publication, borrowed by its plan in exclusive mode and by its
-# tasks in shared mode, without waiting: a refusal is a fault of construction (frame.md §10).
+# tasks in shared mode, without waiting: a refusal is a fault of construction (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md §10).
 atomic_refcell = { workspace = true }
 # t3dd_alloc through the trim of the world at node S5 (`TrimScope`, `TrimReport`), and the
 # lines of cache the reports of a family keep alone (`CacheAligned`); both stay inside the
-# crate (frame.md §10, amendment 12 point 70 (b)).
+# crate (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md §10, amendment 12 point 70 (b)).
 t3dd_alloc = { path = "../t3dd_alloc" }
 t3dd_base = { path = "../t3dd_base" }
 t3dd_collections = { path = "../t3dd_collections" }
@@ -83,7 +83,7 @@ t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_settings = { path = "../t3dd_settings" }
 t3dd_tasks = { path = "../t3dd_tasks" }
 
-# Linux and Android (frame.md §10, amendment 8, point 11): the futex wait of the conductor,
+# Linux and Android (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md §10, amendment 8, point 11): the futex wait of the conductor,
 # with an absolute deadline on the monotonic clock of the system (`thread::futex`, `time`).
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 rustix = { workspace = true }

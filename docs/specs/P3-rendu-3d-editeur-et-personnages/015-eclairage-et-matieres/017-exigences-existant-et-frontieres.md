@@ -97,7 +97,7 @@ Index : [Sommaire et validation](016-eclairage-et-matieres-sommaire-et-validatio
 | `024` R-OCI-6 | quatre bits de la table des matières (sorte d'ombre, transmet en couleur, reçoit le voile) et la classe de transparence | §3.16, mot 2 |
 | `024` R-OCI-7 | l'éclairage des opaques appelle `shadow_visibility` | §3.25, §3.29 |
 | `024` R-OCI-8 | une lumière éphémère datée (l'éclair) | §3.23 (`add_transient`, durée et courbe) ; elle entre dans l'arbre |
-| `032` §3.10 bis | la couleur résolue d'avant, lue par les « reflets d'écran (015) » | les reflets d'écran sont à `lumiere-indirecte.md` (chantier de l'image complète), puis à `P10/022` ; précision demandée au texte de `032` (§13.6) |
+| `032` §3.10 bis | la couleur résolue d'avant, lue par les « reflets d'écran (015) » | les reflets d'écran sont à `docs/specs/P3-rendu-3d-editeur-et-personnages/370-lumiere-indirecte/003-lumiere-indirecte-sommaire-et-validation.md` (chantier de l'image complète), puis à `P10/022` ; précision demandée au texte de `032` (§13.6) |
 
 ### 2.6 Ce qu'Unreal fait bien (spec §13) : la barre à dépasser
 
@@ -139,17 +139,17 @@ Index : [Sommaire et validation](016-eclairage-et-matieres-sommaire-et-validatio
 
 | Étude | Ce qu'elle impose | Place |
 |-------|-------------------|-------|
-| `etude-matieres-eclairage.md` | OpenPBR en import, modèle à nous, multi-diffusion, four blanc, identifiant 32 bits (T-RND-21) | §3.14 à §3.16, §3.21 |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/005-etudes-etude-matieres-eclairage.md` | OpenPBR en import, modèle à nous, multi-diffusion, four blanc, identifiant 32 bits (T-RND-21) | §3.14 à §3.16, §3.21 |
 | idem | grille de lumières unique sans réservoir, arbre au-delà d'un seuil (T-RND-4) | §3.24 à §3.28 : sans réservoir, arbre au-delà d'un seuil ; la grille de lumières n'est pas écrite (brevet, écart du §13.1) |
 | idem | LTC, tables refaites par nous (T-RND-20) | §3.26 |
 | idem | décalques sur un seul niveau de grille (T-RND-27) | §3.30 |
 | idem | banc de calibration permanent, table « capacité, chemin, repli » (T-RND-28) | §3.5, §12 |
 | idem | mouillé = vernis d'eau (T-RND-26, part de P3) | §3.15 |
-| `etude-brevets-rendu.md` | listes déterministes puis un tirage par pixel ; aucun lot tiré par case (T-NON-2) | §3.24, §3.27, §3.28 : aucune liste (revendication 11 d'AMD), un tirage par pixel, aucun lot par case |
-| `etude-effets-visuels.md` | grille de lumières lisible par les effets ; décalques sur un seul niveau (T-EFX-9, T-EFX-16, DEC-199) | `lighting_sample.slang` et l'arbre lisibles par les effets (§3.29) ; décalques sur un seul niveau (§3.30) |
-| `etude-ombres.md` | chaque matériau déclare son ombre (T-RND-38) | §3.16, mot 2 |
-| `etude-image-temporelle.md` | masques de réactivité et d'animation par matière (T-RND-43) ; scène immobile (T-RND-50) | §3.16, §3.13 |
-| `etude-export-web.md` | peu de commandes d'API, niveau 1 suffisant à l'export (T-WEB-14) | §3.9 ; export web (tête) |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/002-etudes-etude-brevets-rendu.md` | listes déterministes puis un tirage par pixel ; aucun lot tiré par case (T-NON-2) | §3.24, §3.27, §3.28 : aucune liste (revendication 11 d'AMD), un tirage par pixel, aucun lot par case |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/026-particules/002-etudes-etude-effets-visuels.md` | grille de lumières lisible par les effets ; décalques sur un seul niveau (T-EFX-9, T-EFX-16, DEC-199) | `lighting_sample.slang` et l'arbre lisibles par les effets (§3.29) ; décalques sur un seul niveau (§3.30) |
+| `docs/specs/P10-rendu-avance/025-ombres-detaillees/002-etudes-etude-ombres.md` | chaque matériau déclare son ombre (T-RND-38) | §3.16, mot 2 |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution/002-etudes-etude-image-temporelle.md` | masques de réactivité et d'animation par matière (T-RND-43) ; scène immobile (T-RND-50) | §3.16, §3.13 |
+| `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/002-etudes-etude-export-web.md` | peu de commandes d'API, niveau 1 suffisant à l'export (T-WEB-14) | §3.9 ; export web (tête) |
 | `etude-gpu-shaders.md` | fusion de passes sur GPU à tuiles mesurée (T-GPU-8), niveaux de pilotage (T-GPU-11, T-GPU-12) | §3.9, §3.10 |
 
 ### 2.9 Les actions et états pilotables de la spec (§16), et leur commande ici
@@ -195,14 +195,14 @@ Rien ici ne se redéfinit. Une ligne par chose réutilisée.
 | Les faits du processeur et les interrupteurs de vue | `014` §3.17 | nos passes de vue prennent l'interrupteur de la vue ; nos faits s'y ajoutent (§3.13) |
 | La passe `velocity` et son octet de masques | `014` §3.15 ; conventions de `032` §3.5 | `material_classify` écrit les bits 0 à 4 dans cet octet, après `velocity` (§3.8) ; format inchangé |
 | L'interpolation à l'instant τ d'une vue | `014` §3.6, `R/shaders/placement.slang` | les lumières qui bougent s'interpolent par la même fonction, importée |
-| L'enregistrement de placement (`TransformRecord`) et le consommateur des emplacements | `frame.md` §3.9 ; `014` F-R3 | les lumières et décalcomanies lisent les mêmes voies, par notre table entité → place |
+| L'enregistrement de placement (`TransformRecord`) et le consommateur des emplacements | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.9 ; `014` F-R3 | les lumières et décalcomanies lisent les mêmes voies, par notre table entité → place |
 | Les historiques possédés par le graphe, les passes facultatives, `async_candidate`, `splittable`, `local_read`, `tile_dispatch`, `MeasuredPolicy` | `012-graphe-de-rendu/005-api-publique.md` | liste de vue et grille des décalcomanies en historique ; construction de l'arbre candidate à l'asynchrone ; chemin en mémoire de tuile |
 | Recettes, axes, porte de chargement, variante à branchements, matière neutre, `VariantTable::fill_list` | `013-shaders-et-pipelines/005-api-publique.md`, `002-architecture.md` §3.5 | toutes nos variantes sont des recettes ; `fill_list` donne la liste des pipelines choisis par la carte (§3.9) |
 | Noyaux communs : somme préfixe, tri par base, compaction | `gpu.md` §3.15 (`t3dd_gpu_kernels`, lot `noyaux-L1`) | tri des codes de Morton de l'arbre, grille des décalcomanies, listes de tuiles, commandes de pixels |
-| Table des liaisons sans emplacement, indices de textures | `gpu.md` (`010-carte-graphique`) | textures des matières, profils, atlas |
+| Table des liaisons sans emplacement, indices de textures | `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` (`010-carte-graphique`) | textures des matières, profils, atlas |
 | Les mesures d'image (FLIP en Rust) | `mires` (P2, module `measure`) | juges du banc B4 |
 | Le mode de référence de `014` (accumulation sans historique) | `014` §3.19 | vérité du banc de l'arbre (B-lum-2) |
-| Le contrôle des capacités et `gpu.path_blocked` | `gpu.md` | chaque chemin bloqué est dit |
+| Le contrôle des capacités et `gpu.path_blocked` | `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` | chaque chemin bloqué est dit |
 | Les crates vides `t3dd_material` et `t3dd_lighting` | `crates/` | crates de ce design ; le premier lot de chacune repointe son champ `design` vers la tête de ce design |
 
 **L'accord avec `014`, point par point (DEC-331).** `014` donne un tampon de 64 bits dont la charge
@@ -230,13 +230,13 @@ Une ligne par chose ; une seule colonne « possède ».
 | Brouillard et volume de cases (froxels), transparence, ordre de la transparence | `024` | lui donne l'arbre et `lighting_sample.slang` (§3.29) |
 | Exposition, pré-exposition dans l'image | `024` (EX-15 de sa spec) ; forme de l'état : `032` §3.5 | lit l'état (§3.29) |
 | Agrandissement, historique, gigue, biais de détail | `032` | donne les masques par matière et un fait ; lit le biais par les dérivées de `014` |
-| Lumière indirecte de premier niveau (sondes, passes à l'écran, occlusion ambiante, reflets d'écran) | `lumiere-indirecte.md` (chantier de l'image complète, `t3dd_indirect`) | lit son terme indirect par `AmbientProvider` (§3.29) |
+| Lumière indirecte de premier niveau (sondes, passes à l'écran, occlusion ambiante, reflets d'écran) | `docs/specs/P3-rendu-3d-editeur-et-personnages/370-lumiere-indirecte/003-lumiere-indirecte-sommaire-et-validation.md` (chantier de l'image complète, `t3dd_indirect`) | lit son terme indirect par `AmbientProvider` (§3.29) |
 | Illumination globale par rayons, reflets tracés | `P10-rendu-avance/022-eclairage-global` | la même interface, plus tard |
 | Arbre de lumières pour l'indirect et les rayons | `P10/022` le **réutilise** | l'arbre est écrit ici (§3.28), une seule fois |
 | Peau, cheveux, yeux, tissu | chantier des personnages | réserve leurs classes et leur interface (§3.8, §3.20) |
 | Import, cuisson, compression des textures, textures virtuelles | P4 (`017`, `018`) | fixe le contrat des canaux et des formats (§3.19, §3.21) |
 | Éditeur de graphe de matière | P8 | fixe l'interface d'un programme (§3.20) |
-| Valeurs par niveau de rendu | `niveaux-de-rendu.md` | déclare une valeur par niveau pour chaque réglage concerné (partie 022) |
+| Valeurs par niveau de rendu | `docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md` | déclare une valeur par niveau pour chaque réglage concerné (partie 022) |
 
 ### 3.3 Module au choix ou socle (DEC-101)
 
@@ -255,7 +255,7 @@ sans lumière (configurateur en lumière simple) s'en passent.
 
 **Module non pris.** Sans `material`, aucune passe de ce design n'est déclarée ; la section `Lighting`
 garde la lumière simple (`014` §3.16) ; ses composants (`MaterialParams`) et ses commandes n'existent
-pas ; une scène qui nomme `material.*` les garde dans son réceptacle (`scene.md`). Sans `lighting`,
+pas ; une scène qui nomme `material.*` les garde dans son réceptacle (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`). Sans `lighting`,
 `material` écrit la couleur de base dans l'image et la lumière simple éclaire. Une scène qui nomme
 `lighting.light_source` garde le composant, listé, jamais perdu ; l'éditeur dit « module de lumière
 non choisi ».

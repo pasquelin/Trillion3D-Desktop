@@ -27,7 +27,7 @@ nommait `t3dd_terrain` et `t3dd_vegetation` ; ce design les garde et y ajoute le
 
 - **Absent du projet.** Ses commandes, réglages et composants n'existent pas. Une scène qui nomme `Terrain`,
   `PlantSpecies` ou un réglage `grass.*` se charge : le composant est gardé tel quel et dit « sans module » par
-  `scene.status` (règle de `reglages.md`, comme `024` §3.2). Sans `terrain`, rien ne pose les plantes au sol :
+  `scene.status` (règle de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`, comme `024` §3.2). Sans `terrain`, rien ne pose les plantes au sol :
   `vegetation` refuse son installation avec `vegetation.needs_terrain` (une plante n'a pas de sol où s'ancrer ; les
   rochers et arbres posés sur des maillages restent des instances de `014`).
 - **Pris mais éteint pendant le jeu** (`terrain.enabled = false`, etc.). Aucun système ordonnancé, aucune passe
@@ -104,7 +104,7 @@ d'écriture une donnée du processeur.
 
 ### 3.10 Très petite et très grosse machine (DEC-105, DEC-141, DEC-148)
 
-Rien n'est supposé : capacités de la carte (`gpu.md`), largeur d'onde, mémoire de la carte, cœurs, temps mesurés
+Rien n'est supposé : capacités de la carte (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`), largeur d'onde, mémoire de la carte, cœurs, temps mesurés
 (capacité `timing`). Les valeurs ci-dessous sont ce que la règle donne ; elles ne sont pas des seuils.
 
 | Machine | Ce que la règle donne |
@@ -193,7 +193,7 @@ dépendance cachée : la lecture du vent est une dépendance déclarée en optio
 | `contact_gather` | à chaque pas | lit `ContactPusher` changés (détection de changement de l'ECS) ; écrit la liste de capsules | une tâche | nombre de pousseurs déplacés |
 
 Les opérations et les retraits sont **prédits et rejoués** : ils entrent par commande datée, comme toute écriture du
-monde (DEC-330, `frame.md`). Le retour en arrière remet les écarts des tuiles touchées en refaisant la rastérisation des
+monde (DEC-330, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`). Le retour en arrière remet les écarts des tuiles touchées en refaisant la rastérisation des
 opérations jusqu'au pas visé (§3.32) : aucune photo de tuile entière.
 
 ### 5.2 Ce qui tourne au point de service (hors du pas)
@@ -288,7 +288,7 @@ l'installation. Essais `terrain_image_allocates_nothing`, `grass_image_allocates
 
 ### 6.4 Sous pression mémoire
 
-La pression mémoire du système (`memory.pressure` de `core.md`) et le budget de la carte se lisent ; rien n'est supposé.
+La pression mémoire du système (`memory.pressure` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) et le budget de la carte se lisent ; rien n'est supposé.
 
 | Pression | Ce que fait ce design |
 |---|---|

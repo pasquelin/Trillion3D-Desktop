@@ -1,4 +1,4 @@
-//! The step of a world is the step of its track (docs/design/ecs.md §3.6): a deadline counts
+//! The step of a world is the step of its track (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.6): a deadline counts
 //! the steps of the track, those it skipped while it slept included, and a duration of
 //! simulated time falls on the first step that starts at or after its instant, the same instant
 //! at every rate and under a variable step, across a change of rate or of step mode. The track

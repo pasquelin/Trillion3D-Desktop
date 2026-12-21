@@ -10,7 +10,7 @@ Source : `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/01
 
 - **Ordre** : 1
 - **Lot** : `bench-prep-shaders-metal`
-- **Design** : `shaders-et-pipelines.md` (B-GPU-8)
+- **Design** : `docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md` (B-GPU-8)
 - **Ce qu'il apporte à l'image** : le choix mesuré de la chaîne vers Metal, parmi les chaînes admises
 - **Attend** : un agent de mesures ; la chaîne (4), par DXC, attend la question 7
 - **Sans le mainteneur ?** : oui, tout de suite

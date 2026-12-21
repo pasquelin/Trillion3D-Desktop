@@ -1,5 +1,5 @@
 //! A track sleeps until the deadlines of its systems, in every mode of its clock
-//! (`docs/design/frame.md` §3.10, §12; amendment 13 points 92 and 94): a system called back
+//! (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/005-scene-immobile-et-latence.md` §3.10, §12; amendment 13 points 92 and 94): a system called back
 //! (`WakeAt`) no longer keeps its track awake, the track sleeps until the earliest deadline and
 //! plays that step on time; two deadlines at one step run in the order of the graph, whatever
 //! the order they were asked in; a deadline in simulated time is the same instant at every

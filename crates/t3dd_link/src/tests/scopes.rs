@@ -1,5 +1,5 @@
 //! The settings that grant the scopes of a connection, written by a command
-//! (docs/design/commandes.md §3.9.2): `link.grants`, `link.terminal_grants` and
+//! (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md §3.9.2): `link.grants`, `link.terminal_grants` and
 //! `link.confirm_classes` are marked `admin`; an agent of the link that writes them waits for a
 //! person, whatever its classes; a write made with `admin` reaches the next greeting, the
 //! connections open keeping theirs. The host of the module runs with its settings service, the

@@ -1,5 +1,5 @@
 //! The history of the steps of each track, read without a lock on the side of the loop
-//! (`docs/design/frame.md` §9, amendment 14 point 128, amendment 17 point 157).
+//! (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/009-surface-de-commande.md` §9, amendment 14 point 128, amendment 17 point 157).
 //!
 //! Each track has one ring of steps, a `SequencedRing` of fixed records, whose one writer
 //! travels in the carrier of its lots (`TrackLot`): node 1 notes the start of a step, node 10
@@ -241,7 +241,7 @@ struct PostReaders<R: FixedRecord> {
 }
 
 /// The box of the history of one track number, or of one place of a stage, posted once in the
-/// table the board shares (`docs/design/frame.md` amendment 17 point 157 (c)): the writer hands
+/// table the board shares (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17 point 157 (c)): the writer hands
 /// a ring reserved anew through a lock-free queue of one place; the readers alone take the lock
 /// of the rings they hold, on the thread of the caller.
 pub(crate) struct HistoryPost<R: FixedRecord = StepRecord> {
@@ -451,7 +451,7 @@ impl<R: FixedRecord> HistoryRing<R> {
 
     /// Takes `ring`, reserved anew, in place of its own, which it gives back: the box hands the
     /// new one to the readers, its numbers after those of the ring before, through the queue of
-    /// one place; no lock, no allocation (`docs/design/frame.md` amendment 67 point 8).
+    /// one place; no lock, no allocation (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 67 point 8).
     pub(crate) fn take_anew(&mut self, ring: SequencedRing<R>) -> SequencedRing<R> {
         self.base += self.ring.newest();
         self.post.post(PostedRing {
@@ -545,7 +545,7 @@ impl StepHistory {
     }
 
     /// Its rings reserved anew for `steps` steps, the rings before dropped here: node S6, in a
-    /// lot of service, off the steps (`docs/design/frame.md` amendment 67 point 8). The ring of
+    /// lot of service, off the steps (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 67 point 8). The ring of
     /// the quotas keeps the families it follows (`follow_families`).
     pub(crate) fn reserve_anew(&mut self, steps: NonZeroUsize) {
         self.ring.reserve_anew(steps);

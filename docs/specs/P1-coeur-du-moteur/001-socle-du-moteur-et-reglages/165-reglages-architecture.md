@@ -23,12 +23,12 @@ Index : [reglages.md](163-reglages-sommaire-et-validation.md)
 ```
 
 Le registre est **une donnée à un seul propriétaire**. Il n'appartient à aucun monde :
-`frame.md` fait avancer plusieurs mondes en parallèle, chacun sur sa piste, et deux
+`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` fait avancer plusieurs mondes en parallèle, chacun sur sa piste, et deux
 frontières de pas peuvent tomber au même instant sur deux workers. Le registre vit donc
-avec la façade, **tenu par le conducteur** (`frame.md` §3.5) ; quand une écriture, une
+avec la façade, **tenu par le conducteur** (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.5) ; quand une écriture, une
 source relue ou un fait nouveau l'attend, il part, possédé, dans le nœud S1 « registre des
 réglages » d'**un**
-lot de service (`frame.md` §3.8),
+lot de service (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.8),
 comme un monde part dans un lot : à tout instant, un seul code peut l'écrire, et le
 compilateur le garantit par la propriété, sans verrou. La tâche rend au conducteur une
 **version** numérotée des valeurs changées ; chaque monde l'applique à la frontière de
@@ -37,7 +37,7 @@ tâches de fond et arrive au registre comme une valeur prête à échanger.
 
 ### 3.2 Module au choix ou socle (DEC-101)
 
-`t3dd_settings` et `t3dd_settings_macros` sont du **socle**, toujours présents : `core.md`
+`t3dd_settings` et `t3dd_settings_macros` sont du **socle**, toujours présents : `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 §3.2 les y range, et la règle n°4 ne peut pas dépendre d'un choix de projet. Rien n'est
 « éteint » : sans écriture, sans fichier qui change et sans fait qui change, le registre ne
 fait **aucun travail** par frame (il n'a pas de tâche à lui ; c'est la file de commandes
@@ -46,7 +46,7 @@ fichiers de l'auteur (`toml_edit`, 161,8 Kio mesurés par `prep-reglages-formats
 derrière l'option `author-files`, que la préparation d'un jeu livré éteint ; le jeu livré ne
 garde que le lecteur JSON du fichier du joueur (§3.11).
 
-Les réglages d'un **module** suivent l'état du module (`commandes.md` §3.2, `core.md`
+Les réglages d'un **module** suivent l'état du module (`commandes.md` §3.2, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 §3.7) :
 
 | État du module | Ses réglages | Ce que reçoit l'appelant |
@@ -106,15 +106,15 @@ pub struct TaskSettings {
 | Élément | Sens | Vérifié par |
 |---------|------|-------------|
 | nom | `domaine.chemin`, d'après `domain` et le nom du champ ; une structure imbriquée ajoute un segment (`shadow.cascade.split`) ; grammaire de `commandes.md` §9.3 (minuscules, chiffres, `_`, segments par `.`, 64 caractères au plus) | la macro ; le registre au gel (unicité, domaine possédé par le module ou le socle) |
-| type | une liste fermée : `bool`, entiers de 8 à 64 bits, `f32`, `f64` (finis), un choix (énumération qui dérive `SettingChoice`), `SettingText` (texte borné), `SettingList<T>` (liste bornée d'éléments d'un type admis), petits vecteurs de `t3dd_math`, réglage à clé (`KeyedSetting<T>`, ci-dessous) ; **depuis la seconde passe** (DEC-181) : **`Rate`**, la cadence rationnelle de `core.md` (`core-L1`), écrite `"24000/1001"` ou `120` (qui vaut 120/1), bornée par deux cadences (`range("1/1"..="1000/1")`), comparée exactement (jamais en flottant), et **`ColorSpace`**, le choix d'espace colorimétrique de `core.md`, dont la liste des valeurs est celle du type ; et la **forme facultative `Option<T>`** (seconde passe, demandée par `frame.md` pour `frame.output.rate_hz`, « vide, ou une `Rate` ») sur tout type de la liste sauf `SettingList<T>` (une liste vide le dit déjà), `KeyedSetting<T>` et une autre forme facultative (pas d'`Option<Option<T>>`) : la valeur **vide** (`None`) est une vraie valeur, qu'une source peut poser et qui bat les sources plus faibles, à ne pas confondre avec une entrée **absente** (la source ne dit rien, la suivante décide ; `setting.reset` retire l'entrée). Texte : la valeur vide s'écrit `{}` (table en ligne vide) dans un fichier TOML, `null` en JSON (fichier du joueur, commandes, MCP, UTCP) ; une valeur présente s'écrit comme son type. Schéma : `anyOf` du schéma du type et de la forme vide (`{"type": "null"}` pour JSON, une table sans clé pour TOML) ; les bornes, les choix et l'unité ne portent que sur la valeur présente. Un défaut, fixe ou dérivé, peut être vide ; une règle dérivée rend alors `None` | la macro refuse tout autre type, et en particulier tout type à mutabilité intérieure (cellule, atomique) : la lecture d'un champ est une lecture ordinaire (§3.9) ; tests `rate_setting_round_trips_exactly`, `color_space_setting_lists_its_values`, `optional_setting_round_trips_empty`, `optional_setting_empty_is_not_absent` (L1) |
-| `default` | une valeur en Rust dans l'attribut ; ou `by_host(development = …, shipped = …)` (selon le profil de lancement de `core.md`, `HostProfile`) ; ou **`derived(fonction, reads = [faits ou réglages])`** : une fonction pure des faits de la machine (§3.6) **et d'autres réglages** (par exemple `frame.sim.max_ticks_per_job = auto` = `catchup_span_ms` × `rate_hz`, `frame.md` §9), qui déclare ce qu'elle lit ; un défaut qui ne lit que des réglages, aucun fait, se déclare `machine = none` ; les dépendances entre réglages ne forment jamais de cycle (refusé au gel, avec le cycle nommé) ; son suivi et sa prise d'effet sont au §3.10. Le défaut s'écrit **une seule fois**, ici : la macro en tire le `Default` de la structure, et la réflexion le reprend par `#[reflect(default)]` au lieu d'en recevoir un second (accordé : `ecs.md` remplit `TypeDesc::default_value` à partir du `Default` du type) | la macro ; C-9 : le défaut tient dans les bornes pour chaque profil d'hôte et **pour chaque machine synthétique** de §3.6 |
+| type | une liste fermée : `bool`, entiers de 8 à 64 bits, `f32`, `f64` (finis), un choix (énumération qui dérive `SettingChoice`), `SettingText` (texte borné), `SettingList<T>` (liste bornée d'éléments d'un type admis), petits vecteurs de `t3dd_math`, réglage à clé (`KeyedSetting<T>`, ci-dessous) ; **depuis la seconde passe** (DEC-181) : **`Rate`**, la cadence rationnelle de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (`core-L1`), écrite `"24000/1001"` ou `120` (qui vaut 120/1), bornée par deux cadences (`range("1/1"..="1000/1")`), comparée exactement (jamais en flottant), et **`ColorSpace`**, le choix d'espace colorimétrique de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, dont la liste des valeurs est celle du type ; et la **forme facultative `Option<T>`** (seconde passe, demandée par `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` pour `frame.output.rate_hz`, « vide, ou une `Rate` ») sur tout type de la liste sauf `SettingList<T>` (une liste vide le dit déjà), `KeyedSetting<T>` et une autre forme facultative (pas d'`Option<Option<T>>`) : la valeur **vide** (`None`) est une vraie valeur, qu'une source peut poser et qui bat les sources plus faibles, à ne pas confondre avec une entrée **absente** (la source ne dit rien, la suivante décide ; `setting.reset` retire l'entrée). Texte : la valeur vide s'écrit `{}` (table en ligne vide) dans un fichier TOML, `null` en JSON (fichier du joueur, commandes, MCP, UTCP) ; une valeur présente s'écrit comme son type. Schéma : `anyOf` du schéma du type et de la forme vide (`{"type": "null"}` pour JSON, une table sans clé pour TOML) ; les bornes, les choix et l'unité ne portent que sur la valeur présente. Un défaut, fixe ou dérivé, peut être vide ; une règle dérivée rend alors `None` | la macro refuse tout autre type, et en particulier tout type à mutabilité intérieure (cellule, atomique) : la lecture d'un champ est une lecture ordinaire (§3.9) ; tests `rate_setting_round_trips_exactly`, `color_space_setting_lists_its_values`, `optional_setting_round_trips_empty`, `optional_setting_empty_is_not_absent` (L1) |
+| `default` | une valeur en Rust dans l'attribut ; ou `by_host(development = …, shipped = …)` (selon le profil de lancement de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, `HostProfile`) ; ou **`derived(fonction, reads = [faits ou réglages])`** : une fonction pure des faits de la machine (§3.6) **et d'autres réglages** (par exemple `frame.sim.max_ticks_per_job = auto` = `catchup_span_ms` × `rate_hz`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §9), qui déclare ce qu'elle lit ; un défaut qui ne lit que des réglages, aucun fait, se déclare `machine = none` ; les dépendances entre réglages ne forment jamais de cycle (refusé au gel, avec le cycle nommé) ; son suivi et sa prise d'effet sont au §3.10. Le défaut s'écrit **une seule fois**, ici : la macro en tire le `Default` de la structure, et la réflexion le reprend par `#[reflect(default)]` au lieu d'en recevoir un second (accordé : `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` remplit `TypeDesc::default_value` à partir du `Default` du type) | la macro ; C-9 : le défaut tient dans les bornes pour chaque profil d'hôte et **pour chaque machine synthétique** de §3.6 |
 | `machine` | **DEC-105.** Un défaut fixe (`default = 2048`) n'est admis qu'avec `machine = none` : l'auteur déclare que la bonne valeur ne dépend pas de la machine (une taille de format, un délai d'interface, un choix de qualité que le joueur règle). Un réglage qui dépend du matériel (nombre de threads, taille d'une réserve proportionnelle à la mémoire ou aux cœurs, alignement, taille d'un bloc liée au cache) a un défaut `derived(…)`, jamais un nombre. Un réglage à défaut dérivé accepte, dans toute source, la valeur réservée `auto`, qui veut dire « la règle » à cette position (`task.frame_workers = "auto"` dans un fichier de plateforme qui voudrait revenir à la règle au-dessus du projet) | la macro : un défaut fixe sans `machine = none` ne compile pas ; C-9 liste à part, pour la relecture de conformité, chaque `machine = none` dont l'origine est une mesure sur la machine de mesure (la preuve que la valeur ne dépend pas d'elle est alors à écrire) |
-| `scope` | `global` (défaut) : une valeur pour tout l'hôte ; `track` : une valeur **par monde** (piste de `frame.md`), qui peut différer d'un monde à l'autre et qui seule admet la source « scène » (§3.4) ; `output` (seconde passe) : une valeur par étage de sortie ; `user` (troisième passe) : une valeur **par profil d'utilisateur**, sans source scène (§3.4) | la macro : la source `scene` sans `scope = track` ne compile pas ; `scope = user` avec la source `scene` non plus |
-| `simulation` | drapeau facultatif : la valeur change le résultat de la simulation (cadence des pas, constantes de physique, quotas des actions de jeu). Au rejeu, sa valeur vient du relevé, jamais de la machine qui rejoue (§3.10) ; un tel réglage ne peut avoir un défaut dérivé que si son relevé l'impose ; **depuis DEC-136**, il est forcément `scope = track` (deux canaux d'un même serveur peuvent avoir leurs règles) et, dans un monde client, sa valeur est **imposée** par le monde qui fait foi (§3.17) | la macro (`simulation` sans `scope = track` ne compile pas) ; le test de rejeu de `frame.md` ; `mirror_track_simulation_settings_imposed` ; **renvoi du 2026-12-01** (écrit par l'architecte, validé par DEC-233 après sa conformité) : un drapeau voisin, `admin`, marque un réglage qui accorde des portées, lève une confirmation, décide d'où viennent ces valeurs, choisit un programme que le moteur lance ou choisit un fichier que le moteur écrit sans que la porte en voie le chemin (amendement 24 point 1) |
+| `scope` | `global` (défaut) : une valeur pour tout l'hôte ; `track` : une valeur **par monde** (piste de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`), qui peut différer d'un monde à l'autre et qui seule admet la source « scène » (§3.4) ; `output` (seconde passe) : une valeur par étage de sortie ; `user` (troisième passe) : une valeur **par profil d'utilisateur**, sans source scène (§3.4) | la macro : la source `scene` sans `scope = track` ne compile pas ; `scope = user` avec la source `scene` non plus |
+| `simulation` | drapeau facultatif : la valeur change le résultat de la simulation (cadence des pas, constantes de physique, quotas des actions de jeu). Au rejeu, sa valeur vient du relevé, jamais de la machine qui rejoue (§3.10) ; un tel réglage ne peut avoir un défaut dérivé que si son relevé l'impose ; **depuis DEC-136**, il est forcément `scope = track` (deux canaux d'un même serveur peuvent avoir leurs règles) et, dans un monde client, sa valeur est **imposée** par le monde qui fait foi (§3.17) | la macro (`simulation` sans `scope = track` ne compile pas) ; le test de rejeu de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` ; `mirror_track_simulation_settings_imposed` ; **renvoi du 2026-12-01** (écrit par l'architecte, validé par DEC-233 après sa conformité) : un drapeau voisin, `admin`, marque un réglage qui accorde des portées, lève une confirmation, décide d'où viennent ces valeurs, choisit un programme que le moteur lance ou choisit un fichier que le moteur écrit sans que la porte en voie le chemin (amendement 24 point 1) |
 | `origin` | d'où vient le défaut : `measure: <banc et fichier de résultat>`, `trillion3d: <étude, section>` (indice permis, T3D-9, jamais une valeur établie venir de l'app de référence), `standard: <norme ou API>`, `fact: <fait>`, `reasoning: <phrase>`, ou `to_measure: <banc>` | la macro (forme) ; C-9 (présence) ; le rapport de chaque chantier liste les `to_measure` restants |
-| bornes | `#[reflect(range(..))]` pour un nombre (bornes incluses, toujours deux), les variantes pour un choix, `#[reflect(length(..))]` pour un texte ou une liste, `#[reflect(pattern = "…")]` pour un texte : ce sont les **attributs de la réflexion** (`ecs.md` §3.14), les mêmes que pour les arguments des commandes : une seule syntaxe, une seule source pour la validation et le schéma ; `t3dd_settings` n'en a pas de second. **Une borne qui est un fait de la machine** (la mémoire permise) n'est pas une borne de la réflexion, fixée à la compilation : elle s'écrit dans l'attribut du réglage, `fact_limit(max = "memory.allowed_bytes")` (ou `min`), et c'est une **limite de l'appareil** (§3.6), qui resserre la plage déclarée sur cette machine sans la remplacer (amendement 20 point 13) | la dérivation `Settings` refuse un nombre sans `range` dans la réflexion, et `fact_limit` sans côté, avec un côté deux fois, un nom hors de la grammaire, sur un réglage à clé ou fixé par le build ; la macro et le gel refusent une longueur sur un réglage par clé ; le gel refuse des bornes qui ne tiennent aucune valeur (minimum au-dessus du maximum, ou borne qui n'est pas un nombre) ; le gel refuse un fait inconnu ou un réglage qui n'est pas un nombre |
+| bornes | `#[reflect(range(..))]` pour un nombre (bornes incluses, toujours deux), les variantes pour un choix, `#[reflect(length(..))]` pour un texte ou une liste, `#[reflect(pattern = "…")]` pour un texte : ce sont les **attributs de la réflexion** (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.14), les mêmes que pour les arguments des commandes : une seule syntaxe, une seule source pour la validation et le schéma ; `t3dd_settings` n'en a pas de second. **Une borne qui est un fait de la machine** (la mémoire permise) n'est pas une borne de la réflexion, fixée à la compilation : elle s'écrit dans l'attribut du réglage, `fact_limit(max = "memory.allowed_bytes")` (ou `min`), et c'est une **limite de l'appareil** (§3.6), qui resserre la plage déclarée sur cette machine sans la remplacer (amendement 20 point 13) | la dérivation `Settings` refuse un nombre sans `range` dans la réflexion, et `fact_limit` sans côté, avec un côté deux fois, un nom hors de la grammaire, sur un réglage à clé ou fixé par le build ; la macro et le gel refusent une longueur sur un réglage par clé ; le gel refuse des bornes qui ne tiennent aucune valeur (minimum au-dessus du maximum, ou borne qui n'est pas un nombre) ; le gel refuse un fait inconnu ou un réglage qui n'est pas un nombre |
 | `unit` | `#[reflect(unit = "…")]`, dans la liste fermée d'unités de la réflexion ; `"none"` explicite pour une grandeur sans unité | idem, pour un nombre sans unité |
-| description | le commentaire de documentation du champ, en anglais, écrit pour un auteur et pour un agent ; il entre au niveau « textes » de la réflexion (`ecs.md` §3.14) | la macro : absent ou vide, ne compile pas. Un jeu livré sans le niveau « textes » garde ses réglages, sans leurs descriptions (`setting.describe` le dit) |
+| description | le commentaire de documentation du champ, en anglais, écrit pour un auteur et pour un agent ; il entre au niveau « textes » de la réflexion (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.14) | la macro : absent ou vide, ne compile pas. Un jeu livré sans le niveau « textes » garde ses réglages, sans leurs descriptions (`setting.describe` le dit) |
 | `sources` | les sources où une valeur peut être posée (§3.4), au moins une autre que le défaut ; sinon c'est une constante, pas un réglage | la macro |
 | `writer` | `player` : le joueur d'un jeu livré peut le changer (sources utilisateur et session) ; `author` : seulement l'auteur (projet, plateforme, scène, et session dans un hôte de développement). Aucun défaut : chaque réglage le déclare | la macro ; §3.8 |
 | `takes_effect` | `next_boundary` (défaut), `reload(<cible>)` ou `build` ; la cible d'un rechargement est `resource("<nom>")`, `scene`, `module` ou `host` (§3.10) ; un rechargement ou un build porte sa raison (`reason = "…"`) | la macro : `reload` et `build` sans raison ne compilent pas |
@@ -150,14 +150,14 @@ les consommateurs reçoivent à leur démarrage (§3.10).
 
 **Qui peut déclarer.** Toute crate de couche 1 ou plus, et tout jeu (REG-12), y compris
 `t3dd_tasks` et `t3dd_ecs` : elles dépendent de `t3dd_settings`, qui ne dépend ni de l'une
-ni de l'autre (graphe de `ecs.md` §3.1 : `t3dd_settings` ← `t3dd_reflect`, `t3dd_command`).
+ni de l'autre (graphe de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.1 : `t3dd_settings` ← `t3dd_reflect`, `t3dd_command`).
 Les crates de couche 0 (`t3dd_alloc`, `t3dd_journal`, `t3dd_collections`, `t3dd_topology`)
 ne peuvent pas dépendre du registre : leurs réglages sont déclarés par la façade
 (`t3dd_engine`) dans un ensemble à elle, qui leur passe des valeurs ordinaires à leur
-démarrage et à chaque changement (accordé : `core.md`, `EngineCoreSettings`, §13). Le nom reste celui du
+démarrage et à chaque changement (accordé : `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, `EngineCoreSettings`, §13). Le nom reste celui du
 domaine de la crate (`journal.thread_ring_records`).
 
-**Le même chemin sert à `t3dd_command`** (`005-table-des-lots.md` §4 point 20 ; accordé avec `core.md`
+**Le même chemin sert à `t3dd_command`** (`005-table-des-lots.md` §4 point 20 ; accordé avec `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 §3.7 et §9). `t3dd_settings` dépend de `t3dd_command` : la crate des commandes ne peut donc
 pas dépendre du registre, bien qu'elle soit en couche 1. Ses réglages (`command.*`, `job.*`,
 `event.*`, `persist.*` et les autres domaines que `commandes.md` §9.4 range dans
@@ -166,11 +166,11 @@ dans un ensemble à elle, **`CommandCoreSettings`**, à côté d'`EngineCoreSett
 les passe en valeurs ordinaires à `t3dd_command` : **`CommandSettingsValues` à sa
 construction**, puis **en marche par `Registry::apply_settings`**, appelé depuis
 `settings_changed` (nœud S3 du lot de service, §3.10), comme pour les crates de couche 0
-(accordé avec `commandes.md`). Rien dans ce design ne s'y oppose : la règle est « qui ne peut pas dépendre du
+(accordé avec `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`). Rien dans ce design ne s'y oppose : la règle est « qui ne peut pas dépendre du
 registre passe par la façade », pas « la couche 0 seulement » ; le nom reste celui du domaine ;
 C-9 les voit comme les autres (§3.15). Les crates qui peuvent dépendre de `t3dd_settings` sans
 cycle déclarent les leurs elles-mêmes : les réglages `link.*` par `t3dd_link` ; ceux de l'outil
-(`http.*`, `mcp.*`, `utcp.*`, `cli.*`) par l'outil (accordé avec `commandes.md`).
+(`http.*`, `mcp.*`, `utcp.*`, `cli.*`) par l'outil (accordé avec `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`).
 
 **Ce que la macro produit** (rien n'est construit par réflexion à l'exécution, appel par
 appel) : une table statique de déclarations (`SettingSetDecl`) qui nomme le
@@ -197,40 +197,40 @@ déclaré et le projet ; l'ordre relatif des six ne change pas ; une résolution
 | 1 | **défaut déclaré** | le code (moteur ou jeu) | la déclaration (§3.3) | livrée avec le binaire |
 | 2 | **projet** | l'auteur du jeu | `settings/project.toml` du projet | versionnée avec le projet |
 | 3 | **plateforme** | l'auteur, par famille d'appareils | `settings/platforms/<nom>.toml` du projet ; appliqués quand leurs conditions sur les faits de l'appareil tiennent, dans l'ordre écrit par le projet (§3.6) | versionnée avec le projet |
-| 4 | **scène** | l'auteur de la scène | dans le document de scène racine **de chaque monde** (`scene.md`) ; seulement pour les réglages `scope = track` | dans la scène |
+| 4 | **scène** | l'auteur de la scène | dans le document de scène racine **de chaque monde** (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`) ; seulement pour les réglages `scope = track` | dans la scène |
 | 5 | **utilisateur** | le joueur, ou l'utilisateur de l'éditeur | un fichier local, hors du projet (§3.11) | sur sa machine |
 | 6 | **session** | la ligne de commande, les commandes, l'interface | en mémoire ; une entrée peut viser un monde (`nom@piste`, réglages `scope = track`) | perdue à la fermeture, sauf `setting.save` |
 
-**Plusieurs mondes.** `frame.md` fait avancer plusieurs mondes, chacun sur sa piste (le
+**Plusieurs mondes.** `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` fait avancer plusieurs mondes, chacun sur sa piste (le
 jeu, un aperçu, en P3b le monde de l'éditeur et celui du mode Play, une piste d'essai).
 Deux sortes de réglages :
 
 | Portée | Une valeur pour | Sources | Exemples |
 |--------|-----------------|---------|----------|
 | `global` | tout l'hôte | défaut, projet, plateforme, utilisateur, session | `task.*`, `memory.*`, `link.*`, `journal.*` |
-| `track` | chaque monde | les six ; la scène est celle du document racine **de ce monde** ; en session, une entrée `nom@piste` bat l'entrée commune `nom` pour ce monde seulement | `frame.sim.rate_hz`, `frame.time_scale` (`frame.md`), les réglages de rendu d'un monde (P3) |
+| `track` | chaque monde | les six ; la scène est celle du document racine **de ce monde** ; en session, une entrée `nom@piste` bat l'entrée commune `nom` pour ce monde seulement | `frame.sim.rate_hz`, `frame.time_scale` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`), les réglages de rendu d'un monde (P3) |
 
 **Par sortie** (seconde passe, DEC-181, `etude-usages-hors-jeu.md` §9.6). Un écran à 120 Hz, un
 mur d'écrans à 60, un casque à 90, un flux vidéo à 24000/1001 : plusieurs **étages de sortie** de
-`frame.md` (l'autre architecte), chacun à sa cadence. Une troisième portée, `scope = output`, donne
+`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (l'autre architecte), chacun à sa cadence. Une troisième portée, `scope = output`, donne
 une valeur **par étage de sortie**, comme `track` en donne une par monde : mêmes sources que
 `global` (pas la scène), une entrée de session peut viser une sortie (`nom@output:<sortie>` ;
 `nom@track:<piste>` est l'adresse longue d'une piste, `nom@<piste>` reste sa forme courte), une
 sortie qui naît reçoit la résolution de tous les réglages `output`, une sortie qui disparaît rend
 ses entrées. La version qui en sort est appliquée par le propriétaire de l'étage, à sa propre
-frontière, par le même `SettingsPublisher` (§3.10). Ce que `frame.md` y range (la cadence d'une
+frontière, par le même `SettingsPublisher` (§3.10). Ce que `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` y range (la cadence d'une
 sortie en `Rate`, `frame.sim.rate_hz` devenu une `Rate` par piste) est à lui ; ce design en donne
 le mécanisme. Tests `output_scope_resolves_per_output`, `output_born_gets_resolution` (L1).
 
-Accord avec `frame.md` fini (§3.16, point 5), vérifié mot à mot :
+Accord avec `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` fini (§3.16, point 5), vérifié mot à mot :
 
-| Ce que `frame.md` emploie | Ce que ce design en dit |
+| Ce que `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` emploie | Ce que ce design en dit |
 |---------------------------|-------------------------|
 | adresse `nom@output:<étage>` (`frame.output.rate_hz@output:wall`) | une entrée de session pour cet étage seulement ; elle bat l'entrée commune `nom` pour lui, comme `nom@piste` pour un monde ; `<étage>` est le nom donné à `add_output_stage` |
 | l'étage principal `main` « se lit sans adresse » | l'entrée commune `nom`, sans adresse, vaut pour **tout** étage qui n'a pas d'entrée à lui, donc pour `main` quand il est seul ; `nom@output:main` est admis et le vise seul ; une **lecture** sans adresse (`setting.get`) rend une ligne par étage vivant, comme pour `track` (§9) |
 | « un étage applique la version de réglages de sa portée au début de chaque image » | la frontière d'un étage est le début de son image : il y prend la dernière version publiée pour lui, sans attente ni verrou (§3.10) ; une valeur posée pendant une image vaut à l'image suivante de cet étage |
-| le **maître de phase**, `frame.output.phase_master` (`main` par défaut) | un réglage de portée **`global`**, pas `output` : il n'a qu'une valeur pour l'hôte, de type nom d'étage ; le registre le type comme un nom et ne sait pas quels étages vivent : un nom qui ne désigne aucun étage vivant est accepté (l'étage peut naître ensuite) ; c'est `frame.md` qui le dit dans `frame.status` et prend `main` en attendant |
-| la portée des réglages `frame.output.*` | `scope = output` pour ceux qui ont une valeur par étage (cadence, D, cas `auto`) , comme le porte la table des réglages de `frame.md` (§9, `frame.output.rate_hz` en portée `output`) |
+| le **maître de phase**, `frame.output.phase_master` (`main` par défaut) | un réglage de portée **`global`**, pas `output` : il n'a qu'une valeur pour l'hôte, de type nom d'étage ; le registre le type comme un nom et ne sait pas quels étages vivent : un nom qui ne désigne aucun étage vivant est accepté (l'étage peut naître ensuite) ; c'est `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` qui le dit dans `frame.status` et prend `main` en attendant |
+| la portée des réglages `frame.output.*` | `scope = output` pour ceux qui ont une valeur par étage (cadence, D, cas `auto`) , comme le porte la table des réglages de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (§9, `frame.output.rate_hz` en portée `output`) |
 
 Tests de plus (L1) : `output_common_entry_applies_to_every_stage` (l'entrée sans adresse vaut pour
 `main` et pour un second étage sans entrée ; `nom@output:wall` ne change que `wall` ; une lecture
@@ -279,7 +279,7 @@ ensuite ne change rien tant que `setting.user.follow_platform` est faux), `unkno
 
 Un réglage global ne peut pas venir d'une scène : deux mondes ouverts en même temps
 pourraient en donner deux valeurs, et aucune règle ne départagerait sans dépendre de
-l'ordre d'ouverture. La clé suffixée que proposait `frame.md` (`frame.sim.rate_hz@apercu`)
+l'ordre d'ouverture. La clé suffixée que proposait `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (`frame.sim.rate_hz@apercu`)
 est retenue, comme **adresse** d'une entrée de session et d'un résultat de lecture, pas
 comme nom d'un réglage : le registre ne crée pas un réglage par piste, il garde, pour un
 réglage `track`, une entrée de session par piste qui en a une. Une piste qui naît reçoit la
@@ -366,7 +366,7 @@ profil », ni de mécanisme de restauration.
 Les **niveaux de rendu** de P3 sont exactement cela : un sélecteur global, un sélecteur par
 groupe, des profils livrés avec le moteur, modifiables par le projet (un profil du projet
 de même nom remplace celui du moteur, avec un avertissement au chargement qui le dit).
-Leur nombre, leurs noms, leurs groupes et leurs valeurs sont à `niveaux-de-rendu.md`. Les
+Leur nombre, leurs noms, leurs groupes et leurs valeurs sont à `docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md`. Les
 **profils d'appareil** sont les fichiers de plateforme (§3.6).
 
 Un profil se crée, se modifie (valeurs, `extends`, `after`), se vide et se retire par

@@ -56,7 +56,7 @@ const DEFAULT_T3_MINUTE_WINDOW: u64 = 8;
 const DEFAULT_T3_DAYS: u64 = 2;
 
 /// The television and film rates a decimal is often written for: the hint a refused decimal
-/// gives when its value is one of them, rounded to the digits typed (`core.md` §3.13: the exact
+/// gives when its value is one of them, rounded to the digits typed (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.13: the exact
 /// form to write, never a guess taken).
 const DECIMAL_HINTS: [Fraction; 5] = [
     (24000, 1001),
@@ -68,9 +68,9 @@ const DECIMAL_HINTS: [Fraction; 5] = [
 /// The written mark of a format with dropped numbers.
 const DROP_MARK: &str = ":drop";
 /// The rates at which numbers are dropped, and how many at the start of a minute: the public
-/// rule of the television timecode (SMPTE ST 12-1), which the design takes (`core.md` §3.13).
+/// rule of the television timecode (SMPTE ST 12-1), which the design takes (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.13).
 const DROP_RULE: [(Fraction, u64); 2] = [((30000, 1001), 2), ((60000, 1001), 4)];
-/// The most days a code gives apart: 32 bits (`core.md` §3.13).
+/// The most days a code gives apart: 32 bits (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.13).
 const LARGEST_DAYS: u64 = u32::MAX as u64;
 
 /// Fixed (structure): the most images T2 counts one by one for a rate, and T3 around the changes
@@ -180,7 +180,7 @@ fn gcd(a: u32, b: u32) -> u32 {
 
 /// A rate as the design writes it, `120` or `24000/1001`, reduced (`48/2` is `24`). A decimal
 /// is refused with the exact form to write: guessing the fraction would be a silent correction
-/// (`core.md` §3.13). Its period is at least one nanosecond.
+/// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.13). Its period is at least one nanosecond.
 pub fn rate(text: &str) -> Result<Fraction, String> {
     if text.contains('.') {
         return Err(decimal_hint(text));

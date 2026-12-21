@@ -91,12 +91,12 @@ DEC-158 : graphes de travail en module optionnel D3D12 ; Metal 4 en voie princip
    vu du seul brevet fondateur (revendication 1 liée à un afficheur qui décale lui-même les pixels) ;
    **toujours pas** de décalage de position avec remplissage ; l'interpolation s'écrit avec vecteurs
    « vers l'arrière » et un indice de confiance continu, pas deux masques à poids imposés.
-4. **`etude-ombres.md`** : aucun changement de technique ; ajouter la lecture de la demande
+4. **`docs/specs/P10-rendu-avance/025-ombres-detaillees/002-etudes-etude-ombres.md`** : aucun changement de technique ; ajouter la lecture de la demande
    Warner Bros US 2022/0262060 et une recherche sur les moments et les variances.
 5. **`etude-gpu-shaders.md`, § 2.13** : remplacer « brevets non lus » par : aucun brevet pertinent
    trouvé sur SER, OMM, graphes de travail, ASD **par l'API** ; chemin maison non tranché ; deux faux
    amis à ne pas confondre (US 11,966,998 d'Intel n'est pas SER).
-6. **`etude-brevets-lumiere.md`** : rien à corriger ; ajouter US 12,039,633 à la famille 3.1 (la
+6. **`docs/specs/P10-rendu-avance/022-eclairage-global/002-etudes-etude-brevets-lumiere.md`** : rien à corriger ; ajouter US 12,039,633 à la famille 3.1 (la
    « mère » non lue de la lumière : **déposée 2021-03-17, accordée 2024-07-16**).
 
 ## 11. Ce que les designs doivent prévoir dès maintenant
@@ -152,7 +152,7 @@ matériel.
       80 recherches.
    b. Laisser les verdicts « non tranché » pour le conseil.
 4. **Conseil en propriété industrielle :** faire une relecture **avant la sortie commerciale**, sur
-   la liste des ≈ 15 brevets cités ici et dans `etude-brevets-lumiere.md`, pays de vente à l'appui.
+   la liste des ≈ 15 brevets cités ici et dans `docs/specs/P10-rendu-avance/022-eclairage-global/002-etudes-etude-brevets-lumiere.md`, pays de vente à l'appui.
    a. **Recommandé :** oui, avant la sortie (DEC-154 reportait déjà une relecture analogue).
    b. Après la première vente seulement.
 
@@ -211,8 +211,8 @@ rapport ATVI-TR-16-02 ; Intel, « Adaptive Transparency » (HPG 2011) ; JCGT 201
 cartes d'ombre virtuelles (université technique de Prague 2025 ; CESCG 2025) ; blog HypeHype « devlog
 local lights » ; notes « stb lighting » de SIGGRAPH 2025 ; fil de discussion de three.js sur AVBOIT.
 
-Études du dépôt lues : `etude-brevets-lumiere.md`, `etude-gpu-shaders.md`,
-`etude-affichage-latence.md`, `etude-matieres-eclairage.md`, `etude-ombres.md`.
+Études du dépôt lues : `docs/specs/P10-rendu-avance/022-eclairage-global/002-etudes-etude-brevets-lumiere.md`, `etude-gpu-shaders.md`,
+`etude-affichage-latence.md`, `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/005-etudes-etude-matieres-eclairage.md`, `docs/specs/P10-rendu-avance/025-ombres-detaillees/002-etudes-etude-ombres.md`.
 
 > **Rappel.** Ceci n'est pas un avis juridique. Les revendications citées sont celles que j'ai lues ;
 > les autres peuvent être plus larges. Avant une vente, un conseil en propriété industrielle lit

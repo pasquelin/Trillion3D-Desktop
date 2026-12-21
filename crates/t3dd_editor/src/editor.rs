@@ -1,4 +1,4 @@
-//! The layout of the window as the editor of the style (`docs/references/trillion3d-interface.md`
+//! The layout of the window as the editor of the style (`docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/029-etudes-trillion3d-interface-ce-qu-est-l-editeur-trillion3d.md`
 //! §1.3, P3b « La gestion des panneaux »): a frame of mid-grey (the chassis) holding, from top
 //! to bottom, the header (one row), the middle zone and the status bar. The middle zone has a
 //! rail of icons on the left and one on the right, always shown; between them, the left column

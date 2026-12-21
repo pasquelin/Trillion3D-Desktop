@@ -1,4 +1,4 @@
-//! The simulated time of a track: the clock and the step its systems read (`docs/design/frame.md`
+//! The simulated time of a track: the clock and the step its systems read (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md`
 //! §3.3). Its instants, the anchor of its rate and the exact integer conversions between an
 //! instant and a step live in `t3dd_base`, below the world that reads them too.
 

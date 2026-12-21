@@ -1,5 +1,5 @@
 //! The codes of the domain `setting`, owned by this crate: the refusals and the typed
-//! warnings of `docs/design/reglages.md` §9. A closed list: a code never changes meaning.
+//! warnings of `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/171-reglages-surface-de-commande.md` §9. A closed list: a code never changes meaning.
 
 t3dd_base::error_codes! {
     /// No setting of this name, nor a former name of one.

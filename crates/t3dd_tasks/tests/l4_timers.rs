@@ -1,4 +1,4 @@
-//! The timers (docs/design/ordonnanceur.md §3.12, §3.23 point 5; amendment 21 points 12 and
+//! The timers (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/005-ordonnanceur-le-monde-pendant-une-etape-une-s.md §3.12, §3.23 point 5; amendment 21 points 12 and
 //! 13; lot L4): no wake without a timer; timers whose windows overlap leave together, so fewer
 //! rounds than with no tolerance, each in its order and never before its due; a periodic
 //! timer keeps its phase and costs one wake per period, whatever the number of workers of

@@ -225,7 +225,7 @@ of the host (see « From a terminal » below).
 | `editor.scene.save` | File › Save, Cmd+S: the scene into its file; refused for the scene of example, which has none yet (`editor.no_file`): the window then asks for one. Asked while the editor closes, it answers once the file is written, or why it is not (`editor.not_written`) |
 | `editor.scene.save_as` | File › Save the scene as…, Shift+Cmd+S: the system's box, open on the folder of the project, names the file; refused for a file out of the folder of the project (`editor.outside_project`, `..` and links resolved): nothing is written |
 | `editor.scene.get` | nothing of the window: its file, its name, whether it has changes not saved, its entities, the savings not yet written |
-| `editor.rescue.get` | nothing of the window: the rescue copy offered, the file of its scene, whether that file changed since; refused when there is none (`editor.no_rescue`) |
+| `editor.rescue.get` | nothing of the window: the rescue copy offered, the file of its scene, whether that file changed since, whether it is offered without its lock (`unlocked`, a disk that keeps none); refused when there is none (`editor.no_rescue`) |
 | `editor.rescue.restore` | Restore, in the question of a rescue copy: its scene is shown with changes not saved, its file written only when you save. Refused without a copy (`editor.no_rescue`), and while the scene shown has changes not saved (`editor.unsaved`) unless `discard` forgets them |
 | `editor.rescue.remove` | Delete the Copy, in the same question: this cannot be undone; refused without a copy (`editor.no_rescue`) |
 
@@ -391,9 +391,44 @@ holds them when the editor waits: a value the person's file or the window gives 
 line before them. Before it writes its layout and its preferences, the window plays the calls
 that still wait on its main track (a burst of a terminal or an agent), a boundary after the other,
 at most `editor.engine_host.close_boundaries` boundaries (default 64); what still waits past that
-bound is answered by the closing of the track, and the journal of the editor says so. Started again on another project, the editor first says it waits for the end of
-the host before, at most `editor.engine_host.restart_wait_factor` times that bound
-(`--host-restart-factor <n>`, default 4); a host that does not stop leaves the editor without a
+bound is answered by the closing of the track, and the journal of the editor says so. Each file
+of your preferences (the layout, the shortcuts, the recent projects) is written the safe way, as a
+scene is: into a file beside it, renamed over it. A scene is synced to the disk, then its folder,
+as `editor.scene_file.durable` says; a file of your preferences, as `editor.preferences.durable`
+says (default on). A crash never leaves it half written; synced, a cut of the power never leaves
+it empty. On a disk that keeps no lock (a network share without its service of locks), a scene
+is refused, as another editor may write it; your preferences are written anyway, without the
+lock, and so is a rescue copy, as its name is new to the session of its editor and no other editor
+writes it: the journal of the events then says "rescue copy written without a lock (the disk keeps
+none)". At the next launch, such a copy is read without its lock: one that the file of its scene
+holds is removed; another is offered all the same, as losing your work is worse than a question
+asked twice. Its question warns you: "This disk keeps no lock: another editor open may offer the
+same copy." The journal and the messages name it: "rescue copy offered without a lock: the disk
+keeps none", and `editor.rescue.get` answers `unlocked`. A copy restored without its lock is never written over: another editor may have restored it too, so a later rescue copy of that scene gets a name of its own. Once that copy is written whole, the copy restored is removed: the new one holds all it held.
+A copy read without its lock is removed only if nothing changed it since: written by another editor, it
+stays, and the journal says "rescue copy not removed" with why. A copy restored that is still there
+but does not read any more is said in the journal too, with why. Some disks that keep locks have none
+to give for a moment ("no locks available"): the editor waits `editor.lock_pause_ms` (default 25)
+and asks again. It waits at most one time fewer than `editor.lock_tries_most` for all the copies
+together, before it takes the disk for one that keeps no lock. When that disk already gave a lock,
+or another editor holds one there, the copy is not offered: it stays for the next launch, and the
+log says why. Two editors of yours may write the same file of your preferences on such a disk at the
+same instant: the file stays whole, and one of the two writings says that it failed. A folder of the
+preferences that is missing is made by that writing; it is synced only when
+`editor.preferences.durable` is on. A folder of the rescue copies that is missing is made by the
+writing of a copy, and always synced, as a copy always is. An editor of an earlier version wrote
+each file of your preferences into `<file>.writing` first, without a lock, and a close cut short
+left that file. At its launch, before it reads your preferences, the editor removes it when no
+program holds it and it is unchanged for `editor.preferences.leftover_quiet_ms` (default 60 000):
+a file changed since may be another editor's writing it still. The journal of the events says what
+became of each. The lock of the folder of the test images and that of a rescue copy are made
+again when another editor's cleaning removes them as they are taken, at most
+`editor.lock_tries_most` times (default 16); past that, or when the system cannot say whether it
+holds the lock, the taking is refused and says why: the pane of the test image, or the log for a
+rescue copy, which is then not offered. Started again on another project, the editor
+first says it waits for the end of the host before, at most
+`editor.engine_host.restart_wait_factor` times that bound (`--host-restart-factor <n>`, default
+4); a host that does not stop leaves the editor without a
 host, said as a start refused. A host not ended within its bound is left to the end of the program,
 and the journal of the editor says so. The window of settings reads the events of the settings
 changed at most `editor.engine_host.events_per_read` at once (default 64). A host that
@@ -403,7 +438,10 @@ engine did not start, and why.
 
 The window of settings is a client of that host, as a terminal or an agent is: it reads the
 settings by `setting.get_schema` and `setting.list`, and follows what another writer changes by the
-topic `setting.changed`. It never waits for an answer: a line shows the value the host gives back.
+topic `setting.changed`. When another writer moves only the origin of a value (it writes the
+default's value, or clears a level that held it), the topic `setting.origin.changed` tells the
+window: the line then shows the new level and its « modified » mark at once. It never waits for an
+answer: a line shows the value the host gives back.
 
 **Where a value is kept.** The head of the window chooses it: « Auto », « Global », « This
 project », « Trial » (the setting `editor.settings.save_target`, default `auto`). The levels go

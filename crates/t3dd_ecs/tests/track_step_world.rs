@@ -1,4 +1,4 @@
-//! What the world gives the end of the step of a track (docs/design/ecs.md §3.6, §3.9): the
+//! What the world gives the end of the step of a track (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.6, §3.9): the
 //! least deadline of the systems of one graph, read from that graph alone; the nodes that wrote
 //! in a step, every one of them; and the opening of a step at the time of its track, which
 //! allocates nothing.

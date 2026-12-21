@@ -127,7 +127,7 @@ Seules les licences de la liste blanche de `deny.toml` (MIT, Apache-2.0, BSD-2-C
 | Où | Quoi |
 |---|---|
 | `docs/design/terrain.md` (à venir) | tuile de hauteur 16 bits avec plage propre ; copie 32 bits pour la physique ; carte d'indices de matière 16 bits ; deltas creux ; trous en un bit lu partout (EX-63) ; un seul représentant pour rendu, rayons et eau |
-| `docs/design/vegetation.md` (à venir) | herbe en deux passes de calcul sans relecture ; hachage par cellule ; seuil par brin pour l'amincissement ; vent par grille + vortex ; distance d'arrêt d'animation ; végétation basse estampillée dans le sol ; arbre = représentant choisi par erreur d'écran |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation/026-vegetation-arbres-placement-et-lointain.md` (à venir) | herbe en deux passes de calcul sans relecture ; hachage par cellule ; seuil par brin pour l'amincissement ; vent par grille + vortex ; distance d'arrêt d'animation ; végétation basse estampillée dans le sol ; arbre = représentant choisi par erreur d'écran |
 | Spec 001, EX-60 | remplacer « aucun moteur lu ne l'offre en natif » par : présent dans Microsoft Flight Simulator 2024 (entretien) et, pour la couleur et l'alpha des feuilles, dans Assassin's Creed Shadows (SIGGRAPH 2025) ; absent de l'app de référence en natif |
 | Spec 001, EX-31 | passe de « non prouvé » à **prouvé** (Tsushima, Yōtei) |
 | Spec 001, EX-27 | ajouter l'art antérieur Spore 2007 (Halton incrémental, densité par rejet) et dire pourquoi un hachage par cellule lui est préféré (motif de tuile) |

@@ -1,12 +1,12 @@
-//! The control of a track alone (`docs/design/frame.md` amendment 14 points 121 to 127,
+//! The control of a track alone (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 points 121 to 127,
 //! amendment 17 points 149 to 156): `frame.pause` cuts the lot at the step of its boundary and
 //! answers at once; `frame.step` holds its answer, plays its steps at the time of the track and
 //! answers from node 1 of a lot without a step once the track is paused again; a pause or a
 //! resume stops it, its answer saying so; a second control is refused while one holds; a step
 //! that plays no command reads nothing of the cell.
 
-use t3dd_base::TickIndex;
 use t3dd_base::test_support::allocations_of;
+use t3dd_base::{TickIndex, TrackId};
 use t3dd_command::Status;
 use t3dd_frame::commands::{
     FramePauseCommand, FrameResumeCommand, FrameStepCommand, ResumeResult, StepResult,
@@ -15,7 +15,7 @@ use t3dd_frame::commands::{
 use t3dd_frame::settings::FrameCommandSettings;
 use t3dd_frame::track::TrackState;
 
-use super::bench::{Bench, assert_failed, detail, paused_at, result_of};
+use super::bench::{Bench, REPLAY_STEPS, assert_failed, detail, paused_at, result_of, script_of};
 use crate::l2_common::within;
 
 /// Fixed (test): the steps of time two tracks play before the pause.
@@ -317,7 +317,7 @@ fn status_says_what_keeps_a_track_awake_and_the_values_asked() {
         let free = bench.track_with("l6b.alone.free", false, &[]);
         bench.steps_of_time(PLAYED);
         // The system of the bench runs at each step: it keeps its track awake, said by name
-        // (`frame.md` amendment 14 point 137 (a)).
+        // (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 137 (a)).
         let said = bench.describe(kept);
         assert_eq!(said.awake_system_count, 1, "{said:?}");
         assert_eq!(said.awake_systems.len(), 1, "{said:?}");
@@ -337,5 +337,57 @@ fn status_says_what_keeps_a_track_awake_and_the_values_asked() {
         assert_eq!(said.asked.max_backlog_ticks_asked, None);
         assert_eq!(said.asked.max_pending_ticks_asked, None);
         assert!(said.counts.max_ticks_per_job > 0, "{said:?}");
+    });
+}
+
+/// A replay goes on after a pause, whatever paused the track without opening the step after it: a
+/// `frame.pause` played by a pass without a step, or the last step of a `frame.step`. Each line
+/// after a pause is recorded one step later, as after a pause that cut the step it opened. Fault
+/// posed: the pause not said to the registry → the line that follows waits for ever.
+#[test]
+fn a_replay_goes_on_after_a_pause_that_opened_no_step() {
+    within(|| {
+        for lines in [
+            [(0, "frame.pause", "{}", 0), (0, "frame.resume", "{}", 1)],
+            [
+                (0, "frame.step", r#"{"steps":3}"#, 0),
+                (0, "frame.resume", "{}", 4),
+            ],
+        ] {
+            let mut bench = Bench::new();
+            // Paused from its birth: the passes that play its calls open no step.
+            let track = bench.track("l6b.replay", true);
+            assert_eq!(track, TrackId::MAIN);
+            let script = script_of(&lines);
+            let run = bench.replay(&script, REPLAY_STEPS);
+            assert!(run.is_done(), "{lines:?}: {:?}", run.results());
+            assert!(run.stopped().is_none(), "{lines:?}: {:?}", run.stopped());
+            bench.step();
+            assert_eq!(bench.state(track), TrackState::Awake, "{lines:?}");
+        }
+    });
+}
+
+/// The line after a resume is played at its recorded step, the track paused by the last step of a
+/// `frame.step`: the step the resume lets play goes before it. Fault posed: the line given with
+/// the resume, the track standing paused → played a step early, the pause at step 3.
+#[test]
+fn a_replay_keeps_the_step_of_the_line_after_a_resume() {
+    within(|| {
+        let mut bench = Bench::new();
+        let track = bench.track("l6b.replay", true);
+        let script = script_of(&[
+            (0, "frame.step", r#"{"steps":3}"#, 0),
+            (0, "frame.resume", "{}", 3),
+            (0, "frame.pause", "{}", 4),
+        ]);
+        let run = bench.replay(&script, REPLAY_STEPS);
+        assert!(
+            run.is_done() && run.stopped().is_none(),
+            "{:?}",
+            run.results()
+        );
+        bench.step();
+        assert_eq!(bench.state(track), TrackState::Paused { at: TickIndex(4) });
     });
 }

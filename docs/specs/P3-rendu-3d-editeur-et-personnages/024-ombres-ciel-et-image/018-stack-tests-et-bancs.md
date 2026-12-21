@@ -44,14 +44,14 @@ nous :
 ### 10.3 Frontières non Rust
 
 **Aucune** crate-frontière demandée. Toutes les passes passent par `t3dd_gpu` et ses backends. Deux
-capacités doivent être exposées par `gpu.md` pour la transparence exacte en mémoire de tuile : la lecture
+capacités doivent être exposées par `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` pour la transparence exacte en mémoire de tuile : la lecture
 locale de la tuile existe déjà dans l'API de `012` (`local_read`, `tile_dispatch`) ; **l'ordre de
 tramage** (groupes d'ordre de tramage de Metal, vues ordonnées par le tramage de Direct3D 12, verrou de
-fragment de Vulkan) est demandé à `gpu.md` par `R-OCI-17`, dans ses crates-frontière existantes. Sans
+fragment de Vulkan) est demandé à `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` par `R-OCI-17`, dans ses crates-frontière existantes. Sans
 elle, `tile_exact` est bloqué et dit, `weighted` prend la place.
 
 Bibliothèques à `unsafe` interne dont ce design dépend : aucune de plus que celles des designs dont il
-dépend (`012`, `013`, `014`, `gpu.md`).
+dépend (`012`, `013`, `014`, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`).
 
 ### 10.4 Sources ajoutées par ce design (consultées le 2026-12-18)
 
@@ -90,7 +90,7 @@ son titre : le lot nommé la lit avant d'écrire l'algorithme qui s'y appuie (DE
 | Critère | Comment il est mesuré | Banc ou test | Seuil |
 |---------|-----------------------|--------------|-------|
 | C-2 zéro allocation | allocateur de test sur chaque système (météo, horloge céleste, rang des ombres, faits) et chaque enregistrement de passe | essais `*_allocates_nothing` | 0 |
-| C-3 zéro compilation | compteur de `gpu.md` après la porte de chargement, en changeant d'heure, de météo, de méthode de transparence et de niveau de qualité de filtrage | `bench/image-complete` | 0 |
+| C-3 zéro compilation | compteur de `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` après la porte de chargement, en changeant d'heure, de météo, de méthode de transparence et de niveau de qualité de filtrage | `bench/image-complete` | 0 |
 | C-5 scène immobile | passes soumises et temps de carte, chaque module actif, scène et caméra immobiles | `bench/scene-immobile-gpu` (brief) ; `B-oci-1` | 0 passe de ce design après convergence et pose |
 | C-6 régularité | temps d'image pendant un cycle jour-nuit accéléré et une averse qui traverse la vue | `bench/image-complete` | écart-type < 0,5 ms (C-6) |
 | C-8, C-9 | parité des commandes et des réglages | essais de parité du socle | 100 % |

@@ -1,4 +1,4 @@
-//! The shape of the files, compiled off the frame (`docs/design/reglages.md` §3.4, §6,
+//! The shape of the files, compiled off the frame (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/165-reglages-architecture.md` §3.4, §6,
 //! `001-socle-du-moteur-et-reglages/181-reglages-decision-006-reglages-amendement-6.md`): the task that reads the files holds a compiler, a copy of what the registry
 //! knows of its declarations and of the files of its shape (profiles, platforms). A file of
 //! profiles or of platform that changes its shape, or whose lines move, gives a compiled shape

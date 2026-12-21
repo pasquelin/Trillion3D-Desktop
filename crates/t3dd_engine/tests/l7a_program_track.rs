@@ -1,4 +1,4 @@
-//! One registry of commands per process (`docs/design/core.md` amendment 68): the program of a
+//! One registry of commands per process (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 68): the program of a
 //! host without a conductor inscribes its commands and its codes in the registry of the host, and
 //! holds the main track on a thread of its own — its window —, where it plays the boundary; the
 //! facade neither opens nor serves that track. The tests run one at a time, each host on a project

@@ -2,11 +2,15 @@
 //! crate counts in, the one reading of a numeric build setting, the one reading of the
 //! text of a caught panic, the one writing of a set of flags (`define_flags!`) and of the
 //! table of a closed choice (`define_choice_table!`), the placement of the frame workers
-//! (`Placement`), a choice the reflection and the settings name, and the one taking of a lock of
-//! the standard library through poison (`sync`).
+//! (`Placement`), a choice the reflection and the settings name, the one taking of a lock of
+//! the standard library through poison (`sync`), the one answer of whether a path still names
+//! a lock file held open (`still_names`), and the one answer of whether a lock refused says that
+//! the disk keeps none (`keeps_no_lock`, by the system's errors of `NO_LOCK_ERRORS`; what a write
+//! does there: the rule "Disque sans verrou" of
+//! `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md`).
 //!
-//! Work package P1. Design: `docs/design/core.md` (§3.3, §3.12, §3.13, §3.16, §4;
-//! `001-socle-du-moteur-et-reglages/amendements/001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible.md`, `001-socle-du-moteur-et-reglages/amendements/002-ce-que-la-compilation-de-core-l1-a-trouve.md` and `007-commandes-et-pilotage/010-commandes-api-publique.md`, §15).
+//! Work package P1. Design: `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/004-core-t3dd-base-handles-identifiants-t.md` (§3.3, §3.12, §3.13, §3.16, §4;
+//! `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` and `007-commandes-et-pilotage/010-commandes-api-publique.md`, §15).
 //!
 //! No dependency of the engine, and a single third-party one, `quanta`, the source of the
 //! stopwatch of one thread (`ThreadStopwatch`, durations only, never leaving its thread)
@@ -34,6 +38,8 @@ mod id;
 mod integer;
 mod json_file;
 mod label;
+// A lock file held open: how it is opened, and whether its path still names it, written once.
+mod lock_file;
 mod message;
 pub mod mix;
 mod module;
@@ -44,7 +50,7 @@ mod rate;
 // The locks of the standard library taken through poison, written once (`007-commandes-et-pilotage/010-commandes-api-publique.md`).
 pub mod sync;
 // The aids the tests share: the bound of a wait with the option alone, the others behind the
-// debug assertions too (`001-socle-du-moteur-et-reglages/amendements/067-les-aides-d-essai-du-socle-de-la-facade-et-de-l-hote.md` point 7).
+// debug assertions too (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 7).
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 mod text;
@@ -87,6 +93,11 @@ pub use label::{
     COLOR_SPACE_TEXT_BYTES, Chromaticity, ColorSpace, ColorSpaceData, DOTTED_NAME_MIN_SEGMENTS,
     MODULE_NAME_RULE, NAME_KEY_MAX_BYTES, NAME_MAX_BYTES, NameKey, PhotometricUnit, TransferCurve,
     is_dotted_name, is_name_segment, name_distance, same_text,
+};
+#[cfg(windows)]
+pub use lock_file::LOCK_FILE_SHARING;
+pub use lock_file::{
+    NO_LOCK_ERRORS, keeps_no_lock, lock_want_may_pass, share_lock_file, still_names,
 };
 pub use message::{
     BuiltDetail, BuiltMessage, CODE_SEPARATOR, EngineError, ErrorMessage, MessageTemplate,

@@ -1,5 +1,5 @@
 //! The nodes a crate above the frame adds to the template of the graph of service
-//! (`docs/design/frame.md` §3.8): each at its place — before the trim by its rank, then in the
+//! (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.8): each at its place — before the trim by its rank, then in the
 //! order of the calls; after the trim in the order of the calls —, with its owner and the
 //! origin of the template; and the graphs compiled by the handle of compilation as the
 //! scheduler compiles them.

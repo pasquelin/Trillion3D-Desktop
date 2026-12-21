@@ -1,5 +1,5 @@
 //! The few numbers the geometry of the editor writes that neither the foundation nor the controls
-//! name, each named once with what it is (rule 10, docs/design/editeur.md §9); those they name
+//! name, each named once with what it is (rule 10, docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/011-editeur-surface-de-commande.md §9); those they name
 //! are read from them (the axes of space and the half, single and double, from `t3dd_math`; the
 //! halves, the doubles, the ends of a span and the channels of a colour from
 //! `t3dd_controls::numbers`; the units of time from `t3dd_base::units`).

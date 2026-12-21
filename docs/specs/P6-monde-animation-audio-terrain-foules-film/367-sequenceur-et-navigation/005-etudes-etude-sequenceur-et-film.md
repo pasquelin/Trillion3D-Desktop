@@ -174,7 +174,7 @@ Choix de la suite de points (Hammersley, hachage PCG, Owen sur Sobol de Burley, 
 
 ### 2.11 Production virtuelle : ce qui touche le séquenceur
 
-Le suivi de caméra, le mur de LED, la synchronisation de machines sont traités en `023-…/013` §4 et par P9. Ce qui reste au séquenceur : une **horloge extérieure** (code temporel, `frame.md` §3.16), des noms de plan et de prise, et le même rendu sur un mur de plusieurs machines. Unreal 5.8 ajoute nDisplay au graphe de rendu et passe Live Link Hub en « prêt pour la production » **[source : https://forums.unrealengine.com/t/unreal-engine-5-8-released/2729274, 2026-06-17]**. Notre avantage : une séquence qui est une fonction pure de l'instant donne **la même image sur chaque machine du mur** sans rejeu **[inférence ; banc de P9]**.
+Le suivi de caméra, le mur de LED, la synchronisation de machines sont traités en `023-…/013` §4 et par P9. Ce qui reste au séquenceur : une **horloge extérieure** (code temporel, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16), des noms de plan et de prise, et le même rendu sur un mur de plusieurs machines. Unreal 5.8 ajoute nDisplay au graphe de rendu et passe Live Link Hub en « prêt pour la production » **[source : https://forums.unrealengine.com/t/unreal-engine-5-8-released/2729274, 2026-06-17]**. Notre avantage : une séquence qui est une fonction pure de l'instant donne **la même image sur chaque machine du mur** sans rejeu **[inférence ; banc de P9]**.
 
 ### 2.12 Brevets du séquenceur : revendication 1 lue
 
@@ -249,7 +249,7 @@ Aucun banc publié ne compare la reprise ou la reproductibilité de deux moteurs
 | Design, section | Demande |
 |-----------------|---------|
 | `core` §3.13 | un helper « cadence fille » : `Rate × n` exact, et le rejet d'un arrondi caché pour un instant d'obturateur |
-| `frame.md` §3.16 | `sample_at` accepte un `RationalTime` ; le mode image par image n'a aucun historique de rendu ; point d'écriture de la séquence déclaré (DEC-357) |
+| `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16 | `sample_at` accepte un `RationalTime` ; le mode image par image n'a aucun historique de rendu ; point d'écriture de la séquence déclaré (DEC-357) |
 | `019-animation/017` §3.41, §3.46 | la piste de squelette est une fonction pure de t sur la copie ; la copie porte les points de contrôle de la classe A |
 | `014-rendu-de-la-scene` §3.19 | profil « film » : `render.cull.ordered`, mode de calcul `safe`, résidence complète avant l'image, accumulateur somme et poids |
 | `024-ombres-ciel-et-image` §3.66, §3.67 | échantillon *k* de l'image *n* : instant, pixel, ouverture = fonctions pures ; profil d'obturateur en courbe rationnelle |
@@ -257,7 +257,7 @@ Aucun banc publié ne compare la reprise ou la reproductibilité de deux moteurs
 | `026-particules` | classe de l'effet (pure, points de contrôle, cache) et sérialisation de son état |
 | `020-audio/015` | l'horloge du film date le son ; aucune demande de plus |
 | `017`, `018` (chargement, registre) | « tout résident au plus fin avant l'image » pour le film |
-| `commandes.md` | `render.job.*` : soumettre, suivre, annuler, **reprendre**, **vérifier une image** |
+| `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` | `render.job.*` : soumettre, suivre, annuler, **reprendre**, **vérifier une image** |
 
 ## 6. Où le reste se range dans le plan
 

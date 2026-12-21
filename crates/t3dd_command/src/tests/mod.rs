@@ -22,17 +22,20 @@ mod held_answers;
 mod history;
 mod idle;
 mod jobs;
+mod lent;
 mod local;
 mod local_source;
 mod lot;
 mod play;
 mod replay_confirmation;
 mod replay_ends;
+mod replay_hold;
 mod replay_steps;
 pub(crate) mod spied_storage;
 mod started_record;
 mod topic_waits;
 mod track_waker;
+mod values;
 
 use core::any::{Any, TypeId};
 use std::collections::VecDeque;
@@ -265,10 +268,13 @@ impl UndoEntry for SetValue {
     fn keys(&self) -> &[ChangeKey] {
         &[]
     }
+    fn takes_several_boundaries(&self) -> bool {
+        false
+    }
     fn revert(
         &self,
         target: &mut dyn DocumentAccess,
-        _ctx: &mut UndoCtx,
+        _ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         let document = test_document(target)?;
         document.value = self.before;
@@ -278,7 +284,7 @@ impl UndoEntry for SetValue {
     fn reapply(
         &self,
         target: &mut dyn DocumentAccess,
-        _ctx: &mut UndoCtx,
+        _ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         let document = test_document(target)?;
         document.value = self.after;
@@ -542,7 +548,8 @@ pub(crate) static DEMO_EDIT: CommandDecl = CommandDecl::new(
 }])
 .plan(plan)
 .gesture("drag")
-.undo(crate::decl::UndoKind::Step);
+.undo(crate::decl::UndoKind::Step)
+.takes_several_boundaries(false);
 pub(crate) static DEMO_RENDER: CommandDecl = CommandDecl::new(
     "demo.run",
     "Render three images, a checkpoint at each.",

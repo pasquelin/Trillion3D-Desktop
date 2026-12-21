@@ -1,4 +1,4 @@
-//! The probe of allocation per task (docs/design/ordonnanceur.md §3.17, amendment 25 point
+//! The probe of allocation per task (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/006-ordonnanceur-suivre-le-materiel-en-marche-de.md §3.17, amendment 25 point
 //! 11), under the option `allocation-probe`: the graph is played on one participant, the
 //! calling thread; the probe reads the count of the process before and after each task and
 //! names the task whose count moved. A task that allocates on purpose is named; a task that

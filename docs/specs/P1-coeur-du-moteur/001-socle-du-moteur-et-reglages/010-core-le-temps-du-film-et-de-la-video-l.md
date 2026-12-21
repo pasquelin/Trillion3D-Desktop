@@ -78,8 +78,8 @@ test.
 **`RationalTime`, un instant ou une durée en images.** Un entier signé de 64 bits et sa `Rate`.
 Deux valeurs de cadences différentes se comparent exactement, par produit croisé en entiers de
 128 bits. Changer de cadence (`rescale`) dit toujours son arrondi (`floor`, `nearest`, `ceil`) :
-aucun arrondi caché. Le temps des courbes et des pistes d'un document (`scene.md`) et les
-commandes datées sur le temps d'une séquence (`commandes.md`) s'écrivent avec lui.
+aucun arrondi caché. Le temps des courbes et des pistes d'un document (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`) et les
+commandes datées sur le temps d'une séquence (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`) s'écrivent avec lui.
 
 **`Timecode`, le code temporel.** Heures, minutes, secondes, images, et un format
 (`TimecodeFormat { rate: Rate, drop_frame: bool }`). Les **images sautées** suivent la règle
@@ -99,12 +99,12 @@ démarrage, il ordonne et mesure. L'horloge murale dit **l'heure du monde**, pou
 autre machine, un code temporel de diffusion ou une horloge de réseau de précision (P9c). Une
 `WallTime` est une **lecture prise au même instant que l'horloge monotone** : les nanosecondes
 depuis l'époque Unix, l'échelle (`utc` ou `tai`), la source (`system` en P1 ; `ptp`, `timecode`,
-`given` quand une source extérieure la fournit, `frame.md` §3.16), une incertitude, et le
+`given` quand une source extérieure la fournit, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16), une incertitude, et le
 `Nanos` de la lecture. `WallClock::sample()` lit l'horloge du système entre deux lectures de
-l'horloge monotone (`MonotonicClock`, donc `std::time::Instant` depuis le amendement [`002-ce-que-la-compilation-de-core-l1-a-trouve`](amendements/002-ce-que-la-compilation-de-core-l1-a-trouve.md) : son `at`
+l'horloge monotone (`MonotonicClock`, donc `std::time::Instant` depuis le amendement [`002-ce-que-la-compilation-de-core-l1-a-trouve`](001-core-sommaire-et-validation.md) : son `at`
 se compare à tout `Nanos`, de n'importe quel fil) et donne l'écart des deux comme incertitude. Elle n'est **jamais lue dans
 une frame** : par un service, par un fil de périphérique ou par une commande. `UtcTime` reste le
-type de l'audit (`commandes.md` l'emploie) ; `WallTime::utc()` en rend un.
+type de l'audit (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` l'emploie) ; `WallTime::utc()` en rend un.
 
 **`ColorSpace` et `PhotometricUnit`, des étiquettes.** Une couleur sans son espace est ambiguë,
 une lumière sans son unité aussi. `ColorSpace` nomme l'espace : `srgb`, `linear_srgb`,
@@ -112,7 +112,7 @@ une lumière sans son unité aussi. `ColorSpace` nomme l'espace : `srgb`, `linea
 `aces2065_1`, `cie_xyz_d65`, et `named` pour un espace qu'un projet déclare (une configuration de
 gestion des couleurs, P3c) ; chaque valeur connue porte en données ses primaires, son blanc et sa
 courbe de transfert, sans aucun calcul ici (les conversions vivront dans `t3dd_math`, P3c).
-**Qui possède le nom des courbes** (amendement [`001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible`](amendements/001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible.md) : `core-L1` avait écrit `TransferCurve` ici et
+**Qui possède le nom des courbes** (amendement [`001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible`](001-core-sommaire-et-validation.md) : `core-L1` avait écrit `TransferCurve` ici et
 `core-L2` `color::ColorCurve` dans les maths, deux énumérations aux mêmes valeurs, `Linear`,
 `Srgb`, `Pq`, `Hlg`). Le nom est une **étiquette**, comme `ColorSpace` qui la porte : il vit ici,
 **`TransferCurve`**, et seulement ici. `t3dd_math` n'a plus d'énumération à lui : `color` réexporte
@@ -122,7 +122,7 @@ tierce, `quanta`), alors que `t3dd_math` peut dépendre de `t3dd_base` sans bouc
 fait cet amendement, et c'est ce qu'il faudra de toute façon en P3c, quand les maths
 convertiront d'un `ColorSpace` à l'autre. `PhotometricUnit` nomme l'unité d'une grandeur de lumière :
 `lm` (flux), `cd` (intensité), `lx` (éclairement), `nit` (luminance, candela par mètre carré),
-`ev100` (exposition). La réflexion de `ecs.md` les attache à un champ ; le document les écrit ;
+`ev100` (exposition). La réflexion de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` les attache à un champ ; le document les écrit ;
 l'éditeur les affiche. **`NameKey`**, le nom que porte `ColorSpace::Named` : `t3dd_base` n'a pas les
 noms internés (`NameId` vit dans `t3dd_collections`, au-dessus), donc un nom court gardé en place,
 **32 octets** (une longueur sur un octet et 31 octets de texte), copiable, sans allocation ; sa
@@ -136,12 +136,12 @@ un casque font attendre un thread dans le système. Ce thread n'est jamais un wo
 **thread dédié de rôle `Peripheral`**, créé par l'ordonnanceur pour le module qui en a besoin
 (`ordonnanceur.md` §3.23), déclaré `Sleeping` (il attend presque toujours), d'une classe réglable,
 haute pour une horloge extérieure. Il ne touche aucun monde : ce qu'il lit part par un anneau à
-un producteur (`SpscRing`) et un réveil (`WakeHandle` de `frame.md`). Rien ne se code en P1 au-delà
+un producteur (`SpscRing`) et un réveil (`WakeHandle` de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`). Rien ne se code en P1 au-delà
 du rôle : les appareils arrivent en P2 et en P9c.
 
 **Le son, à l'échantillon près** (seconde passe, étude `docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/002-etudes-etude-audio.md` §4 et
 §7). Une commande ou un événement sonore se date à l'échantillon : c'est un `RationalTime` dont la
-cadence est celle de l'appareil (`48000/1`) — **nom arrêté avec `commandes.md`** : `RationalTime` est
+cadence est celle de l'appareil (`48000/1`) — **nom arrêté avec `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`** : `RationalTime` est
 à la fois l'instant de séquence et l'instant en échantillons ; la forme « échantillon » de la cible
 d'une commande porte un `RationalTime` à la cadence de l'appareil, jamais un `u64` nu, et la durée d'un bloc s'écrit de même (`128` à
 `48000/1`, soit 2,67 ms) ; aucun type de plus. La comparaison exacte d'un instant en échantillons à
@@ -179,32 +179,32 @@ mesure est compilé et testé par la CI des trois systèmes, et « conçu sans �
 | horloge monotone, `MonotonicClock` (amendement 3) | `std::time::Instant` (`QueryPerformanceCounter`) | non vérifié | `std::time::Instant` (`CLOCK_MONOTONIC`) | idem Linux | `std::time::Instant` (`CLOCK_UPTIME_RAW`) | idem macOS | non vérifié | `quanta` par l'horloge de la page ; origine propre à chaque fil du navigateur, à corriger en P8b (§3.16 point 8) | — | mesuré sur macOS (aucun recul entre fils, DEC-228) ; le test entre fils joue sur la CI des trois systèmes |
 | chronomètre d'un fil, `ThreadStopwatch` (amendement 3) | compteur du processeur par `quanta` (`rdtsc`) si le compteur est invariant et `rdtscp` présent, sinon l'horloge du système (`src/detection.rs`) | non vérifié | idem Windows sur x86-64 ; compteur `cntvct_el0` sur ARM | compteur `cntvct_el0` | idem Android | l'horloge du système : `quanta` n'y lit pas le registre (`src/detection.rs`) | non vérifié | `quanta` par l'horloge de la page | l'horloge du système (`quanta` y retombe) | mesuré sur macOS ; durée d'étalonnage publiée par plateforme (`bench/demarrage`) |
 | horloge murale | horloge du système | idem | idem | idem | idem | idem | idem | idem | — | P1 : système seulement ; sources extérieures en P9c |
-| puits du profileur (T-CPU-15) | Tracy ; PIX réservé | PIX réservé | Tracy ; Perfetto réservé | Perfetto réservé | Tracy ; Instruments réservé | Instruments réservé | celui du kit, réservé | aucun (P8b) | aucun puits : coût nul | Tracy mesuré (P0) ; puits de plateforme réservés (`workspace.md` §15.17) |
-| éditeur de liens (T-BUILD-4) | `lld` | celui du kit | `lld` ; `wild` en option documentée | celui du NDK | l'éditeur de liens du système | l'éditeur de liens du système | celui du kit | celui de la cible WebAssembly | — | mesuré sur macOS ; Linux conçu (`workspace.md` §15.10) |
-| mémoire partagée avec la carte graphique | **rien supposé** : aucune donnée du socle n'est lue par la carte graphique ; P2 lit le fait et `frame.md` §3.9 en tire ses deux chemins | idem | idem | idem | idem | idem | idem | idem | — | — |
+| puits du profileur (T-CPU-15) | Tracy ; PIX réservé | PIX réservé | Tracy ; Perfetto réservé | Perfetto réservé | Tracy ; Instruments réservé | Instruments réservé | celui du kit, réservé | aucun (P8b) | aucun puits : coût nul | Tracy mesuré (P0) ; puits de plateforme réservés (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md` §15.17) |
+| éditeur de liens (T-BUILD-4) | `lld` | celui du kit | `lld` ; `wild` en option documentée | celui du NDK | l'éditeur de liens du système | l'éditeur de liens du système | celui du kit | celui de la cible WebAssembly | — | mesuré sur macOS ; Linux conçu (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md` §15.10) |
+| mémoire partagée avec la carte graphique | **rien supposé** : aucune donnée du socle n'est lue par la carte graphique ; P2 lit le fait et `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.9 en tire ses deux chemins | idem | idem | idem | idem | idem | idem | idem | — | — |
 
 ### 3.15 Débogage et travail en équipe : ce que le socle pose dès P1 (DEC-143 à DEC-145)
 
-**Débogage (DEC-144, étude `etude-debug.md` §4).** Le socle ne livre aucun outil de débogage en
+**Débogage (DEC-144, étude `docs/specs/P8-editeur-complet-export-web-et-ia/365-outils-de-debogage/002-etude-debug-ce-que-le-mainteneur-a-decide-et-l.md` §4).** Le socle ne livre aucun outil de débogage en
 P1 ; il réserve leur place pour qu'aucun format ne se migre plus tard.
 
 - **Domaines réservés** : `debug`, `inspect`, `trace`, `replay`. La liste des domaines réservés
-  est celle de `commandes.md` ; ce design en dit l'appartenance : quand il existe, le module
+  est celle de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` ; ce design en dit l'appartenance : quand il existe, le module
   `debug` (marque `test`, §3.2) les possède (son domaine et trois `extra-domains`). D'ici là, une
   commande de ces domaines répond « module absent ».
 - **Le débogage ne change jamais la simulation.** Rien de ce que le socle offre pour regarder
   (journal, compteurs, profileur, dessin de débogage, observation) n'écrit dans un monde. La
-  preuve est un test de `frame.md` (`debug_tools_change_nothing`, §12 de `frame.md`) : une partie
+  preuve est un test de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (`debug_tools_change_nothing`, §12 de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`) : une partie
   rejouée avec tous les outils de P1 allumés donne les mêmes empreintes qu'éteints.
 - **Le sujet d'un enregistrement du journal** (§3.5) et **les compteurs à domaine** du profileur
-  (processeur, carte graphique, mémoire, réseau, chargement ; `workspace.md` §15.17).
+  (processeur, carte graphique, mémoire, réseau, chargement ; `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md` §15.17).
 - **Le dessin de débogage** : la crate `t3dd_debug_draw`, nom et place réservés (§3.8). Ses
   formes sont des données écrites dans des tampons par worker, publiés au pas par le mécanisme de
-  publication de `frame.md` (un canal) ; ses macros se compilent à vide sans le module `debug`, et
+  publication de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (un canal) ; ses macros se compilent à vide sans le module `debug`, et
   `project.module.check_presence` prouve qu'aucun symbole ne reste. Elle naît avec son premier
   dessin (P3b).
 
-**Travail en équipe (DEC-143, DEC-145, étude `etude-equipe.md` §4).**
+**Travail en équipe (DEC-143, DEC-145, étude `docs/specs/P8-editeur-complet-export-web-et-ia/366-travail-en-equipe/002-etude-equipe-ce-que-le-mainteneur-a-decide-et-l.md` §4).**
 
 - **`project.create` prépare le projet pour git**, d'office, et `project.vcs.generate` le refait sur
   un projet existant (le même code, qui ne change que ce qui manque : le refaire ne change rien) :
@@ -212,14 +212,14 @@ P1 ; il réserve leur place pour qu'aucun format ne se migre plus tard.
     (P4 : jamais dans git, étude `etude-assets-streaming.md` §5), l'état local de chaque personne
     (le fichier d'utilisateur des réglages, que `reglages.md` §3.11 sépare des réglages partagés ;
     l'état de l'éditeur), les fichiers temporaires de l'écriture qui ne perd rien
-    (`commandes.md` §3.4.1), les caches de shaders et de pipelines (P2). La liste est un réglage,
+    (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md` §3.4.1), les caches de shaders et de pipelines (P2). La liste est un réglage,
     `project.vcs.ignore_patterns` ;
   - **attributs de git** (`.gitattributes`) : fins de ligne en LF pour les textes ; les
     documents du moteur qu'un pilote sait fusionner sont rattachés à ce pilote (`merge=t3dd`, motifs
     ci-dessous) ; les **fichiers lourds** dans Git LFS et
     **verrouillables** (`filter=lfs diff=lfs merge=lfs -text lockable`), par la liste
     `project.vcs.lfs_patterns`. **Le texte n'est jamais verrouillé** (DEC-145) ;
-  - **le pilote de fusion des scènes** (`scene.merge`, DEC-143, au lot de `scene.md`) inscrit
+  - **le pilote de fusion des scènes** (`scene.merge`, DEC-143, au lot de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`) inscrit
     dans la configuration locale du dépôt (`merge.t3dd.driver`, qui appelle
     `t3dd merge-driver`) ;
   - **git est appelé par son programme du système** (`project.vcs.program`, `git` par défaut),
@@ -227,10 +227,10 @@ P1 ; il réserve leur place pour qu'aucun format ne se migre plus tard.
     admettra d'autres outils (P3b, P8). Pas de dépôt : `git init`. Git LFS absent : le reste se
     fait, et la réponse le dit (`project.vcs_lfs_missing`, avec la commande qui l'installe) ;
     rien n'est caché. Tout cela est une entrée-sortie d'**outil**, jamais d'un hôte en marche.
-- **Noms arrêtés avec `scene.md` et `reglages.md`** : l'état local de chaque personne vit sous
+- **Noms arrêtés avec `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` et `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`** : l'état local de chaque personne vit sous
   `.t3dd/`, ignoré par git ; un seul pilote de fusion, **`t3dd`**, pour les documents de scène
   (`*.scene.toml`, `*.scene/**/*.toml`) et les fichiers de réglages (`settings/**/*.toml`), écrit
-  `merge=t3dd` dans `.gitattributes`, avec `eol=lf` ; `project.validate` (défini par `commandes.md`)
+  `merge=t3dd` dans `.gitattributes`, avec `eol=lf` ; `project.validate` (défini par `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`)
   refuse un fichier qui garde une table `merge_conflict` laissée par le pilote.
 - **Fichiers du projet faciles à fusionner** : `project.module.add` et `project.module.remove`
   rangent les dépendances de module du manifeste du jeu dans l'ordre des noms, une par ligne ;
@@ -239,7 +239,7 @@ P1 ; il réserve leur place pour qu'aucun format ne se migre plus tard.
   résoudre un conflit à la main.
 - **Identité d'un asset indépendante de son chemin** (T-IO-3, MUST, P1 et P4 ; DEC-145) : la forme
   est **arrêtée**, comme au §3.3 : `AssetId(u128)` dans `t3dd_base`, écrit en P1 (lot L1), forme
-  textuelle de 32 chiffres hexadécimaux, réexporté par `t3dd_ecs::identity` ; `scene.md` fige les liens
+  textuelle de 32 chiffres hexadécimaux, réexporté par `t3dd_ecs::identity` ; `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` fige les liens
   d'un document vers un asset sur cet identifiant. Sa création (128 bits tirés au hasard, collision
   testée) est à l'outil (`t3dd_project`, P4), jamais dans une frame ; **seul son rangement** (fichier
   d'accompagnement ou index central) reste à trancher avec l'architecte de P4. Cela tient DEC-145 et
@@ -271,7 +271,7 @@ par décalage de cellule en entiers) est l'affaire de P3, P3c et P6. Test `camer
 fait déjà.
 
 **2. Un seul générateur aléatoire, à compteur, identique partout (T-ECS-6, T-MON-7, T-EFX-25,
-T-NON-37).** Le tirage de l'ECS (`Random::draw`, `ecs.md` §3.17), celui des effets (graine de l'effet,
+T-NON-37).** Le tirage de l'ECS (`Random::draw`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17), celui des effets (graine de l'effet,
 indice de naissance) et celui de la génération des mondes (graine, clé de cellule, règle, indice) sont
 **la même fonction**, écrite à un seul endroit, `t3dd_math::draw` :
 - **la fonction** : Philox 4×32 à 10 tours (Salmon, Moraes, Dror, Shaw, « Parallel Random Numbers: As
@@ -288,8 +288,8 @@ indice de naissance) et celui de la génération des mondes (graine, clé de cel
 - **les usages**, dont chacun bâtit son compteur sans rien ajouter à la fonction : l'ECS (clé tirée de
   `WorldSeed` par `key_from_seed`, compteur = clé de l'entité, pas, rang) ; les effets (clé = graine de l'effet, compteur =
   indice de naissance ; graine d'un enfant = `child_key(parent, indice stable)`, un mélange par un bloc de Philox depuis
-  le amendement [`005-le-premier-tour-de-la-relecture-complete-de-core-l2`](amendements/005-le-premier-tour-de-la-relecture-complete-de-core-l2.md), au lieu de la somme que disait T-EFX-25) ; la génération (clé = `key_from_seed(WorldSeed)`, compteur = empreinte de la clé de cellule, règle,
-  indice). L'identité d'un objet généré, une empreinte de ces mêmes valeurs, est `generated_id` d'`ecs.md`
+  le amendement [`005-le-premier-tour-de-la-relecture-complete-de-core-l2`](001-core-sommaire-et-validation.md), au lieu de la somme que disait T-EFX-25) ; la génération (clé = `key_from_seed(WorldSeed)`, compteur = empreinte de la clé de cellule, règle,
+  indice). L'identité d'un objet généré, une empreinte de ces mêmes valeurs, est `generated_id` d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`
   §3.22.4 (T-MON-7) ;
 - **la carte graphique** : P6b écrit la même fonction dans ses shaders, et son test la compare à
   celle-ci, valeur par valeur ; aucun générateur à état partagé dans un shader (T-NON-37) ;
@@ -309,8 +309,8 @@ réservés au §3.2 : `ui`, `ui_text`, `ui_access` (pris par défaut, P3b), `ui_
 `effects_tools` (l'éditeur) ; `world`, `world_gen`, `geo` ; `camera`, `save` (pris par défaut,
 DEC-205), `inventory`, `dialogue`, `quest`, `ability` (au choix) ; `code_reload` (jamais livré). Les
 domaines `ui`, `effects`, `input`, `water`, `traffic` et `editor` rejoignent la liste alignée avec
-`commandes.md` ; `world` reste au socle et cède cinq sous-domaines au module `world` (§3.2). **L'arène de
-l'étape d'interface** : l'étape « interface » de la frame (`frame.md` §3.17) reçoit les arènes de tâche
+`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` ; `world` reste au socle et cède cinq sous-domaines au module `world` (§3.2). **L'arène de
+l'étape d'interface** : l'étape « interface » de la frame (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.17) reçoit les arènes de tâche
 des workers qui la font tourner, au contrat du §6.1, remises à zéro à la fin de l'étape ; rien de neuf
 dans le socle, et rien n'est réservé quand `ui` est absent.
 
@@ -354,7 +354,7 @@ L'éditeur et ses extensions sont à P3b et P8 ; P1 pose les deux types qu'ils n
 - **`ExtensionTrust`** : `TrustedRust` (l'extension du studio, compilée avec l'éditeur, un module au
   sens de DEC-101) ou `IsolatedWasm` (l'extension d'un tiers, en WebAssembly, derrière notre interface,
   avec ses limites lisibles par commande, comme les mods de T-JEU-10). Les **droits** qu'une extension
-  isolée demande sont les niveaux d'accès par classe d'effet de `commandes.md` (lecture seule,
+  isolée demande sont les niveaux d'accès par classe d'effet de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (lecture seule,
   annulable, confirmation, destructrice) : aucun troisième système de droits ;
 - forme textuelle stable (`1.4..2.0`, `trusted_rust`, `isolated_wasm`), test
   `extension_types_text_stable` (L1). Coût sans éditeur : deux petits types, jamais lus.
@@ -366,9 +366,9 @@ peut rester, dans le module `debug` (domaine `inspect`, marque `test` : présent
 refuse qu'une crate d'hôte `editor` seulement soit dépendance d'un jeu.
 
 **7. La panique d'un système et le profil du jeu livré (DEC-204, T-JEU-8, T-BUILD-1 amendé).** La
-frontière qui attrape est celle de chaque nœud de système, dans l'ordonnanceur (`ordonnanceur.md`
+frontière qui attrape est celle de chaque nœud de système, dans l'ordonnanceur (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
 §3.24) ; le profil `game-release`, qui compile le jeu livré avec le déroulement (`panic = "unwind"`),
-est dans le `Cargo.toml` racine (`workspace.md` §15.18, écrit par `core-L0`). Le socle n'ajoute rien
+est dans le `Cargo.toml` racine (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md` §15.18, écrit par `core-L0`). Le socle n'ajoute rien
 d'autre : ses structures rendent leurs ressources par `Drop`, donc aussi pendant un déroulement.
 
 **8. Ce que demande l'export web (DEC-211, DEC-212, DEC-215 ; étude `etude-export-web.md` §6).** L'export
@@ -383,14 +383,14 @@ deux sans rien en faire payer à un jeu natif :
   navigateur), lu une fois au démarrage auprès du fournisseur de fils (`caller_may_block`), et le fait
   **`clock.resolution_ns`** (la résolution de l'horloge monotone, lue une fois au démarrage, qui ne
   change pas en marche ; dans un navigateur, de quelques à une centaine de microsecondes) ;
-  `commandes.md` §3.18.8 s'en sert ;
+  `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/009-commandes-troisieme-passe-interface-grand.md` §3.18.8 s'en sert ;
 - **la cible du navigateur se contrôle** : `wasm32-unknown-unknown` compile `std::time::Instant::now`,
   `std::fs` et `std::thread`, mais ils échouent ou paniquent à l'exécution (bibliothèque standard de
   Rust 1.100.0, `library/std/src/sys/time/unsupported.rs` : « time not implemented on this
-  platform », lu le 2026-11-18). L'étape `web-target` (`workspace.md` §15.18) compile les crates
+  platform », lu le 2026-11-18). L'étape `web-target` (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md` §15.18) compile les crates
   centrales pour cette cible et les passe à une analyse statique qui refuse ces appels. L'horloge
   monotone y passe par `quanta` sur l'horloge de la page (§3.3) : c'est **la seule cible où
-  `MonotonicClock` ne lit pas `std::time::Instant`** (amendement [`002-ce-que-la-compilation-de-core-l1-a-trouve`](amendements/002-ce-que-la-compilation-de-core-l1-a-trouve.md)), par un `cfg` sur
+  `MonotonicClock` ne lit pas `std::time::Instant`** (amendement [`002-ce-que-la-compilation-de-core-l1-a-trouve`](001-core-sommaire-et-validation.md)), par un `cfg` sur
   `all(target_arch = "wasm32", target_os = "unknown")`, le reste du code inchangé. Cette lecture
   n'a pas le défaut du compteur du processeur (pas de lecture de registre), mais
   `performance.now()` compte depuis **l'origine de chaque contexte** : celle d'un fil du navigateur
@@ -404,15 +404,15 @@ deux sans rien en faire payer à un jeu natif :
   **budget par classe d'appareil** (`memory.budget_bytes`, tiré de `memory.allowed_bytes` et plafonné
   par `memory.budget.class_cap_bytes` selon le fait `device.class`), que les pools, les caches et les
   réserves de l'ECS lisent comme limite (les octets des réserves de l'ECS comptent sous les étiquettes
-  mémoire du socle, §6.5 ; `ecs.md` §3.22.8 y renvoie) ; et des **arènes réutilisées, jamais rendues** (`memory.arena.retention = keep`,
+  mémoire du socle, §6.5 ; `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.22.8 y renvoie) ; et des **arènes réutilisées, jamais rendues** (`memory.arena.retention = keep`,
   déjà). Le fait **`memory.returns_to_system`** (booléen, publié par `t3dd_alloc` au démarrage : faux pour
   WebAssembly) dit si rendre de la mémoire au système existe ; quand il est faux, `memory.trim` de portée
-  `allocator` est refusé (`memory.release_unavailable`), et `World::trim` (`ecs.md` §3.22.8) garde ses
+  `allocator` est refusé (`memory.release_unavailable`), et `World::trim` (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.22.8) garde ses
   réserves au lieu de les rendre. Le fait **`device.class`** (choix : `desktop`, `laptop`, `console`,
   `handheld`, `tablet`, `phone`, `browser`) est lu par la façade au démarrage, ou donné par l'hôte. **Rien ne repose sur
   Memory64** : les tailles se comptent en `u64`, mais aucune structure ne suppose plus de 4 Gio
   d'adresses ;
-- **le profil web** : `web-release` (`panic = "abort"`, `workspace.md` §15.18), à part de
+- **le profil web** : `web-release` (`panic = "abort"`, `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md` §15.18), à part de
   `game-release` ; aucune interface du socle ne dépend d'une reprise après panique, les erreurs sont des
   valeurs (§3.3) ;
 - **le compilateur de nuit** (DEC-212) n'est employé que par l'outil d'export web, pour la variante à

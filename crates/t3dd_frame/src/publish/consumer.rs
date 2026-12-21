@@ -1,4 +1,4 @@
-//! The consumers of the slots (`docs/design/frame.md` amendment 55 points 2 to 5): what a module
+//! The consumers of the slots (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 points 2 to 5): what a module
 //! receives at each image of its output stage, without waiting, without allocating, without
 //! copying a record.
 //!
@@ -202,6 +202,10 @@ pub struct TakenStep {
     pub complete: bool,
     /// The real anchor of the lot that played it.
     pub real: Option<RealAnchor>,
+    /// Whether placements of steps before it were left out, its stage being late: its records say
+    /// all they said, and what each entity was at the step before is not known, so that none
+    /// slides into it.
+    pub after_gap: bool,
     /// Its rank among the steps of its slot: what its values in a channel are read by.
     rank: u32,
     /// Where its segment of the lanes of the transforms starts and ends.
@@ -219,6 +223,7 @@ impl TakenStep {
                 clock: step.clock,
                 complete: step.complete,
                 real: step.real,
+                after_gap: step.after_gap,
                 rank: t3dd_base::saturated_u32(rank),
                 from: before,
                 to: step.ends.transforms,
@@ -234,29 +239,32 @@ impl TakenStep {
     }
 }
 
-/// How the image gave a consumer one slot.
+/// How the image gave a consumer a run of the steps of one slot, in their order: steps its key
+/// had already, in a stage before, or steps it had not. A joined slot may give several runs, the
+/// marks of its steps cut it (`FrameSlot::had_at`; `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` A38.14 (c), issue
+/// #61).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum FeedEntry {
-    /// Taken: the package of this place in the scratch of the image.
-    Held {
-        /// Its place among the packages taken by the image.
-        package: u16,
-    },
-    /// Lent for the call: read in the slot of this place among the slots taken, its steps at
-    /// `steps` in the steps lent.
-    Lent {
-        /// The place of the slot.
-        slot: u16,
-        /// Its steps.
-        steps: (u32, u32),
-    },
-    /// Taken already by its key: the numbers of its steps only, at `steps` in the steps lent.
-    Already {
-        /// The track of the slot.
-        track: TrackId,
-        /// Its steps.
-        steps: (u32, u32),
-    },
+pub(crate) struct FeedEntry {
+    /// Where the run is read.
+    pub(crate) from: FeedSource,
+    /// Its steps, from and to: among the steps of the package for a slot taken, among the steps
+    /// lent otherwise.
+    pub(crate) steps: (u32, u32),
+    /// Whether its key had these steps already: their numbers only.
+    pub(crate) already: bool,
+}
+
+/// Where a run of the steps of a slot is read (`FeedEntry`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum FeedSource {
+    /// Taken: the package of this place among the packages taken by the image.
+    Held(u16),
+    /// Lent for the call: the slot of this place among the slots taken, its steps in the steps
+    /// lent.
+    Lent(u16),
+    /// Had already by its key, every step of it: the track of the slot, its steps in the steps
+    /// lent.
+    Had(TrackId),
 }
 
 /// What the image gives each of its consumers (`SlotConsumer::receive`).
@@ -277,7 +285,9 @@ pub struct SlotFeed<'f> {
 }
 
 impl<'f> SlotFeed<'f> {
-    /// The slots taken at this image, in the order of the steps.
+    /// The slots taken at this image, in the order of the steps: a joined slot whose key had only
+    /// some of its steps comes once per run, the steps that key had already apart from the
+    /// others, in their order.
     #[inline]
     pub fn taken(&self) -> TakenSlots<'f> {
         TakenSlots {
@@ -305,25 +315,27 @@ impl<'f> Iterator for TakenSlots<'f> {
     #[inline]
     fn next(&mut self) -> Option<TakenSlot<'f>> {
         let entry = *self.entries.next()?;
-        let lent = |(from, to): (u32, u32)| {
-            self.lent_steps
-                .get(from as usize..to as usize)
-                .unwrap_or(&[])
-        };
-        let (track, steps, source) = match entry {
-            FeedEntry::Held { package } => {
+        let (from, to) = entry.steps;
+        let run = |steps: &'f [TakenStep]| steps.get(from as usize..to as usize).unwrap_or(&[]);
+        let (track, steps, source) = match entry.from {
+            FeedSource::Held(package) => {
                 let package = self.packages.get(usize::from(package))?;
                 (
                     package.track(),
-                    package.steps(),
+                    run(package.steps()),
                     TakenSource::Package(package),
                 )
             }
-            FeedEntry::Lent { slot, steps } => {
+            FeedSource::Lent(slot) => {
                 let slot = self.slots.get(usize::from(slot))?;
-                (slot.track(), lent(steps), TakenSource::Slot(slot))
+                (slot.track(), run(self.lent_steps), TakenSource::Slot(slot))
             }
-            FeedEntry::Already { track, steps } => (track, lent(steps), TakenSource::Taken),
+            FeedSource::Had(track) => (track, run(self.lent_steps), TakenSource::Taken),
+        };
+        let source = if entry.already {
+            TakenSource::Taken
+        } else {
+            source
         };
         Some(TakenSlot {
             track,
@@ -385,7 +397,7 @@ impl<'f> TakenSlot<'f> {
     }
 
     /// The lanes `channel` published at `step`, its head lanes apart from the lanes of its blocks
-    /// (`frame.md` amendment 57 point 8 (b)); empty for a channel the consumer does not want, or
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57 point 8 (b)); empty for a channel the consumer does not want, or
     /// a slot its key took already.
     #[inline]
     pub fn channel<T: Copy + Send + 'static>(

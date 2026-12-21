@@ -70,7 +70,7 @@ impl Format {
 }
 
 /// A timecode: days apart, then hours, minutes, seconds and images, in the sizes of the design
-/// (`core.md` §3.13: `u8` for hours, minutes and seconds, `u16` for images, `u32` for the days
+/// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.13: `u8` for hours, minutes and seconds, `u16` for images, `u32` for the days
 /// given apart): twelve bytes, so that a pass over 10⁶ codes reads what the engine would.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Code {
@@ -197,7 +197,7 @@ const PUBLISHED: [Published; 13] = [
     pub_value(30000, true, 107_892, code(0, 1, 0, 0, 0)),
     pub_value(30000, true, 2_589_407, code(0, 23, 59, 59, 29)),
     // The public rule and the design's choice together: the code of SMPTE ST 12-1 goes back to
-    // `00:00:00;00` after 24 hours; the design counts the days apart (`core.md` §3.13).
+    // `00:00:00;00` after 24 hours; the design counts the days apart (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.13).
     pub_value(30000, true, 2_589_408, code(1, 0, 0, 0, 0)),
     pub_value(60000, true, 3599, code(0, 0, 0, 59, 59)),
     pub_value(60000, true, 3600, code(0, 0, 1, 0, 4)),

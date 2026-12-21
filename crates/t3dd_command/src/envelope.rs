@@ -1,4 +1,4 @@
-//! The envelope of a call (`t3dd.result.v1`, docs/design/commandes.md §3.5.2): the same on
+//! The envelope of a call (`t3dd.result.v1`, docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.2): the same on
 //! every surface. A call accepted for a boundary travels as one box: it goes through the
 //! queue of its track, is filled by the boundary, and comes back through the outbound
 //! queue; the frame neither allocates nor frees to route it. The JSON is written by the
@@ -7,7 +7,7 @@
 use std::io;
 
 use serde::de::{self, Deserialize, Deserializer, IgnoredAny, MapAccess, Visitor};
-use serde::ser::{Serialize, SerializeMap, Serializer};
+use serde::ser::{self, Serialize, SerializeMap, Serializer};
 use t3dd_base::{
     ArgValue, BuildSetting, BuiltDetail, ErrorCode, ErrorMessage, MessageArgs, MessageTemplate,
     NameLookup, TickIndex, TrackId, build_setting,
@@ -164,7 +164,7 @@ pub struct Envelope {
     pub(crate) generation: u64,
     /// The step whose boundary answered the call, a failure included. The one exception: the
     /// `pending` of a change of players dated for a group, marked that its answer follows, says
-    /// no step (docs/design/commandes.md, §3.16); its end says the step that
+    /// no step (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/008-commandes-les-commandes-de-jeu-une-estamp.md, §3.16); its end says the step that
     /// applied the change.
     pub applied_at_tick: Option<TickIndex>,
     /// The stamp of a game action.
@@ -178,13 +178,13 @@ pub struct Envelope {
     /// A `pending` that announces a second answer: a wait of its source gives the answer of
     /// end of this invocation later (`CallSource::answers_later`), set by the gate; or the
     /// boundary of its track holds the call until its change of players dated for a group
-    /// applies, and puts out its end then (docs/design/commandes.md, §3.7.1), set
+    /// applies, and puts out its end then (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.1), set
     /// by the boundary. Written in JSON only when true, so that a caller that does not know it
     /// reads the answer as before.
     pub answer_follows: bool,
     /// For a `pending` of a command whose end is an event, nobody waiting for it any more: the
     /// command that reads its outcome again by the number of its invocation
-    /// (docs/design/commandes.md, §3.7.3), said by the help of the answer.
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.3), said by the help of the answer.
     pub after_pending: Option<&'static str>,
     /// Whether it was a dry run.
     pub dry_run: bool,
@@ -223,12 +223,12 @@ pub struct Envelope {
     /// so that a call not prepared carries one empty word.
     pub(crate) prepared: Option<Box<PreparedCall>>,
     /// The boxes the envelope keeps for its next call of the same command while it rests in the
-    /// reserve of its source (docs/design/commandes.md, §3.5.1): made at the
+    /// reserve of its source (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1): made at the
     /// first give back, only for a source that keeps envelopes; boxed, so that any other envelope
     /// carries one empty word.
     pub(crate) kept: Option<Box<KeptBoxes>>,
     /// The places of answers this call still holds in the queue of its local source
-    /// (docs/design/commandes.md, §3.5.1): taken at the gate, one for each answer
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1): taken at the gate, one for each answer
     /// the call may still give; 0 for a call of any other source. It travels with the call from
     /// one path to the next; a hand over leaves one with the answer given now and moves the rest
     /// to who carries the call on (`hand_over`).
@@ -247,7 +247,7 @@ pub struct Envelope {
     /// `Registry::send_out`), never before, so that the end of the job never passes it. Never
     /// copied, never handed over.
     pub(crate) launch: Option<Box<crate::jobs::ContinuedJob>>,
-    /// The answer of a provider outside the host, relayed (docs/design/commandes.md, §3.14.1): its result, its error and its warnings, written as the provider wrote them in
+    /// The answer of a provider outside the host, relayed (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1): its result, its error and its warnings, written as the provider wrote them in
     /// place of those of the host. A box: one word for any other envelope.
     #[cfg(feature = "federation")]
     pub(crate) relayed: Option<Box<Relayed>>,
@@ -276,7 +276,7 @@ impl Relayed {
     }
 }
 
-/// The boxes of the last command of an envelope a source keeps (docs/design/commandes.md,
+/// The boxes of the last command of an envelope a source keeps (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md,
 /// §3.5.1): its arguments and its result, out of the envelope while it rests, so
 /// that a refusal of the gate answers without them as before; and the default of its result,
 /// made once, at the first take for that command, which the result is set back to by a copy.
@@ -335,7 +335,7 @@ fn key_in_room(boxes: Option<&mut KeptBoxes>, key: &str) -> String {
 }
 
 /// What a prepared command carries from its preparation to its job, then to the end applied
-/// at the boundary (docs/design/commandes.md, §3.15).
+/// at the boundary (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.15).
 pub(crate) struct PreparedCall {
     /// The state its preparation handed on: read by the job, taken back by the end applied.
     pub(crate) handed: Option<Box<dyn core::any::Any + Send>>,
@@ -577,8 +577,8 @@ impl Envelope {
         }
     }
 
-    /// The envelope made new for the call `invocation`, without an allocation (docs/design/
-    /// commandes.md, §3.5.1): every field takes the value [`Envelope::new`] gives
+    /// The envelope made new for the call `invocation`, without an allocation (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md
+    /// , §3.5.1): every field takes the value [`Envelope::new`] gives
     /// it; what it held goes; its kept boxes stay.
     pub(crate) fn renew(
         &mut self,
@@ -593,7 +593,7 @@ impl Envelope {
     }
 
     /// The envelope of a call of `invocation` its endpoint will not answer, its link to the
-    /// host gone (docs/design/commandes.md §3.9.3): `failed`, `link.interrupted`, worth
+    /// host gone (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md §3.9.3): `failed`, `link.interrupted`, worth
     /// retrying with the same key of request; of no call ([`InvocationId::NONE`]) when the call
     /// had no number yet. Made by an endpoint, off every frame; it never enters the registry,
     /// so its origin and its author, which only the registry reads, are those of a call of the
@@ -634,7 +634,7 @@ impl Envelope {
     }
 
     /// The refusal of a call again of a key of request whose first call already waits on its
-    /// connection (docs/design/commandes.md, §3.9.2): `command.busy`, worth
+    /// connection (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md, §3.9.2): `command.busy`, worth
     /// retrying after `retry_after_ms` (`Registry::retry_after_ms`), of no call, never kept: the
     /// key stays in flight for the call that waits, whose answer goes to it. Written once, for
     /// every host that keeps keys of request.
@@ -649,7 +649,7 @@ impl Envelope {
 
     /// The answer of a call again joined under its key to the call `invocation`, which nobody
     /// waits for any more and runs still, its own wait run out or none asked
-    /// (docs/design/commandes.md, §3.9.3): `command.timeout`, worth retrying
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md, §3.9.3): `command.timeout`, worth retrying
     /// by the same key after `retry_after_ms`, so that a client never loops on the lock; never
     /// kept, the key left in flight. Written once, for every host that keeps keys of request.
     pub fn first_runs_still(invocation: InvocationId, retry_after_ms: u64) -> Self {
@@ -815,7 +815,7 @@ impl Envelope {
     /// The pending envelope of the same call that carries it on, with `request_key`, the copy of
     /// the key of this call: its arguments and its result move there. Of the places of answers
     /// of a local source the call holds, this one keeps the place of the answer it gives now,
-    /// and the call carried on takes the others (commandes.md §3.5.1).
+    /// and the call carried on takes the others (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1).
     fn handed(&mut self, request_key: Option<String>) -> Envelope {
         let kept_here = self.local_promised.min(1);
         let handed = self.local_promised - kept_here;
@@ -945,7 +945,7 @@ impl Envelope {
     }
 
     /// The code of the error, when failed: always a code of the host, `None` for an envelope a
-    /// provider outside the host answered and the host relays (docs/design/commandes.md,
+    /// provider outside the host answered and the host relays (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md,
     /// §3.14.1): a relayed failure is known by its status, its code read by
     /// [`Envelope::error_code_text`].
     pub fn error_code(&self) -> Option<ErrorCode> {
@@ -955,7 +955,7 @@ impl Envelope {
     /// The code of the error as text, when failed: the code of the host, or, under the option
     /// `federation`, the code an envelope relays from a provider outside the host, which is no
     /// code of the host (`dev.*`, or a general code the provider gave). What a reader of a code
-    /// reads, as the status of exit of a terminal (docs/design/commandes.md, §3.14.1).
+    /// reads, as the status of exit of a terminal (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1).
     pub fn error_code_text(&self) -> Option<&str> {
         if let Some(error) = &self.error {
             return Some(error.code().as_str());
@@ -1093,7 +1093,7 @@ static TOO_LONG: MessageTemplate = MessageTemplate::checked(
     None,
 );
 
-/// The refusal kept under a key in the place of an answer without JSON (commandes.md §3.9.2).
+/// The refusal kept under a key in the place of an answer without JSON (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md §3.9.2).
 static UNWRITABLE: MessageTemplate = MessageTemplate::checked(
     "the call ran, and its answer cannot be written: do not call it again; read its result another way",
     &[],
@@ -1145,7 +1145,7 @@ pub enum JsonMeasure {
 
 /// A writer that keeps nothing: it counts the bytes, and refuses once they pass `most`; with
 /// `most` at `u64::MAX`, it never refuses, so that the serializer that writes into it never
-/// makes its error (the journal of the arguments, docs/design/commandes.md, §3.5.1).
+/// makes its error (the journal of the arguments, docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1).
 pub(crate) struct ByteCounter {
     pub(crate) bytes: u64,
     most: u64,
@@ -1308,7 +1308,7 @@ impl WrittenEnvelope {
     }
 
     /// Its status, and what an envelope of the host relays of it: its result, its error and its
-    /// warnings, moved, never copied (docs/design/commandes.md, §3.14.1).
+    /// warnings, moved, never copied (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1).
     #[cfg(feature = "federation")]
     pub(crate) fn into_relayed(self) -> (Status, Relayed) {
         (
@@ -1536,7 +1536,30 @@ impl EnvelopeJson<'_> {
                 None => map.serialize_entry(ERROR_KEY, &relayed.error),
             };
         }
-        map.serialize_entry(RESULT_KEY, &envelope.result.as_deref().map(ValueToSerde))?;
+        // The places of a result, as the JSON they hold; none in the plan of a dry run, or in a
+        // result of another type.
+        let places = envelope
+            .command
+            .and_then(|command| {
+                Some((
+                    self.registry.result_places(command)?,
+                    self.registry.decl(command)?,
+                ))
+            })
+            .filter(|(_, decl)| {
+                envelope
+                    .result
+                    .as_deref()
+                    .is_some_and(|result| result.type_desc().same_type(decl.result))
+            })
+            .map(|(places, _)| places);
+        map.serialize_entry(
+            RESULT_KEY,
+            &envelope
+                .result
+                .as_deref()
+                .map(|result| ResultJson { result, places }),
+        )?;
         map.serialize_entry(
             ERROR_KEY,
             &envelope.error.as_ref().map(|error| ErrorJson {
@@ -1649,6 +1672,27 @@ impl Serialize for StampJson<'_> {
     }
 }
 
+/// The result of an envelope: the serializer of the reflection, with each place of a value
+/// whose type the call names written as the JSON it holds, never as a text.
+struct ResultJson<'a> {
+    result: &'a dyn Reflect,
+    places: Option<&'a crate::value::ValueSlots>,
+}
+
+impl Serialize for ResultJson<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Some(places) = self.places else {
+            return ValueToSerde(self.result).serialize(serializer);
+        };
+        // Built as a value first, each number as the text writes it, then written with its
+        // places raw.
+        let tree = ValueToSerde(self.result)
+            .serialize(value_out::ValueOut)
+            .map_err(ser::Error::custom)?;
+        places.placed(&tree).serialize(serializer)
+    }
+}
+
 /// The error of an envelope, its fields read from the engine's error.
 struct ErrorJson<'a> {
     error: &'a CommandError,
@@ -1681,6 +1725,16 @@ impl Serialize for ErrorJson<'_> {
                 if error.field.write_ranks(&mut field).is_err() {
                     field.clear();
                 }
+            }
+            // A value refused inside its place: the path inside it follows that of the place.
+            if let t3dd_base::ErrorMessage::Built(built) = &error.message
+                && let Some((_, BuiltDetail::Text(inside))) = built
+                    .details
+                    .iter()
+                    .find(|(name, _)| *name == crate::value::VALUE_PATH_DETAIL)
+                && inside != "/"
+            {
+                field.push_str(inside);
             }
             map.serialize_entry("field", &field)?;
         }
@@ -1833,7 +1887,10 @@ mod value_out {
         type SerializeTupleStruct = Elements;
         type SerializeTupleVariant = Elements;
         type SerializeMap = Entries;
-        type SerializeStruct = Entries;
+        // A structure is written by the value serializer of `serde_json`: the reflection and
+        // the envelope write maps, and the one structure is the raw JSON of a place
+        // (`serde_json::value::RawValue`), which that serializer reads as the value it holds.
+        type SerializeStruct = <serde_json::value::Serializer as ser::Serializer>::SerializeStruct;
         type SerializeStructVariant = Entries;
 
         as_serde_json! {
@@ -1909,8 +1966,12 @@ mod value_out {
         fn serialize_map(self, len: Option<usize>) -> Result<Entries, Error> {
             Ok(Entries::new(None, len.unwrap_or(0)))
         }
-        fn serialize_struct(self, _name: &'static str, len: usize) -> Result<Entries, Error> {
-            Ok(Entries::new(None, len))
+        fn serialize_struct(
+            self,
+            name: &'static str,
+            len: usize,
+        ) -> Result<Self::SerializeStruct, Error> {
+            serde_json::value::Serializer.serialize_struct(name, len)
         }
         fn serialize_struct_variant(
             self,
@@ -2028,7 +2089,7 @@ mod value_out {
         )*};
     }
 
-    fields!(SerializeStruct, SerializeStructVariant);
+    fields!(SerializeStructVariant);
 }
 
 #[cfg(test)]

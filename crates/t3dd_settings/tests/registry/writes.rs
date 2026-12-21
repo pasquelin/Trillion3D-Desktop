@@ -1,5 +1,5 @@
 //! Writes: one function for every path, its refusals named, its answer read back
-//! (`docs/design/reglages.md` §3.8).
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.8).
 
 use t3dd_base::{ColorSpace, HostProfile, ModuleName, TrackId};
 use t3dd_reflect::{Admitted, NumericRange};
@@ -11,10 +11,8 @@ use t3dd_settings::{
     prepare_source,
 };
 
-use t3dd_settings::test_support::frees_counted;
-
 use crate::{builder, dry_runs, file, freeze, key, prepared, run, set, value, write, write_in};
-use t3dd_base::test_support::name_key;
+use t3dd_base::test_support::{allocations_and_frees_of, name_key};
 
 #[test]
 fn identical_write_notifies_nobody() {
@@ -162,7 +160,7 @@ fn masked_write_warns_and_names_source() {
 fn a_masked_write_into_a_checked_set_is_done_and_says_masked() {
     // The session holds a release factor of 1.2, under the slowdown factor of 1.25. The player
     // writes 2.0, which would break the pair if it were posed by force; the session masks it,
-    // so it is not judged: posed in its source, done, masked (`docs/design/reglages.md` §3.8,
+    // so it is not judged: posed in its source, done, masked (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.8,
     // the line « masked »; `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 40 (a) and 55 (a)).
     let mut registry = freeze(builder(HostProfile::Development));
     assert!(
@@ -837,10 +835,9 @@ fn former_values_leave_to_be_freed_off_the_frame() {
             },
         );
         let mut version = None;
-        let counted = allocation_counter::measure(|| {
+        let (_, freed) = allocations_and_frees_of!(|| {
             version = registry.apply_batch(&mut batch, &mut out);
         });
-        let freed = frees_counted(counted.count_total, counted.count_current);
         if step >= 4 {
             assert_eq!(freed, 0, "batch {step}: the settings task frees nothing");
         }

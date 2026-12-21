@@ -1,5 +1,5 @@
 //! What each command that edits a file of the author validates and changes, at S2, before its
-//! job (`docs/design/reglages.md` §9, `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`, point 8): `setting.project.set` and
+//! job (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/171-reglages-surface-de-commande.md` §9, `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`, point 8): `setting.project.set` and
 //! `clear`, `setting.platform.*` that write, `setting.profile.*` that write, and
 //! `setting.save {to: project|platform|all_projects}`, `setting.all_projects.set` and `clear`
 //! (the file for all the projects, `001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`). Each gives the work
@@ -55,13 +55,13 @@ pub(crate) enum Posed {
     /// A value of a profile: checked as a file reads it, its kind and its bounds.
     InProfile,
     /// A value of the file of the project, or of the platform named: checked as the dry run
-    /// of a write checks it, the value posed in its source (`docs/design/reglages.md`,
+    /// of a write checks it, the value posed in its source (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
     /// `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 56 (b)).
     InFile(Option<NameKey>),
 }
 
 /// The value `text` of `name` checked by the registry for a file of `source`, as a command
-/// would write it (`docs/design/reglages.md` §3.8): a common value, the source admits it, the
+/// would write it (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.8): a common value, the source admits it, the
 /// build does not fix it, and what `checked_entries` checks.
 pub(crate) fn checked_value(
     registry: &mut SettingsRegistry,
@@ -786,7 +786,7 @@ pub(crate) fn order_set(
 }
 
 /// A profile definition, and the file and layer that hold it: of every writing of the profile,
-/// the first by `written_rank`, the one the reader keeps (`docs/design/reglages.md`,
+/// the first by `written_rank`, the one the reader keeps (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
 /// `001-socle-du-moteur-et-reglages/226-reglages-decision-048-une-edition-ecrit-dans-la-table-que-le-fichie.md`).
 pub(crate) fn profile_def(
     registry: &SettingsRegistry,
@@ -874,7 +874,7 @@ fn profile_file<'r>(
     Ok((FileLayer::ProjectProfiles, path, held))
 }
 
-/// The lines of the plan of a write of a profile that name its tables (`docs/design/reglages.md`,
+/// The lines of the plan of a write of a profile that name its tables (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
 /// `001-socle-du-moteur-et-reglages/226-reglages-decision-048-une-edition-ecrit-dans-la-table-que-le-fichie.md`), as `used` says: the file and the line of each table, or the new table a write
 /// makes, under the name of the group of its selector, in `file` or the default file of
 /// profiles. None when the call is refused, by the checks of the call (a profile unknown, one

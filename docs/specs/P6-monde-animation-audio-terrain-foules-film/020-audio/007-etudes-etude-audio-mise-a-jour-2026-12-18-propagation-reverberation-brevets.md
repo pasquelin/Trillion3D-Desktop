@@ -186,7 +186,7 @@ Source des quatre revendications lues : Google Patents (US 10,679,407, US 12,099
 
 1. La réverbération d'une source n'est jamais une somme pondérée de filtres canoniques fixes.
 2. Les paramètres décodés (cuits ou issus de rayons) fixent les coefficients d'un **FDN dont les lignes et les filtres changent d'état**, un FDN par groupe de sources ou par écouteur.
-3. Le conseil relit cette architecture avant le design de `audio.md` (DEC-172).
+3. Le conseil relit cette architecture avant le design de `docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/010-audio-sommaire-et-validation.md` (DEC-172).
 
 **Brevets de l'étude `004` §2.5 non relus** : US 9,940,922 B1 et US 9,977,644 B2 (« Expired - Fee Related ») ; HRTF personnalisée (Dolby US 11,778,403 et US 12,096,200, US 10,659,908, WO2023000088). Statut inchangé. Aucune revendication n'est lue. `[non vérifié]`.
 

@@ -1,4 +1,4 @@
-//! The history of the images of each output stage (`docs/design/frame.md` amendment 14 point
+//! The history of the images of each output stage (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point
 //! 128 (c), amendment 17 point 157 (a)): one record of ten words per image, written when the
 //! image comes back, in a ring reserved when the stage is added for `frame.history.span_ms` of
 //! images at `frame.history.image_rate_ceiling_hz`, never grown when the rate of the images

@@ -1,4 +1,4 @@
-//! A document laid out in shards (docs/design/scene.md §3.4, §3.13): a folder `<name>.scene/`
+//! A document laid out in shards (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/003-architecture-format-et-migration.md §3.4, §3.13): a folder `<name>.scene/`
 //! holding `scene.toml` (the header) and `objects/<xx>.toml`, one shard per value of a fixed
 //! function of the identity of an object. A save serializes and writes **only the dirty shards**:
 //! those holding an object changed since the last save, or whose set of objects changed (an

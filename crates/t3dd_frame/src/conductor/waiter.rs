@@ -1,4 +1,4 @@
-//! How the conductor sleeps and how it is woken (`docs/design/frame.md` §3.5, §3.16 point 7):
+//! How the conductor sleeps and how it is woken (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.5, §3.16 point 7):
 //! the handle that wakes it, the waiters, and the precision of their wakes.
 
 use core::num::NonZeroUsize;
@@ -541,7 +541,7 @@ impl ConductorWaiter for ParkWaiter {
         };
         let now = self.clock.now();
         if now >= deadline {
-            // No wait took place: nothing to measure (`frame.md` amendment 9, point 8).
+            // No wait took place: nothing to measure (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, point 8).
             return WakeCause::Deadline;
         }
         let margin_start = Nanos(deadline.0.saturating_sub(self.spin_margin_ns));
@@ -607,7 +607,7 @@ mod tests {
 
     /// Another thread wakes the wait by its handle; the thread of the wait then takes the token
     /// by a short park of its own (what a lock of the standard library does) and waits for a
-    /// deadline two seconds away: the wake still ends it, at once (`core.md` amendment 35
+    /// deadline two seconds away: the wake still ends it, at once (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35
     /// point 4 (e)).
     #[test]
     fn a_wake_whose_token_was_taken_still_ends_the_wait() {

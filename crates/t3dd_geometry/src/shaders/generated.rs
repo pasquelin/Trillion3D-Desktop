@@ -1,5 +1,5 @@
 //! The structures this crate shares with the shaders, each the mirror of its Slang source
-//! (`shaders-et-pipelines.md` §3.7): `MeshletHeader` of `shaders/meshlet.slang`.
+//! (`docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md` §3.7): `MeshletHeader` of `shaders/meshlet.slang`.
 //!
 //! The preparation of the shaders will write this file from the sources (the command
 //! `shader_build.bindings.generate` of the lot `shader-build-L1`), with the constant

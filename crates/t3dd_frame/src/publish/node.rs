@@ -1,4 +1,4 @@
-//! Node 9 of the step, the publication (`docs/design/frame.md` §3.7, §3.9), and what it shares
+//! Node 9 of the step, the publication (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md` §3.7, §3.9), and what it shares
 //! with node 1, which hands it its settings, and with node 10, which exchanges what it wrote
 //! against the lanes of the slot.
 //!
@@ -57,6 +57,7 @@ use t3dd_tasks::{
 
 use super::channel_out::ChannelRounds;
 use super::channel_reserve::ChannelsReserve;
+use super::join_room::{PublicationRoom, hold_in};
 use super::lanes::{
     GoneLanes, KeptLanes, LaneReserve, Reserved, SlotPublication, TrimBytes, WindowBytes,
 };
@@ -121,7 +122,7 @@ const SET_FLAGS: u32 = flags::LATE_MEMBER
 /// changed, or « never », older than every version: a run of publications not yet opened.
 /// Every merge of two cursors goes through `older`, so a complete publication waiting is never
 /// lost.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) struct PublishCursor(u64);
 
 impl PublishCursor {
@@ -168,10 +169,14 @@ impl PublishCursor {
         Self::older(self, other) == self
     }
 
-    /// The later of `a` and `b`: « never » only when both are.
+    /// The newer of `cursor` and `held`, the version a reader holds everything up to, when it holds
+    /// one; « never » stays, a complete publication being read whole.
     #[inline]
-    pub(crate) fn later(a: Self, b: Self) -> Self {
-        if a.no_later_than(b) { b } else { a }
+    pub(crate) fn not_before(self, held: Option<Self>) -> Self {
+        match held {
+            Some(held) if self.no_later_than(held) && self != Self::NEVER => held,
+            _ => self,
+        }
     }
 
     /// `cursor` merged into `held`, a resume that may wait already: the older of both, by
@@ -274,7 +279,7 @@ fn raise_buffer(buffer: &mut FrameBuffer<TransformRecord>, room: usize) {
     }
 }
 
-/// The lanes the publication of the steps of a track keeps ready, by family (`frame.md`
+/// The lanes the publication of the steps of a track keeps ready, by family (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
 /// amendment 71): made ahead at the room the cases reached, they go round between the cases, the
 /// slots and the consumers, so that a slot which holds more steps than it ever did takes a spare
 /// instead of making a lane in the step, and a case never gets back a buffer smaller than what it
@@ -342,6 +347,41 @@ impl PublishReserves {
         }
     }
 
+    /// Lanes for `steps` more steps in `slot`, by family and by channel, at their room
+    /// (`LaneFamily::make_ready`): before a lot leaves while a view is late, which keeps the lanes
+    /// of the slots it has not read. Off the steps.
+    pub(crate) fn make_ready(&mut self, slot: &mut FrameSlot, steps: usize) {
+        let publication = slot.publication_mut();
+        let transforms = publication.transforms_mut().family_mut();
+        transforms.make_ready(&mut self.transforms, steps);
+        let sets = publication.sets_mut().family_mut();
+        sets.make_ready(&mut self.sets, steps);
+        self.channels.make_ready(publication.channels_mut(), steps);
+    }
+
+    /// Makes, in `room`, the room of the joins `slot`, one a late view joins `steps` more steps
+    /// to, will need: a vector for each family of the placements that will be short
+    /// (`LaneFamily::room_wanted`), and those of the channels (`ChannelsReserve::hold_join_room`).
+    /// At the launch of a lot, off the steps (`FrameRing::ready_joins`).
+    pub(crate) fn hold_join_room(
+        &mut self,
+        slot: &mut FrameSlot,
+        steps: usize,
+        room: &mut PublicationRoom,
+    ) {
+        let publication = slot.publication_mut();
+        let transforms = publication.transforms().family();
+        let round = room.round;
+        if let Some(total) = transforms.room_wanted(&self.transforms, steps) {
+            hold_in(&mut room.transforms, total, 1, round);
+        }
+        if let Some(total) = publication.sets().family().room_wanted(&self.sets, steps) {
+            hold_in(&mut room.sets, total, 1, round);
+        }
+        self.channels
+            .hold_join_room(publication.channels_mut(), steps, room);
+    }
+
     /// Whether the memory it keeps is to be watched: a mark rose, or a slot held lanes of a peak
     /// a trim did not reach, since the last call. Two tests of a flag.
     #[inline]
@@ -366,7 +406,7 @@ impl PublishReserves {
         bytes
     }
 
-    /// The trim of the lot of service, node S5, off the steps (`frame.md` amendment 71): the
+    /// The trim of the lot of service, node S5, off the steps (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 71): the
     /// free slots it trimmed keep `transforms` and `sets` (`FrameSlot::trim_measured`: the part
     /// `frame.pipeline.trim_keep_permille` keeps of what their last lots needed, or of their
     /// room; none for a family no slot measured). For each family measured, its marks come down
@@ -489,6 +529,9 @@ pub(crate) struct PublishFeed {
     reserve_ticks: AtomicU32,
     /// Under `PublishPolicy::LastOfLot`: whether the step is the last of its lot.
     last_of_lot: AtomicBool,
+    /// Where the next step that publishes starts from for a late view (`rejoin`); « never » when
+    /// none is late.
+    rejoin: AtomicU64,
     /// One past the highest version of the copies of the world node 1 read at; 0 while it never
     /// read them, so that the version 0 is never taken for « read ».
     read_through: AtomicU64,
@@ -514,12 +557,12 @@ pub(crate) struct PublishFeed {
     /// Whether the feed has taken no resume yet: the first it takes is its cursor. A feed is
     /// born « never » with its graph; the graph of steps that takes the place of another for the
     /// same world goes on with the run of the one before, from the resume the conductor gives
-    /// it (`frame.md` amendment 21 point 4 (c), amendment 38 point 1). Every later resume is
+    /// it (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 21 point 4 (c), amendment 38 point 1). Every later resume is
     /// merged by `PublishCursor::older`.
     fresh: AtomicBool,
     /// The account the room of the cases is counted under, given back when the feed falls.
     account: MemoryAccount,
-    /// The cursor of the channels the systems of the modules write, and its rounds (`frame.md`
+    /// The cursor of the channels the systems of the modules write, and its rounds (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
     /// amendment 57 point 6).
     rounds: ChannelRounds,
 }
@@ -560,6 +603,7 @@ impl PublishFeed {
             round: AtomicU32::new(0),
             carried: AtomicRefCell::new(FrameBuffer::new(account, 0)),
             published: AtomicU64::new(PublishCursor::NEVER.raw()),
+            rejoin: AtomicU64::new(PublishCursor::NEVER.raw()),
             fresh: AtomicBool::new(true),
             account,
             rounds: ChannelRounds::new(FramePipelineSettings::default().trim_keep_permille),
@@ -584,8 +628,8 @@ impl PublishFeed {
         self.published.store(cursor.raw(), Ordering::Relaxed);
     }
 
-    /// Node 1, at the first step of a lot that carries a resume (`TrackLot::resume`): a run of
-    /// publications broken, which the conductor repairs (`frame.md` amendment 21 point 4). The
+    /// Node 1, at the first step of a lot that carries a resume (`TrackLot::add_resume`): a run of
+    /// publications broken, which the conductor repairs (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 21 point 4). The
     /// next walk keeps the rows changed after `resume`, or every placed row for « never ».
     /// Merged with the cursor by `PublishCursor::older`, so that a complete publication waiting
     /// is never lost; taken as it is by a feed that took none yet, whose « never » is that of
@@ -600,9 +644,35 @@ impl PublishFeed {
             PublishCursor::older(self.cursor(), resume)
         };
         self.move_cursor(cursor);
-        // The cursor of the channels follows the same resume (`frame.md` amendment 57 point 6
+        // The cursor of the channels follows the same resume (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57 point 6
         // (b)).
         self.rounds.resume(resume, fresh);
+    }
+
+    /// Node 1, at one of the last steps of a lot that leaves while a view is late
+    /// (`TrackLot::set_rejoin`): the next walk keeps the rows changed after `since`, what the steps
+    /// that wait for the view were published after, so that it says all they said
+    /// (`FrameSlot::fold`). Kept for the next step whose types moved (`plan_at`): while nothing
+    /// changes, nothing is said again. The cursor of the channels stays: their values all reach the
+    /// view, once.
+    #[inline]
+    pub(crate) fn rejoin(&self, since: PublishCursor) {
+        self.rejoin.store(since.raw(), Ordering::Relaxed);
+    }
+
+    /// The cursor a step that publishes starts from, `cursor` being that of the feed: moved back to
+    /// the one a late view asks (`rejoin`), spent. One read otherwise.
+    #[inline]
+    fn rejoined(&self, cursor: PublishCursor) -> PublishCursor {
+        let asked = PublishCursor::of_raw(self.rejoin.load(Ordering::Relaxed));
+        if asked == PublishCursor::NEVER {
+            return cursor;
+        }
+        self.rejoin
+            .store(PublishCursor::NEVER.raw(), Ordering::Relaxed);
+        let from = PublishCursor::older(cursor, asked);
+        self.move_cursor(from);
+        from
     }
 
     /// Node 1, after the version due at the step is applied: notes whether the step is the last
@@ -654,7 +724,7 @@ impl PublishFeed {
             code: super::codes::PUBLISH_SETTINGS_MISSING,
         })?;
         // What the writers of the channels keep of the room of their head case after a trim: the
-        // share the trim of the lot of service keeps of the lanes (`frame.md` amendment 57 point
+        // share the trim of the lot of service keeps of the lanes (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57 point
         // 10), its declared default where the world holds no copy.
         self.rounds.post_trim_keep(trim_keep_permille(world));
         self.tolerance.store(tolerance.to_bits(), Ordering::Relaxed);
@@ -709,7 +779,7 @@ impl PublishFeed {
         // The slot holds every change after the oldest cursor of its rounds, up to this one:
         // what a stage that may skip reads to know whether it goes on from where it was. Noted
         // once, through the older of the cursors of the placements and of the channels, so that a
-        // resume read from the slot is never later than what the channels published (`frame.md`
+        // resume read from the slot is never later than what the channels published (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
         // amendment 58 point 13). An `after` « never » says a complete publication to the stages
         // that read the slot: it is noted only when the placements are complete too, never for
         // the repair of a channel alone after a loss.
@@ -726,7 +796,11 @@ impl PublishFeed {
             None => placed.map(|(through, _)| (before, through)),
         };
         if let (Some((after, through)), Some(slot)) = (noted, slot) {
-            slot.publication_mut().note_published(after, through);
+            let publication = slot.publication_mut();
+            publication.note_published(after, through);
+            if placed.is_some() {
+                publication.note_placements(before);
+            }
         }
         Ok(sheared)
     }
@@ -1124,15 +1198,16 @@ impl PublishNode {
         // The word already read decides first: « never » opens a complete publication, before
         // any version of a type is read.
         let cursor = feed.cursor();
-        let since = cursor.since();
-        if let Some(since) = since {
+        let mut since = cursor.since();
+        if let Some(from) = since {
             let moved = self
                 .watched
                 .iter()
-                .any(|&key| share.type_version(key).is_ok_and(|at| at > since));
+                .any(|&key| share.type_version(key).is_ok_and(|at| at > from));
             if !moved {
                 return WorkPlan::default();
             }
+            since = feed.rejoined(cursor).since();
         }
         // The plan runs alone for its node: its state is free, or a task of a run before still
         // holds it, a fault of construction, never a wait.

@@ -1,5 +1,5 @@
 //! A derived type of each kind, each attribute in its descriptor, the starting values, and
-//! the attributes of the editor (docs/design/ecs.md §3.14, §3.22.7).
+//! the attributes of the editor (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md §3.14, §3.22.7).
 
 use t3dd_base::test_support::handle_at;
 use t3dd_base::{

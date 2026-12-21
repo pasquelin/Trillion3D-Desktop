@@ -1,5 +1,5 @@
-//! The classes of threads, posed on the thread itself and read back (docs/design/
-//! ordonnanceur.md §3.4): each class read back as asked where the system reads it (macOS,
+//! The classes of threads, posed on the thread itself and read back (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/003-ordonnanceur-architecture.md
+//! §3.4): each class read back as asked where the system reads it (macOS,
 //! measured); the class of the sound refused everywhere with its reason, and its fallback
 //! posed and read back (§3.23 point 7). Each case runs on a thread of its own: a class is a
 //! property of the thread that poses it.

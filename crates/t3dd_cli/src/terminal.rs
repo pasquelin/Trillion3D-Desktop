@@ -1,4 +1,4 @@
-//! The terminal (docs/design/commandes.md §3.12.1): a tree of subcommands built at run time from
+//! The terminal (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.1): a tree of subcommands built at run time from
 //! the catalogue with the building interface of `clap` — no second definition of the arguments:
 //! a field of a command is an option `--field`, a composed field is given as JSON, or the whole
 //! by `--args` —; the answer as the envelope in JSON, or for a person; a stable exit status.

@@ -1,5 +1,5 @@
 //! The three classes of documents that share the grammar of a scene, and the version of
-//! their format: `t3dd.scene.v1` (docs/design/scene.md §3.4), `t3dd.cell_delta.v1` (the
+//! their format: `t3dd.scene.v1` (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/003-architecture-format-et-migration.md §3.4), `t3dd.cell_delta.v1` (the
 //! changes of a cell of a world, §3.22.1) and `t3dd.save.v1` (a game save, §3.22.6).
 
 use t3dd_base::read_unsigned_decimal;

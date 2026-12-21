@@ -1,4 +1,4 @@
-//! The program `t3dd` from end to end (docs/design/commandes.md §3.12, §12): launched as a person
+//! The program `t3dd` from end to end (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12, §12): launched as a person
 //! would, its folders of the user and its private folder those of the test; its answer read as
 //! JSON, its exit status as §3.12.1 says it.
 
@@ -23,7 +23,7 @@ use support::{alive, pid_written};
 /// The program built for the tests.
 const PROGRAM: &str = env!("CARGO_BIN_EXE_t3dd");
 
-// The exit statuses of the terminal (docs/design/commandes.md §3.12.1).
+// The exit statuses of the terminal (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.1).
 use t3dd_base::exit_status;
 use t3dd_command::{CALL_BY_NAME, JOB_WAIT};
 use t3dd_settings::commands::commands::UserSetCommand;
@@ -493,7 +493,7 @@ fn ctrl_c_gives_up_a_launch_and_stops_its_host() -> Outcome {
 }
 
 /// Ctrl-C while a federated call runs: the tool closes the transport of its provider, waits for
-/// the end of the tree of the call, then ends; no process of the tree lives after it (core.md,
+/// the end of the tree of the call, then ends; no process of the tree lives after it (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md,
 /// amendment 74 point 14).
 #[cfg(unix)]
 #[test]

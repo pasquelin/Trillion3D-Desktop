@@ -1,4 +1,4 @@
-//! A variant without fields named by a text is read whole (docs/design/ecs.md §3.14,
+//! A variant without fields named by a text is read whole (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md §3.14,
 //! `004-monde-entites-et-composants` 33.1): made from its rank (`ChosenVariant`) in a list, a list that lends no item
 //! included, and in an empty optional value, without a starting value. A variant that cannot be
 //! selected is refused, the value left as it was. The enumerations here are derived, but the one

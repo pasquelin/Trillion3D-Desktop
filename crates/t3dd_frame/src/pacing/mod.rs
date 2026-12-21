@@ -2,7 +2,7 @@
 //! target, end of the last image on the graphics card) and the pacing markers of each
 //! image.
 //!
-//! Written by the lot frame-L2 (`docs/design/frame.md` §3.9, §3.16 point 6).
+//! Written by the lot frame-L2 (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.9, §3.16 point 6).
 //!
 //! Two hooks, without code of a platform here, so that the work package of presentation
 //! fills them without changing the loop: the presentation clock, which P2 fills per platform

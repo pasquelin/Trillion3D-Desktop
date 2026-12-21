@@ -1,4 +1,4 @@
-//! A local source that receives its answers apart (docs/design/commandes.md, §3.5.1 part
+//! A local source that receives its answers apart (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1 part
 //! B, points 7 to 13): the places of its answers taken at the gate, its queue reached by the
 //! number of the source, its events, its counts in `command.status`.
 

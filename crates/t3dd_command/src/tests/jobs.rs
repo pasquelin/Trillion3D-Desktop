@@ -2632,6 +2632,7 @@ impl spied_storage::StorageSpy for Watching {
                     cause: "failure of test".to_owned(),
                     not_found: false,
                     waiting: false,
+                    keeps_no_lock: false,
                 });
             }
             spied_storage::LockAsked::Write { sync, .. } => {
@@ -3078,7 +3079,7 @@ fn a_folder_given_back_stays_adopted_while_another_resume_holds_a_point_of_it() 
     Ok(())
 }
 
-// --- One place for a resume (docs/design/commandes.md §3.7.3) ------------
+// --- One place for a resume (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.3) ------------
 
 /// The settings of the tests with one place for the jobs: `job.max_running` at 1.
 fn one_place() -> crate::settings::CommandSettingsValues {
@@ -3648,7 +3649,7 @@ fn a_resume_of_a_point_under_another_command_is_refused() -> Outcome {
     Ok(())
 }
 
-// --- New written, then old erased (docs/design/commandes.md §3.7.1) ---------------
+// --- New written, then old erased (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1) ---------------
 
 /// A job that writes a checkpoint and goes on; started again from one, it ends at once,
 /// without a point of its own.
@@ -4570,6 +4571,7 @@ impl spied_storage::StorageSpy for FailingLooks {
                     cause: "failure of test".to_owned(),
                     not_found: false,
                     waiting: false,
+                    keeps_no_lock: false,
                 },
             )));
         }

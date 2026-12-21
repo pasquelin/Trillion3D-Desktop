@@ -112,7 +112,7 @@ pub struct Surface {
     pub friction: f32,
 }
 
-/// An effect, saved by its seed (docs/design/scene.md §3.22.4).
+/// An effect, saved by its seed (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/007-multijoueur-fusion-et-usages-a-venir.md §3.22.4).
 #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
 #[reflect(name = "effects.instance")]
 pub struct EffectInstance {

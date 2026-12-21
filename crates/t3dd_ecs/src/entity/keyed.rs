@@ -1,4 +1,4 @@
-//! The store keyed by entity (docs/design/ecs.md §3.5, Q-11): a component declared `keyed` is
+//! The store keyed by entity (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md §3.5, Q-11): a component declared `keyed` is
 //! not part of the archetype. Its store is a sparse set: a dense array of `(entity, value)`,
 //! and a table of index pages indexed by the index of the entity, one memory page of the
 //! machine each, made at the first entity of the page. Adding or removing costs O(1) and moves

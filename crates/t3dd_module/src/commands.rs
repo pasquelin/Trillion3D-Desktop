@@ -1,11 +1,11 @@
-//! The commands `module.*` (`docs/design/core.md` §9): the state of each module of the
+//! The commands `module.*` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/014-core-surface-de-commande.md` §9): the state of each module of the
 //! directory, the description of a module, its history, and its switches. The board of the
 //! host is published with the registry of the commands (`RegistryBuilder::publish`); the reads
 //! run at once on the caller's thread, without a lock; a switch is a request deposited in the
 //! queue of the host, which node S3 decides at the service point that follows: the event that
 //! answers it says its end, and `module.get_switch_outcome` reads that answer again. The works
 //! of the background the modules posted are listed and cancelled by `module.background.list` and
-//! `module.background.cancel` (`001-socle-du-moteur-et-reglages/amendements/084-un-module-pose-un-travail-de-fond-en-boite-sa-fin-redemande.md` point 9).
+//! `module.background.cancel` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 9).
 
 use std::sync::Arc;
 

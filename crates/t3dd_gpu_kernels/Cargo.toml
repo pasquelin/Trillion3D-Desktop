@@ -1,0 +1,48 @@
+[package]
+name = "t3dd_gpu_kernels"
+description = "Shared compute kernels: prefix sum, stable radix sort, indirect argument compaction."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P3"
+couche = 2
+design = "docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md"
+# A library without a module, and no key `kind` (gpu.md §3.15; spec
+# 333-carte-graphique-noyaux-somme-prefixe-et-tri): no command, no setting, no state; whoever
+# records a kernel (the renderer, the effects, the lights) gives its buffers and its counts, with
+# their settings at home. Shown by the interface: the pipelines, the passes, the cases and the
+# limits of the layer (t3dd_gpu); the name and the account of a pipeline (t3dd_collections,
+# t3dd_alloc); the error codes (t3dd_base); the block of pushed data, plain words (bytemuck).
+public-deps = ["t3dd_gpu", "t3dd_collections", "t3dd_alloc", "t3dd_base", "bytemuck"]
+
+# The layer the kernels are recorded through, the names and the accounts of their pipelines, the
+# error codes, and the block of pushed data cast to bytes.
+[dependencies]
+t3dd_gpu = { path = "../t3dd_gpu" }
+t3dd_collections = { path = "../t3dd_collections" }
+t3dd_alloc = { path = "../t3dd_alloc" }
+t3dd_base = { path = "../t3dd_base" }
+bytemuck = { workspace = true }
+
+# For the tests only: the check that the codes of the domain `gpu_kernels` are distinct, and the
+# bound of a wait of the sealed tests.
+[dev-dependencies]
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
+
+# For the sealed tests only, on the host of the tests that has Metal, a Mac: the kernels run on the card
+# through the realization of Metal, the package of sealed test shaders read through the layer
+# (its signed table read by `t3dd_gpu_words`), each result compared with the calculation on the
+# processor; the count of the allocations of the recording.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+allocation-counter = { workspace = true }
+t3dd_gpu = { path = "../t3dd_gpu", features = ["conformance", "test-support"] }
+t3dd_gpu_metal = { path = "../t3dd_gpu_metal" }
+t3dd_gpu_words = { path = "../t3dd_gpu_words" }
+
+[lints]
+workspace = true

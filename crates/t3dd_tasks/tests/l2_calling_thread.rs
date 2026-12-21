@@ -1,4 +1,4 @@
-//! What the calling thread is to the image (docs/design/ordonnanceur.md §3.10, §3.11): a frame
+//! What the calling thread is to the image (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/005-ordonnanceur-le-monde-pendant-une-etape-une-s.md §3.10, §3.11): a frame
 //! worker reads as one whatever it runs, a thread attached as the conductor reads as the
 //! conductor while that attachment lives, a task of the bands of the image run elsewhere reads
 //! as such by the band its place runs, a task of service the conductor plays as its player

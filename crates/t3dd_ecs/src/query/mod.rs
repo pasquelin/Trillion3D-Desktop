@@ -1,4 +1,4 @@
-//! The queries and their walks (docs/design/ecs.md §3.7). Lot L4.
+//! The queries and their walks (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.7). Lot L4.
 //!
 //! A query declares what it reads (`&T`), writes (`&mut T`), asks if present (`Option<&T>`),
 //! reads or sets the switch of (`Switch<T>`, `SwitchMut<T>`), and its filters: an entity must
@@ -12,6 +12,9 @@
 //! - **Plan**: the node that holds the query gives the scheduler the count of chunks to walk,
 //!   in the order of the query, and the rows they hold (`QueryState::plan`); the scheduler
 //!   alone cuts them into ranges, one per task.
+//! - **Window**: a parameter of a system may narrow the first query of its node to a window of
+//!   rows in that order (`NeedPlan::narrow_rows`): the node plans the blocks it touches only, and
+//!   each task walks its range of them, the rows of the first and of the last block cut.
 //! - **Walks**: by runs of rows (`for_each_chunk`, `for_each_run`), with tracked writes (a row
 //!   is marked only when its value changes); row by row (`for_each`), a row marked only when
 //!   taken to write; only the rows changed since a version (`for_each_changed`); one group
@@ -61,6 +64,7 @@ mod same_bits;
 mod state;
 mod switch;
 mod walk;
+mod window;
 mod write;
 
 pub(crate) use access::absent_as_none;
@@ -72,4 +76,5 @@ pub use state::QueryState;
 pub use switch::{Switch, SwitchMut, SwitchRow, SwitchRowMut, SwitchRun, SwitchRunMut};
 pub(crate) use walk::ROW_UNSAID;
 pub use walk::{ChunkView, GroupInfo, GroupIter, GroupView, Query, QueryRun, RunRows};
+pub(crate) use window::{RowCut, RowSpan, narrow_rows};
 pub use write::{ChunkWrite, RowRef, TrackedMut};

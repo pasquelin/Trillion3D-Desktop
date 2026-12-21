@@ -1,5 +1,5 @@
 //! The calls, the queue, the stops, the files, the settings read again and the threads at rest
-//! (`001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md`, points 4, 9, 10 and 11).
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, points 4, 9, 10 and 11).
 
 use core::num::NonZeroU32;
 use std::fs::{self, File};

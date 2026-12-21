@@ -1,4 +1,4 @@
-//! The module `present` (`docs/design/presentation.md` §3.3, §3.6, §3.7; amendment 23 lines 1 to
+//! The module `present` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/016-presentation-modules-au-choix-ou-socle-dec-10.md` §3.3, §3.6, §3.7; amendment 23 lines 1 to
 //! 8): one output per window it shows images on, each with its stage, the graph of its image, its
 //! thread of presentation and its surface.
 //!

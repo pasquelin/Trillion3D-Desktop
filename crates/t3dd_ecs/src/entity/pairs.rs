@@ -1,4 +1,4 @@
-//! The store of the pairs of one type of link between entities (docs/design/ecs.md §3.18),
+//! The store of the pairs of one type of link between entities (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md §3.18),
 //! outside the archetypes, so that linking fragments none and moves no entity: a dense array
 //! of pairs `{ source, target, next and previous of the same source, next and previous of the
 //! same target }` and their payloads, and two page tables indexed by the index of an entity —

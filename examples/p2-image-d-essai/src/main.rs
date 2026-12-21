@@ -1,7 +1,7 @@
 //! The first image of the engine, written to a PNG file without a window, or shown in a window.
 //!
 //! The facade starts a game without a window, with the module `gpu` and the module of the
-//! example, `test_pattern` (`docs/design/gpu.md` amendment 59): `gpu` opens its device on the
+//! example, `test_pattern` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` amendment 59): `gpu` opens its device on the
 //! reference backend (`gpu.backend = reference`, `gpu.headless = offscreen`), or on Metal
 //! (`--backend metal`).
 //! Once the device is open, a thread of the module of the example, `t3dd-drawing`, draws the test

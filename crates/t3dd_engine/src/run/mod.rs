@@ -1,4 +1,4 @@
-//! The run of a host that runs a conductor (`docs/design/core.md` §4, amendment 28 points 3 and
+//! The run of a host that runs a conductor (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/011-core-api-publique.md` §4, amendment 28 points 3 and
 //! 4): a game, an editor, `p1-simulation`. [`EngineBuilder`] fills the launch and starts the
 //! host — the start common to every host, then the conductor, its attachment, its service hooks,
 //! the modules and the first image —; [`Engine::run`] runs the conductor on the calling thread
@@ -208,7 +208,7 @@ impl EngineBuilder {
         self
     }
 
-    /// The commands and the codes of the program (`docs/design/core.md` amendment 68): its sets
+    /// The commands and the codes of the program (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 68): its sets
     /// inscribed after those of the foundation and before those of the modules, its codes in the
     /// table of the host. The start refuses `MainTrackHolder::Program` (`engine.main_track_held`),
     /// before any thread: a conductor holds its tracks. `ProgramCommands::NONE` by default.
@@ -879,7 +879,7 @@ mod tests {
     }
 
     /// The answer of `ticket` as JSON: at once, or taken from the answers sent since.
-    fn answer_of(
+    pub(super) fn answer_of(
         commands: &t3dd_command::Registry,
         ticket: t3dd_command::CallTicket,
     ) -> Option<serde_json::Value> {
@@ -899,8 +899,8 @@ mod tests {
     /// the service nor a place of attached thread, plays its cycles, then stops on `engine.stop`
     /// and stops in order: the tasks of the service its facade posted —
     /// the pump of the scheduler at each return of the main lot — are played by the conductor,
-    /// between two images and before the stop, which awaits them (`frame.md` §3.5, amendment
-    /// 34; `ordonnanceur.md` §9, `task.service_workers`: "0: the service passes on the caller
+    /// between two images and before the stop, which awaits them (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.5, amendment
+    /// 34; `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` §9, `task.service_workers`: "0: the service passes on the caller
     /// between two images"). Bounded in time: a stop held fails the test, it never holds it.
     #[test]
     fn a_host_without_workers_plays_and_stops_on_engine_stop() {
@@ -1058,7 +1058,7 @@ mod tests {
 
     /// A panic of a worker under `task.panic.on_system = stop` that came after the end of the
     /// last run, which ended on a stop asked — no cycle of the conductor reads it —, is read by
-    /// the stop, told once, sorted by the host after that last look (`core.md` amendments 65
+    /// the stop, told once, sorted by the host after that last look (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendments 65
     /// point 3 and 66), and fails the exit: the stop on a panic it asks is taken at the end of
     /// the stop. Fault posed: the common end given no sorter → the event never numbered, none
     /// heard.
@@ -1202,7 +1202,7 @@ mod tests {
     }
 
     /// The resources a module present declares — switched off at the start — are declared in
-    /// the types of the main world before they are frozen (`core.md` amendment 25 point 194).
+    /// the types of the main world before they are frozen (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 25 point 194).
     #[test]
     fn a_module_resource_is_declared_before_the_freeze() {
         let _alone = ONE_AT_A_TIME.locked();
@@ -1215,7 +1215,7 @@ mod tests {
     }
 
     /// A resource a module declares outside its domain is refused when the types freeze, the
-    /// refusal naming the module (`core.md` amendment 25 point 194).
+    /// refusal naming the module (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 25 point 194).
     #[test]
     fn a_module_resource_outside_its_domain_is_refused() {
         let _alone = ONE_AT_A_TIME.locked();
@@ -1281,7 +1281,7 @@ mod tests {
 
     /// The costs of the propagation of the placement are measured once per process, on the
     /// workers of the frame, then again at each change of the topology the scheduler runs on
-    /// (`core.md` amendment 25 point 15): the first host measures them, and its conductor gives
+    /// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 25 point 15): the first host measures them, and its conductor gives
     /// them to its worlds, completed by the frame workers; a change of the topology measures
     /// them again; a second host of the process takes the measure kept, without measuring.
     #[test]
@@ -1363,7 +1363,7 @@ mod tests {
 
     /// A host started with one worker of the frame measures nothing: its propagation stays in
     /// series, which no measure changes. Its second worker of the frame added in play, the
-    /// measure is made, handed to the conductor and completed (`core.md` amendment 38 point 9).
+    /// measure is made, handed to the conductor and completed (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 38 point 9).
     #[test]
     fn one_worker_of_the_frame_measures_nothing_until_a_second_comes() {
         measured_once_the_frame_shares_work(1);

@@ -17,7 +17,7 @@ décisions de §2.2 et des fonctions d'Unreal (§2.6). Chaque exigence a une ré
 | `EX-6` diff lisible : objets ajoutés, retirés, déplacés, renommés, champs avant et après | `002` §3.4 | usage de `scene.diff` (P1) ; §3.4 |
 | `EX-7` diff dans la vue 3D | étude `004` §3.3 | §3.4 |
 | `EX-8` « Enregistrer la version » distinct de « Enregistrer » | `002` §3.7 | §3.5 |
-| `EX-9` « Recevoir » sans perdre un geste non enregistré ; documents rechargés | `002` §3.7 ; `scene.md` §3.13 | §3.5 |
+| `EX-9` « Recevoir » sans perdre un geste non enregistré ; documents rechargés | `002` §3.7 ; `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.13 | §3.5 |
 | `EX-10` savoir les conflits **avant** de recevoir | étude `004` §3.4 | §3.5 (aperçu) |
 | `EX-11` « Envoyer » refuse un projet invalide (conflit gardé, identité en double, référence pendante) | `002` §3.10 ; DEC-188 | §3.5, usage de `project.validate` |
 | `EX-12` branches ; réserves ; groupes de changements (listes) | Unreal (listes, réserves) | §3.6 |
@@ -29,7 +29,7 @@ décisions de §2.2 et des fonctions d'Unreal (§2.6). Chaque exigence a une ré
 | `EX-18` revue : diff en commentaire, images des scènes changées, mêmes contrôles qu'à l'envoi | `002` §3.10 | §3.11 |
 | `EX-19` session en direct : un hôte ordonne, peut refuser avec raison | DEC-208, T-EDI-12 | §3.13, §3.15 |
 | `EX-20` dernier arrivé gagne champ par champ ; aucun verrou de région | DEC-208, T-NON-54 | §3.16, §3.17 |
-| `EX-21` présence (caméra, sélection) visible, jamais bloquante, jamais écrite dans un document | DEC-208, `scene.md` §3.22.7 | §3.19 |
+| `EX-21` présence (caméra, sélection) visible, jamais bloquante, jamais écrite dans un document | DEC-208, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.22.7 | §3.19 |
 | `EX-22` reprise après coupure par le journal | T-EDI-12 | §3.22 |
 | `EX-23` chacun défait ses propres pas, jamais ceux d'un autre | T-EDI-14 | §3.20 |
 | `EX-24` la session finit dans git : une version ordinaire, co-auteurs nommés | `002` §3.9, DEC-145 | §3.21 |
@@ -39,7 +39,7 @@ décisions de §2.2 et des fonctions d'Unreal (§2.6). Chaque exigence a une ré
 | `EX-28` brevets d'édition collaborative lus avant le code concerné | DEC-208, T-NON-55 | étude `004` §4 ; §3.20 ; Q-1 |
 | `EX-29` chaque fonction est un module au choix ; non choisi, absent ; éteint, rien | DEC-101 | §3.1 |
 | `EX-30` documentation d'usage en anglais : « Working in a team » | `003` §5 | lot `travail-en-equipe-documentation` |
-| `EX-31` un seul fournisseur de versions et un seul code qui lance git : celui de P1 | `core.md` (`VersionProvider`, `GitProgram`) | §3.2 |
+| `EX-31` un seul fournisseur de versions et un seul code qui lance git : celui de P1 | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (`VersionProvider`, `GitProgram`) | §3.2 |
 | `EX-32` diff et fusion des graphes de l'éditeur, nœuds changés surlignés | Unreal (outil de diff et de fusion des graphes) | §3.4.1 |
 | `EX-33` relire le travail d'un autre dans l'éditeur | Unreal (relecture) | §3.11.1 |
 | `EX-34` très gros projet : clonage, mise à jour, état, verrous au moins aussi vite que Perforce ; relais de site | grands studios | §3.3, §3.7, §3.7.1, §3.8 ; `bench/equipe-tres-gros-projet` |
@@ -84,32 +84,32 @@ Constats tirés d'Unreal (étude `004` §2) et des outils lus, chacun avec sa r�
 
 | Ce qui existe | Où | Usage ici |
 |---------------|----|-----------|
-| fusion à trois voies par champ, `[[merge_conflict]]`, `scene.conflict.list`, `scene.conflict.set`, pilote `t3dd merge-driver`, repli sur `git merge-file` | `scene.md` §3.19 (P1, `scene-L10`) | réception, branches, réserves, fin de session, écran des conflits |
-| `scene.diff` (entrées typées, chemins lisibles, formes `entries` et `text`) | `scene.md` §3.19, §9 | panneau « Changements », vue 3D, historique, revue |
-| `scene.validate`, `project.validate` | `scene.md` §9 ; `commandes.md` §9.2 | avant l'envoi, en revue |
+| fusion à trois voies par champ, `[[merge_conflict]]`, `scene.conflict.list`, `scene.conflict.set`, pilote `t3dd merge-driver`, repli sur `git merge-file` | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.19 (P1, `scene-L10`) | réception, branches, réserves, fin de session, écran des conflits |
+| `scene.diff` (entrées typées, chemins lisibles, formes `entries` et `text`) | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.19, §9 | panneau « Changements », vue 3D, historique, revue |
+| `scene.validate`, `project.validate` | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §9 ; `commandes.md` §9.2 | avant l'envoi, en revue |
 | `file::merge3` des réglages | `reglages.md` L3 | fusion des réglages partagés |
 | `project.vcs.generate`, `project.vcs.status` ; `project.vcs.program`, `project.vcs.lfs_patterns`, `project.vcs.ignore_patterns` | `core.md` §9, réglages | programme lancé, motifs des fichiers lourds verrouillables |
-| empreinte de contenu d'un document | `scene.md` §3.18 | contrôle de convergence d'une session |
-| identités de 128 bits tirées avec une graine de session | `scene.md` §3.8 | aucun conflit d'identité entre membres |
-| `Author` posé par la porte ; origine `peer` réservée ; `command.refused_by_host` | `commandes.md` (T-EDI-3, T-EDI-12) | auteur de chaque pas reçu ; refus de l'hôte |
+| empreinte de contenu d'un document | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.18 | contrôle de convergence d'une session |
+| identités de 128 bits tirées avec une graine de session | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.8 | aucun conflit d'identité entre membres |
+| `Author` posé par la porte ; origine `peer` réservée ; `command.refused_by_host` | `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (T-EDI-3, T-EDI-12) | auteur de chaque pas reçu ; refus de l'hôte |
 | `history.*`, un historique par document ; `history.undo {author}` bloqué | `commandes.md` §9 | annulation en session (§3.20) |
-| écriture sûre `persist`, réserve de copies | `commandes.md` §3.4.1 | journal de session, réserves, `team.change.restore` |
+| écriture sûre `persist`, réserve de copies | `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md` §3.4.1 | journal de session, réserves, `team.change.restore` |
 | `asset.move`, fichier d'identité, surveillance des fichiers | P4 `018` §3.9, `011` | identité des assets ; fichiers changés vus sans balayage |
 | `NetTransport` (QUIC, WebTransport, WebSocket), empreinte de certificat, admission, code de partie du réseau local, simulateur de conditions | 028 §3.4 à §3.8.1 | transport de la session ; banc |
-| instantané de « Jouer » | `scene.md` §3.22.7 (DEC-207) | chaque membre joue chez lui, la session continue |
+| instantané de « Jouer » | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.22.7 (DEC-207) | chaque membre joue chez lui, la session continue |
 | rendu sans fenêtre de l'outil `t3dd` | P2, P3 (rendu hors écran) ; P9 (serveur sans fenêtre) | images de revue ; hôte sans fenêtre |
 
 ## 2.5 Qui possède quoi
 
 | Sujet | Propriétaire | Ici |
 |-------|--------------|-----|
-| algorithme de fusion, pilote de git, diff, conflits gardés dans le fichier | `scene.md` (P1) | usage seulement |
-| fusion des réglages | `reglages.md` (P1) | usage seulement |
-| préparation git du projet (`.gitignore`, `.gitattributes`, LFS, pilote) | `core.md`, `t3dd_project` (P1) | usage seulement |
+| algorithme de fusion, pilote de git, diff, conflits gardés dans le fichier | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` (P1) | usage seulement |
+| fusion des réglages | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` (P1) | usage seulement |
+| préparation git du projet (`.gitignore`, `.gitattributes`, LFS, pilote) | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, `t3dd_project` (P1) | usage seulement |
 | identité d'asset, déplacement, cache de cuisson d'équipe | P4 `018` | usage seulement |
 | transport, chiffrement, admission | 028 | usage seulement |
 | panneau des conflits des **fichiers de réglages** | `editeur-reglages` L6 (P3) | lien depuis l'écran des conflits ; aucun doublon |
-| trait `VersionProvider`, `GitProgram` | `core.md`, `t3dd_project` (P1) | **étendu** ici (§3.2) ; précision écrite dans `core.md` par le premier lot |
+| trait `VersionProvider`, `GitProgram` | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, `t3dd_project` (P1) | **étendu** ici (§3.2) ; précision écrite dans `core.md` par le premier lot |
 | carte réduite du monde ouvert | 372 | ce design fournit les données de présence (`R-MO-12`) |
 | état, versions, échanges, branches, réserves, groupes, espace partiel, verrous, écran des conflits, historique d'un objet, revue | **ce design** | §3.1 à §3.12 |
 | session d'édition en direct, présence, journal, fin, reprise | **ce design** | §3.13 à §3.24 |
@@ -133,7 +133,7 @@ Constats tirés d'Unreal (étude `004` §2) et des outils lus, chacun avec sa r�
 | validation des données avant l'envoi, Submit Tool | `project.validate` dans « Envoyer » ; mêmes contrôles en CI (§3.5, §3.11) | oui |
 | essais préalables en CI (Horde) | `team.review.export` pour la CI ; la CI reste celle du projet (§3.11) | égal, plus simple |
 | état dans la vue 3D | surlignage des changés, des verrouillés, des membres (§3.4, §3.19) | égal à oui |
-| un fichier par acteur | non : fusion par champ (P1) ; zones par `include` (`scene.md`) | oui |
+| un fichier par acteur | non : fusion par champ (P1) ; zones par `include` (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`) | oui |
 | Multi-User : serveur, sessions | hôte dans un éditeur ou `t3dd` sans fenêtre (§3.14) | égal |
 | Multi-User : niveau en direct, assets à l'enregistrement | **tout** en direct (§3.15) | oui |
 | Multi-User : verrous automatiques | aucun ; valeur locale en attente protégée (§3.16) | oui |

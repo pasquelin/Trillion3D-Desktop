@@ -1,4 +1,4 @@
-//! The plan of an initial projection (docs/design/scene.md §3.11, steps 1, 4 and 5): what a
+//! The plan of an initial projection (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/005-projection-chargement-et-enregistrement.md §3.11, steps 1, 4 and 5): what a
 //! resolved document gives a world, prepared off the frame. Each object of the resolution
 //! that is projected becomes one row of a creation batch: its components of role `authored`,
 //! its identity (`StableIdentity`), its name (`Name`) when it has one, its link to its parent

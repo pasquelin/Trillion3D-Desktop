@@ -1,4 +1,4 @@
-//! What a system reads and writes (docs/design/ecs.md §3.9): the list its parameters write
+//! What a system reads and writes (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md §3.9): the list its parameters write
 //! when it is built, and whether two lists contradict each other (`conflicts`), which the
 //! scheduler orders. Written by the trait `SystemNeed` of each parameter, never guessed from a
 //! text.

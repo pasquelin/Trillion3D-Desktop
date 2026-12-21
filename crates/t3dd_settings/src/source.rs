@@ -1,6 +1,6 @@
 //! A source of values in the form the registry holds it: what a file gives once its syntax
 //! and its meaning are read (off the frame, by a background task), and what the registry
-//! swaps in one move (`docs/design/reglages.md` §3.10, §3.11). The syntax of the files is in
+//! swaps in one move (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/167-reglages-lire-sans-cout.md` §3.10, §3.11). The syntax of the files is in
 //! the module `file`; here, only typed tables.
 
 use core::fmt::Write as _;

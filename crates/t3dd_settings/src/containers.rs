@@ -1,4 +1,4 @@
-//! The two containers a set of settings may hold (`docs/design/reglages.md` §3.3,
+//! The two containers a set of settings may hold (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/165-reglages-architecture.md` §3.3,
 //! `001-socle-du-moteur-et-reglages/178-reglages-decision-003-validation.md`): a list held in the very form the registry publishes, so that step 1c moves
 //! it without conversion nor allocation; and a setting per key of a set known at the freeze.
 
@@ -466,11 +466,9 @@ mod tests {
     /// Step 1c moves `value` into `field`, and neither allocates nor frees, counted.
     fn swaps_without_allocation<T: SettingType>(mut field: T, mut value: SettingValue) {
         let mut moved = Ok(());
-        let counted = allocation_counter::measure(|| {
+        let count = t3dd_base::test_support::allocations_and_frees_of!(|| {
             moved = field.swap_value(&mut value);
         });
-        let frees = crate::test_support::frees_counted(counted.count_total, counted.count_current);
-        let count = (counted.count_total, frees);
         assert_eq!(moved, Ok(()));
         assert_eq!(count, (0, 0), "allocations, frees");
     }
@@ -634,10 +632,10 @@ mod tests {
     /// `into` takes a copy of `from` (`set_from`), and neither allocates nor frees, counted.
     fn copies_without_allocation(into: &mut dyn Reflect, from: &dyn Reflect) {
         let mut copied = Ok(());
-        let counted = allocation_counter::measure(|| copied = into.set_from(from));
-        let frees = crate::test_support::frees_counted(counted.count_total, counted.count_current);
+        let count =
+            t3dd_base::test_support::allocations_and_frees_of!(|| copied = into.set_from(from));
         assert_eq!(copied, Ok(()));
-        assert_eq!((counted.count_total, frees), (0, 0), "allocations, frees");
+        assert_eq!(count, (0, 0), "allocations, frees");
     }
 
     #[test]

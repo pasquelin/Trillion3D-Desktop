@@ -1,5 +1,5 @@
 //! The index of the names of the settings: built once, at the freeze, for the commands and
-//! the files; never on the path of a read (`docs/design/reglages.md` §6). A copy of it goes to
+//! the files; never on the path of a read (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` §6). A copy of it goes to
 //! the background tasks that read files, so that a parsed file names its settings by key.
 
 use t3dd_base::{KnownModule, ModuleName, NAME_MAX_BYTES, NameKey};

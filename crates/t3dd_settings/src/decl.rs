@@ -1,6 +1,6 @@
 //! What a declaration of settings is: static data, written by the derivation `Settings` (or
 //! by hand, which is worth as much), read by the registry at its freeze and never built by
-//! reflection at run time (`docs/design/reglages.md` §3.3, §4).
+//! reflection at run time (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/165-reglages-architecture.md` §3.3, §4).
 
 use core::fmt;
 
@@ -29,7 +29,7 @@ pub enum Source {
     /// The default of the declaration, in the code.
     Declared,
     /// The file of the person for all the projects on this computer (shown « Global »), kept
-    /// outside every project, read by a host of development only (`docs/design/reglages.md`,
+    /// outside every project, read by a host of development only (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
     /// `001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`).
     AllProjects,
     /// `settings/project.toml` of the project.
@@ -251,7 +251,7 @@ pub enum OnlyIn {
     Test,
 }
 
-/// What a selector chooses (`docs/design/reglages.md` §3.5). Choosing a profile is writing
+/// What a selector chooses (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/165-reglages-architecture.md` §3.5). Choosing a profile is writing
 /// its selector: it has sources, a provenance and bounds, like any setting.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Selects {
@@ -331,7 +331,7 @@ pub struct SettingDecl {
     /// The setting grants scopes, lifts a confirmation, decides which files or facts the
     /// values of such settings come from, chooses a program the engine runs or a file it
     /// writes out of the sight of the gate: a command writes it only with the scope `admin`
-    /// of its caller, or once a person confirms it at the moment (`docs/design/reglages.md`
+    /// of its caller, or once a person confirms it at the moment (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/165-reglages-architecture.md`
     /// §3.3, §3.8). Global, in no group.
     pub admin: bool,
     /// When a new value takes effect.

@@ -1,7 +1,7 @@
 //! A seeded table made before the first start of a process takes a seed of its own: the host
 //! whose start put the seed of the tables says it once in the journal, `engine.hash_seed_late`
 //! with the count; a second host of the process, which finds the seed put, says nothing
-//! (`docs/design/core.md` amendment 36 point 1 (d)). A program of its own: the seed is put
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 36 point 1 (d)). A program of its own: the seed is put
 //! once per process.
 
 #[expect(

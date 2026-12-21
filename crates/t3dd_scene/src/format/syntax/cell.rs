@@ -1,4 +1,4 @@
-//! The delta of a cell of a world (`t3dd.cell_delta.v1`, docs/design/scene.md §3.22.1): the
+//! The delta of a cell of a world (`t3dd.cell_delta.v1`, docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/007-multijoueur-fusion-et-usages-a-venir.md §3.22.1): the
 //! key of the cell, the fingerprint of the cooked content it changes (its base), then, like
 //! overrides, the changes of fields by (target, component, field), the objects it removes
 //! (`[[removed]]`) and the objects it adds, each with its own identity. It is read, kept,

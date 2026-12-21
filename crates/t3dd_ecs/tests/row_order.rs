@@ -1,5 +1,5 @@
 //! The row of each deferred record of a system cut into blocks, said by the views of its query
-//! and never by its author (docs/design/ecs.md amendment 35 point 1): the order of application
+//! and never by its author (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 35 point 1): the order of application
 //! is that of the rows whatever the size of the blocks, so that one world of one block and the
 //! same world of three give the same handles and the same values; a record made while no row is
 //! said is refused, in every build, and counted; a system never cut keeps the order of its

@@ -47,7 +47,7 @@ fn command_crate() -> TokenStream {
 }
 
 /// The path of what the expansion names of the reflection, of the grammar and of the
-/// foundation, through `t3dd_command` (commandes.md §3.3): written once, as text, since
+/// foundation, through `t3dd_command` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §3.3): written once, as text, since
 /// `#[reflect(crate = "…")]` takes it so.
 pub(crate) const MACRO_SUPPORT: &str = "::t3dd_command::__macro_support";
 
@@ -947,7 +947,7 @@ fn check_phase(command: &Command, refusals: &mut Refusals) {
 }
 
 /// The rules of a prepared command: global, at a boundary or in a job, of class `persist` or
-/// `destroy`, or a background job of any class (docs/design/commandes.md, §3.15).
+/// `destroy`, or a background job of any class (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.15).
 fn check_prepared(command: &Command, path: &Path, refusals: &mut Refusals) {
     let name = command.text.as_str();
     if command.scope != ScopeWord::Global {
@@ -1004,6 +1004,37 @@ fn check_keys_in_place(command: &Command, refusals: &mut Refusals) {
             format!(
                 "the command `{name}` declares a gesture but is not an edit: a gesture opens, \
                  feeds and closes one step of undo of a document"
+            ),
+        );
+    }
+    let background = command.phase == PhaseWord::Background;
+    if attrs.takes_several_boundaries.is_none()
+        && command.effect == EffectWord::Edit
+        && command.phase == PhaseWord::FrameBoundary
+    {
+        refusals.at(
+            command.name.span(),
+            format!(
+                "the edit `{name}` does not say whether it may go on at the next boundary: write \
+                 `takes_several_boundaries = true` when it reads `EditCtx::past_deadline` or \
+                 calls `EditCtx::again` (or cannot know), `takes_several_boundaries = false` \
+                 otherwise; a batch refuses a long edit before any effect"
+            ),
+        );
+    }
+    if let Some(several) = attrs.takes_several_boundaries.map(|several| several.span)
+        && (background || command.effect != EffectWord::Edit)
+    {
+        let class = if background {
+            "a background job".to_owned()
+        } else {
+            format!("`{}`", command.effect.word())
+        };
+        refusals.at(
+            several,
+            format!(
+                "`takes_several_boundaries` says that an edit may go on at the next boundary, \
+                 refused as a step of a batch; the command `{name}` is {class}"
             ),
         );
     }
@@ -1186,7 +1217,7 @@ fn walk_posed(
     predicates.pop();
 }
 
-/// Refuses the conditions of compilation of `item` that a set cannot follow (commandes.md §3.3): a `#[cfg(…)]` on a command, a plan or a topic (`marked`), whose declaration would
+/// Refuses the conditions of compilation of `item` that a set cannot follow (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §3.3): a `#[cfg(…)]` on a command, a plan or a topic (`marked`), whose declaration would
 /// stay in the set when the item goes, or a `#[cfg_attr(…)]` that poses one; a
 /// `#[cfg_attr(…)]` that poses a mark of the set, on any item whose marks the set reads, but
 /// the helper of one of `derivations`. Any other `#[cfg_attr(…)]` passes.
@@ -1724,6 +1755,10 @@ fn write_decl(command: &Command, entry: TokenStream, shim_fields: TokenStream) -
     for (_, field) in flags.iter().filter(|(given, _)| given.is_some()) {
         fields.extend(quote!(#field: true,));
     }
+    if let Some(several) = attrs.takes_several_boundaries {
+        let several = several.value;
+        fields.extend(quote!(takes_several_boundaries: ::core::option::Option::Some(#several),));
+    }
     if command.play == PlayWord::Input {
         fields.extend(quote!(play: #c::PlayKind::Input,));
     }
@@ -1760,6 +1795,9 @@ fn write_decl(command: &Command, entry: TokenStream, shim_fields: TokenStream) -
     }
     if let Some(field) = &attrs.switches_module {
         fields.extend(quote!(switches_module: ::core::option::Option::Some(#field),));
+    }
+    if let Some(tracks) = &attrs.lends_tracks {
+        fields.extend(quote!(lends_tracks: &[#(#tracks),*],));
     }
     let ending = attrs.ending.as_ref().map(|ending| {
         let EndingAttr {
@@ -1801,7 +1839,7 @@ fn write_decl(command: &Command, entry: TokenStream, shim_fields: TokenStream) -
     }
 }
 
-/// The checks that a dotted name follows the grammar of the names (`docs/design/commandes.md`
+/// The checks that a dotted name follows the grammar of the names (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/012-commandes-surface-de-commande.md`
 /// §9.3), against the bounds, the segments and the verbs of `t3dd_command::grammar`, the one
 /// copy of each rule: its length, its count of segments, each segment lower snake_case, and,
 /// for a command, its verb.
@@ -1960,6 +1998,17 @@ fn command_checks(command: &Command) -> TokenStream {
             ),
         ));
     }
+    for field in attrs.lends_tracks.iter().flatten() {
+        checks.extend(check_at(
+            field.span(),
+            &quote!(#r::has_field(#args_desc, #field)),
+            &format!(
+                "the command `{name}` needs the world of the track its argument `{}` names: its \
+                 arguments have no such field",
+                field.value()
+            ),
+        ));
+    }
     let phase = attrs
         .gesture
         .as_ref()
@@ -2001,7 +2050,7 @@ fn command_checks(command: &Command) -> TokenStream {
 }
 
 /// The check that the argument `phase` of a gesture command is a choice of `begin`, `update`
-/// and `end`, in this order (commandes.md §3.3), by `grammar::is_gesture_phase` on the type
+/// and `end`, in this order (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §3.3), by `grammar::is_gesture_phase` on the type
 /// of the field. The type is read through a function that names the field, never called: a
 /// constant function cannot follow the descriptor of a field to its type. It stands in a
 /// constant of its own, so that a missing field still says the refusal of `has_field`; the
@@ -2071,7 +2120,7 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
              the catalogue.",
             command.text
         );
-        // What `run_sent` plays, and only that (commandes.md §3.3): a game action, or a
+        // What `run_sent` plays, and only that (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §3.3): a game action, or a
         // `control` of scope `track`, outside a background job.
         let sendable = command.play == PlayWord::Input
             || (command.scope == ScopeWord::Track

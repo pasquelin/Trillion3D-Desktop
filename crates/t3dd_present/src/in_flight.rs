@@ -1,4 +1,4 @@
-//! The bound of the images in flight (`docs/design/presentation.md` §3.12, « La borne des images
+//! The bound of the images in flight (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/022-presentation-le-rythme-des-images.md` §3.12, « La borne des images
 //! en vol »): an image does not start while `k` images are in flight. An image is in flight from
 //! its notice « image submitted » until the card reached the value its presentation signals; the
 //! notices not handled yet count too. Read by the stage on the thread of the conductor, written by

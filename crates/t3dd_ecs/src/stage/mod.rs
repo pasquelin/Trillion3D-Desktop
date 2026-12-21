@@ -1,4 +1,4 @@
-//! The systems, their accesses and their nodes (docs/design/ecs.md §3.9). Lot L6a.
+//! The systems, their accesses and their nodes (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md §3.9). Lot L6a.
 //!
 //! A system is a function annotated by `#[system]`, whose parameters are real types of the
 //! engine — `Query<'_, D, F>`, `ResourceRead<'_, T>`, `ResourceWrite<'_, T>`,

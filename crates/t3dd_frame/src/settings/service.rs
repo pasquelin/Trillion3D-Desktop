@@ -1,5 +1,5 @@
 //! The settings the service point and the step read, and their readers
-//! (`docs/design/frame.md` §9): the weight of the quota of the families and the budget of each
+//! (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/009-surface-de-commande.md` §9): the weight of the quota of the families and the budget of each
 //! family, read by node 1 when their copies change; the caps of the swap of the game code, read
 //! by the node of the hook at each swap; the budget of a lot of service, read by node S1 of the
 //! main track's lot. None asks to compile again nor to restart.

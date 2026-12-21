@@ -34,7 +34,7 @@ const TIMES: [u8; GLYPH_ROWS] = [0, 0, 0b10001, 0b01010, 0b00100, 0b01010, 0b100
 const ASCII_CODES: usize = 128;
 
 /// Fixed (format): the font of dots, data of a drawing as the outlines of the icons are
-/// (docs/design/editeur.md §9, « Constantes gardées en dur »): each sign of ASCII it has and its
+/// (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/011-editeur-surface-de-commande.md §9, « Constantes gardées en dur »): each sign of ASCII it has and its
 /// seven rows, top first; in a row, bit 4 is the leftmost dot.
 const GLYPHS: &[(char, [u8; GLYPH_ROWS])] = &[
     (

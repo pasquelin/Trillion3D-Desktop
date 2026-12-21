@@ -225,7 +225,7 @@ fn an_absent_platform_file_is_refused_and_a_project_file_is_made() {
 /// The faults of the reading of a file that its freeze says are counted as a swap counts them:
 /// those of the preparation of its source with them, the setting given twice under its name and
 /// under a former one; what a tool reads back to tell them from the entries the registry
-/// refused (`008-modules-et-compilation/amendements/044-reglages-de-l-outillage-liste-lecture-et-ecriture.md`, point 3 (4)).
+/// refused (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, point 3 (4)).
 #[test]
 fn the_freeze_counts_the_faults_of_the_reading_as_a_swap_counts_them() {
     let twice = "format = \"t3dd.settings.v1\"\n\n[values]\n\"shadow.cascades\" = 3\n\"shadow.cascade_count\" = 5\n";

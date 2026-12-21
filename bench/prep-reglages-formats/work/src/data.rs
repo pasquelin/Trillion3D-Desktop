@@ -11,7 +11,7 @@ use bench_runner::SplitMix64;
 use std::borrow::Cow;
 
 // --- Protocol ---------------------------------------------------------------------------
-/// The format line at the head of every settings file (design `reglages.md` §3.11).
+/// The format line at the head of every settings file (design `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` §3.11).
 pub const FORMAT_KEY: &str = "format";
 pub const FORMAT_VALUE: &str = "t3dd.settings.v1";
 /// Integers are drawn in [-INT_BOUND, INT_BOUND].

@@ -129,7 +129,7 @@ const SENDS: u64 = 1_000_000;
 
 /// A million structures sent to the sound thread and given back: the sound thread allocates
 /// nothing and frees nothing, and every block comes back. That it takes no lock is what the
-/// ring's library guarantees (`rtrb`, docs/design/core.md §10); this test checks the
+/// ring's library guarantees (`rtrb`, docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md §10); this test checks the
 /// allocations, not the locks.
 #[test]
 fn spsc_round_trip_returns_ownership() {

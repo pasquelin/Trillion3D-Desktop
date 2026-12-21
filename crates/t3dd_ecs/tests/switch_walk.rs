@@ -1,4 +1,4 @@
-//! The switch of a type read with the row, during a walk (docs/design/ecs.md §3.7, §3.12):
+//! The switch of a type read with the row, during a walk (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.7, §3.12):
 //! `Switch<T>` and `SwitchMut<T>` give, by runs, row by row and by handle, the state and the
 //! marks the world holds; an archetype without the type matches, its rows off and never
 //! marked; a filter on the same type reads the chunk the access borrowed; a set marks a row

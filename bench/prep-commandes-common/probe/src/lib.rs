@@ -1,6 +1,6 @@
-//! The side of the measured programs that the benches of `commandes.md` share: their command
+//! The side of the measured programs that the benches of `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` share: their command
 //! line, their series of samples, the load threads of the « saturated cores » variants, the
-//! thread classes of `ordonnanceur.md`, the resources of the process, and the count of heap
+//! thread classes of `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, the resources of the process, and the count of heap
 //! allocations in the build that has it (feature `count-allocations`).
 //!
 //! Nothing here is timed: every helper runs before or after a timed region.

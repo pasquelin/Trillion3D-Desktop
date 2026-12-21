@@ -1,4 +1,4 @@
-//! The world seen by the commands (docs/design/ecs.md §3.16): `World` implements the two
+//! The world seen by the commands (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md §3.16): `World` implements the two
 //! traits of `t3dd_command`, `WorldRead` (`with_resource`, `as_any`) and `WorldAccess`
 //! (`with_resource_mut`, `as_any_mut`). A resource is reached through a closure, never a
 //! reference returned: it lives in a cell borrowed without waiting, which the nodes hold too.

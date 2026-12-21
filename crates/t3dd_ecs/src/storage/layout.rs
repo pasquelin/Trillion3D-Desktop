@@ -63,7 +63,7 @@ pub(super) enum SlotTaken {
 }
 
 /// The bytes of the columns of the chunks that hold rows, and those of the rows they hold
-/// (docs/design/ecs.md amendment 25 points 3 and 31 (i)): the rows left empty in the last
+/// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md amendment 25 points 3 and 31 (i)): the rows left empty in the last
 /// chunks are their difference.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) struct Tail {
@@ -289,7 +289,7 @@ impl ArchetypeLayout {
 
     /// A slot never used before, holding no memory yet, counted in `made` (the chunks made by
     /// every layout of the world) as soon as it exists: every path that opens a chunk passes
-    /// here (docs/design/ecs.md amendment 31 point 7).
+    /// here (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 7).
     fn new_slot(&mut self, made: &AtomicU64) -> Result<u32, EcsError> {
         let slot = u32::try_from(self.slots.len()).map_err(|_| EcsError::ColumnFull)?;
         if Row::from_place(
@@ -446,7 +446,7 @@ impl ArchetypeLayout {
     }
 
     /// Empties the layout at once, every row freed without a move (a destruction of the whole
-    /// archetype, docs/design/ecs.md §3.19): its chunks go to the reserve, the last chunk of the
+    /// archetype, docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/009-operations-en-masse-et-plateformes.md §3.19): its chunks go to the reserve, the last chunk of the
     /// last group first, so that the next rows take the first chunk again; the lists of the
     /// groups are kept with their room.
     pub(super) fn clear(&mut self) {
@@ -532,6 +532,24 @@ impl ArchetypeLayout {
     /// The chunks that hold rows: the count of chunks of the groups, kept up to date.
     pub(super) fn used_chunks(&self) -> u32 {
         self.used_chunks
+    }
+
+    /// The chunk that holds the row of rank `rank` in the order of the rows (groups by key,
+    /// then their rows), by its rank in the order of the chunks (`chunks_from`), and the row in
+    /// it: the group found in the partial sums of rows, the chunks before it in those of chunks,
+    /// so a logarithmic count of reads in the count of groups. The rows of a group are dense:
+    /// its chunk of rank `k` holds its rows from `k` chunks of rows. `None` at or past the rows.
+    pub(super) fn chunk_at_rank(&self, rank: u32) -> Option<(u32, u32)> {
+        if rank >= self.len {
+            return None;
+        }
+        let (group, before) = self.row_sums.find(rank);
+        let within = rank - before;
+        let chunk = self
+            .chunk_sums
+            .before(group)
+            .saturating_add(within >> self.shift);
+        Some((chunk, within & (self.chunk_rows() - 1)))
     }
 
     /// The bytes of a row in its columns.
@@ -902,6 +920,39 @@ mod tests {
         assert_eq!(sums.before(3), 5);
         assert_eq!(sums.find(5), (3, 5));
         assert_eq!(PartialSums::default().find(0), (0, 0));
+    }
+
+    #[test]
+    fn the_chunk_of_a_rank_is_the_one_the_walk_of_the_chunks_gives() -> Result<(), EcsError> {
+        let account = t3dd_alloc::declare_account("test.ecs.chunk_at_rank")
+            .map_err(|_| EcsError::NoMemoryAccount)?;
+        let made = AtomicU64::new(0);
+        // Chunks of four rows; three groups taken in turn, each with a partial last chunk.
+        let mut layout = ArchetypeLayout::new(2, 4, account);
+        let sizes = [(1_u128, 3_u32), (5, 13), (9, 6)];
+        for row in 0..13 {
+            for &(key, size) in &sizes {
+                if row < size {
+                    layout.allocate(key, EntityHandle::DANGLING, &made)?;
+                }
+            }
+        }
+        // Each rank of the archetype, against the chunks in the order of the rows.
+        let mut expected = Vec::new();
+        let mut chunk = 0_u32;
+        layout.chunks_in_order(&mut |_, rows| {
+            for row in 0..rows {
+                expected.push(Some((chunk, row)));
+            }
+            chunk += 1;
+        });
+        let found: Vec<_> = (0..layout.len())
+            .map(|rank| layout.chunk_at_rank(rank))
+            .collect();
+        assert_eq!(found, expected);
+        assert_eq!(found.len(), 22);
+        assert_eq!(layout.chunk_at_rank(layout.len()), None);
+        Ok(())
     }
 
     /// A group as a test writes it: its key, then the ranks in the archetype, the slots and the

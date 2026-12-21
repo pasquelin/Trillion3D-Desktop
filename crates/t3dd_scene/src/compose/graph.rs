@@ -1,4 +1,4 @@
-//! The graph of the documents and their links (docs/design/scene.md §3.9): checked at the
+//! The graph of the documents and their links (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/004-identites-compositions-et-documents.md §3.9): checked at the
 //! opening, once each source is open, by one walk in depth from the document opened,
 //! `O(links)`. A composition that contains itself, directly or through a chain, is refused
 //! with the chain; so is a nesting of instances deeper than `scene.composition.max_depth`.

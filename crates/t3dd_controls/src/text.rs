@@ -1,5 +1,5 @@
 //! The text of the window: smoothed, in the sizes and weights of the style of the editor
-//! (`theme.rs`, and `docs/references/trillion3d-interface.md` §2.6), drawn from the vector fonts
+//! (`theme.rs`, and `docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md` §2.6), drawn from the vector fonts
 //! of the system: the sans-serif for the text (the sans-serif of the interface of the system,
 //! asked by its generic family, or a file the host gives), the monospace for the values (the
 //! family `controls.text.mono_family` names, else the monospace of the system). No path of a font

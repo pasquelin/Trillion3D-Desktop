@@ -197,7 +197,7 @@ const COMPLEMENTS: [&str; 2] = [COMPLEMENT_VERSIONS, COMPLEMENT_RETURN];
 const VERSIONS_VARIANTS: [&str; 2] = [fields::MIMALLOC3, fields::MIMALLOC2];
 const VERSIONS_PARTS: [&str; 3] = [fields::A1, fields::A2, fields::A5];
 /// The build of complement 2, its parts, and its modes of A5, in the order of question 11 of
-/// `core.md` (the delay at zero first, then the nudge).
+/// `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (the delay at zero first, then the nudge).
 const RETURN_VARIANT: &str = fields::MIMALLOC3;
 const RETURN_PARTS: [&str; 3] = [fields::A3, fields::A4, fields::A5];
 const RETURN_MODES: [&str; 2] = [fields::PURGE_ZERO, fields::NUDGE];
@@ -2942,7 +2942,7 @@ fn environment_seen_as_given(output: &Value, given: &Value) -> Result<(), String
     }
 }
 
-/// The rule of Q-A2 on complement 1, written before the measure (`core.md` §12, « Où une règle
+/// The rule of Q-A2 on complement 1, written before the measure (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §12, « Où une règle
 /// ne s'applique pas proprement », and the demand's complement 1; DEC-129, read with DEC-130),
 /// its cases as given there: at 8 threads, the eight cases of A1 of the question (these sizes,
 /// both orders of release, batches of 1 000) and the four of A2 at four pairs (4→4)...

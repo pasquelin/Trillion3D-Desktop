@@ -1,4 +1,4 @@
-//! `project.module.check` and `project.module.check_presence` (docs/design/core.md §3.2,
+//! `project.module.check` and `project.module.check_presence` (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/003-core-architecture.md §3.2,
 //! §3.6, §3.12, §12).
 //!
 //! The first says whether the generated list still matches the game: its manifest, its
@@ -89,7 +89,7 @@ impl Project<'_> {
     /// now, every mark is wide enough, and each domain has one owner. Its code is the one
     /// of the first fix to make: the list, then the marks, then the catalogue. The tool and
     /// the checks of a build refuse on it: nothing to read when all is well
-    /// (docs/design/core.md §9).
+    /// (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/014-core-surface-de-commande.md §9).
     pub fn check(&self) -> Result<(), EngineError> {
         let manifest = self.manifest()?;
         // The module the game declares in its own manifest is seen as any module, kept in

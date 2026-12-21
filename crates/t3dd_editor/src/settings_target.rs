@@ -1,4 +1,4 @@
-//! Where the window of settings keeps a value it writes (docs/design/editeur-reglages.md §3.3,
+//! Where the window of settings keeps a value it writes (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/002-editeur-reglages-architecture.md §3.3,
 //! §3.4, §3.4bis): the hierarchy Default < Global < Project, the target chosen at the head of the
 //! window (`editor.settings.save_target`), and the gesture of a line, the session while it lasts
 //! and one write of its file at its end.
@@ -45,7 +45,7 @@ pub(crate) enum Level {
 }
 
 // The levels the window writes at (`Level::ALL`), from the weakest, in the order of the sources
-// of the registry (`reglages.md` §3.4, `001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`): what « the nearest level » walks.
+// of the registry (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` §3.4, `001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`): what « the nearest level » walks.
 t3dd_base::define_choice_table!(pub(crate) Level { AllProjects, Project, Player, Trial });
 
 // Every level is a bit of the byte of `Admits`.

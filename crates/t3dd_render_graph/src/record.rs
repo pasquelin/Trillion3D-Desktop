@@ -174,7 +174,7 @@ pub struct PassContext<'r> {
     pub(crate) pipelines: &'r [PipelineId],
     pub(crate) facts: ImageFacts,
     /// Whether the pass read the address of an image block: its tape names the slice of this
-    /// image and is not kept (§3.16, until the root of the image, `gpu.md` demand G1).
+    /// image and is not kept (§3.16, until the root of the image, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` demand G1).
     pub(crate) read_block: Cell<bool>,
     /// The tokens that did not resolve, counted.
     pub(crate) refused: Cell<u32>,

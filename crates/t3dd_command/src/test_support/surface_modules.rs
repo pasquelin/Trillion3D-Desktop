@@ -1,5 +1,5 @@
 //! The three modules the tests of the surfaces (MCP and UTCP) declare with the macros, as a game
-//! declares its own, written once (docs/design/commandes.md §4): `garden`, `weather` and
+//! declares its own, written once (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/010-commandes-api-publique.md §4): `garden`, `weather` and
 //! `archive`, the list of their sets ([`MODULES`]) and of their names ([`every`]), a registry of
 //! the foundation and of some of them ([`registry`]), and the three compositions of a test of
 //! parity ([`compositions`]).
@@ -96,6 +96,7 @@ pub mod garden {
 
     /// Move a plant.
     #[command(name = "garden.plant.move", effect = edit, undo = step,
+              takes_several_boundaries = false,
               example(args = r#"{"plant": "rose", "meters": 2.5, "seed": "18446744073709551615",
                                    "place": [3, 4], "path": [[1, 1], [2, 3]]}"#))]
     fn move_plant(_args: &MoveArgs, _ctx: &mut EditCtx<'_>) -> Result<NoResult, CommandError> {

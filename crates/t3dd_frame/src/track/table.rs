@@ -1,8 +1,11 @@
-//! A track and the table of tracks, which grows without a restart (`docs/design/frame.md`
+//! A track and the table of tracks, which grows without a restart (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md`
 //! §3.4).
+
+use std::sync::Arc;
 
 use t3dd_base::{Nanos, TickIndex, TrackId};
 use t3dd_collections::NameId;
+use t3dd_command::Registry;
 
 use super::dated::DatedQueue;
 use super::group::{GroupId, TrackGroup};
@@ -43,6 +46,33 @@ pub struct SimTrack {
     /// conductor carries it to that lot, where the steps the sleep would have skipped end
     /// (`frame.idle.verify`).
     resumed: bool,
+    /// Where its pauses are said, once its table of commands is open.
+    said_to: PauseNote,
+}
+
+/// The registry a track says its pauses to, under its number: whoever pauses the track or plays it
+/// again, a replay reads it there (`ScriptRun::step_now`). Nothing for a track without commands.
+#[derive(Default)]
+struct PauseNote(Option<(Arc<Registry>, TrackId)>);
+
+impl PauseNote {
+    /// The track stands in `state`: one atomic write, as it is paused or resumed only.
+    fn say(&self, state: TrackState) {
+        if let Some((registry, track)) = &self.0 {
+            match state {
+                TrackState::Paused { at } => registry.track_paused_at(*track, at),
+                TrackState::Awake | TrackState::Asleep { .. } => registry.track_resumed(*track),
+            }
+        }
+    }
+}
+
+impl core::fmt::Debug for PauseNote {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_tuple("PauseNote")
+            .field(&self.0.as_ref().map(|(_, track)| track))
+            .finish()
+    }
 }
 
 impl SimTrack {
@@ -61,7 +91,15 @@ impl SimTrack {
             group: None,
             slept: 0,
             resumed: false,
+            said_to: PauseNote::default(),
         }
+    }
+
+    /// The table of the commands of the track, numbered `track`, is open in `registry`: its state
+    /// is said there now, then at each pause and each resume.
+    pub(crate) fn say_pauses_to(&mut self, registry: Arc<Registry>, track: TrackId) {
+        self.said_to = PauseNote(Some((registry, track)));
+        self.said_to.say(self.state);
     }
 
     /// The same track, its dated queue reserved for `capacity` entries: the queue node 1 fills
@@ -102,6 +140,7 @@ impl SimTrack {
         }
         let at = self.clock.next_tick();
         self.state = TrackState::Paused { at };
+        self.said_to.say(self.state);
         at
     }
 
@@ -117,6 +156,7 @@ impl SimTrack {
                 self.state = TrackState::Awake;
                 self.clock.re_anchor(now);
                 self.resumed = true;
+                self.said_to.say(self.state);
             }
         }
     }
@@ -156,11 +196,12 @@ impl SimTrack {
 /// cycles of the conductor, never in a step, so each growth is one allocation off the
 /// steady state, counted (`growths`). `frame.tracks.limit` guards against a loop that would
 /// create worlds without end, within the identifiers a track may have (`u16::MAX` tracks); read
-/// as the table is made, as everything sized by it is. A track's identifier is its place in the
-/// table. A removed track leaves room for another at once: its place is given to the next one born,
-/// or, while its values are still in the registry of the settings, another place is made for a
-/// track added (`add_apart`). What it leaves acts later only in the generation of its own table of
-/// commands, never on the track born at its place (`docs/design/frame.md` amendment 46).
+/// as the table is made, then given again by its reload (`set_limit`). A track's identifier is
+/// its place in the table. A removed track leaves room for another at once: its place is given to
+/// the next one born, or, while its values are still in the registry of the settings, another
+/// place is made for a track added (`add_apart`). What it leaves acts later only in the
+/// generation of its own table of commands, never on the track born at its place
+/// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 46).
 #[derive(Debug)]
 pub struct TrackTable {
     tracks: Vec<Option<SimTrack>>,
@@ -379,6 +420,14 @@ impl TrackTable {
         self.limit
     }
 
+    /// The most tracks the table holds from now on: a new `frame.tracks.limit`, reloaded while
+    /// the loop runs. A limit below the tracks that live removes none: each lives on, and no
+    /// track is added until fewer live than the limit. No allocation.
+    pub(crate) fn set_limit(&mut self, limit: usize) {
+        debug_check_limit(limit);
+        self.limit = limit;
+    }
+
     /// Groups `group.tracks`: each must be in the table (`frame.unknown_track`), named once
     /// and in no other group (`frame.group_invalid`), and there must be one at least.
     pub fn form_group(&mut self, group: TrackGroup) -> Result<GroupId, FrameError> {
@@ -514,5 +563,36 @@ mod tests {
         assert!(hint(&mut table, &held).contains("again after the next lot of service"));
         assert_eq!(table.tracks.len(), TRACK_IDS);
         assert_eq!(table.add(track()).map_err(|error| error.code), Ok(held[0]));
+    }
+
+    /// A limit lowered below the tracks that live removes none: each lives on, at its place, and
+    /// no track is added until fewer live than the limit. A limit raised takes tracks at once.
+    /// Faults caught: a track removed, or one added past the limit lowered.
+    #[test]
+    fn a_limit_lowered_keeps_the_tracks_past_it() {
+        let mut table = TrackTable::new(1, 3);
+        for place in 0..3 {
+            assert_eq!(table.add(track()).map(TrackId::to_raw), Ok(place));
+        }
+        table.set_limit(1);
+        assert_eq!(table.limit(), 1);
+        assert_eq!(table.len(), 3, "no track is removed");
+        assert!(
+            table.get(TrackId::from_raw(2)).is_some(),
+            "the track past the limit lives"
+        );
+        assert_eq!(
+            table.add(track()).map_err(|error| error.code),
+            Err(codes::TRACK_LIMIT)
+        );
+        assert!(table.remove(TrackId::from_raw(2)).is_some());
+        assert!(table.remove(TrackId::from_raw(1)).is_some());
+        assert_eq!(
+            table.add(track()).map_err(|error| error.code),
+            Err(codes::TRACK_LIMIT),
+            "one track lives: the limit of one is reached"
+        );
+        table.set_limit(2);
+        assert_eq!(table.add(track()).map(TrackId::to_raw), Ok(1));
     }
 }

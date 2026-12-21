@@ -1,4 +1,4 @@
-//! The path hints of the links of a document, brought up to date by a save (docs/design/scene.md
+//! The path hints of the links of a document, brought up to date by a save (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/004-identites-compositions-et-documents.md
 //! §3.10, §3.13, amendment 21 point 10): a link whose path hint no longer names the file the
 //! index of the documents finds for its identity is written with the path found, its other keys
 //! (variant, time offset, time scale) as they are. Done on the owned copy a save writes, so a

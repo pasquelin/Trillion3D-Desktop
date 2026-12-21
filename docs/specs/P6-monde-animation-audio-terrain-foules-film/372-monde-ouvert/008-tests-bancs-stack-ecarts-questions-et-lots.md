@@ -13,7 +13,7 @@ Index : [003-monde-ouvert-sommaire-et-validation.md](003-monde-ouvert-sommaire-e
 le constructeur `merge` passe par `t3dd_geometry` ; changer de simplificateur ne touche pas ce design.
 
 **À faire par l'agent qui conduit** (hors de ce dossier) : la ligne `design =` de
-`crates/t3dd_world/Cargo.toml` vise encore `docs/design/monde.md` ; elle doit viser
+`crates/t3dd_world/Cargo.toml` vise encore `docs/specs/P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/003-monde-ouvert-sommaire-et-validation.md` ; elle doit viser
 `docs/specs/P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/003-monde-ouvert-sommaire-et-validation.md`.
 `t3dd_world_build` s'inscrit dans `docs/regles/16-decoupage-en-crates.md` (couche des outils).
 
@@ -124,7 +124,7 @@ modeste n'est pas sur le banc ; serveur Linux (machine de mesure : macOS).
 
 | Écart | Raison |
 |---|---|
-| le brief nomme `monde.md` ; ce design vit dans le dossier 372 | règle actuelle des specs (un dossier par spec) |
+| le brief nomme `docs/specs/P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/003-monde-ouvert-sommaire-et-validation.md` ; ce design vit dans le dossier 372 | règle actuelle des specs (un dossier par spec) |
 | une crate neuve `t3dd_world_build` | outil hors du livré ; à inscrire dans `16-decoupage-en-crates.md` |
 | `bricks` et `image` en SHOULD | dépendent de 021 et d'une mesure de mémoire |
 

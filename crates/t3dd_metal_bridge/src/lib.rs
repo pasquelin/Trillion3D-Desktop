@@ -1,7 +1,7 @@
 //! The boundary between the engine and Metal: the one place where the engine calls the
 //! graphics API of the Apple systems and their presentation layer.
 //!
-//! Work package P2. Design: `docs/design/gpu.md` (§10 and its appendix, the audit of each
+//! Work package P2. Design: `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` (§10 and its appendix, the audit of each
 //! native call; §14).
 //!
 //! A boundary crate wraps a library that is not Rust and offers a safe interface over it; no
@@ -37,7 +37,7 @@
 //! submission; the seal of the artifacts of shaders, the pipelines of render and of compute made
 //! from them, the states of depth and stencil, the passes of drawing and of compute, their draws
 //! and dispatches, direct and indirect, and the check of the declared accesses of a submission
-//! (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md`); and the presentation layer of a window; under macOS, the place of the three buttons
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`); and the presentation layer of a window; under macOS, the place of the three buttons
 //! of the system of that window, in a row of its own header (F35), and, in the full screen of the
 //! system, the head of that window held whole: the detached title bar hidden, three buttons made by
 //! AppKit on the row and their signs, the band of the menu bar read (F36).
@@ -305,7 +305,7 @@ pub enum BridgeError {
     },
     /// A stencil, or more than one sample per pixel, asked while the boundary makes no format of
     /// depth and stencil and no texture of several samples
-    /// (`gpu.stencil_or_samples_unsupported`, `010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md` line 7): the lot
+    /// (`gpu.stencil_or_samples_unsupported`, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 7): the lot
     /// `metal-gabarit-echantillons` makes them.
     StencilOrSamplesUnsupported,
 }

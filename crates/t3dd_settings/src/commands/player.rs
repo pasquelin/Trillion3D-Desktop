@@ -1,4 +1,4 @@
-//! The file of the player and of its profiles (`docs/design/reglages.md` §3.11, §9, amendment
+//! The file of the player and of its profiles (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md` §3.11, §9, amendment
 //! 16, points 9 and 10): `setting.user.set`, `user.clear`, `user.create` and
 //! `save {to: user}` pose their value at once, at S2, in the user source (the person hears the
 //! volume change while dragging the slider) and mark the file to write; `setting.user.save`
@@ -367,7 +367,7 @@ fn user_source(
 
 /// `setting.user.save`, prepared at S2: the copy of the source of the profile, and its count of
 /// changes; a replayed call answers « not written » without a job. Every write holds the file
-/// of its profile until its end applied, whoever calls it (`docs/design/reglages.md`,
+/// of its profile until its end applied, whoever calls it (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
 /// `001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`, point 3): while another work holds it, the call waits. The service's own call
 /// that cannot start is due again later, or not before the next change when the place of the
 /// files is not published (a cause that does not change by itself).
@@ -481,7 +481,7 @@ pub(crate) fn user_save_run(
     let read = match read_settings_text(&mut ctx.files(), &path, &limits) {
         Ok(read) => read,
         // A file that cannot be read (too big, not UTF-8) is set aside, as at the start
-        // (`docs/design/reglages.md` §3.13, `001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`, point 4), then written anew.
+        // (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md` §3.13, `001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`, point 4), then written anew.
         Err(SettingsFileError::Invalid(_)) if !dry_run => {
             set_aside_unreadable(&mut ctx.files(), &path, &suffix, &stamp_of_today())
                 .map_err(|error| settings_file_error(&error))?;

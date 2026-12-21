@@ -6,7 +6,7 @@
 use proc_macro2::Span;
 use syn::meta::ParseNestedMeta;
 use syn::spanned::Spanned;
-use syn::{Attribute, Ident, LitInt, LitStr, Path, Token};
+use syn::{Attribute, Ident, LitBool, LitInt, LitStr, Path, Token};
 
 use t3dd_macro_support::{
     TextOrPath, attributes_named, doc_line, flag_at, pass_over, set_once, text_or_path, text_value,
@@ -14,7 +14,7 @@ use t3dd_macro_support::{
 };
 pub(crate) use t3dd_macro_support::{Words, word_named, word_of};
 
-/// The class of effect of a command (`docs/design/commandes.md` §3.4).
+/// The class of effect of a command (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md` §3.4).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum EffectWord {
     Observe,
@@ -213,6 +213,8 @@ pub(crate) struct CommandAttrs {
     pub(crate) idempotent: Option<Span>,
     pub(crate) alloc_free: Option<Span>,
     pub(crate) gesture: Option<LitStr>,
+    /// Whether an edit may go on at the next boundary: said by every edit of the boundary.
+    pub(crate) takes_several_boundaries: Option<At<bool>>,
     pub(crate) priority: Option<At<PriorityWord>>,
     pub(crate) resumable: Option<At<ResumableWord>>,
     pub(crate) since: Option<u32>,
@@ -225,6 +227,8 @@ pub(crate) struct CommandAttrs {
     pub(crate) switches_module: Option<LitStr>,
     /// How the end of the command, an event, is waited for.
     pub(crate) ending: Option<EndingAttr>,
+    /// The arguments that name a track whose world the call needs.
+    pub(crate) lends_tracks: Option<Vec<LitStr>>,
 }
 
 /// What `ending(…)` says: the topics of the end, how its answer is built, and the command that
@@ -300,6 +304,28 @@ fn number_value(meta: &ParseNestedMeta, least: u32, expected: &str) -> syn::Resu
     })
 }
 
+/// Reads `takes_several_boundaries = true` or `= false`: whether an edit may go on at the next
+/// boundary.
+fn several_value(meta: &ParseNestedMeta) -> syn::Result<At<bool>> {
+    let span = meta.path.span();
+    let said = if meta.input.peek(Token![=]) {
+        meta.value()?.parse::<LitBool>().ok()
+    } else {
+        None
+    };
+    said.map(|said| At {
+        value: said.value,
+        span,
+    })
+    .ok_or_else(|| {
+        meta.error(
+            "an edit says `takes_several_boundaries = true` when it may go on at the next \
+             boundary (it reads `EditCtx::past_deadline` or calls `EditCtx::again`, or cannot \
+             know), `takes_several_boundaries = false` otherwise",
+        )
+    })
+}
+
 /// Reads `rate = <n> per second`: a quota of actions per second and per player, one at least.
 fn rate_value(meta: &ParseNestedMeta) -> syn::Result<At<u32>> {
     let rate = number_value(
@@ -351,6 +377,19 @@ pub(crate) enum ErrorsAttr {
     Codes(Vec<Path>),
     /// `errors = FAMILY`: the path of a constant `&[&ErrorCode]`.
     Family(Path),
+}
+
+/// Reads `("<argument>", …)`: the arguments that name a track whose world a call needs.
+fn texts_list(meta: &ParseNestedMeta) -> syn::Result<Vec<LitStr>> {
+    let content;
+    syn::parenthesized!(content in meta.input);
+    let texts = content.parse_terminated(<LitStr as syn::parse::Parse>::parse, Token![,])?;
+    if texts.is_empty() {
+        return Err(meta.error(
+            "`lends_tracks` names the arguments that hold a track: `lends_tracks(\"from_track\", \"to_track\")`",
+        ));
+    }
+    Ok(texts.into_iter().collect())
 }
 
 /// Reads `(<word>, …)`: the capabilities a command requires.
@@ -500,6 +539,9 @@ impl CommandAttrs {
             flag_at(&mut self.alloc_free, meta)
         } else if path.is_ident("gesture") {
             set_once(&mut self.gesture, text_value(meta)?, meta)
+        } else if path.is_ident("takes_several_boundaries") {
+            let several = several_value(meta)?;
+            set_once(&mut self.takes_several_boundaries, several, meta)
         } else if path.is_ident("priority") {
             let priority = word_value(meta, PriorityWord::WORDS, "a rank")?;
             set_once(&mut self.priority, priority.into(), meta)
@@ -523,14 +565,16 @@ impl CommandAttrs {
             set_once(&mut self.switches_module, text_value(meta)?, meta)
         } else if path.is_ident("ending") {
             set_once(&mut self.ending, ending_value(meta)?, meta)
+        } else if path.is_ident("lends_tracks") {
+            set_once(&mut self.lends_tracks, texts_list(meta)?, meta)
         } else {
             Err(meta.error(
                 "a command takes `name`, `title`, `effect`, `phase`, `scope`, `undo`, `play`, \
                  `rate`, `errors`, `example`, `requires`, `when_module_off`, `admin`, \
                  `destructive`, `connection_state`, `idempotent`, `alloc_free`, `gesture`, \
-                 `priority`, `resumable`, \
+                 `takes_several_boundaries`, `priority`, `resumable`, \
                  `since`, `deprecated`, `available`, `checked_by`, `applied_at_boundary`, \
-                 `prepared_at_boundary`, `switches_module` and `ending`",
+                 `prepared_at_boundary`, `switches_module`, `ending` and `lends_tracks`",
             ))
         }
     }
@@ -658,7 +702,7 @@ fn doc_text_lines(doc: &str, lines: &mut Vec<String>) {
 
 /// Fixed (format): the key of the reflection that leaves a field out of the walk: never on a
 /// field of the arguments or of the result of a command, whose box is kept from one call to
-/// the next and written by a copy that walks the fields (docs/design/commandes.md, §3.5.1).
+/// the next and written by a copy that walks the fields (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1).
 pub(crate) const SKIP_KEY: &str = "skip";
 
 /// Fixed (format): the keys of the reflection a type of a command refuses on a field: `skip`,

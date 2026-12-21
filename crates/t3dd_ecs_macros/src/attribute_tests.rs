@@ -1,4 +1,4 @@
-//! The attributes of lot L6b read as text (docs/design/ecs.md §3.9, §3.17.1, §3.18 to §3.22,
+//! The attributes of lot L6b read as text (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md §3.9, §3.17.1, §3.18 to §3.22,
 //! `004-monde-entites-et-composants` 24.1): what each writes in its declaration, and what each refuses, with its message.
 //! The refusals of the compiler itself (a type `predicted` that is not `Copy`, a type of the
 //! interface predicted, a name of a family too long, a rule of shape asserted from the engine)

@@ -1,4 +1,4 @@
-//! The migration of a file (`setting.file.migrate`, `docs/design/reglages.md` §3.11, §9): a
+//! The migration of a file (`setting.file.migrate`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md` §3.11, §9): a
 //! file rewritten in the current format, each entry under a former name renamed, each entry
 //! of a setting the engine no longer knows dropped, and a report that says what was kept,
 //! renamed and dropped, with the value of each line dropped (EX-23).

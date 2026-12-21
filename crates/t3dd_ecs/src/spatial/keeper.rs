@@ -1,5 +1,5 @@
 //! The keeper of the table of the hierarchy: the observer of the structure the module
-//! `spatial` registers with the world (docs/design/ecs.md §3.12, §14, amendments 27 and 29). At
+//! `spatial` registers with the world (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md §3.12, §14, amendments 27 and 29). At
 //! the end of each application of changes of structure it reads the records that touch the
 //! hierarchy — an entity created with a `ParentLink`, a link given or taken off, an entity of a
 //! tree destroyed, a derived type of a node taken off — and pays for what moves only, never at
@@ -37,7 +37,7 @@
 //!   entities. An entity named twice is read once more; one not live is skipped.
 //!
 //! It keeps no key of a type from one call to the next: the keys are read in the types of the
-//! world at each call (docs/design/ecs.md amendment 24 point 10), so that a world whose types
+//! world at each call (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md amendment 24 point 10), so that a world whose types
 //! are given new keys finds it right. What it changes in the world is not observed again. Its
 //! lists live in the table, which counts them and gives them back at `World::trim`.
 
@@ -126,7 +126,7 @@ enum Ask {
     Gone(EntityHandle),
     /// A derived type of a node was taken off: its row is written again.
     Repair(EntityHandle),
-    /// The `Placement` of a node was taken off (docs/design/ecs.md amendment 31 point 1): the
+    /// The `Placement` of a node was taken off (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 1): the
     /// row moved, its versions kept, so nothing says it changed; the keeper says it.
     Dirty(EntityHandle),
 }
@@ -175,7 +175,7 @@ pub(crate) struct KeeperProbes {
 
 /// The lists of work of the keeper, a field of the table: they keep their room from one
 /// application to the next, so that an application in steady state allocates nothing; counted
-/// in `ecs.hierarchy` and given back at `World::trim` (docs/design/ecs.md amendment 29 point 3).
+/// in `ecs.hierarchy` and given back at `World::trim` (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 29 point 3).
 #[derive(Debug, Default)]
 pub(crate) struct KeeperWork {
     /// The archetypes and the chunks of the world when the keeper last looked.
@@ -310,7 +310,7 @@ impl StructureObserver for HierarchyKeeper {
         }
     }
 
-    /// The keeper follows the places of the rows of its nodes (docs/design/ecs.md amendment 27
+    /// The keeper follows the places of the rows of its nodes (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27
     /// point 12).
     fn asks_moves(&self) -> bool {
         true
@@ -359,7 +359,7 @@ fn follow_moves(world: &World, entities: &[EntityHandle]) -> Result<(), EcsError
 
 /// Follows the records of one application; the account of the table made again once at its
 /// end, when its room may have changed, once the keeper gave its lists back
-/// (docs/design/ecs.md amendment 31 point 6).
+/// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 6).
 fn keep(world: &mut World, records: &[StructureRecord]) -> Result<(), EcsError> {
     let Some(keys) = SpatialKeys::of(world.types()) else {
         return Ok(());
@@ -415,7 +415,7 @@ fn follow_records(
     if write_world(world, keys, asked)? {
         // The writes move rows into archetypes and chunks the look before them did not see: a
         // second look, a comparison of two counts, makes the room of the plan for them
-        // (docs/design/ecs.md amendment 31 point 7).
+        // (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 7).
         let table = world.resource::<HierarchyTable>()?;
         let mut work = table.work.try_borrow_mut().map_err(|_| EcsError::Busy)?;
         look(world, &table, &mut work, keys)?;
@@ -426,7 +426,7 @@ fn follow_records(
 /// Makes the room of the lists of the plan of the propagation for the world as this application
 /// left it, and brings the archetypes that hold a `ParentLink` up to date: a walk of the
 /// archetypes, only when the world made a chunk or an archetype since the last look (the
-/// storage counts the chunks it made; docs/design/ecs.md amendment 29 point 8). Whether the
+/// storage counts the chunks it made; docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 29 point 8). Whether the
 /// room of the lists of the plan, or of the list of the archetypes that hold a link, changed:
 /// the account of the table follows both (amendment 31 point 13 (c)).
 fn look(
@@ -1092,7 +1092,7 @@ impl Edit<'_> {
     /// The new node `node` at the depth `depth`, and the new nodes below it, depth first, into
     /// the run waiting to go after its parent. The group of one of them is queued only for what
     /// this run does not lay: a run already placed that moves under it, or a child too deep,
-    /// which its group refuses (docs/design/ecs.md amendment 31 point 13 (a)).
+    /// which its group refuses (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 13 (a)).
     fn place_fresh(&mut self, node: u32, depth: u16) {
         // Read once: nothing in the walk changes it.
         let deepest = self.table.deepest();
@@ -1439,7 +1439,7 @@ fn node_row(
 }
 
 /// What a node lacks of the rows of the hierarchy — its links, its depth, its global
-/// placement — given in one move of archetype (`World::insert_all_now`, docs/design/ecs.md
+/// placement — given in one move of archetype (`World::insert_all_now`, docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md
 /// amendment 31 point 12), with a depth changed among them.
 struct NodeRows {
     links: Option<HierarchyLinks>,
@@ -1515,7 +1515,7 @@ fn write_one(
                 None
             };
             // A global placement never composed under a parent: missing, or held by a node that
-            // entered the table in this application (docs/design/ecs.md amendment 29 point 4).
+            // entered the table in this application (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 29 point 4).
             let unset = !has_global || born;
             let local = if unset && has_placement {
                 read_held::<Placement>(&world.cells, keys.placement, place)?
@@ -1594,7 +1594,7 @@ fn write_one(
             } else {
                 None
             };
-            // Its links and its depth taken off in one move (docs/design/ecs.md amendment 46
+            // Its links and its depth taken off in one move (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 46
             // point 4): the row leaves the archetype of the nodes once, its records made on the
             // stack, since the list of the records of the world is the application's while the
             // keeper writes: a tree left allocates nothing.

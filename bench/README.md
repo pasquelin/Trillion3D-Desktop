@@ -7,7 +7,7 @@ siens.
 
 Le banc de temps de build de P0 (`temps-de-build/`, outillage `xtask`), et quinze bancs
 préparatoires de P1, chacun avec sa fiche (`README.md`) et la demande qui l'a voulu
-(`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/P1-bancs-preparatoires/`) :
+(`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`) :
 
 | Banc | Design qu'il informe | Résultat |
 |------|----------------------|----------|
@@ -26,9 +26,9 @@ préparatoires de P1, chacun avec sa fiche (`README.md`) et la demande qui l'a v
 | `prep-scene-formats` | `scene.md` | `resultats/P1/prep-scene-formats.json` |
 | `prep-temps-rationnel` | `core.md`, lu aussi par `frame.md` | écrit, pas encore mesuré (`resultats/P1/prep-temps-rationnel.json` à venir) |
 | `prep-pistes` | `scene.md` | écrit, pas encore mesuré (`resultats/P1/prep-pistes.json` à venir) |
-| `ordonnanceur` (partie « tir » ; banc du moteur, pas préparatoire : `005-ordonnanceur-de-taches/amendements/034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot.md` point 30) | `ordonnanceur.md` | écrit, pas encore mesuré (`resultats/P1/ordonnanceur-tir.json` à venir) |
-| `gpu-plan` (banc du moteur, pas préparatoire : le plan d'une image de `t3dd_gpu`, `010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md` lignes 7 et 8) | `gpu.md` | écrit, pas encore mesuré (`resultats/P2/gpu-plan-control.json`, le chiffre d'avant, puis `resultats/P2/gpu-plan.json`, à venir) |
-| `gpu-encodage-copies` (banc du moteur, pas préparatoire : l'encodage des copies sous Metal et le tour d'une surface sur une fenêtre, `t3dd_gpu`, `t3dd_gpu_metal` et `t3dd_metal_bridge` remises ensemble, `010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md` lignes 1 et 2 (c), amendement 44 point (5) ; sur la carte, la forme `surface` sur un écran) | `gpu.md` | écrit, pas encore mesuré (`resultats/P2/gpu-encodage-copies-ligne-2.json`, la ligne 2 (c) et le « avant » de la ligne 1, puis `resultats/P2/gpu-encodage-copies.json`, à venir) |
+| `ordonnanceur` (partie « tir » ; banc du moteur, pas préparatoire : `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 30) | `ordonnanceur.md` | écrit, pas encore mesuré (`resultats/P1/ordonnanceur-tir.json` à venir) |
+| `gpu-plan` (banc du moteur, pas préparatoire : le plan d'une image de `t3dd_gpu`, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` lignes 7 et 8) | `gpu.md` | écrit, pas encore mesuré (`resultats/P2/gpu-plan-control.json`, le chiffre d'avant, puis `resultats/P2/gpu-plan.json`, à venir) |
+| `gpu-encodage-copies` (banc du moteur, pas préparatoire : l'encodage des copies sous Metal et le tour d'une surface sur une fenêtre, `t3dd_gpu`, `t3dd_gpu_metal` et `t3dd_metal_bridge` remises ensemble, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` lignes 1 et 2 (c), amendement 44 point (5) ; sur la carte, la forme `surface` sur un écran) | `gpu.md` | écrit, pas encore mesuré (`resultats/P2/gpu-encodage-copies-ligne-2.json`, la ligne 2 (c) et le « avant » de la ligne 1, puis `resultats/P2/gpu-encodage-copies.json`, à venir) |
 | `editeur-au-repos` (banc de l'éditeur : C-5, l'éditeur au repos en plein écran, lot `editeur-vitesse`) | `editeur.md` | écrit, pas encore mesuré (`resultats/P3b/editeur-au-repos.json` à venir) |
 | `editeur-interface-locale` (banc de l'éditeur : le coût d'un changement local, C-6 et T-LAT-2 en plein écran, lot `editeur-vitesse`) | `editeur.md` | écrit, pas encore mesuré (`resultats/P3b/editeur-interface-locale.json` à venir) |
 | `prep-shaders-metal` (banc préparatoire B-GPU-8 : les chaînes de Slang vers Metal dont l'outil est admis, lot `bench-prep-shaders-metal`) | spec des shaders et des pipelines (P3) | écrit, pas encore mesuré (`resultats/P3/prep-shaders-metal.json` à venir) |

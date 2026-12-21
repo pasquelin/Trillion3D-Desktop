@@ -1,5 +1,5 @@
 //! The end of a replay gives back the places its sources took in the windows of duplicates
-//! (docs/design/commandes.md §3.16, the window of duplicates): whatever the end, once node 1
+//! (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/008-commandes-les-commandes-de-jeu-une-estamp.md §3.16, the window of duplicates): whatever the end, once node 1
 //! is done with every game action the replay gave, a mark of its end goes to each track that
 //! took one, and node 1 frees the places at the step it reads it.
 

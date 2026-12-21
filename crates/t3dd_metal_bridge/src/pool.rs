@@ -1,4 +1,4 @@
-//! The reservoirs of command pools (`docs/design/gpu.md` §3.10; F15 of the audit: P114, P115,
+//! The reservoirs of command pools (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/006-gpu-bandes-de-commandes-enregistrer-e.md` §3.10; F15 of the audit: P114, P115,
 //! P152).
 //!
 //! - A worker of a frame holds a [`FramePool`]. At the start of each image,
@@ -1841,7 +1841,7 @@ mod tests {
         }
     }
 
-    /// `background_pools_count_free_and_places` (F1, `010-carte-graphique/amendements/030-l-essai-presents-alone-give-their-reserves-back-sur-la-carte.md` line 5):
+    /// `background_pools_count_free_and_places` (F1, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 5):
     /// at rest after the opening, the background reservoir of the family is full, its places its
     /// starting size; a pool taken is one free fewer, the places unchanged, and it is free again
     /// once the service point put it back; the reserves of a surface add as many places and free

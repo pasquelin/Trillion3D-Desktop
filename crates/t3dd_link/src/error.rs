@@ -10,7 +10,7 @@ use t3dd_command::{Envelope, InvocationId, codes as command_codes};
 
 use crate::settings::LinkSettings;
 
-/// The codes of the module `link` (docs/design/commandes.md §9.1); `link.interrupted` is
+/// The codes of the module `link` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/012-commandes-surface-de-commande.md §9.1); `link.interrupted` is
 /// written by `t3dd_command` with the envelope that carries it (`Envelope::link_interrupted`).
 pub mod codes {
     t3dd_base::error_codes! {

@@ -1,4 +1,4 @@
-//! What a module emits its own topics through (`docs/design/core.md` §3.7, §4): a handle made
+//! What a module emits its own topics through (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md` §3.7, §4): a handle made
 //! at its preparation (`PrepareContext::emitter`), for one topic its sets of commands declare
 //! and for one life of the module.
 //!

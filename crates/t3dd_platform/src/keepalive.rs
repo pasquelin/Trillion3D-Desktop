@@ -1,4 +1,4 @@
-//! The shared hold of a native window (`docs/design/presentation.md` §3.7, amendment 22 point 10).
+//! The shared hold of a native window (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/018-presentation-la-fenetre.md` §3.7, amendment 22 point 10).
 //!
 //! A window of the system is held by two holders at most: the main thread, which alone calls it,
 //! and the surface of the graphics card, which only reads its handles during its own calls. The

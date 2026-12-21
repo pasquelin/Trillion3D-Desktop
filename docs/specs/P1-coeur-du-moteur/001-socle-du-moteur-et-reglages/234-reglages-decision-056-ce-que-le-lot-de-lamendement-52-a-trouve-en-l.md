@@ -1,5 +1,5 @@
 # reglages — amendement 56
-Index : [reglages.md](163-reglages-sommaire-et-validation.md) · [amendements](../../P1/001-core/README.md)
+Index : [reglages.md](163-reglages-sommaire-et-validation.md) · [amendements](001-core-sommaire-et-validation.md)
 
 **Amendement 56, « Ce que le lot de l'amendement 52 a trouvé en l'écrivant »** — **validé par l'agent qui conduit le 2026-12-13 (DEC-233), après trois tours de la relecture complète et deux lectures de conformité** (2026-12-13 ; écrit par l'implémenteur du lot `reglages-reponses-publiques`, branche `lot/reglages-reponses-publiques`, partie de `develop` à `f1f431f85`, `develop` repris ensuite ; d'abord numéroté 55, renuméroté 56 à la conformité : le 55 est tenu par `lot/doublons-34-petits-livres` ; numéro 56 vérifié libre le 2026-12-13 sur `develop`, `main` et toutes les branches locales et distantes ; il se range après le 55 de `lot/doublons-34-petits-livres` ; **précise** l'amendement 52 (points 6 et 8, ses esquisses et son essai `write_author_values_keeps_a_copy_and_writes_once`) ; **aucune promesse retirée** (DEC-264) ; aucune commande, aucun réglage, aucun code d'erreur, aucune dépendance neufs ; aucun `unsafe`). Le statut et le bloc « Validation » ne changent pas.
 

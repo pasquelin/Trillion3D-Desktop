@@ -1,6 +1,6 @@
-//! Criterion C-2, the guard of the whole process (`docs/design/core.md` §12): once warmed up, an
+//! Criterion C-2, the guard of the whole process (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/017-core-plan-de-tests-et-de-mesures.md` §12): once warmed up, an
 //! image of the example allocates nothing of the global heap, on any thread, its world playing the
-//! module of the game, `demo`, whose swarm is born and ends at every step (`docs/design/frame.md`
+//! module of the game, `demo`, whose swarm is born and ends at every step (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
 //! amendment 71). The counting allocator of `t3dd_alloc` is the global allocator of this program; a
 //! window opens at a service of the main track and is read at the next, so that it spans a whole
 //! cycle of the conductor — the step, the image, the lot of service. The services of the background
@@ -8,7 +8,7 @@
 //! turned off by setting for this test only. A window that allocates is noted — its rank, its
 //! length, its bytes, the instants of its opening and its closing on the clock of the journal —
 //! without an allocation; the records written between them are read once the run ended, out of
-//! every window, and named in the failure (`docs/design/core.md` amendment 35 point 9).
+//! every window, and named in the failure (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 9).
 
 mod common;
 

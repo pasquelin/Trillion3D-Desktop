@@ -1,5 +1,5 @@
 //! `project.module.generate`: the Rust file that a game compiles in, `src/engine_modules.rs`
-//! (docs/design/core.md §3.6, §3.15, §3.16 point 5, §6.7). It holds four things, in a fixed
+//! (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/005-core-t3dd-journal-le-journal-du-moteu.md §3.6, §3.15, §3.16 point 5, §6.7). It holds four things, in a fixed
 //! order so that a merge never has to be solved by hand:
 //!
 //! - the line that installs the global allocator the project chooses for the target;
@@ -75,7 +75,7 @@ pub struct GeneratedList {
     pub allocator: AllocatorChoice,
     /// The entries the feature `t3dd-test` of the game lacks to turn on the explanations of
     /// the commands of each dependency that offers them, each with the form it must not take
-    /// (`001-socle-du-moteur-et-reglages/amendements/023-l-audit-tout-est-reglable-du-socle-et-du-projet.md`, points 34 (c) and 38 (b)): a game made before one
+    /// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, points 34 (c) and 38 (b)): a game made before one
     /// of them offered its option. What `project.module.check` says and what
     /// `project.module.generate` writes.
     pub(crate) missing_descriptions: Vec<DescriptionsEntry>,
@@ -788,8 +788,8 @@ impl Project<'_> {
     /// changed. A game whose feature `t3dd-test` lacks the entries that turn on the
     /// explanations of the commands (made before a dependency offered them) gets them first,
     /// in its manifest, and the list is computed again for it; when that fails, the manifest
-    /// and the lock file of the workspace are given back their bytes (docs/design/core.md,
-    /// `001-socle-du-moteur-et-reglages/amendements/023-l-audit-tout-est-reglable-du-socle-et-du-projet.md`, point 38 (a)).
+    /// and the lock file of the workspace are given back their bytes (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md,
+    /// `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, point 38 (a)).
     pub fn generate(&self, writer: &mut dyn ProjectWriter) -> Result<GenerateReport, EngineError> {
         let list = self.generated_list()?;
         if list.missing_descriptions.is_empty() {

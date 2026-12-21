@@ -1,4 +1,4 @@
-//! The realisation of the loop by winit 0.30.13 (`docs/design/presentation.md` §3.20; W3 to W6):
+//! The realisation of the loop by winit 0.30.13 (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/023-presentation-la-latence-mesuree-marqueurs-er.md` §3.20; W3 to W6):
 //! on the main thread, on every platform where winit has a path. Each event is dated at its
 //! receipt by the clock of the engine and handed to the shared code; at the end of each passage
 //! (`about_to_wait`), the requests first (`take_requests`), then the time of the nearest turn
@@ -9,7 +9,7 @@
 //! HID; the motion of the mouse is the raw motion of the device (`DeviceEvent::MouseMotion`, W6),
 //! never the position of the pointer.
 //!
-//! **The cursor held by the engine** (`011-affichage-a-l-ecran-et-latence/amendements/022-ce-que-le-code-de-fenetre-l1-a-demande-et-que-le-design.md`): where the system refuses
+//! **The cursor held by the engine** (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md`): where the system refuses
 //! to lock the cursor, it is confined, hidden and put back at the centre after each move; where
 //! it refuses to confine it (macOS), the engine keeps it inside the window, putting it back on
 //! the inner edge after each move out, and at its last position inside when the system tells

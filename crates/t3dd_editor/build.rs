@@ -1,4 +1,4 @@
-//! Declares to macOS the languages the editor speaks (presentation.md 17.4, D4).
+//! Declares to macOS the languages the editor speaks (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 17.4, D4).
 //!
 //! A bare program carries no property list: AppKit then knows no language of it and draws its own
 //! texts (the menu of the green button, the items of the window menu) in English, in their old

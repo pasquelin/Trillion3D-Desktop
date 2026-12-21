@@ -3,7 +3,7 @@
 //! back-pressure, the track hook, the lockstep cycle, the output stages and their load, the
 //! images the system asks for, and the mode driven by a host, which never waits.
 //!
-//! `docs/design/frame.md` §3.5, §3.6, §3.8, §3.15, §3.16, §3.17.
+//! `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.5, §3.6, §3.8, §3.15, §3.16, §3.17.
 //!
 //! The conductor only decides. At each wake it reads the clock once, takes back the lots
 //! that came back (by a queue without lock), launches for each track at home its lot of
@@ -63,6 +63,7 @@ pub use output::{
     FrameLoad, ImageGroup, ImageReason, ImageReport, ImageRequest, LoadLimit, OutputId,
     OutputRedraw, OutputStage,
 };
+pub(crate) use port::COMPLETION_PORT;
 pub use port::{FrameCompletionPort, LotKind, LotKinds, RunEndHook};
 pub use request::ImageRequestHandle;
 pub use service::{

@@ -20,7 +20,7 @@ Rappels impératifs :
   aussi ;
 - chaque dépendance a sa licence contrôlée sur toute sa chaîne : seules les licences de
   la liste blanche de `deny.toml` sont admises ;
-- le bloc « Validation » reste vide : seul le mainteneur le remplit.
+- le bloc « Validation » reste vide : seul le mainteneur le remplit, ou l'agent qui conduit par délégation (`CLAUDE.md`).
 Supprimer ce commentaire une fois le design rédigé.
 -->
 
@@ -137,7 +137,7 @@ Défauts locaux relevés par les specs :
 Le chemin de chaque plateforme et son état viennent de la table des chemins de la
 section 3 (DEC-142, DEC-148).
 
-Identifiants de `docs/regles/03-techniques-de-pointe/00-sommaire.md`.
+Identifiants du dossier `docs/regles/03-techniques-de-pointe/` (table des parties : `00-sommaire.md`).
 
 | Technique | Niveau | Appliquée ici ? | Comment | Statut sur la machine de mesure |
 |-----------|:---:|:---:|---------|------------------------------------|
@@ -148,7 +148,7 @@ elle figure en section 13.
 
 ### État de l'art
 
-Règle : `docs/regles/03-techniques-de-pointe/00-sommaire.md`, « État de l'art à chaque design »
+Règle : `docs/regles/03-techniques-de-pointe/07-etat-de-l-art-a-chaque-design-dec-070.md`, « État de l'art à chaque design »
 (DEC-070). Ce qui existe de plus récent que la liste des techniques, à la date du design,
 et ce que le design en fait. Les sources sont citées. Si le système n'est pas concerné,
 écrire « sans objet » et la raison.
@@ -253,9 +253,9 @@ Deux cas particuliers, à dire dans la même table :
   comme l'allocateur de test qui compte les allocations : chercher d'abord une
   bibliothèque éprouvée ; s'il n'en existe pas de convenable, demander une crate-frontière
   dédiée à ce seul point.
-- **Un gain de vitesse** (DEC-086) : seulement en dernier recours, avec la mesure
-  rejouable qui montre qu'aucun code sûr ni aucune bibliothèque éprouvée n'atteint le seuil
-  visé ; la crate-frontière est dédiée à ce seul point.
+- **Un gain de vitesse** (DEC-086, DEC-311) : il justifie un `unsafe` quand une mesure
+  rejouable montre qu'aucune voie sûre ne fait aussi bien, après la recherche écrite de
+  DEC-083. Alors la voie la plus rapide prime, dans une crate-frontière dédiée à ce seul point.
 
 | Crate-frontière demandée | Bibliothèque enveloppée | Recherche sur le web d'une solution sans `unsafe` (sources, date) | Pourquoi aucune piste trouvée ne convient | Appels enveloppés |
 |--------------------------|-------------------------|---------------------------------------------------------------------|--------------------------------------------|-------------------|
@@ -304,7 +304,7 @@ repasse par le mainteneur : statut `SOUMIS`, puis `VALIDÉ` (DEC-264).
 
 ## 16. Validation
 
-> Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
+> Réservé au mainteneur, et à l'agent qui conduit par délégation (`CLAUDE.md`). Un sous-agent ne le remplit jamais.
 
 - Statut :
 - Date :

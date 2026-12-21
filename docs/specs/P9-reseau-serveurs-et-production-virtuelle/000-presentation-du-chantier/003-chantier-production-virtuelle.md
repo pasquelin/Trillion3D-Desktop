@@ -4,7 +4,7 @@
 |---|---|
 | **But** | Faire tourner le moteur sur un plateau de tournage et à l'antenne : des grappes de machines synchronisées pour les murs d'écrans LED, le suivi d'une caméra réelle, le code temporel, la synchronisation des images (genlock), les entrées et sorties vidéo professionnelles et l'incrustation en direct. |
 | **Spec d'entrée** | aucune spec de l'app de référence nouvelle ; la référence est l'étude `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/012-etudes-etude-usages-hors-jeu.md` |
-| **Études d'entrée** | `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/012-etudes-etude-usages-hors-jeu.md` (DEC-177, DEC-181 à DEC-184) ; à connaître : `etude-affichage-latence.md`, `etude-multijoueur.md` |
+| **Études d'entrée** | `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/012-etudes-etude-usages-hors-jeu.md` (DEC-177, DEC-181 à DEC-184) ; à connaître : `etude-affichage-latence.md`, `docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/002-etudes-etude-multijoueur.md` |
 | **Designs à produire** | `grappes.md`, `suivi-et-temps.md`, `video-professionnelle.md` |
 | **Porte** | **STOP-design** après chaque design, et un **conseil en brevets de la production virtuelle avant le premier design** (DEC-184). |
 | **Dépend de** | P9b validé ; s'appuie sur P1 (temps rationnel, code temporel, source d'horloge extérieure, plusieurs étages de sortie), P2 (présentation, synchronisation, entrées), P3 (plusieurs vues, projection hors axe), P3c (couleurs, incrustation), P6e (séquences, couleurs), P9 (transport), P9b (serveurs sans fenêtre) |
@@ -17,9 +17,9 @@ Ces études sont **verrouillées** : leurs techniques retenues sont dans `docs/r
 
 | Étude | Ce qu'elle impose à ce chantier |
 |-------|--------------------------------|
-| `etude-usages-hors-jeu.md` | projection hors axe et frustum intérieur ; OpenTrackIO et code temporel écrits en Rust sûr ; synchronisation en trois couches (horloge commune, pas daté, barrière de présentation) ; kits NDI et SDI chargés à l'exécution, jamais liés, éteints par défaut ; ST 2110 ; incrustation ; chaque module bloqué et visible sans le matériel (DEC-142, DEC-148, DEC-184) |
-| `etude-audio.md` | LTC, horloge de studio, audio sur IP en module éteint (T-AUD-4, T-AUD-15) |
-| `etude-interface-jeu.md` | graphismes de diffusion par l'interface en jeu, sortis avec alpha (T-UI-5) |
+| `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/012-etudes-etude-usages-hors-jeu.md` | projection hors axe et frustum intérieur ; OpenTrackIO et code temporel écrits en Rust sûr ; synchronisation en trois couches (horloge commune, pas daté, barrière de présentation) ; kits NDI et SDI chargés à l'exécution, jamais liés, éteints par défaut ; ST 2110 ; incrustation ; chaque module bloqué et visible sans le matériel (DEC-142, DEC-148, DEC-184) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/002-etudes-etude-audio.md` | LTC, horloge de studio, audio sur IP en module éteint (T-AUD-4, T-AUD-15) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/025-etudes-etude-interface-jeu.md` | graphismes de diffusion par l'interface en jeu, sortis avec alpha (T-UI-5) |
 | `etude-editeur.md` | commandes de l'éditeur pour piloter des grappes ; la session partagée peut servir de modèle à la distribution de scène, à examiner (T-EDI-12 ; DEC-208) |
 
 ## Pourquoi ce chantier
@@ -35,7 +35,7 @@ choisit pas ne le paie pas ; choisi mais éteint, il ne coûte rien.
 | Design | Contenu | Crate |
 |--------|---------|-------|
 | `grappes.md` | Grappes de machines : une machine par portion de mur ou par vue ; projection hors axe, frustum intérieur à pleine qualité et frustum extérieur à qualité réglable ; synchronisation en trois couches (horloge commune PTP, pas daté, barrière de présentation) ; framelock et genlock par le matériel là où il existe, repli visible ailleurs ; calibrage couleur du mur ; un programme sans fenêtre pour les nœuds | `t3dd_cluster` (provisoire, DEC-015) |
-| `suivi-et-temps.md` | Suivi de la caméra réelle : lecteur OpenTrackIO (UDP, JSON et CBOR, multicast) et FreeD, pose datée avec focale, mise au point, zoom et distorsion ; code temporel SMPTE ST 12-1 avec images sautées, lecture et écriture de LTC ; sources d'horloge extérieures (genlock, code temporel, PTP) branchées sur le conducteur de `frame.md` ; tout en Rust sûr | `t3dd_tracking` (provisoire) |
+| `suivi-et-temps.md` | Suivi de la caméra réelle : lecteur OpenTrackIO (UDP, JSON et CBOR, multicast) et FreeD, pose datée avec focale, mise au point, zoom et distorsion ; code temporel SMPTE ST 12-1 avec images sautées, lecture et écriture de LTC ; sources d'horloge extérieures (genlock, code temporel, PTP) branchées sur le conducteur de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` ; tout en Rust sûr | `t3dd_tracking` (provisoire) |
 | `video-professionnelle.md` | Entrées et sorties vidéo : NDI et SDI par des kits chargés à l'exécution, un module par fabricant, éteints par défaut ; ST 2110 par Intel Media Transport Library (BSD-3-Clause) avec repli par les sockets du noyau ; incrustation en direct (fond uni ou clé externe, sortie avec alpha) ; graphismes de diffusion par l'interface en jeu de P6b | `t3dd_video_io` (provisoire) |
 
 Aucun kit fermé n'est lié au moteur (T-NON-20, même logique que DEC-156) : chargé à

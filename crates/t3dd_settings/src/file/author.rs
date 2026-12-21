@@ -1,4 +1,4 @@
-//! The files of the author, in TOML (`docs/design/reglages.md` §3.11), behind the option
+//! The files of the author, in TOML (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md` §3.11), behind the option
 //! `author-files`: their syntax by `toml_edit`, which keeps the position of each value; their
 //! meaning by the reader of the reflection, one error per wrong entry; their edition, which
 //! keeps the comments and the order of the author and changes one line per value; their

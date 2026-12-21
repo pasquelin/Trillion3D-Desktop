@@ -1,4 +1,4 @@
-//! The archived types of a package of shaders (`docs/design/shaders-et-pipelines.md` §3.10): one
+//! The archived types of a package of shaders (`docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/003-porte-de-chargement-repli-et-paquets.md` §3.10): one
 //! package per API, written once by the tool that prepares the game and read in place by the
 //! module `shader`. No timestamp anywhere: the identity of a package is the hash of its content,
 //! and the same sources give the same bytes.
