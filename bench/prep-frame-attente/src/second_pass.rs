@@ -62,12 +62,14 @@ pub struct Launch {
 /// rather than every grid for the seconds the slowest rate needs.
 pub fn launches(a: &Value, loads: &[(String, u64)], way: &Way, waits: u64) -> Vec<Launch> {
     let deadlines: Vec<u64> = numbers(&a[fields::DEADLINES_NS])
-        .into_iter()
         .filter(|&d| rules::reads_the_deadline(d))
         .collect();
     let rates: Vec<u64> = numbers(&a[fields::GRID_HZ])
-        .into_iter()
-        .filter(|&hz| hz > 0 && rules::reads_the_deadline(NANOS_PER_SECOND / hz))
+        .filter(|&hz| {
+            NANOS_PER_SECOND
+                .checked_div(hz)
+                .is_some_and(rules::reads_the_deadline)
+        })
         .collect();
     let longest = deadlines.iter().copied().max().unwrap_or(0);
     let mut out = Vec::new();
@@ -104,13 +106,12 @@ pub fn launches(a: &Value, loads: &[(String, u64)], way: &Way, waits: u64) -> Ve
     out
 }
 
-/// A list of whole numbers of the settings; empty when it is not one.
-fn numbers(list: &Value) -> Vec<u64> {
+/// The whole numbers of a list of the settings; none when it is not one.
+fn numbers(list: &Value) -> impl Iterator<Item = u64> + '_ {
     list.as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_u64)
-        .collect()
 }
 
 #[cfg(test)]

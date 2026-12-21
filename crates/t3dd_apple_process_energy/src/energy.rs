@@ -76,6 +76,14 @@ struct ResourceUsageV6 {
 /// the system refuses the version 6, names the process by a number that does not fit, or counts
 /// no energy ([`counted`]).
 pub fn process_energy_nj() -> Option<u64> {
+    let (read, energy_nj) = read_usage()?;
+    counted(read, energy_nj)
+}
+
+/// One call of `proc_pid_rusage` in the version 6 for the calling process: its answer (zero when
+/// the system gives the structure) and `ri_energy_nj`, as written. None when the number of the
+/// process does not fit the system's.
+fn read_usage() -> Option<(c_int, u64)> {
     let pid = c_int::try_from(std::process::id()).ok()?;
     let mut usage = ResourceUsageV6::default();
     // The system's signature takes the buffer as a pointer to `rusage_info_t`, itself a pointer;
@@ -89,7 +97,7 @@ pub fn process_energy_nj() -> Option<u64> {
     // Every bit pattern is a valid value of its fields (integers and arrays of integers). The
     // flavour asked is the version of the buffer. `pid` is the calling process, which exists.
     let read = unsafe { libc::proc_pid_rusage(pid, RUSAGE_INFO_V6, buffer) };
-    counted(read, usage.ri_energy_nj)
+    Some((read, usage.ri_energy_nj))
 }
 
 /// The energy of the answer `read` of `proc_pid_rusage`: none when the call failed (not zero), or
@@ -136,22 +144,25 @@ mod tests {
     /// processor to spend energy the system counts.
     const ROUNDS: u64 = 50_000_000;
 
-    /// Two readings around a computation: the energy is read, and it does not go down.
+    /// Two readings around a computation: the system gives the version 6, and the energy does
+    /// not go down. A machine that does not count the energy (a virtual one, for example) leaves
+    /// the field at zero: the call still succeeds, and the reading gives none.
     #[test]
     fn the_energy_does_not_go_down_across_a_computation() {
-        let before = process_energy_nj();
+        let before = read_usage();
         let mut sum = 0_u64;
         for k in 0..ROUNDS {
             sum = std::hint::black_box(sum.wrapping_mul(31).wrapping_add(k));
         }
         std::hint::black_box(sum);
-        let after = process_energy_nj();
-        let (Some(before), Some(after)) = (before, after) else {
+        let after = read_usage();
+        let (Some((0, before)), Some((0, after))) = (before, after) else {
             panic!("the system gives the version 6 of the resource usage: {before:?}, {after:?}");
         };
         assert!(
             after >= before,
             "the energy went down: {before} then {after}"
         );
+        assert_eq!(process_energy_nj().is_some(), after > 0, "{after}");
     }
 }

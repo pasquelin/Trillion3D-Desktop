@@ -837,7 +837,7 @@ mod tests {
     }
 
     /// A series publishes the energy of the process over its waits and its energy per frame (B8):
-    /// read on macOS, said not measured elsewhere.
+    /// read on macOS when the machine counts it, said not measured otherwise.
     #[test]
     fn a_series_publishes_its_energy_per_frame() {
         let woken = AtomicBool::new(false);
@@ -853,7 +853,9 @@ mod tests {
             panic!("the waits run: {s:?}", s = s.err());
         };
         let (out, _) = s.finish("W1", Form::Park, 1, json!({}));
-        if energy::MEASURED {
+        // Read on macOS when the machine counts the energy; said not measured otherwise (another
+        // system, or a machine that does not count it, a virtual one for example).
+        if energy::process_nj().is_some() {
             assert!(out["process_energy_nj"].is_u64(), "{out}");
             assert!(out["energy_nj_per_frame"].is_f64(), "{out}");
             assert_eq!(out["energy_not_measured"], Value::Null, "{out}");

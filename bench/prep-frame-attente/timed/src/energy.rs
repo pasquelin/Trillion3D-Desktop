@@ -4,17 +4,11 @@
 //! being one frame. On macOS, through the boundary crate of the engine
 //! (`t3dd_apple_process_energy`); elsewhere, not measured here (DEC-148).
 
-#[cfg(test)]
-pub use system::MEASURED;
 pub use system::{NOT_MEASURED, process_nj};
 
 /// On macOS: read through the boundary crate.
 #[cfg(target_os = "macos")]
 mod system {
-    /// The energy of the process is read on this system.
-    #[cfg(test)]
-    pub const MEASURED: bool = true;
-
     /// Why the energy is not published, when a reading failed.
     pub const NOT_MEASURED: &str = "not measured: the system refused the version 6 of the resource usage of the process, or counts no energy for it";
 
@@ -27,10 +21,6 @@ mod system {
 /// Elsewhere: not read.
 #[cfg(not(target_os = "macos"))]
 mod system {
-    /// The energy of the process is not read on this system.
-    #[cfg(test)]
-    pub const MEASURED: bool = false;
-
     /// Why the energy is not published on this system.
     pub const NOT_MEASURED: &str = "not measured here: the energy of the process is read on macOS only, without administrator rights (DEC-148)";
 
