@@ -38,6 +38,7 @@ carried editor.history_settings
 carried editor.look_settings
 carried editor.measure_settings
 carried editor.navigation_settings
+carried editor.preferences_settings
 carried editor.present_settings
 carried editor.project_settings
 carried editor.readout_settings

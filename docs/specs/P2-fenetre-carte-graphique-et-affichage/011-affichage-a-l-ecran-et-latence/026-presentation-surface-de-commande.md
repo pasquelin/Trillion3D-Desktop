@@ -82,7 +82,7 @@ au démarrage et à chaque changement), `input.pad_history_lost` (amendement [`0
 `input.map.reloaded`, `input.map.refused`, `input.map.player_changed`, `input.situation_changed`,
 `present.mode_changed`, `present.path_changed`, `present.hdr_changed`, `present.in_flight_changed`,
 `present.output_failed` (la sortie, la cause, les reprises faites, la borne, et si une reprise suit),
-`present.output_restarted` (la sortie, la cause de l'échec, le compte de reprises ; interne ou de dehors),
+`present.output_restarted` (la sortie, la cause de l'échec, le compte de reprises ; interne ou de dehors ; l'état et les événements du graphe d'une sortie sont en P1.11, [partie 024](024-presentation-api-publique.md)),
 `present.images_missed` (regroupé, avec le compte et le plus grand retard), `present.wait_overrun`,
 `vendor_latency.path_changed`, `xr.session.created`, `xr.session.destroyed`. L'événement de
 changement de cadence est celui de `frame.md` (`frame.cadence_changed`).
