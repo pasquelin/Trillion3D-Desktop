@@ -215,13 +215,11 @@ fn a_finished_stream_leaves_the_poll_set() -> Outcome {
 #[test]
 #[cfg(windows)]
 fn a_left_reader_holds_the_next_calls_and_then_frees_them() -> Outcome {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     use t3dd_base::sync::MutexThroughPoison;
-    use t3dd_command::grammar::{ARGS_OPTION, CALL_ENTRY};
 
-    use super::STATE_LOOK;
-    use super::roles::{TRIAL_COMMAND, args_of, lead};
+    use super::{STATE_LOOK, role_command};
     use crate::stream::LEFT_REASON;
 
     /// The child that holds the stream: told to end (its file `go` written) and reaped, by
@@ -265,12 +263,7 @@ fn a_left_reader_holds_the_next_calls_and_then_frees_them() -> Outcome {
     // A child launched by the test with a plain command, outside any job: its error stream, a
     // real one, held by a process the last signal of a call does not reach, is handed to the
     // transport in place of the stream of the next call.
-    let mut child = Command::new(std::env::current_exe()?)
-        .args(lead("plain"))
-        .args([CALL_ENTRY, TRIAL_COMMAND, ARGS_OPTION])
-        .arg(args_of("lines", trial.dir(), "holder"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
+    let mut child = role_command("lines", trial.dir(), "holder")?
         .stderr(Stdio::piped())
         .spawn()?;
     let held = child.stderr.take();

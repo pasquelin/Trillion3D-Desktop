@@ -6,7 +6,6 @@ use core::num::NonZeroU32;
 #[cfg(unix)]
 use core::sync::atomic::AtomicBool;
 use core::sync::atomic::{AtomicU64, Ordering};
-use std::ffi::OsString;
 use std::sync::Arc;
 #[cfg(unix)]
 use std::sync::Mutex;
@@ -14,10 +13,12 @@ use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_command::grammar::{ARGS_OPTION, CALL_ENTRY};
 
-use super::roles::{SEVEN, TRIAL_COMMAND, TRIAL_VARIABLE, args_of, lead};
-use super::{Outcome, TEST_WAIT_LIMIT, TrialDir, TrialWake, WakeOf, holds, looks_held, wait_until};
+use super::roles::{SEVEN, TRIAL_VARIABLE};
+use super::{
+    Outcome, TEST_WAIT_LIMIT, TrialDir, TrialWake, WakeOf, holds, looks_held, role_command,
+    role_words, wait_until,
+};
 use crate::{RunDeadline, RunOutputs, ToolLaunch, ToolRunEnd, ToolRunId, ToolRunRefused, ToolRuns};
 
 /// Fixed (test): the capacity of the launches of the tests.
@@ -151,13 +152,16 @@ impl TrialRuns {
 
     /// The launch of this test binary in the role `role`, the process named `name`.
     fn launch(&self, role: &str, name: &str) -> ToolLaunch {
-        let mut args: Vec<OsString> = lead("plain");
-        args.extend([CALL_ENTRY, TRIAL_COMMAND, ARGS_OPTION].map(OsString::from));
-        args.push(args_of(role, &self.dir.0, name).into());
+        self.launch_in(role, &self.dir.0, name)
+    }
+
+    /// The launch of this test binary in the role `role`, the process named `name`, its role
+    /// played in `dir`; its folder and its outputs stay in the folder of the trial.
+    fn launch_in(&self, role: &str, dir: &std::path::Path, name: &str) -> ToolLaunch {
         ToolLaunch {
             program: std::env::current_exe().unwrap_or_default(),
             folder: self.dir.0.clone(),
-            args,
+            args: role_words(role, dir, name),
             env: Vec::new(),
             outputs: RunOutputs::Files {
                 stdout: self.dir.0.join(format!("{name}.out")),
@@ -178,11 +182,7 @@ impl TrialRuns {
     fn start_apart(&self, role: &str, name: &str) -> Outcome<(ToolRunId, std::path::PathBuf)> {
         let apart = self.dir.0.join(name);
         std::fs::create_dir_all(&apart)?;
-        let mut launch = self.launch(role, name);
-        if let Some(last) = launch.args.last_mut() {
-            *last = args_of(role, &apart, name).into();
-        }
-        Ok((self.runs.start(launch)?, apart))
+        Ok((self.runs.start(self.launch_in(role, &apart, name))?, apart))
     }
 
     /// Waits for the end of `run`, taking the ends after each wake.
@@ -340,12 +340,8 @@ fn a_free_lock_never_reads_held() -> Outcome {
     let dir = TrialDir::made()?;
     let earlier = std::fs::File::create(dir.0.join("free.lock"))?;
     assert!(!looks_held(&earlier), "no process holds the lock");
-    let mut keeper = std::process::Command::new(std::env::current_exe()?)
-        .args(lead("plain"))
-        .args([CALL_ENTRY, TRIAL_COMMAND, ARGS_OPTION])
-        .arg(args_of("hold", &dir.0, "keeper"))
+    let mut keeper = role_command("hold", &dir.0, "keeper")?
         .stdin(earlier)
-        .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()?;
     let next = dir.ready("keeper").map(|()| dir.lives("free"));
