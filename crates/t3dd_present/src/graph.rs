@@ -7,6 +7,10 @@
 //! once per image from their cells: a texture changed compiles nothing. Another module adds its
 //! own passes to the window by a contribution of its own (`OutputRecord::graph`).
 //!
+//! **One writer per image.** A form that carries the import `DRAWN_OUTPUT` is filled by the pass
+//! of another module: the head of each image says so, the copy is then not due, and the notice
+//! reads the content of that import. A form without it copies again, nothing asked.
+//!
 //! **The follow-up**, at the point of service of the module, off the image: the first graph goes
 //! with the stage; each one after it replaces the one in place between two images, one at a time,
 //! the newest form waiting in the graph of rendering. A form whose images are lost gives way to
@@ -35,6 +39,7 @@ use t3dd_tasks::{
 };
 
 use crate::counters::{LostReason, OutputCounters};
+use crate::final_pass::DRAWN_OUTPUT;
 use crate::module::PRESENT_CHANNEL;
 use crate::stage::{ImageSubmitted, OutputShared};
 
@@ -51,7 +56,7 @@ const OUTPUT_PREFIX: &str = "present_window_";
 /// contributions of the other modules take other numbers.
 const OUTPUT_CONTRIBUTION: ContributionId = ContributionId(0);
 /// Fixed (format): the rank of that contribution, before every other: the image shown is copied
-/// first, what a module draws over the output comes after.
+/// first; a module that draws the output itself takes the place of that copy.
 const OUTPUT_RANK: u16 = 0;
 
 /// Fixed (format): the name of the pass that copies the image shown into the output, as
@@ -102,6 +107,7 @@ impl OutputHooks for PresentHooks {
             Box::new(RootTask {
                 shared: Arc::clone(&self.shared),
                 form: image.number(),
+                drawn: image.content_slot(DRAWN_OUTPUT).is_some(),
                 consumer_said: AtomicBool::new(false),
                 panic_said: AtomicBool::new(false),
             }),
@@ -124,7 +130,9 @@ impl OutputHooks for PresentHooks {
             NOTICE_NODE,
             Box::new(NoticeTask {
                 shared: Arc::clone(&self.shared),
-                slot: image.content_slot(OUTPUT_IMPORT),
+                slot: image
+                    .content_slot(DRAWN_OUTPUT)
+                    .or_else(|| image.content_slot(OUTPUT_IMPORT)),
                 image: Arc::clone(image),
                 panic_said: AtomicBool::new(false),
             }),
@@ -197,6 +205,8 @@ struct RootTask {
     shared: Arc<OutputShared>,
     /// The number of its form.
     form: u64,
+    /// Whether a pass of another module fills the output in this form.
+    drawn: bool,
     /// Whether the panic of a consumer was said (`caught`).
     consumer_said: AtomicBool,
     /// Whether its own panic was said (`caught`).
@@ -216,6 +226,7 @@ impl RootTask {
             #[cfg(not(test))]
             self.place_and_feed(input)?;
         }
+        self.shared.note_drawn(self.drawn);
         #[cfg(test)]
         self.shared.note_node_thread();
         #[cfg(test)]
@@ -304,9 +315,11 @@ impl NoticeTask {
         }
         #[cfg(test)]
         shared.notice_panic_for_tests();
+        let shown = self.slot.is_some_and(|slot| self.image.holds_content(slot));
+        shared.note_content(shown);
         let notice = ImageSubmitted {
             image: FrameIndex(shared.image.load(Ordering::Relaxed)),
-            shown: self.slot.is_some_and(|slot| self.image.holds_content(slot)),
+            shown,
         };
         if shared.push_notice(notice) {
             shared.wake();
@@ -349,8 +362,12 @@ impl PassRecord for ShownCopy {
     }
 
     /// Due when both textures are there, of one format: the rule of a copy. An image shown of
-    /// another format is counted, and nothing is presented for it.
+    /// another format is counted, and nothing is presented for it. Never due in a form another
+    /// module fills: one writer per image.
     fn due(&self, _image: &ImageFacts, current: &CurrentTextures<'_>) -> bool {
+        if self.shared.drawn_by_a_pass() {
+            return false;
+        }
         let [Some(shown), Some(output)] = self.imports.map(|import| current.get(import)) else {
             return false;
         };
