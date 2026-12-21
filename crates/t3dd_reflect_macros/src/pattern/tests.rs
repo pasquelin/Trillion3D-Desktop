@@ -424,6 +424,10 @@ fn a_refusal_gives_the_instructions_a_pattern_needs() {
         said.starts_with("this pattern needs 199 instructions once its repetitions are unrolled"),
         "{said}"
     );
+    // A repetition of none takes its block away once compiled, but the capacity held it first.
+    assert_eq!(program_needs("(?:a{200}){0}b"), Ok(Some(200)));
+    assert!(compiled("(?:a{200}){0}b", 199).is_err());
+    assert!(compiled("(?:a{200}){0}b", 200).is_ok());
     // More than any value admits: the pattern to simplify, not a value to raise to.
     assert_eq!(program_needs("a{70000}"), Ok(None));
     let beyond = refusal(PatternError::Program, "a{70000}", "this pattern");

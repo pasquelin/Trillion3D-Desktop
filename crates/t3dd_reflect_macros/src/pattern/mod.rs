@@ -73,14 +73,15 @@ fn refusal(error: PatternError, pattern: &str, subject: &str) -> String {
     }
 }
 
-/// The instructions `pattern` needs once its repetitions are unrolled, read at the most room
-/// the build setting `reflect.pattern.program_capacity` admits: `None` when it needs more than
-/// that most; its refusal for another reason when it is refused for one. Read only to word a
-/// refusal, never on a pattern admitted.
+/// The instructions `pattern` needs once its repetitions are unrolled, the most its program
+/// holds at once while it compiles, read at the most room the build setting
+/// `reflect.pattern.program_capacity` admits: `None` when it needs more than that most; its
+/// refusal for another reason when it is refused for one. Read to word a refusal, never on the
+/// expansion of a pattern admitted.
 fn program_needs(pattern: &str) -> Result<Option<usize>, PatternError> {
     let most = usize::try_from(PATTERN_PROGRAM_CAPACITY_MAX).unwrap_or(usize::MAX);
     match compile(pattern, most) {
-        Ok(program) => Ok(Some(program.insts.len())),
+        Ok(program) => Ok(Some(program.peak)),
         Err(PatternError::Program) => Ok(None),
         Err(other) => Err(other),
     }
