@@ -887,7 +887,7 @@ fn a_job_on_the_rescue_copies_needs_no_keeper() {
         };
         assert_eq!(
             crate::rescue::write(&copy, (&project, None), "format = \"t3dd.scene.v1\"\n"),
-            Ok(())
+            Ok(crate::kept_files::Locking::Held)
         );
         let find = || {
             Job::RescueCopy(CopyJob::Find {

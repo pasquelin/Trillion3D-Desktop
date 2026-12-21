@@ -59,6 +59,9 @@ const TEST_LINE_OPENING: &str = "test ";
 /// What ends the line the test harness writes for a test that failed.
 const FAILED_TEST_END: &str = " ... FAILED";
 
+/// Fixed (format): the tokens of a pair `key = value` in the list of an attribute.
+const PAIR_TOKENS: usize = 3;
+
 /// Fixed (format): the macro that compiles a file in place, `include!("…")`.
 const INCLUDE_MACRO: &str = "include";
 
@@ -395,7 +398,7 @@ fn list_of(attribute: &syn::Attribute, name: &str) -> Option<Vec<proc_macro2::To
 /// `#[name(…, key = "…", …)]`.
 fn text_of(attribute: &syn::Attribute, name: &str, key: &str) -> Option<String> {
     let tokens = list_of(attribute, name)?;
-    tokens.windows(3).find_map(|three| match three {
+    tokens.windows(PAIR_TOKENS).find_map(|three| match three {
         [
             proc_macro2::TokenTree::Ident(written),
             proc_macro2::TokenTree::Punct(mark),
@@ -412,7 +415,7 @@ fn text_of(attribute: &syn::Attribute, name: &str, key: &str) -> Option<String> 
 /// list.
 fn fixed_by_the_build_attribute(attribute: &syn::Attribute) -> bool {
     list_of(attribute, SETTING_ATTRIBUTE).is_some_and(|tokens| {
-        tokens.windows(3).any(|three| {
+        tokens.windows(PAIR_TOKENS).any(|three| {
             matches!(three, [
                 proc_macro2::TokenTree::Ident(written),
                 proc_macro2::TokenTree::Punct(mark),
