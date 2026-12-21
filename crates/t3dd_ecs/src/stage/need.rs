@@ -27,7 +27,9 @@ use crate::entity::EntityHandle;
 use crate::entity::observer::StructureKind;
 use crate::entity::world::{StorageShare, WorldId};
 use crate::event::{Event, EventCells, EventInbox, EventKey, EventOutbox, EventReaderId};
-use crate::query::{AccessMode, Query, QueryRun, QueryState, RowAccess, RowFilter};
+use crate::query::{
+    AccessMode, Query, QueryRun, QueryState, RowAccess, RowCut, RowFilter, RowSpan,
+};
 use crate::registry::ComponentKey;
 use crate::registry::decl::Component;
 use crate::registry::error::{BorrowNow, EcsError};
@@ -133,6 +135,10 @@ pub struct NeedBuild<'s> {
     /// Whether a parameter asked the node to be called once when the query that gives the
     /// blocks plans none (`call_without_blocks`).
     pub(crate) without_blocks: bool,
+    /// Whether a parameter may narrow the query that gives the blocks to a window of rows at its
+    /// plan (`want_row_window`): the node then keeps the ranks of its archetypes in a vector of
+    /// its own.
+    pub(crate) row_window: bool,
 }
 
 impl<'s> NeedBuild<'s> {
@@ -149,6 +155,7 @@ impl<'s> NeedBuild<'s> {
             single_task: false,
             block_runs: false,
             without_blocks: false,
+            row_window: false,
         }
     }
 
@@ -247,6 +254,15 @@ impl<'s> NeedBuild<'s> {
         self.without_blocks = true;
     }
 
+    /// The parameter may narrow, at a plan, the query that gives the blocks of the node to a
+    /// window of its rows (`NeedPlan::narrow_rows`): the node keeps the ranks of the archetypes
+    /// of that query in a vector of its own, written only when the query sums its archetypes
+    /// again. Refused, once every parameter is built, to a system whose blocks no query gives
+    /// (`ecs.declaration_refused`). A system whose parameters do not ask pays nothing.
+    pub fn want_row_window(&mut self) {
+        self.row_window = true;
+    }
+
     /// What the one that assembles the graph lends every building of its systems
     /// (`SystemSetup::with_host`): a parameter that knows it converts it, the others leave it.
     /// `None` without a host.
@@ -288,6 +304,15 @@ pub struct NeedPlan<'s> {
     /// The version the run reads the changes after, when a parameter gave one; the oldest of
     /// those given.
     pub(crate) reads_since: Option<WorldVersion>,
+    /// The vector of the node the query that gives the blocks fills with the ranks of its
+    /// archetypes, for a node a parameter of which may narrow it (`NeedBuild::want_row_window`);
+    /// `None` otherwise.
+    pub(crate) row_spans: Option<&'s mut Vec<RowSpan>>,
+    /// The window of rows a parameter asked at this plan (`narrow_rows`): its first rank and its
+    /// count of rows.
+    pub(crate) window: Option<(u64, u32)>,
+    /// The stable name of the system, for the refusal of a window it did not declare.
+    pub(crate) system: &'static str,
 }
 
 impl<'s> NeedPlan<'s> {
@@ -305,7 +330,22 @@ impl<'s> NeedPlan<'s> {
             query_blocks: None,
             block_runs,
             reads_since: None,
+            row_spans: None,
+            window: None,
+            system: "",
         }
+    }
+
+    /// The plan of a run of the system `system`, whose first query fills `row_spans`, the vector
+    /// of the node a parameter that may narrow it asked (`NeedBuild::want_row_window`).
+    pub(crate) fn with_row_spans(
+        mut self,
+        system: &'static str,
+        row_spans: Option<&'s mut Vec<RowSpan>>,
+    ) -> Self {
+        self.system = system;
+        self.row_spans = row_spans;
+        self
     }
 }
 
@@ -344,7 +384,45 @@ impl NeedPlan<'_> {
     pub fn read_changes_since(&mut self, since: WorldVersion) {
         self.reads_since = Some(self.reads_since.map_or(since, |given| given.min(since)));
     }
+
+    /// Narrows the query that gives the blocks of the node (its first query) to `len` of its rows
+    /// from the rank `start` in its order — archetypes in their order of creation, then their
+    /// groups by key, then their rows, the same for any size of block — for this run: `start` is
+    /// taken modulo the rows of the query, and the window runs on past its last row to its first,
+    /// one lap at most. The node finds the window after the plans of all its parameters: it plans
+    /// the blocks the window touches and no other, and each task walks its range of them, the
+    /// rows of the first and of the last block cut; no row out of the window is visited. A window
+    /// of at least every row walks the query whole, in its order; one of no row plans no block.
+    /// Other queries of the system, reads by handle and `NeedPlan::blocks` are not narrowed.
+    ///
+    /// # Errors
+    ///
+    /// `ecs.declaration_refused` when no parameter of the system asked it at its building
+    /// (`NeedBuild::want_row_window`), or when a window was already asked at this plan.
+    pub fn narrow_rows(&mut self, start: u64, len: u32) -> Result<(), EcsError> {
+        if self.row_spans.is_none() {
+            return Err(EcsError::DeclarationRefused {
+                ty: self.system,
+                reason: WINDOW_UNDECLARED,
+            });
+        }
+        if self.window.is_some() {
+            return Err(EcsError::DeclarationRefused {
+                ty: self.system,
+                reason: WINDOW_TWICE,
+            });
+        }
+        self.window = Some((start, len));
+        Ok(())
+    }
 }
+
+/// Why a window of rows is refused to a system none of whose parameters asked it.
+const WINDOW_UNDECLARED: &str = "a window of rows is asked by a parameter that said so at its building: call `NeedBuild::want_row_window` there";
+
+/// Why a second window of rows is refused at one plan.
+const WINDOW_TWICE: &str =
+    "one window of rows per plan: a second would narrow the query the first narrowed";
 
 /// What a task of a system gives its parameters: the share of its node, the version of its
 /// run and of the last run, its range of blocks, and the deferred writer of its block for a
@@ -358,6 +436,9 @@ pub struct RunCtx<'c, 'b> {
     /// The cursor of the row of the block the task is at, in a node cut into blocks that
     /// changes the structure: given to the query that gives the blocks, at its opening.
     pub(crate) rows: Option<&'c Cell<u32>>,
+    /// The window of rows of the run (`NeedPlan::narrow_rows`): given to the query that gives
+    /// the blocks, at its opening, whose blocks are then those of the window.
+    pub(crate) cut: Option<RowCut>,
 }
 
 impl<'c, 'b> RunCtx<'c, 'b> {
@@ -377,7 +458,8 @@ impl<'c, 'b> RunCtx<'c, 'b> {
         self.since
     }
 
-    /// The blocks of the task, in the order of the first query.
+    /// The blocks of the task, in the order of the first query; for a run narrowed to a window
+    /// of rows (`NeedPlan::narrow_rows`), the blocks of the window, 0 its first block.
     pub fn blocks(&self) -> Range<u32> {
         self.blocks.clone()
     }
@@ -446,12 +528,15 @@ where
 
     fn plan(state: &mut Self::State, plan: &mut NeedPlan<'_>) -> Result<(), EcsError> {
         // Only the query that gives the blocks fills the rows per block a parameter asked.
-        let runs = if state.drives {
-            plan.block_runs.as_deref_mut()
+        let (runs, spans) = if state.drives {
+            (
+                plan.block_runs.as_deref_mut(),
+                plan.row_spans.as_deref_mut(),
+            )
         } else {
-            None
+            (None, None)
         };
-        let work = state.state.plan_filling(&plan.share.cells, runs)?;
+        let work = state.state.plan_filling(&plan.share.cells, runs, spans)?;
         state.blocks = work.blocks;
         if state.drives {
             plan.work = Some(work);
@@ -479,11 +564,15 @@ where
                 blocks,
             },
         )?;
-        // Only the query that gives the blocks says the rows of its block.
-        if state.drives
-            && let Some(rows) = ctx.rows
-        {
-            query.say_rows_in(rows);
+        // Only the query that gives the blocks says the rows of its block, and is narrowed to
+        // the window of its node.
+        if state.drives {
+            if let Some(rows) = ctx.rows {
+                query.say_rows_in(rows);
+            }
+            if let Some(cut) = ctx.cut {
+                query.cut_rows(cut);
+            }
         }
         Ok(query)
     }

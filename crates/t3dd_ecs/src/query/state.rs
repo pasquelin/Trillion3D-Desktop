@@ -13,6 +13,7 @@ use crate::identity::Predicted;
 use crate::query::access::{AccessMode, RowAccess};
 use crate::query::fetch::DataKey;
 use crate::query::filter::{Enabled, FilterTerms, RowFilter, TermKind};
+use crate::query::window::RowSpan;
 use crate::registry::archetype::Archetype;
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::FrozenTypes;
@@ -468,12 +469,12 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
     /// (archetypes in their order of creation, then their chunks), and the rows they hold. The
     /// scheduler cuts this range of chunks, and gives each task its own (`QueryRun::blocks`).
     pub fn plan(&mut self, share: &StorageShare) -> Result<WorkPlan, EcsError> {
-        self.plan_filling(&share.cells, None)
+        self.plan_filling(&share.cells, None, None)
     }
 
     /// The plan of the query on `world`, as `plan`: for an exclusive node, a tool or a test.
     pub fn plan_world(&mut self, world: &World) -> Result<WorkPlan, EcsError> {
-        self.plan_filling(&world.cells, None)
+        self.plan_filling(&world.cells, None, None)
     }
 
     /// The plan on the world of `cells`; `runs`, when given, holds after it the blocks of each
@@ -481,11 +482,15 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
     /// (`NeedPlan::block_runs`): written only when the sums are made again (`ends` with them),
     /// left as it is when the sums of the last plan are given again, so that a query planned
     /// again over the same archetypes and layouts writes nothing. Its room grows only when the
-    /// query matches more archetypes.
+    /// query matches more archetypes. `spans`, when given, holds after it each archetype matched
+    /// with the ranks past its last block and past its last row in the order of the query
+    /// (`RowSpan`), written and kept the same way: what the window of rows of a node is found in
+    /// (`query::window::narrow_rows`).
     pub(crate) fn plan_filling(
         &mut self,
         cells: &WorldCells,
         runs: Option<&mut Vec<BlockRun>>,
+        spans: Option<&mut Vec<RowSpan>>,
     ) -> Result<WorkPlan, EcsError> {
         // Taken first: a plan that fails leaves nothing kept.
         let kept = self.planned.take();
@@ -508,6 +513,10 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
         if let Some(runs) = runs.as_deref_mut() {
             runs.clear();
         }
+        let mut spans = spans;
+        if let Some(spans) = spans.as_deref_mut() {
+            spans.clear();
+        }
         for matched in &self.matched {
             let start = blocks;
             blocks = blocks.saturating_add(layouts.used_chunks(matched.archetype)?);
@@ -517,6 +526,13 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
                 runs.push(BlockRun {
                     blocks: start..blocks,
                     rows_per_block: matched.rows_per_chunk,
+                });
+            }
+            if let Some(spans) = spans.as_deref_mut() {
+                spans.push(RowSpan {
+                    archetype: matched.archetype,
+                    blocks_end: blocks,
+                    rows_end: rows,
                 });
             }
         }
@@ -783,7 +799,7 @@ mod tests {
         world.create_now(&mut crate::ReflectedValues(&[(first, &Gauge0(1))]))?;
         let mut state = QueryState::<&Gauge0>::new(&types)?;
         let mut runs = Vec::new();
-        let plan = state.plan_filling(&world.cells, Some(&mut runs))?;
+        let plan = state.plan_filling(&world.cells, Some(&mut runs), None)?;
         assert_eq!(runs.len(), 1);
         assert_eq!(
             runs.first().map(|run| run.blocks.clone()),
@@ -795,14 +811,14 @@ mod tests {
             rows_per_block: 3,
         }];
         runs.clone_from(&planted);
-        state.plan_filling(&world.cells, Some(&mut runs))?;
+        state.plan_filling(&world.cells, Some(&mut runs), None)?;
         assert_eq!(runs, planted);
         // A row in a second archetype: the sums made again, the runs with them.
         world.create_now(&mut crate::ReflectedValues(&[
             (first, &Gauge0(2)),
             (second, &Gauge1(0)),
         ]))?;
-        let plan = state.plan_filling(&world.cells, Some(&mut runs))?;
+        let plan = state.plan_filling(&world.cells, Some(&mut runs), None)?;
         assert_eq!(runs.len(), 2);
         assert_eq!(runs.last().map(|run| run.blocks.end), Some(plan.blocks));
         assert!(runs.iter().all(|run| run.rows_per_block.is_power_of_two()));

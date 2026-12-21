@@ -28,7 +28,7 @@ use crate::deferred::AuthorityCheck;
 use crate::deferred::{SystemId, WriterId};
 use crate::entity::world::{StorageBinding, StorageShare, World, WorldId};
 use crate::event::EventKey;
-use crate::query::AccessMode;
+use crate::query::{AccessMode, RowCut, RowSpan, narrow_rows};
 use crate::registry::ComponentKey;
 use crate::registry::decl::ComponentDecl;
 use crate::registry::error::{EcsError, codes};
@@ -217,6 +217,16 @@ struct NodeState<S> {
     /// (`NeedPlan::read_changes_since`); `None` at each plan before its parameters. `seen`
     /// never takes it.
     reads_since: Option<WorldVersion>,
+    /// The ranks of the archetypes of the query that gives the blocks, in its order: held only
+    /// by a node a parameter of which may narrow that query to a window of rows
+    /// (`NeedBuild::want_row_window`), filled by its plan, written only when it sums its
+    /// archetypes again.
+    row_spans: Option<Vec<RowSpan>>,
+    /// How the window of rows the last plan found cuts the blocks of the query, when a
+    /// parameter asked one (`NeedPlan::narrow_rows`) and it keeps less than every row; `None`
+    /// at each plan before its parameters. The blocks the scheduler cuts are then those of the
+    /// window.
+    window: Option<RowCut>,
 }
 
 /// What a plan that runs a node sets: what a failure takes back.
@@ -367,6 +377,7 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
         state.began = false;
         state.empty_run = false;
         state.reads_since = None;
+        state.window = None;
         // The step of the last plan was abandoned: the state before it comes back. One plain
         // read when no step was.
         if self.rewind.abandoned(state.seen.last) {
@@ -375,7 +386,8 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
         // What is kept is that of this plan, or nothing: a plan refused or not due never takes
         // back a run before it, which succeeded.
         state.before = None;
-        let mut plan = NeedPlan::new(share, version, state.block_runs.as_mut());
+        let mut plan = NeedPlan::new(share, version, state.block_runs.as_mut())
+            .with_row_spans(B::decl().name, state.row_spans.as_mut());
         // The gate first, before any version is read: a family off its cadence, or of a quota
         // of zero, costs this one read.
         if !B::gate(&state.states, &plan) {
@@ -409,6 +421,30 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
         state.reads_since = plan.reads_since;
         // A system without a query is one block.
         let mut work = plan.work.unwrap_or(ONE_BLOCK);
+        // The window of rows a parameter asked, after the plans of all of them: the blocks it
+        // touches only. A search in the archetypes of the query and in the groups of two of them.
+        if let Some((start, len)) = plan.window {
+            let spans = plan.row_spans.as_deref().map_or(&[][..], Vec::as_slice);
+            let narrowed = share
+                .cells
+                .stores
+                .read_layouts()
+                .and_then(|layouts| narrow_rows(spans, &layouts, start, len));
+            match narrowed {
+                Ok(Some(window)) => {
+                    work = WorkPlan {
+                        blocks: window.blocks,
+                        rows: Some(window.rows),
+                    };
+                    state.window = Some(window.cut);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    state.failure = Some(error);
+                    return unbound;
+                }
+            }
+        }
         state.walk = work.blocks;
         if work.blocks == 0 && self.without_blocks {
             // One block for the scheduler, none for the task: the parameter that asked says
@@ -500,6 +536,7 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
                         },
                         writer: Cell::new(Some(deferred)),
                         rows: self.cut.then_some(rows),
+                        cut: state.window,
                     };
                     B::run(&state.states, &ctx)
                 },
@@ -512,6 +549,7 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
                 blocks: walked,
                 writer: Cell::new(None),
                 rows: None,
+                cut: state.window,
             };
             B::run(&state.states, &ctx)
         };
@@ -573,6 +611,10 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
 /// (`NeedBuild::call_without_blocks`), with what to do instead.
 const WITHOUT_BLOCKS_REFUSED: &str = "a system that changes the structure is not called without blocks: write the structure in another system";
 
+/// Why a system whose blocks no query gives is refused a window of rows
+/// (`NeedBuild::want_row_window`), with what to do instead.
+const WINDOW_WITHOUT_QUERY: &str = "a window of rows narrows the first query of a system, and this system has no query: give it the query the window narrows";
+
 /// Builds the system of body `B` for `setup`: what `#[system]` writes as its `build`.
 ///
 /// # Errors
@@ -597,6 +639,7 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
         driven,
         block_runs,
         without_blocks,
+        row_window,
         ..
     } = need;
     accesses.check(decl.name, setup.types)?;
@@ -606,6 +649,14 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
         return Err(EcsError::DeclarationRefused {
             ty: decl.name,
             reason: WITHOUT_BLOCKS_REFUSED,
+        });
+    }
+    // A window of rows narrows the query that gives the blocks: a system without one has
+    // nothing to narrow.
+    if row_window && !driven {
+        return Err(EcsError::DeclarationRefused {
+            ty: decl.name,
+            reason: WINDOW_WITHOUT_QUERY,
         });
     }
     // What it touches is set before its classes are checked: they read it.
@@ -687,6 +738,8 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
             block_runs: block_runs.then(Vec::new),
             empty_run: false,
             reads_since: None,
+            row_spans: row_window.then(Vec::new),
+            window: None,
         }),
     };
     Ok(BuiltSystem {
