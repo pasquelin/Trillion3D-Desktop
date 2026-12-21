@@ -1289,7 +1289,10 @@ impl FrameRing {
     fn join_at(&mut self, at: usize) -> Option<FrameSlot> {
         let mut newer = self.waiting.remove(at + 1)?.slot;
         let older = self.waiting.get_mut(at)?;
-        debug_assert!(older.slot.end <= newer.first, "the slots wait in step order");
+        debug_assert!(
+            older.slot.end <= newer.first,
+            "the slots wait in step order"
+        );
         older.slot.join(&mut newer, &mut self.room);
         // The join left in the room the vectors it replaced.
         self.room.moved();

@@ -1419,8 +1419,7 @@ mod tests {
     /// A ring of two views, the first before the second.
     fn two_views() -> FrameRing {
         let order = RingOrder::new(2, 0);
-        FrameRing::new(TrackId::MAIN, 4, 4, order)
-            .unwrap_or_else(|error| panic!("a ring: {error}"))
+        FrameRing::new(TrackId::MAIN, 4, 4, order).unwrap_or_else(|error| panic!("a ring: {error}"))
     }
 
     /// A step of one record published from `first` and read by the first view, lent to the key
