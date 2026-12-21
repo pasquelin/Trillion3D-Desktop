@@ -7,6 +7,8 @@ use core::cell::Cell;
 use t3dd_base::{ErrorCode, NameKey};
 use t3dd_gpu::{BindIndex, BufferId, BufferRange, BufferRef, PassRecorder, PipelineId, TextureId};
 
+use crate::compile::form::FormUse;
+use crate::current::{CurrentSlots, CurrentTexture, CurrentTextures};
 use crate::declare::{BufferRead, ContributionId, ImageBlockId, UseToken};
 use crate::error::{RenderGraphError, refused};
 
@@ -75,6 +77,14 @@ pub trait PassRecord: Send + Sync + 'static {
     fn stamp(&self, image: &ImageFacts) -> Stamp {
         let _ = image;
         Stamp::ALWAYS
+    }
+
+    /// Whether an optional pass has something to do at this image: not due, it is skipped with
+    /// its group. Asked by the plan of each image, of an optional pass only: a few words read,
+    /// never a wait. Not written by its author: always due.
+    fn due(&self, image: &ImageFacts, current: &CurrentTextures<'_>) -> bool {
+        let _ = (image, current);
+        true
     }
 
     /// Records the commands of one unit: `items`, a range of the items of a pass cut into units,
@@ -183,6 +193,10 @@ pub struct PassContext<'r> {
     /// Whether each use of the pass, at its rank, names an import whose producer is gone at this
     /// image: read through the neutral object of its kind (§3.6).
     pub(crate) lost_uses: &'r [core::sync::atomic::AtomicBool],
+    /// The uses of the pass, by their rank: the import each names.
+    pub(crate) uses: &'r [FormUse],
+    /// The current textures of the form, as the plan of this image read them.
+    pub(crate) current: &'r CurrentSlots,
 }
 
 impl core::fmt::Debug for PassContext<'_> {
@@ -286,6 +300,15 @@ impl<'r> PassContext<'r> {
                 None
             }
         }
+    }
+
+    /// The current texture `token` names in this pass, its size and its format: the one reading
+    /// of its cell for this image, whatever its owner published since. `None` for a token of
+    /// another pass, counted, and for a use of a resource that is no current import.
+    pub fn current(&self, token: UseToken) -> Option<CurrentTexture> {
+        self.resolve(token)?;
+        let used = self.uses.get(usize::from(token.rank()))?;
+        self.current.texture(used.resource)
     }
 
     /// The buffer of the card `token` names in this pass, for a copy; `None` for a token of

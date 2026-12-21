@@ -18,6 +18,7 @@ pub(crate) mod commands;
 pub mod compile;
 pub mod compile_work;
 mod content;
+pub mod current;
 pub mod declare;
 pub mod error;
 pub mod graphs;
@@ -46,6 +47,7 @@ pub use compile::{
     OrderMode, PassSummary, ResourceShape, compile,
 };
 pub use compile_work::{CompileEnd, CompilePoster, CompileWork};
+pub use current::{CurrentTexture, CurrentTextures, FirstEntry, TextureCell};
 pub use declare::{
     BufferRead, BufferReadWrite, BufferWrite, ContributionId, CopyDest, CopySource, DeclaredBuffer,
     DeclaredBufferDesc, DeclaredHistory, DeclaredResource, DeclaredTexture, DeclaredTextureDesc,
@@ -59,8 +61,13 @@ pub use graphs::{
 };
 pub use image::{ImageCounts, ImagePlan, PassDecision, PlanSwitches, SkipReason};
 pub use module::{MODULE, MODULE_NAME, RenderGraphModule, RenderGraphState};
-pub use nodes::{BlockSlot, OutputCounts, OutputImage, OutputImageParts, PassFault, image_graph};
-pub use output::{OutputDesc, OutputExtent, OutputHooks, capacity_for, fits, rendered_extent};
+pub use nodes::{
+    BlockSlot, ContentSlot, OutputCounts, OutputImage, OutputImageParts, PassFault, image_graph,
+};
+pub use output::{
+    ImageEnd, ImageLoss, OutputDesc, OutputExtent, OutputHooks, OutputOutcome, capacity_for, fits,
+    rendered_extent,
+};
 pub use policy::{ArenaScope, MeasuredPolicy, PolicyChoice};
 pub use record::{
     ImageBlockAddress, ImageFacts, NeutralObjects, PassContext, PassRecord, RecordFault, Stamp,
@@ -137,6 +144,12 @@ pub mod codes {
         /// A range of levels or layers named on an import, whose levels the graph does not hold:
         /// an import is used whole.
         pub RANGE_ON_IMPORT = "render_graph.range_on_import";
+        /// A current import used by a shader or as a depth target: the texture its owner changes
+        /// at any image has no view; copy it, or draw into it as a colour target.
+        pub CURRENT_IMPORT_USE = "render_graph.current_import_use";
+        /// A new form lost its images while it was tried: it is not tried again before a
+        /// contribution is deposited or its shape changes.
+        pub FORM_REJECTED = "render_graph.form_rejected";
         /// The device of the output ends: its gate is closed.
         pub DEVICE_ENDED = "render_graph.device_ended";
         /// A pass declares more buffers and textures than the whole place of a list of the device

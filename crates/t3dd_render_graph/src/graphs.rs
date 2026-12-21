@@ -11,13 +11,18 @@
 //!   (`RenderGraphs::compile_ended`, at node S3), the module makes the objects of the card the
 //!   form asks, binds it, and makes the graph of its image, which the owner of the output takes
 //!   (`take_ready_graph`) to deposit or replace it in its stage; the images go on with the form in
-//!   place meanwhile. The objects of the form replaced are given back once the owner took the new
-//!   graph. A compilation that fails or is interrupted leaves the form in place and is not tried
-//!   again until something changes (D16).
+//!   place meanwhile. A compilation that fails or is interrupted leaves the form in place and is
+//!   not tried again until something changes (D16).
+//! - **The forms held** (R5.6): an exchange waits for the image out, so the old graph still draws
+//!   after its owner took the new one. The owner says what became of the graph it deposited
+//!   (`graph_in_force`, `graph_refused`), then that an image of it left (`form_proved`): the form
+//!   before is let go only then. A new form that loses its images gives way to the one proved
+//!   before it (`graph_before`), and is not tried again of itself.
 //! - **The arena of the transients** is one per device (`render_graph.arena.scope = device`),
 //!   sized at the largest form in place on it; one that must grow is made anew, its generation
 //!   raised, and every output of the device is bound again: their kept tapes do not survive it.
-//!   The heaps replaced are given back once every output of the device took its new graph. With
+//!   The heaps replaced are given back once no form held is bound on them. An arena belongs to the
+//!   gate of its device, never to its number: a device opened again finds a new one (R5.9). With
 //!   `render_graph.arena.scope = image`, each output has a set of heaps per region of the upload
 //!   ring of its device, and each transient an object in each: an image takes the one of the
 //!   region the device gave it, which no image before on it still uses, so that no image waits
@@ -28,7 +33,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use t3dd_alloc::MemoryAccount;
-use t3dd_base::{ErrorCode, ModuleName, MonotonicClock, NameKey};
+use t3dd_base::{ErrorCode, ModuleName, MonotonicClock, NameKey, NanoDuration};
 use t3dd_collections::BoundedQueue;
 use t3dd_gpu::{
     AccessMask, BindIndex, BufferDesc, BufferUsage, DeviceObject, GpuDevice, HeapDesc, HeapId,
@@ -50,9 +55,15 @@ use crate::error::{RenderGraphError, refused};
 use crate::image::PlanSwitches;
 use crate::loading::ShapeLedger;
 use crate::nodes::{OutputImage, OutputImageParts, PassFault, image_graph};
-use crate::output::{OutputDesc, OutputExtent, OutputHooks, capacity_for, fits, rendered_extent};
+use crate::output::{
+    OutputDesc, OutputExtent, OutputHooks, OutputOutcome, capacity_for, fits, rendered_extent,
+};
 use crate::policy::{ArenaScope, MeasuredPolicy};
 use crate::record::NeutralObjects;
+
+/// Fixed (format): the capacity of a form no resource of which follows the extent of its output:
+/// every extent fits it, and none compiles it again (R5.7).
+const UNBOUNDED: [u32; t3dd_gpu::EXTENT_AXES] = [u32::MAX; t3dd_gpu::EXTENT_AXES];
 
 /// Fixed (format): the side of the neutral texture of a device, the one texel a refused token
 /// or a lost import of a texture reads.
@@ -165,8 +176,13 @@ pub struct GraphSettings {
     /// `render_graph.neutral.buffer_bytes`: the bytes of the neutral buffer of a device, made
     /// with its first form.
     pub neutral_buffer_bytes: u64,
-    /// `render_graph.stats.history_images`: the images whose times each form keeps.
+    /// `render_graph.stats.history_images`: the fewest images whose times each form keeps.
     pub timing_images: u32,
+    /// `render_graph.stats.history_ms`, in nanoseconds: how long the times each form keeps
+    /// cover at the period of the fastest output (R5.8).
+    pub history_ns: u64,
+    /// `render_graph.trial.lost_images`: the images a form loses in a row before it is given up.
+    pub trial_lost_images: u32,
     /// `render_graph.compile.retry_after_ms`, in nanoseconds: how long a compilation the reserve
     /// of the jobs refused, or the cases of a life that ended held, waits before it is posted
     /// again.
@@ -206,6 +222,39 @@ pub struct OutputFacts {
     pub last_compile_ns: u64,
     /// The last pass at fault noted at a point of service since it opened, and why.
     pub last_fault: Option<PassFault>,
+    /// Where its forms stand.
+    pub trial: TrialState,
+    /// The images its form in force lost in a row, for a cause that counts against it.
+    pub lost_images: u32,
+    /// The forms it holds.
+    pub forms_held: u32,
+    /// The forms rejected since it opened.
+    pub forms_rejected: u64,
+}
+
+/// Where the forms of an output stand (R5.6), as `render_graph.status` says it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum TrialState {
+    /// No form made.
+    None,
+    /// A graph made waits: for its owner to take it, or, deposited, for its exchange.
+    Waiting,
+    /// The form in force has not drawn an image that left yet.
+    OnTrial,
+    /// The form in force drew an image that left.
+    Proved,
+}
+
+impl TrialState {
+    /// Its name, for the commands.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Waiting => "waiting",
+            Self::OnTrial => "on_trial",
+            Self::Proved => "proved",
+        }
+    }
 }
 
 /// Where the compilation of an output stands.
@@ -323,6 +372,15 @@ pub enum Said {
         /// The rank of the use in its pass.
         rank: u32,
     },
+    /// A new form given up after the images it lost (`render_graph.form_rejected`).
+    Rejected {
+        /// The output.
+        output: RenderOutputId,
+        /// The images it lost in a row.
+        lost: u32,
+        /// Whether a form proved before it draws again.
+        form_before: bool,
+    },
     /// An optional pass switched (`render_graph.pass_state_changed`).
     Switched {
         /// The output.
@@ -347,6 +405,7 @@ enum UnusedWatch {
 
 /// What an image of an output is made of besides its output and the settings of the module.
 struct FormParts {
+    number: u64,
     form: CompiledRenderGraph,
     bound: crate::bind::BoundForm,
     slot: t3dd_gpu::ImageTapesSlot,
@@ -417,6 +476,11 @@ struct DeviceArena {
 }
 
 impl DeviceArena {
+    /// Whether it is the arena of the device of the output of `desc`: the one of its gate.
+    fn serves(&self, desc: &OutputDesc) -> bool {
+        self.access.same_gate(&desc.access)
+    }
+
     /// Puts `heaps` in place of its heaps, kept until the outputs of the device leave them:
     /// they bind again at their next service.
     fn replace_heaps(&mut self, heaps: Heaps) {
@@ -484,10 +548,101 @@ impl DeviceArena {
     }
 }
 
-/// The objects of the card a form made, given back when another replaces it.
+/// The objects of the card a form made, given back once no form held names them.
 #[derive(Debug, Default)]
 pub(crate) struct Made {
     objects: Vec<DeviceObject>,
+}
+
+/// A form an output holds: its image, its objects, and the heaps they are placed in. An image
+/// made again of the same form — its code taken, its ring resized, the form drawn again after a
+/// rejection — shares the objects and the heaps of the one before: they go with the last of them.
+struct HeldForm {
+    /// Its number, that `ImageEnd` says.
+    number: u64,
+    image: Arc<OutputImage>,
+    made: Arc<Made>,
+    /// Its own heaps, one set per region of the upload ring, when its arena is one per image in
+    /// flight (`render_graph.arena.scope = image`); none otherwise.
+    heaps: Arc<Vec<Heaps>>,
+    /// The words of the shape it was compiled for.
+    words: [u64; SHAPE_WORDS],
+    capacity: [u32; t3dd_gpu::EXTENT_AXES],
+    /// The scope of the arena of its transients.
+    scope: ArenaScope,
+    /// The generation of the arena of its device it was bound on.
+    generation: u64,
+    /// Whether it is the form proved, drawn again after the rejection of another.
+    restored: bool,
+    /// What was said of its images.
+    watched: Watched,
+    /// The watch of the uses never bound of each of its passes, by position.
+    unused: Vec<UnusedWatch>,
+}
+
+impl HeldForm {
+    /// Whether it has transients placed in the arena of its device.
+    fn on_device_arena(&self) -> bool {
+        self.scope == ArenaScope::Device && self.image.form().arena_bytes() > 0
+    }
+}
+
+/// The forms an output holds (R5.6), four at most: at rest, the one proved alone.
+#[derive(Default)]
+struct Forms {
+    /// The last form that drew an image that left; in force unless another is tried.
+    proved: Option<HeldForm>,
+    /// The form in force that has not proved itself.
+    trial: Option<HeldForm>,
+    /// The form whose graph the owner took, its exchange not said yet.
+    deposited: Option<HeldForm>,
+    /// The newest form, whose graph waits for the owner to take it.
+    ready: Option<(HeldForm, BoundGraph)>,
+}
+
+impl Forms {
+    /// The forms held, the oldest first.
+    fn iter(&self) -> impl Iterator<Item = &HeldForm> {
+        self.proved
+            .iter()
+            .chain(&self.trial)
+            .chain(&self.deposited)
+            .chain(self.ready.as_ref().map(|(held, _)| held))
+    }
+
+    /// The forms held, the oldest first, to change.
+    fn iter_mut(&mut self) -> impl Iterator<Item = &mut HeldForm> {
+        self.proved
+            .iter_mut()
+            .chain(&mut self.trial)
+            .chain(&mut self.deposited)
+            .chain(self.ready.as_mut().map(|(held, _)| held))
+    }
+
+    /// The newest form, the one a demand is compared with.
+    fn latest(&self) -> Option<&HeldForm> {
+        self.ready
+            .as_ref()
+            .map(|(held, _)| held)
+            .or(self.deposited.as_ref())
+            .or(self.trial.as_ref())
+            .or(self.proved.as_ref())
+    }
+
+    /// Where they stand.
+    fn state(&self) -> TrialState {
+        if self.deposited.is_some() {
+            TrialState::Waiting
+        } else if self.trial.is_some() {
+            TrialState::OnTrial
+        } else if self.proved.is_some() {
+            TrialState::Proved
+        } else if self.ready.is_some() {
+            TrialState::Waiting
+        } else {
+            TrialState::None
+        }
+    }
 }
 
 /// One output.
@@ -501,16 +656,17 @@ struct Output {
     /// The content word of its contributions (`content_word`), computed at each deposit: the same
     /// declarations deposited again give the same word, and compile nothing.
     content: u64,
-    /// The content word of the contributions the form in place was compiled from: a deposit takes
-    /// its code into it only when its content is this one.
-    image_content: u64,
+    /// Whether a resource of its contributions follows its extent, read with their content:
+    /// without one, no extent compiles a form again (R5.7).
+    follows_extent: bool,
     /// The words of the shape last tried — made, refused or interrupted —: not posted again until
     /// they change, or, refused or interrupted, until a contribution is deposited. The words
     /// themselves, compared exactly: no hash computed at a point of service where nothing
     /// changed.
     tried: Option<Tried>,
-    /// The words of the shape of the form in place.
-    form_words: Option<[u64; SHAPE_WORDS]>,
+    /// The words of the forms rejected since the last contribution deposited: not posted again
+    /// of themselves, whatever was tried since.
+    rejected: Vec<[u64; SHAPE_WORDS]>,
     /// The generation of the arena of its device the form in place was last bound again for,
     /// made or refused: a refusal is not tried again until the arena changes again.
     rebound: u64,
@@ -527,25 +683,22 @@ struct Output {
     /// The code of the last refusal of a post of its compilation, until a post is taken: read by
     /// its status, a demand waiting or not.
     last_refused: Option<ErrorCode>,
-    capacity: [u32; t3dd_gpu::EXTENT_AXES],
-    image: Option<Arc<OutputImage>>,
-    made: Made,
-    /// The objects of the forms replaced, given back once the owner took the new graph.
-    retiring: Made,
-    /// Its own heaps, one set per region of the upload ring, when its arena is one per image in
-    /// flight (`render_graph.arena.scope = image`); none otherwise.
-    heaps: Vec<Heaps>,
-    /// The scope of the arena of the form in place.
-    scope: ArenaScope,
-    ready: Option<BoundGraph>,
+    /// The forms it holds.
+    forms: Forms,
+    /// How its last image ended, whatever form drew it.
+    outcome: OutputOutcome,
+    /// The period of its images, as its owner said it.
+    period: Option<NanoDuration>,
+    /// The size of the ring of the times its form was last made again for, made or refused: a
+    /// refusal is not tried again until the size changes.
+    ring_tried: Option<u32>,
     failed: Option<RenderGraphError>,
-    arena_generation: u64,
+    /// The forms rejected since it opened.
+    forms_rejected: u64,
     /// Since when its capacity is larger than a new form would take.
     oversized_since: Option<u64>,
-    /// What was said of the image in place.
-    watched: Watched,
-    /// The images replaced, each with what was said of it, while the graph of one may still run:
-    /// the owner takes the new graph later, and an image begun ends with the old one.
+    /// The images of the forms let go, each with what was said of it, while the graph of one may
+    /// still run: an image begun ends with the old one.
     leaving: Vec<(Arc<OutputImage>, Watched)>,
     /// The last pass at fault noted, kept from one form to the next.
     last_fault: Option<PassFault>,
@@ -556,8 +709,6 @@ struct Output {
     /// Whether a contribution was deposited since the last point of service: its code is taken
     /// even when its declarations are those of the form in place.
     code_deposited: bool,
-    /// The watch of the uses never bound of each pass of the form in place, by position.
-    unused: Vec<UnusedWatch>,
     /// The optional passes switched off, by name: applied again to each new form.
     switched_off: Vec<NameKey>,
 }
@@ -663,60 +814,115 @@ enum Refusal {
 /// a setting of shape changed —; `Normal` when only the capacity changes and the form in place
 /// holds the extent rendered: the memory given back, the image already right.
 fn demand_priority(output: &Output, demand: &Demand) -> JobPriority {
-    let Some(form) = output.form_words.filter(|_| output.image.is_some()) else {
+    let Some(form) = output.forms.latest() else {
         return JobPriority::Interactive;
     };
     let only_capacity = form
+        .words
         .iter()
         .zip(&demand.words)
         .enumerate()
         .all(|(at, (was, is))| at == CAPACITY_WORD || was == is);
-    if only_capacity && fits(demand.rendered, output.capacity) {
+    if only_capacity && fits(demand.rendered, form.capacity) {
         JobPriority::Normal
     } else {
         JobPriority::Interactive
     }
 }
 
-/// Counts a refusal on the output at `slot` of `outputs`.
+/// Counts a refusal on the output at `slot` of `outputs`, and asks the service of its owner.
 fn output_refused(outputs: &mut [Option<Output>], slot: usize) {
     if let Some(output) = outputs.get_mut(slot).and_then(Option::as_mut) {
         output.refused += 1;
+        output.desc.owner.request();
     }
 }
 
-/// Whether `output` may still have an image on heaps `arena` replaced: its form in place bound on
-/// an older generation of them, or, whatever the scope of its new form, a graph not taken yet or
-/// the objects of the form it replaced not given back (the old graph still in its stage).
+/// Whether `output` may still have an image on heaps `arena` replaced: a form it holds, whose
+/// graph may run, is bound on an older generation of them.
 fn holds_old_heaps(output: &Output, arena: &DeviceArena) -> bool {
-    output.desc.access.group() == arena.group
-        && (output.holds_device_arena() && output.arena_generation != arena.generation
-            || output.in_passage())
+    arena.serves(&output.desc)
+        && output
+            .forms
+            .iter()
+            .any(|held| held.on_device_arena() && held.generation != arena.generation)
 }
 
 impl Output {
-    /// Whether it is between two forms: a graph made and not taken, or the objects of the form
-    /// replaced not given back.
-    fn in_passage(&self) -> bool {
-        self.ready.is_some() || !self.retiring.objects.is_empty()
+    /// The image of its newest form.
+    fn image(&self) -> Option<&Arc<OutputImage>> {
+        self.forms.latest().map(|held| &held.image)
     }
 
-    /// Puts `image` in place, said from zero; the one it replaces is watched until its graph is
-    /// gone ([`Self::watch`]).
-    fn replace_image(&mut self, image: Arc<OutputImage>) {
-        // An import still lost is the same loss in the new form: not said twice.
-        let from = Watched {
-            lost: self.watched.lost,
+    /// The capacity of its newest form; zero without one.
+    fn capacity(&self) -> [u32; t3dd_gpu::EXTENT_AXES] {
+        self.forms
+            .latest()
+            .map(|held| held.capacity)
+            .unwrap_or_default()
+    }
+
+    /// What was said of the images of a form made now: nothing, but an import still lost, the
+    /// same loss in the new form, not said twice.
+    fn watched_anew(&self) -> Watched {
+        Watched {
+            lost: self.forms.latest().is_some_and(|held| held.watched.lost),
             ..Watched::default()
-        };
-        let watched = core::mem::replace(&mut self.watched, from);
-        if let Some(old) = self.image.replace(image) {
-            self.leaving.push((old, watched));
+        }
+    }
+
+    /// Puts `held` and its graph `graph` before its owner, whose service it asks. A graph made
+    /// before and never taken never ran: its form is let go at once.
+    fn offer(&mut self, held: HeldForm, graph: BoundGraph) {
+        if let Some((never_taken, _)) = self.forms.ready.replace((held, graph)) {
+            self.let_go(never_taken);
+        }
+        self.desc.owner.request();
+    }
+
+    /// Lets the form `held` go: its image watched until its graph is gone ([`Self::watch`]), its
+    /// objects then its own heaps given back unless another form held shares them — the card
+    /// retires them once the images that use them ended.
+    fn let_go(&mut self, held: HeldForm) {
+        self.leaving.push((held.image, held.watched));
+        let made = Arc::into_inner(held.made);
+        let heaps = Arc::into_inner(held.heaps);
+        if made.is_none() && heaps.is_none() {
+            return;
+        }
+        if let Some(device) = self.desc.access.enter() {
+            if let Some(made) = made {
+                give_back_objects(&device, made);
+            }
+            for heaps in heaps.iter().flatten() {
+                give_back_heaps(&device, heaps);
+            }
+        }
+    }
+
+    /// Lets every form it holds go: at its closing.
+    fn let_all_go(&mut self) {
+        let forms = core::mem::take(&mut self.forms);
+        let ready = forms.ready.map(|(held, _)| held);
+        for held in [ready, forms.deposited, forms.trial, forms.proved]
+            .into_iter()
+            .flatten()
+        {
+            self.let_go(held);
+        }
+    }
+
+    /// Notes the form `held` given up by `error`: its words are not compiled again of themselves,
+    /// only for a contribution deposited or other words.
+    fn give_up(&mut self, held: &HeldForm, error: RenderGraphError) {
+        self.failed = Some(error);
+        if !self.rejected.contains(&held.words) {
+            self.rejected.push(held.words);
         }
     }
 
     /// Notes what its images did since the last point of service, named `id`: those of the forms
-    /// replaced first, each let go once nothing runs it any more, then those of the form in place.
+    /// let go first, each dropped once nothing runs it any more, then those of the forms held.
     fn watch(&mut self, id: RenderOutputId, said: &mut Vec<Said>) {
         let last_fault = &mut self.last_fault;
         self.leaving.retain_mut(|(image, watched)| {
@@ -725,23 +931,19 @@ impl Output {
             watch_image(image, watched, last_fault, id, said);
             runs
         });
-        if let Some(image) = &self.image {
-            watch_image(image, &mut self.watched, last_fault, id, said);
+        for held in self.forms.iter_mut() {
+            watch_image(&held.image, &mut held.watched, last_fault, id, said);
         }
     }
 
-    /// Whether its form in place has transients placed in the arena of its device.
+    /// Whether its newest form has transients placed in the arena of its device.
     fn holds_device_arena(&self) -> bool {
-        self.scope == ArenaScope::Device
-            && self
-                .image
-                .as_ref()
-                .is_some_and(|image| image.form().arena_bytes() > 0)
+        self.forms.latest().is_some_and(HeldForm::on_device_arena)
     }
 
-    /// Whether its form in place is the form of the words `words`.
+    /// Whether its newest form is the form of the words `words`.
     fn holds_form_for(&self, words: [u64; SHAPE_WORDS]) -> bool {
-        self.image.is_some() && self.form_words == Some(words)
+        self.forms.latest().is_some_and(|held| held.words == words)
     }
 }
 
@@ -772,6 +974,8 @@ pub struct RenderGraphs {
     wait_for_end: bool,
     /// The compilations made since the module last said them.
     said: Vec<Said>,
+    /// The number of the last form made, of any output: 0 names none.
+    last_form: u64,
     /// The instant of the point of service, on the clock of the engine.
     now_ns: u64,
     /// The participants of the machine, read at the opening: the most units of a long pass.
@@ -838,6 +1042,7 @@ impl RenderGraphs {
             due: Vec::new(),
             wait_for_end: false,
             said: Vec::new(),
+            last_form: 0,
             now_ns: 0,
             max_units: t3dd_base::processing_units_seen().unwrap_or(1),
             shapes: ShapeLedger::default(),
@@ -876,7 +1081,7 @@ impl RenderGraphs {
             device: output.desc.access.group(),
             contributions: t3dd_base::saturated_u32(output.sets.len()),
             extent: output.extent.read(),
-            capacity: output.capacity,
+            capacity: output.capacity(),
             compiled: output.compiled,
             refused: output.refused,
             compilations_posted: output.flights.posted,
@@ -887,6 +1092,10 @@ impl RenderGraphs {
             compilations_let_go: output.flights.let_go,
             last_compile_ns: output.flights.last_ns,
             last_fault: output.last_fault,
+            trial: output.forms.state(),
+            lost_images: output.outcome.lost_images(),
+            forms_held: t3dd_base::saturated_u32(output.forms.iter().count()),
+            forms_rejected: output.forms_rejected,
         })
     }
 
@@ -932,11 +1141,10 @@ impl RenderGraphs {
                 .outputs
                 .iter()
                 .flatten()
-                .filter(|output| output.desc.access.group() == arena.group)
+                .filter(|output| arena.serves(&output.desc))
                 .fold((0usize, 0u64), |(count, most), output| {
                     let bytes = output
-                        .image
-                        .as_ref()
+                        .image()
                         .filter(|_| output.holds_device_arena())
                         .map_or(0, |image| image.form().region_arena_bytes());
                     (count + 1, most.max(bytes))
@@ -998,16 +1206,25 @@ impl RenderGraphs {
 
     /// Gives back the arenas held past the largest form in place on their device: made anew at
     /// the next point of service at the size of their forms, their outputs bound again. The bytes
-    /// given back.
+    /// given back. A form proved that is only kept behind the one tried goes too: should the new
+    /// one fail, nothing draws in its place (R5.6).
     pub fn trim(&mut self) -> u64 {
         let mut given = 0u64;
+        for output in self.outputs.iter_mut().flatten() {
+            if output.forms.trial.is_some()
+                && let Some(proved) = output.forms.proved.take()
+            {
+                output.let_go(proved);
+                ask_service(&self.service);
+            }
+        }
         for arena in &mut self.arenas {
             let mut needed = [0u64; CLASSES];
             for output in self.outputs.iter().flatten() {
-                if output.desc.access.group() != arena.group || !output.holds_device_arena() {
+                if !arena.serves(&output.desc) || !output.holds_device_arena() {
                     continue;
                 }
-                if let Some(image) = &output.image {
+                if let Some(image) = output.image() {
                     for (need, &bytes) in needed.iter_mut().zip(image.form().arena.iter()) {
                         *need = (*need).max(bytes);
                     }
@@ -1035,8 +1252,9 @@ impl RenderGraphs {
         }
         self.settings = settings;
         for output in self.outputs.iter().flatten() {
-            if let Some(image) = &output.image {
-                image.set_switches(settings.switches);
+            output.outcome.set_bound(settings.trial_lost_images);
+            for held in output.forms.iter() {
+                held.image.set_switches(settings.switches);
             }
         }
         ask_service(&self.service);
@@ -1083,36 +1301,31 @@ impl RenderGraphs {
         }
         let output = Output {
             extent: OutputExtent::new(desc.extent),
-            capacity: [0; t3dd_gpu::EXTENT_AXES],
             desc,
             hooks,
             sets: Arc::default(),
             last_refused: None,
             content: crate::content::content_word(&[]),
-            image_content: crate::content::content_word(&[]),
+            follows_extent: false,
             tried: None,
-            form_words: None,
+            rejected: Vec::new(),
             rebound: 0,
             shape_key: None,
             in_flight: None,
             waiting: None,
             flights: FlightCounts::default(),
-            image: None,
-            made: Made::default(),
-            retiring: Made::default(),
-            heaps: Vec::new(),
-            scope: ArenaScope::Device,
-            ready: None,
+            forms: Forms::default(),
+            outcome: OutputOutcome::new(self.settings.trial_lost_images),
+            period: None,
+            ring_tried: None,
             failed: None,
-            arena_generation: 0,
+            forms_rejected: 0,
             oversized_since: None,
-            watched: Watched::default(),
             leaving: Vec::new(),
             last_fault: None,
             compiled: 0,
             refused: 0,
             code_deposited: false,
-            unused: Vec::new(),
             switched_off: Vec::new(),
         };
         let slot = match self.outputs.iter().position(Option::is_none) {
@@ -1146,13 +1359,13 @@ impl RenderGraphs {
     pub fn close_output(&mut self, id: RenderOutputId) -> Result<(), RenderGraphError> {
         self.output(id)?;
         let slot = usize::try_from(id.slot).map_err(|_| RenderGraphError::UnknownOutput)?;
-        if let Some(output) = self.outputs.get_mut(slot).and_then(Option::take) {
+        if let Some(mut output) = self.outputs.get_mut(slot).and_then(Option::take) {
             self.shapes.released(slot);
             if let Some(flight) = output.in_flight {
                 self.orphans.push((flight.ticket, false));
                 ask_service(&self.service);
             }
-            release_output(output);
+            output.let_all_go();
         }
         Ok(())
     }
@@ -1166,25 +1379,221 @@ impl RenderGraphs {
         Ok(self.output(id)?.extent.clone())
     }
 
+    /// How the last image of the output `id` ended, whatever form drew it: for its owner to read
+    /// as each image returns.
+    ///
+    /// # Errors
+    ///
+    /// `render_graph.unknown_output`.
+    pub fn outcome_handle(&self, id: RenderOutputId) -> Result<OutputOutcome, RenderGraphError> {
+        Ok(self.output(id)?.outcome.clone())
+    }
+
     /// The graph of the image of the output `id` made at the last point of service, for its
-    /// owner to deposit or replace in its stage: the objects of the form it replaces are given
-    /// back now, the card retiring them once the images that use them ended.
+    /// owner to deposit or replace in its stage. Its form is deposited: the one in force keeps its
+    /// objects, its graph drawing until the exchange the owner says (`graph_in_force`). One graph
+    /// is deposited at a time: `None` too while the answer to the one before is not said, the
+    /// newest form waiting here.
     pub fn take_ready_graph(&mut self, id: RenderOutputId) -> Option<BoundGraph> {
-        let output = self.output_mut(id).ok()?;
-        let graph = output.ready.take()?;
-        give_back(&output.desc, core::mem::take(&mut output.retiring));
+        let forms = &mut self.output_mut(id).ok()?.forms;
+        if forms.deposited.is_some() {
+            return None;
+        }
+        let (held, graph) = forms.ready.take()?;
+        forms.deposited = Some(held);
         Some(graph)
+    }
+
+    /// Says the graph deposited of the output `id` in force: its form is on trial until
+    /// `form_proved`; one in force that never proved itself is let go, the last one proved kept
+    /// behind. A graph of `graph_before` was proved already. Nothing without a graph deposited.
+    ///
+    /// # Errors
+    ///
+    /// `render_graph.unknown_output`.
+    pub fn graph_in_force(&mut self, id: RenderOutputId) -> Result<(), RenderGraphError> {
+        let output = self.output_mut(id)?;
+        let Some(mut deposited) = output.forms.deposited.take() else {
+            return Ok(());
+        };
+        let tried = output.forms.trial.take();
+        let replaced = if core::mem::take(&mut deposited.restored) {
+            output.forms.proved.replace(deposited)
+        } else {
+            output.forms.trial = Some(deposited);
+            None
+        };
+        for held in [tried, replaced].into_iter().flatten() {
+            output.let_go(held);
+        }
+        ask_service(&self.service);
+        Ok(())
+    }
+
+    /// Says the graph deposited of the output `id` refused for good by `code`: its form is let
+    /// go, the one in force stays, and its words are not compiled again of themselves. Nothing
+    /// without a graph deposited.
+    ///
+    /// # Errors
+    ///
+    /// `render_graph.unknown_output`.
+    pub fn graph_refused(
+        &mut self,
+        id: RenderOutputId,
+        code: ErrorCode,
+    ) -> Result<(), RenderGraphError> {
+        let output = self.output_mut(id)?;
+        let Some(deposited) = output.forms.deposited.take() else {
+            return Ok(());
+        };
+        let error = RenderGraphError::Refused { code };
+        output.give_up(&deposited, error);
+        output.refused += 1;
+        output.let_go(deposited);
+        self.said.push(Said::Refused { output: id, error });
+        self.drawn_again(id);
+        ask_service(&self.service);
+        Ok(())
+    }
+
+    /// Says an image of the form `form` of the output `id` left: the form is proved, and the one
+    /// proved before it let go. Nothing for a form no longer in force, or proved already.
+    ///
+    /// # Errors
+    ///
+    /// `render_graph.unknown_output`.
+    pub fn form_proved(&mut self, id: RenderOutputId, form: u64) -> Result<(), RenderGraphError> {
+        let output = self.output_mut(id)?;
+        let Some(proved) = output.forms.trial.take_if(|held| held.number == form) else {
+            return Ok(());
+        };
+        if let Some(before) = output.forms.proved.replace(proved) {
+            output.let_go(before);
+            ask_service(&self.service);
+        }
+        Ok(())
+    }
+
+    /// A new graph of the last form proved of the output `id`, for its owner to deposit in place
+    /// of the form `form` on trial, whose images are lost (`OutputOutcome::gives_up`): `form` is
+    /// rejected, said, held until the owner says the graph in force, and not compiled again of
+    /// itself. The form proved keeps its objects and its binding; its graph alone is made again,
+    /// its tapes recorded once. `None` without a form proved before it, the memory having taken it
+    /// back included: the output fails, for its owner to open again. `None` too, nothing rejected,
+    /// when `form` is not the form on trial.
+    ///
+    /// # Errors
+    ///
+    /// `render_graph.unknown_output`; what the card or the scheduler refused, by its code.
+    pub fn graph_before(
+        &mut self,
+        id: RenderOutputId,
+        form: u64,
+        compiler: &GraphCompiler,
+    ) -> Result<Option<BoundGraph>, RenderGraphError> {
+        let slot = usize::try_from(id.slot).map_err(|_| RenderGraphError::UnknownOutput)?;
+        let output = self.output_mut(id)?;
+        let Some(trial) = output.forms.trial.take_if(|held| held.number == form) else {
+            return Ok(None);
+        };
+        let lost = output.outcome.lost_images();
+        output.give_up(&trial, RenderGraphError::FormRejected { lost });
+        output.forms_rejected += 1;
+        // It draws until the exchange.
+        output.forms.trial = Some(trial);
+        let before = output.forms.proved.as_ref().map(|proved| {
+            // Its own heaps served the form rejected since: their bytes are taken over again.
+            let takes_over = proved.scope == ArenaScope::Image && !proved.heaps.is_empty();
+            (proved.image.form().clone(), takes_over)
+        });
+        self.said.push(Said::Rejected {
+            output: id,
+            lost,
+            form_before: before.is_some(),
+        });
+        ask_service(&self.service);
+        let Some((form, takes_over)) = before else {
+            return Ok(None);
+        };
+        let (mut held, graph) = self.image_again(
+            slot,
+            compiler,
+            |forms| forms.proved.as_ref(),
+            form,
+            takes_over,
+        )?;
+        held.restored = true;
+        let output = self.output_mut(id)?;
+        // The owner deposits one graph at a time; one it never answered for is replaced by this.
+        if let Some(unanswered) = output.forms.deposited.replace(held) {
+            output.let_go(unanswered);
+        }
+        self.drawn_again(id);
+        Ok(Some(graph))
+    }
+
+    /// Says to the depot of the window of loading that the newest form of the output `id` is one
+    /// that came into place before: its pipelines are asked again.
+    fn drawn_again(&mut self, id: RenderOutputId) {
+        let Some(slot) = usize::try_from(id.slot).ok() else {
+            return;
+        };
+        let Some(output) = self.outputs.get(slot).and_then(Option::as_ref) else {
+            return;
+        };
+        if let Some(image) = output.image() {
+            let group = output.desc.access.group();
+            self.shapes.placed(slot, group, image.form().pipelines());
+        }
+    }
+
+    /// Says the period of the images of the output `id`, at any time: the ring of the times of
+    /// every form covers `render_graph.stats.history_ms` at the period of the fastest output. A
+    /// ring of another size is made at the point of service this asks, nothing compiled. A period
+    /// of zero says nothing.
+    ///
+    /// # Errors
+    ///
+    /// `render_graph.unknown_output`.
+    pub fn set_period(
+        &mut self,
+        id: RenderOutputId,
+        period: NanoDuration,
+    ) -> Result<(), RenderGraphError> {
+        let output = self.output_mut(id)?;
+        let period = Some(period).filter(|period| period.0 > 0);
+        if output.period != period {
+            output.period = period;
+            ask_service(&self.service);
+        }
+        Ok(())
+    }
+
+    /// The images the ring of the times of each form holds (R5.8).
+    fn timing_images(&self) -> u32 {
+        let least = self.settings.timing_images;
+        self.outputs
+            .iter()
+            .flatten()
+            .filter_map(|output| output.period)
+            .min_by_key(|period| period.0)
+            .map_or(least, |fastest| {
+                let images = self.settings.history_ns.div_ceil(fastest.0);
+                t3dd_base::saturated_u32_of(images).max(least)
+            })
     }
 
     /// The image state of the output `id`: its form, its counts.
     pub fn image(&self, id: RenderOutputId) -> Option<Arc<OutputImage>> {
-        self.output(id).ok()?.image.clone()
+        self.output(id).ok()?.image().cloned()
     }
 
-    /// The images replaced of the output `id` still watched.
+    /// The images of the output `id` still watched behind its newest form.
     #[cfg(test)]
     pub(crate) fn images_leaving(&self, id: RenderOutputId) -> usize {
-        self.output(id).map_or(0, |output| output.leaving.len())
+        self.output(id).map_or(0, |output| {
+            output.leaving.len() + output.forms.iter().count().saturating_sub(1)
+        })
     }
 
     /// The shape key of the output `id` (§3.7), the content hash of the words of the shape last
@@ -1235,7 +1644,7 @@ impl RenderGraphs {
     /// loading; none without a form.
     pub(crate) fn pipelines_in_place(&self, slot: usize) -> Option<Box<[t3dd_gpu::PipelineId]>> {
         let output = self.outputs.get(slot)?.as_ref()?;
-        Some(output.image.as_ref()?.form().pipelines().collect())
+        Some(output.image()?.form().pipelines().collect())
     }
 
     /// The outputs whose compilation is in flight or waits to be posted: what a window of loading
@@ -1263,6 +1672,7 @@ impl RenderGraphs {
     ) -> ServeReport {
         self.now_ns = now_ns;
         let mut report = ServeReport::default();
+        self.forget_dead_arenas();
         // The compilations of the outputs closed meanwhile: their ends are let go.
         for (ticket, cancel_tried) in &mut self.orphans {
             if !*cancel_tried {
@@ -1304,6 +1714,9 @@ impl RenderGraphs {
         for output in self.outputs.iter_mut().flatten() {
             if output.code_deposited {
                 output.content = crate::content::content_word(&output.sets);
+                output.follows_extent = crate::content::follows_extent(&output.sets);
+                // What was rejected is tried again once its author deposits.
+                output.rejected.clear();
             }
         }
         for slot in 0..self.outputs.len() {
@@ -1340,11 +1753,13 @@ impl RenderGraphs {
             let Some(output) = output.as_mut() else {
                 continue;
             };
-            let Some(image) = &output.image else {
+            // The newest form alone, the last of those held.
+            let Some(held) = output.forms.iter_mut().last() else {
                 continue;
             };
+            let image = &held.image;
             let id = id_at(&self.generations, slot);
-            for (position, watch) in output.unused.iter_mut().enumerate() {
+            for (position, watch) in held.unused.iter_mut().enumerate() {
                 let since = match *watch {
                     UnusedWatch::NotRecorded if image.recorded(position) => now,
                     UnusedWatch::Since(since) => since,
@@ -1397,8 +1812,7 @@ impl RenderGraphs {
         let after = self.settings.release_after_ns;
         for arena in &mut self.arenas {
             let needed = self.outputs.iter().flatten().any(|output| {
-                output.desc.access.group() == arena.group
-                    && (output.holds_device_arena() || output.in_passage())
+                arena.serves(&output.desc) && output.forms.iter().any(HeldForm::on_device_arena)
             });
             if needed || arena.heaps.iter().all(Option::is_none) {
                 arena.idle_since = None;
@@ -1438,7 +1852,8 @@ impl RenderGraphs {
             .outputs
             .iter()
             .flatten()
-            .flat_map(|output| output.unused.iter())
+            .filter_map(|output| output.forms.latest())
+            .flat_map(|held| held.unused.iter())
             .filter_map(|watch| match watch {
                 UnusedWatch::Since(since) => Some(*since),
                 UnusedWatch::NotRecorded | UnusedWatch::Said => None,
@@ -1473,11 +1888,13 @@ impl RenderGraphs {
         off: bool,
     ) -> Result<bool, RenderGraphError> {
         let output = self.output_mut(id)?;
-        let image = output
-            .image
-            .as_ref()
-            .ok_or(RenderGraphError::UnknownResource)?;
+        let image = output.image().ok_or(RenderGraphError::UnknownResource)?;
         let (position, changed) = image.switch_pass(pass, off)?;
+        // The forms behind it draw until the exchange, or again after a rejection: a form that
+        // does not hold the pass has nothing to switch.
+        for held in output.forms.iter() {
+            let _ = held.image.switch_pass(pass, off);
+        }
         if off && !output.switched_off.contains(&pass) {
             output.switched_off.push(pass);
         } else if !off {
@@ -1501,9 +1918,9 @@ impl RenderGraphs {
     fn open_regions(&self) {
         for output in self.outputs.iter().flatten() {
             let blocks = output
-                .image
-                .as_ref()
-                .is_some_and(|image| image.form().block_bytes() > 0);
+                .forms
+                .iter()
+                .any(|held| held.image.form().block_bytes() > 0);
             if !blocks {
                 continue;
             }
@@ -1548,33 +1965,38 @@ impl RenderGraphs {
         ]
     }
 
-    /// The generation of the arena of the device `group`.
-    fn generation(&self, group: u32) -> u64 {
-        self.arenas
-            .iter()
-            .find(|arena| arena.group == group)
-            .map_or(0, |arena| arena.generation)
+    /// The arena of the device of the output of `desc`; `None` before its first form, and once
+    /// the device ended.
+    fn arena(&self, desc: &OutputDesc) -> Option<&DeviceArena> {
+        self.arenas.iter().find(|arena| arena.serves(desc))
     }
 
     /// What the shape of `output` asks now: its capacity — the one of its form while the extent
     /// rendered fits, a new one past it or once a capacity too large waited
     /// `render_graph.extent.shrink_after_ms` —, its cuts and scope, and the words of its shape.
+    /// Contributions none of whose resources follows the extent ask no capacity: the extent is
+    /// none of their words (R5.7).
     fn demand_of(&self, output: &Output) -> Demand {
         let rendered = rendered_extent(output.extent.read(), output.desc.guard_band_permille);
-        let wanted = capacity_for(rendered, self.settings.headroom_permille);
-        let fitting = output.image.is_some() && fits(rendered, output.capacity);
+        let held = output.capacity();
+        let wanted = if output.follows_extent {
+            capacity_for(rendered, self.settings.headroom_permille)
+        } else {
+            UNBOUNDED
+        };
+        // A capacity without bound is none to keep for resources that follow the extent.
+        let fitting = output.follows_extent
+            && output.forms.latest().is_some()
+            && held != UNBOUNDED
+            && fits(rendered, held);
         // A capacity larger than a new form would take is kept
         // `render_graph.extent.shrink_after_ms` before a smaller form gives the memory back.
-        let oversized = fitting && output.capacity != wanted && fits(wanted, output.capacity);
+        let oversized = fitting && held != wanted && fits(wanted, held);
         let now = self.now_ns;
         let since = oversized.then(|| output.oversized_since.unwrap_or(now));
         let shrink =
             since.is_some_and(|since| now.saturating_sub(since) >= self.settings.shrink_after_ns);
-        let capacity = if fitting && !shrink {
-            output.capacity
-        } else {
-            wanted
-        };
+        let capacity = if fitting && !shrink { held } else { wanted };
         let (cuts, scope) = self.resolved(output);
         Demand {
             capacity,
@@ -1602,7 +2024,8 @@ impl RenderGraphs {
             return;
         };
         let demand = self.demand_of(output);
-        let generation = self.generation(output.desc.access.group());
+        let generation = self.arena(&output.desc).map(|arena| arena.generation);
+        let ring = self.timing_images();
         let now = self.now_ns;
         let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) else {
             return;
@@ -1612,22 +2035,33 @@ impl RenderGraphs {
         let deposited = core::mem::take(&mut output.code_deposited);
         let words = demand.words;
         let interrupted = output.tried.is_some_and(|tried| tried.interrupted);
-        let tried = output.tried.is_some_and(|tried| tried.words == words);
+        let tried = output.tried.is_some_and(|tried| tried.words == words)
+            || output.rejected.contains(&words);
         // A deposit again of what was refused or interrupted is tried again: a refusal may have
         // been passing (the card, the scheduler). An interruption during a window of loading
         // starts again of itself, once per window (render graph R2.4; spec 334, point 4): the
         // output never holds the window for ever.
+        let in_place = output.holds_form_for(words);
+        // The declarations of the form that draws again after a rejection: nothing to compile.
+        if deposited
+            && in_place
+            && matches!(output.failed, Some(RenderGraphError::FormRejected { .. }))
+        {
+            output.failed = None;
+        }
         let retried = (deposited && (output.failed.is_some() || interrupted))
             || (interrupted && tried && self.shapes.restarts(slot));
-        let in_place = output.holds_form_for(words);
         let flying = output.in_flight.is_some_and(|flight| flight.words == words);
-        let nothing = output.sets.is_empty() && output.image.is_none();
+        let nothing = output.sets.is_empty() && output.forms.latest().is_none();
         let wants = !flying && !nothing && (retried || !(in_place || tried));
         // A contribution deposited again with the declarations of the form in place gives that
         // form its code now, whatever compiles or waits: a form that arrives with the same
         // content takes it again (`arrive`); a flight refused or cut never loses it.
-        let code_due =
-            deposited && output.image.is_some() && output.image_content == output.content;
+        let code_due = deposited
+            && output
+                .forms
+                .latest()
+                .is_some_and(|held| held_content(held) == output.content);
         if wants {
             let priority = demand_priority(output, &demand);
             let waiting = output.waiting.get_or_insert(Waiting {
@@ -1656,27 +2090,48 @@ impl RenderGraphs {
             flight.cancel_tried = true;
             flight.cancel_asked = poster.cancel_idle(flight.ticket);
         }
-        let rebinds = !wants
-            && in_place
-            && output.holds_device_arena()
-            && output.arena_generation != generation
-            && output.rebound != generation;
-        if rebinds {
+        // The generation the arena of its device took since, when its form is bound on another.
+        let moved = generation.filter(|&generation| {
+            !wants
+                && in_place
+                && output.rebound != generation
+                && output
+                    .forms
+                    .latest()
+                    .is_some_and(|held| held.on_device_arena() && held.generation != generation)
+        });
+        let resized = output.ring_tried != Some(ring)
+            && output
+                .image()
+                .is_some_and(|image| image.timing_images() != ring);
+        if let Some(generation) = moved {
             output.rebound = generation;
             if self.rebind(slot, compiler, code_due, report) {
                 return;
             }
         }
-        if code_due {
-            self.give_code(slot, compiler, report);
+        if code_due || resized {
+            self.give_code(slot, compiler, report, (code_due, resized.then_some(ring)));
         }
     }
 
-    /// Gives the form in place of the output at `slot` the code of its contributions deposited
-    /// again (`take_code`); a refusal said and counted, the form in place kept with its code.
-    fn give_code(&mut self, slot: usize, compiler: &GraphCompiler, report: &mut ServeReport) {
+    /// Gives the form in place of the output at `slot`, `with_code`, the code of its contributions
+    /// deposited again (`take_code`), and the ring of times `ring` when its size changed (R5.8); a refusal
+    /// said and counted, the form in place kept with its code.
+    fn give_code(
+        &mut self,
+        slot: usize,
+        compiler: &GraphCompiler,
+        report: &mut ServeReport,
+        (with_code, ring): (bool, Option<u32>),
+    ) {
         let id = id_at(&self.generations, slot);
-        match self.take_code(slot, compiler) {
+        if ring.is_some()
+            && let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut)
+        {
+            output.ring_tried = ring;
+        }
+        match self.take_code(slot, compiler, with_code, ring.is_some()) {
             Ok(taken) => report.codes_taken += u32::from(taken),
             Err(error) => {
                 report.failed += 1;
@@ -1699,6 +2154,7 @@ impl RenderGraphs {
         if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
             output.failed = Some(error);
             output.refused += 1;
+            output.desc.owner.request();
         }
         self.said.push(Said::Refused { output: id, error });
     }
@@ -1932,7 +2388,7 @@ impl RenderGraphs {
             .get(slot)
             .and_then(Option::as_ref)
             .is_some_and(|output| {
-                output.form_words != Some(result.words)
+                !output.holds_form_for(result.words)
                     && output.holds_form_for(self.demand_of(output).words)
             });
         if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
@@ -2060,14 +2516,11 @@ impl RenderGraphs {
                 report.arenas += u32::from(arena_made);
                 if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
                     output.compiled += 1;
-                    if let Some(image) = &output.image {
+                    if let Some(image) = output.image() {
                         let group = output.desc.access.group();
                         self.shapes.placed(slot, group, image.form().pipelines());
                     }
-                    let passes = output
-                        .image
-                        .as_ref()
-                        .map_or(0, |image| image.form().passes.len());
+                    let passes = output.image().map_or(0, |image| image.form().passes.len());
                     self.said.push(Said::Compiled {
                         output: id,
                         passes: t3dd_base::saturated_u32(passes),
@@ -2093,13 +2546,13 @@ impl RenderGraphs {
         let Some(output) = self.outputs.get(slot).and_then(Option::as_ref) else {
             return false;
         };
-        let (Some(image), Some(words)) = (&output.image, output.form_words) else {
+        let Some(held) = output.forms.latest() else {
             return false;
         };
         // The image in place stays shared with the graph that runs: its form is copied.
-        let mut form = image.form().clone();
+        let mut form = held.image.form().clone();
         let code_taken = with_code && form.take_records(&output.sets);
-        let shape = (words, output.capacity, output.scope);
+        let shape = (held.words, held.capacity, held.scope);
         let id = id_at(&self.generations, slot);
         match self.install(slot, form, shape, compiler) {
             Ok(arena_made) => {
@@ -2121,7 +2574,9 @@ impl RenderGraphs {
     /// graph its owner takes as any other. Its kept tapes start empty: a tape the old code
     /// recorded is never taken back by the new one; each pass records once.
     ///
-    /// `false`, nothing made, when every pass already holds the code deposited.
+    /// `false` when every pass already holds the code deposited, or without `with_code` — a code
+    /// rejected is never taken again of itself —: nothing made then, but the image again when
+    /// `resized`, for its ring of times of another size.
     ///
     /// # Errors
     ///
@@ -2130,6 +2585,8 @@ impl RenderGraphs {
         &mut self,
         slot: usize,
         compiler: &GraphCompiler,
+        with_code: bool,
+        resized: bool,
     ) -> Result<bool, RenderGraphError> {
         let output = self
             .outputs
@@ -2137,48 +2594,90 @@ impl RenderGraphs {
             .and_then(Option::as_ref)
             .ok_or(RenderGraphError::UnknownOutput)?;
         let old = output
-            .image
-            .as_ref()
+            .forms
+            .latest()
             .ok_or(RenderGraphError::UnknownOutput)?;
-        let Some(form) = old.form().with_records(&output.sets) else {
+        let coded = with_code
+            .then(|| old.image.form().with_records(&output.sets))
+            .flatten();
+        let taken = coded.is_some();
+        let Some(form) = coded.or_else(|| resized.then(|| old.image.form().clone())) else {
             return Ok(false);
         };
-        let access = output.desc.access.clone();
-        let tapes = t3dd_gpu::ImageTapesSlot::new(&access, form.kept_places()).map_err(refused)?;
-        let claims = self
-            .arenas
-            .iter()
-            .find(|arena| arena.group == access.group())
-            .map(|arena| Arc::clone(&arena.claims))
-            .ok_or(RenderGraphError::UnknownOutput)?;
-        let image = self.image_of(
-            output,
-            FormParts {
-                form,
-                bound: old.bound().clone(),
-                slot: tapes,
-                claims,
-                neutral: old.neutral(),
-                takes_over: old.still_taking_over(),
-            },
-        );
-        let graph = image_graph(compiler, &image, output.hooks.as_ref(), self.module)
-            .map_err(|code| RenderGraphError::Refused { code })?;
+        let takes_over = old.image.still_taking_over();
+        let (held, graph) = self.image_again(slot, compiler, Forms::latest, form, takes_over)?;
         let output = self
             .outputs
             .get_mut(slot)
             .and_then(Option::as_mut)
             .ok_or(RenderGraphError::UnknownOutput)?;
-        let passes = image.form().passes.len();
-        output.replace_image(image);
-        output.ready = Some(graph);
-        output.unused = vec![UnusedWatch::NotRecorded; passes];
-        Ok(true)
+        output.offer(held, graph);
+        Ok(taken)
+    }
+
+    /// Another image of the form `of` picks among those of the output at `slot`, and its graph:
+    /// `form`, its passes and the code they hold, on the same objects, the same binding and the
+    /// same heaps, taken over again when `takes_over`; its kept tapes empty, nothing compiled.
+    ///
+    /// # Errors
+    ///
+    /// What the card or the scheduler refused, by its code: nothing changed.
+    fn image_again(
+        &mut self,
+        slot: usize,
+        compiler: &GraphCompiler,
+        of: impl Fn(&Forms) -> Option<&HeldForm>,
+        form: CompiledRenderGraph,
+        takes_over: bool,
+    ) -> Result<(HeldForm, BoundGraph), RenderGraphError> {
+        self.last_form += 1;
+        let number = self.last_form;
+        let output = self
+            .outputs
+            .get(slot)
+            .and_then(Option::as_ref)
+            .ok_or(RenderGraphError::UnknownOutput)?;
+        let old = of(&output.forms).ok_or(RenderGraphError::UnknownOutput)?;
+        let claims = self
+            .arena(&output.desc)
+            .map(|arena| Arc::clone(&arena.claims))
+            .ok_or(RenderGraphError::DeviceEnded)?;
+        let slot = tapes_of(output, &form)?;
+        let image = self.image_of(
+            output,
+            FormParts {
+                number,
+                form,
+                bound: old.image.bound().clone(),
+                slot,
+                claims,
+                neutral: old.image.neutral(),
+                takes_over,
+            },
+        );
+        let graph = image_graph(compiler, &image, output.hooks.as_ref(), self.module)
+            .map_err(|code| RenderGraphError::Refused { code })?;
+        let held = HeldForm {
+            number,
+            unused: vec![UnusedWatch::NotRecorded; image.form().passes.len()],
+            image,
+            made: Arc::clone(&old.made),
+            heaps: Arc::clone(&old.heaps),
+            words: old.words,
+            capacity: old.capacity,
+            scope: old.scope,
+            generation: old.generation,
+            restored: false,
+            watched: output.watched_anew(),
+        };
+        Ok((held, graph))
     }
 
     /// The image of `output` of the form and objects `parts`, with the settings of the module.
     fn image_of(&self, output: &Output, parts: FormParts) -> Arc<OutputImage> {
         OutputImage::new(OutputImageParts {
+            number: parts.number,
+            outcome: output.outcome.clone(),
             form: parts.form,
             bound: parts.bound,
             access: output.desc.access.clone(),
@@ -2191,15 +2690,22 @@ impl RenderGraphs {
             service: Arc::clone(&self.service),
             switched_off: &output.switched_off,
             timing: self.settings.timing,
-            timing_images: self.settings.timing_images,
+            timing_images: self.timing_images(),
             takes_over: parts.takes_over,
         })
+    }
+
+    /// Forgets the arena of each device that ended, its gate closed: nothing is given back to a
+    /// card that is gone, and a device opened again under its number finds none of its heaps.
+    fn forget_dead_arenas(&mut self) {
+        self.arenas.retain(|arena| arena.access.enter().is_some());
     }
 
     /// The arena of the device of `access`, made the first time.
     fn arena_of(&mut self, access: &ImageAccess) -> &mut DeviceArena {
         let group = access.group();
-        let at = match self.arenas.iter().position(|arena| arena.group == group) {
+        let held = |arena: &DeviceArena| arena.access.same_gate(access);
+        let at = match self.arenas.iter().position(held) {
             Some(at) => at,
             None => {
                 self.arenas.push(DeviceArena {
@@ -2234,7 +2740,11 @@ impl RenderGraphs {
         };
         let access = output.desc.access.clone();
         let device = access.enter().ok_or(RenderGraphError::DeviceEnded)?;
-        let own = output.heaps.clone();
+        let own = output
+            .forms
+            .latest()
+            .map(|held| Arc::clone(&held.heaps))
+            .unwrap_or_default();
         let cases = usize::try_from(form.arena_cases).unwrap_or(1);
         let account = self.account;
         let neutral_buffer_bytes = self.settings.neutral_buffer_bytes;
@@ -2251,36 +2761,42 @@ impl RenderGraphs {
                     }
                     None => false,
                 };
-                (vec![arena.heaps], false, made)
+                (Arc::new(vec![arena.heaps]), false, made)
             }
             ArenaScope::Image => match grown_cases(&device, &own, cases, &form, account)? {
-                Some(heaps) => (heaps, true, false),
+                Some(heaps) => (Arc::new(heaps), true, false),
                 None => (own, false, false),
             },
         };
         let (claims, generation) = (Arc::clone(&arena.claims), arena.generation);
         let mut made = Made::default();
         let built = self
-            .build(&device, &form, &heaps, &mut made)
+            .build(&device, &form, &heaps, neutral, &mut made)
             .and_then(|bound| {
-                t3dd_gpu::ImageTapesSlot::new(&access, form.kept_places())
-                    .map(|tapes| (bound, tapes))
-                    .map_err(refused)
+                let output = self
+                    .outputs
+                    .get(slot)
+                    .and_then(Option::as_ref)
+                    .ok_or(RenderGraphError::UnknownOutput)?;
+                Ok((bound, tapes_of(output, &form)?))
             });
         let (bound, tapes) = match built {
             Ok(built) => built,
             Err(error) => {
-                undo(&device, made, fresh_own.then_some(&heaps));
+                undo(&device, made, fresh_own.then(|| &*heaps));
                 return Err(error);
             }
         };
         drop(device);
+        self.last_form += 1;
+        let number = self.last_form;
         let Some(output) = self.outputs.get(slot).and_then(Option::as_ref) else {
             return Err(RenderGraphError::UnknownOutput);
         };
         let image = self.image_of(
             output,
             FormParts {
+                number,
                 form,
                 bound,
                 slot: tapes,
@@ -2294,7 +2810,7 @@ impl RenderGraphs {
             Ok(graph) => graph,
             Err(code) => {
                 if let Some(device) = access.enter().as_deref() {
-                    undo(device, made, fresh_own.then_some(&heaps));
+                    undo(device, made, fresh_own.then(|| &*heaps));
                 }
                 return Err(RenderGraphError::Refused { code });
             }
@@ -2303,36 +2819,33 @@ impl RenderGraphs {
         let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) else {
             return Err(RenderGraphError::UnknownOutput);
         };
-        // A graph made before and never taken never ran: its objects go back at once. Those of
-        // the form in place wait for the owner to take the new one.
-        let replaced = core::mem::replace(&mut output.made, made);
-        if output.ready.is_some() {
-            give_back(&output.desc, replaced);
-        } else {
-            output.retiring.objects.extend(replaced.objects);
-        }
-        // Its own heaps replaced, or none kept once its transients are in the arena of the device.
-        if fresh_own {
-            retire_heaps(output, heaps);
-        } else if scope == ArenaScope::Device {
-            retire_heaps(output, Vec::new());
-        }
-        output.replace_image(image);
-        output.ready = Some(graph);
-        output.image_content = words[CONTENT_WORD];
-        output.form_words = Some(words);
         output.failed = None;
         // The wait of a capacity too large begins again from a form of another capacity only: a
         // form bound again, or of the same capacity, keeps it, so that steady changes never keep
         // the memory from going back.
-        if output.capacity != capacity {
+        if output.capacity() != capacity {
             output.oversized_since = None;
         }
-        output.capacity = capacity;
-        output.scope = scope;
-        output.arena_generation = generation;
         output.rebound = generation;
-        output.unused = vec![UnusedWatch::NotRecorded; passes];
+        let held = HeldForm {
+            number,
+            image,
+            made: Arc::new(made),
+            // The heaps of the device are its arena's, never the form's.
+            heaps: if scope == ArenaScope::Image {
+                heaps
+            } else {
+                Arc::default()
+            },
+            words,
+            capacity,
+            scope,
+            generation,
+            restored: false,
+            watched: output.watched_anew(),
+            unused: vec![UnusedWatch::NotRecorded; passes],
+        };
+        output.offer(held, graph);
         Ok(arena_made)
     }
 
@@ -2343,9 +2856,10 @@ impl RenderGraphs {
         device: &GpuDevice,
         form: &CompiledRenderGraph,
         heaps: &[Heaps],
+        neutral: NeutralObjects,
         made: &mut Made,
     ) -> Result<crate::bind::BoundForm, RenderGraphError> {
-        let objects = self.objects(device, form, heaps, made)?;
+        let objects = self.objects(device, form, heaps, neutral, made)?;
         let bound = bind(form, &objects)?;
         if let Some(place) = device.declared_place() {
             bound.check_declared(form, place)?;
@@ -2370,12 +2884,14 @@ impl RenderGraphs {
 
     /// The objects of the card of every resource of `form`, by rank, each noted in `made`; a
     /// transient once per set of `heaps` (one per region of the upload ring for an arena per
-    /// image, one for the arena of the device), at its offset in each.
+    /// image, one for the arena of the device), at its offset in each. The neutral texture of
+    /// `neutral` holds the place of a current import until an image writes its texture there.
     fn objects(
         &self,
         device: &GpuDevice,
         form: &CompiledRenderGraph,
         heaps: &[Heaps],
+        neutral: NeutralObjects,
         made: &mut Made,
     ) -> Result<Vec<Vec<CardObject>>, RenderGraphError> {
         let mut objects: Vec<Vec<CardObject>> = Vec::with_capacity(form.resources.len());
@@ -2405,6 +2921,12 @@ impl RenderGraphs {
                         .iter()
                         .map(|texture| view_texture(device, *texture, made))
                         .collect::<Result<_, _>>()?
+                }
+                (ResourceOrigin::ImportedTexture(ImportedTexture::Current(_)), _) => {
+                    vec![CardObject::Current {
+                        blank: neutral.texture,
+                        index: neutral.texture_index,
+                    }]
                 }
                 (ResourceOrigin::ImportedBuffer(ImportedBuffer::Fixed { buffer, .. }), _) => {
                     vec![view_buffer(device, *buffer, made)?]
@@ -2446,8 +2968,8 @@ impl RenderGraphs {
 impl Drop for RenderGraphs {
     /// The end of the module: every output closed, every object and every heap given back.
     fn drop(&mut self) {
-        for output in self.outputs.iter_mut().filter_map(Option::take) {
-            release_output(output);
+        for mut output in self.outputs.iter_mut().filter_map(Option::take) {
+            output.let_all_go();
         }
         for arena in &mut self.arenas {
             arena.release();
@@ -2709,7 +3231,12 @@ fn watch_image(
     id: RenderOutputId,
     said: &mut Vec<Said>,
 ) {
-    let skipped = image.counts.skipped.load(Ordering::Relaxed);
+    // A pass that waits for the texture of its owner is skipped without a word.
+    let skipped = image
+        .counts
+        .skipped
+        .load(Ordering::Relaxed)
+        .saturating_sub(image.counts.skipped_absent.load(Ordering::Relaxed));
     let faults = image.counts.faults.load(Ordering::Relaxed);
     if skipped > watched.skipped || faults > watched.faults {
         said.push(Said::Skipped {
@@ -2751,16 +3278,23 @@ fn undo(device: &GpuDevice, made: Made, fresh_own: Option<&Vec<Heaps>>) {
     }
 }
 
-/// Puts `heaps` in place of the own heaps of `output`, those before given back with the objects
-/// of the forms it replaced.
-fn retire_heaps(output: &mut Output, heaps: Vec<Heaps>) {
-    let old = core::mem::replace(&mut output.heaps, heaps);
-    output.retiring.objects.extend(
-        old.iter()
-            .flatten()
-            .flatten()
-            .map(|(heap, _)| DeviceObject::Heap(*heap)),
-    );
+/// The content word of the contributions `held` was compiled from.
+fn held_content(held: &HeldForm) -> u64 {
+    held.words[CONTENT_WORD]
+}
+
+/// The case of the tapes of `form` for `output`, which says how each of its images ended into the
+/// outcome of the output, as the cases of its other forms do.
+fn tapes_of(
+    output: &Output,
+    form: &CompiledRenderGraph,
+) -> Result<t3dd_gpu::ImageTapesSlot, RenderGraphError> {
+    t3dd_gpu::ImageTapesSlot::reporting(
+        &output.desc.access,
+        form.kept_places(),
+        output.outcome.tapes(),
+    )
+    .map_err(refused)
 }
 
 /// Gives back the objects `made` on `device`, the last made first.
@@ -2768,14 +3302,6 @@ fn give_back_objects(device: &GpuDevice, made: Made) {
     for object in made.objects.into_iter().rev() {
         let _ = device.destroy(object);
     }
-}
-
-/// Gives back everything the output `output` holds: its objects, those of the forms it replaced,
-/// its own heaps.
-fn release_output(mut output: Output) {
-    retire_heaps(&mut output, Vec::new());
-    give_back(&output.desc, core::mem::take(&mut output.retiring));
-    give_back(&output.desc, core::mem::take(&mut output.made));
 }
 
 /// A source of footprints that has none: the device does not give them yet (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` demand
@@ -2788,14 +3314,6 @@ impl FootprintSource for NoFootprints {
             bytes: u64::MAX,
             align: 1,
         }
-    }
-}
-
-/// Gives back the objects `made` of a form of the output of `desc`: retired by the card once the
-/// images that use them ended.
-fn give_back(desc: &OutputDesc, made: Made) {
-    if let Some(device) = desc.access.enter() {
-        give_back_objects(&device, made);
     }
 }
 

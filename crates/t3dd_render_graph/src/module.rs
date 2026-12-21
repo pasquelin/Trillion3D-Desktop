@@ -164,6 +164,7 @@ impl ModuleDefinition for RenderGraphModule {
                 import_lost: context.emitter(crate::commands::IMPORT_LOST.name)?,
                 unused: context.emitter(crate::commands::DECLARED_UNUSED.name)?,
                 switched: context.emitter(crate::commands::PASS_STATE_CHANGED.name)?,
+                rejected: context.emitter(crate::commands::FORM_REJECTED.name)?,
             },
         }))
     }
@@ -225,6 +226,7 @@ struct Emitters {
     import_lost: TopicEmitter,
     unused: TopicEmitter,
     switched: TopicEmitter,
+    rejected: TopicEmitter,
 }
 
 impl Running {
@@ -239,6 +241,7 @@ impl Running {
             Said::ImportLost { .. } => &emitters.import_lost,
             Said::Unused { .. } => &emitters.unused,
             Said::Switched { .. } => &emitters.switched,
+            Said::Rejected { .. } => &emitters.rejected,
         };
         let _ = emitter.emit(event_words(said));
     }
@@ -276,6 +279,11 @@ fn event_words(said: Said) -> EventPayload {
             position,
             off,
         } => (output, u64::from(position), u64::from(off)),
+        Said::Rejected {
+            output,
+            lost,
+            form_before,
+        } => (output, u64::from(lost), u64::from(form_before)),
     };
     let (slot, generation) = RenderGraphs::words(output);
     [slot, generation, first, second, 0, 0]
