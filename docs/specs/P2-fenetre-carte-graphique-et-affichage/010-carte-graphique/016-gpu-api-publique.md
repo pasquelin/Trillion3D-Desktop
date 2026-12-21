@@ -495,6 +495,7 @@ Il part de la fusion de `graphe-sortie`, qui change `graphs.rs`. **Fichiers** : 
    la place de `texture_desc` et de `buffer_desc` (G6.5) : la question et la création l'appellent toutes les deux.
 3. **Une question par ressource que la forme crée.** Une transitoire qu'aucune passe gardée ne touche n'est pas créée :
    elle n'est pas demandée et ne pèse rien. Les couches d'un historique ont une seule description : une question.
+   Essai : `a_transient_of_a_culled_pass_is_not_asked` ; sa faute : chaque ressource demandée.
 4. **La compilation nomme la ressource.** La source rend le code de la carte ; la compilation, qui connaît le nom, en
    fait `render_graph.footprint_refused`.
 5. **La fonction qui fait les sources** a un type public, `FootprintsOf`. `RenderGraphs::new` la reçoit.

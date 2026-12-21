@@ -42,8 +42,9 @@ device.start_watch_on(&scheduler)?;
 let access = device.image_access()?;
 ```
 
-Run each image to its end before you let the device go, and let it go on your own thread:
-nobody is then inside the gate, and the device ends on that thread.
+Run each image to its end before you let the device go, and each compilation of a render graph
+too: it enters the gate to ask the size of a resource. Let the device go on your own thread: nobody
+is then inside the gate, and the device ends on that thread.
 
 ## The memory a resource takes
 

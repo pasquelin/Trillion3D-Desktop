@@ -371,6 +371,39 @@ fn a_culled_pass_is_said() -> Result<(), RenderGraphError> {
     Ok(())
 }
 
+/// The footprints of the tests, on a card that takes no texture of floats.
+struct NoFloats;
+
+impl FootprintSource for NoFloats {
+    fn footprint(&self, shape: &ResourceShape) -> Result<Footprint, RenderGraphError> {
+        match shape {
+            ResourceShape::Texture {
+                format: TextureFormat::Rgba16Float,
+                ..
+            } => Err(RenderGraphError::Refused {
+                code: t3dd_gpu::codes::INVALID_DESCRIPTION,
+            }),
+            _ => Texels.footprint(shape),
+        }
+    }
+}
+
+/// A transient that only a culled pass touches is never made: its footprint is not asked, and a
+/// card that would refuse it does not refuse the form. Fault seen failing: every resource asked.
+#[test]
+fn a_transient_of_a_culled_pass_is_not_asked() -> Result<(), RenderGraphError> {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let scene = builder.texture(name_key("scene"), &whole(TextureFormat::Rgba8Unorm));
+    let unused = builder.texture(name_key("unused"), &whole(TextureFormat::Rgba16Float));
+    let out = output(&mut builder);
+    clear(&mut builder, "draw", scene);
+    clear(&mut builder, "lost", unused);
+    copy(&mut builder, "present", scene, out);
+    let form = compile(&[builder.finish()?], &input(ApiFamily::Metal), &NoFloats)?;
+    assert_eq!(form.passes.len(), 2);
+    Ok(())
+}
+
 /// The memory order lowers the peak under the declared order on a graph whose declaration keeps
 /// two large textures alive together. Fault seen failing: the memory order equal to the
 /// declared one.
