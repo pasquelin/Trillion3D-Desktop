@@ -201,12 +201,17 @@ pub(crate) struct Offer {
 impl Offer {
     /// Removes the copy, held meanwhile.
     pub(crate) fn remove(self) -> Result<(), String> {
-        match std::fs::remove_file(&self.copy) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                Err(format!("{}: {error}", self.copy.display()))
-            }
-            _ => Ok(()),
+        remove_copy(&self.copy)
+    }
+}
+
+/// Removes the copy at `copy`; one already gone is no error.
+fn remove_copy(copy: &Path) -> Result<(), String> {
+    match std::fs::remove_file(copy) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{}: {error}", copy.display()))
         }
+        _ => Ok(()),
     }
 }
 
@@ -235,19 +240,22 @@ impl Drop for Held {
 }
 
 /// What a search for a copy found: the one to offer, and what is to be told: the copies damaged
-/// and put aside, or that could not be read, each with why.
+/// and put aside, or that could not be read, each with why; the copies kept on a disk that keeps
+/// no lock, never offered, each with what the system said of its lock.
 #[derive(Debug, Default)]
 pub(crate) struct Found {
     pub(crate) offer: Option<Offer>,
     pub(crate) damaged: Vec<(PathBuf, String)>,
+    pub(crate) not_offered: Vec<(PathBuf, String)>,
 }
 
 /// The newest copy of a scene of `project` in `folder` that no other editor holds, of `most_bytes`
 /// of scene at most, the lock of each taken within `lock_tries` takings
 /// (`editor.lock_tries_most`). A copy damaged is put aside, never offered; one whose lock the
 /// system did not let be taken is told, never offered; one that holds what the file of its scene
-/// holds is removed, nothing being lost. On a disk that keeps no lock, a copy is told, kept, never
-/// offered: another editor may offer it at the same time (point 6 of the rescue copy,
+/// holds is removed, nothing being lost. On a disk that keeps no lock, a copy is read without its
+/// lock, removed as well when nothing is lost, else kept and told, never offered: another editor
+/// may offer it at the same time (point 6 of the rescue copy,
 /// `018-editeur-calibreur-et-document-de-scene.md`).
 pub(crate) fn find(folder: &Path, project: &Path, bounds: (u64, u32)) -> Found {
     find_by(folder, project, bounds, crate::child::take_lock_where_kept)
@@ -281,13 +289,10 @@ fn find_by(
         }
         // Held, then read: an editor that just removed it leaves nothing to read.
         let held = match Held::take(&copy, lock_tries, take_lock) {
-            Ok(Some(held)) => held,
+            Ok(Some(held)) => Ok(held),
             Ok(None) => continue,
-            Err(error) if t3dd_base::keeps_no_lock(&error) => {
-                let why = format!("not offered, the disk keeps no lock: {error}");
-                found.damaged.push((copy, why));
-                continue;
-            }
+            // No editor holds a copy on a disk that keeps no lock: read, never offered.
+            Err(error) if t3dd_base::keeps_no_lock(&error) => Err(error.to_string()),
             Err(error) => {
                 found.damaged.push((copy, error.to_string()));
                 continue;
@@ -319,6 +324,19 @@ fn find_by(
                 .and_then(|saved| String::from_utf8(saved).ok())
                 .is_some_and(|saved| same_scene(&saved, &text))
         });
+        if as_saved {
+            if let Err(why) = remove_copy(&copy) {
+                eprintln!("t3dd-editor: a rescue copy is not removed: {why}");
+            }
+            continue;
+        }
+        let held = match held {
+            Ok(held) => held,
+            Err(why) => {
+                found.not_offered.push((copy, why));
+                continue;
+            }
+        };
         let offer = Offer {
             changed: head.file.as_deref().and_then(Stamp::of) != head.stamp,
             copy,
@@ -327,12 +345,6 @@ fn find_by(
             asked: false,
             _held: held,
         };
-        if as_saved {
-            if let Err(why) = offer.remove() {
-                eprintln!("t3dd-editor: a rescue copy is not removed: {why}");
-            }
-            continue;
-        }
         found.offer = Some(offer);
         break;
     }

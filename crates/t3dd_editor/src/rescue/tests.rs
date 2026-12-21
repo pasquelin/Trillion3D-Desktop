@@ -82,21 +82,36 @@ fn a_copy_is_written_on_a_disk_without_locks() {
     let bounds = (u64::MAX, crate::test_kit::lock_tries());
     let found = find_by(&rescue, &project, bounds, no_lock_kept);
     assert!(found.offer.is_none(), "another editor may offer it");
-    let [(told, why)] = found.damaged.as_slice() else {
+    assert!(found.damaged.is_empty(), "not damaged: {found:?}");
+    let [(kept, _)] = found.not_offered.as_slice() else {
         panic!("the copy is told: {found:?}");
     };
-    assert_eq!(told, &copy);
-    assert!(why.contains("keeps no lock"), "{why}");
+    assert_eq!(kept, &copy);
     assert!(copy.is_file(), "the copy is kept");
-    assert!(!with_end(&copy, LOCK_AFTER).exists(), "no lock file left");
+}
+
+/// On a disk that keeps no lock, a copy that holds what the file of its scene holds is removed, as
+/// on a disk that keeps them. The fault: such copies were never read, and stayed without end.
+#[test]
+fn a_copy_as_saved_goes_on_a_disk_without_locks() {
+    let folder = HostTestFolder::new(None);
+    let (rescue, project) = folders(&folder);
+    let file = project.join("hall.scene");
+    assert!(std::fs::write(&file, TEXT).is_ok());
+    let copy = copied(&rescue, "saved", &project, Some(&file));
+    let bounds = (u64::MAX, crate::test_kit::lock_tries());
+    let found = find_by(&rescue, &project, bounds, no_lock_kept);
+    assert!(
+        found.offer.is_none() && found.not_offered.is_empty(),
+        "{found:?}"
+    );
+    assert!(!copy.exists(), "nothing lost, the copy removed");
 }
 
 /// The taking of a lock on a disk that keeps none (`crate::child::refused`).
-fn no_lock_kept(lock: &Path, _tries_most: u32) -> std::io::Result<Option<std::fs::File>> {
-    let made = std::fs::File::create(lock);
-    assert!(made.is_ok(), "{made:?}");
+fn no_lock_kept(_lock: &Path, _tries_most: u32) -> std::io::Result<Option<std::fs::File>> {
     let unsupported = std::io::Error::from(std::io::ErrorKind::Unsupported);
-    crate::child::refused(lock, std::fs::TryLockError::Error(unsupported))
+    crate::child::refused(std::fs::TryLockError::Error(unsupported))
 }
 
 /// A copy is found again with its scene's file and its text; a scene never saved too. The fault:

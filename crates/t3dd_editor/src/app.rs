@@ -4150,7 +4150,8 @@ impl Running {
         self.give_scene_job(job, Label::RescueRemove);
     }
 
-    /// What the search of a rescue copy found: the one offered, and those damaged, said in the log.
+    /// What the search of a rescue copy found: the one offered, and those damaged or kept without
+    /// being offered, said in the log.
     fn rescue_found(&mut self, found: crate::rescue::Found) {
         for (copy, why) in found.damaged {
             let lies = copy.display().to_string();
@@ -4158,6 +4159,16 @@ impl Running {
                 .fact(format_args!("rescue copy not read: {lies}: {why}"));
             self.log.noted(
                 [Label::RescueDamagedLog.text(self.language), &why, &lies],
+                (LogLevel::Warning, LogTopic::Document),
+            );
+        }
+        for (copy, why) in found.not_offered {
+            let lies = copy.display().to_string();
+            self.events.fact(format_args!(
+                "rescue copy kept, not offered, the disk keeps no lock: {lies}: {why}"
+            ));
+            self.log.noted(
+                [Label::RescueNotOfferedLog.text(self.language), &why, &lies],
                 (LogLevel::Warning, LogTopic::Document),
             );
         }

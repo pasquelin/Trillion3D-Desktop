@@ -400,8 +400,9 @@ it empty. On a disk that keeps no lock (a network share without its service of l
 is refused, as another editor may write it; your preferences are written anyway, without the
 lock, and so is a rescue copy, which only the editor that writes it ever writes: the journal of
 the events then says "rescue copy written without a lock (the disk keeps none)". At the next
-launch, such a copy is not offered, as another editor may offer it at the same time: it stays on
-the disk, and the journal and the messages name it, "not offered, the disk keeps no lock". Two
+launch, such a copy is read without its lock: one that the file of its scene holds is removed;
+another is not offered, as another editor may offer it at the same time. It stays on the disk, and
+the journal and the messages name it: "Rescue copy kept, not offered: the disk keeps no lock". Two
 editors of yours may write the same file of your preferences on such a disk at the same instant: the file
 stays whole, and one of the two writings says that it failed. A folder of the preferences that is
 missing is made by that writing; it is synced only when
