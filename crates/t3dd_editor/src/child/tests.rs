@@ -702,3 +702,25 @@ fn a_lock_removed_under_a_few_takings_is_taken_after_them() {
     assert!(matches!(taken, Ok(Some(_))), "the lock is taken: {taken:?}");
     assert_eq!(asked, 3);
 }
+
+/// A lock that the disk does not keep (a network share without its service of locks) is told by
+/// its error, its file removed; one that another program holds is none, its file kept. The fault
+/// (issue #70): both were none, so a rescue copy on such a disk was taken for another editor's
+/// and never offered, nor told, and its lock file stayed.
+#[test]
+fn a_disk_without_locks_is_told_from_a_lock_held() {
+    let folder = TestFolder::new("lock-not-kept");
+    let lock = folder.path().join("held");
+    assert!(std::fs::write(&lock, "").is_ok());
+    let unsupported = std::io::Error::from(std::io::ErrorKind::Unsupported);
+    let told = refused(&lock, std::fs::TryLockError::Error(unsupported));
+    assert!(
+        told.as_ref().is_err_and(t3dd_base::keeps_no_lock),
+        "told: {told:?}"
+    );
+    assert!(!lock.exists(), "its file removed");
+    assert!(std::fs::write(&lock, "").is_ok());
+    let held = refused(&lock, std::fs::TryLockError::WouldBlock);
+    assert!(matches!(held, Ok(None)), "held by another: {held:?}");
+    assert!(lock.exists(), "another's lock kept");
+}

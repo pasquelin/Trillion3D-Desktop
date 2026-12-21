@@ -106,9 +106,39 @@ fn lock_beside(folder: &Path) -> PathBuf {
 /// or when it cannot be made. An error when the system cannot say whether the path still names
 /// it, or when it was removed under each of its `tries_most` takings: told, never tried without
 /// end. A file already there is never emptied: the path, known in advance, may name another's file
-/// through a link.
+/// through a link. On a disk that keeps no lock (some network shares), none too.
 pub(crate) fn take_lock(path: &Path, tries_most: u32) -> std::io::Result<Option<std::fs::File>> {
+    match take_lock_where_kept(path, tries_most) {
+        Err(error) if t3dd_base::keeps_no_lock(&error) => Ok(None),
+        taken => taken,
+    }
+}
+
+/// [`take_lock`], but a disk that keeps no lock is an error that says so
+/// (`t3dd_base::keeps_no_lock`), for a caller that tells it rather than take it for another's lock
+/// ([`refused`]).
+pub(crate) fn take_lock_where_kept(
+    path: &Path,
+    tries_most: u32,
+) -> std::io::Result<Option<std::fs::File>> {
     take_lock_by(path, tries_most, t3dd_base::still_names)
+}
+
+/// What a taking of the lock at `path` that the system refused says: none when another program
+/// holds it; the error of the system when the disk keeps no lock, as some network shares. No
+/// program can hold a lock there: its file, made by the taking, holds nothing and is removed.
+pub(crate) fn refused(
+    path: &Path,
+    refusal: std::fs::TryLockError,
+) -> std::io::Result<Option<std::fs::File>> {
+    match refusal {
+        std::fs::TryLockError::Error(error) if t3dd_base::keeps_no_lock(&error) => {
+            // Its removal failed, the file stays as it was; the error of the lock says why.
+            let _ = std::fs::remove_file(path);
+            Err(error)
+        }
+        _ => Ok(None),
+    }
 }
 
 /// [`take_lock`], whether the path still names the file taken read by `still_names`
@@ -129,8 +159,9 @@ fn take_lock_by(
         else {
             return Ok(None);
         };
-        if held.try_lock().is_err() {
-            return Ok(None);
+        if let Err(refusal) = held.try_lock() {
+            drop(held);
+            return refused(path, refusal);
         }
         if still_names(&held, path)? {
             return Ok(Some(held));

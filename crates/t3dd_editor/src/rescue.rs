@@ -2,9 +2,9 @@
 //! saved when its display fails, offered at the next launch on the same project. One file a copy,
 //! in a folder of the person ([`FOLDER`]), never in the project: a head (the project, the file of
 //! the scene, the state of that file), then the text of the scene. Written whole or not at all by
-//! the one writing of a file of one writer, a disk without locks comprised. A copy offered is held by a lock while its editor lives: no
-//! other editor offers it. Every reading and writing is off the images, on the thread of the files
-//! of the scenes.
+//! the one writing of a file of one writer, a disk without locks comprised. A copy offered is held
+//! by a lock while its editor lives: no other editor offers it. Every reading and writing is off
+//! the images, on the thread of the files of the scenes.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -219,10 +219,11 @@ struct Held {
 
 impl Held {
     /// The lock of the copy at `copy`, if no other editor holds it, taken within `tries_most`
-    /// takings (`crate::child::take_lock`); why, when the system did not let it be taken.
-    fn take(copy: &Path, tries_most: u32) -> std::io::Result<Option<Self>> {
+    /// takings by `take_lock` (`crate::child::take_lock_where_kept`); why, when the system did not
+    /// let it be taken, a disk that keeps no lock comprised.
+    fn take(copy: &Path, tries_most: u32, take_lock: TakeLock) -> std::io::Result<Option<Self>> {
         let lock = with_end(copy, LOCK_AFTER);
-        let file = crate::child::take_lock(&lock, tries_most)?;
+        let file = take_lock(&lock, tries_most)?;
         Ok(file.map(|file| Self { lock, _file: file }))
     }
 }
@@ -245,8 +246,23 @@ pub(crate) struct Found {
 /// of scene at most, the lock of each taken within `lock_tries` takings
 /// (`editor.lock_tries_most`). A copy damaged is put aside, never offered; one whose lock the
 /// system did not let be taken is told, never offered; one that holds what the file of its scene
-/// holds is removed, nothing being lost.
-pub(crate) fn find(folder: &Path, project: &Path, (most_bytes, lock_tries): (u64, u32)) -> Found {
+/// holds is removed, nothing being lost. On a disk that keeps no lock, a copy is told, kept, never
+/// offered: another editor may offer it at the same time (point 6 of the rescue copy,
+/// `018-editeur-calibreur-et-document-de-scene.md`).
+pub(crate) fn find(folder: &Path, project: &Path, bounds: (u64, u32)) -> Found {
+    find_by(folder, project, bounds, crate::child::take_lock_where_kept)
+}
+
+/// How the lock of a copy is taken: `crate::child::take_lock_where_kept`, or a disk of a test.
+type TakeLock = fn(&Path, u32) -> std::io::Result<Option<std::fs::File>>;
+
+/// [`find`], each lock taken by `take_lock`.
+fn find_by(
+    folder: &Path,
+    project: &Path,
+    (most_bytes, lock_tries): (u64, u32),
+    take_lock: TakeLock,
+) -> Found {
     let mut found = Found::default();
     let Ok(entries) = std::fs::read_dir(folder) else {
         return found;
@@ -264,9 +280,14 @@ pub(crate) fn find(folder: &Path, project: &Path, (most_bytes, lock_tries): (u64
             continue;
         }
         // Held, then read: an editor that just removed it leaves nothing to read.
-        let held = match Held::take(&copy, lock_tries) {
+        let held = match Held::take(&copy, lock_tries, take_lock) {
             Ok(Some(held)) => held,
             Ok(None) => continue,
+            Err(error) if t3dd_base::keeps_no_lock(&error) => {
+                let why = format!("not offered, the disk keeps no lock: {error}");
+                found.damaged.push((copy, why));
+                continue;
+            }
             Err(error) => {
                 found.damaged.push((copy, error.to_string()));
                 continue;

@@ -399,9 +399,12 @@ says (default on). A crash never leaves it half written; synced, a cut of the po
 it empty. On a disk that keeps no lock (a network share without its service of locks), a scene
 is refused, as another editor may write it; your preferences are written anyway, without the
 lock, and so is a rescue copy, which only the editor that writes it ever writes: the journal of
-the events then says "rescue copy written without a lock (the disk keeps none)". Two editors of yours may write the same file of your preferences on such a disk at the same
-instant: the file stays whole, and one of the two writings says that it failed. A folder of the
-preferences that is missing is made by that writing; it is synced only when
+the events then says "rescue copy written without a lock (the disk keeps none)". At the next
+launch, such a copy is not offered, as another editor may offer it at the same time: it stays on
+the disk, and the journal and the messages name it, "not offered, the disk keeps no lock". Two
+editors of yours may write the same file of your preferences on such a disk at the same instant: the file
+stays whole, and one of the two writings says that it failed. A folder of the preferences that is
+missing is made by that writing; it is synced only when
 `editor.preferences.durable` is on. A folder of the rescue copies that is missing is made by the
 writing of a copy, and always synced, as a copy always is. An editor of an earlier version wrote
 each file of your preferences into `<file>.writing` first, without a lock, and a close cut short

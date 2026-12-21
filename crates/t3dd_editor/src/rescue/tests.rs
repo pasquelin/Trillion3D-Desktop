@@ -60,8 +60,9 @@ fn a_new_folder_of_the_copies_is_made_by_the_safe_writing() {
 }
 
 /// On a disk that keeps no lock (a network share without its service of locks), a copy is written
-/// anyway, without its lock, synced, and read again; the writing says it. The fault: the safe
-/// writing refused it, and a scene not saved was lost at a crash (issue #70).
+/// anyway, without its lock, synced; the writing says it. At the next launch, on that disk, it is
+/// told and kept, never offered. The fault: the safe writing refused it, and a scene not saved was
+/// lost at a crash; then the copy was taken for another editor's, never told (issue #70).
 #[test]
 fn a_copy_is_written_on_a_disk_without_locks() {
     let folder = HostTestFolder::new(None);
@@ -78,8 +79,24 @@ fn a_copy_is_written_on_a_disk_without_locks() {
             .any(|one| matches!(one, Asked::Written { synced: true, .. })),
         "written beside it without its lock, synced: {asked:?}"
     );
-    let offer = found_in(&rescue, &project).offer;
-    assert!(offer.is_some_and(|offer| offer.copy == copy), "offered");
+    let bounds = (u64::MAX, crate::test_kit::lock_tries());
+    let found = find_by(&rescue, &project, bounds, no_lock_kept);
+    assert!(found.offer.is_none(), "another editor may offer it");
+    let [(told, why)] = found.damaged.as_slice() else {
+        panic!("the copy is told: {found:?}");
+    };
+    assert_eq!(told, &copy);
+    assert!(why.contains("keeps no lock"), "{why}");
+    assert!(copy.is_file(), "the copy is kept");
+    assert!(!with_end(&copy, LOCK_AFTER).exists(), "no lock file left");
+}
+
+/// The taking of a lock on a disk that keeps none (`crate::child::refused`).
+fn no_lock_kept(lock: &Path, _tries_most: u32) -> std::io::Result<Option<std::fs::File>> {
+    let made = std::fs::File::create(lock);
+    assert!(made.is_ok(), "{made:?}");
+    let unsupported = std::io::Error::from(std::io::ErrorKind::Unsupported);
+    crate::child::refused(lock, std::fs::TryLockError::Error(unsupported))
 }
 
 /// A copy is found again with its scene's file and its text; a scene never saved too. The fault:
