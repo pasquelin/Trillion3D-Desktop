@@ -356,6 +356,44 @@ fn a_track_opened_again_starts_its_lines_at_its_first_step() -> Outcome {
     Ok(())
 }
 
+/// Another track opened again between the `submit_due` of a turn and its `next_due`: the step
+/// `next_due` gives is still counted on the old table, so the table the replay counts in, read
+/// after the sleep is written, says it is not the one open, and the host takes a turn more
+/// (`script.run`), which counts from the first step of the table born. Fault posed: only whether
+/// the track is open read → the replay sleeps until the step of the old start.
+#[test]
+fn a_track_opened_again_before_the_sleep_is_seen_after_it() -> Outcome {
+    let registry = registry()?;
+    let main = Track::open(&registry, TrackId::MAIN)?;
+    let mut other = Track::open(&registry, OTHER)?;
+    for _ in 0..MAIN_AHEAD {
+        other.step(&registry);
+    }
+    let mut run = replay_of(
+        REPLAY_RUN,
+        &[&set_line(OTHER, 3, 0), &set_line(OTHER, 5, GAP)],
+        crate::endpoint::Grants::interface(),
+    )?;
+    let _ = run.submit_due(&registry, TickIndex(main.tick));
+    assert!(run.paces_current_table(&registry, OTHER));
+    assert!(registry.close_track(OTHER));
+    let _other = Track::open(&registry, OTHER)?;
+    assert_eq!(
+        run.next_due(&registry),
+        Some((OTHER, TickIndex(MAIN_AHEAD + GAP))),
+        "the step of the old start, until the next turn"
+    );
+    assert!(
+        !run.paces_current_table(&registry, OTHER),
+        "the table born is seen after the sleep: a turn more"
+    );
+    let _ = run.submit_due(&registry, TickIndex(main.tick));
+    assert_eq!(run.next_due(&registry), Some((OTHER, TickIndex(GAP))));
+    assert!(run.paces_current_table(&registry, OTHER));
+    run.end(&registry);
+    Ok(())
+}
+
 /// Fixed (test): the steps the table born plays while the replay waits for the end of a job.
 const BORN_STEPS: u64 = 5;
 
@@ -461,6 +499,50 @@ fn a_line_after_an_approval_on_a_paused_track_is_given() -> Outcome {
     }
     assert!(run.is_done(), "the line after the approval waits for ever");
     assert_eq!(other.world.value, 3);
+    run.end(&registry);
+    Ok(())
+}
+
+/// The same on the main track, the replay given the step `step_now` says: the approval moves the
+/// start of the main track by the steps it played, none, never by the step held back for the line
+/// after (issue #72). Fault posed: the pause measured at the step `submit_due` is given, one step
+/// past the one the main track plays → the line after it waits for ever.
+#[test]
+fn a_line_after_an_approval_on_the_paused_main_track_is_given() -> Outcome {
+    let registry = registry()?;
+    let mut main = Track::open(&registry, TrackId::MAIN)?;
+    for _ in 0..GAP {
+        main.step(&registry);
+    }
+    registry.track_paused_at(TrackId::MAIN, TickIndex(main.tick));
+    let grants = Grants::NONE
+        .grant(crate::decl::Effect::Observe)
+        .under_confirmation(crate::decl::Effect::Control);
+    let first = r#"{"call":"demo.set","args":{"value":3},"track":0,"tick":0}"#;
+    let second = r#"{"call":"demo.get","args":{},"track":0,"tick":1}"#;
+    let mut run = replay_of(REPLAY_RUN, &[first, second], grants)?;
+    let _ = run.submit_due(&registry, run.step_now(&registry));
+    let (token, _) = run.waits_for_person().ok_or("the first line waits")?;
+    let approved = called_at_once(
+        &registry,
+        &mut interface(),
+        "confirmation.approve",
+        &format!("{{\"token\":\"{token:x}\"}}"),
+    )?;
+    assert_eq!(approved.status, Status::Done, "{approved:?}");
+    run.take_approved(&registry);
+    for _ in 0..ROUNDS {
+        main.lot_without_step(&registry);
+        for envelope in drain(&registry) {
+            run.collect(&registry, &envelope);
+        }
+        if run.is_done() {
+            break;
+        }
+        let _ = run.submit_due(&registry, run.step_now(&registry));
+    }
+    assert!(run.is_done(), "the line after the approval waits for ever");
+    assert_eq!(main.world.value, 3);
     run.end(&registry);
     Ok(())
 }

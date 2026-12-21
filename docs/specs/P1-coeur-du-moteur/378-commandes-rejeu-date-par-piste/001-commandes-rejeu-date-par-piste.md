@@ -45,7 +45,7 @@ Lot `lot/commandes-rejeu-date-par-piste`, parti de `develop` `733ed7e7d` (2026-1
 | `a_line_after_a_pause_of_another_track_is_given` | le rejeu attend sans fin |
 | `a_global_line_naming_another_track_is_paced_by_the_main_track` | vu en échec en retirant seulement la règle des commandes `global` : la ligne ne part jamais |
 
-**Relecture complète** : cinq défauts trouvés et corrigés, chacun avec un essai vu en échec sans la correction. Elle a aussi retiré un verrou du chemin de l'image (le réveil d'un rejeu au refus des appels d'une piste retirée) et fermé deux courses étroites avec une réouverture de piste ; ces trois points n'ont pas d'essai.
+**Relecture complète** : six défauts trouvés et corrigés, chacun avec un essai vu en échec sans la correction. Elle a aussi retiré un verrou du chemin de l'image (le réveil d'un rejeu au refus des appels d'une piste retirée) et fermé deux courses étroites avec une réouverture de piste. Le verrou retiré et la course du réveil n'ont pas d'essai ; la réouverture entre `submit_due` et le sommeil a le sien (`a_track_opened_again_before_the_sleep_is_seen_after_it`).
 
 | Essai | Échec vu sans la correction |
 |-------|-----------------------------|
@@ -54,6 +54,8 @@ Lot `lot/commandes-rejeu-date-par-piste`, parti de `develop` `733ed7e7d` (2026-1
 | `a_replay_asleep_on_a_track_opened_again_counts_from_its_first_step` | une piste rouverte, sa table encore ouverte : le rejeu dort jusqu'au pas de l'ancien départ |
 | `a_track_opened_again_during_a_pause_counts_its_steps_in_it` | une piste rouverte pendant une pause : le pas de la réponse, lu sur la table neuve, est jeté ; la ligne suivante part 3 pas trop tôt |
 | `a_line_after_an_approval_on_a_paused_track_is_given` | après un accord sur une piste en pause, la pause compte un pas de trop : la ligne suivante attend sans fin |
+| `a_line_after_an_approval_on_the_paused_main_track_is_given` | la même chose sur la piste principale, mesurée au pas que l'hôte passe à `submit_due` : la ligne suivante attend sans fin (issue #72) |
+| `a_track_opened_again_before_the_sleep_is_seen_after_it` | seule l'ouverture de la piste relue après le sommeil : la table neuve n'est pas vue, le rejeu dort jusqu'au pas de l'ancien départ |
 
 L'essai `a_line_of_another_track_takes_the_next_step_of_its_track` est remplacé par `a_line_of_another_track_is_dated_on_the_steps_of_its_track` : il tenait l'ancien comportement. L'essai `a_replay_without_a_game_action_owes_no_mark` vérifie qu'un rejeu de la seule piste principale n'alloue aucune place de piste (`paces`). Aucun essai ne lit l'horloge réelle.
 

@@ -1802,19 +1802,23 @@ impl ScriptRun {
         }
     }
 
-    /// Moves the start of each other track by the length of the pause that ended, counted on
-    /// its own steps, before the main track's start moves: up to the step the track plays next,
-    /// never the step held back for a line on a track paused (`step_now_on`), which no step of
-    /// the track reaches.
+    /// The start of `track` moved by the length of the pause that ended, counted on its own
+    /// steps up to the step it plays next: never the step held back for a line on a track
+    /// paused (`step_now_on`), which no step of the track reaches. The one rule of every track,
+    /// the main one included. `None` before the first line, for a track that paces no line, or
+    /// for a track not open.
+    fn start_after_pause(&self, registry: &Registry, track: TrackId) -> Option<u64> {
+        self.start_on(registry, track, played_next(registry, track)?)
+    }
+
+    /// Moves the start of each other track by the length of the pause that ended
+    /// (`start_after_pause`), before the main track's start moves.
     fn move_paces(&mut self, registry: &Registry) {
         if self.pause_ended.is_none() {
             return;
         }
         for rank in 0..self.paces.len() {
-            let track = self.paces[rank].track;
-            if let Some(step) = played_next(registry, track)
-                && let Some(start) = self.start_on(registry, track, step)
-            {
+            if let Some(start) = self.start_after_pause(registry, self.paces[rank].track) {
                 self.paces[rank].start = start;
             }
         }
@@ -1855,8 +1859,11 @@ impl ScriptRun {
         }
         self.renew_paces(registry);
         self.move_paces(registry);
+        // The main track not open (or not driven through the registry) counts the pause at
+        // `tick`; its first line starts at `tick`.
         let start = self
-            .start_on(registry, TrackId::MAIN, tick.0)
+            .start_after_pause(registry, TrackId::MAIN)
+            .or_else(|| self.start_on(registry, TrackId::MAIN, tick.0))
             .unwrap_or(tick.0);
         self.start = Some(start);
         self.pause_ended = None;
