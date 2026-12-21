@@ -3,7 +3,7 @@ Index : [etude-arbres.md](002-etudes-etude-arbres.md)
 
 ## 3. Ce qui fera de nous les meilleurs : l'architecture recommandée
 
-Tout ce qui suit est une **recommandation** (inférence appuyée sur la partie 1) ; le design `vegetation.md` tranchera et les bancs de la partie 7 départageront. Les noms sont les nôtres : le module s'appelle **`grove`** (bosquet), ses réglages `grove.*`. Il couvre les arbres et les buissons ; l'herbe garde `sward` (étude de l'herbe).
+Tout ce qui suit est une **recommandation** (inférence appuyée sur la partie 1) ; le design `docs/specs/P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation/026-vegetation-arbres-placement-et-lointain.md` tranchera et les bancs de la partie 7 départageront. Les noms sont les nôtres : le module s'appelle **`grove`** (bosquet), ses réglages `grove.*`. Il couvre les arbres et les buissons ; l'herbe garde `sward` (étude de l'herbe).
 
 ### 3.0 Ce qui est partagé avec l'herbe (à écrire une seule fois)
 
@@ -105,7 +105,7 @@ Raisons : Unity coupe l'ombre de la petite végétation vers 15 m et la végéta
 
 ### 3.8 Le mode cinéma (inférence)
 
-Mêmes étages 0 à 9, avec : représentation R0 **verrouillée** (ou fondu à seuil de pixel très bas), élagage coupé, tous les os et toutes les pièces ; ombres sur toute la portée ; lumière indirecte **par rayons** (grappes et TLAS partitionnée, micro-cartes d'opacité pour les cartes importées) ; **flou de mouvement** par évaluation de la pose à plusieurs instants de l'obturateur (le vent est une fonction du temps, donc cela se tire) ; accumulation de N images ; aucun agrandisseur ; export optionnel en `PointInstancer` USD **non aplati** (arbre = prototype, feuilles = instances de pièces). Le séquenceur et le rendu image par image sont ceux de `etude-usages-hors-jeu.md`.
+Mêmes étages 0 à 9, avec : représentation R0 **verrouillée** (ou fondu à seuil de pixel très bas), élagage coupé, tous les os et toutes les pièces ; ombres sur toute la portée ; lumière indirecte **par rayons** (grappes et TLAS partitionnée, micro-cartes d'opacité pour les cartes importées) ; **flou de mouvement** par évaluation de la pose à plusieurs instants de l'obturateur (le vent est une fonction du temps, donc cela se tire) ; accumulation de N images ; aucun agrandisseur ; export optionnel en `PointInstancer` USD **non aplati** (arbre = prototype, feuilles = instances de pièces). Le séquenceur et le rendu image par image sont ceux de `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/012-etudes-etude-usages-hors-jeu.md`.
 
 ## 4. Budget de frame chiffré par niveau
 
@@ -121,7 +121,7 @@ Mêmes étages 0 à 9, avec : représentation R0 **verrouillée** (ou fondu à s
 | `cinema_live` (30 à 60 images/s, très haut de gamme) | 16,7 à 33 ms | 0,90 | 3,50 | 2,00 | 1,00 | 0,30 | **7,70 ms** | ≈ 23 à 46 % |
 | `cinema_frame` (image par image) | sans limite | — | — | — | — | — | sans plafond ; **temps par image** publié | — |
 
-**Somme avec l'herbe** (`sward.*`, étude de l'herbe) : 1,5 + 2,25 ≈ **3,75 ms** en `game` ; la végétation entière garde ainsi la part de **≈ 22 %** de 16,7 ms, que le plan fixera. La part « 10 à 20 % du budget de géométrie » de l'herbe (diapositives 2025, rapporté) est à lire avec prudence : l'écran de la scène de 2025 est à 95 % de feuillage. Un **budget commun** pour toute la végétation est à décider au design (`vegetation.md`).
+**Somme avec l'herbe** (`sward.*`, étude de l'herbe) : 1,5 + 2,25 ≈ **3,75 ms** en `game` ; la végétation entière garde ainsi la part de **≈ 22 %** de 16,7 ms, que le plan fixera. La part « 10 à 20 % du budget de géométrie » de l'herbe (diapositives 2025, rapporté) est à lire avec prudence : l'écran de la scène de 2025 est à 95 % de feuillage. Un **budget commun** pour toute la végétation est à décider au design (`docs/specs/P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation/026-vegetation-arbres-placement-et-lointain.md`).
 
 Règles de garde (inférence) : (1) **plafond dur** d'arbres et de grappes par image (`grove.max_trees_per_frame`, `grove.max_clusters_per_frame`) qui dimensionne les listes (D4) ; (2) **régulateur** facultatif (`grove.budget.adaptive`) : si le temps GPU de l'ensemble dépasse le budget, on baisse la **distance de R0** puis la **densité de feuilles** en douceur, sur 2 à 3 images lues par requêtes de temps (aucune lecture bloquante, D13) ; (3) le panneau de mesure affiche l'écart au budget ; (4) **la taille réelle d'un arbre n'est jamais touchée par le régulateur**.
 

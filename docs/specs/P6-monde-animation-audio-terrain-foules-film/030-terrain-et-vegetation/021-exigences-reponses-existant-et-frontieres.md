@@ -29,7 +29,7 @@ Index : [Sommaire et validation](020-terrain-et-vegetation-sommaire-et-validatio
 |---|---|
 | le champ de vent, la météo, l'humidité du sol, la neige qui tombe et son accumulation au sol (DEC-351) | `024` (`t3dd_weather`, §3.40 à §3.43) ; ce design lit `wind_at` et `wetness_at` |
 | l'eau : rivières, lacs, océan, hauteur d'eau | module `water` (domaine réservé, P6) ; ce design donne le lit creusé et la spline marquée « eau » |
-| le service de cellules, la sauvegarde par écarts, la projection d'une cellule | `monde.md` (P6, à écrire) ; format `t3dd.cell_delta.v1` de `scene.md` §3.22.1 ; ce design donne ses fonctions pures |
+| le service de cellules, la sauvegarde par écarts, la projection d'une cellule | `docs/specs/P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/003-monde-ouvert-sommaire-et-validation.md` (P6, à écrire) ; format `t3dd.cell_delta.v1` de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.22.1 ; ce design donne ses fonctions pures |
 | le corps de collision, le réveil des corps, la flottaison | `027` (`physics.heightfield.set`) |
 | la texture virtuelle | `031` (P10) ; ce design est l'un de ses producteurs |
 | les pages d'ombre, les cascades, la tranche lointaine, l'ombre de contact | `024`, `025` ; ce design donne la géométrie et l'horizon |
@@ -37,7 +37,7 @@ Index : [Sommaire et validation](020-terrain-et-vegetation-sommaire-et-validatio
 | les maillages d'arbres, leurs niveaux, la géométrie dense | `014` (et sa géométrie dense) ; ce design choisit le niveau par sa règle |
 | le déplacement des maillages ordinaires (rochers, murs) | `P10-rendu-avance/021-geometrie-a-detail-infini` (ligne « Relief ajouté » du brief de P10) ; le sol a son propre déplacement (§3.25 bis) |
 | la naissance des objets posés par règles (entité ou instance), leur sauvegarde | « monde ouvert » (P6, à écrire) ; demande `R-TV-20` |
-| la navigation | P6 (`navigation.md`) ; ce design donne hauteurs, trous et matières par cellule |
+| la navigation | P6 (`docs/specs/P6-monde-animation-audio-terrain-foules-film/373-pnj-navigation-et-foules/005-navigation-maillage-tuiles-chemins-et-liens.md`) ; ce design donne hauteurs, trous et matières par cellule |
 | les grottes en volumes | T-MON-10, après banc (Transvoxel à relire) ; ici, falaises et grottes sont de la géométrie posée (DEC-342) |
 | le module `planete` | T-MON-11 ; rien ici ne l'empêche |
 
@@ -135,7 +135,7 @@ Index : [Sommaire et validation](020-terrain-et-vegetation-sommaire-et-validatio
 | EX-51 témoin du régulateur | événement `grass.regulating` |
 | EX-52 avertissement de plafond | événement `grass.cap_reached` |
 | EX-53 pousseur d'essai | `terrain.contact.pusher.*` |
-| EX-54 simuler un GPU modeste | niveau de rendu forcé (`niveaux-de-rendu.md`) et `grass.path = reduced` |
+| EX-54 simuler un GPU modeste | niveau de rendu forcé (`docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md`) et `grass.path = reduced` |
 | EX-55 image de référence | mode de référence de `014` §3.19 |
 | EX-56 composants, pilotable, fidèle | DEC-265 ; même chemin que le jeu |
 | EX-57 lois de taille par espèce | §3.49 |
@@ -216,15 +216,15 @@ Règle de DEC-323 : ce qui existe se référence et ne se réécrit pas.
 | Ce qui existe | Où (fichier et section) | Ce que ce design en prend |
 |---|---|---|
 | la clé de cellule `CellKey` (64 bits, 6/20/18/20), sa forme textuelle | `crates/t3dd_ecs/src/identity/cell_key.rs` ; `004-monde-entites-et-composants/010-…` §3.22.1 | la clé d'une tuile et d'une cellule de plantes |
-| la taille de cellule `world.cell.base_size_m` (64 m) | `reglages.md` §3.18 (cité par `ecs.md` §3.22.1) | la taille d'une tuile ; aucun réglage de taille de tuile en plus |
-| l'origine de lot `BatchOrigin::Cell`, la projection pure `project_cell` | `ecs.md` §3.22.2 ; `scene.md` §3.22.1 | l'entrée de l'autorité d'une cellule (collision des troncs, écarts) |
-| le document d'écart `t3dd.cell_delta.v1` | `scene.md` §3.22.1 | les opérations du sol et les plantes retirées y sont des champs |
+| la taille de cellule `world.cell.base_size_m` (64 m) | `reglages.md` §3.18 (cité par `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.22.1) | la taille d'une tuile ; aucun réglage de taille de tuile en plus |
+| l'origine de lot `BatchOrigin::Cell`, la projection pure `project_cell` | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.22.2 ; `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.22.1 | l'entrée de l'autorité d'une cellule (collision des troncs, écarts) |
+| le document d'écart `t3dd.cell_delta.v1` | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.22.1 | les opérations du sol et les plantes retirées y sont des champs |
 | les positions `f64` (`WorldPosition`), la réduction relative à la caméra | `crates/t3dd_math/src/world.rs` | aucune autre conversion |
 | le générateur unique, Philox 4 × 32-10 | `crates/t3dd_math/src/draw.rs` ; `core.md` §3.16 point 2 | semis de l'herbe, placement, variations ; jamais un second générateur |
-| l'identité stable des objets générés | `scene.md` §3.22.1 (`StableId` = empreinte de graine, clé, règle, rang) | l'identité d'une plante générée |
+| l'identité stable des objets générés | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.22.1 (`StableId` = empreinte de graine, clé, règle, rang) | l'identité d'une plante générée |
 | la déclaration des réglages (`#[derive(Settings)]`) et des commandes (`#[command_set]`, `#[command]`) | `crates/t3dd_settings_macros`, `crates/t3dd_command_macros` | tous nos réglages et commandes |
 | le pas fixe, l'horloge du monde, le sommeil des pistes | `002-boucle-d-image/` | opérations datées, temps du champ de contact |
-| l'historique par document, les entrées par tuiles | `scene.md` (T-EDI-4, sa part) | annulation des traits |
+| l'historique par document, les entrées par tuiles | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` (T-EDI-4, sa part) | annulation des traits |
 | les sections d'une vue, `SectionHook`, `ViewResources`, `ViewFacts` | `014-rendu-de-la-scene/004-…` §3.9 ; `007-api-publique.md` | toutes nos passes |
 | les deux phases, la pyramide, la liste visible, la réserve grossière | `014` §3.10, §3.11, §3.14 | nos sources y écrivent (demande `R-TV-1`) |
 | les groupes de tramage et la politique `RenderPolicy` | `014` §3.13 | herbe et feuilles : groupe opaque à deux faces ; aucun groupe neuf |
@@ -290,10 +290,10 @@ Une ligne par chose ; une seule colonne « possède ».
 | visibilité d'ombre, tranche lointaine | `024`, `025` | nos sources dans les vues `Shadow` ; l'horizon lu par `024` |
 | résidence, budget de lecture | `017` | nos unités |
 | cuisson, magasin, reproductibilité | `018` | nos sortes |
-| service de cellules, écarts sauvegardés, migration d'un écart | `monde.md` (P6) et `scene.md` | nos fonctions pures et nos champs |
-| niveaux de rendu (noms, choix de l'appareil) | `niveaux-de-rendu.md` | une valeur par niveau pour chaque réglage |
+| service de cellules, écarts sauvegardés, migration d'un écart | `docs/specs/P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/003-monde-ouvert-sommaire-et-validation.md` (P6) et `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` | nos fonctions pures et nos champs |
+| niveaux de rendu (noms, choix de l'appareil) | `docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md` | une valeur par niveau pour chaque réglage |
 | eau et rivières | `water` (P6) | la spline marquée « eau » et le lit creusé |
-| navigation | P6 (`navigation.md`) | hauteurs, trous, matières par cellule |
+| navigation | P6 (`docs/specs/P6-monde-animation-audio-terrain-foules-film/373-pnj-navigation-et-foules/005-navigation-maillage-tuiles-chemins-et-liens.md`) | hauteurs, trous, matières par cellule |
 | texture virtuelle | `031` (P10) | le sol est un producteur de pages |
 
 ### 3.4 Demandes aux autres designs
@@ -310,15 +310,15 @@ propriétaire. Aucune ne change une promesse.
 | `R-TV-5` | `017` | aucun changement : nos unités suivent `ResidencyClient` ; trois sortes d'exécution (`terrain_tile`, `vegetation_cell`, `impostor`) | — |
 | `R-TV-6` | `018` | quatre sortes de cuisson (`terrain_tile`, `vegetation_cell`, `impostor`, `grass_layer`) branchées par le contrat par type ; classes de déterminisme « octet pour octet » | D10, DEC-328 Q-8 |
 | `R-TV-7` | `027` | (1) un champ de hauteurs cuit par cellule active, en 32 bits, depuis nos tuiles ; (2) `physics.heightfield.set` appelé au pas de l'opération ; (3) une forme statique composée par cellule de plantes (capsules de troncs), refaite par commande datée ; (4) l'abattage : un arbre devient un corps | EX-11, EX-25, DEC-342 |
-| `R-TV-8` | spec et design « monde ouvert » (P6, inscrits dans `A-FAIRE` par DEC-360 ; `monde.md`) ; avec la demande D-7 de la spec `029` du code de jeu (migration paresseuse d'un écart de cellule à son premier chargement) ; repli d'ici là : partie 029, §13.1 | le service de cellules appelle `project_terrain_cell` et `project_vegetation_cell` (fonctions pures) ; l'écart d'une cellule porte nos opérations et nos retraits ; un seul découpage (DEC-302 (2)) | T-MON-5, T-MON-15 |
-| `R-TV-9` | `niveaux-de-rendu.md`, `reglages.md` | une couche de réglages par vue (EX-49, avant/après) ; nos réglages ont une valeur par niveau | EX-41, EX-49 |
-| `R-TV-10` | `core.md`, `026` | le miroir Slang de `t3dd_math::draw` a un seul propriétaire, la bibliothèque Slang du socle ; `026` (qui le prévoyait dans sa crate, lot `particules-noyaux-simulation`) et ce design le lisent ; essai commun `gpu_draw_matches_cpu_draw` au socle (partie 029, §13.3 bis) | un seul générateur (T-MON-7, DEC-351) |
+| `R-TV-8` | spec et design « monde ouvert » (P6, inscrits dans `A-FAIRE` par DEC-360 ; `docs/specs/P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/003-monde-ouvert-sommaire-et-validation.md`) ; avec la demande D-7 de la spec `029` du code de jeu (migration paresseuse d'un écart de cellule à son premier chargement) ; repli d'ici là : partie 029, §13.1 | le service de cellules appelle `project_terrain_cell` et `project_vegetation_cell` (fonctions pures) ; l'écart d'une cellule porte nos opérations et nos retraits ; un seul découpage (DEC-302 (2)) | T-MON-5, T-MON-15 |
+| `R-TV-9` | `docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` | une couche de réglages par vue (EX-49, avant/après) ; nos réglages ont une valeur par niveau | EX-41, EX-49 |
+| `R-TV-10` | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, `026` | le miroir Slang de `t3dd_math::draw` a un seul propriétaire, la bibliothèque Slang du socle ; `026` (qui le prévoyait dans sa crate, lot `particules-noyaux-simulation`) et ce design le lisent ; essai commun `gpu_draw_matches_cpu_draw` au socle (partie 029, §13.3 bis) | un seul générateur (T-MON-7, DEC-351) |
 | `R-TV-11` | `026` | lire `terrain_height_at` et le champ de contact (Slang) si un effet le veut ; rien d'autre | particules posées sur le sol |
 | `R-TV-12` | `019` animation | lire le sol par `GroundQuery` en lot, un pas de retard (DEC-339) | pieds sur le sol |
 | `R-TV-13` | navigation (P6) | lire hauteurs, trous et matières marchables par `nav_geometry(cell)` | EX-12 |
 | `R-TV-14` | `020` audio | lire la matière du sol par `GroundQuery` | pas, roues |
 | `R-TV-15` | `water` (P6) | lire les splines marquées « eau » et le lit creusé | rivières |
-| `R-TV-16` | `editeur.md`, `009-editeur` | héberger trois panneaux et leurs outils de vue ; l'annulation par différences de tuile de `scene.md` | DEC-063 |
+| `R-TV-16` | `docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md`, `009-editeur` | héberger trois panneaux et leurs outils de vue ; l'annulation par différences de tuile de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` | DEC-063 |
 | `R-TV-17` | `031` (P10) | le sol est un producteur de pages : une fonction de composition par page (indices → couleur, normale, rugosité) | T-RND-8 |
 | `R-TV-18` | `022` (P10) | nos sources donnent des triangles aux structures de rayons (terrain oui, herbe non : Yōtei, GDC 2026) | Q-4 |
 | `R-TV-19` | `024` | l'accumulation de neige au sol dans sa météo dès P3, avec une requête et `snow_at` lisibles à la résolution du terrain (partie 029, §13.3 bis) | DEC-351 |
