@@ -73,6 +73,25 @@ const OTHER_PACE: usize = 2;
 /// Fixed (test): the other track of the tests.
 const OTHER: TrackId = TrackId::from_raw(1);
 
+/// The answers that came back, collected by `run`.
+fn collect_answers(registry: &Registry, run: &mut ScriptRun) {
+    for envelope in drain(registry) {
+        run.collect(registry, &envelope);
+    }
+}
+
+/// A person approves the request `token` the replay waits for.
+fn approve(registry: &Registry, token: u64) -> Outcome {
+    let approved = called_at_once(
+        registry,
+        &mut interface(),
+        "confirmation.approve",
+        &format!("{{\"token\":\"{token:x}\"}}"),
+    )?;
+    assert_eq!(approved.status, Status::Done, "{approved:?}");
+    Ok(())
+}
+
 /// A call line of `demo.set` to `value` on `track` at its step `tick`.
 fn set_line(track: TrackId, value: u64, tick: u64) -> String {
     let track = track.to_raw();
@@ -269,13 +288,7 @@ fn a_pause_on_a_person_counts_on_the_steps_of_the_track_of_the_line() -> Outcome
         main.step(&registry);
         other.step(&registry);
     }
-    let approved = called_at_once(
-        &registry,
-        &mut interface(),
-        "confirmation.approve",
-        &format!("{{\"token\":\"{token:x}\"}}"),
-    )?;
-    assert_eq!(approved.status, Status::Done, "{approved:?}");
+    approve(&registry, token)?;
     run.take_approved(&registry);
     let resumed = other.tick;
     for round in 0..ROUNDS * OTHER_PACE {
@@ -284,9 +297,7 @@ fn a_pause_on_a_person_counts_on_the_steps_of_the_track_of_the_line() -> Outcome
         if round % OTHER_PACE == 0 {
             other.step(&registry);
         }
-        for envelope in drain(&registry) {
-            run.collect(&registry, &envelope);
-        }
+        collect_answers(&registry, &mut run);
         if run.is_done() {
             break;
         }
@@ -331,18 +342,14 @@ fn a_track_opened_again_starts_its_lines_at_its_first_step() -> Outcome {
     )?;
     let _ = run.submit_due(&registry, TickIndex(main.tick));
     other.step(&registry);
-    for envelope in drain(&registry) {
-        run.collect(&registry, &envelope);
-    }
+    collect_answers(&registry, &mut run);
     assert_eq!(other.world.value, 3);
     assert!(registry.close_track(OTHER));
     let mut other = Track::open(&registry, OTHER)?;
     for _ in 0..ROUNDS {
         let _ = run.submit_due(&registry, TickIndex(main.tick));
         other.step(&registry);
-        for envelope in drain(&registry) {
-            run.collect(&registry, &envelope);
-        }
+        collect_answers(&registry, &mut run);
         if run.is_done() {
             break;
         }
@@ -419,30 +426,25 @@ fn a_track_opened_again_during_a_pause_counts_its_steps_in_it() -> Outcome {
     for _ in 0..GAP {
         let _ = run.submit_due(&registry, TickIndex(main.tick));
         main.step(&registry);
-        for envelope in drain(&registry) {
-            run.collect(&registry, &envelope);
-        }
+        collect_answers(&registry, &mut run);
     }
     assert!(run.answers_awaited(), "the line of end waits");
     let mut other = Track::open(&registry, OTHER)?;
     for _ in 0..BORN_STEPS {
         other.step(&registry);
     }
-    // The job ends and its end is collected: the pause ends, the table born at its step 5.
+    // The job ends and its end is collected: the pause ends, the table born at its step
+    // `BORN_STEPS`.
     for _ in 0..GAP {
         runner.finish(&registry);
         main.step(&registry);
-        for envelope in drain(&registry) {
-            run.collect(&registry, &envelope);
-        }
+        collect_answers(&registry, &mut run);
     }
     assert!(!run.answers_awaited(), "the end of the job comes");
     for _ in 0..ROUNDS {
         let _ = run.submit_due(&registry, TickIndex(main.tick));
         other.step(&registry);
-        for envelope in drain(&registry) {
-            run.collect(&registry, &envelope);
-        }
+        collect_answers(&registry, &mut run);
         if run.is_done() {
             break;
         }
@@ -479,19 +481,11 @@ fn a_line_after_an_approval_on_a_paused_track_is_given() -> Outcome {
     let mut run = replay_of(REPLAY_RUN, &[first, second], grants)?;
     let _ = run.submit_due(&registry, TickIndex(0));
     let (token, _) = run.waits_for_person().ok_or("the first line waits")?;
-    let approved = called_at_once(
-        &registry,
-        &mut interface(),
-        "confirmation.approve",
-        &format!("{{\"token\":\"{token:x}\"}}"),
-    )?;
-    assert_eq!(approved.status, Status::Done, "{approved:?}");
+    approve(&registry, token)?;
     run.take_approved(&registry);
     for _ in 0..ROUNDS {
         other.lot_without_step(&registry);
-        for envelope in drain(&registry) {
-            run.collect(&registry, &envelope);
-        }
+        collect_answers(&registry, &mut run);
         if run.is_done() {
             break;
         }
@@ -523,19 +517,11 @@ fn a_line_after_an_approval_on_the_paused_main_track_is_given() -> Outcome {
     let mut run = replay_of(REPLAY_RUN, &[first, second], grants)?;
     let _ = run.submit_due(&registry, run.step_now(&registry));
     let (token, _) = run.waits_for_person().ok_or("the first line waits")?;
-    let approved = called_at_once(
-        &registry,
-        &mut interface(),
-        "confirmation.approve",
-        &format!("{{\"token\":\"{token:x}\"}}"),
-    )?;
-    assert_eq!(approved.status, Status::Done, "{approved:?}");
+    approve(&registry, token)?;
     run.take_approved(&registry);
     for _ in 0..ROUNDS {
         main.lot_without_step(&registry);
-        for envelope in drain(&registry) {
-            run.collect(&registry, &envelope);
-        }
+        collect_answers(&registry, &mut run);
         if run.is_done() {
             break;
         }
