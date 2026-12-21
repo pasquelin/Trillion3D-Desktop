@@ -4811,6 +4811,11 @@ mod tests {
         ));
         settings.origin_moved(&moved(&settings, key, kept), true);
         assert!(settings.reread.is_empty());
+        assert!(settings.origin(key).is_some(), "its answer reads it back");
+        // A line the keeping does not save, moved by it all the same: read again.
+        settings.origin_moved(&moved(&settings, other, kept), true);
+        assert_eq!(settings.reread, [other]);
+        settings.reread.clear();
         // Another writer: read again, whichever line.
         settings.origin_moved(&moved(&settings, key, OTHER_CALL), false);
         assert_eq!(settings.reread, [key]);
