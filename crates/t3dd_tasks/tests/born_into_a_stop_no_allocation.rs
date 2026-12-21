@@ -158,19 +158,23 @@ fn a_worker_born_into_a_stop_allocates_nothing() {
     }
 }
 
-/// Makes threads that each take a node of the reads of a command and hold it, one after the
-/// other: more of them than nodes may be free, so that no node is free then. Their handles.
+/// Makes threads that each take a node of the reads of a command and hold it: more of them than
+/// nodes may be free, so that no node is free once each took its own. Their handles.
 fn hold_every_node(held: &Arc<Held>) -> Vec<JoinHandle<()>> {
-    let mut holders = Vec::new();
+    // Said by each holder once it took its node.
+    let (says, took) = mpsc::channel();
+    let holders = (0..HOLDERS)
+        .map(|_| {
+            let says = says.clone();
+            let held_by_it = Arc::clone(held);
+            std::thread::spawn(move || {
+                t3dd_command::prime_this_thread();
+                let _ = says.send(());
+                held_until(&held_by_it.holders_released);
+            })
+        })
+        .collect();
     for _ in 0..HOLDERS {
-        // Said once the holder took its node.
-        let (says, took) = mpsc::channel();
-        let held_by_it = Arc::clone(held);
-        holders.push(std::thread::spawn(move || {
-            t3dd_command::prime_this_thread();
-            let _ = says.send(());
-            held_until(&held_by_it.holders_released);
-        }));
         assert!(
             took.recv_timeout(TEST_WAIT_LIMIT).is_ok(),
             "a holder of a node never took it"
