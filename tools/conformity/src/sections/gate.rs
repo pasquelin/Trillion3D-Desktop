@@ -217,6 +217,17 @@ impl Setup {
 
 /// Refuses, manifest by manifest in the order of the files, what the pass gathered.
 pub fn conclude(setup: &Setup, gathered: &Gathered, found: &mut Found) {
+    // A row names its design before its crate holds code: a wrong path would stay unseen.
+    for design in &setup.designs {
+        if !gathered.designs.contains_key(design) {
+            found.error(
+                "table-design-missing",
+                CRATE_TABLE,
+                0,
+                format!("a row names a design that does not exist or cannot be read ({design})"),
+            );
+        }
+    }
     for (path, manifest) in &gathered.manifests {
         let name = match manifest {
             Manifest::NotListed { name } => {

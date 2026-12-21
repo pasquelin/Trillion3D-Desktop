@@ -294,7 +294,7 @@ pub struct LinkSettings {
     /// `command.answer_too_large`. Takes effect when the module starts again.
     #[reflect(range(MESSAGE_BYTES_LEAST..=MESSAGE_BYTES_MOST), unit = "bytes")]
     #[setting(default = 64 * MIB, machine = none,
-              origin = "trillion3d: trillion3d-actions-et-mcp.md §6.3",
+              origin = "trillion3d: the study of the actions and of MCP, reported in docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md, §6.3",
               sources = "project", writer = author,
               takes_effect = reload(module, reason = "the bound is written in the announcement every client reads when it attaches"))]
     pub(crate) max_message_bytes: u64,

@@ -288,6 +288,7 @@ fn the_refusals_of_the_gate_say_their_lines() -> Result<(), String> {
         &[
             ("tools/crates.tsv", table),
             ("crates/t3dd_b/Cargo.toml", manifest),
+            ("plans/b.md", "# B\n"),
         ],
         Section::Gate,
     )?;

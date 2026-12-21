@@ -122,7 +122,7 @@ pub(crate) struct CliSettings {
     /// How long the tool waits for the answer of a call to a host.
     #[reflect(range(CALL_TIMEOUT_MS_LEAST..=CALL_TIMEOUT_MS_MOST), unit = "ms")]
     #[setting(default = 60_000, machine = none,
-              origin = "trillion3d: trillion3d-actions-et-mcp.md §3.6",
+              origin = "trillion3d: the study of the actions and of MCP, reported in docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md, §3.6",
               sources = "user, session", writer = author, takes_effect = next_boundary)]
     call_timeout_ms: u32,
 

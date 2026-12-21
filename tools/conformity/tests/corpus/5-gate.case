@@ -83,6 +83,7 @@ design = "plans/a.md"
 workspace = true
 
 ### case a-manifest-that-says-another-work-package | tool: 5
+=== design plans/a.md validated
 === tools/crates.tsv
 # name{tab}chantier{tab}couche{tab}design{tab}type{tab}description
 t3dd_a{tab}P1{tab}1{tab}plans/a.md{tab}lib{tab}A crate.
@@ -98,6 +99,7 @@ design = "plans/a.md"
 workspace = true
 
 ### case a-crate-listed-twice | tool: 5
+=== design plans/a.md validated
 === tools/crates.tsv
 # name{tab}chantier{tab}couche{tab}design{tab}type{tab}description
 t3dd_a{tab}P1{tab}1{tab}plans/a.md{tab}lib{tab}A crate.
@@ -107,6 +109,7 @@ t3dd_a{tab}P2{tab}1{tab}plans/a.md{tab}lib{tab}A crate.
 === delete tools/crates.tsv
 
 ### case a-work-package-followed-by-a-comment | tool: - | change: the manifest is read as TOML: a comment after a value is no part of it
+=== design plans/a.md validated
 === tools/crates.tsv
 # name{tab}chantier{tab}couche{tab}design{tab}type{tab}description
 t3dd_a{tab}P1{tab}1{tab}plans/a.md{tab}lib{tab}A crate.
@@ -122,6 +125,7 @@ design = "plans/a.md"
 workspace = true
 
 ### case the-keys-of-the-gate-in-an-inline-table | tool: - | change: the manifest is read as TOML: every form of a key is the same key | report: lints-forms
+=== design plans/a.md validated
 === tools/crates.tsv
 # name{tab}chantier{tab}couche{tab}design{tab}type{tab}description
 t3dd_a{tab}P1{tab}1{tab}plans/a.md{tab}lib{tab}A crate.
@@ -151,3 +155,6 @@ design = "plans/a.md"
 
 [lints]
 workspace = true
+
+### case a-row-without-code-that-names-a-design-that-is-missing | tool: 5 | change: every design the table names must exist, with code or not
+=== crate t3dd_a P1 plans/absent.md
