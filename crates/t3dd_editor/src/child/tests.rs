@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::labels::Language;
+use crate::test_kit::lock_tries;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 use t3dd_base::test_support::{TestFolder, until_within};
@@ -18,11 +19,6 @@ const BOUND: Duration = Duration::from_secs(20);
 /// (`editor.calibrator.said_bytes`).
 fn said_bytes() -> usize {
     usize::try_from(crate::settings::CalibratorSettings::default().said_bytes).unwrap_or(usize::MAX)
-}
-
-/// The most takings of a lock: the default of its setting (`editor.lock_tries_most`).
-fn lock_tries() -> u32 {
-    crate::settings::EditorSettings::default().lock_tries_most
 }
 
 /// Fixed (structure): the launches and stops timed by the test of the waits, an odd count whose
