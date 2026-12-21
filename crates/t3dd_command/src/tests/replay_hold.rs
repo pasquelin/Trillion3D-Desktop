@@ -252,7 +252,8 @@ fn a_replay_as_soon_as_possible_holds_nothing() -> Outcome {
     let registry = registry()?;
     let runner = held_jobs(&registry);
     let _main = Track::open(&registry, TrackId::MAIN)?;
-    let script = script_text(&[&set_line(3, SET_AT)]);
+    // The second line waits for the answer of the first.
+    let script = script_text(&[&set_line(3, MOVE_AT), &set_line(4, SET_AT)]);
     let args = serde_json::json!({ "script": script, "timing": "asap" }).to_string();
     let pending = called_at_once(&registry, &mut interface(), "script.run", &args)?;
     assert_eq!(pending.status, Status::Pending, "{pending:?}");
