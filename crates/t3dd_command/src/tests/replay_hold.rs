@@ -166,25 +166,16 @@ fn the_first_turn_starts_past_the_steps_a_lot_out_planned() -> Outcome {
     Ok(())
 }
 
-/// Two replays hold the main track at once: it holds at the smaller step; their holds go with
-/// them. Fault posed: the hold of a replay ended kept → the track stays held once both ended.
+/// Two replays hold the main track at once: it holds at the nearer step, whichever replay
+/// holds last; once both ended, no step is held. Fault posed: each replay publishes its own hold
+/// → the track holds at the step of the replay that held last, the farther one.
 #[test]
 fn the_main_track_holds_at_the_nearest_line_of_its_replays() -> Outcome {
     let registry = registry()?;
     let runner = held_jobs(&registry);
     let mut main = Track::open(&registry, TrackId::MAIN)?;
     let mut source = interface();
-    let far = run_script(
-        &registry,
-        &mut source,
-        &script_text(&[&set_line(3, SET_AT)]),
-    )?;
-    runner.run_once(&registry);
     let start = main.tick;
-    assert_eq!(
-        registry.replay_hold(TrackId::MAIN),
-        Some(TickIndex(start + SET_AT))
-    );
     let near = run_script(
         &registry,
         &mut source,
@@ -195,18 +186,47 @@ fn the_main_track_holds_at_the_nearest_line_of_its_replays() -> Outcome {
         registry.replay_hold(TrackId::MAIN),
         Some(TickIndex(start + MOVE_AT))
     );
+    let far = run_script(
+        &registry,
+        &mut source,
+        &script_text(&[&set_line(3, SET_AT)]),
+    )?;
+    runner.run_once(&registry);
+    assert_eq!(
+        registry.replay_hold(TrackId::MAIN),
+        Some(TickIndex(start + MOVE_AT)),
+        "the nearer step holds"
+    );
     let mut answers = KeptAnswers::default();
     let mut ended = (false, false);
     for _ in 0..ROUNDS {
         runner.run_once(&registry);
         lot_as_the_loop(&registry, &mut main);
-        ended.0 |= answers.take_final(&registry, far).is_some();
-        ended.1 |= answers.take_final(&registry, near).is_some();
+        ended.0 |= answers.take_final(&registry, near).is_some();
+        ended.1 |= answers.take_final(&registry, far).is_some();
         if ended == (true, true) {
             break;
         }
     }
     assert_eq!(ended, (true, true), "both replays ended");
+    assert_eq!(registry.replay_hold(TrackId::MAIN), None);
+    Ok(())
+}
+
+/// A replay stopped while it holds the main track, before its line: its hold goes with it.
+/// Fault posed: the hold of a replay ended kept → the track stays held.
+#[test]
+fn a_replay_stopped_lets_the_main_track_go() -> Outcome {
+    let registry = registry()?;
+    let runner = held_jobs(&registry);
+    let _main = Track::open(&registry, TrackId::MAIN)?;
+    let args = serde_json::json!({ "script": script_text(&[&set_line(3, SET_AT)]) }).to_string();
+    let pending = called_at_once(&registry, &mut interface(), "script.run", &args)?;
+    let job = pending.job.ok_or("the job of the replay")?;
+    runner.run_once(&registry);
+    assert!(registry.replay_hold(TrackId::MAIN).is_some(), "held");
+    assert!(registry.cancel_job(job)?, "the replay stops");
+    runner.run_once(&registry);
     assert_eq!(registry.replay_hold(TrackId::MAIN), None);
     Ok(())
 }
