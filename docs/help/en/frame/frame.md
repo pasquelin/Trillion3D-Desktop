@@ -427,6 +427,10 @@ them:
   - The memory of the states does not grow with the delay. That of the events follows their
     number, until the display counts as hidden.
   - After steps left out, an entity is placed at its new state and does not slide into it.
+  - One exception: a consumer is added to or removed from a display while a display behind it
+    is late. The slots read before and after the change never join, and the track may wait for
+    the next image of one of the two displays. `frame.status` counts the wait (`slot_blocked`),
+    the track catches it up as any lag, and no step is lost.
 - **A display that must show every step** (a recording: `OutputStage::every_step`) receives each
   step. Too slow, it holds the track. It reads the steps before the windows, which then show them
   one of its images later.

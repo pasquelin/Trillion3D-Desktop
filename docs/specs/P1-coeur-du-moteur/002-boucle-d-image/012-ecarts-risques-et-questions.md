@@ -173,6 +173,7 @@ Le design reste `SOUMIS` : il sera représenté avec les résultats de ses bancs
 | Les arguments des commandes des systèmes vivent dans leurs tampons différés | une phrase de `core.md`, de `commandes.md`, de `ordonnanceur.md` | ordre déterministe sans tri |
 | `start` d'un module coupé en `prepare` et `install` | `core.md` §3.7 | aucun travail lourd au point de service (B2) |
 | C-5 en comptes sur toute machine, en temps CPU sur la machine de mesure | aucun | DEC-105 |
+| La fenêtre principale en retard saute des pas, comme toute fenêtre ; la simulation garde son rythme. L'app de référence, elle, ralentit la simulation quand l'image est lente | la fenêtre en retard montre l'état récent, sans les positions intermédiaires (§3.9) ; aucun pas n'est joué de moins | choix du mainteneur du 2026-12-21, issue #27 (`004-point-de-service-et-publication`, A38.0) |
 
 ### Risques
 
@@ -188,6 +189,10 @@ Le design reste `SOUMIS` : il sera représenté avec les résultats de ses bancs
   pendant un calage, compté (voie qui grandit au-delà de son plus haut niveau, §6). Le cas est
   rare (la sortie n'attend jamais la simulation) ; s'il gêne, `frame.sim.catchup_span_ms` le
   borne.
+- **Deux suites d'emplacements qui ne se joignent pas** : l'inscription d'un consommateur change
+  pendant le retard d'une vue. La piste peut alors manquer d'un emplacement jusqu'au retour d'une
+  image, la seule exception à « la piste a toujours de quoi écrire ». Le temps perdu est borné et
+  compté en pas (`004-point-de-service-et-publication`, A38.14 (c)).
 - **Activation déclarée fausse** : révélée par `frame.idle.verify` et `frame.idle.check`.
 - **Précision de l'attente** : levé par `prep-frame-attente` ; au pire, une crate-frontière (TN2169).
 - **D trop optimiste sous charge** : images affamées comptées, D remonte ; le défaut de marge se fixe
