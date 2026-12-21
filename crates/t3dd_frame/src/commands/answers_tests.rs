@@ -23,7 +23,8 @@ use t3dd_command::test_support::written_as_kept;
 use super::{
     ActivityHolderEntry, ConductorCycle, ConductorEntry, ConductorEvents, ConductorHolds,
     ConductorTallies, CycleTally, MainServiceCounts, OutputEntry, OutputImages, OutputPlace,
-    SourceEntry, SourceTally, TrackAsked, TrackCounts, TrackEntry, TrackProgress, ViewRunEntry,
+    RequestImageResult, SourceEntry, SourceTally, TrackAsked, TrackCounts, TrackEntry,
+    TrackProgress, ViewRunEntry,
 };
 use crate::conductor::FrameLoad;
 
@@ -231,6 +232,19 @@ fn an_output_stage_is_answered_as_before() -> Result<(), String> {
     written_as_kept(
         &[&now, &OutputEntry::default()],
         include_str!("forms/frame.output_entry.json"),
+        &[],
+    )
+}
+
+/// What `frame.output.request_image` answers, kept as it was first written.
+#[test]
+fn a_request_of_an_image_is_answered_as_before() -> Result<(), String> {
+    let now = RequestImageResult {
+        outputs: vec![1, 2],
+    };
+    written_as_kept(
+        &[&now, &RequestImageResult::default()],
+        include_str!("forms/frame.output_request_image_result.json"),
         &[],
     )
 }
