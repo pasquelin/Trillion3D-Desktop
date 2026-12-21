@@ -40,7 +40,9 @@ use t3dd_tasks::{CoreOccupancy, DedicatedClass, DedicatedRole, DedicatedSpec, De
 use crate::commands::{self, PresentState, STATE_RESOURCE};
 use crate::handoff::{Handoff, PresentLine, WindowEntry};
 use crate::restart::{AfterFailure, RestartBook};
-use crate::settings::{LayerImagesChoice, PresentBaseSettings, PresentOutputSettings};
+use crate::settings::{
+    LayerImagesChoice, PresentBaseSettings, PresentFinalSettings, PresentOutputSettings,
+};
 use crate::stage::{
     OutputShared, OutputState, PresentStage, ProducerSlot, ask_producer, build_graph,
 };
@@ -71,8 +73,11 @@ pub(crate) const PRESENT_CHANNEL: &str = "present";
 pub const PRESENT_CHANNEL_LEVEL: t3dd_journal::JournalLevel = t3dd_journal::JournalLevel::Info;
 
 /// The sets of settings of the module, in the order they are declared.
-pub(crate) const SETTING_SETS: &[&SettingSetDecl] =
-    &[PresentBaseSettings::DECL, PresentOutputSettings::DECL];
+pub(crate) const SETTING_SETS: &[&SettingSetDecl] = &[
+    PresentBaseSettings::DECL,
+    PresentOutputSettings::DECL,
+    PresentFinalSettings::DECL,
+];
 
 /// The module `present`, which the generated list of a game names.
 pub static MODULE: PresentModule = PresentModule;
@@ -105,6 +110,8 @@ impl ModuleDefinition for PresentModule {
         let base: PresentBaseSettings = context.settings_or_default(PresentBaseSettings::DECL);
         let output: PresentOutputSettings =
             context.settings_or_default(PresentOutputSettings::DECL);
+        let final_pass: PresentFinalSettings =
+            context.settings_or_default(PresentFinalSettings::DECL);
         let name = t3dd_collections::intern(OUTPUT_NAME).map_err(|error| refused(error.code()))?;
         // The line and the cases of the loans outlive a life: the first life makes them.
         let handoff = context
@@ -127,6 +134,7 @@ impl ModuleDefinition for PresentModule {
             shared,
             base,
             output,
+            final_pass,
             account,
             name,
             failed,
@@ -341,6 +349,8 @@ struct Life {
     shared: Arc<PresentShared>,
     base: PresentBaseSettings,
     output: PresentOutputSettings,
+    /// What the final pass of each output reads (`present.final.*`).
+    final_pass: PresentFinalSettings,
     account: MemoryAccount,
     name: NameId,
     failed: TopicEmitter,
@@ -517,6 +527,11 @@ impl RunningModule for Running {
             }
         } else if let Some(output) = value_as::<PresentOutputSettings>(values) {
             self.life.output = output.clone();
+        } else if let Some(final_pass) = value_as::<PresentFinalSettings>(values) {
+            self.life.final_pass = final_pass.clone();
+            for output in &self.life.outputs {
+                output.shared.apply_final(final_pass);
+            }
         }
     }
 
@@ -1289,6 +1304,9 @@ impl Life {
         // Or published anew: each word taken, so that the next look starts afresh.
         for output in &self.outputs {
             changed |= output.shared.take_republished();
+            // An output made anew takes the settings of the final pass here; one that holds them
+            // already changes nothing and asks nothing.
+            output.shared.apply_final(&self.final_pass);
         }
         records.clear();
         records.extend(self.outputs.iter().map(|output| OutputRecord {

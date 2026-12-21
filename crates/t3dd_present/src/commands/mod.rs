@@ -57,7 +57,8 @@ mod set {
         ctx.with_module_state::<PresentState, _>(|state| state.status(output))?
     }
 
-    /// The table of the paths: each path of the clock, taken or blocked, and why.
+    /// The table of the paths: each path of the clock and each profile of the final pass, taken or
+    /// blocked, and why.
     #[command(
         name = "present.path.list",
         effect = observe,

@@ -16,6 +16,7 @@ use t3dd_gpu_module as _;
 
 pub(crate) mod commands;
 pub mod counters;
+pub mod final_pass;
 pub(crate) mod handoff;
 pub(crate) mod in_flight;
 pub(crate) mod loan;
@@ -37,9 +38,11 @@ mod stage_tests;
 mod tests;
 
 pub use counters::{LostReason, OutputCounters};
+pub use final_pass::{DRAWN_OUTPUT, FinalProfile, OutputContent, SDR_FORMATS};
 pub use module::{
     MODULE, MODULE_NAME, OutputRecord, PresentModule, PresentShared, present_outputs,
 };
+pub use settings::ToneCurve;
 pub use stage::{ImageSubmitted, OutputShared, OutputState, PresentStage};
 
 /// The two sides of a size: the axes of an extent of the card, read from there.

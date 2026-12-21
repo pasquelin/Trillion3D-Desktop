@@ -183,6 +183,8 @@ pub struct OutputShared {
     rereads: AtomicU64,
     /// Those of them that found the capabilities changed since the surface was made.
     capability_changes: AtomicU64,
+    /// What its final pass reads, and what the last image holds (`crate::final_pass`).
+    pub(crate) final_pass: crate::final_pass::FinalPassWords,
     /// Whether the thread of presentation panics at its next notice, for the tests.
     #[cfg(test)]
     panic_next: AtomicBool,
@@ -285,6 +287,7 @@ impl OutputShared {
             capabilities: AtomicU64::new(0),
             rereads: AtomicU64::new(0),
             capability_changes: AtomicU64::new(0),
+            final_pass: crate::final_pass::FinalPassWords::new(),
             #[cfg(test)]
             panic_next: AtomicBool::new(false),
             #[cfg(test)]
@@ -426,6 +429,18 @@ impl OutputShared {
         if shown.is_some() {
             self.shown_new.store(true, Ordering::Release);
         }
+    }
+
+    /// Asks the next image of the output launched though nothing new is shown: what fills it
+    /// changed.
+    pub(crate) fn ask_image(&self) {
+        self.shown_new.store(true, Ordering::Release);
+    }
+
+    /// Whether an image is asked, for the tests.
+    #[cfg(test)]
+    pub(crate) fn image_asked(&self) -> bool {
+        self.shown_new.load(Ordering::Acquire)
     }
 
     /// Whether the output is given an image to show.

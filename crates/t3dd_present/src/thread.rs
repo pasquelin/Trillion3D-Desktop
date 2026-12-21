@@ -990,7 +990,10 @@ fn make_output(
         &TextureDesc::one_level(
             extent,
             format,
-            TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
+            // Filled by the copy of the image shown, or drawn by a final pass.
+            TextureUsage::COPY_SOURCE
+                .with(TextureUsage::COPY_DESTINATION)
+                .with(TextureUsage::RENDER_TARGET),
             parts.account,
             parts.name,
         ),

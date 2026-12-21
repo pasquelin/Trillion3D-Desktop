@@ -10,6 +10,7 @@ use t3dd_platform::WindowId;
 use t3dd_reflect::Reflect;
 
 use crate::counters::{LostReason, OutputCounters};
+use crate::final_pass::{FinalProfile, OutputContent};
 use crate::module::{OutputRecord, PresentShared};
 use crate::source::ClockPath;
 
@@ -57,6 +58,11 @@ fn record_of(outputs: &[OutputRecord], window: WindowId) -> Result<&OutputRecord
         .iter()
         .find(|record| record.window == window)
         .ok_or_else(unknown_output)
+}
+
+/// Whether a final pass drew the last image of `record`.
+fn drawn(record: &OutputRecord) -> bool {
+    record.shared.content() == OutputContent::Drawn
 }
 
 /// The window an argument names: a text that does not read as one is a bad argument.
@@ -300,6 +306,9 @@ const SIGNALS_LATER: &str = "the signals of the displays come with the rhythm of
 /// Fixed (format): why the timer is taken.
 const TIMER_TAKEN: &str = "the fallback, at the cadence of the display read";
 
+/// Fixed (format): why the profile of the standard range is taken.
+const STANDARD_RANGE: &str = "the range every screen shows";
+
 /// One output, as `present.output.list` says it.
 #[t3dd_command::command_result]
 #[reflect(name = "present.output_entry", default)]
@@ -311,6 +320,16 @@ pub(crate) struct OutputEntry {
     /// `window`.
     #[reflect(trusted)]
     pub kind: String,
+    /// What its last image holds: `none`, `copied` (the image shown) or `drawn` (by a final pass).
+    #[reflect(trusted)]
+    pub content: String,
+    /// The profile of its final pass; absent while no pass draws it.
+    #[reflect(trusted)]
+    pub profile: Option<String>,
+    /// The tone curve its final pass applies (`present.final.tone_curve`); absent while no pass
+    /// draws it.
+    #[reflect(trusted)]
+    pub tone_curve: Option<String>,
     /// Its state.
     #[reflect(trusted)]
     pub state: String,
@@ -379,21 +398,31 @@ impl PresentState {
         })
     }
 
-    /// What `present.path.list` answers: the line of the clock.
+    /// What `present.path.list` answers: the lines of the clock, then those of the profiles of the
+    /// final pass.
     pub(crate) fn paths() -> PathList {
+        let clocks = ClockPath::ALL
+            .iter()
+            .map(|path| {
+                let taken = *path == crate::source::CLOCK;
+                PathRow {
+                    capability: "clock".to_owned(),
+                    path: path.name().to_owned(),
+                    state: if taken { "taken" } else { "blocked" }.to_owned(),
+                    reason: if taken { TIMER_TAKEN } else { SIGNALS_LATER }.to_owned(),
+                }
+            });
+        let profiles = FinalProfile::ALL.iter().map(|profile| {
+            let blocked = profile.blocked();
+            PathRow {
+                capability: "final_profile".to_owned(),
+                path: profile.name().to_owned(),
+                state: if blocked.is_none() { "taken" } else { "blocked" }.to_owned(),
+                reason: blocked.unwrap_or(STANDARD_RANGE).to_owned(),
+            }
+        });
         PathList {
-            rows: ClockPath::ALL
-                .iter()
-                .map(|path| {
-                    let taken = *path == crate::source::CLOCK;
-                    PathRow {
-                        capability: "clock".to_owned(),
-                        path: path.name().to_owned(),
-                        state: if taken { "taken" } else { "blocked" }.to_owned(),
-                        reason: if taken { TIMER_TAKEN } else { SIGNALS_LATER }.to_owned(),
-                    }
-                })
-                .collect(),
+            rows: clocks.chain(profiles).collect(),
         }
     }
 
@@ -407,6 +436,10 @@ impl PresentState {
                 .map(|record| OutputEntry {
                     window: record.window.to_string(),
                     kind: "window".to_owned(),
+                    content: record.shared.content().name().to_owned(),
+                    profile: drawn(record).then(|| FinalProfile::OF_OUTPUTS.name().to_owned()),
+                    tone_curve: drawn(record)
+                        .then(|| record.shared.tone_curve().name().to_owned()),
                     state: record.shared.state().name().to_owned(),
                     failure: record.failure.map(|code| code.as_str().to_owned()),
                     restarts: record.restarts.total,

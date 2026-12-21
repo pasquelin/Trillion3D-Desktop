@@ -113,8 +113,8 @@ presents only where the module `window` runs and the host has a conductor; other
 ```
 t3dd call present.status                       # every output: state, images, losses by reason
 t3dd call present.status '{"output":"0v1"}'    # one output, by its window
-t3dd call present.output.list                  # outputs, their state and restarts
-t3dd call present.path.list                    # the paths of the clock, taken or blocked
+t3dd call present.output.list                  # outputs, their state, what fills them, restarts
+t3dd call present.path.list                    # the paths of the clock and the final profiles, taken or blocked
 t3dd call present.output.reread '{"output":"0v1"}'  # read the capabilities of its surface again
 t3dd call present.output.run '{"output":"0v1"}'     # start a failed output again
 ```
@@ -138,6 +138,8 @@ a code of another domain; `present.status` names it.
 | `present.occluded_policy` | `pause` or `keep`: whether a hidden window still gets images |
 | `present.fallback_refresh_hz` | the cadence of the timer when no display says its own |
 | `present.rest_wake_ms` | the longest a thread of presentation sleeps, every cause of work waking it sooner; and the least time between two tries of a read of the capabilities a change of the displays caused and the system refused |
+| `present.final.tone_curve` | `neutral` or `none`: how the highlights of a drawn image reach the screen; the next image shows it |
+| `present.final.dither` | whether a drawn image is dithered, so that a slow gradient shows no band; the next image shows it |
 | `present.output.failure_policy` | `restart` or `stay_failed` |
 | `present.output.max_restarts` | restarts allowed before an output stays failed |
 | `present.output.healthy_run_ms` | the run after which the count of restarts starts afresh |
@@ -191,6 +193,18 @@ image, and gives it by `OutputShared::show`. It asks to be told when the outputs
 `PresentShared::follow_outputs`: its service is asked each time an output is added, made anew (a
 restart, another device, another window) or let go, and each time a surface is made, resized, or
 changes format, so it never looks at each image nor at each lot.
+
+## Drawing into the output of a window
+
+An image computed in linear light is not copied: a pass draws it into the output, in the colours
+of the screen. The module `screen_pass` gives that pass; see
+[the final pass](../rendering/final-pass.md). Another pass that draws the output imports it by its
+cell (`OutputShared::output_cell`) under the name `t3dd_present::DRAWN_OUTPUT`.
+
+The graph of a window that carries this name copies nothing: a window has one writer per image. When
+the pass goes away, the copy of the image given to `show` comes back. `present.output.list` says it
+for each window: `content` is `none`, `copied` or `drawn`; a drawn window says its `profile` and its
+`tone_curve` too.
 
 ## The first window example
 
