@@ -160,6 +160,7 @@ impl ImagePlacing {
             self.track = Some(track);
             self.newest = None;
             self.raise_due = false;
+            self.cadence.forget_steps();
         }
         let starved = core::mem::take(&mut self.raise_due);
         for slot in taken.iter().filter(|slot| slot.track() == track) {
@@ -268,7 +269,7 @@ mod tests {
     use super::*;
     use crate::clock::{RateAnchor, SimSpeed};
     use crate::conductor::ImageInput;
-    use t3dd_base::TickIndex;
+    use t3dd_base::{TickIndex, tick_at};
 
     /// The rate of the steps.
     const STEPS: Rate = Rate::whole(120);
@@ -292,6 +293,8 @@ mod tests {
     /// The main track of the tests: when its steps are due, and the next one to publish.
     struct Track {
         steps: RateAnchor,
+        /// The steps before the last change of their rate.
+        before: RateAnchor,
         real: RealAnchor,
         next: u64,
     }
@@ -300,6 +303,7 @@ mod tests {
         fn new() -> Self {
             Self {
                 steps: RateAnchor::at_birth(STEPS),
+                before: RateAnchor::at_birth(STEPS),
                 real: RealAnchor {
                     tick: TickIndex(0),
                     sim: SimInstant(0),
@@ -336,6 +340,29 @@ mod tests {
                 real: now,
                 ..self.real
             };
+        }
+
+        /// The track goes at `speed` from `now` on, its steps at `steps`: its next step is due then,
+        /// as the clock of a track anchors it anew.
+        fn go_at(&mut self, speed: SimSpeed, steps: Rate, now: Nanos) {
+            self.resume(now);
+            self.real.speed = speed;
+            self.before = self.steps;
+            self.steps = self.steps.moved_to(TickIndex(self.next), steps);
+        }
+
+        /// Where `tau` falls in the step that holds it, 1 past the last one published.
+        fn fraction_of(&self, tau: SimInstant) -> f32 {
+            if tau >= self.published_to() {
+                return 1.0;
+            }
+            let of = if tau < self.steps.instant {
+                self.before
+            } else {
+                self.steps
+            };
+            let clock = SimClock::of_tick(of, tick_at(of, tau));
+            ((tau.0 - clock.start.0) as f64 / (clock.end.0 - clock.start.0) as f64) as f32
         }
 
         /// The end of the newest step published.
@@ -465,6 +492,65 @@ mod tests {
             shown.0 + SLOT_STEPS as u64 * step_ns(STEPS) > end,
             "it goes on"
         );
+    }
+
+    /// The speed or the rate of the track changed while it runs: the images go on through it, none
+    /// held at the step the new anchor starts from, none ahead of it by the delay of display.
+    #[test]
+    fn what_is_shown_goes_on_through_a_new_speed_or_rate() {
+        let copies = PublishedCopies::default();
+        let half = SimSpeed::new(0.5).unwrap_or(SimSpeed::NORMAL);
+        let fast = SimSpeed::new(1.5).unwrap_or(SimSpeed::NORMAL);
+        let sixty = Rate::whole(60);
+        for (speed, steps) in [(half, STEPS), (fast, STEPS), (SimSpeed::NORMAL, sixty)] {
+            for hz in [60, 144] {
+                let images = Rate::whole(hz);
+                let (mut track, mut placing) = (Track::new(), placing());
+                let (mut before, mut rate) = (None, STEPS);
+                for image in 0..IMAGES {
+                    let at = start_of(image, images);
+                    if image == IMAGES / 2 {
+                        // Just before an image, which takes the step due then: the delay of
+                        // display puts it before the new anchor, and the next image too.
+                        track.go_at(speed, steps, Nanos(at.0 - PUBLISHED_AFTER_NS));
+                        rate = steps;
+                    }
+                    let slot = track.slot(at, u64::MAX);
+                    let placed = placing.place((TrackId::MAIN, rate), at, slot.as_slice(), &copies);
+                    let Some((instant, _)) = placed else {
+                        continue;
+                    };
+                    let now = instant.tau.min(track.published_to());
+                    if image > IMAGES / 4 {
+                        let of_step = track.fraction_of(instant.tau);
+                        assert!(
+                            (instant.fraction - of_step).abs() < 1.0e-3,
+                            "{speed:?}, {steps:?}, {hz}: image {image} is {} in its step, not {of_step}",
+                            instant.fraction
+                        );
+                    }
+                    // The settling of the first images aside.
+                    if let Some(shown) = before.replace(now)
+                        && image > IMAGES / 4
+                    {
+                        assert!(
+                            now > shown,
+                            "{speed:?}, {steps:?}, {hz}: image {image} held at {}",
+                            now.0
+                        );
+                        // An image at the fastest speed, the delay moved, and the step the new
+                        // anchor makes due at once.
+                        let period = at.0 - start_of(image - 1, images).0;
+                        let most = fast.sim_span(period) + 2 * step_ns(STEPS);
+                        assert!(
+                            now.0 - shown.0 <= most,
+                            "{speed:?}, {steps:?}, {hz}: image {image} jumps by {}",
+                            now.0 - shown.0
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// The window written: the ring of the delays is reserved anew only when told off the image,

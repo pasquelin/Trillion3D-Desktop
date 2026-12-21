@@ -541,10 +541,11 @@ allocating, and without copying a single record.
   is even at any rate of the images. An image ahead of the newest step raises the delay by a step
   divided by `frame.interpolation.starved_raise_fraction`, once per step received: a scene at rest
   does not raise it. A paused track leaves the instant past the newest step: a consumer shows the
-  end of that step, and goes on from it at the resume. A new
-  `frame.interpolation.delay_window_ticks` takes effect while the game runs: the ring of the delays
-  is reserved anew between two images, and the delay is kept. Before the first step, the instant is 0 and the fraction 1. The delay, the
-  fraction and the case are in the history of the images (`frame.history.read`, `kind: "image"`).
+  end of that step, and goes on from it at the resume. A new speed or a new rate of the steps
+  neither holds nor hurries what is shown: an image placed before the change goes on at the pace
+  the track had then. A new `frame.interpolation.delay_window_ticks` takes effect while the game
+  runs: the ring of the delays is reserved anew between two images, and the delay is kept. Before
+  the first step, the instant is 0 and the fraction 1. The delay, the fraction and the case are in the history of the images (`frame.history.read`, `kind: "image"`).
   `frame.interpolation.mode` is obeyed; `follow_sim`, which needs a display that allows it, keeps
   the case before, and the journal says it once. Not in effect yet: `frame.cadence.lock` and
   `frame.cadence.lock_tolerance_ppm`, the delay being always measured.
