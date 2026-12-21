@@ -313,10 +313,26 @@ impl Opened {
 
     /// The output that `open` opens on `graphs`, the device and the log of the tests.
     fn around(
+        graphs: RenderGraphs,
+        open: impl FnOnce(&mut RenderGraphs, &Arc<GpuDevice>, &Log) -> RenderOutputId,
+    ) -> Self {
+        Self::around_device(reference(), graphs, open)
+    }
+
+    /// The output `window` of 16 by 16 on a device opened with `options`.
+    fn on(options: &t3dd_gpu::DeviceOptions) -> Self {
+        let pair = crate::nodes_tests::reference_with(options);
+        Self::around_device(pair, graphs(PLACES), |graphs, device, log| {
+            open(graphs, device, "window", WINDOW, log)
+        })
+    }
+
+    /// The output that `open` opens on `graphs`, on `device`.
+    fn around_device(
+        (scheduler, device): (Scheduler, Arc<GpuDevice>),
         mut graphs: RenderGraphs,
         open: impl FnOnce(&mut RenderGraphs, &Arc<GpuDevice>, &Log) -> RenderOutputId,
     ) -> Self {
-        let (scheduler, device) = reference();
         let log: Log = Arc::default();
         let id = open(&mut graphs, &device, &log);
         Self {
@@ -1055,6 +1071,204 @@ fn the_skips_said_start_again_with_a_new_form() {
             .any(|said| matches!(said, crate::graphs::Said::Skipped { .. })),
         "{said:?}"
     );
+}
+
+/// A pass at fault is said at the point of service, counted, and the facts of its output name it
+/// and its code, kept once it records again. Fault seen failing: the faults counted and never
+/// said, their code lost.
+#[test]
+fn a_pass_at_fault_is_said_with_its_code() {
+    let mut opened = Opened::new(PLACES);
+    let id = opened.id;
+    let (mut me, slot) = attached_with_slot(&opened.scheduler);
+    let (mut builder, out) = Window::on(&opened.device).builder();
+    let fault = Arc::new(core::sync::atomic::AtomicBool::new(true));
+    let faults = crate::nodes_tests::Faults {
+        fault: Arc::clone(&fault),
+    };
+    clear_pass(&mut builder, "clear", out, Box::new(faults));
+    opened.deposit_set(id, declared(builder));
+    let _ = opened.serve(0);
+    let _: Vec<_> = opened.graphs.take_said().collect();
+    opened.take_into(slot);
+    run_once(&mut me, slot);
+    let _ = opened.serve(0);
+    let said: Vec<_> = opened.graphs.take_said().collect();
+    assert!(
+        said.contains(&crate::graphs::Said::Skipped {
+            output: id,
+            passes: 0,
+            faults: 1
+        }),
+        "{said:?}"
+    );
+    let noted = crate::nodes::PassFault {
+        pass: name_key("clear"),
+        code: crate::codes::UNKNOWN_RESOURCE,
+    };
+    fault.store(false, Ordering::Relaxed);
+    let _ = opened.serve(0);
+    let facts = opened.graphs.output_facts(id);
+    assert_eq!(facts.and_then(|facts| facts.last_fault), Some(noted));
+}
+
+/// A clear of a window by a pass at fault at each image, declared the same at each call.
+pub(crate) fn at_fault(window: TextureId, version: &VersionCell) -> PassSet {
+    let (mut builder, out) = fixed_window(window, version.clone());
+    let faults = crate::nodes_tests::Faults {
+        fault: Arc::new(core::sync::atomic::AtomicBool::new(true)),
+    };
+    clear_pass(&mut builder, "clear", out, Box::new(faults));
+    declared(builder)
+}
+
+/// What the images of a form did since the last point of service is said by the point of service
+/// that replaces them, for the code of a pass taken alone as for a form compiled again: the passes
+/// at fault counted, the last one named. Fault seen failing: the old image replaced before it was
+/// read, its fault never said.
+#[test]
+fn a_fault_of_the_image_replaced_is_said() {
+    for code_alone in [true, false] {
+        let mut opened = Opened::new(PLACES);
+        let id = opened.id;
+        let (mut me, slot) = attached_with_slot(&opened.scheduler);
+        let version = VersionCell::new();
+        let window = target(&opened.device).0;
+        opened.deposit_set(id, at_fault(window, &version));
+        opened.compile_once();
+        opened.take_into(slot);
+        run_once(&mut me, slot);
+        let _: Vec<_> = opened.graphs.take_said().collect();
+        // The same declarations: their code alone is taken. Others: another form.
+        opened.deposit_set(
+            id,
+            if code_alone {
+                at_fault(window, &version)
+            } else {
+                opened.scene(1_000)
+            },
+        );
+        let report = opened.serve(0);
+        assert_eq!(
+            (report.codes_taken, report.compiled),
+            (u32::from(code_alone), u32::from(!code_alone))
+        );
+        let said: Vec<_> = opened.graphs.take_said().collect();
+        assert!(
+            said.contains(&crate::graphs::Said::Skipped {
+                output: id,
+                passes: 0,
+                faults: 1
+            }),
+            "the code alone: {code_alone}: {said:?}"
+        );
+        let facts = opened.graphs.output_facts(id);
+        let noted = crate::nodes::PassFault {
+            pass: name_key("clear"),
+            code: crate::codes::UNKNOWN_RESOURCE,
+        };
+        assert_eq!(facts.and_then(|facts| facts.last_fault), Some(noted));
+    }
+}
+
+/// The images the old graph still runs between the replacement of its form and the taking of the
+/// new graph by its owner are said too, each once, and the old image is let go once its graph is
+/// gone. Fault seen failing: the old image let go at its replacement, its faults said nowhere.
+#[test]
+fn a_fault_between_a_replacement_and_its_taking_is_said() {
+    let mut opened = Opened::new(PLACES);
+    let id = opened.id;
+    let (mut me, slot) = attached_with_slot(&opened.scheduler);
+    let window = target(&opened.device).0;
+    opened.deposit_set(id, at_fault(window, &VersionCell::new()));
+    opened.compile_once();
+    opened.take_into(slot);
+    opened.deposit(1_000);
+    opened.compile_once();
+    let _: Vec<_> = opened.graphs.take_said().collect();
+    // Replaced, not taken: the owner still runs the old graph.
+    run_once(&mut me, slot);
+    let faults = |opened: &mut Opened| {
+        let _ = opened.serve(0);
+        opened
+            .graphs
+            .take_said()
+            .filter(|said| matches!(said, crate::graphs::Said::Skipped { faults: 1, .. }))
+            .count()
+    };
+    assert_eq!(faults(&mut opened), 1);
+    let last = opened
+        .graphs
+        .output_facts(id)
+        .and_then(|facts| facts.last_fault);
+    assert_eq!(last.map(|fault| fault.pass), Some(name_key("clear")));
+    assert_eq!(faults(&mut opened), 0, "said once");
+    assert_eq!(opened.graphs.images_leaving(id), 1, "its graph still runs");
+    // Run once more, then taken: said at the next point of service, and let go once the scheduler
+    // freed the old graph, a task of service the runs of the new one leave behind.
+    run_once(&mut me, slot);
+    opened.take_into(slot);
+    assert_eq!(faults(&mut opened), 1);
+    assert!(t3dd_base::test_support::until_within(
+        t3dd_base::test_support::TEST_WAIT_LIMIT,
+        core::time::Duration::ZERO,
+        &mut || {
+            run_once(&mut me, slot);
+            assert_eq!(faults(&mut opened), 0, "said once");
+            opened.graphs.images_leaving(id) == 0
+        }
+    ));
+}
+
+/// A pass that declares more than the whole place of a list is refused with its form, at the
+/// point of service, by its name; the images have no form that would lose them all. Fault seen
+/// failing: the form made, its pass skipped by the card at every image.
+#[test]
+fn a_pass_past_the_place_of_a_list_refuses_its_form() {
+    /// Fixed (test): the fewest tapes of an image and accesses of a pass the settings take.
+    const PLACE: u32 = 16;
+    let mut options = t3dd_gpu::DeviceOptions::default();
+    options.tapes.tape.tapes_per_image = PLACE;
+    options.validate.declared_per_pass = 1;
+    let mut opened = Opened::on(&options);
+    let reading = |opened: &Opened, read: u32| {
+        let (mut builder, out) = Window::on(&opened.device).builder();
+        let textures: Vec<_> = (0..read)
+            .map(|rank| {
+                let written = builder.texture(
+                    name_key(&format!("read{rank}")),
+                    &whole(TextureFormat::Rgba8Unorm),
+                );
+                let name = format!("write{rank}");
+                clear_pass(&mut builder, &name, written, Clear::stamped(&opened.log, 1));
+                written
+            })
+            .collect();
+        let mut pass = builder.pass(name_key("wide"));
+        for texture in textures {
+            pass.sample(texture, ReadStage::Fragment, None);
+        }
+        pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+        pass.record(Clear::stamped(&opened.log, 1));
+        declared(builder)
+    };
+    // The target of the pass, and what it reads: one past the place, then the place whole.
+    opened.deposit_set(opened.id, reading(&opened, PLACE));
+    assert_eq!(opened.serve(0).failed, 1);
+    let said: Vec<_> = opened.graphs.take_said().collect();
+    assert!(
+        said.contains(&crate::graphs::Said::Refused {
+            output: opened.id,
+            error: crate::RenderGraphError::PassOverDeclared {
+                pass: name_key("wide"),
+                accesses: PLACE + 1,
+                place: PLACE
+            }
+        }),
+        "{said:?}"
+    );
+    opened.deposit_set(opened.id, reading(&opened, PLACE - 1));
+    assert_eq!(opened.serve(0).compiled, 1, "the place whole");
 }
 
 /// A use never bound by the recordings of its pass is said once the window of the watch passed.

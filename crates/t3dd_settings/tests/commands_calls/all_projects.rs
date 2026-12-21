@@ -78,7 +78,9 @@ mod with_files {
     use super::refused_with;
     use serde_json::json;
     use t3dd_base::HostProfile;
-    use t3dd_command::{AuthorKind, CallOrigin, CallSource, CallTicket, Envelope, Grants, Status};
+    use t3dd_command::{
+        AuthorKind, CallOrigin, CallSource, CallTicket, Envelope, Grants, Status, StoragePath,
+    };
     use t3dd_settings::codes;
     use t3dd_settings::commands::commands::{
         AllProjectsClearCommand, AllProjectsSetCommand, DiffCommand, ExportCommand,
@@ -188,6 +190,62 @@ mod with_files {
         assert_eq!(every.status, Status::Done, "{every:?}");
         assert_eq!(value(&mut host, "calls.count")?, "4");
         assert_eq!(global_text(&host)?, GLOBAL, "nothing written");
+        Ok(())
+    }
+
+    /// The file for all the projects named under another case, on a headless host whose disk
+    /// ignores the case: every command that reads or migrates a file by its path answers
+    /// `setting.all_projects_absent`, its storage answering at once or later. Where the disk
+    /// tells the cases apart, it is another file. Fault seen failing: the migration and the check
+    /// answered `Done`, the reading again « no file the registry reads ».
+    #[test]
+    fn the_all_projects_file_under_another_case_is_refused_where_it_is_absent() -> Outcome {
+        let known = all_projects_path();
+        let other = StoragePath::new(
+            known.root,
+            &known.relative.to_uppercase().replace(".TOML", ".toml"),
+        )
+        .ok_or("a path")?;
+        assert_ne!(other, known);
+        let path = json!({"path": other.to_text()});
+        let calls = [
+            (FileReloadCommand::NAME, path.clone()),
+            (FileCheckCommand::NAME, path.clone()),
+            (FileMigrateCommand::NAME, path.clone()),
+            (ImportCommand::NAME, path),
+            (
+                DiffCommand::NAME,
+                json!({"a": {"file": other.to_text()}, "b": {"source": "default"}}),
+            ),
+        ];
+        for (name, args) in calls {
+            for later in [false, true] {
+                let mut host = headless();
+                // The same text under both spellings, as a disk that ignores the case gives it.
+                host.put(&other, GLOBAL);
+                let apart = host.run(name, &args.to_string());
+                assert_ne!(
+                    apart.error_code(),
+                    Some(codes::ALL_PROJECTS_ABSENT),
+                    "{name}: {apart:?}"
+                );
+                let mut host = headless();
+                host.put(&other, GLOBAL);
+                host.storage.ignore_case(true);
+                let refused = if later {
+                    host.run_later(name, &args.to_string())
+                } else {
+                    host.run(name, &args.to_string())
+                };
+                assert_eq!(
+                    refused.error_code(),
+                    Some(codes::ALL_PROJECTS_ABSENT),
+                    "{name}: {refused:?}"
+                );
+                assert_eq!(value(&mut host, "calls.count")?, "4", "{name}");
+                assert_eq!(global_text(&host)?, GLOBAL, "{name}: nothing written");
+            }
+        }
         Ok(())
     }
 

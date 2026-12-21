@@ -207,7 +207,21 @@ cannot be put back, the others still are. The answer is then the error of the st
 each file not put back and the kept copy that holds its text. The same rule holds for a file that a
 command removes (`setting.platform.remove`), and for the file a merge writes (`setting.file.merge`
 with `out`): one of its three versions (`base`, `ours` or `theirs`), under any name of that file,
-or another file.
+or another file. If the disk fails while `setting.platform.remove` runs, the file of the platform
+and the project file come back together.
+
+`setting.file.reload`, `setting.file.migrate`, `setting.file.check` and `setting.diff` know a file
+the engine reads under any spelling the disk takes for it: another case, where the disk ignores
+it, or a symbolic link. The engine asks the disk; it never assumes that the disk ignores the case.
+The argument `file` of `setting.profile.create` and `setting.profile.set` follows the same rule. A
+settings file that is a symbolic link stays a link: a write changes the file that it names.
+A write never leaves the folder of the project by a link. When a file of the project, or a folder
+that holds it, is a link whose target lies out of the folder of the project, a write, a migration
+or a removal of that file is refused before it touches anything
+(`command.link_outside_project`); the message names the file and the target. A dry run is refused
+the same way. A project received from elsewhere may hold a link to one of your own files: that
+file stays as it was. The file for all the projects lives in your own folder, and a write through
+its link still goes to the file the link names.
 
 A setting per key has one name per key: the key takes the place of the `*` of its declared
 name, at the end (`journal.level.*` gives `"journal.level.render"`) or in the
@@ -230,9 +244,15 @@ filled in with the key. A default that follows a rule reads a family by its pref
 - `--set name=value` sets a value in the session; `name@world=value` aims at one world.
 - `--settings-file path.toml` or `path.json` reads a file into the session.
 - `--fact name=value` replaces a fact of the machine, to try another kind of machine;
-  `name=null` takes it away. The levels of the cores, `cpu.levels`, are written as an array of
+  `name=null` takes it away. `cpu.quota` is a share of the available hardware threads, between 0
+  and 1, not a count of processors: 0.5 allows half of them. The levels of the cores, `cpu.levels`, are written as an array of
   objects, each with `name`, `available`, `max`, `l1d_bytes`, `l2_bytes` and `cores_per_l2`,
-  and optionally `frame_workers`, the workers of the frame loop on that level (at most `max`).
+  and optionally `threads_per_core`, `available_cores` and `frame_workers`.
+  `available` and `max` count hardware threads. `threads_per_core` says how many of them each
+  core of that level has; each level says its own. Left out, each one counts as a core.
+  `available_cores` says on how many cores the `available` ones lie; left out, it is the fewest
+  cores that hold them. `frame_workers` gives the workers of the frame loop on that level (at
+  most `max`).
   In a host that runs the frame loop, the engine writes `frame_workers` itself, from the workers
   its scheduler placed on each level, at the start and whenever they change; levels given
   without `frame_workers` (or with 0 on every level) are filled this way, on the levels given.
@@ -240,8 +260,9 @@ filled in with the key. A default that follows a rule reads a family by its pref
   writes them over. Two levels given under one name are refused (`engine.fact_invalid`). Levels
   given are never read again from the machine (`task.topology.reread` answers `asked: false`):
   `--fact 'cpu.levels=[{"name": "big", "available": 4, "max": 4, "l1d_bytes": 65536,
-  "l2_bytes": 4194304, "cores_per_l2": 4, "frame_workers": 3}]'`. `setting.fact.list` gives
-  each fact in the form `--fact` reads, `frame_workers` included: given back to `--fact`, it
+  "l2_bytes": 4194304, "cores_per_l2": 4, "threads_per_core": 1, "frame_workers": 3}]'`.
+  `setting.fact.list` gives
+  each fact in the form `--fact` reads, the optional fields included: given back to `--fact`, it
   gives the same fact.
 
 ## User profiles
@@ -260,7 +281,9 @@ in their profile. A session value (a test, the CI) changes nothing in the profil
 - **reload**: when the named resource, the scene or the module is loaded again, or when the
   program restarts; until then the setting reports both the running and the waiting value;
 - **build**: fixed when the program is built; it is read, never written while the program runs,
-  and no file can set it.
+  and no file can set it. `setting.get` and the editor show the value this program was built
+  with, read-only. When it is not the default, its position is `default, by the build`;
+  `setting.describe` still gives the default.
 
 ## Settings marked admin
 

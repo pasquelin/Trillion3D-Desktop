@@ -75,6 +75,8 @@ pub struct GpuDevice {
     pub(crate) background: BackgroundWork,
     /// The strict verifier, which judges each list as it leaves (`gpu-L5`).
     pub(crate) verify: crate::verify::replay::Verifier,
+    /// The accesses the passes of a list may declare together; `None` when nothing reads them.
+    declared_place: Option<u32>,
     /// Its watcher, which calls the realization from its thread: stopped, and waited for, as
     /// it drops, so that the realization drops after its last call, here.
     pub(crate) watch: DeviceWatch,
@@ -142,12 +144,13 @@ impl GpuDevice {
         let natives = objects.queues.native_count();
         let objects_main = objects.queues.native(QueueRole::Main);
         let in_flight = options.objects.flight.images_in_flight_capacity;
+        let entry = crate::verify::entry::declared_entry_places(options)?;
         let background = BackgroundWork::new(
             natives,
             options.tapes.max_per_queue()?.get(),
             (
                 options.tapes.kept_tapes()?,
-                crate::verify::entry::declared_entry_places(options)?,
+                entry,
                 crate::verify::entry::background_entry_places(options)?,
             ),
             in_flight,
@@ -170,6 +173,10 @@ impl GpuDevice {
             image: ImageWork::new(options, natives)?,
             background,
             verify,
+            declared_place: options
+                .validate
+                .declares()
+                .then(|| t3dd_base::saturated_u32(entry.uses)),
             watch: DeviceWatch::new(
                 natives,
                 wakes,
@@ -285,6 +292,14 @@ impl GpuDevice {
     /// Its capabilities: a value of this device, chosen once at its opening.
     pub fn capabilities(&self) -> &GpuCapabilities {
         &self.capabilities
+    }
+
+    /// The buffers and textures the passes of a list may declare together
+    /// (`gpu.tape.tapes_per_image` times `gpu.validate.declared_per_pass`), chosen once at its
+    /// opening; `None` when nothing checks what they declare. A pass alone past it is skipped at
+    /// each of its encodings: whoever assembles passes refuses it ahead.
+    pub fn declared_place(&self) -> Option<u32> {
+        self.declared_place
     }
 
     /// The step a slice of its upload ring is aligned on, `GpuLimits::upload_align_bytes` of its

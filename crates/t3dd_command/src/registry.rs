@@ -291,6 +291,11 @@ pub(crate) struct TrackInbound {
     pub(crate) dated_changes: crate::play::DatedChanges,
     pub(crate) gestures: crate::boundary::PublishedGestures,
     pub(crate) next_tick: AtomicU64,
+    /// One past the step the track stands paused at, 0 when it was never paused or a call resumed
+    /// it: what makes the line of a replay recorded one step after a pause due on a track that
+    /// stands paused (`ScriptRun::step_now`). Written by the holder of the boundary
+    /// (`track_paused_at`, `track_resumed`), read off the frame.
+    pub(crate) paused_past: AtomicU64,
     /// The bytes of the histories the track holds, published by its node S5: the process
     /// total is their sum (`history.max_total_bytes`).
     pub(crate) history_bytes: AtomicU64,
@@ -2093,9 +2098,21 @@ fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
             "only an external command is declared destructive; a destroy command always is",
         ));
     }
-    if matches!(decl.entry, crate::decl::Entry::Edit(_))
-        && decl.phase == crate::decl::Phase::Immediate
-    {
+    let is_edit = matches!(decl.entry, crate::decl::Entry::Edit(_));
+    match (decl.takes_several_boundaries, is_edit) {
+        (Some(_), false) => {
+            return Err(invalid(
+                "only an edit command says whether it takes several boundaries, read by a batch before its step",
+            ));
+        }
+        (None, true) => {
+            return Err(invalid(
+                "an edit says whether it takes several boundaries (it reads the deadline of its boundary or goes on at the next one), read by a batch before its step: true when it cannot know",
+            ));
+        }
+        _ => {}
+    }
+    if is_edit && decl.phase == crate::decl::Phase::Immediate {
         return Err(invalid(
             "an edit is applied at the boundary of its track, which holds the documents",
         ));
@@ -2699,6 +2716,7 @@ impl Registry {
                 dated_changes: crate::play::DatedChanges::new(limits.max_players),
                 gestures: crate::boundary::PublishedGestures::new(),
                 next_tick: AtomicU64::new(0),
+                paused_past: AtomicU64::new(0),
                 record: crate::record::PublishedRecord::empty(),
                 history_bytes: AtomicU64::new(0),
                 retry_after_ms: AtomicU64::new(self.new_track_retry_after_ms()),
@@ -2762,6 +2780,7 @@ impl Registry {
         // reads the step of the generation before, nor finds its places taken by changes gone.
         let next_generation = generation_of(closed).saturating_add(1);
         inbound.next_tick.store(0, Ordering::Release);
+        inbound.paused_past.store(0, Ordering::Release);
         #[cfg(feature = "paired-tracks")]
         inbound.dated_changes.forget(next_generation);
         // Then, in one exchange, from the generation closed to the next one, open: no state of

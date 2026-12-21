@@ -195,7 +195,7 @@ ran, `world.take_trimmed_by_nodes()` gives the total they gave back, in bytes, a
 back to zero; without the request, it gives 0. The loop of the engine raises the request
 itself when it launches a batch of service that trims, and lets it down when that batch comes
 back. To trim the rest of the world after these nodes, while the request is still up, call
-`world.trim_after_store_nodes(scope, &mut report)`: it does not walk the stores of columns
+`world.trim_after_store_nodes(scope, &mut report, &mut gone)`: it does not walk the stores of columns
 again, and gives back what the nodes leave (the lists of the emptied slots, the pages of the
 keyed stores and of the links, the index, the buffers). Without the request, where memory
 never returns to the system, or when a reserve or a row changed since the nodes ran, it walks
@@ -213,9 +213,19 @@ world.set_trim_requested(true);
 // after the batch ran to its end
 let given_back = world.take_trimmed_by_nodes();
 let mut report = TrimReport::new();
-world.trim_after_store_nodes(TrimScope::All, &mut report)?;
+let mut gone = RoomToFree::default();
+world.trim_after_store_nodes(TrimScope::All, &mut report, &mut gone)?;
 world.set_trim_requested(false);
+// on a thread no step waits for
+drop(gone);
 ```
+
+The nodes and this trim free no block: they leave in `gone` (`RoomToFree`) the room they give
+up, and dropping it frees that room. Hand it to a background task, as the loop of the engine
+does, so that no step waits for the system to take the memory back. It holds room only: a value
+is dropped by the trim itself, never with `gone`. A list that keeps more than half of its block
+is cut in place. If a batch failed before this trim, `world.take_released(&mut gone)` takes what
+its nodes released. `world.trim` frees what it gives back before it returns.
 
 Bound, these nodes leave the mode of authority free to change
 (`world.set_authority_check`), but the world takes no new keys for its types
@@ -369,7 +379,7 @@ settled by cancelling the batch (`world.cancel_creation_batch`). A batch keeps t
 was made for: once the world takes new keys (`World::rekey`), make a new batch.
 
 The room a batch keeps for its next fillings stays until the batch is dropped, unless it is
-trimmed. `batch.trim(scope, &mut report)` gives back what the batch keeps but does not use
+trimmed. `batch.trim(scope, &mut report, &mut gone)` gives back what the batch keeps but does not use
 now: the columns a section kept for components it held before, and the sections kept from
 earlier fillings that the current filling does not use. It records the bytes given back in
 the report under `ecs.storage`, as `world.trim` does. That room is buffers: it acts for a
@@ -380,17 +390,25 @@ room they need.
 
 No command trims a batch by itself: a batch belongs to the code of your game, and has no
 name or handle the engine could reach. Call `batch.trim` where the engine asks your code to
-give memory back: in the step `trim` of your module, or in the `trim` of the resource that
-holds the batch. Then `memory.trim`, and a trim set off by the pressure of memory, reach it:
+give memory back: in the step `trim` of your module, or in the `trim` hook of the resource that
+holds the batch. The step `trim` of a module receives no `RoomToFree`: in that case, the module
+makes its own `RoomToFree`, passes it to `batch.trim`, then drops it. The memory is then freed
+in the lot of the service, not outside it (issue #51 covers this point). The hook of the
+resource is the way that frees outside the lot. Then `memory.trim`, and a trim set off by the pressure of memory, reach it:
 
 ```rust
 struct Shots {
     batch: CreationBatch,
 }
 
-fn trim_shots(value: &mut dyn Any, scope: TrimScope, report: &mut TrimReport) {
+fn trim_shots(
+    value: &mut dyn Any,
+    scope: TrimScope,
+    report: &mut TrimReport,
+    gone: &mut RoomToFree,
+) {
     if let Some(shots) = value.downcast_mut::<Shots>() {
-        shots.batch.trim(scope, report);
+        shots.batch.trim(scope, report, gone);
     }
 }
 

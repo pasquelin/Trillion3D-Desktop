@@ -86,6 +86,7 @@ fn main() -> Result<(), t3dd_base::EngineError> {
             engine_modules::DIRECTORY,
             engine_modules::MARK,
         )
+        .allocator(engine_modules::ENGINE_ALLOCATOR)
         .start()?;
     engine.run()?;
     Ok(())

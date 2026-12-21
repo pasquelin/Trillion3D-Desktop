@@ -590,6 +590,9 @@ Les précisions sont rangées en sections amendement [`001-ce-que-core-l1-core-l
 
 Précisions écrites par les lots (amendement [`001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible`](amendements/001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible.md) à amendement [`114-ce-que-facade-pour-le-monde-a-precise-plan-de-workers-refus`](amendements/114-ce-que-facade-pour-le-monde-a-precise-plan-de-workers-refus.md)). Une ligne par validation, recopiée de l'en-tête de l'ancien texte ; « ancien amendement » donne la correspondance avec les anciens renvois.
 
+**Choix du mainteneur (2026-12-20) : chaque ligne de ce registre garde en clair ce qu'elle a validé.** Les anciennes précisions sont supprimées. Une ligne qui en nommait une dit son sujet en mots, sans lien ni numéro de précision.
+
+
 - 2026-11-19 : amendement [`001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible`](amendements/001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible.md) (ancien amendement 2) : validé par DEC-227.
 - 2026-11-20 : amendement [`002-ce-que-la-compilation-de-core-l1-a-trouve`](amendements/002-ce-que-la-compilation-de-core-l1-a-trouve.md) (ancien amendement 3) : validé avec DEC-228.
 - 2026-11-20 : amendement [`003-ce-que-la-relecture-complete-de-core-l1-a-corrige`](amendements/003-ce-que-la-relecture-complete-de-core-l1-a-corrige.md) (ancien amendement 4) : validé par DEC-229.

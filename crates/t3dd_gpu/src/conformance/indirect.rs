@@ -20,7 +20,7 @@ use crate::tape::format::{
 use crate::tape::recorder::CommandTape;
 
 /// Fixed (format): the bytes of one record of the arguments of a draw, four words.
-const STRIDE: u32 = 16;
+const STRIDE: u32 = t3dd_base::saturated_u32_of(DRAW_ARGS_BYTES);
 /// Fixed (format): the records the buffer of the arguments holds.
 const RECORDS: u32 = 4;
 /// Fixed (format): the most draws the batch reads.

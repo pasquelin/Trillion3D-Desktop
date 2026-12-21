@@ -89,7 +89,7 @@ pub struct ShadowSettings {
 
     /// A setting the build fixes: no file sets it, it has no source.
     #[setting(default = false, machine = none, origin = "reasoning: a test", writer = author,
-              takes_effect = build(reason = "a test of a setting of the build"))]
+              takes_effect = build(value = false, reason = "a test of a setting of the build"))]
     pub compiled: bool,
 }
 

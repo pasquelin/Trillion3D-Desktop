@@ -697,9 +697,12 @@ quoted: no label stands bare where a shell would read it. Nothing is ever writte
 | `3` | refused; the reason is in `details.reason`, and ends the message: `machine_locked`, `compiler_running`, `tree_changed`, `result_exists`, `results_dir_seen_by_git`, `load_unreadable`, `build_directory_in_use` |
 
 A series stopped by Ctrl-C gives the status of the system, and the system releases the lock.
-The timed build stays in the group of processes of the series, so Ctrl-C reaches Cargo and
-the compilers too. A trial past `trial_timeout_seconds` is stopped with every process it
-started: they are read from the list of processes, frozen, then stopped together. Each process
+The timed build has a group of processes of its own (a job object on Windows). A signal that stops
+the series (Ctrl-C, a hang-up, a request to end) ends that group first, so Cargo and the compilers
+stop too; Ctrl-Z freezes it, and resuming the series resumes it. A series ended by force
+(`kill -9`) leaves its build running under Unix. A trial past `trial_timeout_seconds` is stopped
+with every process it started, those whose parent already ended included, because they stay in the
+group: they are read from the list of processes, frozen, then stopped together. Each process
 is known by its number and its start time, read together. A process is frozen at the reading
 that shows it when its parent is already frozen (its number cannot go to another program), or
 else once two readings in a row show it with the same start time; the reading made just before

@@ -1560,7 +1560,8 @@ static GI_SLICE_SET: CommandDecl = CommandDecl::new(
 )
 .examples(ONE)
 .plan(plan)
-.undo(crate::decl::UndoKind::Step);
+.undo(crate::decl::UndoKind::Step)
+.takes_several_boundaries(true);
 
 static GI_SLICE_SET_OF: CommandSet = CommandSet {
     module: Some(ModuleName("gi")),

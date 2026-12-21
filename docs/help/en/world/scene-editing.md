@@ -65,7 +65,10 @@ document for its next removal.
 The undo of a very large edit goes on over several steps of the engine, a slice at each. The calls
 that name the document, or any document of the group being undone, wait until it ends, then run in
 their order. A batch that waits holds every document its steps name, and a gesture that waits to
-close holds the next edits of its caller; other calls on other documents do not wait. The undo takes
+close holds the next edits of its caller; other calls on other documents do not wait. The calls that
+wait take at most half of the queue of the track (`command.undo_wait_permille`, 500 thousandths by
+default). Past it, a call that would wait is refused with `busy` and changes nothing: send it again
+after the delay the error gives. The undo takes
 at most `history.max_slices` slices (100 000 by default):
 an undo that still goes on after them fails with `history.step_failed` and the document is free
 again. The slices already done stay: the document is halfway through that undo, and no longer counts

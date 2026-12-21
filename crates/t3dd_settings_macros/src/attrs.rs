@@ -186,6 +186,8 @@ pub(crate) enum TakesEffectAttr {
         reason: Option<LitStr>,
     },
     Build {
+        /// The expression of the value this build was compiled with.
+        value: Option<Box<Expr>>,
         reason: Option<LitStr>,
     },
 }
@@ -430,7 +432,8 @@ fn sources_value(meta: &ParseNestedMeta) -> syn::Result<At<Vec<SourceWord>>> {
     })
 }
 
-/// Reads `takes_effect = next_boundary | reload(<target>, reason = "…") | build(reason = "…")`.
+/// Reads `takes_effect = next_boundary | reload(<target>, reason = "…") |
+/// build(value = …, reason = "…")`.
 fn takes_effect_value(meta: &ParseNestedMeta) -> syn::Result<At<TakesEffectAttr>> {
     let input = meta.value()?;
     let word: Ident = input.parse()?;
@@ -463,14 +466,20 @@ fn takes_effect_value(meta: &ParseNestedMeta) -> syn::Result<At<TakesEffectAttr>
         };
         TakesEffectAttr::Reload { target, reason }
     } else if word == "build" {
-        let reason = if input.peek(token::Paren) {
+        let mut value = None;
+        let mut why = None;
+        if input.peek(token::Paren) {
             let content;
             syn::parenthesized!(content in input);
-            Some(reason(&content)?)
-        } else {
-            None
-        };
-        TakesEffectAttr::Build { reason }
+            if peek_key(&content, "value") {
+                content.parse::<Ident>()?;
+                content.parse::<Token![=]>()?;
+                value = Some(Box::new(content.parse()?));
+                content.parse::<Token![,]>()?;
+            }
+            why = Some(reason(&content)?);
+        }
+        TakesEffectAttr::Build { value, reason: why }
     } else {
         return Err(syn::Error::new(
             span,
@@ -478,6 +487,12 @@ fn takes_effect_value(meta: &ParseNestedMeta) -> syn::Result<At<TakesEffectAttr>
         ));
     };
     Ok(At { value, span })
+}
+
+/// Whether `input` goes on with the key `word`: `word = …`.
+fn peek_key(input: ParseStream, word: &str) -> bool {
+    let ahead = input.fork();
+    ahead.parse::<Ident>().is_ok_and(|key| key == word) && ahead.peek(Token![=])
 }
 
 /// Reads `reason = "…"`, the last of a list.

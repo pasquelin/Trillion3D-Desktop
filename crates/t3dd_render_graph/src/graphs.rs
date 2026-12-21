@@ -49,7 +49,7 @@ use crate::declare::{ContributionId, ImportedBuffer, ImportedTexture, PassSet, R
 use crate::error::{RenderGraphError, refused};
 use crate::image::PlanSwitches;
 use crate::loading::ShapeLedger;
-use crate::nodes::{OutputImage, OutputImageParts, image_graph};
+use crate::nodes::{OutputImage, OutputImageParts, PassFault, image_graph};
 use crate::output::{OutputDesc, OutputExtent, OutputHooks, capacity_for, fits, rendered_extent};
 use crate::policy::{ArenaScope, MeasuredPolicy};
 use crate::record::NeutralObjects;
@@ -204,6 +204,8 @@ pub struct OutputFacts {
     pub compilations_let_go: u64,
     /// How long its last compilation took, in nanoseconds; 0 before one.
     pub last_compile_ns: u64,
+    /// The last pass at fault noted at a point of service since it opened, and why.
+    pub last_fault: Option<PassFault>,
 }
 
 /// Where the compilation of an output stands.
@@ -294,13 +296,15 @@ pub enum Said {
         /// The refusal.
         error: RenderGraphError,
     },
-    /// Passes skipped since the last point of service (`render_graph.pass_skipped`): one event
-    /// that counts, never one per image.
+    /// Passes skipped, or at fault, since the last point of service
+    /// (`render_graph.pass_skipped`): one event that counts, never one per image.
     Skipped {
         /// The output.
         output: RenderOutputId,
-        /// The passes skipped.
+        /// The passes skipped by the plan.
         passes: u64,
+        /// The passes at fault.
+        faults: u64,
     },
     /// An import whose producer is gone, said once (`render_graph.import_lost`).
     ImportLost {
@@ -538,8 +542,13 @@ struct Output {
     arena_generation: u64,
     /// Since when its capacity is larger than a new form would take.
     oversized_since: Option<u64>,
-    /// The passes skipped already said, by the image in place.
-    skipped_said: u64,
+    /// What was said of the image in place.
+    watched: Watched,
+    /// The images replaced, each with what was said of it, while the graph of one may still run:
+    /// the owner takes the new graph later, and an image begun ends with the old one.
+    leaving: Vec<(Arc<OutputImage>, Watched)>,
+    /// The last pass at fault noted, kept from one form to the next.
+    last_fault: Option<PassFault>,
     /// The forms made since it opened.
     compiled: u64,
     /// The compilations refused since it opened.
@@ -547,8 +556,6 @@ struct Output {
     /// Whether a contribution was deposited since the last point of service: its code is taken
     /// even when its declarations are those of the form in place.
     code_deposited: bool,
-    /// Whether a lost import was said.
-    lost_said: bool,
     /// The watch of the uses never bound of each pass of the form in place, by position.
     unused: Vec<UnusedWatch>,
     /// The optional passes switched off, by name: applied again to each new form.
@@ -692,6 +699,35 @@ impl Output {
     /// replaced not given back.
     fn in_passage(&self) -> bool {
         self.ready.is_some() || !self.retiring.objects.is_empty()
+    }
+
+    /// Puts `image` in place, said from zero; the one it replaces is watched until its graph is
+    /// gone ([`Self::watch`]).
+    fn replace_image(&mut self, image: Arc<OutputImage>) {
+        // An import still lost is the same loss in the new form: not said twice.
+        let from = Watched {
+            lost: self.watched.lost,
+            ..Watched::default()
+        };
+        let watched = core::mem::replace(&mut self.watched, from);
+        if let Some(old) = self.image.replace(image) {
+            self.leaving.push((old, watched));
+        }
+    }
+
+    /// Notes what its images did since the last point of service, named `id`: those of the forms
+    /// replaced first, each let go once nothing runs it any more, then those of the form in place.
+    fn watch(&mut self, id: RenderOutputId, said: &mut Vec<Said>) {
+        let last_fault = &mut self.last_fault;
+        self.leaving.retain_mut(|(image, watched)| {
+            // Asked before its counts are read: alone, nothing writes them any more.
+            let runs = Arc::get_mut(image).is_none();
+            watch_image(image, watched, last_fault, id, said);
+            runs
+        });
+        if let Some(image) = &self.image {
+            watch_image(image, &mut self.watched, last_fault, id, said);
+        }
     }
 
     /// Whether its form in place has transients placed in the arena of its device.
@@ -850,6 +886,7 @@ impl RenderGraphs {
             compilations_stale: output.flights.stale,
             compilations_let_go: output.flights.let_go,
             last_compile_ns: output.flights.last_ns,
+            last_fault: output.last_fault,
         })
     }
 
@@ -1069,11 +1106,12 @@ impl RenderGraphs {
             failed: None,
             arena_generation: 0,
             oversized_since: None,
-            skipped_said: 0,
+            watched: Watched::default(),
+            leaving: Vec::new(),
+            last_fault: None,
             compiled: 0,
             refused: 0,
             code_deposited: false,
-            lost_said: false,
             unused: Vec::new(),
             switched_off: Vec::new(),
         };
@@ -1141,6 +1179,12 @@ impl RenderGraphs {
     /// The image state of the output `id`: its form, its counts.
     pub fn image(&self, id: RenderOutputId) -> Option<Arc<OutputImage>> {
         self.output(id).ok()?.image.clone()
+    }
+
+    /// The images replaced of the output `id` still watched.
+    #[cfg(test)]
+    pub(crate) fn images_leaving(&self, id: RenderOutputId) -> usize {
+        self.output(id).map_or(0, |output| output.leaving.len())
     }
 
     /// The shape key of the output `id` (§3.7), the content hash of the words of the shape last
@@ -1277,33 +1321,13 @@ impl RenderGraphs {
         report
     }
 
-    /// Notes what the images of each output did since the last point of service: the passes
-    /// skipped, an import lost.
+    /// Notes what the images of each output did since the last point of service, those of a form
+    /// replaced whose graph still ran included ([`Output::watch`]).
     fn watch_images(&mut self) {
         for (slot, output) in self.outputs.iter_mut().enumerate() {
-            let Some(output) = output.as_mut() else {
-                continue;
-            };
-            let Some(image) = &output.image else {
-                continue;
-            };
-            let id = id_at(&self.generations, slot);
-            let skipped = image.counts.skipped.load(Ordering::Relaxed);
-            if skipped > output.skipped_said {
-                self.said.push(Said::Skipped {
-                    output: id,
-                    passes: skipped - output.skipped_said,
-                });
+            if let Some(output) = output.as_mut() {
+                output.watch(id_at(&self.generations, slot), &mut self.said);
             }
-            output.skipped_said = skipped;
-            let lost = image.counts.imports_lost.load(Ordering::Relaxed);
-            if lost > 0 && !output.lost_said {
-                self.said.push(Said::ImportLost {
-                    output: id,
-                    imports: lost,
-                });
-            }
-            output.lost_said = lost > 0;
         }
     }
 
@@ -2146,9 +2170,8 @@ impl RenderGraphs {
             .and_then(Option::as_mut)
             .ok_or(RenderGraphError::UnknownOutput)?;
         let passes = image.form().passes.len();
-        output.image = Some(image);
+        output.replace_image(image);
         output.ready = Some(graph);
-        output.skipped_said = 0;
         output.unused = vec![UnusedWatch::NotRecorded; passes];
         Ok(true)
     }
@@ -2294,11 +2317,10 @@ impl RenderGraphs {
         } else if scope == ArenaScope::Device {
             retire_heaps(output, Vec::new());
         }
-        output.image = Some(image);
+        output.replace_image(image);
         output.ready = Some(graph);
         output.image_content = words[CONTENT_WORD];
         output.form_words = Some(words);
-        output.skipped_said = 0;
         output.failed = None;
         // The wait of a capacity too large begins again from a form of another capacity only: a
         // form bound again, or of the same capacity, keeps it, so that steady changes never keep
@@ -2325,6 +2347,9 @@ impl RenderGraphs {
     ) -> Result<crate::bind::BoundForm, RenderGraphError> {
         let objects = self.objects(device, form, heaps, made)?;
         let bound = bind(form, &objects)?;
+        if let Some(place) = device.declared_place() {
+            bound.check_declared(form, place)?;
+        }
         let (cuts, accesses) = first_layouts(form, &objects);
         if !cuts.is_empty() {
             let header = PassHeader {
@@ -2662,6 +2687,52 @@ pub(crate) fn open_upload_regions(device: &GpuDevice) {
     for region in 0..device.upload_ring().regions() {
         let _ = device.begin_upload_region(region);
     }
+}
+
+/// What the point of service already said of the images of one form.
+#[derive(Debug, Clone, Copy, Default)]
+struct Watched {
+    /// The passes skipped already said.
+    skipped: u64,
+    /// The passes at fault already said.
+    faults: u64,
+    /// Whether a lost import was said.
+    lost: bool,
+}
+
+/// Notes what the images of `image`, a form of the output `id`, did since `watched`: the passes
+/// skipped, those at fault and why, in `last_fault`, an import lost.
+fn watch_image(
+    image: &OutputImage,
+    watched: &mut Watched,
+    last_fault: &mut Option<PassFault>,
+    id: RenderOutputId,
+    said: &mut Vec<Said>,
+) {
+    let skipped = image.counts.skipped.load(Ordering::Relaxed);
+    let faults = image.counts.faults.load(Ordering::Relaxed);
+    if skipped > watched.skipped || faults > watched.faults {
+        said.push(Said::Skipped {
+            output: id,
+            passes: skipped.saturating_sub(watched.skipped),
+            faults: faults.saturating_sub(watched.faults),
+        });
+    }
+    if let Some(fault) = image.take_fault() {
+        *last_fault = Some(fault);
+    }
+    let lost = image.counts.imports_lost.load(Ordering::Relaxed);
+    if lost > 0 && !watched.lost {
+        said.push(Said::ImportLost {
+            output: id,
+            imports: lost,
+        });
+    }
+    *watched = Watched {
+        skipped,
+        faults,
+        lost: lost > 0,
+    };
 }
 
 /// Gives back the heaps `heaps` on `device`.

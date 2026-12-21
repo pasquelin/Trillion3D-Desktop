@@ -12,7 +12,7 @@ use super::set::{
 };
 use crate::compile_work::CompileEnd;
 use crate::compile_work::fake::FakePoster;
-use crate::graphs_tests::{Opened, contribution, with_glow};
+use crate::graphs_tests::{Opened, at_fault, contribution, with_glow};
 use crate::module::RenderGraphState;
 use crate::nodes_tests::{Log, play};
 use crate::settings::RenderGraphSettings;
@@ -32,12 +32,20 @@ impl Rig {
     /// tests (a transient drawn, copied into the window), or the clear and its optional glow
     /// when `glow`, and `images` images played.
     fn new(glow: bool, images: u32) -> Self {
+        Self::of(images, |opened| {
+            if glow {
+                with_glow(&opened.device, &opened.log, 1)
+            } else {
+                opened.scene(1_000)
+            }
+        })
+    }
+
+    /// An output `window` on the reference device, its form compiled from the set `declare` makes
+    /// for it, and `images` images played.
+    fn of(images: u32, declare: impl FnOnce(&Opened) -> crate::declare::PassSet) -> Self {
         let mut opened = Opened::new(4);
-        let set = if glow {
-            with_glow(&opened.device, &opened.log, 1)
-        } else {
-            opened.scene(1_000)
-        };
+        let set = declare(&opened);
         opened.deposit_set(opened.id, set);
         opened.compile_once();
         let Opened {
@@ -322,6 +330,36 @@ fn stats_read_names_each_count() {
         "two passes at each image, recorded or taken back"
     );
     assert_eq!(stats.counts.compiled, 1);
+}
+
+/// `render_graph.stats.read` names the last pass at fault and why, and counts it; both words are
+/// empty while none failed. Fault seen failing: the fault counted, its pass or its code left empty.
+#[test]
+fn stats_read_names_the_last_pass_at_fault() {
+    let mut rig = Rig::new(false, 1);
+    let stats: StatsResult = rig.call("render_graph.stats.read", &rig.args(""));
+    let counts = &stats.counts;
+    assert_eq!(
+        (
+            counts.last_fault_pass.as_str(),
+            counts.last_fault_code.as_str()
+        ),
+        ("", "")
+    );
+    let mut rig = Rig::of(1, |opened| {
+        let window = crate::nodes_tests::target(&opened.device).0;
+        at_fault(window, &crate::version::VersionCell::new())
+    });
+    let compiler = rig.scheduler.graph_compiler();
+    let _ = rig
+        .state()
+        .graphs
+        .serve(&compiler, 0, &mut FakePoster::default());
+    let stats: StatsResult = rig.call("render_graph.stats.read", &rig.args(""));
+    let counts = &stats.counts;
+    assert_eq!(counts.faults, 1);
+    assert_eq!(counts.last_fault_pass, "clear");
+    assert_eq!(counts.last_fault_code, "render_graph.unknown_resource");
 }
 
 /// `render_graph.policy.list` says each line as fields, the device filtered by `device`;

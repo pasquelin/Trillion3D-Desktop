@@ -63,6 +63,7 @@ mod registry;
 pub mod resource;
 #[cfg(feature = "rollback")]
 pub mod rollback;
+mod room_to_free;
 pub mod settings;
 pub mod spatial;
 pub mod stage;
@@ -117,6 +118,7 @@ pub use resource::{
     Random, Resource, ResourceDecl, ResourceKey, ResourceRead, ResourceSet, ResourceWrite,
     RollbackCopy,
 };
+pub use room_to_free::RoomToFree;
 pub use storage::BlockIndex;
 
 pub use query::{Query, SameBits};

@@ -1237,7 +1237,9 @@ fn a_rereading_tells_the_quota_and_never_over_the_one_given() {
         period_us: 100_000,
     };
     let known = reread(Some(half));
-    assert_eq!(*known.get(CPU_QUOTA), FactValue::Float(half.processors()));
+    // Half a processor on the four units of the machine, as the rules read the fact: a share of
+    // them. Fault seen failing: the count of processors, read as half of the four.
+    assert_eq!(*known.get(CPU_QUOTA), FactValue::Float(0.125));
     let unknown = reread(None);
     assert!(
         unknown

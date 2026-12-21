@@ -1306,6 +1306,7 @@ const MARK: BuildMark = BuildMark("");
 fn main() -> ExitCode {
     EngineBuilder::new(HostKind::Game, LAUNCH_PROFILE)
         .modules(MODULES, NO_MODULES, MARK)
+        .allocator(ENGINE_ALLOCATOR)
         .run_to_exit()
 }
 

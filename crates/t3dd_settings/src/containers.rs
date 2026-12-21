@@ -254,7 +254,8 @@ impl<T: SettingType + Reflected> Reflect for SettingList<T> {
     /// items in moves, and of the order of log₂ n allocations. Off the frame: a reading,
     /// never step 1c.
     fn push_item(&mut self, item: &dyn Reflect) -> Result<(), ReflectError> {
-        let typed = T::from_reflected(item).ok_or(ReflectError::TypeMismatch)?;
+        let typed: T =
+            t3dd_reflect::derive_support::made_from_or(item, ReflectError::TypeMismatch)?;
         self.items.push(typed.to_value());
         Ok(())
     }

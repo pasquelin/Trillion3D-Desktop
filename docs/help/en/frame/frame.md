@@ -162,7 +162,8 @@ come while its table of calls is full of such answers wait in its queue without 
 or giving a paused track its lot of service; they are read in their order as the answers are
 taken. `command.inbound_capacity` sets how many calls the table of a track holds (and its
 queue); a track takes it when its place first opens and keeps it when opened again, so a new
-value applies to every track at the next start of the host. `command.outbound_capacity` sets
+value applies to every track at the next start of the host. `command.undo_wait_permille` sets
+the share of it the calls that wait for a long undo may take. `command.outbound_capacity` sets
 how many answers the outbound queue holds.
 `frame.idle.sleep` turns the sleep off; `frame.idle.verify`, for development, plays the
 steps the sleep would skip and says in the journal each one that wrote, with the systems
@@ -611,7 +612,7 @@ leaves. When its queue is full, the loop frees it and the journal says so.
 
 The steps of the track wait for its lot of service. That lot only sets the buffers of the publication
 aside: a background worker frees them, so that no step waits for the system to take them back. The
-stores and the world are still freed in the lot itself, when the trim asks them.
+memory of the stores and of the world, when the trim asks them, goes to that worker too.
 
 - **The stores of its world.** A graph of service compiled for the world of the track
   (`ServiceTemplate::for_world`, as the graphs of the modules are) holds one node per store of
@@ -626,6 +627,10 @@ stores and the world are still freed in the lot itself, when the trim asks them.
   store is walked once per trim. Where the nodes do not run (memory given back never returns to
   the system, a graph of service without them, or a lot that failed before every node ended its
   store), it walks the stores of columns itself and gives back what passes the memory budget.
+  The batch frees none of this memory, nor that of the stores, except the end of a list cut in
+  place (above half of its block): when the allocator is not mimalloc, the batch gives that end
+  back in the lot. Apart from that, a background worker does, so the
+  steps of the track do not wait for it. The memory goes down once that worker has run.
 - **The free slots of its ring.** The lanes of a slot keep the room of the largest lot they
   held. A trim keeps `frame.pipeline.trim_keep_permille` thousandths of the need of the last lot
   of each free slot and gives the rest back (1 000 by default: a lot of the same size allocates

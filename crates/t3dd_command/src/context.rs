@@ -16,7 +16,7 @@ use crate::history::StepSink;
 use crate::ids::{DocumentId, GestureId, StepScope};
 use crate::jobs::JobControl;
 use crate::persist::{
-    FileWrite, RemovedFile, RemovedFiles, StorageCalls, StorageLog, StoragePath, WrittenFiles, io,
+    FileWrite, RemovedFiles, StorageCalls, StorageLog, StoragePath, WrittenFiles,
 };
 use crate::play::PlayStamp;
 use crate::registry::Registry;
@@ -103,17 +103,16 @@ pub(crate) fn no_world() -> CommandError {
     )
 }
 
-/// What a write of `files` answers in a dry run, nothing touched: the files go to the plan
-/// of the prepared command, staged until the step is over.
+/// What a write answers in a dry run, nothing touched (`WrittenFiles::planned`): the files go
+/// to the plan of the prepared command, staged until the step is over.
 fn planned_write(
     prepared: Option<&mut crate::envelope::PreparedCall>,
-    files: &[FileWrite<'_>],
-) -> Result<WrittenFiles, CommandError> {
-    let planned = WrittenFiles::planned(files)?;
+    planned: WrittenFiles,
+) -> WrittenFiles {
     if let Some(prepared) = prepared {
         prepared.staged.extend(planned.files.iter().cloned());
     }
-    Ok(planned)
+    planned
 }
 
 /// What a write or a removal of files settled on the way, said the one way for every context
@@ -244,6 +243,9 @@ pub struct CallSite<'a> {
     /// Where a handler holds its answer (`CallSite::hold_answer`): lent at node 1 only, for a
     /// call of a surface applied there; absent everywhere else.
     pub(crate) hold: Option<HoldLend<'a>>,
+    /// The instant the budget of the boundary ends, on the clock of the registry; `u64::MAX`
+    /// without a budget, in a step of a batch, and everywhere else than node 1.
+    pub(crate) deadline: u64,
 }
 
 /// The table of the answers held of a track, lent to a call applied at its boundary, and where
@@ -301,6 +303,7 @@ impl<'a> CallSite<'a> {
             ending: EndingSlot::Closed,
             owner_state: None,
             hold: None,
+            deadline: u64::MAX,
         }
     }
 
@@ -600,9 +603,21 @@ impl<'a> EditCtx<'a> {
         self.undo = Some(undo);
     }
 
+    /// Whether the budget of the boundary is spent: an edit of many objects reads it between two
+    /// of them, then stops and goes on at the next boundary (`again`). Never without a budget
+    /// (`command.boundary_budget_permille` at 0), nor in a step of a batch, nor where no boundary
+    /// runs the call.
+    pub fn past_deadline(&self) -> bool {
+        crate::boundary::past_deadline(self.site.registry, self.site.deadline)
+    }
+
     /// The call is not over: it runs again at the next boundary of its track, under the same
     /// scope (one step), before any other call of that track. Its result is written by the
-    /// run that ends it.
+    /// run that ends it. An edit that calls it says `takes_several_boundaries = true`, except the
+    /// `history.*` commands: they say `false`, as their undo entry says the length and a batch
+    /// refuses a long one before any effect. A batch refuses an edit said to take several
+    /// boundaries before any effect; in a step of a batch, an edit said not to that calls it runs
+    /// again at once, to its end, in at most `history.max_slices` runs.
     pub fn again(&mut self) {
         self.again = true;
     }
@@ -669,7 +684,8 @@ impl<'a> PersistCtx<'a> {
         let registry = self.site.registry;
         if self.site.dry_run {
             // A dry run writes nothing: what it would write goes to its plan.
-            return planned_write(self.site.prepared.as_deref_mut(), files);
+            let planned = WrittenFiles::planned(&self.site.files()?, files)?;
+            return Ok(planned_write(self.site.prepared.as_deref_mut(), planned));
         }
         let mut storage = self.site.files()?;
         let written = registry.replace_files(&mut storage, files)?;
@@ -881,7 +897,8 @@ impl<'a> JobCtx<'a> {
     /// answer says what would be written (`WrittenFiles::dry_run`), and so does the plan.
     pub fn replace_files(&mut self, files: &[FileWrite<'_>]) -> Result<WrittenFiles, CommandError> {
         if self.dry_run() {
-            return planned_write(self.prepared.as_deref_mut(), files);
+            let planned = WrittenFiles::planned(&self.files(), files)?;
+            return Ok(planned_write(self.prepared.as_deref_mut(), planned));
         }
         let registry = self.registry;
         let written = registry.replace_files(&mut self.files(), files)?;
@@ -895,19 +912,7 @@ impl<'a> JobCtx<'a> {
     /// does the plan.
     pub fn remove_files(&mut self, paths: &[&StoragePath]) -> Result<RemovedFiles, CommandError> {
         if self.dry_run() {
-            let mut planned = RemovedFiles {
-                dry_run: true,
-                ..RemovedFiles::default()
-            };
-            for (rank, path) in paths.iter().enumerate() {
-                // A path given twice is removed once, as the removal does.
-                if !paths[..rank].contains(path) && self.files().exists(path).map_err(io)? {
-                    planned.files.push(RemovedFile {
-                        path: (*path).clone(),
-                        backup: None,
-                    });
-                }
-            }
+            let planned = RemovedFiles::planned(&mut self.files(), paths)?;
             if let Some(prepared) = self.prepared.as_deref_mut() {
                 prepared
                     .staged_removals

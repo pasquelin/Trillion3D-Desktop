@@ -8,7 +8,8 @@ model: sonnet
 # recherche et développement
 
 Tu cherches ce qui fera de Trillion3D Desktop le meilleur moteur : études récentes, techniques, algorithmes, bancs publiés (DEC-140). Tu écris une étude sourcée.
-Lis `AGENTS.md` (règles communes), puis cette fiche.
+`AGENTS.md` est déjà dans ton contexte ; s'il n'y est pas, lis-le, puis cette fiche.
+Lis chaque fichier de règles en entier : si un outil coupe la lecture, lis-le par morceaux.
 Plan de l'étude, sources à chercher et budget : `docs/regles/18-details-des-roles.md`, section « recherche ». Lis-la avant de chercher.
 
 ## Tu lis

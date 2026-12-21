@@ -470,6 +470,9 @@ Les précisions sont rangées en sections amendement [`001-les-huit-reponses-du-
 
 Précisions écrites par les lots (amendement [`001-les-huit-reponses-du-mainteneur-aux-questions-du-13-4`](amendements/001-les-huit-reponses-du-mainteneur-aux-questions-du-13-4.md) à amendement [`039-les-noms-des-producteurs-de-input-status-ecrits-une-fois`](amendements/039-les-noms-des-producteurs-de-input-status-ecrits-une-fois.md)). Une ligne par validation, recopiée de l'en-tête de l'ancien texte ; « ancien amendement » donne la correspondance avec les anciens renvois.
 
+**Choix du mainteneur (2026-12-20) : chaque ligne de ce registre garde en clair ce qu'elle a validé.** Les anciennes précisions sont supprimées. Une ligne qui en nommait une dit son sujet en mots, sans lien ni numéro de précision.
+
+
 - 2026-11-29 : amendement [`001-les-huit-reponses-du-mainteneur-aux-questions-du-13-4`](amendements/001-les-huit-reponses-du-mainteneur-aux-questions-du-13-4.md) (ancien amendement 1) : validées par DEC-251, toutes par l'option.
 - 2026-11-29 : amendement [`002-l-accord-avec-les-retouches-de-gpu-md-sur-le-puits-du-lien`](amendements/002-l-accord-avec-les-retouches-de-gpu-md-sur-le-puits-du-lien.md) (ancien amendement 2) : aucune validation écrite dans l'en-tête de l'ancien texte.
 - 2026-11-29 : amendement [`003-la-fenetre-d-abord-les-lots-du-chemin-de-la-premiere-fenetre`](amendements/003-la-fenetre-d-abord-les-lots-du-chemin-de-la-premiere-fenetre.md) (ancien amendement 3) : DEC-258, décision du mainteneur.
