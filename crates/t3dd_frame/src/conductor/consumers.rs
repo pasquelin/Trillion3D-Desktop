@@ -814,8 +814,9 @@ pub(crate) struct StageOfRequest<'a> {
     pub(crate) input: &'a mut super::lot::ImageInput,
     /// The registry of the channels.
     pub(crate) registry: &'a ChannelRegistry,
-    /// The most tracks (`frame.tracks.limit`): the most slots an image takes.
-    pub(crate) tracks_limit: usize,
+    /// The most slots an image takes, one per track: `frame.tracks.limit`, or the tracks that
+    /// live past a limit lowered, as the port of end counts them.
+    pub(crate) tracks_most: usize,
     /// The index of the steps a package holds.
     pub(crate) steps: usize,
     /// The settings of the consumers of the stage.
@@ -840,7 +841,7 @@ impl ConsumerHall {
         let StageOfRequest {
             input,
             registry,
-            tracks_limit,
+            tracks_most,
             steps,
             settings,
         } = stage;
@@ -854,13 +855,13 @@ impl ConsumerHall {
             return Err(Box::new(too_many_channels(most)));
         }
         // What its reserve was made for, judged against what exists: never more slots an image
-        // takes than tracks (`frame.tracks.limit`, one slot of each track an image), never more
-        // images in flight than a reserve may hold.
+        // takes than tracks (`frame.tracks.limit`, or the tracks that live past a limit lowered;
+        // one slot of each track an image), never more images in flight than a reserve may hold.
         let (images, slots) = request.consumer.reserve().said();
-        if slots > tracks_limit || images > IMAGES_HELD_MOST {
+        if slots > tracks_most || images > IMAGES_HELD_MOST {
             return Err(Box::new(reserve_past_what_exists(
                 (images, slots),
-                tracks_limit,
+                tracks_most,
             )));
         }
         // Its reserve was made for these channels, in any order: the consumer takes them in the
@@ -1094,7 +1095,7 @@ const LATE_RESERVE_MOST: usize = *FrameConsumerSettings::LATE_RESERVE_RANGE.end(
 fn reserve_past_what_exists((images, slots): (usize, usize), tracks: usize) -> FrameError {
     EngineError::new(
         crate::publish::codes::CONSUMERS_FULL,
-        message!("the reserve of the consumer is made for {images} images of {slots} slots: an image takes at most {tracks} slots (frame.tracks.limit), and a reserve holds at most {most} images in flight", images = images, slots = slots, tracks = tracks, most = IMAGES_HELD_MOST;
+        message!("the reserve of the consumer is made for {images} images of {slots} slots: an image takes at most {tracks} slots (frame.tracks.limit, or the tracks that live past a limit lowered), and a reserve holds at most {most} images in flight", images = images, slots = slots, tracks = tracks, most = IMAGES_HELD_MOST;
                  hint = "make the reserve for the images the graphics card holds in flight and one slot per track"),
     )
 }

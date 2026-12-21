@@ -8,17 +8,23 @@
 //! reserved nor dropped on the thread of the conductor: a reload in a steady state allocates
 //! nothing there, and neither does a step after it.
 
+use core::num::NonZeroU32;
 use core::time::Duration;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use t3dd_base::test_support::{
-    Lift, TEST_WAIT_LIMIT, allocations_and_frees_of, allocations_of, until_within,
+    Lift, TEST_MODULE, TEST_WAIT_LIMIT, allocations_and_frees_of, allocations_of, name_key,
+    until_within,
 };
 use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{
-    NoServices, ServiceBundle, ServiceDemand, ServiceSource, TrackGraphs,
+    ConsumerState, NoServices, ServiceBundle, ServiceDemand, ServiceSource, TrackGraphs,
+};
+use t3dd_frame::publish::{
+    ChannelRanks, ConsumerKey, ConsumerReserve, ConsumerTracks, ConsumerWants, SlotConsumer,
+    SlotFeed,
 };
 use t3dd_frame::service::ServiceTemplate;
 use t3dd_frame::settings::FrameTracksSettings;
@@ -26,13 +32,14 @@ use t3dd_frame::step::{StepSystem, StepTemplate};
 use t3dd_frame::track::codes;
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{Address, SettingValue};
+use t3dd_tasks::ExclusiveOutcome;
 
 use super::clock::running_at;
 use super::commands::project_write;
 use super::home_settings::home_settings;
 use super::service::{served, service_held, two_tracks_of, two_tracks_with};
 use super::trial::{SECOND, add_track, bound_step, idle, trial_world};
-use crate::l2_common::{Rig, STEP_120, cycle_with, spec, within};
+use crate::l2_common::{Rig, STEP_120, TestStage, cycle_with, graph_of, spec, within};
 
 /// Fixed (test): the steps played before a write, for the conductor to reach its steady state.
 const WARM: u64 = 120;
@@ -238,6 +245,75 @@ fn a_port_replaced_with_lots_in_flight_is_dropped_off_the_conductor_thread() {
             (allocated + allocated_after, freed + freed_after),
             (0, 0),
             "the thread of the conductor allocates and frees nothing for the port before"
+        );
+    });
+}
+
+/// A consumer that takes the lanes of the transforms of every track, its reserve made for one
+/// image, and keeps nothing of what it receives.
+struct ReserveOnly {
+    wants: ConsumerWants,
+    reserve: ConsumerReserve,
+}
+
+impl SlotConsumer for ReserveOnly {
+    fn wants(&self) -> &ConsumerWants {
+        &self.wants
+    }
+
+    fn reserve(&mut self) -> &mut ConsumerReserve {
+        &mut self.reserve
+    }
+
+    fn receive(&mut self, _feed: &SlotFeed<'_>) {}
+}
+
+/// Past a limit lowered below the tracks that live, an image still takes a slot of each: a
+/// consumer whose reserve holds one slot per track that lives is inscribed. Fault caught: a
+/// reserve judged against the limit alone, refused for the tracks that live past it.
+#[test]
+fn a_reserve_of_a_slot_per_track_that_lives_is_taken_past_a_limit_lowered() {
+    within(|| {
+        let (mut rig, main) = limit_rig();
+        let start = rig.conductor.time();
+        for name in ["l3b.third", "l3b.fourth", "l3b.fifth"] {
+            let _ = add_track(&mut rig, name, &[StepSystem::core(&SECOND)], false);
+        }
+        let live = rig.conductor.tracks().len();
+        assert!(live > LOWERED, "more tracks live than the limit lowered");
+        write_limit(home_settings(&mut rig), LOWERED, 1);
+        served(&mut rig, &[main], start, 0..STEPS);
+        assert_eq!(rig.conductor.tracks().limit(), LOWERED);
+        let now = rig.conductor.time();
+        let graph = graph_of(&rig.scheduler, "l3b.limit.image", |_, _| {
+            Ok(ExclusiveOutcome::Finish)
+        });
+        let (output, generation) = rig
+            .try_add_stage(name_key("limit_view"), TestStage::new(graph, 120, now))
+            .unwrap_or_else(|error| panic!("the stage was not added: {error}"));
+        let wants = ConsumerWants {
+            key: ConsumerKey(name_key("limit_scene")),
+            module: TEST_MODULE,
+            tracks: ConsumerTracks::All,
+            placements: true,
+            channels: ChannelRanks::new(),
+        };
+        let slots = NonZeroU32::new(t3dd_base::saturated_u32(live))
+            .unwrap_or_else(|| panic!("a slot per track that lives"));
+        let reserve = ConsumerReserve::new(&wants, NonZeroU32::MIN, slots)
+            .unwrap_or_else(|error| panic!("a reserve: {error}"));
+        let Ok(mut lease) = rig.conductor.output_board().add_consumer(
+            output,
+            generation,
+            Box::new(ReserveOnly { wants, reserve }),
+        ) else {
+            panic!("the board takes the consumer");
+        };
+        served(&mut rig, &[main], start, STEPS..STEPS + 1);
+        assert_eq!(
+            lease.state(),
+            ConsumerState::Added,
+            "an image takes a slot of each track that lives"
         );
     });
 }

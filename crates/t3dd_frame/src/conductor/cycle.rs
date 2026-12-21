@@ -3815,7 +3815,9 @@ impl FrameConductor {
         let stage_of = StageOfRequest {
             input,
             registry: board.channels(),
-            tracks_limit: self.settings.tracks_limit,
+            // One slot per track an image: as many as the limit admits, or as live past a
+            // limit lowered, as the port of end holds (`port_room`).
+            tracks_most: self.settings.tracks_limit.max(self.tracks.len()),
             steps,
             settings,
         };
