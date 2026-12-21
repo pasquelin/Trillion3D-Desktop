@@ -472,7 +472,6 @@ impl StepTemplate {
         }
         #[cfg(test)]
         let written = executed.clone();
-        let keeping_awake = awake.names();
         let awake = Arc::new(awake);
         // The name of each node by its rank, node 10 last: what `frame.idle.verify` says of a
         // system that wrote.
@@ -515,7 +514,6 @@ impl StepTemplate {
             systems: gathered,
             families,
             layout,
-            keeping_awake,
             awake,
             publish_cases: publication.as_ref().map(|_| publish_cases),
             #[cfg(test)]
@@ -1207,8 +1205,7 @@ pub struct StepGraph {
     systems: GraphSystems,
     families: Families,
     layout: Vec<FamilyNodes>,
-    keeping_awake: Vec<&'static str>,
-    /// The same, as node 10 reads them and `system.*` switches them.
+    /// The systems that keep its track awake, as node 10 reads them and `system.*` switches them.
     awake: Arc<AwakeSystems>,
     /// The cases of its publication, for a world that publishes.
     publish_cases: Option<NonZeroU32>,
@@ -1220,9 +1217,9 @@ pub struct StepGraph {
 
 impl StepGraph {
     /// The systems of the graph that keep its track awake, by their names, in the order they
-    /// were placed: what `frame.status` says keeps a track awake.
-    pub fn systems_keeping_awake(&self) -> &[&'static str] {
-        &self.keeping_awake
+    /// were placed: what `frame.status` says keeps a track awake. A list made at each call.
+    pub fn systems_keeping_awake(&self) -> Vec<&'static str> {
+        self.awake.names()
     }
 
     /// The nodes whose writes node 10 reads: kept in the tests only, the shipped graph holds
