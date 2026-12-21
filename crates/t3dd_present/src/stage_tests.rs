@@ -926,7 +926,8 @@ impl Bench {
         assert!(taken, "the contribution deposited");
     }
 
-    /// Writes `texels` into `texture`, of the size of the windows of the tests.
+    /// Writes `texels` into `texture`, of the size of the windows of the tests: from a thread that
+    /// is none of the image, as the card asks of a background submission.
     fn send_texels(
         &mut self,
         texture: t3dd_gpu::TextureId,
@@ -934,29 +935,16 @@ impl Bench {
         texels: &[u8],
     ) {
         let device = self.strong_device();
-        let mut leased = None;
         // A region of the upload ring opens at a point of service.
-        assert!(
-            self.until(|_| {
-                leased = device.begin_background_region().ok();
-                leased.is_some()
-            }),
-            "a region of the upload ring"
-        );
-        let mut leased = leased.unwrap_or_else(|| panic!("a region"));
-        let mut pass = device
-            .begin_copy(&PassHeader::main(1, leased.pass_region()))
-            .unwrap_or_else(|error| panic!("a pass: {error}"));
-        pass.upload_texels(texels, texture, SIZE, format)
-            .unwrap_or_else(|error| panic!("the texels: {error}"));
-        let tape = pass
-            .finish()
-            .unwrap_or_else(|error| panic!("the tape: {error}"));
-        let sent = device.submit_background(QueueRole::Main, &[&tape], &[], Some(&mut leased));
-        assert!(
-            matches!(sent, Ok(BackgroundSubmit::Submitted(_))),
-            "the texels sent"
-        );
+        let sent = self.until(|_| {
+            thread::scope(|scope| {
+                scope
+                    .spawn(|| texels_sent(&device, texture, format, texels))
+                    .join()
+                    .unwrap_or_else(|_| panic!("the texels sent"))
+            })
+        });
+        assert!(sent, "a region of the upload ring");
     }
 
     /// The bytes of `texture` on the reference device.
@@ -1024,6 +1012,33 @@ impl Bench {
             "present switched"
         );
     }
+}
+
+/// Writes `texels` into `texture`, of the size of the windows of the tests, on `device`: `false`
+/// while no region of the upload ring is open.
+fn texels_sent(
+    device: &GpuDevice,
+    texture: t3dd_gpu::TextureId,
+    format: t3dd_gpu::TextureFormat,
+    texels: &[u8],
+) -> bool {
+    let Ok(mut leased) = device.begin_background_region() else {
+        return false;
+    };
+    let mut pass = device
+        .begin_copy(&PassHeader::main(1, leased.pass_region()))
+        .unwrap_or_else(|error| panic!("a pass: {error}"));
+    pass.upload_texels(texels, texture, SIZE, format)
+        .unwrap_or_else(|error| panic!("the texels: {error}"));
+    let tape = pass
+        .finish()
+        .unwrap_or_else(|error| panic!("the tape: {error}"));
+    let sent = device.submit_background(QueueRole::Main, &[&tape], &[], Some(&mut leased));
+    assert!(
+        matches!(sent, Ok(BackgroundSubmit::Submitted(_))),
+        "the texels sent"
+    );
+    true
 }
 
 /// What the pass of another module does, as a test asks.
