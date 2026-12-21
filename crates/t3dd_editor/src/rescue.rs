@@ -228,7 +228,7 @@ impl Offer {
 }
 
 /// Removes the copy at `copy`; one already gone is no error.
-fn remove_copy(copy: &Path) -> Result<(), String> {
+pub(crate) fn remove_copy(copy: &Path) -> Result<(), String> {
     match std::fs::remove_file(copy) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
             Err(format!("{}: {error}", copy.display()))
@@ -308,12 +308,12 @@ fn find_by(
             continue;
         }
         // Held, then read: an editor that just removed it leaves nothing to read.
-        let held = match Held::take(&copy, lock_tries, take_lock) {
-            Ok(Some(held)) => Ok(held),
+        let (held, unlocked) = match Held::take(&copy, lock_tries, take_lock) {
+            Ok(Some(held)) => (Some(held), None),
             Ok(None) => continue,
             // A disk that keeps no lock: read and offered without it. A passing want of locks on a
             // disk that keeps them may say so too: a copy then removed as saved loses nothing.
-            Err(error) if t3dd_base::keeps_no_lock(&error) => Err(error.to_string()),
+            Err(error) if t3dd_base::keeps_no_lock(&error) => (None, Some(error.to_string())),
             Err(error) => {
                 found.damaged.push((copy, error.to_string()));
                 continue;
@@ -351,10 +351,6 @@ fn find_by(
             }
             continue;
         }
-        let (held, unlocked) = match held {
-            Ok(held) => (Some(held), None),
-            Err(why) => (None, Some(why)),
-        };
         found.offer = Some(Offer {
             changed: head.file.as_deref().and_then(Stamp::of) != head.stamp,
             copy,
@@ -430,12 +426,14 @@ pub(crate) struct Rescue {
 
 impl Rescue {
     /// The file the copy of the scene shown is written at: that of the copy it was restored from,
-    /// else a new one named by `id`. None when the editor writes none.
+    /// else a new one named by `id`. None when the editor writes none. A copy restored without its
+    /// lock, on a disk that keeps none, is never written over: another editor may have restored it
+    /// too, and the two writings would lose the work of one.
     pub(crate) fn target(&self, id: t3dd_base::StableId) -> Option<PathBuf> {
         let folder = self.folder.as_ref()?;
         Some(match &self.restored {
-            Some(restored) => restored.copy.clone(),
-            None => folder.join(format!("{id}{EXTENSION}")),
+            Some(restored) if restored.unlocked.is_none() => restored.copy.clone(),
+            _ => folder.join(format!("{id}{EXTENSION}")),
         })
     }
 

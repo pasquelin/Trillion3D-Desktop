@@ -404,7 +404,7 @@ none)". At the next launch, such a copy is read without its lock: one that the f
 holds is removed; another is offered all the same, as losing your work is worse than a question
 asked twice. Its question warns you: "This disk keeps no lock: another editor open may offer the
 same copy." The journal and the messages name it: "rescue copy offered without a lock: the disk
-keeps none", and `editor.rescue.get` answers `unlocked`. Two editors of yours may write the same file of your preferences on such a
+keeps none", and `editor.rescue.get` answers `unlocked`. A copy restored without its lock is never written over: another editor may have restored it too, so a later rescue copy of that scene gets a name of its own. Once that copy is written whole, the copy restored is removed: the new one holds all it held. Two editors of yours may write the same file of your preferences on such a
 disk at the same instant: the file stays whole, and one of the two writings says that it failed.
 A folder of the preferences that is missing is made by that writing; it is synced only when
 `editor.preferences.durable` is on. A folder of the rescue copies that is missing is made by the

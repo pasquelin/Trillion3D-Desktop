@@ -560,13 +560,26 @@ impl SceneKeeper {
     /// Writes the rescue copy `ask`: the document held, or read first from the copy restored or
     /// from the file of the scene, with the entities put into it. A file that can no longer be
     /// read holds back no copy: it is then made of what the editor shows alone, and why is
-    /// answered.
+    /// answered. Written at a file of its own, the copy restored is removed.
     fn rescue(&mut self, ask: RescueJob) -> Rescued {
+        // Whether the document holds all the copy restored held: kept since its restoring, or read
+        // from it now.
+        let mut holds_restored = ask.restored.is_some() && self.document.is_some();
         let recovered = match (&ask.restored, &ask.opened_from) {
-            (Some((copy, most_bytes)), _) if self.document.is_none() => {
-                self.read_rescue(copy, *most_bytes).map(|read| {
-                    self.adopt(read, ask.file.as_deref());
-                })
+            (Some((copy, most_bytes)), opened_from) if self.document.is_none() => {
+                match self.read_rescue(copy, *most_bytes) {
+                    Ok(read) => {
+                        self.adopt(read, ask.file.as_deref());
+                        holds_restored = true;
+                        Ok(())
+                    }
+                    // Gone or unread (on a disk that keeps no lock, another editor that restored
+                    // it too may have removed it): the file of the scene keeps what is not shown.
+                    Err(why) => match opened_from {
+                        Some(_) => self.recover(opened_from.as_ref()),
+                        None => Err(why),
+                    },
+                }
             }
             (_, opened_from) => self.recover(opened_from.as_ref()),
         };
@@ -579,6 +592,18 @@ impl SceneKeeper {
             let of = (ask.project.as_path(), ask.file.as_deref());
             crate::rescue::write(&ask.copy, of, self.text()?)
         });
+        // A copy restored without its lock is never written over (`Rescue::target`): the new one,
+        // written whole from it, holds all it held, and it goes, never offered again with older
+        // work; a new copy partial, or not made from it, keeps it.
+        if written.is_ok()
+            && recovered.is_ok()
+            && holds_restored
+            && let Some((restored, _)) = &ask.restored
+            && restored != &ask.copy
+            && let Err(why) = crate::rescue::remove_copy(restored)
+        {
+            eprintln!("t3dd-editor: a rescue copy is not removed: {why}");
+        }
         Rescued {
             copy: ask.copy,
             partial: recovered.err(),

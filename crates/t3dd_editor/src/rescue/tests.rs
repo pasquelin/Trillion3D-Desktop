@@ -147,6 +147,33 @@ fn a_copy_as_saved_goes_on_a_disk_without_locks() {
     assert!(!with_end(&copy, LOCK_AFTER).exists(), "no lock file left");
 }
 
+/// A copy restored without its lock, on a disk that keeps none, is never written over: the next
+/// copy of its scene has a name of its own. The fault (issue #70): two editors that restored the
+/// same copy wrote it in turn, and the second writing lost the work of the first.
+#[test]
+fn a_copy_restored_without_its_lock_is_never_written_over() {
+    let folder = HostTestFolder::new(None);
+    let (rescue, project) = folders(&folder);
+    let copy = copied(&rescue, "unlocked", &project, None);
+    let bounds = (u64::MAX, crate::test_kit::lock_tries());
+    let followed = Rescue {
+        folder: Some(rescue.clone()),
+        restored: find_by(&rescue, &project, bounds, no_lock_kept).offer,
+        ..Rescue::default()
+    };
+    assert!(
+        followed
+            .restored
+            .as_ref()
+            .is_some_and(|offer| offer.unlocked.is_some()),
+        "restored without its lock: {followed:?}"
+    );
+    let id = crate::swarm::test_id(1);
+    let own = rescue.join(format!("{id}{EXTENSION}"));
+    assert_ne!(own, copy, "a name of its own");
+    assert_eq!(followed.target(id), Some(own));
+}
+
 /// The taking of a lock on a disk that keeps none (`crate::child::refused`): its file made, then
 /// refused.
 fn no_lock_kept(lock: &Path, _tries_most: u32) -> std::io::Result<Option<std::fs::File>> {

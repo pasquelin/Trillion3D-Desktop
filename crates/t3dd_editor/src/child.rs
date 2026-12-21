@@ -162,8 +162,11 @@ fn take_lock_by(
             .open(path)
             .map(|held| (held, true))
             .or_else(|_| {
-                let held = opening.create(true).truncate(false).open(path)?;
-                Ok::<_, std::io::Error>((held, false))
+                opening
+                    .create(true)
+                    .truncate(false)
+                    .open(path)
+                    .map(|held| (held, false))
             });
         let Ok((held, made)) = opened else {
             return Ok(None);
