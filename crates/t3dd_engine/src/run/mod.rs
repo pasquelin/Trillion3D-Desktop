@@ -867,7 +867,7 @@ mod tests {
     }
 
     /// `name` called with the arguments `args` by a person granted every class: its ticket.
-    fn called(
+    pub(super) fn called(
         commands: &t3dd_command::Registry,
         name: &str,
         args: &str,
@@ -879,7 +879,7 @@ mod tests {
     }
 
     /// The answer of `ticket` as JSON: at once, or taken from the answers sent since.
-    fn answer_of(
+    pub(super) fn answer_of(
         commands: &t3dd_command::Registry,
         ticket: t3dd_command::CallTicket,
     ) -> Option<serde_json::Value> {

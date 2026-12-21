@@ -954,8 +954,8 @@ impl ModuleBoard {
     }
 
     /// Takes each removal of a track asked since the last take, `each` told the track, among the
-    /// first `places` numbers of tracks — no track lives past `frame.tracks.limit`, and a removal
-    /// past it is refused by its command. Nothing walked when none was asked; otherwise the words
+    /// first `places` numbers of tracks: the caller counts there every track asked, one past
+    /// `frame.tracks.limit` too. Nothing walked when none was asked; otherwise the words
     /// of those places only.
     pub fn take_track_closes(&self, places: usize, each: &mut dyn FnMut(TrackId)) {
         if !self.closes_waiting.swap(false, Ordering::SeqCst) {

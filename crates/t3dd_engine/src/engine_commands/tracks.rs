@@ -9,7 +9,7 @@ use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use t3dd_base::{NameKey, Rate};
+use t3dd_base::{NameKey, Rate, TrackId};
 use t3dd_collections::BoundedQueue;
 use t3dd_module::{ModuleBoard, ModuleDemand};
 
@@ -66,8 +66,9 @@ pub(crate) struct TrackAsks {
     waiting: AtomicUsize,
     /// The births that may wait: `frame.tracks.limit` in force.
     room: AtomicUsize,
-    /// The places of the table of the tracks a removal may name: the highest `frame.tracks.limit`
-    /// in force since the start, since a limit lowered removes no track.
+    /// The places of the tracks whose removal is looked for: the highest `frame.tracks.limit` in
+    /// force since the start, since a limit lowered removes no track, or past it, the place of the
+    /// farthest track asked removed (`ask_close`).
     places: AtomicUsize,
     tickets: AtomicU64,
     board: Arc<ModuleBoard>,
@@ -163,10 +164,20 @@ impl TrackAsks {
         Some(ask)
     }
 
-    /// The places of the table of the tracks a removal may name: the highest `frame.tracks.limit`
-    /// in force since the start. A track lives past a limit lowered, never past this.
+    /// The places of the tracks whose removal is looked for: the highest `frame.tracks.limit` in
+    /// force since the start, or past it, the place of the farthest track asked removed. A track
+    /// may live past this: the limit counts the tracks, not the places.
     pub(crate) fn places(&self) -> usize {
         self.places.load(Ordering::SeqCst)
+    }
+
+    /// Asks the track `track` to be removed (`ModuleBoard::ask_track_close`), its place looked
+    /// for from now on, past the limit too: whether it was not asked already. Atomic writes,
+    /// nothing allocated.
+    pub(crate) fn ask_close(&self, track: TrackId) -> bool {
+        self.places
+            .fetch_max(usize::from(track.to_raw()) + 1, Ordering::SeqCst);
+        self.board.ask_track_close(track)
     }
 
     /// `frame.tracks.limit` reloaded while the loop runs: as many births may wait as `limit`
@@ -247,16 +258,27 @@ mod set {
         Ok((args.rate_hz, name))
     }
 
-    /// The track `args` names, checked: one the table may hold, under `frame.tracks.limit`.
-    fn closed_track(args: &TrackCloseArgs, asks: &TrackAsks) -> Result<TrackId, CommandError> {
-        if usize::from(args.track) >= asks.places() {
+    /// The track `args` names, checked: a place under the limit, whose track the lot of service
+    /// judges — one born this very cycle is not on the board yet —, or, past it, a track the board
+    /// of the loop says living.
+    fn closed_track(
+        args: &TrackCloseArgs,
+        registry: &t3dd_command::Registry,
+    ) -> Result<TrackId, CommandError> {
+        let track = TrackId::from_raw(args.track);
+        let looked_for = usize::from(args.track) < asks_of(registry)?.places();
+        let lives = || {
+            published::<t3dd_frame::commands::StatusReader>(registry)
+                .is_some_and(|reader| reader.lives(track))
+        };
+        if !looked_for && !lives() {
             return Err(CommandError::new(
                 t3dd_frame::track::codes::UNKNOWN_TRACK,
-                t3dd_base::message!("no track {track}: the table holds fewer places", track = args.track;
+                t3dd_base::message!("no track {track} lives", track = args.track;
                     hint = "list the tracks"; hint_command = t3dd_frame::commands::FrameTrackListCommand::NAME),
             ));
         }
-        Ok(TrackId::from_raw(args.track))
+        Ok(track)
     }
 
     /// Open a new track, with a new world, beside the main track.
@@ -345,10 +367,9 @@ mod set {
         args: &TrackCloseArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<TrackCloseResult, CommandError> {
-        let asks = asks_of(ctx.registry())?;
-        let track = closed_track(args, asks)?;
+        let track = closed_track(args, ctx.registry())?;
         Ok(TrackCloseResult {
-            asked: asks.board().ask_track_close(track),
+            asked: asks_of(ctx.registry())?.ask_close(track),
         })
     }
 
@@ -358,8 +379,7 @@ mod set {
         args: &TrackCloseArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        let asks = asks_of(ctx.registry())?;
-        closed_track(args, asks)?;
+        closed_track(args, ctx.registry())?;
         Ok(Plan {
             summary: format!("the track {} and its world are removed", args.track),
             ..Plan::default()
