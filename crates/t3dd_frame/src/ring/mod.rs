@@ -3113,6 +3113,26 @@ mod tests {
         );
     }
 
+    /// The launch of a lot makes the room of the marks of the keys that take channels alone, of
+    /// every step that may be joined to the slot (issue #83).
+    #[test]
+    fn the_launch_of_a_lot_makes_the_room_of_the_marks_of_a_join() {
+        let mut ring = ring_of(4, SKIPPING);
+        publish_written(&mut ring, 0, 10);
+        assert_eq!(image(&mut ring, 0), [0]);
+        let Some(waiting) = ring.waiting.front_mut() else {
+            panic!("the oldest waits for the view");
+        };
+        waiting.slot.ready_marks(1);
+        ring.ready_joins(TickIndex(40), &mut PublishReserves::default());
+        let Some(waiting) = ring.waiting.front_mut() else {
+            panic!("it waits still");
+        };
+        let channels = waiting.slot.publication_mut().channels_mut();
+        let allocated = t3dd_base::test_support::allocations_of!(|| channels.ready_marks(1, 40));
+        assert_eq!(allocated, 0, "made at the launch");
+    }
+
     /// Two views late at once, each with the slot it joins its steps to: the launch of a lot makes
     /// the room of both joins, never one for the two.
     #[test]

@@ -1308,8 +1308,8 @@ mod tests {
 
     /// The marks of a key that takes channels alone, of slots that hold no lane of them, go with
     /// their steps: a join puts those of the newer slot after those of the older, one run for steps
-    /// in a row, a step that leaves the index takes its mark with it, and a slot started again has
-    /// none (issue #83).
+    /// in a row, a step that leaves the index takes its mark with it, and a slot started again or
+    /// trimmed has none (issue #83).
     #[test]
     fn the_marks_left_apart_go_with_their_steps() {
         let closed = |steps: usize, key: Option<u32>| {
@@ -1349,6 +1349,12 @@ mod tests {
         slot.restart();
         assert_eq!(had(&slot, 3), [0_usize; 0]);
         assert!(slot.alone.is_empty());
+        let mut trimmed = closed(1, Some(3));
+        let share = TrimShare::OfNeed {
+            keep_permille: t3dd_base::PERMILLE_U32,
+        };
+        trimmed.release_capacity_keeping(share, false, &mut GoneLanes::default());
+        assert!(trimmed.alone.is_empty(), "a slot trimmed has none");
     }
 
     /// The room `ready_marks` made for the joins stays with the slot the steps are joined to, even
