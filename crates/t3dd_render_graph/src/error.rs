@@ -153,6 +153,14 @@ pub enum RenderGraphError {
         /// The place of a list of the device.
         place: u32,
     },
+    /// The graphics card refused the description of a resource asked for its footprint: a size of
+    /// zero, or too large, a format it does not take.
+    FootprintRefused {
+        /// The resource.
+        resource: NameKey,
+        /// The code of the card.
+        code: ErrorCode,
+    },
     /// What another layer refused (the card, the scheduler), by its own code.
     Refused {
         /// The code of the refusal.
@@ -203,7 +211,8 @@ impl RenderGraphError {
             | Self::ExportNeverWritten { resource }
             | Self::OptionalReachesOutput { resource, .. }
             | Self::AliasedReadUninitialized { resource, .. }
-            | Self::AliasWithoutCut { resource } => Some(resource),
+            | Self::AliasWithoutCut { resource }
+            | Self::FootprintRefused { resource, .. } => Some(resource),
             _ => None,
         }
     }
@@ -246,6 +255,7 @@ impl HasErrorCode for RenderGraphError {
             Self::FormRejected { .. } => codes::FORM_REJECTED,
             Self::DeviceEnded => codes::DEVICE_ENDED,
             Self::PassOverDeclared { .. } => codes::PASS_OVER_DECLARED,
+            Self::FootprintRefused { .. } => codes::FOOTPRINT_REFUSED,
             Self::Refused { code } => *code,
         }
     }
@@ -301,6 +311,13 @@ impl fmt::Display for RenderGraphError {
             Self::ExportNeverWritten { resource } | Self::AliasWithoutCut { resource } => {
                 t3dd_base::write_code_head(f, code)?;
                 write!(f, "resource {}", resource.as_str())
+            }
+            Self::FootprintRefused {
+                resource,
+                code: refusal,
+            } => {
+                t3dd_base::write_code_head(f, code)?;
+                write!(f, "resource {}, {}", resource.as_str(), refusal.as_str())
             }
             Self::FormRejected { lost } => {
                 t3dd_base::write_code_head(f, code)?;

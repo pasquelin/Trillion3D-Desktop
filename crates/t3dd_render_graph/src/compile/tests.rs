@@ -35,11 +35,11 @@ const CAPACITY: [u32; 2] = [64, 32];
 struct Texels;
 
 impl FootprintSource for Texels {
-    fn footprint(&self, shape: &ResourceShape) -> Footprint {
-        Footprint {
+    fn footprint(&self, shape: &ResourceShape) -> Result<Footprint, RenderGraphError> {
+        Ok(Footprint {
             bytes: texel_bytes(shape).div_ceil(ALIGN) * ALIGN,
             align: ALIGN,
-        }
+        })
     }
 }
 
