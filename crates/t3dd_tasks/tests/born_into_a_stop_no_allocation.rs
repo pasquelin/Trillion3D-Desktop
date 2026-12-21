@@ -14,8 +14,8 @@ mod machine;
 mod poll;
 
 use core::cell::RefCell;
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
-use std::sync::Arc;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 
 use machine::{one_level, quiet_config};
@@ -32,11 +32,6 @@ const SERVICE_WORKERS: u32 = 2;
 /// Fixed (test): the most threads the test makes to hold every node of the reads of a command
 /// (`t3dd_command::prime_this_thread`), far above the threads of a scheduler that ended.
 const MOST_HOLDERS: u32 = 64;
-
-/// What a holder of a node says once it took it: not yet, a node free taken back, or a node made.
-const NOT_YET: u8 = 0;
-const TAKEN_BACK: u8 = 1;
-const MADE: u8 = 2;
 
 /// What the test and the provider share.
 #[derive(Default)]
@@ -167,20 +162,19 @@ fn a_worker_born_into_a_stop_allocates_nothing() {
 fn hold_every_node(held: &Arc<Held>) -> Vec<JoinHandle<()>> {
     let mut holders = Vec::new();
     for _ in 0..MOST_HOLDERS {
-        let said = Arc::new(AtomicU8::new(NOT_YET));
-        let (said_by_it, held_by_it) = (Arc::clone(&said), Arc::clone(held));
+        // Whether the holder made its node, said once it took it.
+        let (says, made) = mpsc::channel();
+        let held_by_it = Arc::clone(held);
         holders.push(std::thread::spawn(move || {
             let before = COUNTING_ALLOCATOR.total_allocated();
             t3dd_command::prime_this_thread();
-            let made = COUNTING_ALLOCATOR.total_allocated() != before;
-            said_by_it.store(if made { MADE } else { TAKEN_BACK }, Ordering::Release);
+            let _ = says.send(COUNTING_ALLOCATOR.total_allocated() != before);
             held_until(&held_by_it.holders_released);
         }));
-        assert!(
-            poll::until_within(TEST_WAIT_LIMIT, || said.load(Ordering::Acquire) != NOT_YET),
-            "a holder of a node never took it"
-        );
-        if said.load(Ordering::Acquire) == MADE {
+        let made = made
+            .recv_timeout(TEST_WAIT_LIMIT)
+            .unwrap_or_else(|_| panic!("a holder of a node never took it"));
+        if made {
             return holders;
         }
     }
