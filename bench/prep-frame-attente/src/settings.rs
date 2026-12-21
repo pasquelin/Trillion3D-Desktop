@@ -565,6 +565,14 @@ mod tests {
             "bench/resultats/P1/prep-frame-attente-a-unset-critical-fifo-charge-critical.json"
         );
         assert_eq!(
+            named_with(
+                &["A"],
+                &["unset", "critical", "fifo"],
+                &["unset", "critical"]
+            ),
+            "bench/resultats/P1/prep-frame-attente-a-unset-critical-fifo-charge-unset-critical.json"
+        );
+        assert_eq!(
             named_with(&["A"], &["unset", "critical", "fifo"], &["unset"]),
             "bench/resultats/P1/prep-frame-attente-a-unset-critical-fifo.json"
         );

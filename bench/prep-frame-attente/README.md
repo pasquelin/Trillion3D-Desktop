@@ -13,7 +13,7 @@ comparées vivent dans le banc, comme prototypes de mesure.
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » ; les remesures de la troisième passe : « Remesures » ; la mesure du lot `frame-attente-mesure` : « Mesure du retard du réveil » |
 | **Sortie** | `bench/resultats/P1/prep-frame-attente.json` avec les réglages par défaut ; une variante prend un autre nom (« Remesures ») ; sorties brutes (log du build, un JSON par lancement et ses échantillons, le relevé de `top` de chaque période de la partie C) dans `bench/resultats/brut/prep-frame-attente/<date>/`, ignoré par git |
-| **Durée** | mesurée : 10 525 s (175 min) avec les réglages par défaut ; partie A seule, environ 2 h 40 dans une classe, 5 h 20 dans les deux, 3 h 40 en grille réduite dans les deux (« Remesures ») ; partie D seule, quelques minutes (voir « Durée ») ; mesure du retard du réveil, environ 3 h 30 par commande, deux commandes (estimée) |
+| **Durée** | mesurée : 10 525 s (175 min) avec les réglages par défaut ; partie A seule, environ 2 h 40 dans une classe, 5 h 20 dans les deux, 3 h 40 en grille réduite dans les deux (« Remesures ») ; partie D seule, quelques minutes (voir « Durée ») ; mesure du retard du réveil, environ 3 h 30 par commande, trois commandes (estimée) |
 
 **Résultats publiés** : `bench/resultats/P1/prep-frame-attente.json`, versé par le commit
 `838186d` (mesure du commit `51bdf39`), dépouillé dans
@@ -829,18 +829,19 @@ réveil en retard ne décale pas l'échéance suivante, et la dérive se lit («
 | A4' | `fifo` (`SCHED_FIFO`, priorité la plus haute) | W1, W3, W5 |
 | témoin | `unset` (aucune classe : celle d'un thread neuf) | W1, W3, W5 |
 
-| Charge | Commande 1 | Commande 2 |
-|--------|------------|------------|
-| `A-repos` | rien à côté | rien à côté |
-| `A-charge` | 8 threads de calcul sans classe | 8 threads de calcul en `critical` |
-| `A-charge-12` | autant de threads que la machine en exécute à la fois, sans classe | les mêmes, en `critical` |
+| Charge | Commande 1 | Commande 2 | Commande 3 |
+|--------|------------|------------|------------|
+| `A-repos` | rien à côté | rien à côté | rien à côté |
+| `A-charge` | 8 threads de calcul sans classe | 8 threads de calcul en `critical` | 8 threads de calcul, un sur deux en `critical` |
+| `A-charge-12` | autant de threads que la machine en exécute à la fois, sans classe | les mêmes, en `critical` | les mêmes, un sur deux en `critical` |
 
 La commande 2 donne la charge de threads de même classe que le conducteur en `critical`. Pour le
 thread `unset`, c'est une charge de classe plus haute ; pour le thread `fifo`, une charge d'une
-autre politique. Les deux commandes rejouent A-repos : la règle de Q-W1 le lit dans chaque
-résultat.
+autre politique. La commande 3 donne la charge mêlée de A22.7 : le thread k prend `unset` quand k
+est pair, `critical` sinon. Les trois commandes rejouent A-repos : la règle de Q-W1 le lit dans
+chaque résultat.
 
-**Commandes.** Deux, l'une après l'autre, depuis la racine du dépôt, sur un commit, l'arbre
+**Commandes.** Trois, l'une après l'autre, depuis la racine du dépôt, sur un commit, l'arbre
 propre, depuis un terminal au premier plan, la machine au calme, sans commit pendant qu'elles
 tournent (DEC-124). `bench/shared/` attend le calme, et le résultat dit si la machine l'était.
 
@@ -859,19 +860,28 @@ T3DD_PREP_FRAME_A_FORMS=W1,W3,W5 T3DD_PREP_FRAME_A_MARGINS_US=25,50,100,200,500 
 T3DD_PREP_FRAME_A_DEADLINES_NS=1000000,4000000,8333333,16666667,33333333 \
 T3DD_PREP_FRAME_A_GRID_SECONDS=30 \
   cargo run --locked --manifest-path bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente --
+
+T3DD_PREP_FRAME_PARTS=A \
+T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES=unset,critical,fifo \
+T3DD_PREP_FRAME_A_LOAD_CLASSES=unset,critical \
+T3DD_PREP_FRAME_A_FORMS=W1,W3,W5 T3DD_PREP_FRAME_A_MARGINS_US=25,50,100,200,500 \
+T3DD_PREP_FRAME_A_DEADLINES_NS=1000000,4000000,8333333,16666667,33333333 \
+T3DD_PREP_FRAME_A_GRID_SECONDS=30 \
+  cargo run --locked --manifest-path bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente --
 ```
 
 **Résultats.** `bench/resultats/P1/prep-frame-attente-a-unset-critical-fifo.json` (commande 1) et
-`bench/resultats/P1/prep-frame-attente-a-unset-critical-fifo-charge-critical.json` (commande 2),
-noms posés par « Format du résultat ». La mesure publiée (`prep-frame-attente.json`) reste
+`bench/resultats/P1/prep-frame-attente-a-unset-critical-fifo-charge-critical.json` (commande 2) et
+`bench/resultats/P1/prep-frame-attente-a-unset-critical-fifo-charge-unset-critical.json`
+(commande 3), noms posés par « Format du résultat ». La mesure publiée (`prep-frame-attente.json`) reste
 intacte.
 
 **Durée, estimée, pas mesurée.** Par commande : 7 formes × 3 classes = 21 séries par échéance.
 Aux échéances relatives, 1 000 attentes de 1 + 4 + 8,3 + 16,7 + 33,3 ms font 63 s, plus un quart
 de retard au plus : environ 80 s par série, 28 min par charge. Sur les grilles, 4 cadences × 30 s
 × 21 séries font 42 min par charge. Trois charges : **environ 3 h 30 par commande**, plus le
-build (une minute environ), la pause de 60 s et l'attente du calme. Les deux commandes :
-**environ 7 h**, une série de nuit (`014-decoupage-en-lots.md`).
+build (une minute environ), la pause de 60 s et l'attente du calme. Les trois commandes :
+**environ 10 h 30**, une série de nuit (`014-decoupage-en-lots.md`).
 
 **Réglages qui diffèrent du défaut, et pourquoi.**
 
@@ -879,7 +889,7 @@ build (une minute environ), la pause de 60 s et l'attente du calme. Les deux com
 |---------|---------------------|--------|----------|
 | `T3DD_PREP_FRAME_PARTS` | `A` | `A,B,C,D` | seule la partie A mesure le retard d'une attente |
 | `T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES` | `unset,critical,fifo` | `unset` | A1 et A2 en `critical`, A4' en `fifo`, `unset` en témoin, dans les mêmes lancements |
-| `T3DD_PREP_FRAME_A_LOAD_CLASSES` | `unset`, puis `critical` | `unset` | la charge de threads de même classe que le conducteur |
+| `T3DD_PREP_FRAME_A_LOAD_CLASSES` | `unset`, puis `critical`, puis `unset,critical` | `unset` | la charge de threads de même classe que le conducteur, puis la charge mêlée (A22.7) |
 | `T3DD_PREP_FRAME_A_FORMS` | `W1,W3,W5` | `W1,W2,W3,W4-default,W4-spin-hint` | les voies de A22.7 ; W2 et W4 sont des témoins déjà publiés, qu'aucun autre thread ne peut réveiller |
 | `T3DD_PREP_FRAME_A_DEADLINES_NS` | les cinq de la règle, de 1 à 33,3 ms | aussi 0,5 et 100 ms | 0,5 et 100 ms sont hors de la fenêtre de la règle |
 | `T3DD_PREP_FRAME_A_GRID_SECONDS` | `30` | `60` | une grille de 30 s fait encore 1 800 attentes à 60 Hz, assez pour le p99,9 ; 60 s doublerait les 42 min de grilles par charge |
@@ -898,7 +908,7 @@ build (une minute environ), la pause de 60 s et l'attente du calme. Les deux com
   la crate-frontière du lot `frame-attente-frontiere`, et seulement si A1, A2, A2' et A4' manquent
   la règle (A22.8).
 - **A5** (le lien d'affichage comme source du réveil) : il tient à la cadence de l'écran, en P2.
-- **`round-robin`** : c'est un réglage, hors des deux commandes. `SCHED_RR` ne diffère de
+- **`round-robin`** : c'est un réglage, hors des trois commandes. `SCHED_RR` ne diffère de
   `SCHED_FIFO` qu'entre threads de même priorité qui tournent sans dormir ; le conducteur dort
   entre deux échéances.
 - **Les autres systèmes** (Windows, Linux, Android) : conçus sans être mesurés ici (DEC-142,
@@ -927,7 +937,7 @@ depuis eux, l'inverse est faux.
 | `lateness_ns` (A) | ns | `Instant::now()` au retour de la forme − échéance : p50, p90, p95, p99, p99,9, max, moyenne, quartiles et écart interquartile (`iqr`) ; d'une série vide, chacun `null` (non mesuré), seul `count` à 0 ; le p95 depuis le lot `frame-attente-mesure` (absent des résultats versés avant) |
 | `load_classes` (A) | nom | par thread de charge : la classe demandée, ce qu'il a lu à sa naissance, posé et relu (comme `conductor_classes`) |
 | `budget_by_form` (A, Q-W1) | oui/non, ns | par classe et par forme : les pires p95, p99 et p99,9, les quatre portes du budget de Q-W1 et `holds` (« Comment le banc lit chaque règle ») |
-| `early_returns`, `earliness_ns` (A) | nombre, ns | appels qui dorment revenus avant l'instant demandé, et de combien ; aucun : `count` 0, ses quantiles, sa moyenne et son max `null` (`bench_runner::quantile`, `bench_runner::mean` ; 0 dans les résultats versés avant le 2026-12-05, et avant la fusion de `lot/P1-outillage-bancs-communs` pour la moyenne et le max) |
+| `early_returns`, `earliness_ns` (A) | nombre, ns | appels qui dorment revenus avant l'instant demandé, et de combien le premier de chaque attente (une valeur par attente au plus : la série ne grandit pas pendant une attente) ; aucun : `count` 0, ses quantiles, sa moyenne et son max `null` (`bench_runner::quantile`, `bench_runner::mean` ; 0 dans les résultats versés avant le 2026-12-05, et avant la fusion de `lot/P1-outillage-bancs-communs` pour la moyenne et le max) |
 | `under_sampled_for_p99_9` (A) | oui/non | moins de 1 000 attentes : le p99,9 de la série est `null` |
 | `calls` (A) | nombre | appels qui dorment |
 | `cpu_share_of_a_core` (A) | part | temps CPU du thread qui attend ÷ temps écoulé de la série |
@@ -1029,7 +1039,10 @@ méthode du conducteur. Les p99 et p99,9, que gardent Q-W1 et Q-W2, sont publié
 `first_class` dit quelle classe est passée la première. Une pose de `critical` que le système a
 dégradée (`degraded`) dans un lancement ne donne aucun verdict : la lecture dit pourquoi. Q-W1,
 Q-W2 et Q-W6 se jugent pour chaque classe, sur ses seules séries ; une classe dont la pose a été
-dégradée dans un lancement y dit « not measured: the pose of <classe> was degraded ». C'est sur
+dégradée dans un lancement y dit « not measured: the pose of <classe> was degraded ». Un thread
+de charge dont la pose a été dégradée dans un lancement (`result.a[].result.load_classes`) fait
+dire à toutes les classes « not measured: the pose of a load thread was degraded » : la charge
+n'était pas celle demandée. C'est sur
 `critical` que `frame.md` §3.5 juge Q-W1 et Q-W2.
 
 Le texte de cette lecture (la `rule` du bloc des classes) cite la règle du bruit par le texte

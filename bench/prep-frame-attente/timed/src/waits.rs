@@ -74,23 +74,28 @@ struct Tally {
     calls: u64,
     /// Calls that came back before the instant they were asked for.
     early: u64,
-    /// How early, for each of them, in ns.
+    /// How early, in ns, the first of them in each wait: one entry per wait at most, so the
+    /// capacity of a series holds and no wait allocates.
     earliness: Vec<u64>,
     /// Time spent spinning (W3).
     spin: Duration,
 }
 
 /// Calls `call(target, left)` until the clock reaches `target`, counting the calls that come
-/// back early; the instant read after the last one.
+/// back early and keeping how early the first one was; the instant read after the last one.
 fn until(target: Instant, tally: &mut Tally, mut call: impl FnMut(Instant, Duration)) -> Instant {
     let mut now = Instant::now();
+    let mut first_early = true;
     while now < target {
         call(target, target - now);
         tally.calls += 1;
         now = Instant::now();
         if now < target {
             tally.early += 1;
-            tally.earliness.push(whole_nanos(target - now));
+            if first_early {
+                tally.earliness.push(whole_nanos(target - now));
+                first_early = false;
+            }
         }
     }
     now
@@ -759,6 +764,18 @@ mod tests {
             let back = wait(f, deadline, &woken, &mut tally);
             assert!(back >= deadline, "{id}");
         }
+    }
+
+    /// A primitive that comes back early many times in one wait: every call counted, one
+    /// earliness kept, so a series never grows past its capacity during a wait.
+    #[test]
+    fn a_wait_keeps_one_earliness_however_often_it_comes_back_early() {
+        let mut tally = Tally::default();
+        let deadline = Instant::now() + Duration::from_micros(200);
+        let back = until(deadline, &mut tally, |_, _| std::hint::spin_loop());
+        assert!(back >= deadline);
+        assert!(tally.early > 1, "{} early returns", tally.early);
+        assert_eq!(tally.earliness.len(), 1);
     }
 
     #[test]

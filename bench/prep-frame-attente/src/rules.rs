@@ -917,10 +917,19 @@ fn part_a_by_class(s: &Settings, a: &[Value]) -> [Value; 3] {
         serde_json::Map::new(),
         serde_json::Map::new(),
     );
+    let load_degraded = load_degraded_in_a_launch(a);
     for class in &s.conductor_classes {
-        // A pose the system degraded in one launch: the class asked was not the one measured.
-        if degraded_in_a_launch(a, class) {
-            let said = json!(format!("not measured: the pose of {class} was degraded"));
+        // A pose the system degraded in one launch: the class asked was not the one measured; on
+        // a load thread, the load was not the one asked, for every class.
+        let said = if load_degraded {
+            Some("not measured: the pose of a load thread was degraded".to_owned())
+        } else if degraded_in_a_launch(a, class) {
+            Some(format!("not measured: the pose of {class} was degraded"))
+        } else {
+            None
+        };
+        if let Some(said) = said {
+            let said = json!(said);
             for question in [&mut w1, &mut w2, &mut w6] {
                 question.insert((*class).to_owned(), said.clone());
             }
@@ -932,6 +941,17 @@ fn part_a_by_class(s: &Settings, a: &[Value]) -> [Value; 3] {
         w6.insert((*class).to_owned(), q_w6(&launches));
     }
     [w1.into(), w2.into(), w6.into()]
+}
+
+/// Whether the system degraded the pose of a load thread of a launch of part A, whatever its class.
+fn load_degraded_in_a_launch(a: &[Value]) -> bool {
+    a.iter().any(|l| {
+        l["result"][fields::LOAD_CLASSES]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|c| c[fields::BORN][fields::DEGRADED] == true)
+    })
 }
 
 /// Whether the system degraded the pose of `class` on the waiting thread of a launch of part A.
@@ -1826,6 +1846,20 @@ mod tests {
                 "not measured: the pose of critical was degraded"
             );
             assert!(question["unset"].is_object());
+        }
+        // A load thread whose pose was degraded: no class is measured, the load not being the
+        // one asked.
+        let mut load_degraded = launch_in(series.clone(), false);
+        load_degraded["result"]["load_classes"] =
+            json!([{ "class": "critical", "born": { "degraded": true } }]);
+        let [w1, w2, w6] = part_a_by_class(&s, &[load_degraded]);
+        for question in [&w1, &w2, &w6] {
+            for class in ["unset", "critical"] {
+                assert_eq!(
+                    question[class],
+                    "not measured: the pose of a load thread was degraded"
+                );
+            }
         }
         // Two grids under another thermal pressure: no verdict for the pair.
         let grid = |class: &str, after: u64| {
