@@ -177,6 +177,10 @@ cadence d'écran n'est supposée (DEC-105). Une échéance déjà passée au ret
 précédente est attendue quand même (retour immédiat) et comptée manquée si son retard
 atteint ou dépasse un pas.
 
+**Deuxième passe** (spec 380) : après ces lancements, les voies qui tiennent le budget de Q-W1
+tournent encore, seules, avec `T3DD_PREP_FRAME_A_SECOND_PASS_WAITS` attentes (10⁵) dans chaque
+série, échéance relative et grille (« Mesure du retard du réveil »).
+
 ### Partie B
 
 Une série par réveil (B1, B2, B3, B1F, B1F-store), par état du réveilleur et par état du
@@ -674,6 +678,7 @@ dans le résultat (`environment`), les valeurs effectives aussi (`bench_settings
 | `T3DD_PREP_FRAME_A_DEADLINES_NS` | `500000,1000000,4000000,8333333,16666667,33333333,100000000` | échéances relatives, en ns | la demande |
 | `T3DD_PREP_FRAME_A_WAITS` | `1000` | attentes par forme et échéance relative ; au moins 1 000 hors essai ; une série qui en a moins publie son p99,9 à `null` | le plancher du p99,9 (une attente sur mille) ; la demande ne fixe pas de nombre |
 | `T3DD_PREP_FRAME_A_SERIES_LIMIT_S` | `40` | durée au plus des attentes d'une forme à une échéance relative | défaut de l'auteur du banc |
+| `T3DD_PREP_FRAME_A_SECOND_PASS_WAITS` | `100000` | attentes de chaque série de la deuxième passe de A, échéance relative et grille, pour les seules voies qui tiennent le budget de Q-W1 à la première passe ; au moins 1 000 hors essai | les 10⁵ attentes par voie de `002-boucle-d-image` A22.7 ; la passe en deux temps est le choix du mainteneur du 2026-12-21 (spec 380) |
 | `T3DD_PREP_FRAME_A_ROUND_WAITS` | `20` | attentes d'une forme par tour | défaut de l'auteur du banc |
 | `T3DD_PREP_FRAME_A_GRID_HZ` | `30,60,120,144,240` | cadences des grilles | la demande (60 à 240 Hz), et 30 Hz : l'attente la plus longue de la fenêtre de Q-W1, avec 60 Hz le pire cas (`002-boucle-d-image` A22.6) ; la règle de Q-W1 demande chacune |
 | `T3DD_PREP_FRAME_A_GRID_SECONDS` | `60` | durée d'une grille | la demande (60 s) |
@@ -883,13 +888,46 @@ T3DD_PREP_FRAME_A_GRID_HZ=30,60,120,144,240 T3DD_PREP_FRAME_A_GRID_SECONDS=34 \
 (commande 3), noms posés par « Format du résultat ». La mesure publiée (`prep-frame-attente.json`) reste
 intacte.
 
-**Durée, estimée, pas mesurée.** Par commande : 7 formes × 3 classes = 21 séries par échéance.
-Aux échéances relatives, 1 000 attentes de 1 + 4 + 8,3 + 16,7 + 33,3 ms font 63 s, plus un quart
-de retard au plus : environ 80 s par série, 28 min par charge. Sur les grilles, 5 cadences × 34 s
-× 21 séries font 60 min par charge. Une charge : environ 1 h 30. Trois charges : **environ
-4 h 25 par commande**, plus le build (une minute environ), la pause de 60 s et l'attente du
-calme. Les trois commandes : **environ 13 h 15**, une série de nuit
-(`014-decoupage-en-lots.md`). Chaque commande refait A-repos, pour environ 1 h 30 (« Durée »).
+**La passe en deux temps (choix du mainteneur du 2026-12-21, spec 380).** A22.7 demande 10⁵
+attentes par voie. Une voie est une forme dans une classe du thread qui attend (W5 en `critical`,
+par exemple). Chaque commande fait deux passes, dans le même lancement du banc :
+
+1. La première passe fait tourner toutes les voies, avec 1 000 attentes par échéance relative et
+   les grilles de 34 s. Elle lit le budget de Q-W1, voie par voie (`budget_by_form`).
+2. La deuxième passe reprend seulement les voies dont le budget tient (`holds` vrai) à la
+   première passe. Chaque série y fait `T3DD_PREP_FRAME_A_SECOND_PASS_WAITS` attentes (10⁵ par
+   défaut), échéance relative et grille. Un budget manqué ou non mesuré ne passe pas.
+3. La deuxième passe tourne sous les trois charges, une classe par lancement. La limite d'une
+   série est levée : aucune série n'est coupée. Chaque grille tourne seule, le nombre entier de
+   secondes le plus petit qui tient 10⁵ pas à sa cadence.
+4. Le résultat publie les deux passes : la première dans `result.a` et `result.questions`, la
+   deuxième dans `result.a_second_pass`, avec Q-W1 relu sur elle seule (« Format du résultat »).
+
+Aucune voie ne tient le budget à 1 000 attentes : la deuxième passe ne lance rien, et le résultat
+le dit.
+
+**Durée, estimée, pas mesurée.** Première passe, par commande : 7 formes × 3 classes = 21 séries
+par échéance. Aux échéances relatives, 1 000 attentes de 1 + 4 + 8,3 + 16,7 + 33,3 ms font 63 s,
+plus un quart de retard au plus : environ 80 s par série, 28 min par charge. Sur les grilles,
+5 cadences × 34 s × 21 séries font 60 min par charge. Une charge : environ 1 h 30. Trois charges :
+**environ 4 h 25 par commande**, plus le build (une minute environ), la pause de 60 s et l'attente
+du calme. Chaque commande refait A-repos, pour environ 1 h 30 (« Durée »).
+
+Deuxième passe, par voie retenue et par charge : 10⁵ attentes aux cinq échéances relatives font
+6 333 s, plus un quart de retard au plus, soit environ 2 h 13 ; 10⁵ pas à chacune des cinq
+cadences (1/30 + 1/60 + 1/120 + 1/144 + 1/240 s) font 6 944 s, soit environ 1 h 56. Une voie
+retenue : environ 4 h 10 par charge, **environ 12 h 30 par commande**. La durée dépend donc du
+nombre de voies retenues :
+
+| Voies retenues par commande | Durée d'une commande | Les trois commandes |
+|-----------------------------|----------------------|---------------------|
+| aucune | environ 4 h 25 | environ 13 h 15 |
+| une | environ 16 h 55 | environ 2 jours 3 h |
+| trois | environ 1 jour 17 h 55 | environ 5 jours 6 h |
+| les 21 | environ 11 jours 3 h | environ 33 jours 9 h |
+
+Avec 10⁵ attentes partout et en une seule passe, la commande prendrait environ 11 jours ; la
+deuxième passe ne paie ce prix que pour les voies qui tiennent déjà le budget.
 
 **Réglages qui diffèrent du défaut, et pourquoi.**
 
@@ -904,13 +942,16 @@ calme. Les trois commandes : **environ 13 h 15**, une série de nuit
 
 **Ce que la mesure ne mesure pas, et pourquoi.**
 
-- **10⁵ attentes par série** (A22.7) : la mesure en fait 1 000 par échéance relative, et de 1 800
-  à 7 200 par grille. 10⁵ attentes à chacune des cinq échéances (13 ms en moyenne), pour 21 séries et
-  trois charges, prennent environ 4,6 jours par commande. Le p99,9 demande 1 000 attentes au moins ; à 1 000, il tient
-  presque sur le plus long échantillon. Le maximum est publié à côté.
-- **L'énergie par image** (B8) : elle se lit par `powermetrics`, qui demande les droits
-  d'administrateur. Le banc ne les prend pas. La part d'un cœur du thread qui attend est publiée
-  (`cpu_share_of_a_core`).
+- **L'énergie par image** (B8), **pas encore** : la spec 380 la demande sans droits
+  d'administrateur, par l'énergie du processus du banc (sous macOS, `proc_pid_rusage`, champ
+  `ri_energy_nj` de `rusage_info_v6`). Aucune crate sûre ne la donne (recherche du 2026-12-21) :
+  `libproc` 0.15.0 (MIT) s'arrête à `rusage_info_v4`, dont `ri_billed_energy` n'est pas l'énergie
+  du processus lui-même ; `darwin-libproc` 0.2.0 n'est plus maintenue depuis 2020 et s'arrête
+  aussi avant la v6 ; `macpow` 0.3.0 (MIT) lit `ri_energy_nj`, mais c'est un moniteur en terminal
+  qui parcourt tous les processus, sans fonction pour un seul. La lecture passe donc par la
+  crate-frontière de la plateforme, avec le dossier de l'`unsafe`, écrite et inscrite par
+  l'agent qui conduit (DEC-086). Hors de macOS, la lecture n'est pas écrite ici (DEC-148). En
+  attendant, la part d'un cœur du thread qui attend est publiée (`cpu_share_of_a_core`).
 - **A3** (minuterie stricte de la bibliothèque de répartition) et **A4** (politique de thread à
   contrainte de temps d'Apple) : elles demandent un `unsafe`. Elles passent au banc seulement par
   la crate-frontière du lot `frame-attente-frontiere`, et seulement si A1, A2, A2' et A4' manquent
@@ -1020,7 +1061,14 @@ après la lecture des réglages, par `VariantOutput` de `bench/shared/`.
   ont lu à leur naissance, posé et relu, et, quand les deux classes ont tourné, la lecture de
   `critical` contre `unset` (« Lecture des classes ») ;
 - `result.a[]` (une entrée par charge), `result.b`, `result.c[]` (une par période),
-  `result.d` : le résumé de chaque lancement et les conditions de la machine après lui.
+  `result.d` : le résumé de chaque lancement et les conditions de la machine après lui ;
+- `result.a_second_pass` (`null` sans la partie A) : la deuxième passe de A (spec 380) ; sa
+  règle (`rule`), ses attentes par série (`waits_per_series`), les voies qu'elle reprend (`ways` :
+  classe et formes qui tiennent le budget de Q-W1 à la première passe), sa lecture (`reading`),
+  ses lancements (`launches[]`, un par charge, classe et genre : `a2-<charge>-<classe>-relative`,
+  `a2-<charge>-<classe>-grid-<Hz>`) et Q-W1 relu sur elle seule (`questions.Q-W1`, par classe).
+  Les deux passes sont publiées dans le même résultat : la première dans `result.a` et
+  `result.questions`, la deuxième ici.
 
 Les chemins sous le dossier personnel y sont écrits `<home>`, le nom d'utilisateur `<user>`.
 
@@ -1107,8 +1155,10 @@ fiche de la demande fixe 60 s.
 |-------|-------|
 | une charge, par commande : 21 séries aux échéances relatives (28 min), 21 séries × 5 cadences × 34 s sur les grilles (60 min) | environ 1 h 30 |
 | A-repos, refait par chaque commande : la règle de Q-W1 le lit dans chaque résultat | environ 1 h 30 par commande, dont 2 h 55 pour les deux reprises des commandes 2 et 3 |
-| une commande : trois charges, plus le build, la pause de 60 s et l'attente du calme | environ 4 h 25 |
-| les trois commandes | **environ 13 h 15** (10 h 30 avant la grille à 30 Hz) |
+| une commande, première passe : trois charges, plus le build, la pause de 60 s et l'attente du calme | environ 4 h 25 |
+| les trois commandes, première passe | **environ 13 h 15** (10 h 30 avant la grille à 30 Hz) |
+| deuxième passe, par voie retenue et par charge : 10⁵ attentes aux cinq échéances relatives (2 h 13), 10⁵ pas à chacune des cinq cadences (1 h 56) | environ 4 h 10 |
+| deuxième passe, par voie retenue et par commande (trois charges) | **environ 12 h 30** ; le tableau de la section « Mesure du retard du réveil » donne la durée selon le nombre de voies retenues |
 
 ## Pièges connus
 

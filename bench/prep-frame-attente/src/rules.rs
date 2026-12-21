@@ -5,6 +5,7 @@
 
 use crate::drift::{DELAYS_GROW, DELAYS_SHRINK};
 use crate::fields;
+use crate::second_pass::Ways;
 use crate::settings::{CONDUCTOR_STATES, Settings, WAKER_STATES};
 use bench_runner::{
     BELOW_THE_CLOCK, Gap, NANOS_PER_MILLI, NANOS_PER_SECOND, ONE_STEP_FACTOR, noise_gap,
@@ -938,22 +939,8 @@ fn part_a_by_class(s: &Settings, a: &[Value]) -> [Value; 3] {
         serde_json::Map::new(),
         serde_json::Map::new(),
     );
-    let load_degraded = load_degraded_in_a_launch(a);
     for class in &s.conductor_classes {
-        // A pose the system degraded in one launch: the class asked was not the one measured; on
-        // a load thread, the load was not the one asked, for every class.
-        let said = if load_degraded {
-            Some(json!(
-                "not measured: the pose of a load thread was degraded"
-            ))
-        } else if degraded_in_a_launch(a, class) {
-            Some(json!(format!(
-                "not measured: the pose of {class} was degraded"
-            )))
-        } else {
-            None
-        };
-        if let Some(said) = said {
+        if let Some(said) = not_read(a, class) {
             for question in [&mut w1, &mut w2, &mut w6] {
                 question.insert((*class).to_owned(), said.clone());
             }
@@ -965,6 +952,36 @@ fn part_a_by_class(s: &Settings, a: &[Value]) -> [Value; 3] {
         w6.insert((*class).to_owned(), q_w6(&launches));
     }
     [w1.into(), w2.into(), w6.into()]
+}
+
+/// Why the questions of part A are not read for `class`, as the result says it; `None` when they
+/// are. A pose the system degraded in one launch: the class asked was not the one measured; on a
+/// load thread, the load was not the one asked, for every class.
+fn not_read(a: &[Value], class: &str) -> Option<Value> {
+    if load_degraded_in_a_launch(a) {
+        Some(json!(
+            "not measured: the pose of a load thread was degraded"
+        ))
+    } else if degraded_in_a_launch(a, class) {
+        Some(json!(format!(
+            "not measured: the pose of {class} was degraded"
+        )))
+    } else {
+        None
+    }
+}
+
+/// Q-W1 read for each class of `classes`, on the series of that class only, as
+/// [`part_a_by_class`] reads it: what picks the ways of the second pass, and what reads it.
+pub fn q_w1_by_class(s: &Settings, classes: &[&str], a: &[Value]) -> Value {
+    classes
+        .iter()
+        .map(|&class| {
+            let read = not_read(a, class).unwrap_or_else(|| q_w1(s, &of_class(a, class)));
+            (class.to_owned(), read)
+        })
+        .collect::<serde_json::Map<_, _>>()
+        .into()
 }
 
 /// Whether the system degraded the pose of a load thread of a launch of part A, whatever its class.
@@ -1095,6 +1112,29 @@ pub fn conductor_class(s: &Settings, a: &[Value]) -> Value {
     })
 }
 
+/// The ways the second pass runs (spec 380): in each class of `classes`, in that order, the forms
+/// whose budget of Q-W1 holds on the first pass (`q_w1`, read by class as [`q_w1_by_class`] gives
+/// it). A budget not measured or missed is not a way; nor is a class the first pass could not
+/// read (a degraded pose). A class with no form holding is left out.
+pub fn ways_holding_the_budget(q_w1: &Value, classes: &[&str]) -> Vec<Ways> {
+    classes
+        .iter()
+        .filter_map(|&class| {
+            let forms: Vec<String> = q_w1[class]["budget_by_form"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|row| row["holds"] == true)
+                .filter_map(|row| row[fields::FORM].as_str().map(str::to_owned))
+                .collect();
+            (!forms.is_empty()).then(|| Ways {
+                class: class.to_owned(),
+                forms,
+            })
+        })
+        .collect()
+}
+
 /// Every question, from the parts that ran (a question whose part did not run reads nothing).
 /// The questions of part A are read for each class of its waiting threads.
 pub fn read(s: &Settings, a: &[Value], b: &Value, c: &[Value], d: &Value) -> Value {
@@ -1124,6 +1164,7 @@ mod tests {
             steps_per_second: 120,
             images_per_second: 120,
             a: Value::Null,
+            a_second_pass_waits: 100_000,
             loads: vec![],
             b: Value::Null,
             c_periods_ns: vec![],
@@ -1838,6 +1879,67 @@ mod tests {
                 .is_some_and(|m| m.iter().all(|x| x["load"] == "A-charge-12") && !m.is_empty())
         );
         assert_eq!(budget_of_w5(&every_load(holding))["holds"], json!(true));
+    }
+
+    /// The second pass takes, class by class in the order asked, the forms whose budget holds on
+    /// the first pass: not a form that misses it, nor one not measured, nor a class not read.
+    #[test]
+    fn the_second_pass_takes_the_forms_that_hold_the_budget() {
+        let in_classes = |series: Vec<Value>| -> Vec<Value> {
+            ["unset", "critical", "fifo"]
+                .into_iter()
+                .flat_map(|class| {
+                    series.iter().cloned().map(move |mut s| {
+                        s["class"] = json!(class);
+                        s
+                    })
+                })
+                .collect()
+        };
+        let a = every_load(|| {
+            let mut s = every("W5", 100_000.0, 900_000.0, 0.001, "no accumulation");
+            s.extend(every(
+                "W3-25",
+                100_000.0,
+                900_000.0,
+                0.001,
+                "no accumulation",
+            ));
+            // Misses the 99th percentile.
+            s.extend(every("W1", 300_000.0, 900_000.0, 0.001, "no accumulation"));
+            // Lacks a deadline of the rule: not measured.
+            s.extend(
+                every("W3-50", 1.0, 1.0, 0.001, "no accumulation")
+                    .into_iter()
+                    .skip(1),
+            );
+            in_classes(s)
+        });
+        let mut s = settings();
+        s.conductor_classes = vec!["fifo", "unset", "critical"];
+        let mut read = q_w1_by_class(&s, &s.conductor_classes, &a);
+        let held = vec!["W3-25".to_owned(), "W5".to_owned()];
+        let way = |class: &str| Ways {
+            class: class.to_owned(),
+            forms: held.clone(),
+        };
+        assert_eq!(
+            ways_holding_the_budget(&read, &s.conductor_classes),
+            [way("fifo"), way("unset"), way("critical")]
+        );
+        // A class not read (a degraded pose) gives no way; nor does a class whose every form
+        // misses the budget.
+        read["unset"] = json!("not measured: the pose of unset was degraded");
+        if let Some(rows) = read["critical"]["budget_by_form"].as_array_mut() {
+            for row in rows {
+                row["holds"] = json!(false);
+            }
+        }
+        assert_eq!(
+            ways_holding_the_budget(&read, &s.conductor_classes),
+            [way("fifo")]
+        );
+        assert!(ways_holding_the_budget(&json!({}), &s.conductor_classes).is_empty());
     }
 
     /// The rule needs the grid at 30 Hz, the longest wait of the window and with 60 Hz its worst

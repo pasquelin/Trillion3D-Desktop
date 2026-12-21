@@ -15,7 +15,8 @@
 //! once, for the host and at the CPU level of the machine, both read on it
 //! (`bench_runner::machine_cpu`), with the release profile restated by `--config`, and checks
 //! what it was compiled for against the architecture and the features of that level; it runs
-//! the parts in turn (part A once per load, part C once per period, watched by `top`), reading
+//! the parts in turn (part A once per load, then its second pass on the ways that hold the
+//! budget of Q-W1, `second_pass.rs`; part C once per period, watched by `top`), reading
 //! the conditions of the machine after each launch; then it reads the figures against the
 //! demand's rules (`rules.rs`). With two classes of the waiting threads of part A, measured in
 //! the same launches in turn, it reads one against the other; a variant names its result after
@@ -28,6 +29,7 @@ mod drift;
 #[path = "../timed/src/fields.rs"]
 mod fields;
 mod rules;
+mod second_pass;
 mod settings;
 
 use bench_runner::{
@@ -107,6 +109,28 @@ impl PrepFrame {
             "launch": name,
             "result": read["result"],
             "conditions_after": context.machine.conditions(),
+        }))
+    }
+
+    /// The second pass of part A (`second_pass.rs`): the ways whose budget of Q-W1 holds on the
+    /// first pass `a`, run again with `a_second_pass_waits` waits in every series, and Q-W1 read
+    /// on them. No way holds: no launch, and the result says so.
+    fn second_pass(&self, context: &Context, s: &Settings, a: &[Value]) -> Result<Value, Stop> {
+        let first = rules::q_w1_by_class(s, &s.conductor_classes, a);
+        let ways = rules::ways_holding_the_budget(&first, &s.conductor_classes);
+        let mut launched = Vec::new();
+        for launch in second_pass::launches(&s.a, &s.loads, &ways, s.a_second_pass_waits) {
+            eprintln!("A, second pass: {}", launch.name);
+            launched.push(self.run_part(context, fields::WAITS, &launch.name, &launch.params)?);
+        }
+        let classes: Vec<&str> = ways.iter().map(|w| w.class.as_str()).collect();
+        Ok(json!({
+            "rule": "spec 380, the choice of the maintainer of 2026-12-21: every way runs the first pass; the ways whose budget of Q-W1 holds there (Q-W1, budget_by_form, holds) run again, alone, with waits_per_series waits in every series, relative deadline and grid alike; the series limit is lifted so that no series is cut short, and each grid runs in a launch of its own for the least whole seconds that hold that many steps at its rate; Q-W1 is read again on the second pass alone",
+            "waits_per_series": s.a_second_pass_waits,
+            "ways": ways.iter().map(|w| json!({ fields::CLASS: w.class, fields::FORMS: w.forms })).collect::<Vec<_>>(),
+            "reading": if ways.is_empty() { "no way holds the budget on the first pass: no second pass" } else { "the ways that held the budget on the first pass, read again on the second pass" },
+            "launches": launched,
+            "questions": { "Q-W1": rules::q_w1_by_class(s, &classes, &launched) },
         }))
     }
 }
@@ -319,6 +343,7 @@ impl Bench for PrepFrame {
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
         let s = self.read_settings()?;
         let (mut a, mut b, mut c, mut d) = (Vec::new(), Value::Null, Vec::new(), Value::Null);
+        let mut a_second_pass = Value::Null;
         for part in &s.parts {
             match *part {
                 "A" => {
@@ -333,6 +358,7 @@ impl Bench for PrepFrame {
                             &params,
                         )?);
                     }
+                    a_second_pass = self.second_pass(context, s, &a)?;
                 }
                 "B" => b = self.run_part(context, fields::WAKES, "b", &s.b)?,
                 // The periods in an order drawn from the seed: the one with no deadline, which
@@ -354,6 +380,7 @@ impl Bench for PrepFrame {
             "questions": questions,
             "conductor_class": conductor_class,
             "a": a,
+            "a_second_pass": a_second_pass,
             "b": b,
             "c": c,
             "d": d,

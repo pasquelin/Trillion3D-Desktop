@@ -73,6 +73,10 @@ const DEFAULT_LOAD_THREADS: u64 = 8;
 const DEFAULT_MARGINS_US: &str = "25,50,100,200,500";
 pub const DEFAULT_DEADLINES_NS: &str = "500000,1000000,4000000,8333333,16666667,33333333,100000000";
 const DEFAULT_WAITS: u64 = 1000;
+/// The waits of every series of the second pass of part A, run only for the ways that hold the
+/// budget on the first pass (spec 380, the choice of the maintainer of 2026-12-21): the 10⁵ of
+/// `002-boucle-d-image` A22.7.
+const DEFAULT_SECOND_PASS_WAITS: u64 = 100_000;
 /// The least waits per series of a measure: a 99.9th percentile needs a thousand. A series
 /// with fewer (a long deadline cut by the series limit, a short grid) publishes no 99.9th
 /// percentile.
@@ -145,6 +149,8 @@ pub struct Settings {
     pub steps_per_second: u64,
     pub images_per_second: u64,
     pub a: Value,
+    /// The waits of every series of the second pass of part A (`second_pass.rs`).
+    pub a_second_pass_waits: u64,
     pub loads: Vec<(String, u64)>,
     pub b: Value,
     pub c_periods_ns: Vec<u64>,
@@ -360,6 +366,12 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         fields::SEED: seed,
     });
 
+    let a_second_pass_waits = whole_setting(
+        "T3DD_PREP_FRAME_A_SECOND_PASS_WAITS",
+        DEFAULT_SECOND_PASS_WAITS,
+        least_waits,
+    )?;
+
     // Part B.
     let least_wakes = bench_runner::least_in(trial, LEAST_B_WAKES);
     let kept_percent = at_most_whole(whole_setting(
@@ -485,6 +497,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         steps_per_second,
         images_per_second,
         a,
+        a_second_pass_waits,
         loads,
         b,
         c_periods_ns,
@@ -512,6 +525,7 @@ impl Settings {
             "steps_per_second": self.steps_per_second,
             "images_per_second": self.images_per_second,
             "a": self.a,
+            "a_second_pass_waits": self.a_second_pass_waits,
             "a_loads": self.loads.iter().map(|(l, t)| json!({ fields::LOAD: l, fields::LOAD_THREADS: t })).collect::<Vec<_>>(),
             "b": self.b,
             "c": {
