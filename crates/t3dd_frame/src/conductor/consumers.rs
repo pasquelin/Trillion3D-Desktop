@@ -1581,6 +1581,64 @@ mod tests {
         }
     }
 
+    /// The worst case of the runs (issue #61): steps that write a channel, lent to the key on the
+    /// view before by turns, joined while the view behind is late, more than a lot writes. Each
+    /// step is a run of its own; the room the image reserves before it leaves
+    /// (`FeedScratch::reserve`, as the cycle calls it) holds them all, nothing allocated; half the
+    /// steps are given as had already.
+    #[test]
+    fn the_runs_of_steps_had_by_turns_fit_the_room_reserved() {
+        const STEPS: u64 = 8;
+        let channel = crate::test_support::test_channel("test.frame.consumers_by_turns");
+        let mut channels = ChannelRanks::new();
+        assert!(channels.push(channel).is_ok());
+        let taking = Taking {
+            key: JOINED_TAKING.key,
+            placements: true,
+            channels,
+        };
+        let mut ring = two_views();
+        for step in 0..STEPS {
+            publish_step(&mut ring, step, channel);
+            let mut out = Vec::new();
+            ring.take_for_image(0, false, |mut slot| {
+                if step % 2 == 0 {
+                    slot.mark_lent(&taking);
+                }
+                out.push(slot);
+                Ok(())
+            });
+            for slot in out {
+                ring.read_by(slot, 0, &[]);
+            }
+        }
+        let mut taken = Vec::new();
+        ring.take_for_image(1, false, |slot| {
+            taken.push(slot);
+            Ok(())
+        });
+        let held: Vec<usize> = taken.iter().map(|slot| slot.step_index().len()).collect();
+        assert_eq!(held, [8], "every step waits for the late view, in one slot");
+        let mut scratch = FeedScratch::new(1);
+        let room = taken.iter().map(FrameSlot::room).max().unwrap_or(0);
+        scratch.reserve(taken.len(), room);
+        let mut had = 0_usize;
+        let allocated = t3dd_base::test_support::allocations_of!(|| {
+            for slot in &taken {
+                let first = scratch.entries.len();
+                let _ = scratch.push_runs(slot, &taking);
+                scratch.place_runs(first, FeedSource::Had(slot.track()), 0);
+            }
+            had = scratch.entries.iter().filter(|entry| entry.already).count();
+        });
+        assert_eq!(scratch.entries.len(), 8, "a run per step");
+        assert_eq!(had, 4, "the steps had by turns");
+        assert_eq!(allocated, 0, "the runs fit the room reserved");
+        for slot in taken {
+            ring.read_by(slot, 1, &[]);
+        }
+    }
+
     /// What a consumer was given, step by step: its number, whether its key took it already, and
     /// the values of the channel of the test it read.
     type Given = Arc<std::sync::Mutex<Vec<(u64, bool, Vec<u32>)>>>;
