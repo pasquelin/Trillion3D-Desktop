@@ -15,6 +15,12 @@ Source : `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/01
 - **Attend** : un agent de mesures ; la chaîne (4), par DXC, attend la question 7
 - **Sans le mainteneur ?** : oui, tout de suite
 
+## Ce que ce banc mesure
+
+- Ce banc compare les chaînes sur ce qu'elles produisent sans GPU : temps de compilation, AIR (forme intermédiaire de Metal), nombre d'instructions, disposition des données.
+- Il ne mesure pas la vitesse des shaders sur le GPU.
+- **Choix du mainteneur (2026-12-21) :** la vitesse sur le GPU se mesure à la ligne 235 ([Shaders : Slang compilés pour Metal](../332-shaders-slang-compiles-pour-metal)), quand le moteur sait créer un pipeline. Ce banc ne la mesure pas.
+
 ## Rapport
 
 (à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
