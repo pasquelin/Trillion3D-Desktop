@@ -312,7 +312,7 @@ impl OutputOutcome {
 
     /// Whether as many images in a row of its last form as `render_graph.trial.lost_images` named an
     /// object gone, and the last one again: a form on trial that names it for ever is given up. An
-    /// image whose texture its owner replaced meanwhile counts nothing (a window being resized).
+    /// image whose texture is gone for its owner replaced it counts nothing (a window being resized).
     /// Each image is judged as the next one begins, against what its cells hold then: the answer
     /// comes one image after the row reached the bound.
     pub fn names_gone_objects(&self) -> bool {
@@ -359,7 +359,7 @@ impl OutputOutcome {
 
     /// Begins an image of the form `form`: the first word its plan writes. How the image before
     /// ended, which this forgets, and its number. `replaced`: whether a texture of the image before
-    /// was published anew since its plan read it, asked for an image of the same form that named an
+    /// is gone, its owner having published another since its plan read it, asked for an image of the same form that named an
     /// object gone.
     pub(crate) fn begin(&self, form: u64, replaced: impl FnOnce() -> bool) -> (ImageEnd, u64) {
         let words = &*self.words;

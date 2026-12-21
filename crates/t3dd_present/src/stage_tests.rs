@@ -3331,21 +3331,24 @@ fn a_panic_of_the_notice_loses_one_image_and_fails_at_the_bound() {
 /// it red: such an image taken for one that left (the form proved, the form before given back).
 #[test]
 fn a_command_at_fault_rejects_its_form() {
-    assert_copies_rejected(Copied::PastTheEdge, "gpu.out_of_bounds");
+    assert_copies_rejected(Copied::PastTheEdge, &["gpu.out_of_bounds"]);
 }
 
 /// A form that names a texture destroyed for good is given up at the bound instead of trying for
 /// ever, everything recorded again at each image and nothing said; first of its output, it fails it by the
-/// code of the texture. Fault that turns it red: such images never counted.
+/// code of the texture. The producer of the image shown publishes at each image meanwhile, its
+/// textures kept. Faults that turn it red: such images never counted; an image not counted because
+/// any texture was published, there or not.
 #[test]
 fn a_form_that_names_a_texture_gone_for_good_is_given_up() {
-    assert_copies_rejected(Copied::Gone, "gpu.use_after_destroy");
+    // Destroyed, then released at a point of service: either.
+    assert_copies_rejected(Copied::Gone, &["gpu.use_after_destroy", "gpu.stale_handle"]);
 }
 
 /// Fails unless a form whose pass copies `copied` gives way to the one before, and fails its output
-/// by `code` when it is the first.
+/// by one of `codes` when it is the first.
 #[track_caller]
-fn assert_copies_rejected(copied: Copied, code: &str) {
+fn assert_copies_rejected(copied: Copied, codes: &[&str]) {
     let work = || {
         Arc::new(OtherWork {
             copies: Some(copied),
@@ -3369,7 +3372,14 @@ fn assert_copies_rejected(copied: Copied, code: &str) {
     let (listed, presented) = bench.fails_from_its_first_form(|bench, window| {
         bench.deposit_other(window, &work());
     });
-    assert_eq!(listed.failure.as_deref(), Some(code));
+    assert!(
+        listed
+            .failure
+            .as_deref()
+            .is_some_and(|code| codes.contains(&code)),
+        "{:?}",
+        listed.failure
+    );
     assert_ne!(presented, 0, "shown without the command skipped");
 }
 

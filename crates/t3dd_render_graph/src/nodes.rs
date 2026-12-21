@@ -788,9 +788,11 @@ impl OutputImage {
     /// The plan, its state held.
     fn plan_with(&self, state: &mut ImageState, image: Option<u64>) -> ExclusiveOutcome {
         // The first words of the image: how the one before ended is read, then forgotten.
-        let (before, last) = self
-            .outcome
-            .begin(self.number, || self.current.any_retaken());
+        let (before, last) = self.outcome.begin(self.number, || {
+            self.access
+                .enter()
+                .is_some_and(|device| self.current.any_replaced(&device))
+        });
         // One the card cut for a command it does not encode ran for the rest, and lacks that one at
         // each recording: what it noted stands.
         let ran = before
