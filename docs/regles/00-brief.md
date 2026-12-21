@@ -86,8 +86,9 @@
 >   moteur, jamais de bout en bout.
 > - **DEC-158** — Présentation : FIFO piloté à l'heure par défaut, MAILBOX en repli
 >   visible (amende T-LAT-1) ; le MUST « jamais Fifo par défaut » ne vaut plus.
-> - **DEC-175** — Le moteur physique n'est pas « Jolt via bindings » d'office : il se
->   choisit par un banc (Rapier, Box3D, Jolt, PhysX), la voie en Rust sûr d'abord.
+> - **DEC-175, DEC-296, DEC-346** — Le moteur physique est la bibliothèque
+>   Trillion3D-Physics, le module Jolt partagé avec le moteur web. Le banc (Rapier et
+>   PhysX en repère) donne les chiffres ; il ne choisit pas.
 > - **DEC-185** — Audio : le mélangeur est écrit par nous sur `cpal`, sans kira.
 > - **DEC-204** — Une panique dans un système du jeu livré est attrapée à la frontière du
 >   système, qui est suspendu et signalé : `panic = "abort"` ne vaut pas pour le code de

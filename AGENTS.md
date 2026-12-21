@@ -31,11 +31,11 @@ Avant d'agir, lis `docs/specs/A-FAIRE-DANS-L-ORDRE.md` et `docs/regles/00-brief.
 ## Les specs : règle stricte
 
 - Un dossier `docs/specs/P#-<chantier>/NNN-<sujet>/` = une spec. Suis-la à la lettre.
-- Il contient seulement des fichiers `NNN-<nom>.md` (spec, design, études tant que la spec n'est pas écrite) et `rapport.md` quand la spec est faite. Seul sous-dossier permis : `amendements/`, pour les anciens amendements d'un design, s'il en a (DEC-365).
+- Il contient seulement des fichiers `NNN-<nom>.md` (spec, design, études) et `rapport.md` quand la spec est faite. Seul sous-dossier permis : `amendements/`, pour les anciens amendements d'un design, s'il en a (DEC-365).
 - Aucune note, aucun fichier à côté. Écris une précision dans le texte de la spec ou du design, sur la branche du lot ; la conformité la relit. Signale un écart au mainteneur : ne l'écris pas.
 - L'ordre vient seulement de `docs/specs/A-FAIRE-DANS-L-ORDRE.md` : un tableau, une ligne par dossier de spec à faire. Prends la première ligne. Supprime-la dans le commit de fusion. Une spec neuve a son dossier et sa ligne avant son départ. N'écris ni bug, ni état, ni explication dans ce tableau.
 - Bug vu : crée tout de suite une issue GitHub qui nomme sa spec. Trois agents traitent les issues `bug`, trois autres avancent les lignes du tableau (mainteneur, 2026-12-21). Ferme l'issue quand sa correction est fusionnée.
-- Le mainteneur tranche : écris son choix tout de suite dans la spec du sujet, nulle part ailleurs. Une règle de travail va dans ce fichier. N'ajoute ni décision numérotée ni fichier de suivi. Supprime une étude quand sa spec est écrite.
+- Le mainteneur tranche : écris son choix tout de suite dans la spec du sujet, nulle part ailleurs. Une règle de travail va dans ce fichier. N'ajoute ni décision numérotée ni fichier de suivi. Une étude reste jusqu'à la documentation technique validée de son sujet (DEC-309).
 - Noms : en français, compréhensibles sans ouvrir le fichier ; numéros à 3 chiffres ; un lot commence par le nom court de sa spec.
 
 ## Les quatre règles
