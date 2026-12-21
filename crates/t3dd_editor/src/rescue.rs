@@ -215,11 +215,12 @@ struct Held {
 }
 
 impl Held {
-    /// The lock of the copy at `copy`, if no other editor holds it.
-    fn take(copy: &Path) -> Option<Self> {
+    /// The lock of the copy at `copy`, if no other editor holds it, taken within `tries_most`
+    /// takings (`crate::child::take_lock`); why, when the system did not let it be taken.
+    fn take(copy: &Path, tries_most: u32) -> std::io::Result<Option<Self>> {
         let lock = with_end(copy, LOCK_AFTER);
-        let file = crate::child::take_lock(&lock)?;
-        Some(Self { lock, _file: file })
+        let file = crate::child::take_lock(&lock, tries_most)?;
+        Ok(file.map(|file| Self { lock, _file: file }))
     }
 }
 
@@ -238,9 +239,11 @@ pub(crate) struct Found {
 }
 
 /// The newest copy of a scene of `project` in `folder` that no other editor holds, of `most_bytes`
-/// of scene at most. A copy damaged is put aside, never offered; one that holds what the file of
-/// its scene holds is removed, nothing being lost.
-pub(crate) fn find(folder: &Path, project: &Path, most_bytes: u64) -> Found {
+/// of scene at most, the lock of each taken within `lock_tries` takings
+/// (`editor.lock_tries_most`). A copy damaged is put aside, never offered; one whose lock the
+/// system did not let be taken is told, never offered; one that holds what the file of its scene
+/// holds is removed, nothing being lost.
+pub(crate) fn find(folder: &Path, project: &Path, (most_bytes, lock_tries): (u64, u32)) -> Found {
     let mut found = Found::default();
     let Ok(entries) = std::fs::read_dir(folder) else {
         return found;
@@ -258,8 +261,13 @@ pub(crate) fn find(folder: &Path, project: &Path, most_bytes: u64) -> Found {
             continue;
         }
         // Held, then read: an editor that just removed it leaves nothing to read.
-        let Some(held) = Held::take(&copy) else {
-            continue;
+        let held = match Held::take(&copy, lock_tries) {
+            Ok(Some(held)) => held,
+            Ok(None) => continue,
+            Err(error) => {
+                found.damaged.push((copy, error.to_string()));
+                continue;
+            }
         };
         let bytes = match bytes_of(&copy, most_bytes) {
             Ok(bytes) => bytes,

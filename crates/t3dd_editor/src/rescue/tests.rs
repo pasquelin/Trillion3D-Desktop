@@ -76,7 +76,7 @@ fn a_copy_written_is_offered_to_the_next_editor() {
     let hall = project.join("Hall \n.scene.toml");
     for file in [None, Some(hall.as_path())] {
         let copy = copied(&rescue, "a", &project, file);
-        let found = find(&rescue, &project, u64::MAX);
+        let found = find(&rescue, &project, (u64::MAX, crate::test_kit::lock_tries()));
         assert!(found.damaged.is_empty(), "{found:?}");
         let Some(offer) = found.offer else {
             panic!("the copy is offered");
@@ -87,7 +87,12 @@ fn a_copy_written_is_offered_to_the_next_editor() {
         );
         assert_eq!(text_of(&copy, u64::MAX).as_deref(), Ok(TEXT));
         assert_eq!(offer.remove(), Ok(()));
-        assert!(find(&rescue, &project, u64::MAX).offer.is_none(), "removed");
+        assert!(
+            find(&rescue, &project, (u64::MAX, crate::test_kit::lock_tries()))
+                .offer
+                .is_none(),
+            "removed"
+        );
     }
 }
 
@@ -98,14 +103,24 @@ fn two_editors_are_never_offered_the_same_copy() {
     let folder = HostTestFolder::new(None);
     let (rescue, project) = folders(&folder);
     copied(&rescue, "a", &project, None);
-    let first = find(&rescue, &project, u64::MAX).offer;
+    let first = find(&rescue, &project, (u64::MAX, crate::test_kit::lock_tries())).offer;
     assert!(first.is_some());
-    assert!(find(&rescue, &project, u64::MAX).offer.is_none(), "held");
+    assert!(
+        find(&rescue, &project, (u64::MAX, crate::test_kit::lock_tries()))
+            .offer
+            .is_none(),
+        "held"
+    );
     copied(&rescue, "b", &project, None);
-    let second = find(&rescue, &project, u64::MAX).offer;
+    let second = find(&rescue, &project, (u64::MAX, crate::test_kit::lock_tries())).offer;
     assert!(second.is_some(), "the copy of another scene");
     drop((first, second));
-    assert!(find(&rescue, &project, u64::MAX).offer.is_some(), "let go");
+    assert!(
+        find(&rescue, &project, (u64::MAX, crate::test_kit::lock_tries()))
+            .offer
+            .is_some(),
+        "let go"
+    );
 }
 
 /// The copy of another project stays where it is, offered on that project alone. The fault: the
@@ -116,9 +131,17 @@ fn a_copy_is_offered_on_its_own_project_alone() {
     let (rescue, project) = folders(&folder);
     let other = project.join("Other");
     let copy = copied(&rescue, "a", &other, None);
-    assert!(find(&rescue, &project, u64::MAX).offer.is_none());
+    assert!(
+        find(&rescue, &project, (u64::MAX, crate::test_kit::lock_tries()))
+            .offer
+            .is_none()
+    );
     assert!(copy.is_file());
-    assert!(find(&rescue, &other, u64::MAX).offer.is_some());
+    assert!(
+        find(&rescue, &other, (u64::MAX, crate::test_kit::lock_tries()))
+            .offer
+            .is_some()
+    );
 }
 
 /// A copy cut or changed is put aside with why, never offered, and the one before it is. The fault:
@@ -142,11 +165,16 @@ fn a_damaged_copy_is_put_aside_and_never_offered() {
         let copy = rescue.join(format!("z{EXTENSION}"));
         assert!(std::fs::create_dir_all(&rescue).is_ok());
         assert!(std::fs::write(&copy, damaged).is_ok());
-        let found = find(&rescue, &project, u64::MAX);
+        let found = find(&rescue, &project, (u64::MAX, crate::test_kit::lock_tries()));
         assert!(found.offer.is_none(), "{damaged:?}");
         assert_eq!(found.damaged.len(), 1, "said");
         assert!(!copy.exists() && found.damaged[0].0.is_file(), "kept aside");
-        assert!(find(&rescue, &project, u64::MAX).damaged.is_empty(), "once");
+        assert!(
+            find(&rescue, &project, (u64::MAX, crate::test_kit::lock_tries()))
+                .damaged
+                .is_empty(),
+            "once"
+        );
     }
 }
 
@@ -158,7 +186,7 @@ fn a_file_changed_since_its_copy_is_said() {
     let (rescue, project) = folders(&folder);
     let file = project.join("Hall.scene.toml");
     let changed = || {
-        let offer = find(&rescue, &project, u64::MAX).offer;
+        let offer = find(&rescue, &project, (u64::MAX, crate::test_kit::lock_tries())).offer;
         offer.map(|offer| offer.changed)
     };
     assert!(std::fs::write(&file, "before").is_ok());
@@ -184,7 +212,7 @@ fn a_copy_is_asked_about_once_and_kept_until_the_scene_is_saved() {
     let id = crate::swarm::test_id(1);
     let mut followed = Rescue {
         folder: Some(rescue.clone()),
-        offered: find(&rescue, &project, u64::MAX).offer,
+        offered: find(&rescue, &project, (u64::MAX, crate::test_kit::lock_tries())).offer,
         ..Rescue::default()
     };
     assert!(
@@ -216,9 +244,18 @@ fn a_copy_of_another_project_is_read_no_further_than_its_head() {
     let copy = copied(&rescue, "a", &other, None);
     let cut = std::fs::read(&copy).map(|whole| std::fs::write(&copy, &whole[..whole.len() - 3]));
     assert!(matches!(cut, Ok(Ok(()))));
-    assert!(find(&rescue, &project, u64::MAX).damaged.is_empty());
+    assert!(
+        find(&rescue, &project, (u64::MAX, crate::test_kit::lock_tries()))
+            .damaged
+            .is_empty()
+    );
     assert!(copy.is_file(), "left to its project");
-    assert_eq!(find(&rescue, &other, u64::MAX).damaged.len(), 1);
+    assert_eq!(
+        find(&rescue, &other, (u64::MAX, crate::test_kit::lock_tries()))
+            .damaged
+            .len(),
+        1
+    );
 }
 
 /// A copy larger than the scenes read says so. The fault: it was said damaged.
@@ -231,7 +268,7 @@ fn a_copy_too_large_says_why_it_is_not_offered() {
         panic!("a short head");
     };
     assert_eq!(write(&copy, (&project, None), &"x".repeat(head)), Ok(()));
-    let found = find(&rescue, &project, 0);
+    let found = find(&rescue, &project, (0, crate::test_kit::lock_tries()));
     assert!(found.offer.is_none() && found.damaged.len() == 1);
     assert!(found.damaged[0].1.contains("most_bytes"), "{found:?}");
 }

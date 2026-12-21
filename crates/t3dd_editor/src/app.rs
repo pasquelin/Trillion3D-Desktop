@@ -4114,6 +4114,7 @@ impl Running {
     fn search_rescue(&mut self) {
         let project = self.session.editor.scene.project.clone();
         let most_bytes = self.session.settings.followed().scene_file.now().most_bytes;
+        let lock_tries = self.session.settings.editor().lock_tries_most;
         let rescue = &mut self.session.editor.rescue;
         let Some(folder) = rescue.folder.clone() else {
             return;
@@ -4134,6 +4135,7 @@ impl Running {
             folder,
             project,
             most_bytes,
+            lock_tries,
         };
         self.give_scene_job(job, Label::RescueRestore);
     }
@@ -4654,6 +4656,7 @@ impl Running {
             // What a failure quotes at most: the setting as it stands at each launch.
             let said = self.session.settings.followed().calibrator.now().said_bytes;
             let said = usize::try_from(said).unwrap_or(usize::MAX);
+            let lock_tries = self.session.settings.editor().lock_tries_most;
             let children = self.children.get_or_insert_with(|| {
                 let proxy = self.proxy.clone();
                 crate::child::Children::new(
@@ -4666,7 +4669,7 @@ impl Running {
             let pane = self.inputs.calibrator.laid_at(view.id);
             let launched = children.launch(
                 (view.id, view.launches),
-                (backend, said),
+                (backend, said, lock_tries),
                 (self.inputs.look, pane),
             );
             let state = match launched {
@@ -9634,6 +9637,29 @@ impl App {
         let space = Space::new(largest_pixels, followed.view.now());
         // The layout the person left, unless the self-test or a snapshot wants the opening's.
         let mut log = Log::of(session.settings.editor());
+        // The files a former writing of the preferences left beside them, a close cut short.
+        let quiet = session
+            .settings
+            .followed()
+            .preferences
+            .now()
+            .leftover_quiet_ms;
+        let quiet = std::time::Duration::from_millis(u64::from(quiet));
+        let now = std::time::SystemTime::now();
+        let kept = [
+            crate::layout::FILE_NAME,
+            command::SHORTCUTS_FILE,
+            crate::session::RECENT_PROJECTS_FILE,
+        ];
+        for name in kept {
+            let Some(path) = self.preferences_file(name) else {
+                continue;
+            };
+            tell_former_leftover(
+                crate::kept_files::remove_former_leftover(&path, now, quiet),
+                &mut self.events,
+            );
+        }
         if let Some(path) = self.preferences_file(crate::layout::FILE_NAME) {
             let log = (&mut log, language);
             restore_layout(&path, &mut session.editor, log, &mut self.events);
@@ -13790,6 +13816,27 @@ const UNREAD_AFTER: &str = ".unread";
 /// Where the file at `path` is put when it cannot be read: beside it ([`UNREAD_AFTER`]).
 pub(crate) fn put_aside(path: &std::path::Path) -> std::path::PathBuf {
     crate::kept_files::with_end(path, UNREAD_AFTER)
+}
+
+/// Says in the journal of the events what became of a file a former writing of the preferences
+/// left (`crate::kept_files::remove_former_leftover`); nothing when there was none.
+fn tell_former_leftover(leftover: crate::kept_files::Leftover, events: &mut EventsLog) {
+    use crate::kept_files::Leftover;
+    match leftover {
+        Leftover::None => {}
+        Leftover::Removed(left) => events.fact(format_args!(
+            "a file a cut writing of the preferences left is removed: {}",
+            left.display()
+        )),
+        Leftover::Left(left) => events.fact(format_args!(
+            "a file a writing of the preferences left is kept, held or changed lately: {}",
+            left.display()
+        )),
+        Leftover::Failed(left, why) => events.fact(format_args!(
+            "a file a writing of the preferences left is not removed: {}: {why}",
+            left.display()
+        )),
+    }
 }
 
 /// What the file kept at `path` says, as `read` reads it (`what` names it in the events log). No

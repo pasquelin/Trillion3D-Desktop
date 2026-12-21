@@ -634,7 +634,12 @@ fn end_rescue(
 /// The copy found of a scene of `session`, held.
 fn found(session: &Session) -> Option<crate::rescue::Offer> {
     let folder = session.editor.rescue.folder.as_deref()?;
-    crate::rescue::find(folder, &session.editor.scene.project, u64::MAX).offer
+    crate::rescue::find(
+        folder,
+        &session.editor.scene.project,
+        (u64::MAX, crate::test_kit::lock_tries()),
+    )
+    .offer
 }
 
 /// The editor fails with changes not saved: their copy is written, the file left as it was, what

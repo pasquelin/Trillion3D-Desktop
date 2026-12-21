@@ -5,7 +5,7 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime};
 
 use t3dd_command::persist::NoLockKept;
 use t3dd_command::{NativeFiles, StorageBackend};
@@ -199,10 +199,74 @@ impl RecentFile {
     }
 }
 
+/// Fixed (format): what the former writing of a file of the preferences named the file it wrote
+/// first, beside it: its name, then this. That writing took no lock; a close cut short between its
+/// writing and its renaming left it.
+const FORMER_WRITING: &str = ".writing";
+
+/// What became of the file the former writing of a file of the preferences may have left beside
+/// it ([`remove_former_leftover`]).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Leftover {
+    /// There is none.
+    None,
+    /// It was removed.
+    Removed(PathBuf),
+    /// It is left: held by a program, changed within the quiet time, or made again meanwhile.
+    Left(PathBuf),
+    /// The system did not let it be read or removed, and why.
+    Failed(PathBuf, String),
+}
+
+/// Removes the file the former writing of the file of the preferences at `path` left beside it
+/// (`<file>.writing`), if no program writes it any more: no program holds a lock on it, and it is
+/// unchanged since `quiet` before `now` (`editor.preferences.leftover_quiet_ms`). That writing took
+/// no lock: an editor of that form writing at that instant changed its file within milliseconds,
+/// so a file unchanged for `quiet` is no writing in progress. Its date is read on the file held,
+/// once it is locked, then the path is checked to name it still; a file made again meanwhile is
+/// another's, left. On a disk that keeps no lock (`t3dd_base::keeps_no_lock`), its date alone
+/// says. At the launch, before the preferences are read.
+pub(crate) fn remove_former_leftover(path: &Path, now: SystemTime, quiet: Duration) -> Leftover {
+    let left = with_end(path, FORMER_WRITING);
+    let held = match std::fs::File::open(&left) {
+        Ok(held) => held,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Leftover::None,
+        Err(error) => return Leftover::Failed(left, error.to_string()),
+    };
+    match held.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => return Leftover::Left(left),
+        Err(std::fs::TryLockError::Error(error)) if t3dd_base::keeps_no_lock(&error) => {}
+        Err(std::fs::TryLockError::Error(error)) => {
+            return Leftover::Failed(left, error.to_string());
+        }
+    }
+    let changed = match held.metadata().and_then(|about| about.modified()) {
+        Ok(changed) => changed,
+        Err(error) => return Leftover::Failed(left, error.to_string()),
+    };
+    // A date past `now` less the quiet time, or one the clock cannot reach back to: left.
+    if now
+        .checked_sub(quiet)
+        .is_none_or(|quiet_since| changed > quiet_since)
+    {
+        return Leftover::Left(left);
+    }
+    match t3dd_base::still_names(&held, &left) {
+        Ok(true) => {}
+        Ok(false) => return Leftover::Left(left),
+        Err(error) => return Leftover::Failed(left, error.to_string()),
+    }
+    match std::fs::remove_file(&left) {
+        Ok(()) => Leftover::Removed(left),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Leftover::None,
+        Err(error) => Leftover::Failed(left, error.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
     use t3dd_command::StoragePath;
 
     /// A time the disk of a test always has enough of.
@@ -560,5 +624,77 @@ mod tests {
         };
         let told: Vec<_> = ends.iter().map(|end| (end.what, &end.written)).collect();
         assert_eq!(told, [("the layout", &None), ("the shortcuts", &None)]);
+    }
+
+    /// The quiet time of a file a cut writing left: the default of its setting
+    /// (`editor.preferences.leftover_quiet_ms`).
+    fn quiet() -> Duration {
+        let quiet = crate::settings::PreferencesSettings::default().leftover_quiet_ms;
+        Duration::from_millis(u64::from(quiet))
+    }
+
+    /// A file of the preferences in `folder`, and the file its former writing left beside it,
+    /// written now; when it was last changed, as the disk says.
+    fn left_beside(folder: &t3dd_base::test_support::TestFolder) -> (PathBuf, PathBuf, SystemTime) {
+        let path = folder.path().join("layout.txt");
+        let left = with_end(&path, FORMER_WRITING);
+        let written = std::fs::write(&path, "kept")
+            .and_then(|()| std::fs::write(&left, "half"))
+            .and_then(|()| std::fs::metadata(&left)?.modified());
+        match written {
+            Ok(changed) => (path, left, changed),
+            Err(error) => panic!("the files of the test are written: {error}"),
+        }
+    }
+
+    /// The fault (issue #64): a file the former writing of a preference left beside it, a close
+    /// cut short, stayed on the disk for ever. At the launch, unchanged for the quiet time and held
+    /// by no program, it is removed; the file of the preference stays. The clock is the test's:
+    /// past the date of the file by the quiet time.
+    #[test]
+    fn a_file_a_former_writing_left_is_removed_at_the_launch() {
+        let folder = t3dd_base::test_support::TestFolder::new("kept-files-leftover");
+        let (path, left, changed) = left_beside(&folder);
+        let now = changed + quiet() + Duration::from_millis(1);
+        assert_eq!(
+            remove_former_leftover(&path, now, quiet()),
+            Leftover::Removed(left.clone())
+        );
+        assert!(!left.exists(), "the file a cut writing left stays");
+        assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), Some("kept"));
+        assert_eq!(remove_former_leftover(&path, now, quiet()), Leftover::None);
+    }
+
+    /// A file of that form changed within the quiet time may be an editor's writing it still: it is
+    /// left. The clock is the test's: within the quiet time of its date.
+    #[test]
+    fn a_file_a_writing_changed_lately_is_left() {
+        let folder = t3dd_base::test_support::TestFolder::new("kept-files-leftover-late");
+        let (path, left, changed) = left_beside(&folder);
+        let now = changed + quiet() - Duration::from_millis(1);
+        assert_eq!(
+            remove_former_leftover(&path, now, quiet()),
+            Leftover::Left(left.clone())
+        );
+        assert!(left.exists(), "a file a writing may still write is removed");
+    }
+
+    /// A file of that form a program holds a lock on is left, however old.
+    #[test]
+    fn a_file_a_program_holds_is_left() {
+        let folder = t3dd_base::test_support::TestFolder::new("kept-files-leftover-held");
+        let (path, left, changed) = left_beside(&folder);
+        let held = std::fs::File::open(&left).and_then(|held| {
+            held.try_lock().map_err(std::io::Error::other)?;
+            Ok(held)
+        });
+        assert!(held.is_ok(), "the lock of the test is taken: {held:?}");
+        let now = changed + quiet() + Duration::from_millis(1);
+        assert_eq!(
+            remove_former_leftover(&path, now, quiet()),
+            Leftover::Left(left.clone())
+        );
+        assert!(left.exists(), "a file a program holds is removed");
+        drop(held);
     }
 }
