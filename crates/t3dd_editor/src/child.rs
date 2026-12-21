@@ -28,7 +28,6 @@
 //! yet or already removed, goes the same way once it is older than the editor that sweeps.
 
 use std::io::{Read, Seek, SeekFrom};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -121,16 +120,11 @@ pub(crate) fn take_lock(path: &Path) -> Option<std::fs::File> {
     }
 }
 
-/// Whether `path` still names the file `held`: not removed, nor made again since, by its device and
-/// its number, which the system gives to no other file while `held` is open. Never by its dates: two
-/// files made within one tick of the clock of the system bear the same. (Windows, where the standard
-/// library gives no number, will open its locks without sharing their removal instead.)
+/// Whether `path` still names the file `held`: neither removed nor made again since
+/// (`t3dd_base::still_names`, the one answer of every lock file, by the device and the number of
+/// the file on macOS, never by its dates). A path the system cannot read names it no more.
 fn still_named(held: &std::fs::File, path: &Path) -> bool {
-    let number = |about: std::fs::Metadata| (about.dev(), about.ino());
-    match (held.metadata(), std::fs::metadata(path)) {
-        (Ok(held), Ok(named)) => number(held) == number(named),
-        _ => false,
-    }
+    matches!(t3dd_base::still_names(held, path), Ok(true))
 }
 
 /// Removes `folder` and its lock `lock` if no living program holds the lock, both removed while it

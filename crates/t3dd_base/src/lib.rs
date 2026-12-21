@@ -2,8 +2,9 @@
 //! crate counts in, the one reading of a numeric build setting, the one reading of the
 //! text of a caught panic, the one writing of a set of flags (`define_flags!`) and of the
 //! table of a closed choice (`define_choice_table!`), the placement of the frame workers
-//! (`Placement`), a choice the reflection and the settings name, and the one taking of a lock of
-//! the standard library through poison (`sync`).
+//! (`Placement`), a choice the reflection and the settings name, the one taking of a lock of
+//! the standard library through poison (`sync`), and the one answer of whether a path still names
+//! a lock file held open (`still_names`).
 //!
 //! Work package P1. Design: `docs/design/core.md` (§3.3, §3.12, §3.13, §3.16, §4;
 //! `001-socle-du-moteur-et-reglages/amendements/001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible.md`, `001-socle-du-moteur-et-reglages/amendements/002-ce-que-la-compilation-de-core-l1-a-trouve.md` and `007-commandes-et-pilotage/010-commandes-api-publique.md`, §15).
@@ -34,6 +35,8 @@ mod id;
 mod integer;
 mod json_file;
 mod label;
+// A lock file held open: how it is opened, and whether its path still names it, written once.
+mod lock_file;
 mod message;
 pub mod mix;
 mod module;
@@ -96,6 +99,9 @@ pub use module::{
     FINGERPRINT_PART_BYTES, HostKind, HostProfile, HostSet, InitialState, KnownModule,
     LoadFingerprint, ModuleName, NO_MODULES, ShippedOutput,
 };
+#[cfg(windows)]
+pub use lock_file::LOCK_FILE_SHARING;
+pub use lock_file::{share_lock_file, still_names};
 pub use panic_text::panic_text;
 pub use placement::Placement;
 pub use rate::{AtomicRate, RATE_TEXT_BYTES, Rate, RationalTime, Rounding};
