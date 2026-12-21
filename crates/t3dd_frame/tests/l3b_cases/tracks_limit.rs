@@ -233,7 +233,9 @@ fn a_port_too_small_for_a_track_born_since_its_order_is_ordered_again() {
 }
 
 /// A port of end the scheduler refuses leaves the limit before in force: the journal says it,
-/// and the value waits, never in force. Fault caught: a limit taken without its port.
+/// and the value waits, never in force. The same value written again changes nothing; a write of
+/// another value orders a port again. Faults caught: a limit taken without its port; a refusal
+/// that no later write can try again.
 #[test]
 fn a_port_refused_by_the_scheduler_leaves_the_limit_before() {
     within(|| {
@@ -278,6 +280,26 @@ fn a_port_refused_by_the_scheduler_leaves_the_limit_before() {
             Some(unsigned(at_start())),
             "the value waits, never in force"
         );
+        // The same value written again leaves the value waiting as it is: no port ordered.
+        write_limit(home_settings(&mut rig), RAISED, 2);
+        served(&mut rig, &[main], start, WARM + 2 * STEPS..WARM + 3 * STEPS);
+        assert_eq!(
+            journal_lines_after(0, t3dd_frame::CHANNEL, &said),
+            before + 1,
+            "the value waiting written again orders nothing"
+        );
+        assert_eq!(rig.conductor.port_ordered(), None);
+        // The limit in force written, then the value again: a port is ordered, refused, said.
+        write_limit(home_settings(&mut rig), at_start(), 3);
+        served(&mut rig, &[main], start, WARM + 3 * STEPS..WARM + 4 * STEPS);
+        write_limit(home_settings(&mut rig), RAISED, 4);
+        served(&mut rig, &[main], start, WARM + 4 * STEPS..WARM + 5 * STEPS);
+        assert_eq!(
+            journal_lines_after(0, t3dd_frame::CHANNEL, &said),
+            before + 2,
+            "a write of another value orders a port again"
+        );
+        assert_eq!(rig.conductor.tracks().limit(), at_start());
     });
 }
 

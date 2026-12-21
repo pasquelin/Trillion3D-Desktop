@@ -774,7 +774,9 @@ threads have no order between them.
 The scheduler can refuse the new room, when its table of ports is full. Then the limit before
 stays in force, and the journal of the channel `frame` says so with a warning
 (`frame.tracks.limit stays at …: the scheduler refused the port of end of … lots`). The new
-value stays waiting and never runs on its own: write the value again to try once more.
+value stays waiting and never runs on its own. Writing the same value again changes nothing,
+since the value waiting stays the same: write the limit in force first, then the new value, to
+try once more.
 
 ## Swapping the game code
 
