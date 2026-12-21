@@ -11,15 +11,10 @@ fn a_written_count_names_its_buffer() {
         buffer: BindIndex(9),
         word: 3,
     };
-    let push = tiled_push(plan.grid(), plan.tiles(), plan.capacity(), written);
+    let push = tiled_push(&plan, written);
     assert_eq!((push.count, push.count_word), (9, 3));
     assert_eq!((push.capacity, push.tiles, push.grid_x), (5000, 5, 5));
-    let push = tiled_push(
-        plan.grid(),
-        plan.tiles(),
-        plan.capacity(),
-        ItemCount::Capacity,
-    );
+    let push = tiled_push(&plan, ItemCount::Capacity);
     assert_eq!(push.count, NO_CASE);
     assert_eq!(case_or_none(None), NO_CASE);
 }

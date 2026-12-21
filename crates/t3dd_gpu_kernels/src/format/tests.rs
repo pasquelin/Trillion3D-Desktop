@@ -6,7 +6,7 @@ use super::*;
 const SOURCE: &str = include_str!("../../shaders/kernels.slang");
 
 /// The fields of [`KernelPush`], in their order, as the source names them.
-const PUSH_FIELDS: [&str; 16] = [
+const PUSH_FIELDS: [&str; 17] = [
     "source",
     "target",
     "spine",
@@ -23,6 +23,7 @@ const PUSH_FIELDS: [&str; 16] = [
     "written_count_word",
     "options",
     "grid_x",
+    "digit_mask",
 ];
 
 /// The value the source gives the constant `name`, `static const uint name = value;`, when the
@@ -77,6 +78,10 @@ fn format_follows_its_slang_source() {
         constant_of("OPTION_ZERO_TAIL"),
         Some(u64::from(OPTION_ZERO_TAIL))
     );
+    assert_eq!(
+        constant_of("SPINE_WORDS_PER_TILE"),
+        Some(u64::from(SPINE_WORDS_PER_TILE))
+    );
     let fields = push_fields_of_source();
     assert_eq!(fields, PUSH_FIELDS);
     assert_eq!(
@@ -101,9 +106,10 @@ fn format_follows_its_slang_source() {
         written_count_word: 13,
         options: 14,
         grid_x: 15,
+        digit_mask: 16,
     };
     let words: &[u32] = bytemuck::cast_slice(push.bytes());
-    let ranks: Vec<u32> = (0..16).collect();
+    let ranks: Vec<u32> = (0..17).collect();
     assert_eq!(words, ranks.as_slice());
 }
 

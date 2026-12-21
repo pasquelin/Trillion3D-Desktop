@@ -11,7 +11,7 @@ use t3dd_gpu::{AccessMask, BindIndex, GROUP_AXES, GpuError, PassRecorder, StageM
 
 use crate::format::{KernelPush, NO_CASE, OPTION_ZERO_TAIL, RADIX_BITS};
 use crate::kernel::{Kernel, KernelPipelines};
-use crate::plan::{CompactPlan, Grid, ScanPlan, SortPlan};
+use crate::plan::{CompactPlan, ScanPlan, SortPlan};
 
 /// The writes of one dispatch made visible to the reads and the writes of the next.
 const BETWEEN_DISPATCHES: SyncCut = SyncCut::Stages {
@@ -129,15 +129,15 @@ const fn case_or_none(case: Option<BindIndex>) -> u32 {
     }
 }
 
-/// The block of pushed data over `grid` and `tiles` of `capacity` items, counted by `count`.
-const fn tiled_push(grid: Grid, tiles: u32, capacity: u32, count: ItemCount) -> KernelPush {
+/// The block of pushed data over the tiles of `plan`, its items counted by `count`.
+const fn tiled_push(plan: &ScanPlan, count: ItemCount) -> KernelPush {
     let (count, count_word) = count.words();
     KernelPush {
         count,
         count_word,
-        capacity,
-        tiles,
-        grid_x: grid.width(),
+        capacity: plan.capacity(),
+        tiles: plan.tiles(),
+        grid_x: plan.grid().width(),
         ..KernelPush::NONE
     }
 }
@@ -177,7 +177,7 @@ pub fn record_scan(
         target: buffers.target.0,
         spine: buffers.spine.0,
         heads: case_or_none(buffers.heads),
-        ..tiled_push(plan.grid(), plan.tiles(), plan.capacity(), count)
+        ..tiled_push(plan, count)
     };
     let groups = plan.grid().groups();
     dispatch(pass, pipelines, Kernel::ScanReduce, &push, groups)?;
@@ -209,12 +209,13 @@ pub fn record_sort(
         spine: buffers.spine,
         heads: None,
     };
-    let tiled = tiled_push(plan.grid(), plan.tiles(), plan.capacity(), count);
+    let tiled = tiled_push(&plan.keys(), count);
     let groups = plan.grid().groups();
     let mut from = 0_usize;
     for pass_rank in 0..plan.passes() {
         let to = 1 - from;
         let shift = pass_rank * RADIX_BITS;
+        let digit_mask = plan.digit_mask(pass_rank);
         if pass_rank > 0 {
             pass.cuts(&[BETWEEN_DISPATCHES]);
         }
@@ -222,16 +223,16 @@ pub fn record_sort(
             source: buffers.keys[from].0,
             target: buffers.table.0,
             shift,
+            digit_mask,
             ..tiled
         };
         dispatch(pass, pipelines, Kernel::SortCount, &counted, groups)?;
         pass.cuts(&[BETWEEN_DISPATCHES]);
         record_scan(pass, pipelines, &table, &table_buffers, ItemCount::Capacity)?;
         pass.cuts(&[BETWEEN_DISPATCHES]);
-        let (source_values, target_values) = match buffers.values {
-            Some(values) => (values[from].0, values[to].0),
-            None => (NO_CASE, NO_CASE),
-        };
+        let (source_values, target_values) = buffers
+            .values
+            .map_or((NO_CASE, NO_CASE), |values| (values[from].0, values[to].0));
         let scattered = KernelPush {
             source: buffers.keys[from].0,
             target: buffers.keys[to].0,
@@ -239,6 +240,7 @@ pub fn record_sort(
             source_values,
             target_values,
             shift,
+            digit_mask,
             ..tiled
         };
         dispatch(pass, pipelines, Kernel::SortScatter, &scattered, groups)?;
@@ -264,10 +266,11 @@ pub fn record_compaction(
     pipelines: &KernelPipelines,
     plan: &CompactPlan,
     buffers: &CompactBuffers,
-    (count, rule): (ItemCount, CompactRule),
+    count: ItemCount,
+    rule: CompactRule,
 ) -> Result<(), GpuError> {
     let marks = plan.marks();
-    let tiled = tiled_push(marks.grid(), marks.tiles(), marks.capacity(), count);
+    let tiled = tiled_push(&marks, count);
     let groups = marks.grid().groups();
     let marked = KernelPush {
         source: buffers.records.0,

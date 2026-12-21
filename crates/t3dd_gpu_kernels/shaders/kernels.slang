@@ -32,6 +32,9 @@ static const uint RECORD_WORDS = 5;
 static const uint DRAW_WORDS = 4;
 // Fixed (format): the option that writes zeros past the kept records.
 static const uint OPTION_ZERO_TAIL = 1;
+// Fixed (format): the words of the spine per tile: whether a segment starts in the tile, then its
+// sum, scanned in place; the total of the items after the last tile.
+static const uint SPINE_WORDS_PER_TILE = 2;
 // Fixed (format): where the local index sits in a packed entry of the local sort; below it, the
 // index in the tile, above it, the digit.
 static const uint INDEX_BITS = 16;
@@ -55,6 +58,7 @@ struct KernelPush
     uint written_count_word;
     uint options;
     uint grid_x;
+    uint digit_mask;
 };
 
 [[vk::binding(0, 0)]]
@@ -207,8 +211,8 @@ void scan_reduce(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     if (thread == 0)
     {
         uint* spine = buffer_of(push.spine);
-        spine[2 * tile] = total_flag;
-        spine[2 * tile + 1] = total_value;
+        spine[SPINE_WORDS_PER_TILE * tile] = total_flag;
+        spine[SPINE_WORDS_PER_TILE * tile + 1] = total_value;
     }
 }
 
@@ -230,20 +234,18 @@ void scan_spine(uint thread : SV_GroupIndex)
         uint value = 0;
         if (tile < push.tiles)
         {
-            flag = spine[2 * tile];
-            value = spine[2 * tile + 1];
+            flag = spine[SPINE_WORDS_PER_TILE * tile];
+            value = spine[SPINE_WORDS_PER_TILE * tile + 1];
         }
         uint before_flag;
         uint before_value;
         uint total_flag;
         uint total_value;
         group_scan(thread, flag, value, before_flag, before_value, total_flag, total_value);
-        uint seed_flag = carry_flag;
-        uint seed_value = carry_value;
-        combine(seed_flag, seed_value, before_flag, before_value);
+        combine(carry_flag, carry_value, before_flag, before_value);
         if (tile < push.tiles)
         {
-            spine[2 * tile + 1] = before_value;
+            spine[SPINE_WORDS_PER_TILE * tile + 1] = before_value;
         }
         combine(carry_flag, carry_value, total_flag, total_value);
         carry_flag = total_flag;
@@ -251,7 +253,7 @@ void scan_spine(uint thread : SV_GroupIndex)
     }
     if (thread == 0)
     {
-        spine[2 * push.tiles] = carry_value;
+        spine[SPINE_WORDS_PER_TILE * push.tiles] = carry_value;
     }
 }
 
@@ -278,7 +280,7 @@ void scan_downsweep(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     group_scan(thread, flag, value, before_flag, before_value, total_flag, total_value);
     uint running_flag = before_flag;
     uint running_value = before_value;
-    combine(0, buffer_of(push.spine)[2 * tile + 1], running_flag, running_value);
+    combine(0, buffer_of(push.spine)[SPINE_WORDS_PER_TILE * tile + 1], running_flag, running_value);
     for (uint j = 0; j < ITEMS_PER_THREAD; j++)
     {
         uint local = thread * ITEMS_PER_THREAD + j;
@@ -303,10 +305,11 @@ void scan_downsweep(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     }
 }
 
-// The digit of `key` this pass sorts by.
+// The digit of `key` this pass sorts by: its bits under `key_bits` alone, so that the last pass of
+// a sort of fewer bits than its passes read ignores the bits above.
 uint digit_of(uint key)
 {
-    return (key >> push.shift) & (RADIX_BINS - 1);
+    return (key >> push.shift) & push.digit_mask;
 }
 
 // First dispatch of a pass of the sort: the count of each digit in each tile, digit-major (the
@@ -481,7 +484,7 @@ void args_scatter(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     uint* records = buffer_of(push.source);
     uint* places = buffer_of(push.heads);
     uint* target = buffer_of(push.target);
-    uint kept = buffer_of(push.spine)[2 * push.tiles];
+    uint kept = buffer_of(push.spine)[SPINE_WORDS_PER_TILE * push.tiles];
     if (tile == 0 && thread == 0)
     {
         buffer_of(push.written_count)[push.written_count_word] = kept;

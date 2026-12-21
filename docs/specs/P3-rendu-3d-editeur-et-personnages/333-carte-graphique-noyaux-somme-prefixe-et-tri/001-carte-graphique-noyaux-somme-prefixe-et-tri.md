@@ -33,10 +33,12 @@ Source : `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/01
    particules : somme segmentée et tri par base, tous deux sans attente active.
 3. **La somme préfixe** est exclusive, sur des mots de 32 bits, avec retour à zéro au-delà de
    32 bits. Avec un tampon de débuts de segment (un mot par élément, non nul au début), la somme
-   repart de zéro à chaque début. Le total des éléments est écrit dans le dernier mot de l'épine.
+   repart de zéro à chaque début. Le total des éléments est écrit dans le dernier mot de l'épine
+   (avec des segments : le total du dernier segment).
    La somme peut se faire en place.
 4. **Le tri par base** est stable et trie des clés de 32 bits sur leurs `key_bits` bits bas
-   (1 à 32), 8 bits par passe ; une valeur de 32 bits suit sa clé, ou aucune. Deux clés égales
+   (1 à 32), 8 bits par passe ; la dernière passe lit seulement les bits qui restent sous
+   `key_bits`, et les bits au-dessus ne comptent pas. Une valeur de 32 bits suit sa clé, ou aucune. Deux clés égales
    gardent leur ordre : une clé départagée par l'indice de naissance garde l'ordre de naissance
    (T-EFX-1). Le rang local de chaque clé se fait dans la mémoire du groupe, bit par bit, de façon
    stable. Le résultat est dans le premier tampon de chaque paire après un nombre pair de passes,
@@ -75,10 +77,10 @@ Source : `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/01
 |-------|-----------------|--------------------|
 | `prefix_sum_matches_the_processor` | 307 277 éléments (plus d'un tour de l'épine), mots assez grands pour déborder : les sommes et le total de la carte sont ceux du processeur | la retenue de l'épine d'un tour à l'autre oubliée |
 | `segmented_prefix_sum_matches_the_processor` | somme segmentée en place, compte écrit sur la carte sous la capacité : sommes du processeur, éléments au-delà intacts | l'épine qui oublie qu'un segment commence dans une tuile |
-| `radix_sort_matches_the_processor` | clés de 24 bits très répétées avec leur rang (trois passes, second tampon), puis clés seules de 32 bits (quatre passes) : ordre du tri stable du processeur | les uns d'un bit du tri local placés à l'envers |
+| `radix_sort_matches_the_processor` | clés de 24 bits très répétées avec leur rang (trois passes, second tampon), clés de 20 bits sous des bits qui varient (dernière passe de 4 bits), puis clés seules de 32 bits (quatre passes) : ordre du tri stable du processeur | les uns d'un bit du tri local placés à l'envers ; la dernière passe qui trie aussi les 4 bits au-dessus des 20 |
 | `compaction_matches_the_processor` | enregistrements hors borne ou vides, compte écrit sur la carte : dessins, pipelines, compte et zéros du processeur | un enregistrement hors borne gardé |
 | `recording_allocates_nothing_once_warm` | l'enregistrement des trois noyaux n'alloue rien une fois chaud | le bloc de données poussées copié dans un `Vec` |
-| `format_follows_its_slang_source` | constantes et bloc de données poussées identiques à la source Slang | deux champs du bloc échangés |
+| `format_follows_its_slang_source` | constantes (mots de l'épine par tuile compris) et bloc de données poussées (17 mots) identiques à la source Slang | deux champs du bloc échangés |
 
 Les essais sur la carte suivent la règle des autres essais scellés : ignorés par défaut, joués
 par l'étape `sealed-draw` de `tools/check.sh`, « skipped » sans paquet ou sans carte. Le lot
@@ -95,7 +97,7 @@ les attentes passent par `until_within`, bornées par `TEST_WAIT_LIMIT`.
 | Le regard en arrière dépend d'une garantie de progrès ; Vulkan n'en donne aucune ; Metal hors de portée | Levien, *Prefix sum on portable compute shaders*, 2021, https://raphlinus.github.io/gpu/2021/11/17/prefix-sum-portable.html | oui : raison du choix « réduire puis sommer » |
 | « Decoupled Fallback » : le groupe qui attend trop refait lui-même la réduction ; prometteur sur Apple M, suite dans Vello | Smith, `GPUPrefixSums`, https://github.com/b0nes164/GPUPrefixSums (README, 2024-09-22) | non dans ce lot : il demande des atomiques ordonnées entre groupes ; une variante à mesurer plus tard |
 | `DeviceRadixSort` (réduire puis sommer) à préférer à `OneSweep` quand la portabilité compte | Smith, `GPUSorting`, https://github.com/b0nes164/GPUSorting | oui |
-| Slang vers Metal : table des types de ressources, aucun type de tampon de commandes indirectes | Slang, *Metal-Specific Functionalities*, https://github.com/shader-slang/slang/blob/master/docs/user-guide/a2-02-metal-target-specific.md | constat : voir « Écart relevé » |
+| Slang vers Metal : table des types de ressources, aucun type de tampon de commandes indirectes | Slang, *Metal-Specific Functionalities*, https://github.com/shader-slang/slang/blob/master/docs/user-guide/a2-02-metal-target-specific.md | constat : voir « Promesses reportées, non retirées » |
 
 ## Mieux que l'app de référence (lu dans son source, sans rien reprendre)
 
@@ -110,15 +112,15 @@ les attentes passent par `until_within`, bornées par `TEST_WAIT_LIMIT`.
 
 Mesure qui le dira : B-GPU-6 (`gpu.md` §11), non mesurée ici.
 
-## Écart relevé, non appliqué
+## Promesses reportées, non retirées
 
-- **L'encodage d'un tampon de commandes indirectes de Metal (niveau 1)** n'est pas écrit. Le
-  §3.15 le veut « écrit une fois en Slang ». Slang ne donne aucun type pour ce tampon dans sa
-  sortie Metal (source ci-dessus). La frontière n'a pas non plus la remise à zéro de F16q
-  (lot `metal-pont-L2`). Cette promesse ne tient pas telle qu'écrite : le choix revient au
-  mainteneur.
+- **L'encodage d'un tampon de commandes indirectes de Metal (niveau 1)** n'est pas écrit dans ce
+  lot. La promesse du §3.15 reste entière : un noyau commun l'encode, écrit une fois en Slang.
+  Elle est reportée à un lot après `metal-pont-L2`, qui donne à la frontière la remise à zéro de
+  F16q. Slang ne donne aujourd'hui aucun type pour ce tampon dans sa sortie Metal (source
+  ci-dessus) : ce lot le dira et choisira sa voie.
 - **Le remplissage**, nommé au §3.15, n'est pas dans la ligne du lot (`043`, « `noyaux-L1` ») :
-  pas écrit.
+  pas écrit ici. La promesse reste ; un lot suivant l'écrit.
 
 ## Rapport
 

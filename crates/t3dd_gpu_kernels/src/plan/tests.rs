@@ -37,6 +37,11 @@ fn a_sort_has_one_pass_per_digit() {
     assert_eq!(plan.table_words(), 3 * RADIX_BINS);
     assert_eq!(plan.spine_words(), plan.table().spine_words());
     assert_eq!(SortPlan::new(1, 9).map(|plan| plan.passes()), Ok(2));
+    // A last pass of fewer bits reads those bits alone.
+    let nine = SortPlan::new(1, 9).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!((nine.digit_mask(0), nine.digit_mask(1)), (0xFF, 0x1));
+    let full = SortPlan::new(1, 32).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(full.digit_mask(3), 0xFF);
     assert_eq!(
         SortPlan::new(1, 0),
         Err(KernelError::KeyBitsOutOfRange { key_bits: 0 })

@@ -514,9 +514,10 @@ fn sorted_on_the_card(
 
 /// `radix_sort_matches_the_processor`: keys of 24 bits with many equal ones, their rank as their
 /// values, sorted on the card in three passes as the stable sort of the processor sorts them:
-/// equal keys keep the order of their values; then keys alone of 32 bits in four passes. Fault
-/// seen failing: the split of a bit of the local sort placing its ones in the reverse order, the
-/// order of equal keys lost.
+/// equal keys keep the order of their values; keys of 20 bits under bits that vary, whose last
+/// pass reads 4 bits alone; then keys alone of 32 bits in four passes. Faults seen failing: the
+/// split of a bit of the local sort placing its ones in the reverse order, the order of equal keys
+/// lost; the last pass of the keys of 20 bits sorting the 4 bits above them too.
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn radix_sort_matches_the_processor() {
@@ -540,6 +541,21 @@ fn radix_sort_matches_the_processor() {
         "the values follow their keys, stable"
     );
     assert!(card_keys == expected_keys, "the keys of the card");
+
+    // Keys of 20 bits, many equal, under bits that vary: the last pass reads its 4 bits alone.
+    let keys = draws.words(KEYS, |word| (word & 0xFFF0_0000) | (word % 61));
+    let (mut expected_keys, mut expected_ranks) = (keys.clone(), ranks.clone());
+    reference::stable_sort_by_bits(&mut expected_keys, Some(&mut expected_ranks), 20);
+    let (sorted, card_keys, card_ranks) = sorted_on_the_card(&mut card, (&keys, Some(&ranks)), 20);
+    assert_eq!(sorted, Sorted::Second, "three passes, the last of 4 bits");
+    assert!(
+        card_ranks == Some(expected_ranks),
+        "the bits above the 20 sorted are not sorted"
+    );
+    assert!(
+        card_keys == expected_keys,
+        "the keys of 20 bits of the card"
+    );
 
     let keys = draws.words(KEYS, |word| word);
     let mut expected = keys.clone();
@@ -615,7 +631,7 @@ fn compaction_matches_the_processor() {
         word: 0,
     };
     card.run(&mut |pass, pipelines| {
-        let recorded = record_compaction(pass, pipelines, &plan, &buffers, (count, rule));
+        let recorded = record_compaction(pass, pipelines, &plan, &buffers, count, rule);
         assert_eq!(recorded, Ok(()));
     });
     assert_eq!(
@@ -691,7 +707,8 @@ fn recording_allocates_nothing_once_warm() {
                     pipelines,
                     &compact,
                     &compact_buffers,
-                    (ItemCount::Capacity, rule),
+                    ItemCount::Capacity,
+                    rule,
                 );
                 assert!(scanned.is_ok() && sorted.is_ok() && compacted.is_ok());
             });

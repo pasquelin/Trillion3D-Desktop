@@ -87,7 +87,8 @@ kernels is not made, `gpu.out_of_bounds` for a block of pushed data past `gpu.pu
   compilation of the shaders of the engine. Today only the sealed test shaders hold it, for the
   tests on the graphics card.
 - No system records the kernels yet. The renderer, the effects and the lights will.
-- The encoding of an indirect command buffer of Metal by a kernel is not written: Slang does not
-  give its type.
+- The encoding of an indirect command buffer of Metal by a kernel is not written yet: it comes in
+  a later lot, once the boundary of Metal clears the range the kernel writes. Slang does not give
+  its type today.
 - The sizes of a tile (256 threads, 4 items per thread, 8 bits per pass) are fixed in the
   artifact. They will become variants of the compilation.

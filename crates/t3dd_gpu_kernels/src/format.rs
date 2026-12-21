@@ -29,6 +29,9 @@ pub const RECORD_WORDS: u32 = 5;
 pub const DRAW_WORDS: u32 = 4;
 /// Fixed (format): the option that writes zeros past the kept records.
 pub const OPTION_ZERO_TAIL: u32 = 1;
+/// Fixed (format): the words of the spine per tile: whether a segment starts in the tile, then
+/// its sum, scanned in place; the total of the items after the last tile.
+pub const SPINE_WORDS_PER_TILE: u32 = 2;
 /// Fixed (format): the bits of a key the sort reads.
 pub const KEY_BITS: u32 = u32::BITS;
 /// Fixed (format): the groups of a dispatch along one axis every API takes: 65 535 under
@@ -44,10 +47,10 @@ pub const GROUP_MEMORY_BYTES: u32 = (2 * TILE_ITEMS + RADIX_BINS + 4 * GROUP_THR
 /// (`maxComputeSharedMemorySize`) and of the web (`maxComputeWorkgroupStorageSize`) gives.
 pub const LEAST_GROUP_MEMORY_BYTES: u32 = 16_384;
 
-/// The block of pushed data of every kernel: sixteen words, each kernel reading its own. A case
+/// The block of pushed data of every kernel: seventeen words, each kernel reading its own. A case
 /// is the place of a view of a buffer in the resource table; [`NO_CASE`] names none.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod, Zeroable)]
 pub struct KernelPush {
     /// The buffer read: the items of a scan, the keys of a pass of the sort, the records of a
     /// compaction.
@@ -87,10 +90,13 @@ pub struct KernelPush {
     pub options: u32,
     /// The groups along the first axis of the grid of tiles.
     pub grid_x: u32,
+    /// The bits of the digit a pass of the sort reads, under the bits of its keys: all
+    /// [`RADIX_BITS`] but in a last pass of fewer.
+    pub digit_mask: u32,
 }
 
-/// Fixed (format): the bytes of [`KernelPush`], a block of constants of sixteen words.
-pub const PUSH_BYTES: u32 = 64;
+/// Fixed (format): the bytes of [`KernelPush`], a block of constants of seventeen words.
+pub const PUSH_BYTES: u32 = 68;
 
 const _: () = assert!(size_of::<KernelPush>() == PUSH_BYTES as usize);
 const _: () = assert!(GROUP_THREADS == RADIX_BINS);
@@ -117,6 +123,7 @@ impl KernelPush {
         written_count_word: 0,
         options: 0,
         grid_x: 0,
+        digit_mask: 0,
     };
 
     /// The bytes pushed.

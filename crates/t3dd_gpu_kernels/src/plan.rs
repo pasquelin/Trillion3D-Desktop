@@ -6,12 +6,9 @@ use t3dd_gpu::GROUP_AXES;
 
 use crate::error::KernelError;
 use crate::format::{
-    DRAW_WORDS, KEY_BITS, MOST_GROUPS_PER_AXIS, RADIX_BINS, RADIX_BITS, TILE_ITEMS,
+    DRAW_WORDS, KEY_BITS, MOST_GROUPS_PER_AXIS, RADIX_BINS, RADIX_BITS, SPINE_WORDS_PER_TILE,
+    TILE_ITEMS,
 };
-
-/// Fixed (format): the words of the spine per tile: whether a segment starts in the tile, then
-/// its sum, scanned in place.
-const SPINE_WORDS_PER_TILE: u32 = 2;
 
 /// The groups of a dispatch that covers some tiles, one group per tile, laid in rows of at most
 /// [`MOST_GROUPS_PER_AXIS`]: the groups past the last tile of the last row do nothing.
@@ -71,16 +68,14 @@ impl ScanPlan {
             return Err(KernelError::Empty);
         }
         let tiles = capacity.div_ceil(TILE_ITEMS);
-        let spine_fits = match tiles.checked_mul(SPINE_WORDS_PER_TILE) {
-            Some(words) => words.checked_add(1).is_some(),
-            None => false,
-        };
-        let Some(grid) = Grid::of(tiles) else {
+        // The spine holds two words per tile and the total: its last word is under `u32::MAX`.
+        let spine_fits = matches!(
+            tiles.checked_mul(SPINE_WORDS_PER_TILE),
+            Some(words) if words < u32::MAX
+        );
+        let (true, Some(grid)) = (spine_fits, Grid::of(tiles)) else {
             return Err(KernelError::TooLarge { capacity });
         };
-        if !spine_fits {
-            return Err(KernelError::TooLarge { capacity });
-        }
         Ok(Self {
             capacity,
             tiles,
@@ -105,7 +100,7 @@ impl ScanPlan {
 
     /// The words of the spine the caller makes: two per tile, then the total of the items.
     pub const fn spine_words(&self) -> u32 {
-        self.tiles * SPINE_WORDS_PER_TILE + 1
+        self.total_word() + 1
     }
 
     /// The word of the spine that holds the total of the items, once the scan ran: the sum of
@@ -154,6 +149,11 @@ impl SortPlan {
         })
     }
 
+    /// The plan of the tiles of the keys, which every dispatch of a pass but the scan covers.
+    pub(crate) const fn keys(&self) -> ScanPlan {
+        self.keys
+    }
+
     /// The keys the buffers hold room for.
     pub const fn capacity(&self) -> u32 {
         self.keys.capacity
@@ -178,6 +178,14 @@ impl SortPlan {
     /// pair, an odd count in the second.
     pub const fn passes(&self) -> u32 {
         self.key_bits.div_ceil(RADIX_BITS)
+    }
+
+    /// The mask of the digit the pass `pass_rank` reads: [`RADIX_BITS`] bits, fewer in a last pass
+    /// past the bits of the keys, so that the bits above them are never sorted.
+    pub const fn digit_mask(&self, pass_rank: u32) -> u32 {
+        let left = self.key_bits.saturating_sub(pass_rank * RADIX_BITS);
+        let bits = if left < RADIX_BITS { left } else { RADIX_BITS };
+        (1 << bits) - 1
     }
 
     /// The plan of the scan of the table of the counts.
