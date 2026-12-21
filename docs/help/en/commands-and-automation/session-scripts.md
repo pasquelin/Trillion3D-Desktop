@@ -75,6 +75,14 @@ A script without a job is written exactly as before: older scripts read and writ
   replay waits for the pass that opens it. A game action that still comes late follows `command.play.late_policy`:
   by default it applies at the first step it can, and its answer says by how many steps
   (`late_by` in its stamp).
+- The main track waits for its lines. While a replay at its recorded steps runs, the main track
+  does not begin the step of its next line until the replay gave that line, even when the
+  engine runs as fast as it can or the machine is late. Lines of other tracks do not hold their
+  track. The track waits at most `script.hold_max_ms` (5000 ms by default; 0: it never waits);
+  past it, the track goes on and the line comes late. The report says how many lines came after
+  their step had begun (`lines_late`), and `frame.status` counts the waits (`replay_waits`, in
+  `holds`). The first line counts from the first step the engine had not planned yet when the
+  replay started.
 - While a track is paused, its steps do not pass. Give the line that follows a pause
   (`frame.resume`, `frame.step`) the step of the pause or the step just after it: both play. A line
   with a later step waits until something else resumes the track. A line after a `frame.resume`

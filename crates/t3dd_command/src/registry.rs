@@ -17,7 +17,7 @@ use t3dd_alloc::CacheAligned;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{
     HostKind, HostProfile, KnownModule, ModuleName, MonotonicClock, NS_PER_MS, Nanos, SessionSeed,
-    TrackId,
+    TickIndex, TrackId,
 };
 use t3dd_collections::{
     AtomicBitSet, AtomicBits, BoundedQueue, ContentHash, FastMap, FastSet, NameId, SequencedRing,
@@ -225,6 +225,9 @@ const TRACK_SEGMENTS: usize = TrackId::NUMBERS.ilog2() as usize + 1;
 /// (`JobSlot::asleep_until`).
 pub(crate) const NO_SLEEPER_DUE: u64 = u64::MAX;
 
+/// Fixed (structure): no replay of `script.run` holds the track (`TrackInbound::replay_hold`).
+pub(crate) const NO_REPLAY_HOLD: u64 = u64::MAX;
+
 impl<T> TrackSlots<T> {
     fn new() -> Self {
         Self {
@@ -296,6 +299,16 @@ pub(crate) struct TrackInbound {
     /// stands paused (`ScriptRun::step_now`). Written by the holder of the boundary
     /// (`track_paused_at`, `track_resumed`), read off the frame.
     pub(crate) paused_past: AtomicU64,
+    /// The first step of the track no lot of steps planned yet: written by the loop at each lot
+    /// of steps it plans (`Registry::plan_steps`), before it reads `replay_hold`; read by the
+    /// first turn of a replay of `script.run`, after it wrote its hold, as the start of that
+    /// replay (`Registry::planned_next`). 0 at each opening of the table.
+    pub(crate) planned_next: AtomicU64,
+    /// The first step of the track a replay of `script.run` still owes a line to: no lot plans
+    /// it (`Registry::plan_steps`). `NO_REPLAY_HOLD` while no replay holds the track. Written
+    /// by the jobs of the replays alone, under the lock of their inboxes: the smallest of their
+    /// holds (`Registry::hold_for_replay`).
+    pub(crate) replay_hold: AtomicU64,
     /// The bytes of the histories the track holds, published by its node S5: the process
     /// total is their sum (`history.max_total_bytes`).
     pub(crate) history_bytes: AtomicU64,
@@ -2717,6 +2730,8 @@ impl Registry {
                 gestures: crate::boundary::PublishedGestures::new(),
                 next_tick: AtomicU64::new(0),
                 paused_past: AtomicU64::new(0),
+                planned_next: AtomicU64::new(0),
+                replay_hold: AtomicU64::new(NO_REPLAY_HOLD),
                 record: crate::record::PublishedRecord::empty(),
                 history_bytes: AtomicU64::new(0),
                 retry_after_ms: AtomicU64::new(self.new_track_retry_after_ms()),
@@ -2781,6 +2796,7 @@ impl Registry {
         let next_generation = generation_of(closed).saturating_add(1);
         inbound.next_tick.store(0, Ordering::Release);
         inbound.paused_past.store(0, Ordering::Release);
+        inbound.planned_next.store(0, Ordering::SeqCst);
         #[cfg(feature = "paired-tracks")]
         inbound.dated_changes.forget(next_generation);
         // Then, in one exchange, from the generation closed to the next one, open: no state of
@@ -2985,7 +3001,7 @@ impl Registry {
 
     /// Wakes the service as it is, when the host set a waker: for what no mark of a track
     /// gathers (a track never opened).
-    fn wake_service_now(&self) {
+    pub(crate) fn wake_service_now(&self) {
         if let Some(waker) = self.service_waker.get() {
             waker.wake();
         }
@@ -3344,6 +3360,54 @@ impl Registry {
             return;
         }
         self.release_stop_quietly();
+    }
+
+    /// A lot of `ticks` steps of `track` from its step `first` is about to leave: the step a
+    /// replay of `script.run` holds the track at, when it cuts that lot (the lot then plans the
+    /// steps before it alone, `planned_up_to`); `None` when the lot goes whole, or for a track
+    /// whose place was never opened
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/
+    /// 005-commandes-la-porte-unique-et-l-enveloppe.md, « La piste principale attend la ligne de
+    /// son pas »). The end of the lot is written first, then the hold read, both sequentially
+    /// consistent; the first turn of a replay writes its hold first, then reads that end
+    /// (`planned_next`): one of the two sees the other, so a replay never starts at a step a lot
+    /// planned without its hold. One store and one load, no lock, nothing allocated.
+    pub fn plan_steps(&self, track: TrackId, first: TickIndex, ticks: u32) -> Option<TickIndex> {
+        let inbound = self.tracks.get(usize::from(track.to_raw()))?;
+        let end = first.0.saturating_add(u64::from(ticks));
+        inbound.planned_next.store(end, Ordering::SeqCst);
+        let hold = inbound.replay_hold.load(Ordering::SeqCst);
+        (hold < end).then_some(TickIndex(hold))
+    }
+
+    /// The lot of `track` that `plan_steps` cut plans the steps before `end` alone: the first
+    /// step no lot planned is `end`. Nothing for a track whose place was never opened.
+    pub fn planned_up_to(&self, track: TrackId, end: TickIndex) {
+        if let Some(inbound) = self.tracks.get(usize::from(track.to_raw())) {
+            inbound.planned_next.store(end.0, Ordering::SeqCst);
+        }
+    }
+
+    /// The first step of `track` no lot planned yet, as the loop wrote it (`plan_steps`); 0 for a
+    /// track whose place was never opened, or whose lots no loop plans.
+    pub(crate) fn planned_next(&self, track: TrackId) -> u64 {
+        self.tracks
+            .get(usize::from(track.to_raw()))
+            .map_or(0, |inbound| inbound.planned_next.load(Ordering::SeqCst))
+    }
+
+    /// The step the replays of `script.run` hold `track` at: no lot plans it until the line of
+    /// that step is given (`plan_steps`). `None` while no replay holds it. One atomic read.
+    pub fn replay_hold(&self, track: TrackId) -> Option<TickIndex> {
+        let inbound = self.tracks.get(usize::from(track.to_raw()))?;
+        let hold = inbound.replay_hold.load(Ordering::Acquire);
+        (hold != NO_REPLAY_HOLD).then_some(TickIndex(hold))
+    }
+
+    /// `script.hold_max_ms`, in nanoseconds: the longest a track waits for the line a replay
+    /// holds it for; past it, its lots plan their steps whole. 0: a track never waits.
+    pub fn replay_hold_max_ns(&self) -> u64 {
+        u64::from(LiveSettings::get(&self.live.script_hold_max_ms)).saturating_mul(NS_PER_MS)
     }
 
     /// Whether calls wait for the boundary of `track`: its mark of wake raised, or calls in its

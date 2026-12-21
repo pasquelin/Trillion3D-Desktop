@@ -1516,6 +1516,12 @@ pub struct ScriptRun {
     ended: Vec<(usize, Option<u64>)>,
     /// The ends of jobs that came earlier than their line of end: not held back, counted.
     ends_early: u32,
+    /// The call lines given once their step had begun on the track that paces them: they
+    /// applied late, counted.
+    lines_late: u32,
+    /// The rank in `script.lines` the look for the next dated line the main track paces starts
+    /// from (`main_hold`): never before `next`, so that each line is looked at once in a replay.
+    hold_from: usize,
     results: Vec<LineResult>,
     /// The results kept at most: those past it are counted, not kept.
     results_kept: usize,
@@ -1554,6 +1560,8 @@ impl ScriptRun {
             now: 0,
             ended: Vec::new(),
             ends_early: 0,
+            lines_late: 0,
+            hold_from: 0,
             results: Vec::new(),
             results_kept: usize::MAX,
             results_dropped: 0,
@@ -1586,6 +1594,41 @@ impl ScriptRun {
         // Before the first line, no track has a start: `None`.
         self.next_line_due(registry)
             .map(|(track, due)| (track, TickIndex(due)))
+    }
+
+    /// Whether the next turn is the first at its recorded steps: the host that holds the main
+    /// track for the replay holds it at once (`Registry::hold_for_replay`), before
+    /// `submit_due` reads the start of that track.
+    pub fn starts_now(&self) -> bool {
+        self.start.is_none() && !self.asap
+    }
+
+    /// The step the host that drives the replay holds the main track at: the step of the next
+    /// dated line that track paces, whatever the track of the lines before it, so that no lot of
+    /// the main track opens that step before the line is given
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/
+    /// 005-commandes-la-porte-unique-et-l-enveloppe.md, « La piste principale attend la ligne de
+    /// son pas »). Counted from the start of the main track as the last `submit_due` left it:
+    /// a pause that ended since moves it later, never earlier, so the hold comes early at worst,
+    /// and the turn that wakes for it holds again further. `None` as soon as possible, before the
+    /// first line, while a line waits for a person or for the end of a job (the steps of the
+    /// lines after it are known once the answer comes), or when no dated line of the main track
+    /// is left. Each line is looked at once in a replay; nothing allocated.
+    pub fn main_hold(&mut self, registry: &Registry) -> Option<TickIndex> {
+        if self.asap || self.paused() {
+            return None;
+        }
+        let start = self.start?;
+        self.hold_from = self.hold_from.max(self.next);
+        while self.hold_from < self.script.lines.len() {
+            if let Some((track, at)) = self.line_step(registry, self.hold_from)
+                && track == TrackId::MAIN
+            {
+                return Some(TickIndex(start.saturating_add(at)));
+            }
+            self.hold_from += 1;
+        }
+        None
     }
 
     /// The track whose steps pace the line of rank `rank` and its step, relative to the start of
@@ -1867,10 +1910,12 @@ impl ScriptRun {
         self.renew_paces(registry);
         self.move_paces(registry);
         // The main track not open (or not driven through the registry) counts the pause up to
-        // `tick`; its first line starts at `tick`.
+        // `tick`. Its first line starts at `tick`, or past the steps a lot out planned already
+        // (`Registry::planned_next`): that lot may open them before the line comes, and the
+        // host holds the track from the first step no lot planned.
         let start = self
             .start_after_pause(registry, TrackId::MAIN, Some(tick.0))
-            .unwrap_or(tick.0);
+            .unwrap_or_else(|| tick.0.max(registry.planned_next(TrackId::MAIN)));
         self.start = Some(start);
         self.pause_ended = None;
         let elapsed = tick.0.saturating_sub(start);
@@ -1942,6 +1987,14 @@ impl ScriptRun {
                     };
                     if early {
                         return None;
+                    }
+                    // Its step begun already on the track that paces it: given late, counted.
+                    if call
+                        .tick
+                        .zip(elapsed_on)
+                        .is_some_and(|(at, elapsed)| at < elapsed)
+                    {
+                        self.lines_late = self.lines_late.saturating_add(1);
                     }
                     self.next += 1;
                     let track = TrackId::from_raw(call.track);
@@ -2304,6 +2357,13 @@ impl ScriptRun {
     /// The calls whose result differs from the one expected, kept or not.
     pub fn differs(&self) -> u32 {
         self.differs
+    }
+
+    /// The call lines given once their step had begun on the track that paces them: they
+    /// applied late. At least that many: a step a lot planned and did not open yet counts as
+    /// not begun.
+    pub fn lines_late(&self) -> u32 {
+        self.lines_late
     }
 
     /// The ends of jobs that came at an earlier step than their line of end: not held back,

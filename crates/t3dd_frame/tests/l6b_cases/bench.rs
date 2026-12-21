@@ -606,6 +606,11 @@ impl Bench {
         t3dd_command::test_support::result_now(&self.status, FrameHistoryReadCommand::NAME, args)
     }
 
+    /// The registry whose commands the boundaries of the tracks play.
+    pub(super) fn registry(&self) -> &Registry {
+        &self.registry
+    }
+
     /// The steps `track` played.
     pub(super) fn steps(&self, track: TrackId) -> u64 {
         self.rig.conductor.track_steps(track).unwrap_or_default()

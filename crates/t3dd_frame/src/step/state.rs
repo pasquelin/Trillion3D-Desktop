@@ -403,6 +403,39 @@ impl TrackBoundary {
             .is_some_and(|open| open.registry.calls_waiting(track))
     }
 
+    /// A lot of `ticks` steps of `track` from `first` is about to leave: the step a replay holds
+    /// the track at when it cuts that lot (`Registry::plan_steps`); none when the lot goes whole,
+    /// or for a table not opened. One store and one load.
+    #[inline]
+    pub(crate) fn replay_cut(
+        &self,
+        track: TrackId,
+        first: TickIndex,
+        ticks: u32,
+    ) -> Option<TickIndex> {
+        self.open
+            .as_ref()
+            .and_then(|open| open.registry.plan_steps(track, first, ticks))
+    }
+
+    /// The lot of `track` plans the steps before `end` alone (`Registry::planned_up_to`): cut by
+    /// a replay, or back with steps it did not play. Nothing for a table not opened.
+    #[inline]
+    pub(crate) fn planned_up_to(&self, track: TrackId, end: TickIndex) {
+        if let Some(open) = self.open.as_ref() {
+            open.registry.planned_up_to(track, end);
+        }
+    }
+
+    /// The longest a track waits for the line a replay holds it for (`script.hold_max_ms`), in
+    /// nanoseconds; 0 for a table not opened, whose track never waits.
+    #[inline]
+    pub(crate) fn replay_hold_max_ns(&self) -> u64 {
+        self.open
+            .as_ref()
+            .map_or(0, |open| open.registry.replay_hold_max_ns())
+    }
+
     /// Whether global work waits for node S2 of the service lot of `track`, the main one
     /// (`Registry::global_wake_taken`): the mark of the global work read once, `global_work`
     /// only when it is raised, and the mark lowered when it is raised without work. Read by the

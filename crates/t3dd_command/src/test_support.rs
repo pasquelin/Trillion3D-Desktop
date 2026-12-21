@@ -450,6 +450,28 @@ pub fn spare_envelope_bytes() -> usize {
         .saturating_add(crate::envelope::key_room_bytes())
 }
 
+/// Holds `track` at the step `hold` as a replay of `script.run` does, or no more (`None`),
+/// without a replay: what a test of the loop poses to see its lots stop there
+/// (`Registry::plan_steps`). The loop is woken when the hold rose or went. Nothing for a track
+/// whose place was never opened.
+pub fn hold_for_replay(
+    registry: &Registry,
+    track: t3dd_base::TrackId,
+    hold: Option<t3dd_base::TickIndex>,
+) {
+    let Some(inbound) = registry.track(track) else {
+        return;
+    };
+    let hold = hold.map_or(crate::registry::NO_REPLAY_HOLD, |hold| hold.0);
+    if inbound
+        .replay_hold
+        .swap(hold, core::sync::atomic::Ordering::SeqCst)
+        < hold
+    {
+        registry.wake_service_now();
+    }
+}
+
 /// The invocation of a call that waits: an answer at once fails the test, with its envelope.
 #[track_caller]
 pub fn queued(ticket: CallTicket) -> crate::InvocationId {

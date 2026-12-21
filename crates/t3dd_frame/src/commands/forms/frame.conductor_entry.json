@@ -118,6 +118,11 @@
         "pattern": "^[0-9]{1,20}$",
         "x-t3dd-int": "u64"
       },
+      "replay_waits": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
       "main_track": {
         "anyOf": [
           {
@@ -476,6 +481,12 @@
         "x-t3dd-int": "u64",
         "description": "The graphs of service the scheduler refused to install."
       },
+      "replay_waits": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The times a track reached the step a replay of `script.run` holds it at, and waited there for the line of that step (`script.hold_max_ms` at most)."
+      },
       "main_track": {
         "anyOf": [
           {
@@ -758,6 +769,7 @@
       "slot_blocked": "17",
       "pending_blocked": "18",
       "service_graphs_refused": "19",
+      "replay_waits": "48",
       "main_track": 20,
       "phase_master": 21,
       "phase_master_fallback": true,
@@ -820,6 +832,7 @@
       "slot_blocked": "0",
       "pending_blocked": "0",
       "service_graphs_refused": "0",
+      "replay_waits": "0",
       "main_track": null,
       "phase_master": null,
       "phase_master_fallback": false,

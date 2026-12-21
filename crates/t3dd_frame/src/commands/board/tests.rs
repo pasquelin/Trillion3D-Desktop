@@ -624,6 +624,7 @@ fn records_read_back_as_written() {
             slot_blocked: 110,
             pending_blocked: 111,
             service_graphs_refused: 112,
+            replay_waits: 199,
         },
         main_track: Some(113),
         phase_master: Some(114),

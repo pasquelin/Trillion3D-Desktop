@@ -655,6 +655,14 @@ pub struct ScriptSettings {
               origin = "reasoning: a replay that goes on past an error plays another game",
               sources = "session", writer = author)]
     pub stop_on_error: bool,
+
+    /// The longest a track waits, in a replay at its recorded steps, for the line of its next
+    /// step; past it, the track goes on and the line comes late. 0: it never waits.
+    #[reflect(range(b::SCRIPT_HOLD_MAX_MS_LEAST..=b::SCRIPT_HOLD_MAX_MS_MOST), unit = "ms")]
+    #[setting(default = d::SCRIPT_HOLD_MAX_MS, machine = none,
+              origin = "reasoning: as frame.command.hold_stall_ms, the time a track waits for what may not come before it goes on; a replay whose job is that late gives its lines late, and says how many",
+              sources = "project, session", writer = author)]
+    pub hold_max_ms: u32,
 }
 
 /// The settings `gesture.*`.
@@ -917,6 +925,7 @@ impl CommandCoreSettings {
             persist_backup_dir: path_of(&self.persist.backup_dir),
             job_checkpoint_dir: path_of(&self.job.checkpoint_dir),
             script_stop_on_error: self.script.stop_on_error,
+            script_hold_max_ms: self.script.hold_max_ms,
             search: SearchSettings {
                 synonyms: parse_synonyms(&search.synonyms).unwrap_or_default(),
                 stemming: search.stemming,
@@ -980,6 +989,7 @@ t3dd_base::named_below! {
     PersistSettings::BACKUP_DIR_NAME => n::PERSIST_BACKUP_DIR,
     PersistSettings::BACKUPS_KEPT_NAME => n::PERSIST_BACKUPS_KEPT,
     PersistSettings::LOCK_ATTEMPTS_NAME => n::PERSIST_LOCK_ATTEMPTS,
+    ScriptSettings::HOLD_MAX_MS_NAME => n::SCRIPT_HOLD_MAX_MS,
     SessionSettings::ARGS_LOG_BYTES_NAME => n::SESSION_ARGS_LOG_BYTES,
     SessionSettings::CALLS_CAPACITY_NAME => n::SESSION_CALLS_CAPACITY,
     SessionSettings::CALLS_FILE_NAME => n::SESSION_CALLS_FILE,
