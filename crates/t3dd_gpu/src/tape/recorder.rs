@@ -1766,6 +1766,73 @@ mod tests {
         assert_eq!(counted, 0);
     }
 
+    /// `a_tape_that_reads_the_ring_is_not_kept` (G-R3.7): a tape whose pass took a span of the upload
+    /// ring, and names it by no command, is refused at its keeping, as one that copies from it: the
+    /// region is written again for the next images. The same tape without the span is kept. Fault
+    /// seen failing: the mark taken out of `upload_span`.
+    #[test]
+    fn a_tape_that_reads_the_ring_is_not_kept() {
+        let device = device(&DeviceOptions::default());
+        device.serve_upload_ring(false);
+        assert!(device.begin_upload_region(0).is_ok());
+        let recorded = |read: bool| {
+            let mut pass = device
+                .begin_compute(&HEADER)
+                .unwrap_or_else(|error| panic!("a pass: {error}"));
+            let block = pass
+                .upload(64, &mut |_| {})
+                .unwrap_or_else(|error| panic!("an upload: {error}"));
+            if read {
+                let span = pass
+                    .upload_span(&block)
+                    .unwrap_or_else(|error| panic!("a span: {error}"));
+                assert_eq!(u64::from(span.offset), block.offset);
+            }
+            pass.dispatch([1, 1, 1]);
+            pass.finish()
+                .unwrap_or_else(|error| panic!("a tape: {error}"))
+        };
+        assert_eq!(
+            recorded(true).keep().map(|_| ()),
+            Err(GpuError::KeptTapeNamesUploadRing)
+        );
+        assert_eq!(recorded(false).keep().map(|_| ()), Ok(()));
+    }
+
+    /// `reading_the_ring_allocates_nothing_once_warm` (G-R3.8): once a first pass ran, uploads and
+    /// the spans a shader reads them by allocate nothing. Fault seen failing: a list of spans made
+    /// at each reading.
+    #[test]
+    fn reading_the_ring_allocates_nothing_once_warm() {
+        let device = device(&DeviceOptions::default());
+        device.serve_upload_ring(false);
+        assert!(device.begin_upload_region(0).is_ok());
+        let record = || {
+            let mut pass = device
+                .begin_compute(&HEADER)
+                .unwrap_or_else(|error| panic!("a pass: {error}"));
+            for _ in 0..100 {
+                let block = pass
+                    .upload(16, &mut |_| {})
+                    .unwrap_or_else(|error| panic!("an upload: {error}"));
+                let span = pass
+                    .upload_span(&block)
+                    .unwrap_or_else(|error| panic!("a span: {error}"));
+                assert!(pass.push_data(&span.offset.to_le_bytes()).is_ok());
+            }
+            pass.finish()
+                .unwrap_or_else(|error| panic!("a tape: {error}"))
+        };
+        // Warm: the first pass of the thread.
+        drop(record());
+        let counted = t3dd_base::test_support::allocations_of!(|| {
+            for _ in 0..10 {
+                drop(record());
+            }
+        });
+        assert_eq!(counted, 0);
+    }
+
     /// The words of pushed bytes packed one by one, each in a word of zeros: the reference the
     /// packing by full words must match.
     fn pushed_words_one_by_one(bytes: &[u8]) -> Vec<u32> {

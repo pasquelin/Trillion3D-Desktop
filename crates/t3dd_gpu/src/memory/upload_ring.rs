@@ -1756,7 +1756,7 @@ mod tests {
     use super::*;
     use crate::backend::DeviceOptions;
     use crate::encode::tests::copy_tape;
-    use crate::retire::tests::{device, refuse_past};
+    use crate::retire::tests::{device, refuse_past, serve_ring_steps};
     use crate::settings::memory::GpuUploadSettings;
 
     /// A writer that sends nothing.
@@ -1969,7 +1969,7 @@ mod tests {
             ring.background_regions(),
             "the regions put back"
         );
-        device.serve_upload_ring(false);
+        serve_ring_steps(&device, false);
         assert_eq!(ring.switched(), 1, "changed once the slice ended");
     }
 
@@ -2003,11 +2003,11 @@ mod tests {
         serve_budget(device, shrink);
     }
 
-    /// Serves the objects of `device`, which read the budget, and its upload ring, shrunk when
-    /// `shrink`.
+    /// Serves the objects of `device`, which read the budget, and its upload ring by the steps of a
+    /// change, shrunk when `shrink`.
     fn serve_budget(device: &GpuDevice, shrink: bool) {
         device.serve_objects();
-        device.serve_upload_ring(shrink);
+        serve_ring_steps(device, shrink);
     }
 
     /// Sets the budget `budget` reads so that `room` bytes are left under the critical
@@ -2025,10 +2025,10 @@ mod tests {
         device.serve_objects();
     }
 
-    /// [`leave_room`], then serves the upload ring of `device` as its service point does.
+    /// [`leave_room`], then serves the upload ring of `device` by the steps of a change.
     fn leave_room_served(device: &GpuDevice, budget: &AtomicU64, room: u64) {
         leave_room(device, budget, room);
-        device.serve_upload_ring(false);
+        serve_ring_steps(device, false);
     }
 
     #[test]
@@ -2051,8 +2051,9 @@ mod tests {
             "{status:?}"
         );
         assert_eq!(ring.growth_held(), 0);
-        // No room for any growth: nothing grows, the point counted, the refusal still said.
-        device.serve_upload_ring(false);
+        // No room for any growth: nothing grows, the point counted, the refusal still said. The
+        // buffer the ring left given back first.
+        serve_ring_steps(&device, false);
         let wanted = wants_four_times(&device);
         leave_room_served(&device, &BUDGET, 1);
         assert_eq!(ring.region_bytes(), grown);
@@ -2178,8 +2179,8 @@ mod tests {
         let align = device.upload_align();
         // Grown once, its old buffer given back.
         refuse_past(&device, set * 2);
-        device.serve_upload_ring(false);
-        device.serve_upload_ring(false);
+        serve_ring_steps(&device, false);
+        serve_ring_steps(&device, false);
         let grown = ring.region_bytes();
         assert!(grown > set);
         // A size of this test alone, which the line of each held growth names.
@@ -2199,7 +2200,7 @@ mod tests {
         // A return to the size of its setting ends the run: the next held growth is said again.
         open_budget(&device, &BUDGET, true);
         assert_eq!(ring.region_bytes(), set, "back to the size of its setting");
-        device.serve_upload_ring(false);
+        serve_ring_steps(&device, false);
         held();
         assert_eq!(
             (ring.region_bytes(), ring.switched(), ring.growth_held()),
@@ -2222,7 +2223,7 @@ mod tests {
         // Sealed by the drop of its lease at a value reached already: the next service point
         // opens the region again, and grows the ring for what it refused.
         refuse_past(&device, past);
-        device.serve_upload_ring(false);
+        serve_ring_steps(&device, false);
         assert!(ring.region_bytes() >= past, "the ring grew for the refusal");
         assert_eq!(ring.switched(), 1);
     }
