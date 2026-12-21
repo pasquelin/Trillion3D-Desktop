@@ -36,6 +36,7 @@ compile = [
     "dep:t3dd_reflect",
     "dep:t3dd_settings",
     "dep:t3dd_shader_package",
+    "dep:t3dd_user_folders",
     "dep:toml_edit",
     "t3dd_process_transport/runs",
 ]
@@ -60,6 +61,7 @@ t3dd_reflect = { path = "../t3dd_reflect", optional = true }
 t3dd_settings = { path = "../t3dd_settings", default-features = false, optional = true }
 # The one writer of a package.
 t3dd_shader_package = { path = "../t3dd_shader_package", features = ["write"], optional = true }
+# The folder of the engine under those of the person: the cache of the jobs, the key.
 t3dd_user_folders = { path = "../t3dd_user_folders", optional = true }
 # The one JSON of the workspace: the reflection `slangc -reflection-json` writes.
 serde_json = { workspace = true, optional = true }

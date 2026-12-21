@@ -62,7 +62,7 @@ const PROBE_ENTRY: &str = "t3dd_probe";
 const MESSAGE_KEPT: usize = 4_096;
 
 /// Fixed (standard): the setting of the deadline, which an end past it names.
-const DEADLINE_SETTING: &str = "shader_build.job.deadline_ms";
+pub(crate) const DEADLINE_SETTING: &str = "shader_build.job.deadline_ms";
 
 /// Fixed (standard): the warning of `slangc` for the bindings the textures and the buffers share:
 /// that is what one table of resources is.
@@ -212,6 +212,19 @@ impl BuildJob {
             ));
         }
         let loaded = load(&request)?;
+        let rows_known = |shown: &String| {
+            loaded.iter().any(|loaded| {
+                let folder = loaded.manifest.shown_folder();
+                let mut sources = loaded.closures.keys();
+                sources.any(|source| *shown == format!("{folder}/{source}"))
+            })
+        };
+        if let Some(unknown) = request.first.iter().find(|shown| !rows_known(shown)) {
+            return Err(BuildError::new(
+                UNKNOWN_VARIANT,
+                format!("no manifest names the source `{unknown}`"),
+            ));
+        }
         let mut paths = BTreeMap::new();
         for tool in tools_of(&request) {
             paths.insert(
@@ -284,6 +297,11 @@ impl BuildJob {
                 Err(error) => BuildProgress::Failed(error),
             },
         }
+    }
+
+    /// The jobs ended, and those known so far.
+    pub fn counts(&self) -> (u32, u32) {
+        (self.done, self.total)
     }
 
     /// Stops the build: every compiler in flight with its whole tree, and the jobs that wait. The
@@ -563,8 +581,16 @@ impl BuildJob {
             }
         }
         if self.request.goal != BuildGoal::Bindings {
-            self.waiting
-                .extend((0..self.programs.len()).map(Work::Module));
+            let asked_first = |rank: &usize| {
+                let program = &self.programs[*rank];
+                let folder = self.loaded[program.manifest].manifest.shown_folder();
+                let shown = format!("{folder}/{}", program.entry.source);
+                self.request.first.contains(&shown)
+            };
+            let (first, others): (Vec<usize>, Vec<usize>) =
+                (0..self.programs.len()).partition(asked_first);
+            let modules: Vec<Work> = first.into_iter().chain(others).map(Work::Module).collect();
+            self.waiting.extend(modules);
         }
         self.total += count(self.waiting.len());
     }
@@ -920,7 +946,10 @@ impl BuildJob {
                 .loaded
                 .iter()
                 .flat_map(|loaded| &loaded.manifest.recipes)
-                .flat_map(|recipe| axis_costs(recipe, None))
+                .flat_map(|recipe| {
+                    let last = self.request.last_axes.get(&recipe.name);
+                    axis_costs(recipe, last.map(Vec::as_slice))
+                })
                 .collect(),
             failures: core::mem::take(&mut self.failures),
             ..BuildReport::default()
@@ -1047,7 +1076,7 @@ fn key_of(request: &BuildRequest) -> Result<Option<crate::signing::KeyPair>, Bui
 }
 
 /// Refuses an API whose chain waits.
-fn check_apis(request: &BuildRequest) -> Result<(), BuildError> {
+pub(crate) fn check_apis(request: &BuildRequest) -> Result<(), BuildError> {
     for api in &request.apis {
         let why = match api {
             PackageApi::Metal | PackageApi::Vulkan => continue,

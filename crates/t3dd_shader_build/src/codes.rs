@@ -39,6 +39,8 @@ t3dd_base::error_codes! {
     pub UNKNOWN_VARIANT = "shader_build.unknown_variant";
     /// A file that exists, and `replace` was not given.
     pub FILE_EXISTS = "shader_build.file_exists";
+    /// A check found something out of date or refused.
+    pub CHECK_FAILED = "shader_build.check_failed";
     /// The cache of the jobs could not be read or written.
     pub CACHE_FAILED = "shader_build.cache_failed";
     /// The host did not give the build its folders yet.

@@ -25,6 +25,8 @@ mod closure;
 #[cfg(feature = "compile")]
 pub mod codes;
 #[cfg(feature = "compile")]
+pub mod commands;
+#[cfg(feature = "compile")]
 mod error;
 #[cfg(feature = "compile")]
 mod job;
@@ -48,6 +50,11 @@ mod spirv;
 mod tools;
 #[cfg(feature = "compile")]
 pub mod variants;
+
+#[cfg(all(test, feature = "compile", feature = "signing"))]
+mod sealed_tests;
+#[cfg(all(test, feature = "compile"))]
+mod tests;
 
 #[cfg(feature = "compile")]
 pub use error::BuildError;

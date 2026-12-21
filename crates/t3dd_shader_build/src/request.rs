@@ -1,6 +1,7 @@
 //! What a build is asked, and what it answers.
 
 use core::num::NonZeroU32;
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -159,6 +160,12 @@ pub struct BuildRequest {
     pub apis: Vec<PackageApi>,
     /// The profile.
     pub profile: BuildProfile,
+    /// The sources whose programs are compiled before the others, said with the folder of their
+    /// manifest: what an author works on answers first. A package is always whole.
+    pub first: Vec<String>,
+    /// The axes of each recipe in the last package, which the report compares: an axis it has not
+    /// is said added.
+    pub last_axes: BTreeMap<String, Vec<String>>,
     /// What is made.
     pub goal: BuildGoal,
     /// How.
