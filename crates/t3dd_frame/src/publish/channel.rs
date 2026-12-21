@@ -173,6 +173,24 @@ pub(crate) struct LaneEnds {
     blocks: u32,
 }
 
+/// One step of a channel in a slot, in the index of its lanes: where its lanes end, and the
+/// consumer key that had the step of the channel, taken or lent, 0 for none. A mark per step, so
+/// that a joined slot says exactly which of its steps a key had (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md`
+/// A38.14 (c), issue #61).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct ChannelStep {
+    ends: LaneEnds,
+    had_by: u32,
+}
+
+impl ChannelStep {
+    /// A step whose lanes end at `ends`, no key had yet.
+    #[inline]
+    const fn ending(ends: LaneEnds) -> Self {
+        Self { ends, had_by: 0 }
+    }
+}
+
 /// The two families of one channel in a slot, their type erased; its channel finds its type again
 /// by seeing it as `Any`.
 trait ChannelLane: Any + Send {
@@ -317,20 +335,18 @@ impl<T: Send + 'static> ChannelLane for ChannelFamilies<T> {
     }
 }
 
-/// The lanes of one channel in a slot and the end of each step's lanes in them, closed with the
-/// slot's index of its steps; and, in a slot, the consumer key that took it, 0 for none
-/// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 point 5). Exchanged whole against an empty one of the same type by a
-/// consumer that takes it (`SlotChannels::take_lane`).
+/// The lanes of one channel in a slot and the index of its steps in them (`ChannelStep`: the end of
+/// each step's lanes and the key that had it), closed with the slot's index of its steps; and, in a
+/// slot, the consumer key that took it, 0 for none (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 point 5). Exchanged
+/// whole against an empty one of the same type by a consumer that takes it
+/// (`SlotChannels::take_lane`).
 pub(crate) struct KeptLane {
     values: Box<dyn ChannelLane>,
-    ends: Vec<LaneEnds>,
+    index: Vec<ChannelStep>,
     taken_by: u32,
     /// The consumer key the slot was lent to, its reserve short, 0 for none: a mark of its own,
     /// which the trim never reads, the lane staying the slot's own (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 56).
     lent_to: u32,
-    /// The steps the keys of its two marks had, from the first, when a join left them only some
-    /// (`Marks::joined`); none: every step.
-    had: Option<u32>,
 }
 
 impl KeptLane {
@@ -339,10 +355,9 @@ impl KeptLane {
     pub(crate) fn empty<T: Copy + Send + 'static>(account: MemoryAccount, steps: usize) -> Self {
         Self {
             values: Box::new(ChannelFamilies::<T>::empty(account)),
-            ends: Vec::with_capacity(steps),
+            index: Vec::with_capacity(steps),
             taken_by: 0,
             lent_to: 0,
-            had: None,
         }
     }
 
@@ -352,7 +367,6 @@ impl KeptLane {
         Marks {
             taken_by: self.taken_by,
             lent_to: self.lent_to,
-            had: self.had,
         }
     }
 
@@ -361,18 +375,31 @@ impl KeptLane {
     fn mark(&mut self, marks: Marks) {
         self.taken_by = marks.taken_by;
         self.lent_to = marks.lent_to;
-        self.had = marks.had;
+    }
+
+    /// Whether the key `key` had the step of rank `step`, taken or lent.
+    #[inline]
+    fn had_at(&self, step: usize, key: u32) -> bool {
+        key != 0 && self.index.get(step).is_some_and(|at| at.had_by == key)
+    }
+
+    /// Marks every step it holds had by `key`.
+    #[inline]
+    fn mark_steps(&mut self, key: u32) {
+        for step in &mut self.index {
+            step.had_by = key;
+        }
     }
 
     /// Whether its index has room for `steps` steps.
     #[inline]
     pub(crate) fn holds_steps(&self, steps: usize) -> bool {
-        self.ends.capacity() >= steps
+        self.index.capacity() >= steps
     }
 
     /// Room for `steps` steps in its index. Off the image.
     pub(crate) fn reserve_steps(&mut self, steps: usize) {
-        self.ends.reserve(steps.saturating_sub(self.ends.len()));
+        self.index.reserve(steps.saturating_sub(self.index.len()));
     }
 
     /// Its families, when they hold values of `T`.
@@ -406,12 +433,7 @@ impl KeptLane {
         let Some(families) = self.families::<T>() else {
             return StepLanes::default();
         };
-        let end = self.ends.get(step).copied().unwrap_or_default();
-        let start = step
-            .checked_sub(1)
-            .and_then(|before| self.ends.get(before))
-            .copied()
-            .unwrap_or_default();
+        let (start, end) = self.ends_of(step);
         StepLanes {
             head: families.head.segment(start.head..end.head),
             blocks: families.blocks.segment(start.blocks..end.blocks),
@@ -420,7 +442,7 @@ impl KeptLane {
 
     /// Where the lanes of the step of rank `step` start, and where they end.
     fn ends_of(&self, step: usize) -> (LaneEnds, LaneEnds) {
-        let end_at = |at: usize| self.ends.get(at).copied().unwrap_or_default();
+        let end_at = |at: usize| self.index.get(at).map(|step| step.ends).unwrap_or_default();
         (
             step.checked_sub(1).map(end_at).unwrap_or_default(),
             end_at(step),
@@ -439,15 +461,17 @@ impl KeptLane {
     #[inline]
     pub(crate) fn recycle(&mut self) {
         self.values.recycle();
-        self.ends.clear();
+        self.index.clear();
         self.mark(Marks::default());
     }
 
     /// The bytes its lanes and its index hold.
     pub(crate) fn bytes(&self) -> usize {
-        self.values
-            .bytes()
-            .saturating_add(self.ends.capacity().saturating_mul(size_of::<LaneEnds>()))
+        self.values.bytes().saturating_add(
+            self.index
+                .capacity()
+                .saturating_mul(size_of::<ChannelStep>()),
+        )
     }
 }
 
@@ -500,7 +524,7 @@ impl SlotChannels {
         let kept = self.place_mut(channel.rank)?.get_or_insert_with(|| {
             // Families made after some steps closed: they wrote nothing in them.
             let mut lane = KeptLane::empty::<T>(channel.account, room);
-            lane.ends.resize(closed, LaneEnds::default());
+            lane.index.resize(closed, ChannelStep::default());
             lane
         });
         Some(kept)
@@ -515,7 +539,10 @@ impl SlotChannels {
         channel: PublishChannel<T>,
     ) -> Option<&mut FrameBuffer<T>> {
         let kept = self.kept_mut(channel)?;
-        let start = kept.ends.last().map_or(0, |ends| ends.blocks as usize);
+        let start = kept
+            .index
+            .last()
+            .map_or(0, |step| step.ends.blocks as usize);
         let families = kept.families_mut::<T>()?;
         let account = families.account;
         families.blocks.lane_of_step(start, account)
@@ -539,7 +566,7 @@ impl SlotChannels {
             // Families taken after some steps closed: they wrote nothing in them.
             let mut lane = reserves.take_part(steps);
             lane.reserve_steps(room);
-            lane.ends.resize(closed, LaneEnds::default());
+            lane.index.resize(closed, ChannelStep::default());
             lane
         });
         let families = kept.families_mut::<T>()?;
@@ -600,20 +627,11 @@ impl SlotChannels {
         self.lanes.get(usize::from(rank))?.as_ref()
     }
 
-    /// What the key `key` had of the lanes of the channel of `rank`, taken or lent: the steps
-    /// from the first, none for every one (`Marks::had_by`); none when it had nothing.
+    /// Whether the key `key` had the step of rank `step` of the channel of `rank`, taken or lent:
+    /// its mark in the index of the channel. False for a channel the slot holds no lane of.
     #[inline]
-    pub(crate) fn had(&self, rank: u16, key: u32) -> Option<Option<u32>> {
-        self.kept(rank)?.marks().had_by(key)
-    }
-
-    /// What the key `key` had of any channel: the steps from the first, none for every one. Off
-    /// the steps, at a join.
-    pub(super) fn had_by_key(&self, key: u32) -> Option<Option<u32>> {
-        self.lanes
-            .iter()
-            .flatten()
-            .find_map(|kept| kept.marks().had_by(key))
+    pub(crate) fn had_at(&self, rank: u16, step: usize, key: u32) -> bool {
+        self.kept(rank).is_some_and(|kept| kept.had_at(step, key))
     }
 
     /// Notes the lanes of the channel of `rank` were lent to `key`, nothing exchanged: a slot
@@ -628,7 +646,7 @@ impl SlotChannels {
             .and_then(Option::as_mut)
         {
             kept.lent_to = key;
-            kept.had = None;
+            kept.mark_steps(key);
         }
     }
 
@@ -651,12 +669,17 @@ impl SlotChannels {
         core::mem::swap(kept, empty);
         kept.values.stand_for(&*empty.values);
         // A package may bring the vectors of a join: the slot gives them back once free.
-        self.roomy |= kept.ends.capacity() > self.steps || kept.values.room_past_shape();
-        // The steps already closed wrote nothing in the lanes the slot keeps.
-        kept.ends.clear();
-        kept.ends.resize(closed, LaneEnds::default());
+        self.roomy |= kept.index.capacity() > self.steps || kept.values.room_past_shape();
+        // The steps already closed wrote nothing in the lanes the slot keeps; the key had them.
+        kept.index.clear();
+        kept.index.resize(
+            closed,
+            ChannelStep {
+                ends: LaneEnds::default(),
+                had_by: key,
+            },
+        );
         kept.taken_by = key;
-        kept.had = None;
         empty.mark(Marks::default());
         true
     }
@@ -675,9 +698,9 @@ impl SlotChannels {
         let mut wrote = false;
         for kept in self.lanes.iter_mut().flatten() {
             let ends = kept.values.ends();
-            let before = kept.ends.last().copied().unwrap_or_default();
+            let before = kept.index.last().map(|step| step.ends).unwrap_or_default();
             wrote = wrote || (ends != before && kept.values.holds_values_between(before, ends));
-            kept.ends.push(ends);
+            kept.index.push(ChannelStep::ending(ends));
         }
         wrote
     }
@@ -694,7 +717,7 @@ impl SlotChannels {
         {
             let mut lane = part(steps);
             lane.reserve_steps(room);
-            lane.ends.resize(closed, LaneEnds::default());
+            lane.index.resize(closed, ChannelStep::default());
             *place = Some(lane);
         }
     }
@@ -735,52 +758,34 @@ impl SlotChannels {
     }
 
     /// Takes the step of rank `step`, which wrote no value (`wrote_at`), out of the index of every
-    /// channel.
+    /// channel, its marks with it.
     pub(crate) fn forget_step(&mut self, step: usize) {
         for kept in self.lanes.iter_mut().flatten() {
-            if step < kept.ends.len() {
-                kept.ends.remove(step);
+            if step < kept.index.len() {
+                kept.index.remove(step);
             }
-            let mut marks = kept.marks();
-            marks.forget_step(step);
-            kept.mark(marks);
         }
         self.closed = self.closed.saturating_sub(1);
     }
 
-    /// Joins the marks of each channel it holds lanes of to those of `newer`, of the slot that
-    /// comes next, its own slot holding `held` steps (`Marks::joined`): before the lanes are
-    /// (`join`). A channel `newer` holds no lane of, or only lanes that hold nothing
-    /// (`KeptLane::holds_nothing`), keeps its key what that key had of the newer slot, `newer_had`
-    /// (`Marks::joined_to_none`); one it alone holds goes with its lanes. Off the steps.
-    pub(crate) fn join_marks(
-        &mut self,
-        newer: &Self,
-        held: u32,
-        newer_had: impl Fn(u32) -> Option<Option<u32>>,
-    ) {
+    /// Joins the marks of each channel it holds lanes of, as a whole, to those of `newer`, of the
+    /// slot that comes next (`Marks::joined`): before the lanes are (`join`). A channel `newer`
+    /// holds no lane of, or only lanes that hold nothing (`KeptLane::holds_nothing`), keeps its
+    /// own; one it alone holds goes with its lanes. The marks of each step go with the index of
+    /// the steps (`join`). Off the steps.
+    pub(crate) fn join_marks(&mut self, newer: &Self) {
         for (rank, kept) in self.lanes.iter_mut().enumerate() {
             let Some(kept) = kept.as_mut() else {
                 continue;
             };
-            let older = kept.marks();
-            let joined = match newer
+            if let Some(other) = newer
                 .lanes
                 .get(rank)
                 .and_then(Option::as_ref)
                 .filter(|other| !other.holds_nothing())
             {
-                Some(other) => Marks::joined(older, other.marks(), held),
-                None => {
-                    let key = if older.taken_by != 0 {
-                        older.taken_by
-                    } else {
-                        older.lent_to
-                    };
-                    Marks::joined_to_none(older, held, newer_had(key))
-                }
-            };
-            kept.mark(joined);
+                kept.mark(Marks::joined(kept.marks(), other.marks()));
+            }
         }
     }
 
@@ -791,11 +796,10 @@ impl SlotChannels {
     pub(crate) fn join(
         &mut self,
         newer: &mut Self,
-        ends: &mut RoomPool<LaneEnds>,
+        ends: &mut RoomPool<ChannelStep>,
         rooms: &mut [Option<Box<dyn ChannelRoomOf>>],
     ) {
         let (held, added) = (self.closed, newer.closed);
-        let held_marks = t3dd_base::saturated_u32(held);
         let total = held + added;
         if self.lanes.len() < newer.lanes.len() {
             self.lanes.resize_with(newer.lanes.len(), || None);
@@ -805,38 +809,39 @@ impl SlotChannels {
             match (kept.as_mut(), other) {
                 (None, None) => {}
                 (Some(kept), None) => {
-                    let end = kept.ends.last().copied().unwrap_or_default();
-                    fit_from(&mut kept.ends, total, ends);
-                    kept.ends.resize(total, end);
+                    // The steps after wrote nothing in them: no key had them of this channel.
+                    let end = kept.index.last().map(|step| step.ends).unwrap_or_default();
+                    fit_from(&mut kept.index, total, ends);
+                    kept.index.resize(total, ChannelStep::ending(end));
                 }
                 (Some(kept), Some(other)) => {
-                    let base = kept.ends.last().copied().unwrap_or_default();
+                    let base = kept.index.last().map(|step| step.ends).unwrap_or_default();
                     let room = rooms.get_mut(rank).and_then(Option::as_mut);
                     kept.values
                         .append(&mut *other.values, room.map(|room| room.as_any_mut()));
-                    fit_from(&mut kept.ends, total, ends);
-                    kept.ends.extend(other.ends.iter().map(|ends| LaneEnds {
-                        head: base.head.saturating_add(ends.head),
-                        blocks: base.blocks.saturating_add(ends.blocks),
-                    }));
+                    fit_from(&mut kept.index, total, ends);
+                    kept.index
+                        .extend(other.index.iter().map(|step| ChannelStep {
+                            ends: LaneEnds {
+                                head: base.head.saturating_add(step.ends.head),
+                                blocks: base.blocks.saturating_add(step.ends.blocks),
+                            },
+                            had_by: step.had_by,
+                        }));
                 }
                 (None, Some(other)) => {
-                    // The steps before wrote nothing in them.
+                    // The steps before wrote nothing in them: no key had them of this channel.
                     let empty = KeptLane {
                         values: other.values.empty_like(),
-                        ends: Vec::with_capacity(newer.steps),
+                        index: Vec::with_capacity(newer.steps),
                         taken_by: 0,
                         lent_to: 0,
-                        had: None,
                     };
                     let mut taken = core::mem::replace(other, empty);
-                    // Moved whole: its marks count its steps after those before.
-                    let marks = Marks::joined(Marks::default(), taken.marks(), held_marks);
-                    taken.mark(marks);
-                    fit_from(&mut taken.ends, total, ends);
+                    fit_from(&mut taken.index, total, ends);
                     taken
-                        .ends
-                        .splice(0..0, core::iter::repeat_n(LaneEnds::default(), held));
+                        .index
+                        .splice(0..0, core::iter::repeat_n(ChannelStep::default(), held));
                     *kept = Some(taken);
                 }
             }
@@ -853,7 +858,7 @@ impl SlotChannels {
     /// back (`LaneFamily::give_room_back`).
     pub(crate) fn give_room_back(
         &mut self,
-        ends: &mut RoomPool<LaneEnds>,
+        ends: &mut RoomPool<ChannelStep>,
         rooms: &mut Vec<Option<Box<dyn ChannelRoomOf>>>,
         make: bool,
     ) -> bool {
@@ -863,11 +868,11 @@ impl SlotChannels {
         let (mut roomy, mut own) = (false, false);
         for (rank, kept) in self.lanes.iter_mut().enumerate() {
             if let Some(kept) = kept {
-                own |= give_room_back(&mut kept.ends, self.steps, ends, make);
+                own |= give_room_back(&mut kept.index, self.steps, ends, make);
                 if let Some(room) = rooms.get_mut(rank) {
                     own |= kept.values.give_room_back(room, make);
                 }
-                roomy |= kept.ends.capacity() > self.steps || kept.values.room_past_shape();
+                roomy |= kept.index.capacity() > self.steps || kept.values.room_past_shape();
             }
         }
         self.roomy = roomy;
@@ -898,7 +903,7 @@ impl SlotChannels {
         self.closed = 0;
         let mut given = 0;
         for kept in self.lanes.iter_mut().flatten() {
-            kept.ends.clear();
+            kept.index.clear();
             if reserved {
                 kept.values.measure(share);
             }
@@ -1049,19 +1054,30 @@ mod tests {
         assert!(slot.take_lane(bones.rank().raw(), &mut empty, 3));
         assert_eq!(values_of(empty.of_step::<u32>(0)), [7]);
         assert_eq!(values_of(empty.of_step::<u32>(1)), [8, 9]);
-        assert_eq!(slot.had(bones.rank().raw(), 3), Some(None));
+        let rank = bones.rank().raw();
+        assert!(
+            (0..2).all(|step| slot.had_at(rank, step, 3)),
+            "each step taken marked"
+        );
         assert!(values_of(slot.of_step(bones, 1)).is_empty());
         if let Some(lane) = slot.lane_mut(bones) {
             lane.push(10);
         }
         slot.close_step();
         assert_eq!(values_of(slot.of_step(bones, 2)), [10]);
+        assert!(
+            !slot.had_at(rank, 2, 3),
+            "a step closed after the taking is not had"
+        );
         slot.restart();
-        assert_eq!(slot.had(bones.rank().raw(), 3), None);
+        assert!(
+            !slot.had_at(rank, 0, 3),
+            "a slot started again is had by none"
+        );
     }
 
     /// A part the reserve put in place before a join holds no value and no consumer took it: the
-    /// join keeps the takers of the slot after it.
+    /// join keeps the takers of the slot after it, and the mark of each step.
     #[test]
     fn a_part_put_in_place_takes_the_marks_of_the_newer() {
         let bones = crate::test_support::test_channel("test.frame.channel_part");
@@ -1076,18 +1092,24 @@ mod tests {
         newer.close_step();
         let mut empty = KeptLane::empty::<u32>(bones.account(), 4);
         assert!(newer.take_lane(rank, &mut empty, 3));
-        older.join_marks(&newer, 1, |_| None);
+        older.join_marks(&newer);
         older.join(&mut newer, &mut RoomPool::default(), &mut []);
         assert_eq!(
-            older.had(rank, 3),
-            Some(None),
+            older.kept(rank).map(KeptLane::marks),
+            Some(Marks {
+                taken_by: 3,
+                lent_to: 0
+            }),
             "the join keeps the takers of the newer"
         );
+        assert!(!older.had_at(rank, 0, 3), "the step of the part is not had");
+        assert!(older.had_at(rank, 1, 3), "the step taken is");
     }
 
-    /// A part the reserve put in place on a slot its key took already holds nothing: joined to an
-    /// older slot that key took, it leaves the key every step, as its other marks say
-    /// (`Marks::joined_to_none`), so that the key never takes those steps again (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
+    /// A part the reserve put in place on a slot its key took already holds nothing and no mark:
+    /// joined to an older slot that key took, the key keeps the steps of the older, and the part
+    /// leaves the takers of the older as they were. Its steps are had by the key as its other
+    /// families say (`FrameSlot::had_at`), so that the key never takes them again (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
     /// amendment 55 point 5 (a)).
     #[test]
     fn a_part_put_in_place_in_the_newer_keeps_what_the_key_had() {
@@ -1103,11 +1125,23 @@ mod tests {
         let mut newer = SlotChannels::new(4);
         newer.close_step();
         newer.place_part(rank, |steps| KeptLane::empty::<u32>(bones.account(), steps));
-        older.join_marks(&newer, 1, |key| (key == 3).then_some(None));
+        older.join_marks(&newer);
+        older.join(&mut newer, &mut RoomPool::default(), &mut []);
         assert_eq!(
-            older.had(rank, 3),
-            Some(None),
-            "the key had every step of both"
+            older.kept(rank).map(KeptLane::marks),
+            Some(Marks {
+                taken_by: 3,
+                lent_to: 0
+            }),
+            "the empty mark of the part is not joined"
+        );
+        assert!(
+            older.had_at(rank, 0, 3),
+            "the key keeps the step of the older"
+        );
+        assert!(
+            !older.had_at(rank, 1, 3),
+            "the part says nothing of its step"
         );
     }
 

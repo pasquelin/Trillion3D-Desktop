@@ -154,13 +154,16 @@ impl Package {
 
     /// Takes what `slot` holds that the consumer wants, for `image`: its index copied, the
     /// family of the transforms exchanged when `taking` wants it, each channel it wants
-    /// exchanged; the slot marks its key took them. No allocation: the package holds the index of
+    /// exchanged; the slot marks its key took them, and had each of their steps. No allocation: the package holds the index of
     /// the slot, checked before.
     #[inline]
     pub(crate) fn take(&mut self, slot: &mut FrameSlot, image: FrameIndex, taking: &Taking) {
         self.image = image;
         self.track = slot.track();
         TakenStep::copy_index(slot, &mut self.steps);
+        if taking.placements {
+            slot.mark_placements_had(taking.key);
+        }
         let publication = slot.publication_mut();
         self.used = publication.transforms().used();
         if taking.placements {
