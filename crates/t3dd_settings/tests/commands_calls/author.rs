@@ -656,7 +656,10 @@ fn a_name_addressed_to_a_track_is_refused_before_the_project() -> Outcome {
         "{refused:?}"
     );
     assert_eq!(host.storage.snapshot(), before, "no file is written");
-    assert!(!shelf_waits_of(&mut host, "5").is_empty(), "the common name");
+    assert!(
+        !shelf_waits_of(&mut host, "5").is_empty(),
+        "the common name"
+    );
     Ok(())
 }
 

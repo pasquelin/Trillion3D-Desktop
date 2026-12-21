@@ -74,9 +74,7 @@ use crate::file::{
 };
 use crate::index::{DeclIndex, SettingKey};
 use crate::own::{LIST_ITEMS_MOST, RegistrySettings};
-#[cfg(feature = "author-files")]
-use crate::registry::types::Position;
-use crate::registry::types::{ReplyOutcome, SettingsEntry};
+use crate::registry::types::{Position, ReplyOutcome, SettingsEntry};
 use crate::registry::{ProfileCompiler, SettingsRegistry};
 use crate::source::{
     EntryValue, FileLayer, ParsedSettingsFile, PreparedSource, SourceSnapshot, prepare_source,
