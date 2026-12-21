@@ -1684,9 +1684,6 @@ pub struct SlotPublication {
     /// the taking, which the trim never reads, the lanes staying the slot's (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
     /// amendment 56).
     transforms_lent_to: u32,
-    /// The steps the keys of the two marks of the transforms had, from the first, when a join
-    /// left them only some (`Marks::joined`); none: every step.
-    transforms_had: Option<u32>,
     /// Whether a join or a consumer left one of its vectors with room past its own: given back
     /// once the slot is free (`give_room_back`).
     roomy: bool,
@@ -1841,7 +1838,6 @@ impl SlotPublication {
             settings: SlotSettings::default(),
             transforms_taken_by: 0,
             transforms_lent_to: 0,
-            transforms_had: None,
             roomy: false,
         }
     }
@@ -1852,7 +1848,6 @@ impl SlotPublication {
         Marks {
             taken_by: self.transforms_taken_by,
             lent_to: self.transforms_lent_to,
-            had: self.transforms_had,
         }
     }
 
@@ -1861,22 +1856,6 @@ impl SlotPublication {
     fn mark_transforms(&mut self, marks: Marks) {
         self.transforms_taken_by = marks.taken_by;
         self.transforms_lent_to = marks.lent_to;
-        self.transforms_had = marks.had;
-    }
-
-    /// What the key `key` had of the family of the transforms of this slot, taken or lent: the
-    /// steps from the first, none for every one (`Marks::had_by`); none when it had nothing.
-    #[inline]
-    pub(crate) fn transforms_had(&self, key: u32) -> Option<Option<u32>> {
-        self.transforms_marks().had_by(key)
-    }
-
-    /// What the key `key` had of the slot, in any family or channel it holds a mark of: the steps
-    /// from the first, none for every one. A key marks all it takes of a slot at once, so any mark
-    /// says it. Off the steps, at a join.
-    fn had_by_key(&self, key: u32) -> Option<Option<u32>> {
-        self.transforms_had(key)
-            .or_else(|| self.channels.had_by_key(key))
     }
 
     /// Exchanges the vector of the lanes of the transforms against `lanes`, emptied, and notes
@@ -1889,7 +1868,6 @@ impl SlotPublication {
         key: u32,
     ) {
         self.transforms_taken_by = key;
-        self.transforms_had = None;
         if self.transforms.family.used != 0 {
             self.transforms.family.take_family(lanes);
             // A package may bring the vector of a join: the slot gives it back once free.
@@ -1900,12 +1878,13 @@ impl SlotPublication {
     /// Marks what `taking` takes of the slot as lent to its key, nothing exchanged: a slot lent
     /// to a consumer whose reserve was short (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 56), which a consumer of the
     /// same key further on must not take again. A mark apart from the taking: the trim reads the
-    /// taking alone, the lanes of a slot lent staying its own, their need measured.
+    /// taking alone, the lanes of a slot lent staying its own, their need measured. Each step of
+    /// the channels is marked had by the key here; those of the placements, in the index of the
+    /// slot (`FrameSlot::mark_lent`).
     #[inline]
     pub(crate) fn mark_lent(&mut self, taking: &super::consumer::Taking) {
         if taking.placements {
             self.transforms_lent_to = taking.key;
-            self.transforms_had = None;
         }
         for rank in taking.channels.as_slice() {
             self.channels.mark_lent(rank.raw(), taking.key);
@@ -2080,14 +2059,12 @@ impl SlotPublication {
     /// stay. The marks of each family and channel are joined first (`Marks::joined`): any two
     /// slots join, whatever consumers took them (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 14 (c)). Off the
     /// steps.
-    pub(crate) fn join(&mut self, newer: &mut Self, room: &mut PublicationRoom, held: u32) {
+    pub(crate) fn join(&mut self, newer: &mut Self, room: &mut PublicationRoom) {
         self.mark_transforms(Marks::joined(
             self.transforms_marks(),
             newer.transforms_marks(),
-            held,
         ));
-        self.channels
-            .join_marks(&newer.channels, held, |key| newer.had_by_key(key));
+        self.channels.join_marks(&newer.channels);
         self.transforms
             .family
             .append(&mut newer.transforms.family, &mut room.transforms);
@@ -2143,13 +2120,10 @@ impl SlotPublication {
         self.sets.family.forget(start.sets..stop.sets);
     }
 
-    /// Takes the step of rank `step`, which wrote no value, out of the index of every channel
-    /// (`SlotChannels::forget_step`), and out of the steps the marks say were had. Off the steps.
+    /// Takes the step of rank `step`, which wrote no value, out of the index of every channel,
+    /// its marks with it (`SlotChannels::forget_step`). Off the steps.
     pub(crate) fn forget_step(&mut self, step: usize) {
         self.channels.forget_step(step);
-        let mut marks = self.transforms_marks();
-        marks.forget_step(step);
-        self.mark_transforms(marks);
     }
 
     /// Starts again empty, when a lot of steps takes a free slot: the lanes kept with their
@@ -2209,14 +2183,14 @@ impl SlotPublication {
     }
 }
 
-/// The marks of one family of lanes, or one channel, of a slot: the key that took it, the key it
-/// was lent to, 0 for none, and the steps they had from the first, when a join left them only
-/// some; none: every step (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 14 (c), amendment 55 point 5).
+/// The marks of one family of lanes, or one channel, of a slot as a whole: the key that took it,
+/// whose lanes left, and the key it was lent to, 0 for none (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 point 5). What
+/// each key had, step by step, is marked apart, with each step (`SlotStep::placements_had_by`,
+/// `ChannelStep::had_by`; `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` A38.14 (c), issue #61).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Marks {
     pub(super) taken_by: u32,
     pub(super) lent_to: u32,
-    pub(super) had: Option<u32>,
 }
 
 impl Marks {
@@ -2226,58 +2200,12 @@ impl Marks {
         self.taken_by != 0 || self.lent_to != 0
     }
 
-    /// What the key `key` had, when it is one of the two: the steps from the first, none for
-    /// every one.
+    /// The marks of a join of `older` and `newer`, which comes next: those of the newer when a key
+    /// had it, else those of the older. What the trim reads of them (`taken_by`): whether lanes of
+    /// the family left the slot.
     #[inline]
-    pub(super) fn had_by(self, key: u32) -> Option<Option<u32>> {
-        (key != 0 && (self.taken_by == key || self.lent_to == key)).then_some(self.had)
-    }
-
-    /// The marks of a join of `older`, of `held` steps, and `newer`, which comes next. The newest
-    /// key wins: it has every step before the last it had, a slow view taking the latest state
-    /// (amendment 38 point 14 (c)). A newer part no key had leaves the keys of the older only the
-    /// steps before it, so that each of them takes it.
-    #[inline]
-    pub(super) fn joined(older: Self, newer: Self, held: u32) -> Self {
-        if newer.marked() {
-            Self {
-                had: newer.had.map(|had| held.saturating_add(had)),
-                ..newer
-            }
-        } else if older.marked() {
-            Self {
-                had: Some(older.had.unwrap_or(held)),
-                ..older
-            }
-        } else {
-            Self::default()
-        }
-    }
-
-    /// `older`, of `held` steps, joined to a slot that holds no lane of it: its key keeps what it
-    /// had of that slot (`newer_had`, read from any other family or channel there), or only the
-    /// steps before it when it had nothing of it.
-    #[inline]
-    pub(super) fn joined_to_none(older: Self, held: u32, newer_had: Option<Option<u32>>) -> Self {
-        if !older.marked() {
-            return older;
-        }
-        let had = match newer_had {
-            Some(None) => None,
-            Some(Some(had)) => Some(held.saturating_add(had)),
-            None => Some(older.had.unwrap_or(held)),
-        };
-        Self { had, ..older }
-    }
-
-    /// The step of rank `step` leaves the index: one step fewer had when it was among them.
-    #[inline]
-    pub(super) fn forget_step(&mut self, step: usize) {
-        if let Some(had) = self.had.as_mut()
-            && usize::try_from(*had).is_ok_and(|had| step < had)
-        {
-            *had -= 1;
-        }
+    pub(super) fn joined(older: Self, newer: Self) -> Self {
+        if newer.marked() { newer } else { older }
     }
 }
 
