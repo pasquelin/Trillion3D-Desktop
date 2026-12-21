@@ -109,6 +109,9 @@ static PLANNED: [AtomicU32; SLOTS] = [const { AtomicU32::new(0) }; SLOTS];
 /// The case the system that changes the structure writes in what it makes.
 static CASE: AtomicU32 = AtomicU32::new(0);
 
+/// The runs of no row `serve_lit` was given: none, a run is given for rows of the window.
+static EMPTY_RUNS: AtomicU32 = AtomicU32::new(0);
+
 /// Sets the window of `slot`, and forgets the blocks it planned.
 fn set_window(slot: usize, start: u64, len: u32) {
     if let (Some(first), Some(rows), Some(planned)) =
@@ -194,13 +197,19 @@ fn serve(mut served: Query<'_, &mut Served>, _window: Window<'_, 0>) -> Result<(
     served.for_each(|mut served| served.0 += 1)
 }
 
-/// Serves each row of its window switched on once.
+/// Serves each row of its window switched on once, by the runs of rows switched on; counts the
+/// runs of no row it is given.
 #[system(module = "window", always)]
 fn serve_lit(
     mut served: Query<'_, &mut LitServed, Enabled<Lit>>,
     _window: Window<'_, 1>,
 ) -> Result<(), EcsError> {
-    served.for_each(|mut served| served.0 += 1)
+    served.for_each_chunk(|view| {
+        if view.is_empty() {
+            EMPTY_RUNS.fetch_add(1, Ordering::AcqRel);
+        }
+        view.split().write_tracked(|served| LitServed(served.0 + 1));
+    })
 }
 
 /// Makes one entity for each row of its window, each record at the row its view says.
@@ -536,6 +545,7 @@ fn narrowed_rows_same_any_chunk_size_and_cut() -> Outcome {
             orders.push(play_windows(&rules, workers)?);
         }
     }
+    assert_eq!(EMPTY_RUNS.load(Ordering::Acquire), 0);
     // The order of the query is the same at both sizes of block.
     assert!(
         orders
