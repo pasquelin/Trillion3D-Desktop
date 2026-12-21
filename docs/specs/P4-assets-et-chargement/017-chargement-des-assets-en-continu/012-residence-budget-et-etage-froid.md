@@ -36,7 +36,7 @@ sous Vulkan) − la mémoire GPU des comptes **non diffusés** du moteur (lue pa
 de rendu et des envois de l'image ; `to_measure: bench/stream-pression`). **Aucun pourcentage fixe de la
 mémoire totale** : la valeur de l'app de référence (70 %) n'entre pas (`006-…` §18).
 
-**Le budget du processeur** = `read_memory_allowance()` (`core.md`) − la mémoire résidente des autres
+**Le budget du processeur** = `read_memory_allowance()` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) − la mémoire résidente des autres
 comptes − `stream.budget.cpu_reserve_fraction` (défaut 0,15).
 
 **La pression** (`core.md` §6.4, `gpu.md` §3.8) :
@@ -59,7 +59,7 @@ que le reste du budget passe seule, comptée `stream.budget_overshoot`.
 |--------|---------|--------|----------------|
 | calcul de résidence | `stream.residency.budget_fraction` | 1/64 (0,13 ms à 120 Hz) | nœud parallèle du lot de service, toutes tranches additionnées |
 | installation | `stream.install.budget_fraction` | 1/32 | nœud exclusif |
-| temps de la carte (copies, liaisons éparses, décodage) | `stream.gpu.budget_fraction` | 1/32 en jeu ; `stream.gpu.loading_fraction` 1/2 en chargement | mesuré par les horodatages de `gpu.md` |
+| temps de la carte (copies, liaisons éparses, décodage) | `stream.gpu.budget_fraction` | 1/32 en jeu ; `stream.gpu.loading_fraction` 1/2 en chargement | mesuré par les horodatages de `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` |
 | décodage sur le processeur | celui des pas de fond (`ordonnanceur.md` §3.13) | — | par pas |
 
 **Pilotées par la charge mesurée** : si le temps d'image dépasse la cible `stream.budget.overrun_frames`
@@ -118,7 +118,7 @@ nécessaire), contre au moins sept chez l'app de référence (`STR-F12`). Mesure
 
 ### 3.29 Les textures : deux chemins (Q-7, EX-18, `STR-F11`, T-RND-8)
 
-**Chemin éparse** (capacité `[sparse]` de `gpu.md`, lue ; **son code vit dans `t3dd_streaming`, livré dès P4** (DEC-336, DEC-167) ; `tools/crates.tsv` ligne 83 le
+**Chemin éparse** (capacité `[sparse]` de `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`, lue ; **son code vit dans `t3dd_streaming`, livré dès P4** (DEC-336, DEC-167) ; `tools/crates.tsv` ligne 83 le
 donne encore à `t3dd_virtual_texture` : précision à porter par l'agent qui conduit, §13.3 de la partie 015) : la texture est créée **une fois**, à son nombre
 complet de mips, comme ressource éparse ; ses mips sont adossés à des **tuiles** prises dans les tas de
 streaming (bloc de 64 Kio = une tuile Vulkan ; sous Metal, la page éparse vaut **16 Kio par défaut** : le tas éparse est créé avec `sparsePageSize = .size64` (Metal 3, `MTLSparsePageSize` ; WWDC22 10104), et là où l'appareil refuse cette taille, la page lue au démarrage (16 Kio) sert, un bloc couvrant alors 4 pages ; palier Direct3D lu) ; la queue de mips (les petits
@@ -127,7 +127,7 @@ mips groupés que le matériel ne découpe pas) est toujours adossée. Monter le
 dans la tuile par Metal IO ou DirectStorage quand l'étendue n'a pas de codec), lier les tuiles (Metal :
 encodeur d'état des ressources ; Vulkan : liaison éparse ; D3D12 : mise à jour des correspondances),
 **groupées par point de service**, puis baisser le mip minimal de la texture dans la table des ressources
-de `gpu.md` (une écriture). Descendre : remonter le mip minimal, délier, rendre les tuiles après les
+de `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` (une écriture). Descendre : remonter le mip minimal, délier, rendre les tuiles après les
 images en vol. **Aucune recréation, aucun tampon par mip.** Metal : textures éparses dès Apple6 ; la
 machine de mesure (Apple8) le porte : **mesurable ici**.
 
@@ -168,7 +168,7 @@ morceau suivant manque à moins de `stream.sound.starve_ms` de la tête). Le cac
 `Cpu` du client ; il se dimensionne au moins pour `stream.sound.min_voices` voix (défaut 32, 018 EX-35).
 Le lecteur, le mélangeur et la décision de ce qui joue sont à P6.
 
-### 3.32 La géométrie dense, premier client (`renderer.md` §4.8)
+### 3.32 La géométrie dense, premier client (`docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md` §4.8)
 
 Ce qui change, et seulement cela (lot `raccord-geometrie-dense`, précision écrite dans le texte du design
 du rendu sur la branche du lot, DEC-322) :

@@ -33,7 +33,7 @@ l'ordre dans la classe (la plus proche d'abord : ordonnancement à échéance la
 
 **Promotion par âge (EX-13, `STR-F17`).** Une demande qui attend plus que le plafond de sa classe passe à
 la classe au-dessus, avec la même échéance ; une promotion est comptée (`io.queue.promotions` par
-classe). Le plafond est **en millisecondes**, comparé à des `Nanos` de l'horloge monotone (`core.md`) :
+classe). Le plafond est **en millisecondes**, comparé à des `Nanos` de l'horloge monotone (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) :
 le calcul est `attente_ns ≥ max_wait_ms × 1_000_000`, sans conversion par fréquence d'horloge. L'essai
 `aging_bound_unit_is_milliseconds` dépose une demande `Background`, avance une horloge simulée de
 `max_wait_ms − 1` ms (aucune promotion), puis de 1 ms (promotion), et vérifie le facteur exact. Le
@@ -52,7 +52,7 @@ une charge qui sature le disque, et compare à cette borne.
 numéro de dépôt), avec l'index de place de chaque demande dans son tas (changement de clé en O(log n)) ;
 **un index par source**, arbre ordonné par décalage des demandes en attente, pour la fusion et l'ordre
 par place. Tout est possédé par le fil `t3dd-io-dispatch` : **aucun verrou**. Les fils appelants
-déposent dans la file multi-producteurs bornée du socle, `BoundedQueue<T>` (`t3dd_collections`, `core.md`
+déposent dans la file multi-producteurs bornée du socle, `BoundedQueue<T>` (`t3dd_collections`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 §3.4), de `io.submit.ring_capacity` places (défaut 4 096) ; une file
 pleine rend `io.submit_full` à l'appelant, qui garde la demande et la redépose au cycle suivant (même
 règle que `ordonnanceur.md` §3.10).
