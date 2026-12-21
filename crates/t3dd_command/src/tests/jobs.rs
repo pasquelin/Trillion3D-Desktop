@@ -2632,6 +2632,7 @@ impl spied_storage::StorageSpy for Watching {
                     cause: "failure of test".to_owned(),
                     not_found: false,
                     waiting: false,
+                    keeps_no_lock: false,
                 });
             }
             spied_storage::LockAsked::Write { sync, .. } => {
@@ -4570,6 +4571,7 @@ impl spied_storage::StorageSpy for FailingLooks {
                     cause: "failure of test".to_owned(),
                     not_found: false,
                     waiting: false,
+                    keeps_no_lock: false,
                 },
             )));
         }

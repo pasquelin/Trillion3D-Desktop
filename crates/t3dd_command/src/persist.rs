@@ -157,6 +157,10 @@ pub struct StorageError {
     /// Whether the operation answers later: the handler stops and runs again once the
     /// answer is there; never an error a caller sees.
     pub waiting: bool,
+    /// Whether the lock of the file was refused because the disk keeps no lock (some network
+    /// shares): `t3dd_base::keeps_no_lock`. A write without copy declared for such a disk
+    /// writes anyway ([`NoLockKept`]).
+    pub keeps_no_lock: bool,
 }
 
 /// `attempts`, a number of files made aside to create a lock, within the range of
@@ -186,6 +190,7 @@ impl StorageError {
             cause,
             not_found: false,
             waiting: false,
+            keeps_no_lock: false,
         }
     }
 
@@ -361,7 +366,8 @@ pub trait StorageBackend: Send + Sync {
     fn try_lock(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError>;
     /// Creates `path` (and its folders), takes its exclusive lock and writes `bytes`, synced
     /// when `sync`, all by the same handle: a lock never blocks its own write, on any
-    /// system. `None`, nothing written, when another holder has the lock. Never waits.
+    /// system. `None`, nothing written, when another holder has the lock. Never waits. A disk
+    /// that keeps no lock refuses it, said by `StorageError::keeps_no_lock`.
     fn write_locked(
         &self,
         path: &StoragePath,
@@ -595,6 +601,7 @@ fn waiting_error() -> StorageError {
         cause: "the storage answers later".to_owned(),
         not_found: false,
         waiting: true,
+        keeps_no_lock: false,
     }
 }
 
@@ -749,6 +756,7 @@ impl<'a> StorageCalls<'a> {
                 cause: format!("the storage answered {other:?} to this operation"),
                 not_found: false,
                 waiting: false,
+                keeps_no_lock: false,
             }),
         }
     }
@@ -2001,19 +2009,7 @@ pub fn replace_files(
                 ),
             ));
         };
-        let (resumed, unreadable_records) = settle_interrupted(storage, &[file.path], options)?;
-        put_by_own_temporary(storage, file, options)?;
-        return Ok(WrittenFiles {
-            resumed,
-            unreadable_records,
-            files: vec![WrittenFile {
-                path: file.path.clone(),
-                bytes: u64::try_from(file.bytes.len()).unwrap_or(u64::MAX),
-                hash: ContentHash::of(file.bytes),
-                backup: None,
-            }],
-            ..WrittenFiles::default()
-        });
+        return replace_alone(storage, file, options, NoLockKept::Refused);
     }
     let sync = options.sync == PersistSync::Full;
     let mut written = WrittenFiles::default();
@@ -2123,6 +2119,62 @@ pub fn replace_files(
     Ok(written)
 }
 
+/// What a write without copy does on a disk that keeps no lock (some network shares): the lock
+/// of its temporary refused, said by `StorageError::keeps_no_lock` (docs/design/commandes.md
+/// §3.4.1).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum NoLockKept {
+    /// The write is refused, nothing replaced: a file another writer may share ([`replace_files`]).
+    Refused,
+    /// The temporary is written anyway, without its lock (synced per `persist.sync`), renamed onto
+    /// the file, its folder synced per `persist.sync`: a file of one person that no other writer
+    /// shares (the preferences of an editor). Never half written; only another writer could take
+    /// its temporary for an orphan, and none writes it.
+    WrittenUnlocked,
+}
+
+/// Writes `file` alone, keeping no copy, as [`replace_files`] writes it with `options`; on a disk
+/// that keeps no lock, as `no_lock` says (docs/design/commandes.md §3.4.1). `options` that keep
+/// copies are refused, nothing touched.
+pub fn replace_file_without_copy(
+    storage: &mut StorageCalls<'_>,
+    file: &FileWrite<'_>,
+    options: &PersistOptions,
+    no_lock: NoLockKept,
+) -> Result<WrittenFiles, CommandError> {
+    within_project(storage, core::iter::once(file.path))?;
+    if options.keeps_copies {
+        return Err(built(
+            codes::INVALID_ARGUMENTS,
+            "a write of one file without copy keeps no copy: replace_files keeps them".to_owned(),
+        ));
+    }
+    replace_alone(storage, file, options, no_lock)
+}
+
+/// Writes `file` alone without a copy, an interrupted write of it settled first; on a disk that
+/// keeps no lock, as `no_lock` says.
+fn replace_alone(
+    storage: &mut StorageCalls<'_>,
+    file: &FileWrite<'_>,
+    options: &PersistOptions,
+    no_lock: NoLockKept,
+) -> Result<WrittenFiles, CommandError> {
+    let (resumed, unreadable_records) = settle_interrupted(storage, &[file.path], options)?;
+    put_by_own_temporary(storage, file, options, no_lock)?;
+    Ok(WrittenFiles {
+        resumed,
+        unreadable_records,
+        files: vec![WrittenFile {
+            path: file.path.clone(),
+            bytes: u64::try_from(file.bytes.len()).unwrap_or(u64::MAX),
+            hash: ContentHash::of(file.bytes),
+            backup: None,
+        }],
+        ..WrittenFiles::default()
+    })
+}
+
 /// Writes a file of one writer, a checkpoint, without keeping a copy of what it replaces
 /// (docs/design/commandes.md §3.6, §3.7.1): no resume record, none looked for, no reading of its
 /// previous version. Its
@@ -2149,14 +2201,16 @@ pub(crate) fn write_without_copy(
             return Err(io(error));
         }
     }
-    put_by_own_temporary(storage, file, options)
+    put_by_own_temporary(storage, file, options, NoLockKept::Refused)
 }
 
-/// Puts `file` in place through a temporary of a batch of its own (`put_by_temporary`).
+/// Puts `file` in place through a temporary of a batch of its own (`put_by_temporary`); on a disk
+/// that keeps no lock, as `no_lock` says.
 fn put_by_own_temporary(
     storage: &mut StorageCalls<'_>,
     file: &FileWrite<'_>,
     options: &PersistOptions,
+    no_lock: NoLockKept,
 ) -> Result<(), CommandError> {
     let sync = options.sync == PersistSync::Full;
     let temp_name = temporary_name(file.path.file_name(), &storage.next_batch_name());
@@ -2164,7 +2218,7 @@ fn put_by_own_temporary(
         .path
         .sibling(&temp_name)
         .ok_or_else(|| bad_path(&temp_name))?;
-    put_by_temporary(storage, file, &temp, (sync, options.cut)).map_err(io)
+    put_through(storage, file, &temp, (sync, options.cut), no_lock).map_err(io)
 }
 
 /// Puts `file` in place through `temp`, its temporary ([`temporary_name`]): written under its
@@ -2175,7 +2229,18 @@ pub fn put_by_temporary(
     storage: &mut StorageCalls<'_>,
     file: &FileWrite<'_>,
     temp: &StoragePath,
+    sync_and_cut: (bool, Option<CutPoint>),
+) -> Result<(), StorageError> {
+    put_through(storage, file, temp, sync_and_cut, NoLockKept::Refused)
+}
+
+/// [`put_by_temporary`]; on a disk that keeps no lock, as `no_lock` says.
+fn put_through(
+    storage: &mut StorageCalls<'_>,
+    file: &FileWrite<'_>,
+    temp: &StoragePath,
     (sync, cut): (bool, Option<CutPoint>),
+    no_lock: NoLockKept,
 ) -> Result<(), StorageError> {
     match storage.write_holding_lock(temp, file.bytes, sync) {
         Ok(true) => {}
@@ -2184,6 +2249,16 @@ pub fn put_by_temporary(
                 temp,
                 String::from("another writer holds it"),
             ));
+        }
+        Err(failure) if failure.keeps_no_lock && no_lock == NoLockKept::WrittenUnlocked => {
+            // The disk keeps no lock, and the write is declared for one: its temporary written
+            // without it.
+            if let Err(failure) = storage.write(temp, file.bytes, sync) {
+                if failure.waiting {
+                    return Err(failure);
+                }
+                return Err(erase_failed_temporary(storage, temp, failure));
+            }
         }
         Err(failure) => return Err(erase_failed_temporary(storage, temp, failure)),
     }
@@ -3044,6 +3119,16 @@ mod native {
             cause: error.to_string(),
             not_found: error.kind() == std::io::ErrorKind::NotFound,
             waiting: false,
+            keeps_no_lock: false,
+        }
+    }
+
+    /// The refusal of the lock of the file at `path`, for `failure`: said of a disk that keeps no
+    /// lock when the system says so (`t3dd_base::keeps_no_lock`).
+    fn lock_refused(path: &Path, failure: &std::io::Error) -> StorageError {
+        StorageError {
+            keeps_no_lock: t3dd_base::keeps_no_lock(failure),
+            ..error(path, failure)
         }
     }
 
@@ -3372,7 +3457,9 @@ mod native {
             match file.try_lock() {
                 Ok(()) => {}
                 Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
-                Err(std::fs::TryLockError::Error(failure)) => return Err(error(&real, &failure)),
+                Err(std::fs::TryLockError::Error(failure)) => {
+                    return Err(lock_refused(&real, &failure));
+                }
             }
             file.set_len(0).map_err(|failure| error(&real, &failure))?;
             file.write_all(bytes)
@@ -3624,6 +3711,7 @@ mod native {
                     cause: String::from("it is not a folder"),
                     not_found: false,
                     waiting: false,
+                    keeps_no_lock: false,
                 }),
                 Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => Ok(false),
                 Err(failure) => Err(error(folder, &failure)),
@@ -5736,6 +5824,7 @@ mod tests {
                 cause: failure.to_string(),
                 not_found: false,
                 waiting: false,
+                keeps_no_lock: false,
             })?;
             // A harvest that takes the first one whole, before it has its name.
             if made == 1 {
@@ -5751,6 +5840,71 @@ mod tests {
         std::fs::write(&aside, b"")?;
         assert!(onto_its_name(&aside, &real).is_err());
         assert!(!aside.exists());
+        Ok(())
+    }
+
+    /// A disk that keeps no lock: every lock it is asked refused, said so.
+    struct NoLocks;
+
+    impl StorageSpy for NoLocks {
+        fn lock(&self, asked: LockAsked<'_>) -> Result<(), StorageError> {
+            let (LockAsked::Try(path)
+            | LockAsked::Write { path, .. }
+            | LockAsked::Create { path, .. }) = asked;
+            Err(StorageError {
+                keeps_no_lock: true,
+                ..StorageError::failed(path, "no locks available".to_owned())
+            })
+        }
+    }
+
+    /// On a disk that keeps no lock, a write without copy declared for one puts its file in place
+    /// anyway, no temporary left; `replace_files`, and the same write declared to refuse, leave the
+    /// file as it was. The fault: on a network share without locks, the preferences of a person
+    /// were never written.
+    #[test]
+    fn a_write_declared_for_a_disk_without_locks_puts_its_file_in_place() -> Outcome {
+        let storage = Spied {
+            inner: std::sync::Arc::new(MemoryStorage::new()),
+            spy: NoLocks,
+        };
+        let file = path("preferences/layout.toml")?;
+        storage.inner.write(&file, b"old").map_err(io)?;
+        let without_copy = PersistOptions {
+            keeps_copies: false,
+            ..options(PersistSync::Full, None)
+        };
+        let write = FileWrite {
+            path: &file,
+            bytes: b"new",
+        };
+        let mut calls = StorageCalls::immediate(&storage);
+        assert!(replace_files(&mut calls, &[write], &without_copy).is_err());
+        let refused =
+            replace_file_without_copy(&mut calls, &write, &without_copy, NoLockKept::Refused);
+        assert!(refused.is_err(), "declared to refuse");
+        assert_eq!(read_now(&storage, &file)?, b"old");
+        let mut calls = StorageCalls::immediate(&storage);
+        replace_file_without_copy(
+            &mut calls,
+            &write,
+            &without_copy,
+            NoLockKept::WrittenUnlocked,
+        )?;
+        assert_eq!(read_now(&storage, &file)?, b"new");
+        let names = StorageCalls::immediate(&storage)
+            .list(&file.folder())
+            .map_err(io)?;
+        assert_eq!(names, ["layout.toml"], "no temporary left");
+        // A write that keeps copies is no write without copy.
+        let with_copies = options(PersistSync::Full, None);
+        let kept = replace_file_without_copy(
+            &mut calls,
+            &write,
+            &with_copies,
+            NoLockKept::WrittenUnlocked,
+        );
+        assert!(kept.is_err());
         Ok(())
     }
 }
