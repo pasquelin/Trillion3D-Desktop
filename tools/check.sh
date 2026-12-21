@@ -54,9 +54,10 @@
 #
 # The check by change (the rule of the maintainer of 2026-12-21, AGENTS.md, « Contrôle par
 # changement »): a file common to every crate (`dev.changed_crates.common_paths`: the root
-# manifest, the lock, deny.toml, .cargo/, .config/, tools/, xtask/, the toolchain) makes it the
-# full check. Otherwise the steps that build or test the workspace take the crates the change
-# touched and every crate that depends on one of them, tests included; a step tied to some crates
+# manifest, the lock, deny.toml, .cargo/, .config/, .github/, tools/, xtask/, the toolchain)
+# makes it the full check. Otherwise the steps that build or test the workspace take the crates the
+# change touched (a crate also touches the files it reads or compiles from outside its folder) and
+# every crate that depends on one of them, tests included; a step tied to some crates
 # runs when one of them is reached; the steps that read the whole repository (fmt, conformity,
 # deny, crate-graph, bench-locks, math-api, hardcoded) always run. A step that does not run says
 # why, then `== <step>: skipped`. The full check, without `--changed`, checks develop each night

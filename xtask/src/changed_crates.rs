@@ -9,18 +9,24 @@
 //!   the lock, the rules of the licences, the configuration of Cargo and of the tools, the
 //!   toolchain) reaches every crate: the check is the full one;
 //! - a file under the folder of a member of the workspace touches that member;
-//! - a file under a path of `dev.changed_crates.read_by` touches the member that entry names too:
-//!   a crate whose tests read files outside its own folder;
+//! - a file under a path of `dev.changed_crates.read_by`, or that matches it when the path holds a
+//!   `*`, touches the member that entry names too: a crate whose tests read files outside its own
+//!   folder at run time;
+//! - a file a member compiles or embeds from outside its folder, by a literal path of `#[path]`,
+//!   `include!`, `include_str!` or `include_bytes!` in its code ([`borrowed_by`]), touches that
+//!   member too: the code is read, never listed by hand, so that a new borrowing is seen at once;
 //! - any other file (the specs, the reports, a bench outside the workspace) touches no crate.
 //!
 //! The crates reached are those touched and every member that depends on one of them, directly or
 //! through other members, their tests included ([`Workspace::dependents_with_tests_of`]).
 
-use std::collections::BTreeSet;
-use std::path::Path;
+use std::collections::{BTreeSet, HashSet};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
 
 use crate::error::{Error, Result};
 use crate::process;
+use crate::words::action;
 use crate::workspace::{BINARY_KIND, Member, Workspace};
 
 /// Fixed (format): the kinds Cargo gives a target whose documentation tests `cargo test --doc`
@@ -36,6 +42,23 @@ const READ_BY_SEPARATOR: char = ' ';
 
 /// Fixed (format): what separates the parts of a path git gives, on every system.
 const PATH_SEPARATOR: char = '/';
+
+/// Fixed (format): the mark of a pattern in a path of `dev.changed_crates.read_by`: `*` stands for
+/// any text within a part of the path, `**` for any number of parts.
+const PATTERN_MARK: char = '*';
+
+/// Fixed (format): the part of a pattern that stands for any number of parts of a path.
+const ANY_PARTS: &str = "**";
+
+/// Fixed (format, the language): what opens a literal path that Rust reads at compile time, the
+/// path following up to the next `"`: a module placed by `#[path]`, and the three macros that
+/// embed a file. A name written with its crate (`std::include_str!`) holds the same text.
+const BORROWING_MARKS: &[&str] = &[
+    "#[path = \"",
+    "include!(\"",
+    "include_str!(\"",
+    "include_bytes!(\"",
+];
 
 /// What the change reaches.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,6 +100,46 @@ impl ReadBy {
                 "`{entry}` in dev.changed_crates.read_by is not `<path> <member>`"
             ))),
         }
+    }
+}
+
+/// Whether the file `file` falls under the path `path` of an entry of `dev.changed_crates.read_by`:
+/// it matches `path` when `path` is a pattern (it holds a `*`), else it is `path` or lies under it.
+fn read_through(file: &str, path: &str) -> bool {
+    if path.contains(PATTERN_MARK) {
+        let parts: Vec<&str> = path.split(PATH_SEPARATOR).collect();
+        let names: Vec<&str> = file.split(PATH_SEPARATOR).collect();
+        parts_match(&parts, &names)
+    } else {
+        lies_under(file, path)
+    }
+}
+
+/// Whether the parts `names` of a path match the parts `parts` of a pattern: `**` takes any
+/// number of parts, none included; any other part takes one ([`part_matches`]).
+fn parts_match(parts: &[&str], names: &[&str]) -> bool {
+    match parts.split_first() {
+        None => names.is_empty(),
+        Some((&ANY_PARTS, rest)) => {
+            (0..=names.len()).any(|skipped| parts_match(rest, &names[skipped..]))
+        }
+        Some((part, rest)) => names
+            .split_first()
+            .is_some_and(|(name, others)| part_matches(part, name) && parts_match(rest, others)),
+    }
+}
+
+/// Whether the part `name` of a path matches the part `part` of a pattern, where `*` takes any
+/// text, none included.
+fn part_matches(part: &str, name: &str) -> bool {
+    match part.split_once(PATTERN_MARK) {
+        None => part == name,
+        Some((before, after)) => name.strip_prefix(before).is_some_and(|rest| {
+            rest.char_indices()
+                .map(|(at, _)| at)
+                .chain(std::iter::once(rest.len()))
+                .any(|at| part_matches(after, &rest[at..]))
+        }),
     }
 }
 
@@ -146,7 +209,10 @@ pub fn reach(
         if let Some((index, _)) = owner {
             touched.insert(*index);
         }
-        for entry in read_by.iter().filter(|entry| lies_under(file, &entry.path)) {
+        for entry in read_by
+            .iter()
+            .filter(|entry| read_through(file, &entry.path))
+        {
             if let Some((index, _)) = workspace.member(&entry.member) {
                 touched.insert(index);
             }
@@ -168,6 +234,86 @@ pub fn reach(
         touched: names(&touched),
         reached: names(&reached),
     })
+}
+
+/// The paths each literal of `BORROWING_MARKS` in the Rust text `text` names, as written.
+fn borrowed_literals(text: &str) -> Vec<&str> {
+    BORROWING_MARKS
+        .iter()
+        .flat_map(|mark| {
+            text.match_indices(mark).filter_map(move |(at, _)| {
+                let rest = &text[at + mark.len()..];
+                rest.split_once('"').map(|(literal, _)| literal)
+            })
+        })
+        .filter(|literal| !literal.is_empty())
+        .collect()
+}
+
+/// `path` with its `.` and `..` parts resolved in its text alone, never through the file system;
+/// `None` when a `..` would climb above its start.
+fn resolved(path: &Path) -> Option<PathBuf> {
+    let mut parts: Vec<Component<'_>> = Vec::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => match parts.last() {
+                Some(Component::Normal(_)) => {
+                    parts.pop();
+                }
+                _ => return None,
+            },
+            other => parts.push(other),
+        }
+    }
+    Some(parts.iter().collect())
+}
+
+/// The files outside its own folder that a member of `workspace` compiles or embeds, by a literal
+/// path of `#[path]`, `include!`, `include_str!` or `include_bytes!` in its Rust files, each as an
+/// entry `<file> <member>`. A path is read from the folder of the file that writes it, as the
+/// compiler reads those of the macros and of a `#[path]` outside an inline module; a path read
+/// otherwise only touches one member more, never one less. The files of a member inside another
+/// are its own. Read in the code at each call: a borrowing added is seen at once.
+pub fn borrowed_by(workspace: &Workspace) -> Result<Vec<ReadBy>> {
+    let folders: HashSet<&Path> = workspace.members().iter().map(Member::directory).collect();
+    let mut borrowed: BTreeSet<(String, String)> = BTreeSet::new();
+    for member in workspace.members() {
+        let own = member.directory();
+        let Some(own_relative) = relative_folder(&workspace.root, member) else {
+            continue;
+        };
+        let files = crate::math_api::rust_files_except(own, &|_, folder| {
+            folder != own && folders.contains(folder)
+        })?;
+        for file in files {
+            let bytes = fs::read(&file).map_err(Error::io(action::READ, &file))?;
+            let text = String::from_utf8_lossy(&bytes);
+            let Some(beside) = file.parent() else {
+                continue;
+            };
+            for literal in borrowed_literals(&text) {
+                let Some(target) = resolved(&beside.join(literal)) else {
+                    continue;
+                };
+                let Ok(relative) = target.strip_prefix(&workspace.root) else {
+                    continue;
+                };
+                let relative: Vec<String> = relative
+                    .components()
+                    .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                    .collect();
+                let relative = relative.join(&PATH_SEPARATOR.to_string());
+                if !lies_under(&relative, &own_relative) {
+                    borrowed.insert((relative, member.name.clone()));
+                }
+            }
+        }
+    }
+    Ok(borrowed
+        .into_iter()
+        .map(|(path, member)| ReadBy { path, member })
+        .collect())
 }
 
 /// The members among `names` that have a target of one of the kinds `kinds`, in their order.
@@ -261,7 +407,14 @@ pub fn changed_files(root: &Path, base: &str) -> Result<Vec<String>> {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{Reach, ReadBy, features_of, lies_under, reach};
+    use std::path::Path;
+
+    use super::{
+        Reach, ReadBy, borrowed_by, borrowed_literals, changed_files, features_of, lies_under,
+        reach, read_through, resolved,
+    };
+    use crate::settings::{self, ChangedCratesSettings};
+    use crate::test_support::TemporaryDirectory;
     use crate::workspace::{DependencyKind, Member, PathDependency, Target, Workspace};
 
     /// A member named `name` in `crates/<name>`, under the root `/r`, building a library, with
@@ -407,5 +560,156 @@ mod tests {
             features_of(&permitted, &files(&["middle", "top"])),
             files(&["top/fast", "middle/x"])
         );
+    }
+
+    #[test]
+    fn a_pattern_matches_whole_paths_and_a_plain_path_what_lies_under_it() {
+        let toml = "**/settings/**/*.toml";
+        assert!(read_through(
+            "examples/p1-simulation/settings/project.toml",
+            toml
+        ));
+        assert!(read_through("settings/a/b.toml", toml));
+        assert!(read_through("a/settings/b.toml", toml));
+        assert!(!read_through("a/settings/b.json", toml));
+        assert!(!read_through("a/settings.toml", toml));
+        assert!(!read_through("a/my-settings/b.toml", toml));
+        assert!(read_through("docs/help/en/a.md", "docs/help"));
+        assert!(!read_through("docs/helper.md", "docs/help"));
+    }
+
+    #[test]
+    fn the_literal_paths_rust_reads_at_compile_time_are_found() {
+        let text = "#[path = \"../../other/src/a.rs\"]\nmod a;\n\
+                    const T: &str = include_str!(\"../data/t.txt\");\n\
+                    const B: &[u8] = std::include_bytes!(\"b.bin\");\n\
+                    include!(\"../../x/src/tables.rs\");\n\
+                    include!(concat!(env!(\"OUT_DIR\"), \"/made.rs\"));\n\
+                    let shown = \"include_str!(\\\"../in/a/text.rs\\\")\";\n";
+        let mut found = borrowed_literals(text);
+        found.sort_unstable();
+        assert_eq!(
+            found,
+            [
+                "../../other/src/a.rs",
+                "../../x/src/tables.rs",
+                "../data/t.txt",
+                "b.bin"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_path_resolves_in_its_text_and_never_climbs_above_its_start() {
+        assert_eq!(
+            resolved(Path::new("/r/crates/a/tests/../../b/src/./c.rs")),
+            Some(Path::new("/r/crates/b/src/c.rs").to_path_buf())
+        );
+        assert_eq!(resolved(Path::new("a/../../b")), None);
+    }
+
+    /// What the default settings reach in this repository, for the files `changed`: the crates, or
+    /// `None` when the check is the full one.
+    fn reached_here(changed: &[&str]) -> crate::error::Result<Option<Vec<String>>> {
+        let workspace = Workspace::load(Path::new(env!("CARGO_MANIFEST_DIR")))?;
+        let held = ChangedCratesSettings::default();
+        let mut read_by = settings::texts(&held.read_by)
+            .iter()
+            .map(|entry| ReadBy::parse(entry))
+            .collect::<crate::error::Result<Vec<ReadBy>>>()?;
+        read_by.extend(borrowed_by(&workspace)?);
+        let common = settings::texts(&held.common_paths);
+        Ok(
+            match reach(&workspace, &files(changed), &common, &read_by)? {
+                Reach::Everything { .. } => None,
+                Reach::Crates { reached, .. } => Some(reached),
+            },
+        )
+    }
+
+    /// Each file below is read by the tests or the code of a crate that neither holds it nor
+    /// depends on the crate that does: the check by change reaches that crate all the same.
+    #[test]
+    fn in_this_repository_a_file_read_from_outside_its_crate_reaches_its_reader()
+    -> crate::error::Result<()> {
+        for (file, reader) in [
+            // `#[path]` of the tests of the boundary of Metal, which depends on no crate of the GPU.
+            (
+                "crates/t3dd_gpu/src/conformance/no_adapter.rs",
+                "t3dd_metal_bridge",
+            ),
+            // `include!` of a crate of macros, on which the crate that owns the file depends.
+            (
+                "crates/t3dd_reflect/src/pattern_tables.rs",
+                "t3dd_reflect_macros",
+            ),
+            // The tests of the settings read every file of settings of the repository.
+            (
+                "examples/p1-simulation/settings/project.toml",
+                "t3dd_settings",
+            ),
+            // The tests of the tooling read the manifests and the code of every member, and the
+            // specs and rules that the manifests name.
+            ("examples/p2-fenetre/src/main.rs", "xtask"),
+            ("crates/t3dd_alloc/src/lib.rs", "xtask"),
+            ("docs/specs/a.md", "xtask"),
+            ("docs/regles/04-stack-imposee.md", "xtask"),
+        ] {
+            let reached = reached_here(&[file])?;
+            assert!(
+                reached
+                    .as_ref()
+                    .is_some_and(|reached| reached.iter().any(|name| name == reader)),
+                "`{file}` reaches {reached:?}, without `{reader}`"
+            );
+        }
+        // The workflow of the CI names the steps and the versions of the tools: the full check.
+        assert_eq!(reached_here(&[".github/workflows/ci.yml"])?, None);
+        Ok(())
+    }
+
+    /// A file renamed is its two names, a file removed or not yet added is named, from the base
+    /// to the working tree.
+    #[test]
+    fn the_change_holds_renamed_removed_and_untracked_files() -> crate::error::Result<()> {
+        let directory = TemporaryDirectory::create("changed-files");
+        let root = directory.path();
+        let git = |arguments: &[&str]| -> crate::error::Result<String> {
+            crate::process::capture(
+                bench_runner::test_support::isolated_git(root)
+                    .args([
+                        "-c",
+                        "user.name=t",
+                        "-c",
+                        "user.email=t@t",
+                        "-c",
+                        "commit.gpgsign=false",
+                    ])
+                    .args(arguments),
+            )
+        };
+        git(&["init", "--quiet"])?;
+        directory.write("crates/a/src/lib.rs", "a");
+        directory.write("crates/b/src/lib.rs", "b");
+        directory.write("crates/c/src/lib.rs", "c");
+        git(&["add", "--all"])?;
+        git(&["commit", "--quiet", "--message", "start"])?;
+        let base = git(&["rev-parse", "HEAD"])?.trim().to_owned();
+        git(&["mv", "crates/a/src/lib.rs", "crates/c/src/moved.rs"])?;
+        git(&["rm", "--quiet", "crates/b/src/lib.rs"])?;
+        directory.write("crates/c/src/lib.rs", "changed, not added");
+        directory.write("crates/e/src/lib.rs", "never added");
+        git(&["commit", "--quiet", "--message", "moved"])?;
+        assert_eq!(
+            changed_files(root, &base)?,
+            files(&[
+                "crates/a/src/lib.rs",
+                "crates/b/src/lib.rs",
+                "crates/c/src/lib.rs",
+                "crates/c/src/moved.rs",
+                "crates/e/src/lib.rs",
+            ])
+        );
+        Ok(())
     }
 }

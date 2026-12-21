@@ -102,7 +102,8 @@ pub mod commands {
 
     use super::{ChangedCratesArgs, ChangedCratesReport};
     use crate::changed_crates::{
-        Reach, ReadBy, base_commit, benches, changed_files, features_of, libraries, programs, reach,
+        Reach, ReadBy, base_commit, benches, borrowed_by, changed_files, features_of, libraries,
+        programs, reach,
     };
     use crate::commands::{command_error, start_root};
     use crate::error::Result as ToolResult;
@@ -121,9 +122,11 @@ pub mod commands {
     /// yet added included; the base is `base`, or the last commit `HEAD` shares with
     /// `dev.changed_crates.base_branch`. A file under a path of `dev.changed_crates.common_paths`
     /// reaches every crate (`everything`). Otherwise a file touches the crate whose folder holds
-    /// it, and the crate an entry of `dev.changed_crates.read_by` names for its path; the crates
-    /// reached are those touched and every crate that depends on one, tests included. Runs git
-    /// and `cargo metadata`; changes nothing. Fails with `dev.changed_crates.read_failed`.
+    /// it, the crate an entry of `dev.changed_crates.read_by` names for its path, and the crate
+    /// whose code names it by a literal path of `#[path]` or of `include!`, `include_str!` or
+    /// `include_bytes!`; the crates reached are those touched and every crate that depends on
+    /// one, tests included. Runs git and `cargo metadata`, and reads the Rust files of the
+    /// members; changes nothing. Fails with `dev.changed_crates.read_failed`.
     #[command(name = "dev.changed_crates.list", effect = control, phase = immediate,
               scope = global, idempotent, errors(READ_FAILED, PROJECT_FILE_INVALID),
               example(args = r#"{"base": "develop"}"#))]
@@ -152,13 +155,14 @@ pub mod commands {
         args: &ChangedCratesArgs,
         held: &ChangedCratesSettings,
     ) -> ToolResult<ChangedCratesReport> {
-        let read_by = settings::texts(&held.read_by)
+        let mut read_by = settings::texts(&held.read_by)
             .iter()
             .map(|entry| ReadBy::parse(entry))
             .collect::<ToolResult<Vec<ReadBy>>>()?;
         let base = base_commit(root, args.base.as_deref(), &held.base_branch)?;
         let files = changed_files(root, &base)?;
         let workspace = Workspace::load(root)?;
+        read_by.extend(borrowed_by(&workspace)?);
         let common = settings::texts(&held.common_paths);
         let mut report = ChangedCratesReport {
             base,
