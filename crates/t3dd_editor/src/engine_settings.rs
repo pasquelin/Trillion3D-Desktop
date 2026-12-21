@@ -2339,8 +2339,8 @@ impl EngineSettings {
         reread_once(&mut self.reread, key);
     }
 
-    /// Whether the call of the window `invocation` (the word of an event) wrote or returned the
-    /// line `key`: still in flight, or answered, the line then holding its version. Its answer
+    /// Whether the call of the window `invocation` (the word of an event) wrote, returned or kept
+    /// at a level the line `key`: still in flight, or answered, the line then holding its version. Its answer
     /// gives that line its state; every other line it moved is read again.
     fn wrote_line(&self, invocation: u64, key: SettingKey) -> bool {
         // The answered word first: one look, before a walk of the calls in flight.
@@ -2348,8 +2348,16 @@ impl EngineSettings {
             .get(key.index())
             .is_some_and(|line| line.answered_by == invocation)
             || self.asked.iter().any(|(id, asked)| {
-                matches!(asked, Asked::Write(line, _) | Asked::Settled(line) if *line == key)
-                    && invocation_word(*id) == invocation
+                let wrote = match asked {
+                    Asked::Write(line, _) | Asked::Settled(line) => *line == key,
+                    // A keeping at a level: every line it saves, whose answer reads them back.
+                    Asked::Saved(level) => self
+                        .saving
+                        .iter()
+                        .any(|(saving, keys)| saving == level && keys.contains(&key)),
+                    _ => false,
+                };
+                wrote && invocation_word(*id) == invocation
             })
     }
 
@@ -4791,6 +4799,16 @@ mod tests {
             Asked::Write(other, false),
         ));
         settings.origin_moved(&moved(&settings, other, call), true);
+        assert!(settings.reread.is_empty());
+        // A keeping of the window at a level still in flight: the lines it saves are left, its
+        // answer reads them back.
+        let kept = (3 << 32) | 6;
+        settings.saving.push((Level::Project, vec![key]));
+        settings.asked.push((
+            t3dd_settings::commands::invocation_of(kept),
+            Asked::Saved(Level::Project),
+        ));
+        settings.origin_moved(&moved(&settings, key, kept), true);
         assert!(settings.reread.is_empty());
         // Another writer: read again, whichever line.
         settings.origin_moved(&moved(&settings, key, OTHER_CALL), false);
