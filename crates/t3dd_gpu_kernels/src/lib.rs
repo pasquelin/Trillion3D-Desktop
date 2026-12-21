@@ -33,15 +33,9 @@ mod plan;
 mod record;
 #[cfg(test)]
 mod reference;
-#[cfg(all(
-    test,
-    any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "tvos",
-        target_os = "visionos"
-    )
-))]
+// The sealed tests run on the host of the tests alone, a Mac: the realization of Metal opens a
+// device there.
+#[cfg(all(test, target_os = "macos"))]
 mod sealed_tests;
 
 pub use error::KernelError;
