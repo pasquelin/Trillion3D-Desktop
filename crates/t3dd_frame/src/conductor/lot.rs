@@ -405,12 +405,12 @@ pub(crate) struct PortOrder {
 impl PortOrder {
     /// Node S6: what the conductor gave back dropped, the port asked reserved, with room for the
     /// list of the ports replaced. Off the steps; a test of three `Option`s when none is asked.
-    /// Whether it did what the lot was asked for: a port reserved, or a port replaced dropped.
+    /// Whether a port was reserved; a port replaced dropped is counted as the lot leaves.
     pub(crate) fn reserve(&mut self) -> bool {
         drop(self.dropped.take());
-        let released = self.released.take().is_some();
+        drop(self.released.take());
         let Some((capacity, wake)) = self.wanted.take() else {
-            return released;
+            return false;
         };
         self.fresh = Some(Arc::new(FrameCompletionPort::new(capacity, wake)));
         if self.retired_room.capacity() < self.retired_places {

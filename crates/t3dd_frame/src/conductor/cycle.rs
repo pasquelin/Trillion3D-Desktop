@@ -7383,15 +7383,18 @@ impl FrameConductor {
             load.image_rings.generation = self.history_generation;
         }
         // The port of end ordered for a new `frame.tracks.limit`: node S6 of the main track
-        // reserves it; and a port replaced and unregistered, which it drops.
+        // reserves it; and a port replaced and unregistered, which it drops: something done as
+        // the lot leaves, whatever its graph (`note_progress`).
         if let Some(load) = lot.service.main.as_deref_mut() {
             self.limit_reload
                 .ask_port(&mut load.port_order, &*self.waiter, self.retired.len());
-            Self::give_released_port(
+            if Self::give_released_port(
                 &mut self.retired,
                 &mut self.retired_released,
                 &mut load.port_order,
-            );
+            ) {
+                lot.service.progress = lot.service.progress.saturating_add(1);
+            }
         }
         // The lots of the other tracks of its group and the check, lent to node S0 (`hold`).
         if let Some(lent) = group_lent {

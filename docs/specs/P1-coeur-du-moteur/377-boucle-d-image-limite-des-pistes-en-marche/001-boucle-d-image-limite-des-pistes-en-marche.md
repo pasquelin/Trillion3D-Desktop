@@ -28,10 +28,12 @@ Rapport de l'implémenteur, avant la relecture complète et la conformité.
 | `a_limit_raised_then_lowered_runs_once_its_port_is_reserved` | limite relevée puis baissée ; la piste au-delà joue encore ; ajout refusé, puis permis après une hausse ; aucun lot perdu |
 | `a_reload_of_the_limit_allocates_nothing_on_the_conductor_thread` | aucune allocation sur le fil du conducteur pendant le rechargement, ni après |
 | `the_facade_is_told_the_limit_reloaded` | la façade reçoit la limite une fois |
+| `a_port_replaced_with_lots_in_flight_is_dropped_off_the_conductor_thread` | deux pistes jouent ; le port d'avant, remplacé avec un lot en vol, est libéré par le nœud S6 ; le fil du conducteur n'alloue et ne libère rien |
+| `a_reserve_of_a_slot_per_track_that_lives_is_taken_past_a_limit_lowered` | cinq pistes, limite 4 : un consommateur d'une place par piste vivante est inscrit |
 | `a_limit_lowered_keeps_the_tracks_past_it` (table) | la table garde les pistes au-delà d'une limite baissée |
 | `a_limit_raised_lets_as_many_births_wait_in_their_order`, `a_limit_lowered_keeps_the_births_waiting_and_the_places` (façade) | les naissances attendent selon la limite, dans leur ordre |
 
-Essais vus en échec : sans `set_limit`, le premier essai échoue (256 au lieu de 300) ; un port fait sur le fil du conducteur fait échouer l'essai d'allocation (2 allocations).
+Essais vus en échec : sans `set_limit`, le premier essai échoue (256 au lieu de 300) ; un port fait sur le fil du conducteur fait échouer l'essai d'allocation (2 allocations). Un port d'avant libéré sur le fil du conducteur fait échouer l'essai des deux pistes (2 libérations). Une réserve jugée contre la seule limite est refusée (`frame.consumers_full`).
 
 ### Contrôles
 

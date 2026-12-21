@@ -183,19 +183,22 @@ impl FrameConductor {
     /// A port replaced and unregistered, its lots all back, given to the lot of service of the
     /// main track `order` leaves in, whose node S6 drops it: one per lot, the next waiting for
     /// the next lot. No allocation, nor a port dropped, here; a test of a count when none waits.
-    /// `retired` the ports replaced, `released` those of them unregistered.
+    /// `retired` the ports replaced, `released` those of them unregistered. Whether one was
+    /// given: something the lot does, never counted idle.
     pub(super) fn give_released_port(
         retired: &mut Vec<RetiredPort>,
         released: &mut usize,
         order: &mut PortOrder,
-    ) {
+    ) -> bool {
         if *released == 0 || order.released.is_some() {
-            return;
+            return false;
         }
-        if let Some(at) = retired.iter().position(|port| port.released) {
-            order.released = Some(retired.swap_remove(at).port);
-            *released -= 1;
-        }
+        let Some(at) = retired.iter().position(|port| port.released) else {
+            return false;
+        };
+        order.released = Some(retired.swap_remove(at).port);
+        *released -= 1;
+        true
     }
 
     /// The ports replaced the conductor still holds, registered or waiting to be dropped. Read by
