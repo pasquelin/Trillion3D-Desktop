@@ -7,7 +7,8 @@
 //! fields of its control (`hold`, `hold_until`, `held_answers`, `aligned`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14
 //! point 137 (e), amendment 19 point 177), written once more, then the values asked of its clock
 //! and the systems that keep it awake (spec 343), written once more,
-//! then the step mode asked (spec 343, precision 21), written once more; the
+//! then the step mode asked (spec 343, precision 21), written once more, then the rows it
+//! published sheared (`004-point-de-service-et-publication.md`, A21.17), written once more; the
 //! form of the conductor gained the time of its last cycle (`cycle_ns`, amendment 14 point 137
 //! (d)), written once more, then the name of the phase master asked (point 135, amendment 69
 //! point 11), written once more; then the names of stages not kept, written once more; then the waits
@@ -22,7 +23,8 @@ use t3dd_command::test_support::written_as_kept;
 use super::{
     ActivityHolderEntry, ConductorCycle, ConductorEntry, ConductorEvents, ConductorHolds,
     ConductorTallies, CycleTally, MainServiceCounts, OutputEntry, OutputImages, OutputPlace,
-    SourceEntry, SourceTally, TrackAsked, TrackCounts, TrackEntry, TrackProgress, ViewRunEntry,
+    RequestImageResult, SourceEntry, SourceTally, TrackAsked, TrackCounts, TrackEntry,
+    TrackProgress, ViewRunEntry,
 };
 use crate::conductor::FrameLoad;
 
@@ -162,6 +164,7 @@ fn a_track_is_answered_as_before() -> Result<(), String> {
             step_lots_refused: 22,
             service_lots_refused: 23,
             dated_entries: 24,
+            sheared_rows: 33,
         },
         due: "at".to_owned(),
         due_at_ns: Some(25),
@@ -229,6 +232,19 @@ fn an_output_stage_is_answered_as_before() -> Result<(), String> {
     written_as_kept(
         &[&now, &OutputEntry::default()],
         include_str!("forms/frame.output_entry.json"),
+        &[],
+    )
+}
+
+/// What `frame.output.request_image` answers, kept as it was first written.
+#[test]
+fn a_request_of_an_image_is_answered_as_before() -> Result<(), String> {
+    let now = RequestImageResult {
+        outputs: vec![1, 2],
+    };
+    written_as_kept(
+        &[&now, &RequestImageResult::default()],
+        include_str!("forms/frame.output_request_image_result.json"),
         &[],
     )
 }
