@@ -153,6 +153,8 @@ impl TagCounters {
 
     /// Its name, once declared.
     fn name(&self) -> Option<&'static str> {
+        #[cfg(test)]
+        tests::NAMES_READ.with(|read| read.set(read.get() + 1));
         self.name.get().copied()
     }
 }
@@ -202,19 +204,20 @@ pub fn declare_account(name: &'static str) -> Result<MemoryAccount, AccountsFull
     Ok(account)
 }
 
-/// The tags numbered below `declared`, in declaration order.
-fn declared_up_to(declared: u32) -> impl Iterator<Item = MemoryAccount> {
-    (0..declared).filter_map(|raw| u16::try_from(raw).ok().map(MemoryAccount))
+/// Every declared tag, in declaration order.
+fn declared_accounts() -> impl Iterator<Item = MemoryAccount> {
+    (0..NEXT_TAG.load(Ordering::Acquire))
+        .filter_map(|raw| u16::try_from(raw).ok().map(MemoryAccount))
 }
 
 /// Every declared tag and what it counts, in declaration order.
 pub fn accounts() -> impl Iterator<Item = AccountStats> {
-    declared_up_to(NEXT_TAG.load(Ordering::Acquire)).map(MemoryAccount::stats)
+    declared_accounts().map(MemoryAccount::stats)
 }
 
 /// The sum of one counter over every declared tag.
 fn sum_over_tags(counter: fn(&TagCounters) -> &AtomicU64) -> u64 {
-    declared_up_to(NEXT_TAG.load(Ordering::Acquire))
+    declared_accounts()
         .filter_map(MemoryAccount::counters)
         .map(|counters| counter(counters).load(Ordering::Relaxed))
         .fold(0, u64::saturating_add)
@@ -272,7 +275,9 @@ impl std::error::Error for AccountsFull {}
 
 #[cfg(test)]
 mod tests {
-    use super::{AccountsFull, declare_account};
+    use std::cell::Cell;
+
+    use super::{AccountsFull, MemoryAccount, declare_account};
 
     #[test]
     fn a_name_is_declared_once_and_counts_its_blocks() -> Result<(), AccountsFull> {
@@ -443,5 +448,38 @@ mod tests {
         );
         account.block_given_back(64);
         Ok(())
+    }
+
+    std::thread_local! {
+        /// The names of tags read on this thread: what a declaration that walks the tags reads,
+        /// one per declared tag.
+        pub(super) static NAMES_READ: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// Tags declared before the declarations that are watched: a walk over them reads as many
+    /// names, a lookup in the index none.
+    const DECLARED_BEFORE: usize = 64;
+
+    /// The names of tags a declaration of `name` reads.
+    fn names_read_declaring(name: &'static str) -> (Result<MemoryAccount, AccountsFull>, u64) {
+        let before = NAMES_READ.get();
+        let declared = declare_account(name);
+        (declared, NAMES_READ.get() - before)
+    }
+
+    #[test]
+    fn a_declaration_reads_no_name_of_the_declared_tags() {
+        for tag in 0..DECLARED_BEFORE {
+            let name: &'static str = Box::leak(format!("test.index.{tag}").into_boxed_str());
+            assert!(declare_account(name).is_ok());
+        }
+        let (fresh, read) = names_read_declaring("test.index.fresh");
+        assert!(fresh.is_ok(), "{fresh:?}");
+        assert_eq!(read, 0, "a new name is looked up by walking the tags");
+        let (again, read) = names_read_declaring("test.index.0");
+        assert_eq!(read, 0, "a declared name is looked up by walking the tags");
+        let (same, _) = names_read_declaring("test.index.fresh");
+        assert_eq!(same, fresh);
+        assert!(again.is_ok_and(|again| again.stats().name == "test.index.0"));
     }
 }
