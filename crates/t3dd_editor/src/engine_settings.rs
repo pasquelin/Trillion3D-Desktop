@@ -2321,10 +2321,10 @@ impl EngineSettings {
     /// The origin of the line of `event` moved alone (`setting.origin.changed`), by another writer
     /// (`own` false) or as a side effect of a call of the window on another line (a selector of
     /// profile written): its value stayed, the level that gives it and the mark « modified » are
-    /// read again ([`Self::read_events`]), its provenance kept for the former origin forgotten. The version
-    /// the line holds stays: no value of another writer came, what the window keeps at the end of
-    /// a gesture is not another's. The line a call of the window wrote is left to its answer,
-    /// which holds its state ([`Self::wrote_line`]).
+    /// read again ([`Self::read_events`]), its provenance kept for the former origin forgotten.
+    /// The version the line holds stays: no value of another writer came, what the window keeps
+    /// at the end of a gesture is not another's. The line a call of the window wrote is left to
+    /// its answer, which holds its state ([`Self::wrote_line`]).
     fn origin_moved(&mut self, event: &SettingChangedEvent, own: bool) {
         let key = event.key;
         if own && self.wrote_line(event.invocation, key) {
@@ -2343,15 +2343,14 @@ impl EngineSettings {
     /// line `key`: still in flight, or answered, the line then holding its version. Its answer
     /// gives that line its state; every other line it moved is read again.
     fn wrote_line(&self, invocation: u64, key: SettingKey) -> bool {
-        let in_flight = self.asked.iter().any(|(id, asked)| {
-            invocation_word(*id) == invocation
-                && matches!(asked, Asked::Write(line, _) | Asked::Settled(line) if *line == key)
-        });
-        in_flight
-            || self
-                .lines
-                .get(key.index())
-                .is_some_and(|line| line.answered_by == invocation)
+        // The answered word first: one look, before a walk of the calls in flight.
+        self.lines
+            .get(key.index())
+            .is_some_and(|line| line.answered_by == invocation)
+            || self.asked.iter().any(|(id, asked)| {
+                matches!(asked, Asked::Write(line, _) | Asked::Settled(line) if *line == key)
+                    && invocation_word(*id) == invocation
+            })
     }
 
     /// Reads the lines `keys` again, by one `setting.get`; nothing for none.
