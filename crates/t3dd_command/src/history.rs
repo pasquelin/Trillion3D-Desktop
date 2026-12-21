@@ -1706,7 +1706,8 @@ fn run_slices(
 
 /// The failure of a step that still goes on after `most` slices (`history.max_slices`): an undo
 /// or a redo, or an edit run to its end as a step of a batch. Its text says what the failure
-/// leaves at `place`; this is the one place that writes it.
+/// leaves at `place`; this is the one place that writes it, but for a rollback stopped after it
+/// undid a step, whose advice is that of `ROLLBACK_STOPPED` (`HistoryFailed::said`).
 pub(crate) fn never_ends(most: u32, place: StepPlace) -> CommandError {
     let message = match place {
         StepPlace::Alone => t3dd_base::message!(
