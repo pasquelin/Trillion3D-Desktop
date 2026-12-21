@@ -133,7 +133,8 @@ de la règle du réglage (`PublishedCopies::by_rule`, `sets_with_origin`).
   pour une valeur posée dans une source et pour le défaut. Elle ne suffit pas pour un profil (la
   source est celle de son sélecteur), une plateforme (son nom manque) ni une valeur imposée par un
   monde (elle compte pour la séance). Le client lit alors la position par `setting.get`. La marque
-  prend le bit haut, libre, de l'octet de la source : aucun autre nombre ne bouge. Essai
+  prend le bit haut, libre, de l'octet de la source : aucun autre nombre ne bouge. L'agent qui
+  conduit a accepté cet ajout au sujet public le 2026-12-21 (issue #91). Essai
   `an_event_says_when_its_source_is_not_the_whole_position`.
 - **Choix fait en l'absence du mainteneur** (issue #22) : le sujet public `setting.origin.changed`.
   Raison : `setting.changed` garde sa promesse, il ne part pas pour une origine seule ; un sujet à
