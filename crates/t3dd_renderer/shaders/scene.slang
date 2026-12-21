@@ -88,6 +88,36 @@ struct MeshRecord
     uint reserved2;
 };
 
+// The head of the table of the scene: 32 bytes, followed by one word per block, the place of its
+// buffer in the table of the resources. A block holds the arrays of `block_slots` slots, one after
+// the other: the records, the positions (6 words, the high part then the low one), the rotations and
+// scales (7 words), the ranks in the culling (one word).
+struct SceneTable
+{
+    uint block_slots;
+    uint block_count;
+    uint entities_buffer;     // one word per entity: its place, 0xFFFFFFFF for none
+    uint entity_count;
+    uint waiting_buffer;      // one TransformRecord per waiting place
+    uint waiting_count;
+    uint meshes_buffer;       // one MeshRecord per mesh
+    uint mesh_count;
+};
+
+// The plain light, an image block: 64 bytes, read at its address by shade_plain. The colours are
+// linear irradiances.
+struct PlainLight
+{
+    float3 sun_direction;     // towards the sun, unit
+    float exposure;           // the factor of the exposure, two to its power in EV
+    float3 sun_color;
+    uint reserved0;
+    float3 sky_color;
+    uint reserved1;
+    float3 ground_color;
+    uint reserved2;
+};
+
 // The camera of a view, an image block: 64 bytes, read at its address by view_setup alone.
 struct CameraBlock
 {

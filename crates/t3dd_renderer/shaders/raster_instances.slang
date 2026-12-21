@@ -1,0 +1,68 @@
+// The visibility buffer, by one indirect draw: an instance per visible meshlet, a vertex per corner
+// of its triangles, read by the vertex shader (docs/specs/P3-rendu-3d-editeur-et-personnages/
+// 014-rendu-de-la-scene/005-groupes-de-tramage-et-dessins-indirects.md §3.13, §3.14). A triangle past
+// the count of its meshlet gets a position no pixel is in. The target is empty where the depth is
+// zero.
+
+struct PushBlock
+{
+    uint scene;
+    uint view;
+    uint instances;
+    uint list;
+};
+
+#include "bindings.slang"
+#include "placement.slang"
+#include "view.slang"
+#include "mesh.slang"
+
+struct RasterVertex
+{
+    float4 position : SV_Position;
+    nointerpolation uint payload : PAYLOAD;
+};
+
+[shader("vertex")]
+RasterVertex raster_vertex(uint vertex : SV_VertexID, uint rank : SV_InstanceID)
+{
+    uint* list = buffer_of(push.list);
+    SeenInstance seen = read_seen(buffer_of(push.instances), list[rank * VISIBLE_MESHLET_WORDS]);
+    Mesh mesh = mesh_at(scene_at(push.scene), seen.mesh);
+    Meshlet meshlet = meshlet_at(mesh, list[rank * VISIBLE_MESHLET_WORDS + 1]);
+    uint triangle = vertex / CORNERS;
+    uint corner = vertex % CORNERS;
+
+    RasterVertex result;
+    result.payload = (rank << TRIANGLE_BITS) | triangle;
+    if (triangle >= meshlet.triangle_count())
+    {
+        // Behind every plane: the triangle has no area.
+        result.position = float4(0, 0, 0, 0);
+        return result;
+    }
+    // A mirrored instance turns its triangles over: their front stays outside.
+    if (seen.is_mirrored() && corner != 0)
+    {
+        corner = CORNERS - corner;
+    }
+    float3 relative = seen.place(corner_position(mesh, meshlet, triangle, corner));
+    uint* view = buffer_of(push.view);
+    float4 in_view = float4(
+        dot(float3_at(view, VIEW_ROWS), relative),
+        dot(float3_at(view, VIEW_ROWS + 4), relative),
+        dot(float3_at(view, VIEW_ROWS + 8), relative),
+        1);
+    result.position = float4(
+        dot(float4_at(view, VIEW_CLIP), in_view),
+        dot(float4_at(view, VIEW_CLIP + 4), in_view),
+        dot(float4_at(view, VIEW_CLIP + 8), in_view),
+        dot(float4_at(view, VIEW_CLIP + 12), in_view));
+    return result;
+}
+
+[shader("fragment")]
+uint raster_fragment(RasterVertex input) : SV_Target0
+{
+    return input.payload;
+}

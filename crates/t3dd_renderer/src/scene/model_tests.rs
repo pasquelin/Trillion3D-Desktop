@@ -298,25 +298,20 @@ fn complete_channel_publication_drops_absent_instances() {
 #[test]
 fn burst_beyond_headroom_loses_nothing() {
     let mut scene = scene();
-    let burst: Vec<DrawDelta> = (0..BLOCK * 3).map(add).collect();
-    // The table of the entities follows the slots: give it the indices of the burst first.
+    // One entity of a high index: the table of the entities grows past the slots.
     scene.begin_image(1);
-    assert!(step(&mut scene, 1, &[], &burst, &[]));
-    let served = scene.serve(1, &mut { GRANT });
-    assert!(served.republish);
-    let again: Vec<DrawDelta> = (0..BLOCK * 3).map(add).collect();
+    assert!(step(&mut scene, 1, &[], &[add(BLOCK * 3 - 1)], &[]));
+    assert!(scene.serve(1, &mut { GRANT }).republish);
+    assert_eq!(scene.capacity(), BLOCK * 2);
+    let burst: Vec<DrawDelta> = (0..BLOCK * 3).map(add).collect();
     scene.begin_image(2);
-    assert!(step(&mut scene, 2, &[DrawDelta::header(true)], &again, &[]));
-    assert_eq!(scene.instances() + scene.waiting(), BLOCK * 3);
+    assert!(step(&mut scene, 2, &[], &burst, &[]));
+    assert_eq!((scene.instances(), scene.waiting()), (BLOCK * 2, BLOCK));
     scene.sent();
-    scene.serve(2, &mut { GRANT });
-    // Fill what is left, then pass it.
-    let room = scene.capacity();
-    let more: Vec<DrawDelta> = (BLOCK * 3..room).chain(0..1).map(add).collect();
-    scene.begin_image(3);
-    assert!(step(&mut scene, 3, &[], &more, &[]));
-    assert_eq!(scene.instances() + scene.waiting(), room);
-    assert_eq!(scene.waiting(), 0);
+    let served = scene.serve(2, &mut { GRANT });
+    assert_eq!(served.placed, BLOCK);
+    assert!(!served.republish);
+    assert_eq!((scene.instances(), scene.waiting()), (BLOCK * 3, 0));
 }
 
 /// Two instances that wait get their slots at the point of service, each with the placement its
@@ -424,7 +419,7 @@ fn image_allocates_nothing_once_warm() {
     let made = t3dd_base::test_support::allocations_of!(|| {
         scene.begin_image(4);
         assert!(step(&mut scene, 4, &gone, &born, &moved));
-        assert_eq!(scene.records_to_send().map(|(slot, _)| slot).count(), 64);
+        assert_eq!(scene.records_to_send().len(), 64);
         scene.sent();
     });
     assert_eq!(made, 0);
