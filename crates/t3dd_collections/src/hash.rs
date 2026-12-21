@@ -61,9 +61,18 @@ const GROUP_BYTES: usize = group_bytes(TableTarget {
     miri: cfg!(miri),
 });
 
-/// The web target is held at compile time: a change of the rule that moves its group fails here.
+/// Fixed (format): the web target is held at compile time, on the group of a word of 8 bytes; a
+/// change of the rule that moves its group fails here.
 #[cfg(target_arch = "wasm32")]
-const _: () = assert!(GROUP_BYTES == 8);
+const _: () = assert!(GROUP_BYTES == WORD_GROUP_BYTES);
+
+/// Fixed (format): the group of the table of the collections with SSE2 on x86, in bytes.
+const SSE2_GROUP_BYTES: usize = 16;
+/// Fixed (format): the group of the table of the collections that holds one word of 8 bytes,
+/// in bytes.
+const WORD_GROUP_BYTES: usize = 8;
+/// Fixed (format): the group of the table of the collections on a 32-bit word, in bytes.
+const NARROW_GROUP_BYTES: usize = 4;
 
 /// The architectures on which the table of the collections chooses its group otherwise.
 #[derive(Clone, Copy)]
@@ -95,16 +104,16 @@ struct TableTarget {
 const fn group_bytes(target: TableTarget) -> usize {
     let x86 = matches!(target.arch, TableArch::X86 | TableArch::X86_64);
     if !target.miri && x86 && target.sse2 {
-        16
+        SSE2_GROUP_BYTES
     } else if target.word_64
         || matches!(
             target.arch,
             TableArch::Aarch64 | TableArch::X86_64 | TableArch::Wasm32
         )
     {
-        8
+        WORD_GROUP_BYTES
     } else {
-        4
+        NARROW_GROUP_BYTES
     }
 }
 
