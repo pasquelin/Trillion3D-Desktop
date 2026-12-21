@@ -14,6 +14,7 @@ use crate::compile::{
     CompileInput, CompiledRenderGraph, CutsMode, Footprint, FootprintSource, OrderMode,
     ResourceShape, compile,
 };
+use crate::current::{FirstEntry, TextureCell};
 use crate::declare::{
     ContributionId, DeclaredResource, DeclaredTexture, DeclaredTextureDesc, ImportedTexture,
     PassSet, PassSetBuilder, ReadStage, Use,
@@ -1568,4 +1569,44 @@ fn aliased_ranges_are_found_by_one_sweep() {
     assert_eq!(aliased(slots.iter().copied(), ArenaScope::Image), pairs);
     let placed: Vec<bool> = slots.iter().map(Option::is_some).collect();
     assert_eq!(aliased(slots.iter().copied(), ArenaScope::Device), placed);
+}
+
+/// A current import read by a shader, or used as a depth target, refuses the compilation, the
+/// pass and the import named: its cell holds no view. A copy and a colour target pass, and the
+/// strict replay finds nothing. Fault seen failing: the check taken out, the shader given the
+/// neutral texture without a word.
+#[test]
+fn a_shader_read_of_a_current_texture_is_refused() -> Result<(), RenderGraphError> {
+    let compile_with = |uses: &dyn Fn(&mut PassSetBuilder, DeclaredTexture, DeclaredTexture)| {
+        let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+        let shown = builder.import_texture(
+            name_key("shown"),
+            ImportedTexture::Current(TextureCell::new(FirstEntry::AsDeclared)),
+            Use::CopySource,
+            Use::CopySource,
+        );
+        let out = output(&mut builder);
+        uses(&mut builder, shown, out);
+        compiled(builder.finish()?, &input(ApiFamily::Vulkan))
+    };
+    let refusal = |pass: &str| {
+        Some(RenderGraphError::CurrentImportUse {
+            pass: name_key(pass),
+            resource: name_key("shown"),
+        })
+    };
+    let sampled = compile_with(&|builder, shown, out| blit_pass(builder, "read", shown, out));
+    assert_eq!(sampled.err(), refusal("read"));
+    let depth = compile_with(&|builder, shown, _| {
+        let mut pass = builder.pass(name_key("depth"));
+        pass.depth(shown, LoadAction::Clear([1.0; 4]), StoreAction::Store, true);
+        pass.record(Box::new(Nothing));
+    });
+    assert_eq!(depth.err(), refusal("depth"));
+    let form = compile_with(&|builder, shown, out| {
+        clear(builder, "paint", shown);
+        copy(builder, "send", shown, out);
+    })?;
+    assert_eq!(replay(&form), []);
+    Ok(())
 }

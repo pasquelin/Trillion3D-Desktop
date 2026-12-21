@@ -164,6 +164,7 @@ impl ModuleDefinition for RenderGraphModule {
                 import_lost: context.emitter(crate::commands::IMPORT_LOST.name)?,
                 unused: context.emitter(crate::commands::DECLARED_UNUSED.name)?,
                 switched: context.emitter(crate::commands::PASS_STATE_CHANGED.name)?,
+                rejected: context.emitter(crate::commands::FORM_REJECTED.name)?,
             },
         }))
     }
@@ -225,6 +226,7 @@ struct Emitters {
     import_lost: TopicEmitter,
     unused: TopicEmitter,
     switched: TopicEmitter,
+    rejected: TopicEmitter,
 }
 
 impl Running {
@@ -239,6 +241,7 @@ impl Running {
             Said::ImportLost { .. } => &emitters.import_lost,
             Said::Unused { .. } => &emitters.unused,
             Said::Switched { .. } => &emitters.switched,
+            Said::Rejected { .. } => &emitters.rejected,
         };
         let _ = emitter.emit(event_words(said));
     }
@@ -276,6 +279,11 @@ fn event_words(said: Said) -> EventPayload {
             position,
             off,
         } => (output, u64::from(position), u64::from(off)),
+        Said::Rejected {
+            output,
+            lost,
+            form_before,
+        } => (output, u64::from(lost), u64::from(form_before)),
     };
     let (slot, generation) = RenderGraphs::words(output);
     [slot, generation, first, second, 0, 0]
@@ -399,5 +407,19 @@ mod tests {
         };
         let (slot, generation) = crate::graphs::RenderGraphs::words(output);
         assert_eq!(event_words(said), [slot, generation, 2, 3, 0, 0]);
+    }
+
+    /// `render_graph.form_rejected` says the output, the images lost, then whether a form before
+    /// draws again. Fault seen failing: the last word left zero.
+    #[test]
+    fn form_rejected_says_the_images_then_the_form_before() {
+        let output = crate::graphs_tests::Opened::new(1).id;
+        let said = Said::Rejected {
+            output,
+            lost: 2,
+            form_before: true,
+        };
+        let (slot, generation) = crate::graphs::RenderGraphs::words(output);
+        assert_eq!(event_words(said), [slot, generation, 2, 1, 0, 0]);
     }
 }

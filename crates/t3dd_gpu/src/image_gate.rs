@@ -328,6 +328,12 @@ impl ImageAccess {
         self.gate.device().0
     }
 
+    /// Whether `other` is an access through this same gate: of the same opening of a device. A
+    /// device opened again under the number of one that ended has another gate.
+    pub fn same_gate(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.gate, &other.gate)
+    }
+
     /// Whether `other` names the device of this gate.
     pub fn same_device(&self, other: &Weak<GpuDevice>) -> bool {
         self.gate
@@ -424,6 +430,14 @@ impl GpuDevice {
         self.watch.withhold(on);
     }
 
+    /// Gives this device the number `number`, as the module gives it one: the hook of a test that
+    /// plays a device opened again under the number of one that ended (under the option of the
+    /// tests only, absent otherwise).
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn number_for_tests(&self, number: u32) {
+        self.gate.note_group(number);
+    }
+
     /// Starts the watcher of a device opened outside the module (a bench, a tool, the aid of
     /// the tests) on a dedicated thread of `scheduler`, then readies its gate; its images take a
     /// group of their own, which no device of a module shares. Its owner runs its
@@ -488,6 +502,85 @@ t3dd_base::define_choice_table!(pub(crate) ImageTapesOutcome {
     NoList
 } read byte);
 
+/// The last `ImageTapesOutcome` of an output, shared by the cases made with it
+/// (`ImageTapesSlot::reporting`): an output that changes of graph changes of case, and whoever
+/// reads the end of its images keeps one report for all of them. One image of an output runs at
+/// a time: its nodes are the only writers.
+#[derive(Clone)]
+pub struct ImageTapesReport {
+    words: Arc<ReportWords>,
+}
+
+/// The words of a report, shared by its clones.
+struct ReportWords {
+    /// The outcome, by its value.
+    outcome: AtomicU8,
+    /// Whether the image taken back last ran whole (`ImageTapesReport::ran_whole`).
+    whole: AtomicBool,
+}
+
+impl Default for ImageTapesReport {
+    fn default() -> Self {
+        Self {
+            words: Arc::new(ReportWords {
+                outcome: AtomicU8::new(ImageTapesOutcome::NoImageYet.byte()),
+                whole: AtomicBool::new(true),
+            }),
+        }
+    }
+}
+
+impl core::fmt::Debug for ImageTapesReport {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_tuple("ImageTapesReport")
+            .field(&self.last())
+            .finish()
+    }
+}
+
+impl ImageTapesReport {
+    /// Forgets the outcome of the image before, at the start of an image: an image that ends
+    /// before its lend never reads as the one before it did. One atomic store.
+    pub fn begin_image(&self) {
+        self.say(ImageTapesOutcome::NoImageYet);
+    }
+
+    /// What the last image said of its tapes. One atomic load.
+    pub fn last(&self) -> ImageTapesOutcome {
+        ImageTapesOutcome::from_byte(self.words.outcome.load(Ordering::Relaxed))
+            .unwrap_or(ImageTapesOutcome::NoImageYet)
+    }
+
+    /// Whether the last image, once taken back (`TakenBack`), was given whole to the card: `false`
+    /// when the card refused it, or skipped a command of it whose object was destroyed between
+    /// its recording and its encoding. Such an image went to its end, but what it draws is not
+    /// what its passes recorded. One atomic load.
+    pub fn ran_whole(&self) -> bool {
+        self.words.whole.load(Ordering::Relaxed)
+    }
+
+    /// Writes the outcome of the image.
+    fn say(&self, outcome: ImageTapesOutcome) {
+        // Relaxed: read after the image returned, which the end of the run orders.
+        self.words.outcome.store(outcome.byte(), Ordering::Relaxed);
+    }
+
+    /// Says the list taken back, its image given `whole` to the card or not.
+    fn say_taken_back(&self, whole: bool) {
+        // Relaxed: as `say`.
+        self.words.whole.store(whole, Ordering::Relaxed);
+        self.say(ImageTapesOutcome::TakenBack);
+    }
+
+    /// Says the list taken back, its image given `whole` to the card or not, as the last node of
+    /// an image does: for the tests of another crate that play the nodes of an image without those
+    /// of the card (under the option of the tests only, absent otherwise).
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn taken_back_for_tests(&self, whole: bool) {
+        self.say_taken_back(whole);
+    }
+}
+
 /// The case of the tapes of one output, shared by its nodes and named by its list.
 pub(crate) struct SlotShared {
     /// The list of the tapes of the image, between two nodes: one place.
@@ -497,8 +590,8 @@ pub(crate) struct SlotShared {
     /// Per place of the list, the rank of the kept tape `push_kept` placed there, plus one; 0
     /// for none.
     ranks: Box<[AtomicU32]>,
-    /// The last `ImageTapesOutcome`, by its value.
-    outcome: AtomicU8,
+    /// The last outcome, shared with the other cases of its output.
+    report: ImageTapesReport,
     /// The gate of its device, whose counts it raises.
     access: ImageAccess,
 }
@@ -506,8 +599,7 @@ pub(crate) struct SlotShared {
 impl SlotShared {
     /// Writes the outcome of the image.
     fn say(&self, outcome: ImageTapesOutcome) {
-        // Relaxed: read after the image returned, which the end of the run orders.
-        self.outcome.store(outcome.byte(), Ordering::Relaxed);
+        self.report.say(outcome);
     }
 
     /// Empties `tapes`, a list of this case: each recorded tape dropped, each kept tape given
@@ -622,6 +714,20 @@ impl ImageTapesSlot {
     ///
     /// `gpu.device_unwatched` when the gate is closed: the device ends.
     pub fn new(access: &ImageAccess, kept_places: u32) -> Result<Self, GpuError> {
+        Self::reporting(access, kept_places, &ImageTapesReport::default())
+    }
+
+    /// The case of `new`, which says the outcome of each image into `report`: one report for the
+    /// cases of every graph of one output.
+    ///
+    /// # Errors
+    ///
+    /// As `new`.
+    pub fn reporting(
+        access: &ImageAccess,
+        kept_places: u32,
+        report: &ImageTapesReport,
+    ) -> Result<Self, GpuError> {
         let device = access.enter().ok_or(GpuError::DeviceUnwatched {
             why: "its gate is closed, the device ending",
         })?;
@@ -633,7 +739,7 @@ impl ImageTapesSlot {
                 .map(|_| BoundedQueue::new(NonZeroUsize::MIN))
                 .collect(),
             ranks,
-            outcome: AtomicU8::new(ImageTapesOutcome::NoImageYet.byte()),
+            report: report.clone(),
             access: access.clone(),
         });
         tapes.set_home(TapesHome(Arc::downgrade(&shared)));
@@ -708,8 +814,7 @@ impl ImageTapesSlot {
 
     /// What the last image of the output said of its tapes.
     pub fn last_outcome(&self) -> ImageTapesOutcome {
-        let value = self.shared.outcome.load(Ordering::Relaxed);
-        ImageTapesOutcome::from_byte(value).unwrap_or(ImageTapesOutcome::NoImageYet)
+        self.shared.report.last()
     }
 }
 
@@ -840,7 +945,7 @@ impl ExclusiveTask for TakeBackTapesTask {
             return Ok(ExclusiveOutcome::EndRun);
         };
         case.give_back(tapes);
-        case.say(ImageTapesOutcome::TakenBack);
+        case.report.say_taken_back(device.image.ran_whole());
         Ok(ExclusiveOutcome::Continue)
     }
 }

@@ -1000,6 +1000,7 @@ setting render_graph.skip_unchanged
 setting render_graph.stats.history_images
 setting render_graph.stats.history_ms
 setting render_graph.timing.per_pass
+setting render_graph.trial.lost_images
 setting render_graph.unused.window_ms
 setting scene.composition.decoded_keep_ratio
 setting scene.composition.max_depth

@@ -14,6 +14,7 @@ use t3dd_gpu::{
     SubresourceRange, TextureFormat, TextureId, TextureUsage,
 };
 
+use crate::current::TextureCell;
 use crate::error::RenderGraphError;
 use crate::record::PassRecord;
 use crate::version::VersionCell;
@@ -418,6 +419,12 @@ impl UseKind {
         matches!(self, Self::Color { .. } | Self::Depth { .. })
     }
 
+    /// Whether a current import takes the use: a copy or a colour target, which name the texture
+    /// alone; any other asks a view, which its cell does not hold.
+    pub(crate) const fn takes_current(self) -> bool {
+        matches!(self, Self::CopyFrom | Self::CopyTo | Self::Color { .. })
+    }
+
     /// Whether the use is a copy.
     pub(crate) const fn is_copy(self) -> bool {
         matches!(self, Self::CopyFrom | Self::CopyTo)
@@ -540,6 +547,11 @@ pub enum ImportedTexture {
     },
     /// One texture per case of image in flight: its content changes at each image.
     Varying(Vec<TextureId>),
+    /// The texture its owner published last in the cell, read once at each image: changing it
+    /// compiles nothing (R5.1). Copied, or drawn into as a colour target; a use by a shader is
+    /// refused at the compilation (`render_graph.current_import_use`). An empty cell skips the
+    /// passes that touch it.
+    Current(TextureCell),
 }
 
 /// A buffer that enters the graph from outside.
@@ -583,6 +595,14 @@ impl ResourceOrigin {
                 | Self::HistoryPrevious(..)
                 | Self::HistoryCurrent(..)
         )
+    }
+
+    /// The cell of a current import; `None` for any other resource.
+    pub(crate) const fn current(&self) -> Option<&TextureCell> {
+        match self {
+            Self::ImportedTexture(ImportedTexture::Current(cell)) => Some(cell),
+            _ => None,
+        }
     }
 
     /// Whether it enters the graph with a content made before the image: an import, or the
