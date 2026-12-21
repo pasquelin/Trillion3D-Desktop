@@ -150,8 +150,8 @@ impl FrameConductor {
         let id = match scheduler.register_port(Arc::clone(&fresh) as Arc<dyn CompletionPort>) {
             Ok(id) => id,
             Err(refused) => {
-                // The limit before stays in force, the value waiting: a write of another value
-                // orders a port again (the same value written again leaves the wait as it is).
+                // The limit before stays in force, the value waiting: a write of the setting,
+                // the same value or another, says its wait again and orders a port again.
                 t3dd_journal::journal!(
                     warn,
                     crate::CHANNEL,

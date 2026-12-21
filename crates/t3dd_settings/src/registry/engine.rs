@@ -122,6 +122,24 @@ fn follows_rule(position: Position) -> bool {
     }
 }
 
+/// Whether the value resolved at `at` is the one of an entry posed at `written`: the same source,
+/// aimed at the same place.
+fn wins_at(at: Position, written: Position) -> bool {
+    match (at, written) {
+        (
+            Position::Direct {
+                source, addressed, ..
+            },
+            Position::Direct {
+                source: wanted,
+                addressed: aimed,
+                ..
+            },
+        ) => source == wanted && addressed == aimed,
+        _ => false,
+    }
+}
+
 /// Whether the value listed at `listed` belongs to the context `gone`.
 fn of_gone(listed: &Option<(SettingKey, Ctx)>, gone: Ctx) -> bool {
     matches!(listed, Some((_, ctx)) if *ctx == gone)
@@ -2641,9 +2659,54 @@ impl SettingsRegistry {
             "a key resolved more than once by one drain"
         );
         let changed = before != Some(after.changes);
+        if !changed {
+            self.say_waits_again(key, ctx, written, invocation);
+        }
         let mut outcome = self.outcome((key, ctx, set), written, changed, after, source);
         outcome.refused = refused;
         Ok(outcome)
+    }
+
+    /// A write that leaves the value of `key` as it was, its entry posed at `written` in `ctx`:
+    /// each value of `key` that still waits for the reload of its target and comes from that
+    /// entry — in `ctx`, or, for a common entry, in each context that follows it — is said
+    /// again (`WaitStep::Changes`), so that what reloads its target tries once more, a reload it
+    /// refused first of all. What reads the waits keeps a reload under way for the same value.
+    /// A value in force waits for nothing: the write asks nothing. A walk of the waits, none at
+    /// rest; nothing allocated beyond the room of the waits of the pass.
+    pub(crate) fn say_waits_again(
+        &mut self,
+        key: SettingKey,
+        ctx: Ctx,
+        written: Position,
+        invocation: u64,
+    ) {
+        for at in 0..self.pending.len() {
+            let Some(&Pending {
+                key: held,
+                ctx: of,
+                target,
+                ..
+            }) = self.pending.get(at)
+            else {
+                break;
+            };
+            let from_entry = held == key
+                && (of == ctx || ctx == Ctx::Common)
+                && self
+                    .resolved_at(key, of)
+                    .is_some_and(|resolved| wins_at(resolved.position, written));
+            if from_entry {
+                let place = self.target_of(of);
+                self.pass.waits.push(Wait {
+                    key,
+                    place,
+                    step: WaitStep::Changes,
+                    target,
+                    invocation,
+                });
+            }
+        }
     }
 
     /// The setting `key` of the file of the player of `ctx` (the common one: the file of the
@@ -2693,19 +2756,7 @@ impl SettingsRegistry {
         source: Source,
     ) -> WriteOutcome {
         let decl = self.info(key).map(|info| info.decl);
-        let wins = match (after.position, written) {
-            (
-                Position::Direct {
-                    source, addressed, ..
-                },
-                Position::Direct {
-                    source: wanted,
-                    addressed: aimed,
-                    ..
-                },
-            ) => source == wanted && addressed == aimed,
-            _ => false,
-        };
+        let wins = wins_at(after.position, written);
         let pending = self
             .pending
             .iter()

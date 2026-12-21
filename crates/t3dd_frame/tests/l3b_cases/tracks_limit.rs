@@ -17,6 +17,7 @@ use t3dd_base::test_support::{
     Lift, TEST_MODULE, TEST_WAIT_LIMIT, allocations_and_frees_of, name_key, until_within,
 };
 use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
+use t3dd_command::InvocationId;
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{
     ConductorDrive, ConsumerState, FrameSettings, NoServices, ServiceBundle, ServiceDemand,
@@ -31,7 +32,8 @@ use t3dd_frame::settings::FrameTracksSettings;
 use t3dd_frame::step::{StepSystem, StepTemplate};
 use t3dd_frame::track::codes;
 use t3dd_settings::commands::SettingsService;
-use t3dd_settings::{Address, SettingValue};
+use t3dd_settings::test_support::setting_key;
+use t3dd_settings::{Address, SettingValue, Source};
 use t3dd_tasks::ExclusiveOutcome;
 
 use super::clock::running_at;
@@ -233,9 +235,10 @@ fn a_port_too_small_for_a_track_born_since_its_order_is_ordered_again() {
 }
 
 /// A port of end the scheduler refuses leaves the limit before in force: the journal says it,
-/// and the value waits, never in force. The same value written again changes nothing; a write of
-/// another value orders a port again. Faults caught: a limit taken without its port; a refusal
-/// that no later write can try again.
+/// and the value waits, never in force. The file of the project read again the same asks nothing;
+/// the same value written again (`setting.project.set`, its wait said again) orders a port again,
+/// refused and said again. Faults caught: a limit taken without its port; a refusal that the same
+/// value written again cannot try again.
 #[test]
 fn a_port_refused_by_the_scheduler_leaves_the_limit_before() {
     within(|| {
@@ -280,26 +283,30 @@ fn a_port_refused_by_the_scheduler_leaves_the_limit_before() {
             Some(unsigned(at_start())),
             "the value waits, never in force"
         );
-        // The same value written again leaves the value waiting as it is: no port ordered.
+        // The file read again the same: nothing changed, nothing asked, no port ordered.
         write_limit(home_settings(&mut rig), RAISED, 2);
         served(&mut rig, &[main], start, WARM + 2 * STEPS..WARM + 3 * STEPS);
         assert_eq!(
             journal_lines_after(0, t3dd_frame::CHANNEL, &said),
             before + 1,
-            "the value waiting written again orders nothing"
+            "the file read again the same orders nothing"
         );
         assert_eq!(rig.conductor.port_ordered(), None);
-        // The limit in force written, then the value again: a port is ordered, refused, said.
-        write_limit(home_settings(&mut rig), at_start(), 3);
+        // The same value written again: its wait said again, a port is ordered, refused, said.
+        let service = home_settings(&mut rig);
+        let key = setting_key(
+            service.registry().decl_index(),
+            FrameTracksSettings::LIMIT_NAME,
+        );
+        service.say_waits_again(InvocationId::NONE, key, Source::Project);
         served(&mut rig, &[main], start, WARM + 3 * STEPS..WARM + 4 * STEPS);
-        write_limit(home_settings(&mut rig), RAISED, 4);
-        served(&mut rig, &[main], start, WARM + 4 * STEPS..WARM + 5 * STEPS);
         assert_eq!(
             journal_lines_after(0, t3dd_frame::CHANNEL, &said),
             before + 2,
-            "a write of another value orders a port again"
+            "the same value written again orders a port again"
         );
         assert_eq!(rig.conductor.tracks().limit(), at_start());
+        assert_eq!(rig.conductor.port_ordered(), None);
     });
 }
 

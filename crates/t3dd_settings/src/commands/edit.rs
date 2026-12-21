@@ -1583,6 +1583,19 @@ fn pose(
     }
     // Looked up once per setting below: a set, never a walk of the list.
     let refused_set: HashSet<SettingKey> = refused.iter().copied().collect();
+    // A value written the same as the one that waits for its reload: its file is not swapped,
+    // so its wait is said again here, for its reload to be tried once more (a reload refused,
+    // say). A value the swaps changed was said already, the same; one in force asks nothing.
+    if let Aim::Direct(Position::Direct {
+        source,
+        addressed: false,
+        ..
+    }) = work.aim
+    {
+        for &key in work.written.iter().filter(|key| !refused_set.contains(key)) {
+            service.say_waits_again(call, key, source);
+        }
+    }
     // The session gives up only what was written, not refused, and still as written: an entry
     // the session changed during the job stays (`001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`,
     // point 5).

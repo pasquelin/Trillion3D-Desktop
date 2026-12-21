@@ -990,6 +990,24 @@ impl SettingsService {
         self.posed.clear();
     }
 
+    /// A call `call` wrote the common entry of `key` in the file of the author of `source`
+    /// (`setting.project.set`): when the value it resolves to still waits for the reload of its
+    /// target, its wait is said again for `pending_common_reloads` (and `pending_reloads` for
+    /// each world that follows it), so that what reloads the target tries once more, a reload
+    /// it refused first of all. A file written the same is not swapped, so its write alone asks
+    /// it; a value the swap changed was said already, the same, and a value in force asks
+    /// nothing. The wait is said with the others, by the close of the next pass
+    /// (`close_pass`, at node S2), even when no pass is open now. A walk of the waits; nothing
+    /// allocated beyond the room of the waits of the pass.
+    pub fn say_waits_again(&mut self, call: InvocationId, key: SettingKey, source: Source) {
+        self.registry.say_waits_again(
+            key,
+            crate::registry::Ctx::Common,
+            crate::registry::types::Position::direct(source, false),
+            invocation_word(call),
+        );
+    }
+
     /// The values that began to wait, changed while they wait, or ended to wait: each followed
     /// for `pending_reloads`; `setting.pending.changed` once for a beginning and once for an
     /// end, with the call that made it (none for an authority or a context removed), never for
@@ -1412,6 +1430,59 @@ mod tests {
         // A lot without a write of it says nothing of it.
         series(&mut service, &[("probe.steps@two", 4)]);
         assert!(crate::test_support::reload_waits(&service, RING).is_empty());
+    }
+
+    /// The status of the last write `service` answered.
+    fn last_status(service: &SettingsService) -> Option<crate::WriteStatus> {
+        service
+            .replies()
+            .iter()
+            .rev()
+            .find_map(|reply| match &reply.outcome {
+                crate::ReplyOutcome::Written(Ok(written)) => Some(written.status),
+                _ => None,
+            })
+    }
+
+    /// A value that waits, written again the same in a later lot: the value stays, and the lot
+    /// says its wait again, so that what reloads its target tries once more (a reload refused
+    /// first). The common entry of a setting per world is said again with each world that follows
+    /// it. A value in force written again the same says nothing: nothing waits. Faults caught: a
+    /// reload refused that no write can try again; a value in force that asks its reload again.
+    #[test]
+    fn a_value_that_waits_written_again_the_same_is_said_again() {
+        let mut service = probe_service();
+        let shape = crate::ReloadTarget::Resource("probe_shape");
+        series(&mut service, &[("probe.ring@one", 5), ("probe.shape", 9)]);
+        series(&mut service, &[("probe.ring@one", 5), ("probe.shape", 9)]);
+        assert_eq!(last_status(&service), Some(crate::WriteStatus::Unchanged));
+        assert_eq!(
+            crate::test_support::reload_waits(&service, RING),
+            [(ONE, Some(5))],
+            "the value of a world that waits is said again"
+        );
+        assert_eq!(
+            common_waits(&service, shape),
+            [("probe.shape", Some(9))],
+            "the common value that waits is said again"
+        );
+        // The common entry of a setting per world: each world that follows it says its wait.
+        series(&mut service, &[("probe.ring", 7)]);
+        series(&mut service, &[("probe.ring", 7)]);
+        assert_eq!(common_waits(&service, RING), [("probe.ring", Some(7))]);
+        assert_eq!(
+            crate::test_support::reload_waits(&service, RING),
+            [(TWO, Some(7))],
+            "the world with an entry of its own does not follow the common entry"
+        );
+        // Back to the value in force, then written again the same: nothing waits, nothing said.
+        series(&mut service, &[("probe.shape", 4)]);
+        series(&mut service, &[("probe.shape", 4)]);
+        assert_eq!(last_status(&service), Some(crate::WriteStatus::Unchanged));
+        assert!(
+            common_waits(&service, shape).is_empty(),
+            "a value in force written again asks nothing"
+        );
     }
 
     #[test]
