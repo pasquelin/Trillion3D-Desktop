@@ -954,9 +954,9 @@ impl ImageInput {
     /// Feeds each consumer of the slots of the stage, in the order of their inscription, once
     /// per image, slots or not (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 point 3): what the head node of the image
     /// calls after `apply_settings`, once `instant`, the instant the image shows, is computed
-    /// (`place_image`), and before any node that plans the image. For each slot taken, of a track a consumer follows
-    /// and that its key did not take yet, the families it wants are exchanged against empty ones
-    /// of its reserve, without a copy; a reserve short lends the slot for the call. Never waits,
+    /// (`place_image`), and before any node that plans the image. For each slot taken, of a track
+    /// a consumer follows and that its key did not take yet, the families it wants are exchanged
+    /// against empty ones of its reserve, without a copy; a reserve short lends the slot for the call. Never waits,
     /// never allocates; without a consumer, one read of a length.
     pub fn feed_consumers(&mut self, instant: DisplayInstant) -> FeedReport {
         self.feed.throw_left();
