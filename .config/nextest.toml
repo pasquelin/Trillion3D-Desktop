@@ -15,8 +15,11 @@ final-status-level = "slow"
 failure-output = "immediate-final"
 
 # The programs of tests that open real windows on the main thread, without the standard harness:
-# each of their tests runs alone, as when `cargo test` ran one program at a time. Run beside
-# other tests, two windows could take the focus or the screen from each other.
+# they run one at a time, in a group of one thread. Run beside each other, two windows could take
+# the focus or the screen from each other; the other tests still run beside them.
+[test-groups]
+windows = { max-threads = 1 }
+
 [[profile.default.overrides]]
-filter = 'binary(=surface_on_main) | binary(=presents_alone) | binary(=surface) | binary(=window_buttons) | binary(=winit_wait) | binary(=winit_child_view) | binary(=stale_layer_image)'
-threads-required = "num-test-threads"
+filter = 'binary(/^(surface_on_main|presents_alone|surface|window_buttons|winit_wait|winit_child_view|stale_layer_image)$/)'
+test-group = "windows"
