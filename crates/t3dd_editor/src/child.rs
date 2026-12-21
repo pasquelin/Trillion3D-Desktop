@@ -122,7 +122,7 @@ pub(crate) fn take_lock(path: &Path) -> Option<std::fs::File> {
 
 /// Whether `path` still names the file `held`: neither removed nor made again since
 /// (`t3dd_base::still_names`, the one answer of every lock file, by the device and the number of
-/// the file on macOS, never by its dates). A path the system cannot read names it no more.
+/// the file on Unix, never by its dates). A path the system cannot read names it no more.
 fn still_named(held: &std::fs::File, path: &Path) -> bool {
     matches!(t3dd_base::still_names(held, path), Ok(true))
 }

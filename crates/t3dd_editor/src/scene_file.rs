@@ -1,8 +1,8 @@
 //! The file of a scene (`009-editeur`): read into a document of the engine
 //! (`t3dd_scene`), its objects made the entities of the world of the view, and written back with
 //! what the person changed, by the engine's one safe writing of a file
-//! (`t3dd_command::persist::replace_files`: a file beside it, synced, renamed over it, its folder
-//! synced). All of it off the images, on a thread of its own ([`SceneFiles`]), which keeps the
+//! (`t3dd_command::persist::replace_file_without_copy`: a file beside it, synced, renamed over it,
+//! its folder synced). All of it off the images, on a thread of its own ([`SceneFiles`]), which keeps the
 //! document read: what the editor does not show (blocks it does not know, comments, objects with
 //! none of its components) is written back as it was read.
 //!
@@ -23,7 +23,9 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use t3dd_base::StableId;
-use t3dd_command::persist::{PersistOptions, landing_out_of, replace_files};
+use t3dd_command::persist::{
+    NoLockKept, PersistOptions, landing_out_of, replace_file_without_copy,
+};
 use t3dd_command::{
     CommandError, FileWrite, NativeFiles, PersistSync, StorageBackend, StorageCalls, StoragePath,
     StorageRoot,
@@ -606,16 +608,17 @@ fn parse(
 }
 
 /// Writes `bytes` in the file at `path` by the engine's one safe writing of a file
-/// (`replace_files`, docs/design/commandes.md §3.4.1): into a file beside it, locked and synced,
-/// renamed over it, its folder synced (when `durable`); a temporary a writing cut short left
+/// (`replace_file_without_copy`, docs/design/commandes.md §3.4.1): into a file beside it, locked and
+/// synced, renamed over it, its folder synced (when `durable`); a temporary a writing cut short left
 /// beside it is taken away first. Never a file half written: cut anywhere, the file holds what it
-/// held, or what is written.
+/// held, or what is written. A disk that keeps no lock refuses it ([`NoLockKept::Refused`]): a
+/// scene may be shared with another writer.
 pub(crate) fn write_whole(path: &Path, bytes: &[u8], durable: bool) -> Result<(), String> {
     write_with(path, bytes, &persist_options(durable))
 }
 
-/// How a saving writes its file: synced when `durable`, no copy of the version it replaces.
-fn persist_options(durable: bool) -> PersistOptions {
+/// How the editor writes a file: synced when `durable`, no copy of the version it replaces.
+pub(crate) fn persist_options(durable: bool) -> PersistOptions {
     PersistOptions {
         sync: if durable {
             PersistSync::Full
@@ -628,36 +631,28 @@ fn persist_options(durable: bool) -> PersistOptions {
     }
 }
 
-/// Writes `bytes` in the file `file` of the files `backend` the same way as [`write_whole`]: the one
-/// safe writing of a file of the editor, its files given (a disk of a test that watches it).
-#[cfg(test)]
+/// Writes `bytes` in the file at `path` as a scene, as `options` say.
+fn write_with(path: &Path, bytes: &[u8], options: &PersistOptions) -> Result<(), String> {
+    let (backend, file) = local_file(path)?;
+    write_on(&backend, &file, bytes, (options, NoLockKept::Refused))
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Writes `bytes` in the file `file` of the files `backend` by the engine's one safe writing of a
+/// file without copy, as `options` say; on a disk that keeps no lock, as `no_lock` says: a scene is
+/// refused, a file of the person's preferences written anyway (`crate::kept_files`). The one
+/// writing of every file the editor writes whole.
 pub(crate) fn write_on(
     backend: &dyn StorageBackend,
     file: &StoragePath,
     bytes: &[u8],
-    durable: bool,
+    (options, no_lock): (&PersistOptions, NoLockKept),
 ) -> Result<(), CommandError> {
-    replace_on(backend, file, bytes, &persist_options(durable))
-}
-
-/// Writes `bytes` in the file at `path` by `replace_files`, as `options` say.
-fn write_with(path: &Path, bytes: &[u8], options: &PersistOptions) -> Result<(), String> {
-    let (backend, file) = local_file(path)?;
-    replace_on(&backend, &file, bytes, options)
-        .map_err(|error| format!("{}: {error}", path.display()))
-}
-
-/// Writes `bytes` in the file `file` of the files `backend` by `replace_files`, as `options` say.
-fn replace_on(
-    backend: &dyn StorageBackend,
-    file: &StoragePath,
-    bytes: &[u8],
-    options: &PersistOptions,
-) -> Result<(), CommandError> {
-    replace_files(
+    replace_file_without_copy(
         &mut StorageCalls::immediate(backend),
-        &[FileWrite { path: file, bytes }],
+        &FileWrite { path: file, bytes },
         options,
+        no_lock,
     )
     .map(drop)
 }

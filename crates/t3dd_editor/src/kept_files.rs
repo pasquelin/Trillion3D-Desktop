@@ -7,9 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
-/// Fixed (structure): a file of the person's preferences is always synced to the disk before it
-/// replaces the one it follows, then its folder: a cut of the power never leaves it empty.
-const SYNCED: bool = true;
+use t3dd_command::persist::NoLockKept;
+use t3dd_command::{NativeFiles, StorageBackend};
 
 /// Fixed (structure): the name of the thread that writes the files of the preferences.
 const WRITER: &str = "preferences-writer";
@@ -21,22 +20,36 @@ pub(crate) fn with_end(path: &Path, end: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// How a file is written whole: `crate::scene_file::write_whole`, or a disk of a test.
-type WriteWhole = fn(&Path, &[u8], bool) -> Result<(), String>;
-
 /// Writes `words` in the file at `path`, whole or not at all, by the editor's one safe writing of
-/// a file (`crate::scene_file::write_whole`: its folder made and synced if need be, a file beside
-/// it, synced ([`SYNCED`]), renamed over it, its folder synced), so that neither a close cut short
-/// nor a cut of the power ever leaves half a file, or an empty one. **The one writing** of a file
-/// of the person's preferences.
-pub(crate) fn write_whole(path: &Path, words: &str) -> Result<(), String> {
-    write_whole_by(path, words, crate::scene_file::write_whole)
+/// a file (`crate::scene_file::write_on`: its folder made and synced if need be, a file beside it,
+/// synced when `durable` (`editor.preferences.durable`), renamed over it, its folder synced when
+/// `durable`), so that neither a close cut short nor a cut of the power ever leaves half a file,
+/// or an empty one. On a disk that keeps no lock (a network share without its service of locks),
+/// written anyway, the file beside it without its lock ([`NoLockKept::WrittenUnlocked`]): a file of
+/// the preferences has one writer, this editor. **The one writing** of a file of the person's
+/// preferences.
+pub(crate) fn write_whole(path: &Path, words: &str, durable: bool) -> Result<(), String> {
+    write_whole_by(path, words, durable, |files| files)
 }
 
-/// [`write_whole`] by `write`. The folder is never made here: made before, the safe writing would
-/// find it and never sync it, and a cut of the power could take it away with the file.
-fn write_whole_by(path: &Path, words: &str, write: WriteWhole) -> Result<(), String> {
-    write(path, words.as_bytes(), SYNCED)
+/// [`write_whole`] on the engine's files of the folder of `path`, as `disk` gives them (a disk of a
+/// test wraps them). The folder is never made here: made before, the safe writing would find it and
+/// never sync it, and a cut of the power could take it away with the file.
+fn write_whole_by<D: StorageBackend>(
+    path: &Path,
+    words: &str,
+    durable: bool,
+    disk: impl FnOnce(NativeFiles) -> D,
+) -> Result<(), String> {
+    let (files, file) = crate::scene_file::local_file(path)?;
+    let options = crate::scene_file::persist_options(durable);
+    crate::scene_file::write_on(
+        &disk(files),
+        &file,
+        words.as_bytes(),
+        (&options, NoLockKept::WrittenUnlocked),
+    )
+    .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// What came of a file given to the thread: what it is, where, and whether it is written; none when
@@ -48,27 +61,27 @@ pub(crate) struct KeptEnd {
     pub(crate) written: Option<Result<(), String>>,
 }
 
-/// The thread that writes: where the files are given, their words with them, where what came of
-/// each comes back, in their order, and those not answered yet.
+/// The thread that writes: where the files are given, their words and whether they are durable
+/// with them, where what came of each comes back, in their order, and those not answered yet.
 #[derive(Debug)]
 struct Writer {
-    give: Sender<(PathBuf, String)>,
+    give: Sender<(PathBuf, String, bool)>,
     came: Receiver<Result<(), String>>,
     waiting: VecDeque<(&'static str, PathBuf)>,
 }
 
 /// How the thread writes a file: [`write_whole`], or a disk of a test.
-type WriteFile = fn(&Path, &str) -> Result<(), String>;
+type WriteFile = fn(&Path, &str, bool) -> Result<(), String>;
 
 impl Writer {
     fn start(write: WriteFile) -> std::io::Result<Self> {
-        let (give, given) = channel::<(PathBuf, String)>();
+        let (give, given) = channel::<(PathBuf, String, bool)>();
         let (answer, came) = channel();
         std::thread::Builder::new()
             .name(WRITER.to_owned())
             .spawn(move || {
-                while let Ok((path, words)) = given.recv() {
-                    let written = write(&path, &words);
+                while let Ok((path, words, durable)) = given.recv() {
+                    let written = write(&path, &words, durable);
                     if answer.send(written).is_err() {
                         return;
                     }
@@ -109,8 +122,9 @@ impl Default for KeptFiles {
 }
 
 impl KeptFiles {
-    /// Gives the file at `path` to be written with `words`, off the images (`what` names it).
-    pub(crate) fn keep(&mut self, path: &Path, words: String, what: &'static str) {
+    /// Gives the file at `path` to be written with `words`, off the images (`what` names it), synced
+    /// when `durable` (`editor.preferences.durable`).
+    pub(crate) fn keep(&mut self, path: &Path, words: String, what: &'static str, durable: bool) {
         if self.writer.is_none() {
             match Writer::start(self.write) {
                 Ok(writer) => self.writer = Some(writer),
@@ -131,7 +145,11 @@ impl KeptFiles {
                 eprintln!("t3dd-editor: {} not kept: {why}", end.what);
             }
         }
-        if writer.give.send((path.to_path_buf(), words)).is_ok() {
+        if writer
+            .give
+            .send((path.to_path_buf(), words, durable))
+            .is_ok()
+        {
             writer.waiting.push_back((what, path.to_path_buf()));
         }
     }
@@ -168,15 +186,15 @@ impl RecentFile {
         }
     }
 
-    /// Gives `files` the file with `projects` when they changed since.
-    pub(crate) fn follow(&mut self, projects: &[String], files: &mut KeptFiles) {
+    /// Gives `files` the file with `projects` when they changed since, synced when `durable`.
+    pub(crate) fn follow(&mut self, projects: &[String], files: &mut KeptFiles, durable: bool) {
         if self.given == projects {
             return;
         }
         self.given.clear();
         self.given.extend_from_slice(projects);
         let words = crate::session::recent_projects_written(projects);
-        files.keep(&self.path, words, "the recent projects");
+        files.keep(&self.path, words, "the recent projects", durable);
     }
 }
 
@@ -184,7 +202,7 @@ impl RecentFile {
 mod tests {
     use super::*;
     use std::time::Duration;
-    use t3dd_command::{StorageBackend, StoragePath};
+    use t3dd_command::StoragePath;
 
     /// A time the disk of a test always has enough of.
     fn later() -> Instant {
@@ -194,8 +212,14 @@ mod tests {
     /// What the disk of a test is asked, in order.
     #[derive(Debug, PartialEq, Eq)]
     enum Asked {
-        /// A file written under its lock, synced or not.
-        WrittenLocked { name: String, synced: bool },
+        /// A file written under its lock, synced or not, its folder there or not.
+        WrittenLocked {
+            name: String,
+            synced: bool,
+            folder_there: bool,
+        },
+        /// A file written without a lock, synced or not.
+        Written { name: String, synced: bool },
         /// A file renamed onto another.
         Renamed { onto: String },
         /// A folder synced.
@@ -204,10 +228,16 @@ mod tests {
         Other,
     }
 
-    /// The editor's files, each operation they are asked written down first.
+    /// What a disk of a test was asked, kept by the test once the disk is gone.
+    type AskedList = std::sync::Arc<std::sync::Mutex<Vec<Asked>>>;
+
+    /// The editor's files of the folder `folder`, each operation they are asked written down first
+    /// in `asked`; a disk that keeps no lock when `keeps_locks` is off, as some network shares.
     struct Watched {
-        files: t3dd_command::NativeFiles,
-        asked: std::sync::Mutex<Vec<Asked>>,
+        files: NativeFiles,
+        folder: PathBuf,
+        keeps_locks: bool,
+        asked: AskedList,
     }
 
     impl Watched {
@@ -218,6 +248,33 @@ mod tests {
         }
     }
 
+    /// Writes `words` at `path` by [`write_whole_by`], synced when `durable`, on a disk that keeps
+    /// locks or not: whether it is written, and what the disk was asked, the other operations left
+    /// out.
+    fn write_watched(
+        path: &Path,
+        words: &str,
+        durable: bool,
+        keeps_locks: bool,
+    ) -> (Result<(), String>, Vec<Asked>) {
+        let asked = AskedList::default();
+        let folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let written = write_whole_by(path, words, durable, |files| Watched {
+            files,
+            folder,
+            keeps_locks,
+            asked: asked.clone(),
+        });
+        let asked = asked
+            .lock()
+            .map(|mut list| std::mem::take(&mut *list))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|asked| *asked != Asked::Other)
+            .collect();
+        (written, asked)
+    }
+
     impl StorageBackend for Watched {
         fn begin(
             &self,
@@ -226,6 +283,10 @@ mod tests {
         ) -> t3dd_command::StorageStart {
             use t3dd_command::StorageOp;
             self.note(match op {
+                StorageOp::Write { path, sync, .. } => Asked::Written {
+                    name: path.file_name().to_owned(),
+                    synced: sync,
+                },
                 StorageOp::Rename { to, .. } => Asked::Renamed {
                     onto: to.file_name().to_owned(),
                 },
@@ -265,7 +326,17 @@ mod tests {
             self.note(Asked::WrittenLocked {
                 name: path.file_name().to_owned(),
                 synced: sync,
+                folder_there: self.folder.is_dir(),
             });
+            if !self.keeps_locks {
+                return Err(t3dd_command::StorageError {
+                    path: path.to_text(),
+                    cause: "no locks available".to_owned(),
+                    not_found: false,
+                    waiting: false,
+                    keeps_no_lock: true,
+                });
+            }
             self.files.write_locked(path, bytes, sync)
         }
 
@@ -301,26 +372,14 @@ mod tests {
         let folder = t3dd_base::test_support::TestFolder::new("kept-files-synced");
         let path = folder.path().join("layout");
         assert!(std::fs::write(&path, "old").is_ok());
-        let Ok((files, file)) = crate::scene_file::local_file(&path) else {
-            panic!("the file of the test has a folder and a name");
-        };
-        let watched = Watched {
-            files,
-            asked: std::sync::Mutex::new(Vec::new()),
-        };
-        assert!(crate::scene_file::write_on(&watched, &file, b"new", SYNCED).is_ok());
+        let (written, asked) = write_watched(&path, "new", true, true);
+        assert_eq!(written, Ok(()));
         assert!(std::fs::read_to_string(&path).is_ok_and(|words| words == "new"));
-        let asked: Vec<Asked> = watched
-            .asked
-            .into_inner()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|asked| *asked != Asked::Other)
-            .collect();
         let [
             Asked::WrittenLocked {
                 name: aside,
                 synced: true,
+                folder_there: true,
             },
             Asked::Renamed { onto },
             Asked::FolderSynced,
@@ -332,19 +391,28 @@ mod tests {
         assert_eq!(onto, "layout");
     }
 
-    std::thread_local! {
-        /// What [`noting`] was asked on this thread: whether the folder of the file was there,
-        /// and whether the writing was synced.
-        static NOTED: std::cell::RefCell<Vec<(bool, bool)>> = const {
-            std::cell::RefCell::new(Vec::new())
+    /// With `editor.preferences.durable` off, a file of the preferences is still written beside and
+    /// renamed over the old one, neither it nor its folder synced. The fault: the sync was fixed in
+    /// the code, the person could not turn it off.
+    #[test]
+    fn the_preferences_are_synced_as_their_setting_says() {
+        let folder = t3dd_base::test_support::TestFolder::new("kept-files-not-durable");
+        let path = folder.path().join("layout");
+        let (written, asked) = write_watched(&path, "quick", false, true);
+        assert_eq!(written, Ok(()));
+        assert!(std::fs::read_to_string(&path).is_ok_and(|words| words == "quick"));
+        let [
+            Asked::WrittenLocked {
+                synced: false,
+                folder_there: true,
+                ..
+            },
+            Asked::Renamed { onto },
+        ] = asked.as_slice()
+        else {
+            panic!("written aside, renamed, nothing synced: {asked:?}");
         };
-    }
-
-    /// The editor's safe writing, what it is asked written down first ([`NOTED`]).
-    fn noting(path: &Path, bytes: &[u8], durable: bool) -> Result<(), String> {
-        let there = path.parent().is_some_and(Path::is_dir);
-        NOTED.with(|noted| noted.borrow_mut().push((there, durable)));
-        crate::scene_file::write_whole(path, bytes, durable)
+        assert_eq!(onto, "layout");
     }
 
     /// A file of the preferences in a folder not made yet is given whole, synced, to the safe
@@ -354,10 +422,49 @@ mod tests {
     fn a_new_folder_of_the_preferences_is_made_by_the_safe_writing() {
         let folder = t3dd_base::test_support::TestFolder::new("kept-files-new-folder");
         let path = folder.path().join("new").join("layout");
-        assert_eq!(write_whole_by(&path, "words", noting), Ok(()));
+        let (written, asked) = write_watched(&path, "words", true, true);
+        assert_eq!(written, Ok(()));
         assert!(std::fs::read_to_string(&path).is_ok_and(|words| words == "words"));
-        let noted = NOTED.with(|noted| noted.take());
-        assert_eq!(noted, [(false, true)], "(folder there, synced)");
+        assert!(
+            matches!(
+                asked.first(),
+                Some(Asked::WrittenLocked {
+                    synced: true,
+                    folder_there: false,
+                    ..
+                })
+            ),
+            "the folder not there when the safe writing is asked: {asked:?}"
+        );
+    }
+
+    /// On a disk that keeps no lock (a network share without its service of locks), a file of the
+    /// preferences is written anyway: beside it without the lock, synced, renamed over the old one,
+    /// its folder synced. The fault: the safe writing refused it, and the preferences were never
+    /// written there (issue #63).
+    #[test]
+    fn a_file_of_the_preferences_is_written_on_a_disk_without_locks() {
+        let folder = t3dd_base::test_support::TestFolder::new("kept-files-no-locks");
+        let path = folder.path().join("layout");
+        assert!(std::fs::write(&path, "old").is_ok());
+        let (written, asked) = write_watched(&path, "new", true, false);
+        assert_eq!(written, Ok(()));
+        assert!(std::fs::read_to_string(&path).is_ok_and(|words| words == "new"));
+        let [
+            Asked::WrittenLocked { name: refused, .. },
+            Asked::Written {
+                name: aside,
+                synced: true,
+            },
+            Asked::Renamed { onto },
+            Asked::FolderSynced,
+        ] = asked.as_slice()
+        else {
+            panic!("lock refused, written aside and synced, renamed, folder synced: {asked:?}");
+        };
+        assert_eq!(refused, aside, "the same file beside it");
+        assert_ne!(aside, "layout", "written beside the file, never in it");
+        assert_eq!(onto, "layout");
     }
 
     /// Each file given is written before the close ends, the projects opened only when they
@@ -369,13 +476,13 @@ mod tests {
         let mut files = KeptFiles::default();
         let projects = ["/a".to_owned()];
         let mut followed = RecentFile::new(recent.clone(), &projects);
-        followed.follow(&projects, &mut files);
+        followed.follow(&projects, &mut files, true);
         assert_eq!(files.finish(later()), [], "not changed: not written");
-        followed.follow(&["/b".to_owned()], &mut files);
+        followed.follow(&["/b".to_owned()], &mut files, true);
         // Its folder is a file: no disk writes it.
         let under_a_file = folder.path().join("a-file").join("layout");
         assert!(std::fs::write(folder.path().join("a-file"), "").is_ok());
-        files.keep(&under_a_file, String::new(), "the layout");
+        files.keep(&under_a_file, String::new(), "the layout", true);
         let ends = files.finish(later());
         assert_eq!(ends.len(), 2);
         assert_eq!(ends[0].written, Some(Ok(())));
@@ -390,7 +497,7 @@ mod tests {
     /// A disk that answers no more: it writes `words` into a pipe beside `path`, which waits for
     /// a reader.
     #[cfg(unix)]
-    fn write_into_pipe(path: &Path, words: &str) -> Result<(), String> {
+    fn write_into_pipe(path: &Path, words: &str, _durable: bool) -> Result<(), String> {
         std::fs::write(with_end(path, PIPE_AFTER), words).map_err(|error| error.to_string())
     }
 
@@ -409,8 +516,13 @@ mod tests {
             writer: None,
             write: write_into_pipe,
         };
-        files.keep(&path, "words".to_owned(), "the layout");
-        files.keep(&folder.path().join("other"), String::new(), "the shortcuts");
+        files.keep(&path, "words".to_owned(), "the layout", true);
+        files.keep(
+            &folder.path().join("other"),
+            String::new(),
+            "the shortcuts",
+            true,
+        );
         let (closed, close) = channel();
         let until = Instant::now() + Duration::from_millis(50);
         std::thread::spawn(move || {

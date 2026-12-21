@@ -41,6 +41,7 @@ pub(crate) const SETTING_SETS: &[(&SettingSetDecl, &TypeDesc)] = &[
     (EngineHostSettings::DECL, EngineHostSettings::TYPE_DESC),
     (CalibratorSettings::DECL, CalibratorSettings::TYPE_DESC),
     (SceneFileSettings::DECL, SceneFileSettings::TYPE_DESC),
+    (PreferencesSettings::DECL, PreferencesSettings::TYPE_DESC),
     (
         SettingsWindowSettings::DECL,
         SettingsWindowSettings::TYPE_DESC,
@@ -494,6 +495,30 @@ pub(crate) struct SceneFileSettings {
               scope = user, sources = "user, session", writer = player,
               takes_effect = reload(host, reason = "the scene is opened at the launch"))]
     pub(crate) open_at_start: String,
+}
+
+/// The files of the person's preferences the editor writes: the layout, the shortcuts, the recent
+/// projects (`editor.preferences.*`, `009-editeur`).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(
+    name = "editor.preferences_settings",
+    version = 1,
+    default,
+    editor(title = "Files of the preferences", category = "general")
+)]
+#[settings(domain = "editor.preferences", group = none)]
+pub(crate) struct PreferencesSettings {
+    /// Whether each file of the preferences is on the disk (`fsync`, the full one where the system
+    /// has it) before it replaces the one it follows, then its folder: a cut of the power then never
+    /// leaves it empty. Off, the writing is quicker and the system writes when it will.
+    #[reflect(editor(
+        title = "Write the preferences to the disk at once",
+        category = "general"
+    ))]
+    #[setting(default = true, machine = none,
+              origin = "reasoning: a cut of the power never leaves a file of the preferences empty, as a scene saved",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) durable: bool,
 }
 
 /// The calibrator of the test scenes (`editor.calibrator.*`, docs/design/editeur.md, amendments
