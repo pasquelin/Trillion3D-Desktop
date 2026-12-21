@@ -155,16 +155,26 @@ impl Shown {
         text.replace(&self.shaders, SHADERS_FOLDER)
             .replace(&self.work_root, WORK_FOLDER)
     }
+
+    /// The line of each of `steps`, run in `work`, each folder named by its short name.
+    fn lines(&self, steps: &[chains::Step], work: &Path) -> Vec<String> {
+        steps
+            .iter()
+            .map(|step| self.text(&chains::step_line(step, work)))
+            .collect()
+    }
 }
 
 /// Compiles `case` in `work`, emptied first: each step launched and timed alone. A failure names
-/// the step and what it wrote on its error output, the folders by their short names (`shown`).
+/// the step by its line in `lines` ([`Shown::lines`]) and what it wrote on its error output, the
+/// folders by their short names (`shown`).
 fn compile(
     tools: &tools::Tools,
     case: &Case,
     source: &Path,
     work: &Path,
     shown: &Shown,
+    lines: &[String],
 ) -> Result<Timed, String> {
     if work.exists() {
         fs::remove_dir_all(work).map_err(|e| shown.text(&format!("{}: {e}", work.display())))?;
@@ -172,12 +182,11 @@ fn compile(
     fs::create_dir_all(work).map_err(|e| shown.text(&format!("{}: {e}", work.display())))?;
     let mut total = 0.0;
     let mut by_tool: BTreeMap<Tool, f64> = BTreeMap::new();
-    for step in case.steps(tools, source, work) {
-        let line = shown.text(&chains::step_line(&step, work));
+    for (step, line) in case.steps(tools, source, work).iter().zip(lines) {
         let mut command = Command::new(&step.program);
         command.args(&step.args).current_dir(work);
         let start = Instant::now();
-        let run = bench_runner::output_of(&line, &mut command);
+        let run = bench_runner::output_of(line, &mut command);
         let elapsed = start.elapsed().as_nanos() as f64 / NANOS_PER_MILLI;
         run.map_err(|why| shown.text(&why))?;
         total += elapsed;
@@ -458,13 +467,9 @@ impl Bench for PrepShadersMetal {
                 let source = shaders.join(case.probe.source_file());
                 let work = work_root.join(case.name());
                 if record.lines.is_empty() {
-                    record.lines = case
-                        .steps(tools, &source, &work)
-                        .iter()
-                        .map(|step| shown.text(&chains::step_line(step, &work)))
-                        .collect();
+                    record.lines = shown.lines(&case.steps(tools, &source, &work), &work);
                 }
-                match compile(tools, case, &source, &work, &shown) {
+                match compile(tools, case, &source, &work, &shown, &record.lines) {
                     Err(why) => record.failure = Some(why),
                     Ok((total, by_tool)) => {
                         let library = work.join(chains::LIBRARY_FILE);
@@ -559,7 +564,8 @@ mod tests {
         };
         let source = shaders.join(case.probe.source_file());
         let work = work_root.join(case.name());
-        let failure = compile(&tools, &case, &source, &work, &shown).err();
+        let lines = shown.lines(&case.steps(&tools, &source, &work), &work);
+        let failure = compile(&tools, &case, &source, &work, &shown, &lines).err();
         let failure = failure.unwrap_or_default();
         assert!(failure.contains("shaders/alu.slang"), "{failure}");
         assert!(!failure.contains(&shown.shaders), "{failure}");

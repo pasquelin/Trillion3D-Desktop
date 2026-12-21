@@ -1,6 +1,7 @@
 //! The reading of the AIR of a library of Metal, as `metal-objdump -d` prints it: its functions
 //! and their instructions, its structures and their bytes, the marks of function constants, of
-//! the read of the tile and of a function of tile, and a hash of the code that leaves out what names the file.
+//! the read of the tile and of a function of tile, and a hash of the code that leaves out what
+//! names the file.
 //!
 //! AIR is the intermediate form of Metal (a form of LLVM IR); the driver turns it into the code
 //! of the GPU when the pipeline is made. Its instructions are a measure of the code a chain
