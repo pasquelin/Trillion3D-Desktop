@@ -31,6 +31,7 @@ préparatoires de P1, chacun avec sa fiche (`README.md`) et la demande qui l'a v
 | `gpu-encodage-copies` (banc du moteur, pas préparatoire : l'encodage des copies sous Metal et le tour d'une surface sur une fenêtre, `t3dd_gpu`, `t3dd_gpu_metal` et `t3dd_metal_bridge` remises ensemble, `010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md` lignes 1 et 2 (c), amendement 44 point (5) ; sur la carte, la forme `surface` sur un écran) | `gpu.md` | écrit, pas encore mesuré (`resultats/P2/gpu-encodage-copies-ligne-2.json`, la ligne 2 (c) et le « avant » de la ligne 1, puis `resultats/P2/gpu-encodage-copies.json`, à venir) |
 | `editeur-au-repos` (banc de l'éditeur : C-5, l'éditeur au repos en plein écran, lot `editeur-vitesse`) | `editeur.md` | écrit, pas encore mesuré (`resultats/P3b/editeur-au-repos.json` à venir) |
 | `editeur-interface-locale` (banc de l'éditeur : le coût d'un changement local, C-6 et T-LAT-2 en plein écran, lot `editeur-vitesse`) | `editeur.md` | écrit, pas encore mesuré (`resultats/P3b/editeur-interface-locale.json` à venir) |
+| `prep-shaders-metal` (banc préparatoire B-GPU-8 : les chaînes de Slang vers Metal dont l'outil est admis, lot `bench-prep-shaders-metal`) | spec des shaders et des pipelines (P3) | écrit, pas encore mesuré (`resultats/P3/prep-shaders-metal.json` à venir) |
 
 Quatre bibliothèques les servent, sans rien mesurer : `shared/`, la partie « machine » de tout
 banc et le cadre des bancs à deux bâtis ; `timed-tasks/`, ce que les programmes mesurés de

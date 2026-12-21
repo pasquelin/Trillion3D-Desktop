@@ -1,0 +1,459 @@
+//! The command of the preparatory bench `prep-shaders-metal` (B-GPU-8 of the spec of the shaders
+//! and pipelines): the chains to Metal whose tools are admitted, compared on the same Slang
+//! sources (README.md of the bench).
+//!
+//! From the root of the repository:
+//!
+//! ```text
+//! cargo run --locked --manifest-path bench/prep-shaders-metal/Cargo.toml --target-dir target/bench/prep-shaders-metal -- [--trial] [--output <file>]
+//! ```
+//!
+//! The machine side (lock, refusals, pause, wait, conditions, result file) is `bench-runner`'s.
+//! This command does what is the bench's own: it reads its settings (`settings.rs`, the table in
+//! README.md); it finds the programs of the chains and reads their versions (`tools.rs`); then,
+//! round after round, it compiles every case (a chain, a version of the Metal language, a probe)
+//! once, in an order drawn from the seed, each step a program launched and timed alone
+//! (`chains.rs`); it reads the AIR of each library once (`air.rs`) and the hash of its bytes at
+//! every round. It links no crate of the engine and runs nothing on the GPU. Nothing is written
+//! but the result: the folder of the compilations is removed at the end.
+
+mod air;
+mod chains;
+mod probes;
+mod settings;
+mod tools;
+
+use bench_runner::{Bench, Context, SplitMix64, Stop, fnv1a, noise_gap, spread};
+use chains::{Chain, Tool, Version};
+use probes::{Probe, Reading};
+use serde_json::{Map, Value, json};
+use settings::Settings;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+use std::time::Instant;
+
+/// The result file of a measure.
+const OUTPUT: &str = bench_runner::result_file!("P3");
+
+/// Fixed (structure): the programs this bench launches, as `ps` names them: one of them
+/// already running stops a measure.
+const PROGRAMS: [&str; 3] = ["slangc", "spirv-cross", "metal"];
+
+/// The folder of the sources of the probes, in the bench.
+const SHADERS_FOLDER: &str = "shaders";
+
+/// The folder of the compilations, under the raw folder of the run, removed at its end.
+const WORK_FOLDER: &str = "work";
+
+/// Fixed (math): the nanoseconds of a millisecond, as a float.
+const NANOS_PER_MILLI: f64 = 1_000_000.0;
+
+#[derive(Default)]
+struct PrepShadersMetal {
+    settings: Option<Settings>,
+    tools: tools::Tools,
+}
+
+fn main() -> ExitCode {
+    bench_runner::main(&mut PrepShadersMetal::default())
+}
+
+/// One case: a chain, a version, a probe.
+#[derive(Clone, Copy)]
+struct Case {
+    chain: &'static Chain,
+    version: &'static Version,
+    probe: &'static Probe,
+}
+
+impl Case {
+    fn name(&self) -> String {
+        format!(
+            "{}-{}-{}",
+            self.chain.name, self.version.name, self.probe.name
+        )
+    }
+}
+
+/// What the run keeps of one case.
+#[derive(Default)]
+struct Record {
+    /// The time of the whole compilation at each round kept, in milliseconds.
+    times: Vec<f64>,
+    /// The time of each tool at each round kept (its steps summed), in milliseconds.
+    tool_times: BTreeMap<Tool, Vec<f64>>,
+    /// The hash of the bytes of the library at every round, warm-up included.
+    library_hashes: BTreeSet<u64>,
+    /// The bytes of the library, at its first compilation.
+    library_bytes: Option<u64>,
+    /// The AIR read, at its first compilation.
+    air: Option<Value>,
+    /// The hash of the code of the AIR.
+    code_hash: Option<u64>,
+    /// The instructions of the entry points, summed.
+    entry_instructions: Option<u64>,
+    /// The steps of a compilation, as lines.
+    lines: Vec<String>,
+    /// Why the case does not compile; no round after it.
+    failure: Option<String>,
+}
+
+/// The time of the steps of one compilation, in milliseconds: the whole and each tool.
+type Timed = (f64, BTreeMap<Tool, f64>);
+
+/// Compiles `case` in `work`, emptied first: each step launched and timed alone.
+fn compile(tools: &tools::Tools, case: &Case, source: &Path, work: &Path) -> Result<Timed, String> {
+    if work.exists() {
+        fs::remove_dir_all(work).map_err(|e| format!("{}: {e}", work.display()))?;
+    }
+    fs::create_dir_all(work).map_err(|e| format!("{}: {e}", work.display()))?;
+    let mut total = 0.0;
+    let mut by_tool: BTreeMap<Tool, f64> = BTreeMap::new();
+    for step in chains::steps(tools, case.chain, case.version, case.probe, source, work) {
+        let start = Instant::now();
+        let output = Command::new(&step.program)
+            .args(&step.args)
+            .current_dir(work)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output();
+        let elapsed = start.elapsed().as_nanos() as f64 / NANOS_PER_MILLI;
+        let output =
+            output.map_err(|e| format!("{} does not start: {e}", step.program.display()))?;
+        if !output.status.success() {
+            return Err(format!(
+                "{}: {}; {}",
+                chains::step_line(&step, work),
+                output.status,
+                tools::first_lines(&output.stderr)
+            ));
+        }
+        total += elapsed;
+        *by_tool.entry(step.tool).or_default() += elapsed;
+    }
+    Ok((total, by_tool))
+}
+
+/// What the AIR of the library of `case` says, read by `metal-objdump -d`.
+fn read_air(
+    tools: &tools::Tools,
+    case: &Case,
+    library: &Path,
+) -> Result<(Value, u64, u64), String> {
+    let library_text = library.to_string_lossy();
+    let output = tools::output_of(&tools.objdump, &["-d", &library_text])?;
+    let air = air::read(&String::from_utf8_lossy(&output.stdout));
+    let mut entries = Map::new();
+    let mut entry_total = 0;
+    for entry in case.probe.entries {
+        let count = air.functions.get(entry.name).copied();
+        entry_total += count.unwrap_or_default();
+        entries.insert(entry.name.to_owned(), json!(count));
+    }
+    let mut read = json!({
+        "entry_instructions": entries,
+        "all_instructions": air.functions.values().sum::<u64>(),
+        "functions": air.functions.len(),
+        "code_hash": format!("{:016x}", air.code_hash),
+    });
+    for reading in case.probe.readings {
+        match reading {
+            Reading::FunctionConstants => {
+                read["function_constants"] = json!(air.function_constants);
+            }
+            Reading::TileRead => {
+                read["tile_read"] = json!(air.tile_read);
+            }
+            Reading::Layout => {
+                let mut device = Vec::new();
+                let mut constant = Vec::new();
+                for entry in case.probe.entries {
+                    device.extend(air.pointee_bytes(entry.name, air::DEVICE_SPACE));
+                    constant.extend(air.pointee_bytes(entry.name, air::CONSTANT_SPACE));
+                }
+                let scalar = |bytes: &[u64]| {
+                    !bytes.is_empty() && bytes.iter().all(|b| *b == probes::SCALAR_SHARED_BYTES)
+                };
+                read["layout"] = json!({
+                    "scalar_bytes": probes::SCALAR_SHARED_BYTES,
+                    "buffer_element_bytes": device,
+                    "push_block_bytes": constant,
+                    "buffer_scalar": scalar(&device),
+                    "push_block_scalar": scalar(&constant),
+                });
+            }
+        }
+    }
+    Ok((read, air.code_hash, entry_total))
+}
+
+/// The cases of the run, in the order of the settings.
+fn cases(s: &Settings) -> Result<Vec<Case>, Stop> {
+    let mut cases = Vec::new();
+    for chain_name in &s.chains {
+        let chain = chains::chain(chain_name)
+            .ok_or_else(|| Stop::Failed(bench_runner::unknown("chain", chain_name)))?;
+        for version_name in &s.versions {
+            let version = chains::version(version_name)
+                .ok_or_else(|| Stop::Failed(bench_runner::unknown("version", version_name)))?;
+            for probe_name in &s.probes {
+                let probe = probes::probe(probe_name)
+                    .ok_or_else(|| Stop::Failed(bench_runner::unknown("probe", probe_name)))?;
+                cases.push(Case {
+                    chain,
+                    version,
+                    probe,
+                });
+            }
+        }
+    }
+    Ok(cases)
+}
+
+/// What the run writes of one case.
+fn written_case(case: &Case, record: &Record) -> Value {
+    let tools: Map<String, Value> = record
+        .tool_times
+        .iter()
+        .map(|(tool, times)| (tool.name().to_owned(), spread(times)))
+        .collect();
+    json!({
+        "chain": case.chain.name,
+        "version": case.version.name,
+        "probe": case.probe.name,
+        "compiles": record.failure.is_none(),
+        "failure": record.failure,
+        "steps": record.lines,
+        "compile_ms": spread(&record.times),
+        "tool_ms": tools,
+        "library_bytes": record.library_bytes,
+        "library_bytes_same_every_round": record.failure.is_none().then_some(record.library_hashes.len() == 1),
+        "distinct_libraries": record.library_hashes.len(),
+        "air": record.air,
+    })
+}
+
+/// The median and interquartile range of the times of `record`.
+fn median_iqr(record: &Record) -> (f64, f64) {
+    let mut sorted = record.times.clone();
+    sorted.sort_by(f64::total_cmp);
+    if sorted.is_empty() {
+        (f64::NAN, f64::NAN)
+    } else {
+        bench_runner::median_iqr(&sorted)
+    }
+}
+
+/// The comparisons of every two chains on the same version and probe: the time by the noise
+/// rule, whether the code of the AIR is the same, the instructions of the entry points.
+fn comparisons(cases: &[Case], records: &[Record]) -> Vec<Value> {
+    let mut out = Vec::new();
+    for (i, (a, ra)) in cases.iter().zip(records).enumerate() {
+        for (b, rb) in cases.iter().zip(records).skip(i + 1) {
+            if a.version.name != b.version.name || a.probe.name != b.probe.name {
+                continue;
+            }
+            let gap = noise_gap(median_iqr(ra), median_iqr(rb), None);
+            out.push(json!({
+                "version": a.version.name,
+                "probe": a.probe.name,
+                "first": a.chain.name,
+                "second": b.chain.name,
+                "compile_time": gap.words("first faster", "second faster"),
+                "same_air_code": match (ra.code_hash, rb.code_hash) {
+                    (Some(x), Some(y)) => Some(x == y),
+                    _ => None,
+                },
+                "entry_instructions": [ra.entry_instructions, rb.entry_instructions],
+            }));
+        }
+    }
+    out
+}
+
+/// What the run writes of each chain, every probe of each version taken together.
+fn chain_summaries(cases: &[Case], records: &[Record]) -> Vec<Value> {
+    let mut by_key: BTreeMap<(usize, &str), Vec<usize>> = BTreeMap::new();
+    for (at, case) in cases.iter().enumerate() {
+        let order = chains::CHAINS
+            .iter()
+            .position(|c| c.name == case.chain.name)
+            .unwrap_or_default();
+        by_key
+            .entry((order, case.version.name))
+            .or_default()
+            .push(at);
+    }
+    by_key
+        .into_iter()
+        .map(|((_, version), ats)| {
+            let chain = cases[ats[0]].chain;
+            let all = |f: &dyn Fn(&Record) -> bool| ats.iter().all(|at| f(&records[*at]));
+            let reading = |key: &str| -> Value {
+                let values: Vec<Value> = ats
+                    .iter()
+                    .filter_map(|at| records[*at].air.as_ref().map(|air| air[key].clone()))
+                    .filter(|v| !v.is_null())
+                    .collect();
+                values.first().cloned().unwrap_or(Value::Null)
+            };
+            let medians: Option<f64> = ats.iter().map(|at| {
+                let (median, _) = median_iqr(&records[*at]);
+                median.is_finite().then_some(median)
+            }).sum();
+            json!({
+                "chain": chain.name,
+                "number": chain.number,
+                "said": chain.said,
+                "version": version,
+                "compiles_every_probe": all(&|r| r.failure.is_none()),
+                "library_bytes_same_every_round": all(&|r| r.failure.is_none() && r.library_hashes.len() == 1),
+                "sum_of_median_compile_ms": medians,
+                "entry_instructions": ats.iter().map(|at| records[*at].entry_instructions).sum::<Option<u64>>(),
+                "function_constants": reading("function_constants"),
+                "layout": reading("layout"),
+                "tile_read": reading("tile_read"),
+            })
+        })
+        .collect()
+}
+
+/// What the spec names that this run does not measure, and why (DEC-142).
+fn not_measured_here() -> Vec<Value> {
+    vec![
+        bench_runner::case_not_measured(
+            "chain (4): Slang to DXIL by DXC, then the converter of Apple to a library of Metal",
+            "waits for the question 7 of the spec of the shaders (DXC, its licence out of the \
+             allowed list) and for the reading of the licence of the converter; declared not \
+             measured, nothing concluded against it; a new run of this bench measures it once \
+             admitted",
+        ),
+        bench_runner::case_not_measured(
+            "speed on the GPU of each library",
+            "the spec names the safe interface of t3dd_metal_bridge, which only takes packages \
+             sealed by the key of its build and the binding convention of shader-build-L1; a \
+             preparatory bench links no crate of the engine; the instructions of the AIR and \
+             the identity of its code stand for it here",
+        ),
+        bench_runner::case_not_measured(
+            "coverage of rust-gpu 0.11.0 (second part of B-GPU-8)",
+            "waits for the question 5 of the spec of the shaders (a nightly toolchain)",
+        ),
+        bench_runner::machine_blocked_here(
+            "hosts that are not macOS (the compiler of Metal for Windows)",
+            "no such host here; the times of compilation are those of this machine only",
+        ),
+    ]
+}
+
+impl PrepShadersMetal {
+    fn read_settings(&self) -> Result<&Settings, Stop> {
+        bench_runner::read_before(&self.settings, bench_runner::THE_SETTINGS)
+    }
+}
+
+impl Bench for PrepShadersMetal {
+    bench_runner::bench_identity! {
+        default_output: OUTPUT,
+        programs: &PROGRAMS,
+    }
+
+    fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
+        let s = settings::read(trial)?;
+        let written = s.written();
+        self.settings = Some(s);
+        Ok(written)
+    }
+
+    fn build(&mut self, _context: &Context) -> Result<(), Stop> {
+        let s = self.read_settings()?;
+        let spirv_cross = s
+            .chains
+            .iter()
+            .any(|name| chains::chain(name).is_some_and(|c| c.route == chains::Route::SpirvCross));
+        self.tools = tools::find(s, spirv_cross)?;
+        Ok(())
+    }
+
+    fn run(&mut self, context: &Context) -> Result<Value, Stop> {
+        let s = self.read_settings()?;
+        let tools = &self.tools;
+        let cases = cases(s)?;
+        let shaders: PathBuf = Path::new(env!("CARGO_MANIFEST_DIR")).join(SHADERS_FOLDER);
+        let work_root = context.raw.join(WORK_FOLDER);
+        let mut records: Vec<Record> = cases.iter().map(|_| Record::default()).collect();
+        let mut order: Vec<usize> = (0..cases.len()).collect();
+        let mut draw = SplitMix64::labelled(s.seed, "order of the cases");
+        for round in 0..s.rounds() {
+            let kept = round >= s.warmup;
+            draw.shuffle(&mut order);
+            bench_runner::say!("round {} of {}", round + 1, s.rounds());
+            for &at in &order {
+                let case = &cases[at];
+                let record = &mut records[at];
+                if record.failure.is_some() {
+                    continue;
+                }
+                let source = shaders.join(case.probe.source_file());
+                let work = work_root.join(case.name());
+                if record.lines.is_empty() {
+                    record.lines =
+                        chains::steps(tools, case.chain, case.version, case.probe, &source, &work)
+                            .iter()
+                            .map(|step| chains::step_line(step, &work))
+                            .map(|line| {
+                                line.replace(&shaders.display().to_string(), SHADERS_FOLDER)
+                            })
+                            .collect();
+                }
+                match compile(tools, case, &source, &work) {
+                    Err(why) => record.failure = Some(why),
+                    Ok((total, by_tool)) => {
+                        let library = work.join(chains::LIBRARY_FILE);
+                        let bytes = fs::read(&library)
+                            .map_err(|e| Stop::Failed(format!("{}: {e}", library.display())))?;
+                        record
+                            .library_hashes
+                            .insert(fnv1a(bench_runner::FNV_OFFSET_BASIS, &bytes));
+                        if record.air.is_none() {
+                            record.library_bytes = Some(bytes.len() as u64);
+                            let (air, hash, entries) =
+                                read_air(tools, case, &library).map_err(Stop::Failed)?;
+                            record.air = Some(air);
+                            record.code_hash = Some(hash);
+                            record.entry_instructions = Some(entries);
+                        }
+                        if kept {
+                            record.times.push(total);
+                            for (tool, ms) in by_tool {
+                                record.tool_times.entry(tool).or_default().push(ms);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if work_root.exists() {
+            fs::remove_dir_all(&work_root)
+                .map_err(|e| Stop::Failed(format!("{}: {e}", work_root.display())))?;
+        }
+        let written: Vec<Value> = cases
+            .iter()
+            .zip(&records)
+            .map(|(case, record)| written_case(case, record))
+            .collect();
+        Ok(json!({
+            "unit": "milliseconds of wall time per compilation, one program launched per step",
+            "noise_rule": bench_runner::noise_rule_text(),
+            "tools": tools.versions,
+            "slang_stages": tools::slang_stages(tools)?,
+            "chains": chain_summaries(&cases, &records),
+            "comparisons": comparisons(&cases, &records),
+            "cases": written,
+            bench_runner::DESIGNED_NOT_MEASURED_HERE: not_measured_here(),
+        }))
+    }
+}
