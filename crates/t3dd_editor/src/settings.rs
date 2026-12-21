@@ -1259,7 +1259,7 @@ pub(crate) struct ChartValues {
         title = "Average tint of the faded lines of the floor",
         category = "view"
     ))]
-    #[setting(default = false, machine = none, origin = "reasoning: a fade that keeps the energy of the lines (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/016-editeur-boucle-d-image-et-presentation.md, « La grille du sol sans bruit », row 3), off by default: measured, it darkens the far floor up to eight times the ink of its lines and ends in an edge at the horizon (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/016-editeur-boucle-d-image-et-presentation.md, « La grille du sol sans bruit », row 5)",
+    #[setting(default = false, machine = none, origin = "reasoning: a fade that keeps the energy of the lines (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/016-editeur-boucle-d-image-et-presentation.md, « La grille du sol sans bruit », row 3), off by default: measured, it darkens the far floor up to eight times the ink of its lines and ends in an edge at the horizon (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/016-editeur-boucle-d-image-et-presentation.md, « La grille du sol sans bruit », row 3)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) floor_average_tint: bool,
     /// Distance of the floor shown whole, in heights.
