@@ -648,13 +648,10 @@ impl OutputImage {
     /// Whether the import `slot` holds its content once the image being made ran: its last
     /// writer recorded, took its tape back, or was skipped because nothing changed. A writer
     /// switched off or not due leaves the word to the one before it; an import no pass writes at
-    /// this image holds none, nor does any once the card did not run the image whole
-    /// (`ImageLoss::Incomplete`), which the nodes after the taking back read. Read by the nodes
-    /// after the plan: one atomic load per writer, two for the card.
+    /// this image holds none. An image the card did not run whole keeps it, with what the skipped
+    /// commands lack (`ImageLoss::Incomplete`): an object gone for good never freezes a window.
+    /// Read by the nodes after the plan: one atomic load per writer.
     pub fn holds_content(&self, slot: ContentSlot) -> bool {
-        if !self.outcome.ran_whole() {
-            return false;
-        }
         let positions = self
             .writers
             .imports
