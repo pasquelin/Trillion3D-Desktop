@@ -1063,7 +1063,7 @@ mod tests {
     /// A part the reserve put in place before a join holds no value and no consumer took it: the
     /// join keeps the takers of the slot after it.
     #[test]
-    fn a_part_put_in_place_never_refuses_a_join() {
+    fn a_part_put_in_place_takes_the_marks_of_the_newer() {
         let bones = crate::test_support::test_channel("test.frame.channel_part");
         let rank = bones.rank().raw();
         let mut older = SlotChannels::new(4);

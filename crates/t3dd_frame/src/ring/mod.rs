@@ -1424,12 +1424,10 @@ impl FrameRing {
     }
 
     /// Makes the room, for a lot that ends at step `end`, of the slot each view that may skip joins
-    /// the steps newer than it to (`gather`): the oldest of the newest run of slots that wait for
-    /// that view, each joinable to the one before it (`join_target`), or else the oldest that will
-    /// reach it, a stage before it showing every step and handing it many slots at once. Never the
-    /// newest slot: two may wait unjoined, under the two states an image slides between, and
-    /// `gather` joins the newer into the older. Never the oldest of an older run: a slot it may not
-    /// join to starts the run every step to come joins. In the room of the track, a vector for its
+    /// the steps newer than it to (`gather`): the slot `join_target` names, or else the oldest that
+    /// will reach it, a stage before it showing every step and handing it many slots at once. Never
+    /// the newest slot: two may wait unjoined, under the two states an image slides between, and
+    /// `gather` joins the newer into the older. In the room of the track, a vector for its
     /// index and for each of its vectors of lanes that the steps after it to `end` will make short,
     /// rounded up to a power of two as a growing vector doubles
     /// (`PublishReserves::hold_join_room`), and the part of each channel it holds none of. Off the
@@ -1476,9 +1474,10 @@ impl FrameRing {
     }
 
     /// The place of the slot the steps to come join for the view of rank `stage` (`gather`): the
-    /// oldest of the newest run of slots that wait for it, each joinable to the one before it. A
-    /// slot that may not join the one before it, its steps not after them, starts a run. None when
-    /// no slot waits for it. A walk of the slots that wait.
+    /// oldest that waits for it. Whatever consumers took them, the slots of a view join
+    /// (`FrameSlot::joins`, `frame.md` amendment 38 point 14 (c)); only a slot whose steps do not
+    /// come after those of the one before it would start again from itself, which the order of the
+    /// steps never lets happen. None when no slot waits for it. A walk of the slots that wait.
     fn join_target(&self, stage: u16) -> Option<usize> {
         let mut target = None;
         let mut before: Option<&FrameSlot> = None;
@@ -3596,5 +3595,68 @@ mod tests {
         // Every step that changed something waits for C, or C holds it.
         let changed: u32 = (0..steps).map(|first| u32::from(first % 2 == 0)).sum();
         assert!(steps_kept(&ring, &c) >= changed);
+    }
+
+    /// A step that changed nothing, among the first steps a key had of a joined slot, is folded:
+    /// the key then had one step fewer, by its placements and by its channel (`Marks::forget_step`,
+    /// `frame.md` amendment 38 point 14 (c)).
+    #[test]
+    fn a_step_folded_before_the_bound_lowers_what_the_key_had() {
+        let channel = crate::test_support::test_channel("test.frame.ring_folded_bound");
+        let mut channels = crate::publish::ChannelRanks::new();
+        assert!(channels.push(channel).is_ok());
+        let taking = crate::publish::Taking {
+            key: 1,
+            placements: true,
+            channels,
+        };
+        let mut ring = ring_of(6, RingOrder::new(2, 0));
+        // The key takes the first two steps on the first view, the second empty; not the next two.
+        for (first, moved, lent) in [
+            (0, true, true),
+            (1, false, true),
+            (2, true, false),
+            (3, true, false),
+        ] {
+            let Some(mut slot) = ring.take_for_steps(TickIndex(first)) else {
+                panic!("a slot for steps");
+            };
+            if moved && let Some(lane) = slot.publication_mut().channels_mut().lane_mut(channel) {
+                lane.push(1);
+            }
+            assert!(slot.close_tick(SimClock::default()).is_ok());
+            ring.publish(slot, &[]);
+            let mut out = Vec::new();
+            ring.take_for_image(0, false, |mut slot| {
+                if lent {
+                    slot.publication_mut().mark_lent(&taking);
+                }
+                out.push(slot);
+                Ok(())
+            });
+            for slot in out {
+                ring.read_by(slot, 0, &[]);
+            }
+        }
+        let Some(waiting) = ring.waiting.front() else {
+            panic!("a slot waits for the second view");
+        };
+        assert_eq!(
+            waiting.slot.ticks(),
+            3,
+            "the empty step folded: {:?}",
+            waiting_stages(&ring)
+        );
+        let publication = waiting.slot.publication();
+        assert_eq!(
+            publication.transforms_had(1),
+            Some(Some(1)),
+            "by its placements"
+        );
+        assert_eq!(
+            publication.channels().had(channel.rank().raw(), 1),
+            Some(Some(1)),
+            "by its channel"
+        );
     }
 }

@@ -1376,13 +1376,12 @@ mod tests {
         assert_eq!(input.feed.take_panicked(), None, "every call returned");
     }
 
-    /// A consumer that counts what it is given: the steps its key took already, then the steps
-    /// it takes.
+    /// A consumer that counts what it is given: the steps its key took already, those it holds,
+    /// and those lent to it.
     struct Counting {
         wants: ConsumerWants,
         reserve: ConsumerReserve,
-        already: Arc<AtomicU64>,
-        taken: Arc<AtomicU64>,
+        counts: Arc<[AtomicU64; 3]>,
     }
 
     impl SlotConsumer for Counting {
@@ -1397,53 +1396,59 @@ mod tests {
         fn receive(&mut self, feed: &SlotFeed<'_>) {
             for slot in feed.taken() {
                 let steps = u64::try_from(slot.steps().len()).unwrap_or(u64::MAX);
-                let count = if slot.already_taken() {
-                    &self.already
-                } else {
-                    &self.taken
+                let at = match (slot.already_taken(), slot.held()) {
+                    (true, _) => 0,
+                    (false, true) => 1,
+                    (false, false) => 2,
                 };
-                count.fetch_add(steps, Ordering::Relaxed);
+                if let Some(count) = self.counts.get(at) {
+                    count.fetch_add(steps, Ordering::Relaxed);
+                }
             }
         }
     }
 
-    /// The key that took the first step of a view that is late stops taking: the slot of the next
-    /// step joins the first, and the key, on the late view, is given the first step as taken
-    /// already and takes the second (`frame.md` amendment 38 point 14 (c)). Then a slot it takes
-    /// again on the view before joins: it has every step before the last it took.
-    #[test]
-    fn a_slot_joined_after_its_key_stopped_gives_it_the_steps_it_lacks() {
-        use crate::ring::{FrameRing, RingOrder};
-        let taking = Taking {
-            key: 1,
-            placements: true,
-            channels: ChannelRanks::new(),
+    /// What the key of the tests of the joins takes: the placements.
+    const JOINED_TAKING: Taking = Taking {
+        key: 1,
+        placements: true,
+        channels: ChannelRanks::new(),
+    };
+
+    /// A ring of two views, the first before the second.
+    fn two_views() -> crate::ring::FrameRing {
+        let order = crate::ring::RingOrder::new(2, 0);
+        crate::ring::FrameRing::new(TrackId::MAIN, 4, 4, order)
+            .unwrap_or_else(|error| panic!("a ring: {error}"))
+    }
+
+    /// A step of one record published from `first` and read by the first view, lent to the key
+    /// of the tests or not.
+    fn publish_read(ring: &mut crate::ring::FrameRing, first: u64, lent: bool) {
+        let Some(mut slot) = ring.take_for_steps(t3dd_base::TickIndex(first)) else {
+            panic!("a slot for steps");
         };
-        let Ok(mut ring) = FrameRing::new(TrackId::MAIN, 4, 4, RingOrder::new(2, 0)) else {
-            panic!("a ring");
-        };
-        // A step published and read by the first view, lent to the key or not.
-        let publish = |ring: &mut FrameRing, first: u64, lent: bool| {
-            let Some(mut slot) = ring.take_for_steps(t3dd_base::TickIndex(first)) else {
-                panic!("a slot for steps");
-            };
-            let mut case = FrameBuffer::new(account(), 1);
-            case.push(TransformRecord::default());
-            slot.publication_mut().transforms_mut().exchange(&mut case);
-            assert!(slot.close_tick(SimClock::default()).is_ok());
-            ring.publish(slot, &[]);
-            let mut out = Vec::new();
-            ring.take_for_image(0, false, |mut slot| {
-                if lent {
-                    slot.publication_mut().mark_lent(&taking);
-                }
-                out.push(slot);
-                Ok(())
-            });
-            for slot in out {
-                ring.read_by(slot, 0, &[]);
+        let mut case = FrameBuffer::new(account(), 1);
+        case.push(TransformRecord::default());
+        slot.publication_mut().transforms_mut().exchange(&mut case);
+        assert!(slot.close_tick(SimClock::default()).is_ok());
+        ring.publish(slot, &[]);
+        let mut out = Vec::new();
+        ring.take_for_image(0, false, |mut slot| {
+            if lent {
+                slot.publication_mut().mark_lent(&JOINED_TAKING);
             }
-        };
+            out.push(slot);
+            Ok(())
+        });
+        for slot in out {
+            ring.read_by(slot, 0, &[]);
+        }
+    }
+
+    /// The input of an image of one counting consumer of the key of the tests, its reserve
+    /// grown, and what it counts.
+    fn counting_input() -> (ImageInput, Arc<[AtomicU64; 3]>) {
         let wants = ConsumerWants {
             key: ConsumerKey(name_key("scene")),
             module: ModuleName("consumers_unit"),
@@ -1457,7 +1462,7 @@ mod tests {
         let mut reserve =
             ConsumerReserve::new(&wants, images, slots).unwrap_or_else(|error| panic!("{error}"));
         reserve.grow(0, 4, 4);
-        let (already, taken) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+        let counts = Arc::new([AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)]);
         let mut input = ImageInput::new(
             OutputId::from_raw(0),
             PublishedCopies::default(),
@@ -1469,48 +1474,106 @@ mod tests {
             consumer: Box::new(Counting {
                 wants,
                 reserve,
-                already: Arc::clone(&already),
-                taken: Arc::clone(&taken),
+                counts: Arc::clone(&counts),
             }),
             place: 0,
             generation: 0,
             tracks: ConsumerTracks::All,
-            taking,
+            taking: JOINED_TAKING,
             images: 0,
             steps: 0,
             short_image: false,
             panic_said: false,
         });
-        let mut feed = |ring: &mut FrameRing| {
-            input.taken.clear();
+        (input, counts)
+    }
+
+    /// What `counts` counted since the last read: the steps taken already, held and lent.
+    fn counted(counts: &[AtomicU64; 3]) -> [u64; 3] {
+        counts
+            .each_ref()
+            .map(|count| count.swap(0, Ordering::Relaxed))
+    }
+
+    /// The key that took the first step of a view that is late stops taking: the slot of the next
+    /// step joins the first, and the key, on the late view, is given the first step as taken
+    /// already and takes the second (`frame.md` amendment 38 point 14 (c)). Then a slot it takes
+    /// again on the view before joins: it has every step before the last it took.
+    #[test]
+    fn a_slot_joined_after_its_key_stopped_gives_it_the_steps_it_lacks() {
+        let mut ring = two_views();
+        let (mut input, counts) = counting_input();
+        let mut feed = |ring: &mut crate::ring::FrameRing| {
             ring.take_for_image(1, false, |slot| {
                 input.taken.push(slot);
                 Ok(())
             });
             input.feed_consumers(SHOWN);
-            let given = (
-                already.swap(0, Ordering::Relaxed),
-                taken.swap(0, Ordering::Relaxed),
-            );
             for slot in input.taken.drain(..) {
                 ring.read_by(slot, 1, &[]);
             }
-            given
+            let [already, held, lent] = counted(&counts);
+            (already, held + lent)
         };
-        publish(&mut ring, 0, true);
-        publish(&mut ring, 1, false);
+        publish_read(&mut ring, 0, true);
+        publish_read(&mut ring, 1, false);
         assert_eq!(
             feed(&mut ring),
             (1, 1),
             "the first step taken already, the second taken"
         );
-        publish(&mut ring, 2, false);
-        publish(&mut ring, 3, true);
+        publish_read(&mut ring, 2, false);
+        publish_read(&mut ring, 3, true);
         assert_eq!(
             feed(&mut ring),
             (2, 0),
             "every step before the last the key took is had"
         );
+    }
+
+    /// A slot joined after its key stopped taking, fed once its reserve is warm: the steps the key
+    /// took already, then the others, held or lent, nothing allocated in the image
+    /// (`took_before`, two entries for the slot, the steps lent cut).
+    #[test]
+    fn a_slot_joined_after_its_key_stopped_feeds_without_allocating() {
+        for lent in [false, true] {
+            let (mut input, counts) = counting_input();
+            let joined = |taken: &mut Vec<FrameSlot>| {
+                let mut ring = two_views();
+                publish_read(&mut ring, 0, true);
+                publish_read(&mut ring, 1, false);
+                ring.take_for_image(1, false, |slot| {
+                    taken.push(slot);
+                    Ok(())
+                });
+            };
+            // Warm: a first image of the same slot, its package given back.
+            joined(&mut input.taken);
+            input.feed_consumers(SHOWN);
+            input.taken.clear();
+            if let Some(entry) = input.consumers.first_mut() {
+                entry
+                    .consumer
+                    .reserve()
+                    .release_through(FrameIndex(u64::MAX));
+            }
+            if lent {
+                // The packages held by images not yet home: the reserve is short.
+                while input.feed_consumers(SHOWN).lent == 0 {
+                    input.taken.clear();
+                    input.taken.push(published_slot());
+                }
+                input.taken.clear();
+            }
+            let _ = counted(&counts);
+            joined(&mut input.taken);
+            let allocated = t3dd_base::test_support::allocations_of!(|| {
+                input.feed_consumers(SHOWN);
+            });
+            let expected = if lent { [1, 0, 1] } else { [1, 1, 0] };
+            assert_eq!(counted(&counts), expected, "lent: {lent}");
+            assert_eq!(allocated, 0, "lent: {lent}");
+        }
     }
 
     /// A consumer that does not take the placements is given no shape of their family: its
