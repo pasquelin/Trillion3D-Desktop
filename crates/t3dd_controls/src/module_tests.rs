@@ -1,4 +1,4 @@
-//! The module `controls` taken and unused costs nothing but its settings (docs/design/editeur.md
+//! The module `controls` taken and unused costs nothing but its settings (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md
 //! §3.14, §12, DEC-101): what a host does when it takes it — inscribe its sets in its registry,
 //! which holds them as it holds those of any module, then make the look from their values — starts
 //! no thread, and the look allocates nothing. Only a control made, or a text made, takes memory.

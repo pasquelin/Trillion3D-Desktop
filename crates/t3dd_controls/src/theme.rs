@@ -1,6 +1,6 @@
 //! The look of the controls, in one place: the colours and the measures of the chart of the
 //! interface (dark theme), each the default of its setting `controls.look.*` ([`LookValues`],
-//! docs/design/editeur.md §9), so that a person changes it and the chart stays the default. The
+//! docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/011-editeur-surface-de-commande.md §9), so that a person changes it and the chart stays the default. The
 //! window is a mid-grey frame on which darker rounded panels rest. Grey and one blue: colour shows
 //! only for the accent (what is chosen, what is lit), the states, and the axes.
 //!

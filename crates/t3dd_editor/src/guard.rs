@@ -594,7 +594,7 @@ fn every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out() {
     // because the editor does not take the option `federation` of the facade is left out for
     // nothing only once the manifest of the editor asks for that option itself: the option lit
     // by the unification of a build of several crates (every option at once) is not the
-    // editor's (docs/design/commandes.md, §3.14.1).
+    // editor's (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1).
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
     let manifest = text_of(&manifest);
     let takes_federation = asks_federation_of_the_facade(&manifest);
@@ -1109,7 +1109,7 @@ fn callee_before(code: &str, at: usize) -> &str {
 
 /// Every word the window shows is in the one table of the words (`labels.rs`), in its fifteen
 /// languages: no source of the editor writes a text the window shows (écart C 9 of
-/// docs/specs/A-FAIRE-DANS-L-ORDRE.md, docs/design/editeur.md §14.1, lot E2). The data of example and the texts
+/// docs/specs/A-FAIRE-DANS-L-ORDRE.md, docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/013-editeur-decoupage-en-lots.md §14.1, lot E2). The data of example and the texts
 /// that go to the terminal, a journal or an error are not shown in the window.
 #[test]
 fn no_text_shown_is_written_in_the_code() {

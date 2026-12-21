@@ -1,4 +1,4 @@
-//! The case of the loan of the surface of one window (`docs/design/presentation.md` §3.6, §3.7):
+//! The case of the loan of the surface of one window (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/017-presentation-les-fils-qui-recoit-qui-presente.md` §3.6, §3.7):
 //! the surface moves from its thread of presentation to the main thread and back, never shared.
 //!
 //! A word of state, changed only by an atomic exchange (`AcqRel`, read in `Acquire`): `none`,

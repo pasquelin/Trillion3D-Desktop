@@ -1,4 +1,4 @@
-//! The conformance suite of the loop (`docs/design/presentation.md` §3.20; 16.17 (n) (3);
+//! The conformance suite of the loop (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/023-presentation-la-latence-mesuree-marqueurs-er.md` §3.20; 16.17 (n) (3);
 //! amendment 8 points 55 and 60): what every realisation of `WindowBackend` plays, behind an
 //! option the tests alone turn on, absent from a shipped game. It reads only what the contract
 //! gives — `next_turn_due`, the clock of the engine, the windows of the system asked and the

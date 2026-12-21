@@ -1205,7 +1205,7 @@ pub(crate) struct StepRate {
 }
 
 /// The engine's registry of commands, and what the boundary of its main track keeps: the window
-/// calls through it. **One registry in the process** (docs/design/editeur.md, step 3; core.md
+/// calls through it. **One registry in the process** (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, step 3; core.md
 /// amendment 68): the registry of the host of the engine, which inscribed the commands of the
 /// editor, its main track held by the window; without a host (D11), the editor's own, made here
 /// with the commands of the editor and the engine's own, and no entry point: a terminal reaches it
@@ -1337,7 +1337,7 @@ impl Host {
             )
             .map_err(|error| failed("the source of the window", &error))?;
         // The window gives back what it reads: its reserve and its journal of arguments made now,
-        // before any call (docs/design/commandes.md, §3.5.1).
+        // before any call (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1).
         source
             .reserve_envelopes(&registry)
             .map_err(|error| failed("the reserve of the window", &error))?;
@@ -1353,7 +1353,7 @@ impl Host {
             reads_left: false,
         };
         // The session holds the track: the entry point of the host opens, and a terminal or an
-        // agent reaches the commands of the editor (`001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md`, point 6 (i)).
+        // agent reaches the commands of the editor (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, point 6 (i)).
         if let MainTrack::Held(held) = &mut host.track {
             held.open_link();
         }
@@ -1364,7 +1364,7 @@ impl Host {
     /// [`command::Action::with_args`] reads it): applied at the next boundary. Its name, and its
     /// envelope if it is refused at once (an unknown name, arguments out of their bounds), to give
     /// back once read ([`Self::give_back`]). Once its command has its envelope kept, a step of a
-    /// continuous gesture allocates nothing (docs/design/editeur.md, step 1b).
+    /// continuous gesture allocates nothing (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, step 1b).
     pub(crate) fn play(
         &mut self,
         action: command::Action,
@@ -1431,7 +1431,7 @@ impl Host {
     }
 
     /// Gives back `envelope`, read: the reserve of the source of the window keeps it, with its
-    /// boxes, for the next call of its command (docs/design/commandes.md, §3.5.1).
+    /// boxes, for the next call of its command (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1).
     pub(crate) fn give_back(&mut self, envelope: Box<Envelope>) {
         self.source.give_back(envelope);
     }
@@ -1554,7 +1554,7 @@ impl Host {
         }
     }
 
-    /// The last boundaries of the main track at the close of the editor (`001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md`,
+    /// The last boundaries of the main track at the close of the editor (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`,
     /// point 6 (iv)), played on `session` before anything of the session is written: one, then
     /// again while calls wait on the track or reads are left, `turns` at most
     /// (`editor.engine_host.close_boundaries`), each held by its budget; so a call of a terminal or
@@ -1572,7 +1572,7 @@ impl Host {
         self.calls_waiting() || self.reads_left
     }
 
-    /// Lets go of the main track at the close of the editor, in the order of `001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md`,
+    /// Lets go of the main track at the close of the editor, in the order of `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`,
     /// point 6 (iv), once its last boundaries are played ([`Self::play_waiting`]): `wait`, while the
     /// host is still served (the settings of its stop read, the track played alone); then the
     /// track closed for good, every call it holds answered. The host is told to stop only after:

@@ -1,4 +1,4 @@
-//! The window of settings (`docs/references/trillion3d-interface.md` §4.12, §7.6bis), as the
+//! The window of settings (`docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/032-etudes-trillion3d-interface-composants-partages.md` §4.12, §7.6bis), as the
 //! editor of the style lays it out: a window that floats over the editor, the search and the list
 //! of the pages on its left, the page chosen on its right (its title, what it is for, its lines),
 //! Cancel, Apply and OK at its foot. Nothing is written before Apply or OK: a value changed waits,
@@ -13,7 +13,7 @@
 //! a color, the button, the bar of scrolling, the empty state, the keys.
 //!
 //! Where a value of the engine is kept is chosen at the head of the window, « Auto · Global · This
-//! project · Trial » (`settings_target.rs`, docs/design/editeur-reglages.md §3.4): written by the
+//! project · Trial » (`settings_target.rs`, docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/002-editeur-reglages-architecture.md §3.4): written by the
 //! host's commands at the end of the gesture, Apply or OK; a line says what masks its value, a
 //! write refused, a file changed on the disk; its button takes the value back from the level that
 //! gives it, its menu moves it to another.
@@ -509,7 +509,7 @@ enum NoteAct {
 }
 
 /// What the window asks the host of the engine, by its commands `setting.*`
-/// (docs/design/editeur-reglages.md §3.4, §9).
+/// (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/002-editeur-reglages-architecture.md §3.4, §9).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SettingsAsk {
     /// The target chosen at its head, written in the session.
@@ -4625,7 +4625,7 @@ fn engine_pair((min, max): (f64, f64), whole: bool, unit: &'static str) -> Contr
 }
 
 /// Fixed (structure): about how many steps the rail of a setting of the engine holds over its
-/// range, its declaration giving no step (docs/design/editeur-reglages.md §9): enough for a drag
+/// range, its declaration giving no step (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/003-editeur-reglages-surface-de-commande.md §9): enough for a drag
 /// to reach any value a person reads, few enough for each step to be a move of the pointer.
 const RAIL_STEPS: f64 = 100.0;
 
@@ -5514,7 +5514,7 @@ mod tests {
 
     /// A line whose value the trial gives offers, at a right click, to put it in the project, and
     /// its button says, once the host is asked, which level it takes the value back from and what
-    /// comes back (docs/design/editeur-reglages.md §3.4, lot L2). Fault caught: a value of the
+    /// comes back (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/002-editeur-reglages-architecture.md §3.4, lot L2). Fault caught: a value of the
     /// trial that cannot be kept from the window, or a button that takes a value back without saying
     /// which.
     #[test]
@@ -6237,7 +6237,7 @@ mod tests {
     /// A setting the editor does not read (the GPU, the input, MCP: inscribed for their declarations
     /// alone) is greyed and says why, its button that puts the default back kept; the settings the
     /// editor reads (the text of the controls, the editor's) are not, nor do those of the link,
-    /// whose entry point the editor opens on them (`001-socle-du-moteur-et-reglages/amendements/108-le-programme-lit-et-suit-les-reglages-d-un-module.md`), say they change nothing.
+    /// whose entry point the editor opens on them (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`), say they change nothing.
     #[test]
     fn a_setting_the_editor_does_not_read_is_greyed_and_says_why() {
         let (_host, session, _on) = opened();

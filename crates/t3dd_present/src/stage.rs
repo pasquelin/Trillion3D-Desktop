@@ -1,4 +1,4 @@
-//! The stage of one output and the graph of its image (`docs/design/presentation.md` §3.12, §3.13,
+//! The stage of one output and the graph of its image (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/022-presentation-le-rythme-des-images.md` §3.12, §3.13,
 //! §4; amendment 23 lines 2 to 5).
 //!
 //! **The graph**, posed by the module at its point of service, compiled by the board of the

@@ -1,12 +1,12 @@
-//! What the threads other than the main thread hold of the windows (`docs/design/presentation.md`
+//! What the threads other than the main thread hold of the windows (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/018-presentation-la-fenetre.md`
 //! §3.7, §4): a client that never calls the window system itself. It reserves a slot of the table
 //! for a window asked, writes each request into a bounded queue of several writers, and wakes the
 //! loop once per batch; it reads the table and the displays without a lock. The main thread
 //! applies the requests at its next turn.
 //!
 //! **The link of the loop** (`LoopLink`) outlives the lives of the module: the loop is given the
-//! main thread once per engine (`001-socle-du-moteur-et-reglages/amendements/044-la-remise-du-fil-principal-la-porte-le-fil-du-conducteur.md`), so a module switched off then on again
-//! hands its new state to the loop already running (`011-affichage-a-l-ecran-et-latence/amendements/022-ce-que-le-code-de-fenetre-l1-a-demande-et-que-le-design.md`), and what
+//! main thread once per engine (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`), so a module switched off then on again
+//! hands its new state to the loop already running (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md`), and what
 //! wakes the loop, asks it to leave, and says it left on a fault is the same for every life.
 
 use core::num::NonZeroUsize;

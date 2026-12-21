@@ -1,5 +1,5 @@
 //! The settings of the editor itself, `editor.*`, each declared once with its default, its bounds
-//! and its origin by the derivation of `t3dd_settings` (docs/design/editeur.md §9, « Réglages »).
+//! and its origin by the derivation of `t3dd_settings` (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/011-editeur-surface-de-commande.md §9, « Réglages »).
 //! The editor inscribes [`SETTING_SETS`] in its registry with those of the engine; its command
 //! line writes some of them for the session (`crate::args`), the window of settings writes them
 //! like any other, and the editor reads them from the registry (`crate::engine_settings`).
@@ -48,7 +48,7 @@ pub(crate) const SETTING_SETS: &[(&SettingSetDecl, &TypeDesc)] = &[
 ];
 
 /// Where the window of settings keeps a value it writes, as chosen at its head
-/// (`editor.settings.save_target`, docs/design/editeur-reglages.md §3.4, §9).
+/// (`editor.settings.save_target`, docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/002-editeur-reglages-architecture.md §3.4, §9).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SettingChoice, Reflect)]
 #[reflect(name = "editor.save_target", version = 1, default)]
 pub(crate) enum WindowTarget {
@@ -496,7 +496,7 @@ pub(crate) struct SceneFileSettings {
     pub(crate) open_at_start: String,
 }
 
-/// The calibrator of the test scenes (`editor.calibrator.*`, docs/design/editeur.md, amendments
+/// The calibrator of the test scenes (`editor.calibrator.*`, docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, amendments
 /// 23 and 24).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(
@@ -524,7 +524,7 @@ pub(crate) struct CalibratorSettings {
     pub(crate) said_bytes: u32,
 }
 
-/// The host of the engine the editor opens (`editor.engine_host.*`, docs/design/editeur-reglages.md,
+/// The host of the engine the editor opens (`editor.engine_host.*`, docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/001-editeur-reglages-sommaire-et-validation.md,
 /// amendment 1 point 5).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(
@@ -1055,7 +1055,7 @@ pub(crate) struct SystemButtonsSettings {
 
 /// The chart of the editor itself (`editor.chart.*`): the colours, the sizes and the shares of its
 /// frame, its panels, its windows and its view, beside those of the controls (`controls.look.*`).
-/// Each default is the editor's style, kept to the value (docs/references/trillion3d-interface.md,
+/// Each default is the editor's style, kept to the value (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/028-etudes-trillion3d-interface.md,
 /// and the choices of the maintainer the code cited); followed live (`crate::theme::replace`).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(
@@ -1881,7 +1881,7 @@ pub(crate) struct ChartCompactValues {
 }
 
 /// The colours of the chart of the editor in the light theme (`editor.chart_light.*`), those the
-/// style restates for it (docs/references/trillion3d-interface.md §2.1 to §2.4); a colour it does
+/// style restates for it (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.1 to §2.4); a colour it does
 /// not restate keeps its dark value.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(

@@ -1,5 +1,5 @@
 //! The surface of Metal on the real view of winit, without the harness
-//! (`docs/design/presentation.md` §3.6, « Où vit la couche, sous AppKit »; §12; `gpu.md` amendment
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/017-presentation-les-fils-qui-recoit-qui-presente.md` §3.6, « Où vit la couche, sous AppKit »; §12; `gpu.md` amendment
 //! 10 line 213): winit makes its windows on the main thread only, so this binary's `main` runs the
 //! loop and the test.
 //!
@@ -9,7 +9,7 @@
 //! view received); moved to a thread of presentation, which reconfigures it `opaque = false` and
 //! presents, by a copy, an image whose four corners are transparent, for a few seconds. The test
 //! passes when the surface is made on the view of winit, reconfigured, and every image is
-//! presented. **What it shows is looked at by hand** (`010-carte-graphique/amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md` line 213): the four
+//! presented. **What it shows is looked at by hand** (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 213): the four
 //! corners of the window show what lies behind it; opaque corners stop the lot.
 //!
 //! It opens a window: it runs only when asked, by `T3DD_WINDOW_LOOP_TESTS=1`, on a machine with a
@@ -135,7 +135,7 @@ mod apple {
     }
 
     /// What the thread of presentation gives back: the images presented. Its surface goes back
-    /// apart (`GiveBack`), and ends on the main thread (`docs/design/presentation.md` §3.7).
+    /// apart (`GiveBack`), and ends on the main thread (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/018-presentation-la-fenetre.md` §3.7).
     type Presented = Result<u32, String>;
 
     /// The surface of the thread of presentation, sent back to the main thread as the guard

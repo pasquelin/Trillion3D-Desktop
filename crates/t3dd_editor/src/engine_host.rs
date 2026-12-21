@@ -1,4 +1,4 @@
-//! The host of the engine the editor opens on the project open (docs/design/editeur-reglages.md
+//! The host of the engine the editor opens on the project open (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/002-editeur-reglages-architecture.md
 //! §3.2, amendment 1): started by the facade (`t3dd_engine::start_declaring`) on a thread the editor
 //! makes and names, the one it adds (`HOST_THREAD`), with the declarations of every module the
 //! editor links and the sets of the crates the facade does not link; joined once before the first
@@ -14,7 +14,7 @@
 //! Nothing here reads the memory of the registry of settings: commands only, no lock, no shared
 //! reference.
 //!
-//! **One registry in the process** (docs/design/editeur.md, step 3; `001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md`): the
+//! **One registry in the process** (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, step 3; `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`): the
 //! host inscribes the commands of the editor (`EDITOR_PROGRAM`) and leaves the main track to it.
 //! The session of the window opens that track on the window thread ([`TrackOpener`]) and plays its
 //! boundary there; a close or a restart plays it alone while it waits for the host. Once the track
@@ -46,14 +46,14 @@ use t3dd_settings::commands::{FILE_CHANGED, PENDING_CHANGED, SETTING_CHANGED};
 use crate::engine_settings::FollowBox;
 
 /// The name of the thread of the host the editor makes: the one thread this design adds, listed
-/// (docs/design/editeur-reglages.md §3.2, §5), until the facade opens the loop of service on a
+/// (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/002-editeur-reglages-architecture.md §3.2, §5), until the facade opens the loop of service on a
 /// thread of its own scheduler (the demand H to core.md).
 pub(crate) const HOST_THREAD: &str = "t3dd-editor-engine-host";
 
 /// Fixed (structure): what the editor brings to the one registry of its host (core.md amendment
 /// 68, point 3): its commands, its codes, and the main track, which its window holds. Those of the
 /// entry point it opens ([`crate::link`]) enter the table of the host with the declaration of the
-/// module `link` (`001-socle-du-moteur-et-reglages/amendements/108-le-programme-lit-et-suit-les-reglages-d-un-module.md`).
+/// module `link` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
 pub(crate) const EDITOR_PROGRAM: ProgramCommands = ProgramCommands {
     sets: &[&crate::command::commands::SET],
     codes: &[&crate::command::codes::LIST],
@@ -71,7 +71,7 @@ pub(crate) const FOLLOWED_TOPICS: [&str; 5] = [
 ];
 
 /// Fixed (structure): the topics whose events say a module was turned on or off: the lines of its
-/// settings say it (docs/design/editeur-reglages.md §3.5).
+/// settings say it (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/002-editeur-reglages-architecture.md §3.5).
 const MODULE_TOPICS: [&str; 2] = [
     t3dd_module::commands::STARTED.name,
     t3dd_module::commands::STOPPED.name,
@@ -130,10 +130,10 @@ static LINK: PresentModule = PresentModule {
 };
 
 /// Fixed (structure): the modules of the engine the editor links, in the order of their
-/// requirements, declared to its host (`001-socle-du-moteur-et-reglages/amendements/061-un-hote-sans-piste-recoit-les-declarations-des-modules.md`): their sets, their keys, the
+/// requirements, declared to its host (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`): their sets, their keys, the
 /// channels of their journal, their codes. The editor opens the entry point of `link` itself
 /// ([`crate::link`]), on the values of its set and its switch as the host resolved them (`core.md`
-/// `001-socle-du-moteur-et-reglages/amendements/108-le-programme-lit-et-suit-les-reglages-d-un-module.md`).
+/// `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
 pub(crate) static MODULES: [&PresentModule; 5] = [&GPU, &INPUT, &WINDOW, &PRESENT, &LINK];
 
 /// The directory of the modules of the engine the editor knows: none beyond those it links.
@@ -294,7 +294,7 @@ enum BridgeOrder {
 }
 
 /// What opens the main track of the host for the window, when the editor holds it (core.md
-/// `001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md`, point 6 (i)): handed by the bridge with the registry, sent to the window, opened
+/// `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, point 6 (i)): handed by the bridge with the registry, sent to the window, opened
 /// there by its session ([`crate::session::Host::open`]), on the thread that plays it.
 pub(crate) struct TrackOpener {
     opener: ProgramTrackOpener,
@@ -746,7 +746,7 @@ fn serve_the_editor(
 }
 
 /// A local source of calls of the person on `commands`, with `grants`, its answers waking the loop
-/// of the window by `wake` (docs/design/commandes.md, §3.5.1): they come to it apart,
+/// of the window by `wake` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1): they come to it apart,
 /// never through the outbound queue the entry point of the host reads.
 fn local_source(
     commands: &Registry,
@@ -795,7 +795,7 @@ pub(crate) struct EngineHostLink {
     written_user: Vec<String>,
     /// The answers the window reads after the events read with them (the readings of the session
     /// before a save), held and read within the same look; the table keeps its room from one look
-    /// to the next, emptied, never made again (docs/design/editeur-reglages.md §6).
+    /// to the next, emptied, never made again (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/001-editeur-reglages-sommaire-et-validation.md §6).
     held: HeldAnswers,
     /// Every call sent, but the dry runs, in its order, with its arguments: what a test replays.
     #[cfg(test)]
@@ -823,7 +823,7 @@ impl EngineHostLink {
     ) -> Result<Self, String> {
         let mut source = local_source(&commands, Grants::NONE.grant_all(), &wake)?;
         // The window gives back what it reads: its reserve and its journal of arguments made now,
-        // before any call (docs/design/commandes.md, §3.5.1).
+        // before any call (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1).
         source
             .reserve_envelopes(&commands)
             .map_err(|error| format!("the reserve of the window: {error}"))?;
@@ -880,7 +880,7 @@ impl EngineHostLink {
 
     /// Calls `name` with `args`, lent, never waiting, as [`Self::call`]: the registry copies them
     /// into the box its source keeps, so that a call of a command whose envelope is kept
-    /// allocates nothing (docs/design/editeur.md, step 1b). Each envelope read is given back
+    /// allocates nothing (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, step 1b). Each envelope read is given back
     /// ([`Self::give_back`]).
     pub(crate) fn lend(&mut self, name: &str, args: &dyn Reflect) -> CallTicket {
         #[cfg(test)]
@@ -903,7 +903,7 @@ impl EngineHostLink {
     }
 
     /// Gives back `envelope`, read: the reserve of the source of the window keeps it, with its
-    /// boxes, for the next call of its command (docs/design/commandes.md, §3.5.1).
+    /// boxes, for the next call of its command (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1).
     pub(crate) fn give_back(&mut self, envelope: Box<Envelope>) {
         if let Some(source) = self.source.as_mut() {
             source.give_back(envelope);
@@ -968,7 +968,7 @@ impl EngineHostLink {
 
     /// Calls `name` with the JSON `args` as a dry run, never waiting: nothing is written, the
     /// answer says what the call would do (the warning that a stronger level masks the value,
-    /// `docs/design/editeur-reglages.md` §3.4).
+    /// `docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/002-editeur-reglages-architecture.md` §3.4).
     pub(crate) fn call_dry(&mut self, name: &str, args: &str) -> CallTicket {
         self.send(CallRequest::json(name, args).dry_run())
     }

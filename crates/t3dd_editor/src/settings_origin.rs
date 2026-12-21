@@ -1,5 +1,5 @@
 //! What a line of the window of settings says of where its value comes from and of what holds it
-//! (docs/design/editeur-reglages.md §3.5, lot L3): the mark of its level, its whole provenance in
+//! (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/002-editeur-reglages-architecture.md §3.5, lot L3): the mark of its level, its whole provenance in
 //! the bubble of that mark, a value that waits for a reload with both values and its target, a value
 //! a limit of the device brought within it, a module off, a setting the build fixes and why, the
 //! lock of a setting only an administrator decides of, and the unit of its value in the words of the

@@ -1,5 +1,5 @@
 //! The settings of the controls, each declared once with its default and its bounds by the
-//! derivation of `t3dd_settings` (docs/design/editeur.md §9, « Réglages »): the look of the
+//! derivation of `t3dd_settings` (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/011-editeur-surface-de-commande.md §9, « Réglages »): the look of the
 //! controls (`controls.look.*`, [`LookValues`]) and their text (`controls.text.*`,
 //! [`TextValues`]). A host inscribes [`SETTING_SETS`] in its registry, reads the values, and makes
 //! the look and the text of the controls from them ([`crate::widgets::Look::chart`],
@@ -22,7 +22,7 @@ pub const SETTING_SETS: &[&SettingSetDecl] = &[
 /// The values of the look of the controls, the settings `controls.look.*` read: the colours, the
 /// measures, the shares, the delays of the chart of the interface. [`Look::chart`] makes the look
 /// at a density from them; their defaults are the chart, kept to the value
-/// (docs/references/trillion3d-interface.md), so a host that changes none draws the chart.
+/// (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/028-etudes-trillion3d-interface.md), so a host that changes none draws the chart.
 ///
 /// [`Look::chart`]: crate::widgets::Look::chart
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -1510,7 +1510,7 @@ pub struct TextValues {
 
     /// The family of the monospace the values, the readouts and the shortcuts are written in;
     /// empty, the monospace of the system, asked of the fonts of the system (no path of a font is
-    /// written, docs/design/editeur.md §9).
+    /// written, docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/011-editeur-surface-de-commande.md §9).
     #[reflect(editor(title = "Monospace family", category = "appearance"))]
     #[setting(default = String::new(), machine = none,
               origin = "reasoning: the monospace of the interface of the system, as the editor drew with it",

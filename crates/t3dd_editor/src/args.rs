@@ -337,7 +337,7 @@ pub(crate) struct Options {
     pub(crate) full_screen_head: crate::system_buttons::FullScreenSettings,
     /// The settings of the editor the command line gives, each by its name with its words,
     /// written for the session at the opening: the command line is one of their sources
-    /// (docs/design/editeur.md §9).
+    /// (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/011-editeur-surface-de-commande.md §9).
     pub(crate) given: Vec<(&'static str, String)>,
     /// The folder of the project and the font the command line gave, as it gave them: a path of
     /// the system need not be words its setting holds whole.

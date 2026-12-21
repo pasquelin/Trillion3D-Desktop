@@ -1,4 +1,4 @@
-//! Presentation: the module `present` (`docs/design/presentation.md` §3.6, §3.7, §3.12, §3.13, §4,
+//! Presentation: the module `present` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/017-presentation-les-fils-qui-recoit-qui-presente.md` §3.6, §3.7, §3.12, §3.13, §4,
 //! §9; amendments 22 and 23).
 //!
 //! One output per window: its stage, which asks an image at each refresh the bound of the images

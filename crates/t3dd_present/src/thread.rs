@@ -1,4 +1,4 @@
-//! The thread of presentation of one output, `t3dd-present-<n>` (`docs/design/presentation.md`
+//! The thread of presentation of one output, `t3dd-present-<n>` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/017-presentation-les-fils-qui-recoit-qui-presente.md`
 //! §3.6, §3.7, §3.13): it owns the surface of its window, made on the main thread and lent back
 //! there for the size of its layer; it takes each notice « image submitted » and presents the
 //! output by a copy, at the last moment; it ends its surface through the case of the loan, the
@@ -31,7 +31,7 @@ use crate::settings::{ModeChoice, ModeReason, ResolvedMode};
 use crate::stage::{ImageSubmitted, OutputShared, OutputState};
 
 /// Fixed (structure): the formats of the standard range an output asks of the surface of its
-/// window, in the order it prefers them (`docs/design/presentation.md` §3.13): 8-bit BGRA in
+/// window, in the order it prefers them (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/022-presentation-le-rythme-des-images.md` §3.13): 8-bit BGRA in
 /// sRGB, the order of the pixels a layer of Metal takes by default; then 8-bit RGBA in sRGB,
 /// which some chains give without the first. The surface is made with the first one it carries,
 /// and made again with another when a read of its capabilities finds it no longer carried; the
@@ -422,7 +422,7 @@ fn class_due(parts: &PresentThreadParts, pose_class: &dyn Fn(DedicatedClass)) {
 
 /// Whether a thread that presents asks the displays read again now: every `poll_ms` (0, never),
 /// `since` the last ask, and only where the system gives no notice of a display plugged
-/// (`notified`), which reads them itself (`docs/design/presentation.md` §3.8 point 4). The clock
+/// (`notified`), which reads them itself (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/018-presentation-la-fenetre.md` §3.8 point 4). The clock
 /// is read last, only when a poll may be due.
 fn polls_displays(poll_ms: u64, notified: bool, since: impl FnOnce() -> Duration) -> bool {
     let poll = Duration::from_millis(poll_ms);
@@ -668,7 +668,7 @@ fn settle(
 }
 
 /// What a surface and the display of its window announce, read off the image
-/// (`docs/design/presentation.md` §9, `present.output.reread`): its formats with their colour
+/// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/026-presentation-surface-de-commande.md` §9, `present.output.reread`): its formats with their colour
 /// spaces, its modes of presentation, and the high dynamic range of the display (its headroom,
 /// read by the module `window`). The range is extended when a space past the standard ones is
 /// announced.
@@ -1048,7 +1048,7 @@ pub(crate) fn present_one(
 /// Presents `output` on `surface` of `device` for the image `frame`, by a copy at the last
 /// moment, an acquisition bounded by `timeout`: the value of the main queue its presentation
 /// signals, or `None` when it was not presented, counted in `counters`
-/// (`docs/design/presentation.md` §3.7, `stale_layer_image_is_replaced_once`). An image of the
+/// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/018-presentation-la-fenetre.md` §3.7, `stale_layer_image_is_replaced_once`). An image of the
 /// layer that no longer fits it (held from before a change of the layer, or made before it and
 /// delivered after it) is let go by the card, counted `stale_images`, and replaced once in the
 /// same turn, by one bounded acquisition: never twice; a replacement that does not fit either is

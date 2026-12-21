@@ -1,7 +1,7 @@
 //! The part of the loop of events the self-test plays (`--self-test`, `crate::selftest`): its
 //! orders given to the window, the gestures it plays as a person would with the mouse and the
 //! keys, what it reads of each image, and its end. Only in a build that turns on the feature
-//! `self-test`: the editor shipped holds none of it (docs/design/editeur.md, step 4b).
+//! `self-test`: the editor shipped holds none of it (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, step 4b).
 
 use super::*;
 use crate::selftest::{Gesture, KeptSeen, LinePart, Next, Order, Seen, Target, WindowOrder};

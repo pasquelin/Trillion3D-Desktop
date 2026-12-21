@@ -1,6 +1,6 @@
 //! Raw input, gamepads and late input sampling: the module `input`.
 //!
-//! Work package P2. Design: `docs/design/presentation.md` (§3.9, §3.20, §4, §9).
+//! Work package P2. Design: `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/020-presentation-suite-les-manettes-gilrs-est-le-chem.md` (§3.9, §3.20, §4, §9).
 //!
 //! Every input arrives here, dated, without a wait nor an allocation: each producer (the
 //! window system's events, the handlers of GameController, the thread of the gamepads, the

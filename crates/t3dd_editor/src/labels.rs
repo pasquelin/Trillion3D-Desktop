@@ -1,5 +1,5 @@
 //! Every word the window shows, in one table, in the fifteen languages of the style
-//! (`docs/references/trillion3d-interface.md`, §6.1): French, English, German, Spanish, Hindi,
+//! (`docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/028-etudes-trillion3d-interface.md`, §6.1): French, English, German, Spanish, Hindi,
 //! Indonesian, Italian, Japanese, Korean, Portuguese, Russian, Turkish, Vietnamese, Chinese and
 //! Arabic. Nothing the window draws is written anywhere else: the painting asks this table by a
 //! [`Label`], in the [`Language`] a setting chose (`--language`; by default the language of the
@@ -46,7 +46,7 @@ pub(crate) enum Language {
     Arabic,
 }
 
-/// Fixed (structure): the languages of the style, fifteen (docs/references/trillion3d-interface.md
+/// Fixed (structure): the languages of the style, fifteen (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/028-etudes-trillion3d-interface.md
 /// §6.1): the columns of the table of the words.
 pub(crate) const LANGUAGE_COUNT: usize = Language::ALL.len();
 
@@ -231,7 +231,7 @@ pub(crate) fn fill(out: &mut String, template: &str, values: &[&str]) {
 }
 
 /// The words of the unit `unit` of a schema (`t3dd_reflect::Unit`, a closed list) in `language`,
-/// as a field or a slider writes them after its value (docs/design/editeur-reglages.md §3.5,
+/// as a field or a slider writes them after its value (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/002-editeur-reglages-architecture.md §3.5,
 /// amendment 3 point 1): a symbol of the International System is the same in every language (the
 /// SI brochure of the BIPM, §5.2: a symbol is a mathematical entity, not an abbreviation), written
 /// as it is printed; a unit that is a word (bytes, ticks, frames, samples) is translated; nothing
@@ -1280,7 +1280,7 @@ pub(crate) enum Label {
     TrialNotTaken,
     SetFixedByBuild,
     SetNotAppliedYet,
-    // Where the value of a line comes from, and what holds it (docs/design/editeur-reglages.md
+    // Where the value of a line comes from, and what holds it (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/002-editeur-reglages-architecture.md
     // §3.5, lot L3).
     SourceProfile,
     NoteWaitsModule,

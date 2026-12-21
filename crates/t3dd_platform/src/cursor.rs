@@ -1,4 +1,4 @@
-//! The cursor over a window (`docs/design/presentation.md` §3.18): always the system's, never one
+//! The cursor over a window (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/023-presentation-la-latence-mesuree-marqueurs-er.md` §3.18): always the system's, never one
 //! the engine draws, so it has no image of delay. Visible, hidden, confined to the window, or
 //! locked in place; what each asks of the system, chosen here once for every realisation.
 //!

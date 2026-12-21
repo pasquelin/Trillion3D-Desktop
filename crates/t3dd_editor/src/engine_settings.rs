@@ -1,5 +1,5 @@
 //! The engine's settings, as the editor reads them from the host of the engine it opens
-//! (`engine_host.rs`; docs/design/editeur-reglages.md §3.2, §3.3, §6, amendment 1): the window of
+//! (`engine_host.rs`; docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/002-editeur-reglages-architecture.md §3.2, §3.3, §6, amendment 1): the window of
 //! settings is a client of the host's commands, never of the memory of its registry.
 //!
 //! - **The lines of the window** are made at the opening from two readings: the schema
@@ -77,15 +77,15 @@ pub(crate) const LEFT_OUT: [(&str, &str); 13] = [
     ("ecs.rollback_settings", ROLLBACK_LEFT_OUT),
 ];
 
-/// Why the sets of the tool `t3dd_project` are left out: a tool no host links (docs/design/core.md
+/// Why the sets of the tool `t3dd_project` are left out: a tool no host links (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/003-core-architecture.md
 /// §3.2), which the editor does not link either; its sets wait for their declaration in a crate a
-/// host links (docs/design/editeur.md §3.14, the demand to core.md of §13.5).
+/// host links (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.14, the demand to core.md of §13.5).
 #[cfg(test)]
 const PROJECT_LEFT_OUT: &str = "declared by the tool t3dd_project, which no host links: they wait \
                                 for a crate a host links (docs/design/editeur.md §3.14)";
 
 /// Why the sets of the terminal tool `t3dd` are left out: its own settings (`t3dd_cli`, and the
-/// manual of `t3dd_utcp` it serves), read by the tool, which no host links (docs/design/commandes.md
+/// manual of `t3dd_utcp` it serves), read by the tool, which no host links (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md
 /// §3.12.1).
 #[cfg(test)]
 const TOOL_LEFT_OUT: &str = "declared by the tool t3dd_cli, which no host links: the tool reads \
@@ -93,7 +93,7 @@ const TOOL_LEFT_OUT: &str = "declared by the tool t3dd_cli, which no host links:
 
 /// Why the settings of the federation of the providers outside the host are left out: the facade
 /// declares them under its option `federation`, which the editor does not take yet (lot L3c,
-/// docs/design/commandes.md §3.14.1). The guard stays strict: the day the host carries them,
+/// docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.14.1). The guard stays strict: the day the host carries them,
 /// this line is "left out for nothing" and goes.
 #[cfg(test)]
 pub(crate) const FEDERATION_LEFT_OUT: &str =
@@ -148,7 +148,7 @@ pub(crate) fn linked_sets() -> Result<Vec<&'static SettingSetDecl>, String> {
 /// editor's and the controls', the editor's full screen (`system_ui.full_screen.*`, a set the editor
 /// passes and follows, which the host files under the first word of its domain), and `link`, whose
 /// entry point the editor opens itself on the values the host resolves and follows, and on its
-/// switch (`module.link.initial_state`, `001-socle-du-moteur-et-reglages/amendements/108-le-programme-lit-et-suit-les-reglages-d-un-module.md`). The settings of every other
+/// switch (`module.link.initial_state`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`). The settings of every other
 /// module are carried for their declarations alone (the world, the conductor, the scene, the
 /// modules declared and never run): a value written changes nothing yet, and their lines say so
 /// (the decision of the conductor of 2026-12-06, lot E2).
@@ -2044,7 +2044,7 @@ impl EngineSettings {
 
     /// Sends the calls waiting: an answer ready now is read at once (and what it asks is sent in
     /// turn), else when it comes. The step of a line is lent: a value sent during a gesture
-    /// allocates nothing once its command has its envelope kept (docs/design/editeur.md, step 1b).
+    /// allocates nothing once its command has its envelope kept (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, step 1b).
     fn flush(&mut self, link: &mut EngineHostLink) {
         self.main_open = link.main_track_open();
         self.busy_retry = link.busy_retry();
@@ -2148,7 +2148,7 @@ impl EngineSettings {
     }
 
     /// Reads the answers of the window come since the last look, each envelope given back to the
-    /// link once read (docs/design/editeur.md, step 1b); the readings of the session before a
+    /// link once read (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, step 1b); the readings of the session before a
     /// save are held by the link ([`EngineHostLink::hold`]), their calls still asked, for the
     /// caller, which reads them after the events read with them: a change of another writer they
     /// hold is seen before the keeping is judged. Allocates nothing for a scalar answered.
@@ -2880,7 +2880,7 @@ enum Carried {
 }
 
 /// The arguments the window lends the steps of its lines, one value of each kind, kept from one
-/// sending to the next (docs/design/editeur-reglages.md §6, docs/design/editeur.md step 1b): a
+/// sending to the next (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/001-editeur-reglages-sommaire-et-validation.md §6, docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md step 1b): a
 /// step writes its words again in place, which keep their room, so that a value sent during a
 /// gesture allocates nothing once its words fit.
 #[derive(Debug, Default)]
@@ -4090,7 +4090,7 @@ mod tests {
             .filter(|name| !LEFT_OUT.iter().any(|(left, _)| left == *name))
             // A setting the window reads by its name, not a command.
             .filter(|name| **name != StopSettings::USER_FILES_BUDGET_MS_NAME && **name != SettingsWindowSettings::SAVE_TARGET_NAME)
-            // The switches of the module of a line, which docs/design/editeur-reglages.md §9 lists
+            // The switches of the module of a line, which docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/003-editeur-reglages-surface-de-commande.md §9 lists
             // with the commands of the window (« Turn on », « Reload the module », lot L3).
             .filter(|name| !["module.enable", "module.disable", "module.get_switch_outcome", "module.describe"].contains(*name))
             .collect();
@@ -4142,7 +4142,7 @@ mod tests {
     const TOO_LONG: usize = 1 << 20;
 
     /// The settings of `link` and its switch are put in force by the host of the editor (its entry
-    /// point opens on them, `001-socle-du-moteur-et-reglages/amendements/108-le-programme-lit-et-suit-les-reglages-d-un-module.md`): their lines never say a value changes nothing
+    /// point opens on them, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`): their lines never say a value changes nothing
     /// yet; the switch of a module declared and never run still says it. Fault caught: the window
     /// telling the person that `module.link.initial_state` or `link.*` does nothing.
     #[test]

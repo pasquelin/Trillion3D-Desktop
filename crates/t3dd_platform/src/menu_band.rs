@@ -1,5 +1,5 @@
 //! The band of the menu bar a header keeps free in the full screen of the system
-//! (`docs/design/presentation.md` 16.3 (c) and 16.15 (a)).
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` 16.3 (c) and 16.15 (a)).
 //!
 //! The boundary with the system only reads: what the screen and the window say, copied by the
 //! caller into a [`MenuBandReading`]. Everything decided about the band is decided here, in one
@@ -17,7 +17,7 @@ pub struct MenuBandReading {
     /// full screen).
     pub left_by_system_pt: f64,
     /// The height of the menu bar the main menu reports, in the unit the system reports (taken as
-    /// points, as seen on the machine; `docs/design/presentation.md` 16.12 (e)).
+    /// points, as seen on the machine; `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` 16.12 (e)).
     pub menu_bar_reported: f64,
     /// The top inset of the safe area of the screen, points (zero without a housing of a camera).
     pub safe_top_pt: f64,

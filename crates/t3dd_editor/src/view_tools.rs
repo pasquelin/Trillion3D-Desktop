@@ -1,4 +1,4 @@
-//! The bars of tools over the view of the scene (`docs/references/trillion3d-interface.md`
+//! The bars of tools over the view of the scene (`docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/032-etudes-trillion3d-interface-composants-partages.md`
 //! §4.11, §7.2): the column of tools at its top left and the bar beside it, each the component of
 //! a bar of tools (`widgets::Toolbar`); here only what they hold. The column: the tools that add
 //! (their kinds a list of modes), choose and move (the one armed in the accent), and those the
@@ -493,7 +493,7 @@ fn line(label: &str, tick: Option<bool>, disabled: bool) -> MenuEntry<'_> {
     })
 }
 
-/// What the editor keeps of the lists of the bar over the view (docs/design/editeur.md, amendment
+/// What the editor keeps of the lists of the bar over the view (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, amendment
 /// 16, point 1, line 6): the mode, and the line of each list of numbers but the speeds (the
 /// camera's, by its own command), none while it shows its setting's default. Written by
 /// `editor.view_tool.set` alone; the bar shows a copy ([`ViewTools::follow`]).
