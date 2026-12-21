@@ -23,7 +23,7 @@ refuse un design qui les ignore.
 - Les lignes existantes que ces études amendent sont changées en place plus haut, avec la
   mention « amendé » et la décision ; la liste est en bas de cette section.
 - Familles d'identifiants nouvelles : `T-ECS` (données du monde), `T-IA` (PNJ, navigation et
-  foules), `T-PHY` (physique), `T-ANI` (animation), `T-FILM`, `T-CAO`, `T-PV` et `T-XR` (usages hors jeu : cinéma et vidéo, architecture et industrie, production virtuelle, réalité virtuelle et augmentée), `T-AUD` (audio), `T-UI` (interface en jeu), `T-MON` (grands mondes), `T-EFX` (effets visuels), `T-JEU` (code de jeu et mécaniques de jeu), `T-EDI` (éditeur), `T-WEB` (export web) et `T-NON` (à ne pas faire). `T-DOC-1` à `T-DOC-4` sont réservés aux lignes que `scene.md` propose pour sa
+  foules), `T-PHY` (physique), `T-ANI` (animation), `T-FILM`, `T-CAO`, `T-PV` et `T-XR` (usages hors jeu : cinéma et vidéo, architecture et industrie, production virtuelle, réalité virtuelle et augmentée), `T-AUD` (audio), `T-UI` (interface en jeu), `T-MON` (grands mondes), `T-EFX` (effets visuels), `T-JEU` (code de jeu et mécaniques de jeu), `T-EDI` (éditeur), `T-WEB` (export web) et `T-NON` (à ne pas faire). `T-DOC-1` à `T-DOC-4` sont réservés aux lignes que `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` propose pour sa
   validation ; les lignes de cette section continuent à partir de `T-DOC-5`.
 
 **Études citées** (chacune dans le dossier de sa spec, sous `docs/specs/`) :
@@ -36,22 +36,22 @@ refuse un design qui les ignore.
 | PIL | `etude-p1-commandes-reglages-scene.md` |
 | GPU | `etude-gpu-shaders.md` |
 | AFF | `etude-affichage-latence.md` |
-| MAT | `etude-matieres-eclairage.md` |
-| OMB | `etude-ombres.md` |
-| IMG | `etude-image-temporelle.md` |
-| AST | `etude-assets-streaming.md` |
-| BRE | `etude-brevets-rendu.md` |
-| PNJ | `etude-pnj-navigation.md` |
-| PHY | `etude-physique.md` |
-| ANI | `etude-animation.md` |
-| HJ | `etude-usages-hors-jeu.md` |
-| AUD | `etude-audio.md` |
-| IHM | `etude-interface-jeu.md` |
+| MAT | `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/005-etudes-etude-matieres-eclairage.md` |
+| OMB | `docs/specs/P10-rendu-avance/025-ombres-detaillees/002-etudes-etude-ombres.md` |
+| IMG | `docs/specs/P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution/002-etudes-etude-image-temporelle.md` |
+| AST | `docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/002-etudes-etude-assets-streaming.md` |
+| BRE | `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/002-etudes-etude-brevets-rendu.md` |
+| PNJ | `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/008-etudes-etude-pnj-navigation.md` |
+| PHY | `docs/specs/P5-physique/027-physique/002-etudes-etude-physique.md` |
+| ANI | `docs/specs/P6-monde-animation-audio-terrain-foules-film/019-animation/002-etudes-etude-animation.md` |
+| HJ | `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/012-etudes-etude-usages-hors-jeu.md` |
+| AUD | `docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/002-etudes-etude-audio.md` |
+| IHM | `docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/025-etudes-etude-interface-jeu.md` |
 | MON | `etude-monde-ouvert.md` |
-| EFX | `etude-effets-visuels.md` |
-| JEU | `etude-code-de-jeu.md` |
+| EFX | `docs/specs/P6-monde-animation-audio-terrain-foules-film/026-particules/002-etudes-etude-effets-visuels.md` |
+| JEU | `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/002-etudes-etude-code-de-jeu.md` |
 | EDI | `etude-editeur.md` |
-| WEB | `etude-export-web.md` |
+| WEB | `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/002-etudes-etude-export-web.md` |
 
 ### CPU et mémoire
 
@@ -108,7 +108,7 @@ refuse un design qui les ignore.
 | T-REG-4 | SHOULD | Schéma JSON des réglages et des composants écrit dans le projet, avec une ligne `#:schema` dans les fichiers : coloration, complétion et erreurs dans tout éditeur de TOML | P1 (`reglages-L3`, `scene-L7`) | test : les fichiers d'or valident contre le schéma | PIL 6 ; DEC-154 |
 | T-REG-5 | MUST | La lecture d'un réglage dans un système chaud ne coûte qu'un chargement de la copie publiée ; la preuve est publiée contre la lecture atomique, le verrou et `arc-swap` | P1 (`reglages-L7`) | banc `prep-reglages-lecture` : 1, 4 et 8 threads, avec et sans écritures concurrentes | PIL 10 |
 | T-DOC-5 | MUST | Fusion de scènes à trois voies champ par champ (`scene.merge`, même parcours que `diff`) et pilote de fusion `t3dd merge-driver` branché dans git ; l'outil du commerce ne sert que d'étalon | P1 (`scene-L8`, `L9`) | banc `prep-scene-fusion` : zéro conflit sur les champs voisins du même bloc | PIL 7 ; DEC-143 |
-| T-DOC-6 | MUST | Fichiers d'or : une scène réelle par version publiée du format et par type versionné, relue à chaque version ; écrire du TOML 1.0, lire le 1.1 ; test Rust `golden_files_are_writer_output` (les fichiers d'or sont des sorties de l'écrivain), relus par un lecteur indépendant (`tomllib`) à l'étape `toml-1-0` de `core-LT7`, hors de `cargo test` (amendé, seconde passe de `scene.md`) | P1 (`scene-L1`, `L9`) | test de CI sur les fichiers d'or | PIL 8 ; DEC-154 |
+| T-DOC-6 | MUST | Fichiers d'or : une scène réelle par version publiée du format et par type versionné, relue à chaque version ; écrire du TOML 1.0, lire le 1.1 ; test Rust `golden_files_are_writer_output` (les fichiers d'or sont des sorties de l'écrivain), relus par un lecteur indépendant (`tomllib`) à l'étape `toml-1-0` de `core-LT7`, hors de `cargo test` (amendé, seconde passe de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`) | P1 (`scene-L1`, `L9`) | test de CI sur les fichiers d'or | PIL 8 ; DEC-154 |
 | T-DOC-7 | SHOULD | Le format cuit n'est pas choisi en P1 : seules la forme résolue et son empreinte sont garanties ; le choix se fait en P4 sur mesures (choix de P4 : T-IO-6) | P1 (`scene-L7`), P4 | banc `prep-cuisson-formats` : blocs bruts alignés, `rkyv`, `bitcode`, `wincode`, `postcard` | PIL 9 ; DEC-154 |
 | T-DOC-8 | SHOULD | Écriture d'un fichier sans le perdre : synchronisation complète (`F_FULLFSYNC` ou équivalent) et du dossier, renommage de remplacement ; la valeur par défaut de `persist.sync` reste `full` sauf dépassement publié | P1 | banc `prep-durable-plateforme` : « conçu sans être mesuré » sous Linux et Windows | PIL §6 (banc 5) |
 
@@ -116,11 +116,11 @@ refuse un design qui les ignore.
 
 | Id | Niveau | Technique | Chantier | Mesure | Source |
 |----|:---:|-----------|:---:|--------|--------|
-| T-GPU-9 | MUST | Pas de suivi d'état par ressource en production : le graphe sait, la couche exécute et émet des coupures groupées par passe ; un vérificateur strict tourne en développement | P2 (`gpu.md`, `render-graph.md`) | B-GPU-2 barrières : aucune, par passe, par ressource | GPU R2 ; DEC-158 |
+| T-GPU-9 | MUST | Pas de suivi d'état par ressource en production : le graphe sait, la couche exécute et émet des coupures groupées par passe ; un vérificateur strict tourne en développement | P2 (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`, `docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/001-render-graph-sommaire-et-validation.md`) | B-GPU-2 barrières : aucune, par passe, par ressource | GPU R2 ; DEC-158 |
 | T-GPU-10 | MUST | Render graph compilé, gardé et réordonnant : alias des transitoires dans des tas placés sur les trois API, fusion des passes sur GPU à tuiles, rien d'alloué par image (scène immobile : presque rien) | P2, P3 | B-GPU-4 tuiles, B-GPU-5 alias, B-GPU-9 graphe immobile | GPU R4 ; DEC-158 |
 | T-GPU-11 | MUST | Pilotage par le GPU, niveau 1 partout : dessin indirect avec compte écrit par le GPU | P2, P3 | B-GPU-6 : lots de 1 000 à 1 000 000 d'objets | GPU R5 ; DEC-158 |
 | T-GPU-12 | SHOULD | Pilotage par le GPU, niveau 2 : commandes générées par le GPU là où le matériel les porte ; niveau 3 : graphes de travail, module optionnel D3D12, niveau indirect d'abord (voir T-RND-13) | P2, P3 | B-GPU-6 ; niveaux 2 et 3 « conçus sans être mesurés » hors matériel concerné | GPU R5 ; DEC-158 |
-| T-GPU-13 | MUST | Slang en chaîne unique ; inventaire de pipelines à nous, exporté vers les caches des trois systèmes (base de pipelines de Windows, archive de Metal, cache de Vulkan) ; pipelines en morceaux ; objets de shader réservés à l'itération | P2 (`shaders-et-pipelines.md`) | B-GPU-7 pipelines, B-GPU-8 shaders (Slang vers MSL contre MSL écrit à la main) | GPU R7 ; DEC-158 |
+| T-GPU-13 | MUST | Slang en chaîne unique ; inventaire de pipelines à nous, exporté vers les caches des trois systèmes (base de pipelines de Windows, archive de Metal, cache de Vulkan) ; pipelines en morceaux ; objets de shader réservés à l'itération | P2 (`docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md`) | B-GPU-7 pipelines, B-GPU-8 shaders (Slang vers MSL contre MSL écrit à la main) | GPU R7 ; DEC-158 |
 | T-GPU-14 | SHOULD | Rust-GPU en option, vérifié en CI, sans promesse avant banc ; les convertisseurs de shaders d'Apple et de Microsoft ne servent que d'outils de build, après lecture de leurs licences | P2 | B-GPU-8 : couverture de Rust-GPU | GPU R7 ; DEC-158 |
 | T-GPU-15 | SHOULD | Un device par GPU, ressources et compteurs partageables entre devices dès l'API de P2 ; un seul usage au départ (calcul peu couplé sur le second GPU), module éteint ; pas d'images alternées entre deux GPU | P2, P10 | B-GPU-10 : bloqué, exige deux GPU | GPU R8 ; DEC-158 |
 | T-GPU-16 | MUST | Débogage en trois étages : marqueurs GPU maison toujours actifs, validation en test, crochets des outils des fabricants et des mécanismes d'API quand ils existent ; rapports de plantage écrits en local, partageables par commande, rien d'envoyé sans accord | P2 | B-GPU-11 : coût du tampon de marqueurs, rapport sur un plantage provoqué | GPU R9 ; DEC-158 |
@@ -144,8 +144,8 @@ refuse un design qui les ignore.
 
 | Id | Niveau | Technique | Chantier | Mesure | Source |
 |----|:---:|-----------|:---:|--------|--------|
-| T-RND-20 | SHOULD | Lumières surfaciques par LTC, tables refaites par nous | P3 (`eclairage.md`) | B-lum et B5 (sheen LTC) ; brevets des LTC « non tranchés », à lire avant l'écriture | MAT 5 ; BRE 5.5 |
-| T-RND-21 | MUST | Matière : OpenPBR comme contrat d'import, modèle interne plus large à nous ; multi-diffusion compensée ; test « four blanc » par lobe ; identifiant de matière sur 32 bits | P3 (`eclairage.md`), P3b (import) | B4 : sphères par famille, FLIP en HDR, énergie perdue, stabilité | MAT 1 ; DEC-162 |
+| T-RND-20 | SHOULD | Lumières surfaciques par LTC, tables refaites par nous | P3 (`docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/016-eclairage-et-matieres-sommaire-et-validation.md`) | B-lum et B5 (sheen LTC) ; brevets des LTC « non tranchés », à lire avant l'écriture | MAT 5 ; BRE 5.5 |
+| T-RND-21 | MUST | Matière : OpenPBR comme contrat d'import, modèle interne plus large à nous ; multi-diffusion compensée ; test « four blanc » par lobe ; identifiant de matière sur 32 bits | P3 (`docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/016-eclairage-et-matieres-sommaire-et-validation.md`), P3b (import) | B4 : sphères par famille, FLIP en HDR, énergie perdue, stabilité | MAT 1 ; DEC-162 |
 | T-RND-22 | SHOULD | Peau : module à part (DEC-101), éteint par défaut jusqu'à l'avis d'un conseil ; noyau séparable à nous, tabulé, ajusté directement sur des profils mesurés (table de poids chargée), positions d'échantillons fixes ; peau préintégrée par la courbure et translucidité d'épaisseur simple comme voie par défaut | P3d | B5 (échantillons 7, 11, 21, FLIP, stabilité) ; B-peau-1 « noyau tabulé » | MAT 6 ; BRE 5.4 ; DEC-166 |
 | T-RND-23 | SHOULD | Cheveux et fourrure : brins rastérisés en calcul pour les personnages principaux, bornes dures réglables, troncature de brins, auto-ombrage cuit ; cartes en repli de palier | P3d | B6 : ms par passe et par palier, mémoire | MAT 7 ; DEC-162 |
 | T-RND-24 | SHOULD | Yeux : modèle analytique à réfraction de la calotte transparente | P3d | B4 et un banc d'œil à écrire par le design (ms, erreur FLIP) | MAT 9 |
@@ -169,19 +169,19 @@ refuse un design qui les ignore.
 | T-RND-37 | SHOULD | Débruiteur d'ombre à nous, par lumière, sans réservoir ; FidelityFX (MIT) comme étalon ; SIGMA écarté (licence) | P10 | B-om-12 « étalons » : ms, erreur | OMB 9 ; DEC-149, DEC-162 |
 | T-RND-38 | SHOULD | Chaque matériau déclare son ombre (complète, simplifiée, proxy, rien) ; cheveux par visibilité cuite, volume de densité et proxy ; opacité profonde en cinématique seulement ; feuillage à transmission mince | P3c, P6b, P6c | B-om-8 « cheveux » | OMB 10 ; DEC-162 |
 | T-RND-39 | SHOULD | Ombre lointaine par champ de distance global ou champ de hauteur, en demi-résolution ; grands mondes : tout calculé relativement à la caméra, pages adressées par entiers de 64 bits | P6, P10 | B-om-5 « loin », B-om-9 « loin de l'origine » : dérive du bord à 0, 10, 100 et 1 000 km | OMB 10, §2.7, §2.11 |
-| T-RND-40 | SHOULD | Niveaux de qualité d'ombre par palier de matériel lu au démarrage (0 mini à 4 sans plafond), chaque cellule un réglage déclaré ; défauts par palier | P3 (`niveaux-de-rendu.md`), P3c | valeurs fixées après les bancs B-om | OMB §3.2 ; DEC-142, DEC-146 |
+| T-RND-40 | SHOULD | Niveaux de qualité d'ombre par palier de matériel lu au démarrage (0 mini à 4 sans plafond), chaque cellule un réglage déclaré ; défauts par palier | P3 (`docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md`), P3c | valeurs fixées après les bancs B-om | OMB §3.2 ; DEC-142, DEC-146 |
 
 ### Image dans le temps
 
 | Id | Niveau | Technique | Chantier | Mesure | Source |
 |----|:---:|-----------|:---:|--------|--------|
-| T-RND-41 | MUST | Agrandissement, étage 1 : analytique, à nous, sur tous les matériels | P3 (`upscaling.md`) | B1 qualité (FLIP, ColorVideoVDP, stabilité) et B2 coût à 1080p, 1440p et 4K de sortie | IMG R1 ; DEC-163 |
+| T-RND-41 | MUST | Agrandissement, étage 1 : analytique, à nous, sur tous les matériels | P3 (`docs/specs/P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution/007-image-temporelle-sommaire-et-validation.md`) | B1 qualité (FLIP, ColorVideoVDP, stabilité) et B2 coût à 1080p, 1440p et 4K de sortie | IMG R1 ; DEC-163 |
 | T-RND-42 | SHOULD | Agrandissement, étage 2 : réseau de poids à nous (tailles S, M, L), quantifié INT8, mêmes poids sur tous les chemins ; décidé après les bancs B1 à B3 | P3c (lot « réseau ») | B1, B2, B3 ; B4 pour la perte de la boîte min/max contre le réseau | IMG R1 ; DEC-163 |
-| T-RND-43 | MUST | Vitesse universelle (vecteurs écrits pour tous les pixels, avec delta de profondeur) et masques de réactivité, de translucidité et d'animation de pixel exposés à tous les agrandisseurs | P3 (`renderer.md`, `upscaling.md`) | bande passante en plus, mesurée | IMG R3 ; DEC-163 |
+| T-RND-43 | MUST | Vitesse universelle (vecteurs écrits pour tous les pixels, avec delta de profondeur) et masques de réactivité, de translucidité et d'animation de pixel exposés à tous les agrandisseurs | P3 (`docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md`, `docs/specs/P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution/007-image-temporelle-sommaire-et-validation.md`) | bande passante en plus, mesurée | IMG R3 ; DEC-163 |
 | T-RND-44 | MUST | Un seul contrat d'agrandisseur (entrées communes, identité de l'historique, bornes de fraction publiées, règle explicite de conflit) ; DLSS, FSR, XeSS et MetalFX en adaptateurs de modules éteints par défaut, choisis à la mesure, DLSS d'abord | P3 | B1, B2 : l'agrandisseur d'un fabricant est adopté s'il gagne à la mesure (DEC-130) | IMG R4 ; DEC-163, DEC-146 |
 | T-RND-45 | SHOULD | Le réseau se compile en trois variantes de multiplication (produit scalaire empaqueté, matrices coopératives sous Vulkan, D3D12 et Metal), choisies par capacité lue ; chaque variante validée à chaque contrôle sans le matériel | P2 (capacités), P3c | B3 produit scalaire contre matrices ; hors Metal « conçu sans être mesuré » | IMG R5 ; DEC-142 |
 | T-RND-46 | SHOULD | Entraînement et données à nous : chaque scène rendue deux fois (petite résolution avec jitter, vecteurs et profondeur ; référence très suréchantillonnée), scènes à nous ou sous licence libre vérifiée, jamais des images d'autres jeux ; pertes L1 puis perceptuelle, entraînement conscient de la quantification ; GPU loué, le moment venu, sans priorité | P3c | B12 entraînement ; mesures FLIP, ColorVideoVDP, PSNR, LPIPS | IMG R6 ; DEC-163, DEC-165 |
-| T-RND-47 | SHOULD | Chaîne finale : exposition par histogramme sur copies réduites, bloom pyramidal sans seuil avec pondération contre les points brillants, tonalité par table 3D portable avec une base neutre à nous et deux courbes prêtes (dont une adaptée à la crête de l'écran), bruit de lissage après l'agrandisseur ; exposition, bloom et tonalité actifs d'office | P3c (`image-finale.md`) | B6 chaîne finale, B8 bloom, B9 exposition ; budget de 0,8 ms à valider | IMG R8 ; DEC-163 |
+| T-RND-47 | SHOULD | Chaîne finale : exposition par histogramme sur copies réduites, bloom pyramidal sans seuil avec pondération contre les points brillants, tonalité par table 3D portable avec une base neutre à nous et deux courbes prêtes (dont une adaptée à la crête de l'écran), bruit de lissage après l'agrandisseur ; exposition, bloom et tonalité actifs d'office | P3c (`docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/015-image-finale-exposition-tonalite-et-sortie.md`) | B6 chaîne finale, B8 bloom, B9 exposition ; budget de 0,8 ms à valider | IMG R8 ; DEC-163 |
 | T-RND-48 | SHOULD | Flou de mouvement par tuiles, profondeur de champ, grain et éclats d'objectif : modules éteints par défaut, coût nul éteint, coût publié par palier ; aucun effet de style dans l'historique | P3c | B6 ; B7 « place de la profondeur de champ » (avant ou après l'agrandisseur) | IMG R8 ; DEC-163, DEC-101 |
 | T-RND-49 | SHOULD | Résolution dynamique à tailles d'entrée dynamiques, sans réallouer, avec horodatages GPU, bornes publiées, hystérésis et garde-fou 120 (si le coût dépasse le budget deux images de suite, la résolution baisse sans remise à zéro de l'historique) | P3 | B11 résolution dynamique : oscillation et dépassements | IMG R9 |
 | T-RND-50 | MUST | Scène immobile à coût quasi nul : l'historique converge puis se fige (jitter figé, passes sautées) ; réveil dès qu'un pixel bouge, qu'une lumière change ou que l'exposition dérive | P3 (D16) | B5 scène immobile : ms et énergie | IMG R10 |
@@ -190,7 +190,7 @@ refuse un design qui les ignore.
 
 | Id | Niveau | Technique | Chantier | Mesure | Source |
 |----|:---:|-----------|:---:|--------|--------|
-| T-IO-3 | MUST | Identité d'asset indépendante du chemin (128 bits aléatoires en fichier d'accompagnement, index reconstruit, liens par identifiant, collision testée à la création) ; la forme exacte se tranche avec l'architecte de P4 avant que `scene.md` ne fige les liens | P1, P4 | test de collision et de reconstruction de l'index | AST 1 ; DEC-145 |
+| T-IO-3 | MUST | Identité d'asset indépendante du chemin (128 bits aléatoires en fichier d'accompagnement, index reconstruit, liens par identifiant, collision testée à la création) ; la forme exacte se tranche avec l'architecte de P4 avant que `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` ne fige les liens | P1, P4 | test de collision et de reconstruction de l'index | AST 1 ; DEC-145 |
 | T-IO-4 | MUST | Cuisson hermétique vérifiée : empreinte BLAKE3 sur sources, réglages canonisés, plateforme et code du cuiseur ; toute lecture non déclarée est une erreur ; résultat identique sur ARM et x86-64 | P4 | `prep-cuisson-cache` : débit BLAKE3, recuisson après un réglage, déterminisme ARM/x86-64 | AST 2 |
 | T-IO-5 | SHOULD | Cache de cuisson à deux niveaux : local, et partagé par un petit protocole HTTP à nous (stockage par contenu et carte d'actions) rempli par la CI, compatible plus tard avec les serveurs du commerce | P4 | `prep-cuisson-cache` : taux de succès du cache | AST 3 ; DEC-167 |
 | T-IO-6 | MUST | Conteneur à blocs de 64 Kio, un codec par bloc (aucun, LZ4, zstd, GDeflate), sans Oodle ; `zerocopy` pour les structures chaudes, `rkyv` validé pour les riches ; un seul conteneur pour textures, géométrie et sons ; place réservée au codec neuronal (voir T-RND-14) | P4 | `prep-codecs-blocs` et `prep-conteneur-structures` | AST 4 ; DEC-167 |
@@ -207,7 +207,7 @@ refuse un design qui les ignore.
 | T-IA-1 | MUST | Budget de temps d'IA par pas, réglable, sans cible fixe de nombre de PNJ : un marché de quatre niveaux de détail d'IA décide, jamais la seule distance ; au-delà du budget les PNJ passent à un niveau plus simple, le pas ne ralentit jamais ; le temps d'IA est mesuré et visible ; le nombre monte avec la machine | P6d | `bench/foule-120` : temps par pas et 99e centile, avec et sans marché de budget (budget de l'ordre d'une milliseconde, fixé par banc) | PNJ 10.2 ; DEC-171 |
 | T-IA-2 | MUST | Décision étalée à 5-20 Hz au-dessus d'un mouvement à 120 Hz ; plafond de temps d'IA par pas | P6d | `bench/foule-120` | PNJ 10.3 ; DEC-171 |
 | T-IA-3 | SHOULD | Pile de décision à trois étages, tous en données Rust et sans script : emplois du temps (foule), arbre plat avec utilité (PNJ proches), planificateur hiérarchique (héros) | P6d (`decision-et-perception.md`) | `bench/pnj-decision` : décisions par seconde et par cœur, zéro allocation prouvée | PNJ 10.4 |
-| T-IA-4 | MUST | Navigation en tuiles du monde : `rerecast`, `polyanya` mesurés d'abord, les nôtres écrits s'ils perdent (licences vérifiées contre `deny.toml`) ; tuiles locales en `f32`, clé de contenu, génération de fond, chemins hiérarchiques et asynchrones ; tuiles cuites avec le monde | P6d (`navigation.md`), P4, P6 | `bench/nav-generation`, `bench/nav-chemins`, `bench/nav-mise-a-jour` | PNJ 10.5 ; DEC-172 |
+| T-IA-4 | MUST | Navigation en tuiles du monde : `rerecast`, `polyanya` mesurés d'abord, les nôtres écrits s'ils perdent (licences vérifiées contre `deny.toml`) ; tuiles locales en `f32`, clé de contenu, génération de fond, chemins hiérarchiques et asynchrones ; tuiles cuites avec le monde | P6d (`docs/specs/P6-monde-animation-audio-terrain-foules-film/373-pnj-navigation-et-foules/005-navigation-maillage-tuiles-chemins-et-liens.md`), P4, P6 | `bench/nav-generation`, `bench/nav-chemins`, `bench/nav-mise-a-jour` | PNJ 10.5 ; DEC-172 |
 | T-IA-5 | SHOULD | Évitement ORCA à nous à trois niveaux, formes en capsule ou rectangle ; chemin GPU écrit, son déclenchement attend la relecture des brevets ; `dodgy_2d` et RVO2 comme comparateurs | P6d (`foules-et-detail-ia.md`) | `bench/evitement` : pas par seconde, oscillations, collisions résiduelles ; GPU « conçu sans être mesuré » hors machine adaptée | PNJ 10.6 ; DEC-172 |
 | T-IA-6 | SHOULD | Liens à état (portes, ascenseurs, sauts, grimpes) : un état est un drapeau de coût, jamais une regénération de tuile | P6d | `bench/nav-mise-a-jour` : effet sur un PNJ qui marche | PNJ 10.7 |
 | T-IA-7 | SHOULD | Perception en lots à budget (rayons groupés), ouïe par événements et graphe de zones partagé avec l'audio, délai de réaction réglable | P6d, P5, P6b | `bench/perception` : rayons par pas, retard de détection | PNJ 10.8 |
