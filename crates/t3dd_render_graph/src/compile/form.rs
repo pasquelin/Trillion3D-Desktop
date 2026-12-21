@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use t3dd_base::NameKey;
-use t3dd_gpu::{ApiFamily, PassKind, PipelineId};
+use t3dd_gpu::{ApiFamily, PassKind, PipelineId, TextureUsage};
 
 use crate::compile::cuts::{Cuts, FormCut};
 use crate::compile::graph::{Graph, Interval, ResourceRole};
@@ -144,6 +144,8 @@ pub(crate) struct FormResource {
     pub(crate) placed: Option<Placed>,
     /// Its shape on the card, for a resource the graph makes.
     pub(crate) shape: Option<ResourceShape>,
+    /// What its passes, and its use as it leaves, ask of a texture, imported or not.
+    pub(crate) usage: TextureUsage,
     /// Its first and last position, for a transient touched.
     pub(crate) life: Option<[u32; BOUNDS]>,
 }
@@ -398,6 +400,11 @@ impl CompiledRenderGraph {
                 exits: resource.exits,
                 placed: placement.slots.get(index).copied().flatten(),
                 shape: sizes.shapes.get(index).copied().flatten(),
+                usage: sizes
+                    .usages
+                    .get(index)
+                    .copied()
+                    .unwrap_or(TextureUsage::NONE),
                 life: lives.get(index).copied().flatten(),
             });
         }

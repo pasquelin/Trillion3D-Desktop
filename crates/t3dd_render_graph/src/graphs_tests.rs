@@ -9,7 +9,10 @@ use std::sync::{Arc, Mutex};
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{allocations_of, name_key};
 use t3dd_base::{ModuleName, MonotonicClock};
-use t3dd_gpu::{GpuDevice, LoadAction, StoreAction, TextureFormat, TextureId};
+use t3dd_gpu::{
+    BindIndex, GpuDevice, LoadAction, StoreAction, TextureDesc, TextureFormat, TextureId,
+    TextureUsage,
+};
 use t3dd_module::BackgroundTicket;
 use t3dd_tasks::{AttachedThread, BoundGraph, GraphCompiler, GraphSlot, Scheduler};
 
@@ -18,8 +21,8 @@ use crate::compile_work::fake::{FakePoster, serve_through};
 use crate::compile_work::{CompileEnd, CompileWork};
 use crate::current::{CurrentTexture, FirstEntry, TextureCell};
 use crate::declare::{
-    ContributionId, DeclaredBufferDesc, DeclaredTexture, DeclaredTextureDesc, Extent,
-    ImportedTexture, PassSet, PassSetBuilder, ReadStage, Use, UseToken,
+    ContributionId, DeclaredBufferDesc, DeclaredResource, DeclaredTexture, DeclaredTextureDesc,
+    Extent, ImportedTexture, PassSet, PassSetBuilder, ReadStage, Use, UseToken,
 };
 use crate::error::RenderGraphError;
 use crate::graphs::{
@@ -631,6 +634,16 @@ fn first_texture(image: &OutputImage, case: u32) -> Option<TextureId> {
         case.bound.iter().find_map(|bound| match bound {
             crate::record::Bound::Texture { texture, .. } => Some(*texture),
             crate::record::Bound::Buffer { .. } => None,
+        })
+    })
+}
+
+/// The index the case `case` of the first pass of `image` reads its first use by.
+fn first_index(image: &OutputImage, case: u32) -> Option<BindIndex> {
+    image.bound().case(0, case).and_then(|case| {
+        case.bound.first().map(|bound| match bound {
+            crate::record::Bound::Texture { index, .. }
+            | crate::record::Bound::Buffer { index, .. } => *index,
         })
     })
 }
@@ -3623,11 +3636,11 @@ fn a_form_with_a_transient_compiles_off_the_image() {
     a_transient_depth_comes_into_service(reference());
 }
 
-/// The same on the card, through Metal. Faults seen failing: a source without footprints; a view
-/// asked for the depth no shader reads, which Metal refuses.
+/// Plays `test` on the card through Metal; says it, and plays nothing, on a machine without an
+/// adapter at the floor.
 #[cfg(target_os = "macos")]
-#[test]
-fn a_form_with_a_transient_compiles_off_the_image_on_metal() {
+#[track_caller]
+fn on_metal(test: impl FnOnce((Scheduler, Arc<GpuDevice>))) {
     use t3dd_gpu::conformance::{NO_ADAPTER_AT_THE_FLOOR, open_auto_device};
     use t3dd_topology::test_support::{TEST_CORES, one_level_machine};
 
@@ -3642,10 +3655,132 @@ fn a_form_with_a_transient_compiles_off_the_image_on_metal() {
         },
     );
     match watched {
-        Ok(Some(pair)) => a_transient_depth_comes_into_service(pair),
+        Ok(Some(pair)) => test(pair),
         Ok(None) => eprintln!("{NO_ADAPTER_AT_THE_FLOOR}"),
         Err(refusal) => panic!("the device of Metal: {refusal}"),
     }
+}
+
+/// The same on the card, through Metal. Faults seen failing: a source without footprints; a view
+/// asked for the depth no shader reads, which Metal refuses.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_form_with_a_transient_compiles_off_the_image_on_metal() {
+    on_metal(a_transient_depth_comes_into_service);
+}
+
+/// What an import is named by in its form: the view a shader reads or writes it through, or the
+/// neutral texture, for want of a view.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum NamedBy {
+    View,
+    Neutral,
+}
+
+/// A texture of `device` made for `usage` alone.
+#[track_caller]
+fn made_for(device: &GpuDevice, usage: TextureUsage) -> TextureId {
+    let (account, name) = (test_account(), test_name("render_graph.tests.import"));
+    let desc = TextureDesc::one_level(TARGET, TextureFormat::Rgba8Unorm, usage, account, name);
+    device
+        .create_texture(&desc, None)
+        .unwrap_or_else(|error| panic!("a texture: {error}"))
+}
+
+/// On the device of `pair`, imports made for one use alone, each in an output of its own: a form
+/// comes into place for each, and only an import a shader reads or writes has a view.
+#[track_caller]
+fn only_the_imports_of_the_shaders_have_a_view(pair: (Scheduler, Arc<GpuDevice>)) {
+    let mut opened = Opened::around_device(pair, graphs_on_devices(), |graphs, on, log| {
+        open(graphs, on, "window", WINDOW, log)
+    });
+    let mut named = Vec::new();
+    for (name, usage, varying, leave) in [
+        ("drawn", TextureUsage::RENDER_TARGET, false, Use::Color),
+        (
+            "drawn_varying",
+            TextureUsage::RENDER_TARGET,
+            true,
+            Use::Color,
+        ),
+        (
+            "copied",
+            TextureUsage::COPY_DESTINATION,
+            false,
+            Use::CopyDest,
+        ),
+        (
+            "written",
+            TextureUsage::SHADER_WRITE,
+            false,
+            Use::StorageWrite(ReadStage::Compute),
+        ),
+        (
+            "read",
+            TextureUsage::RENDER_TARGET.with(TextureUsage::SHADER_READ),
+            false,
+            Use::Sampled(ReadStage::Fragment),
+        ),
+    ] {
+        let id = opened.open(name);
+        let made = || made_for(&opened.device, usage);
+        let imported = if varying {
+            ImportedTexture::Varying(vec![made(), made()])
+        } else {
+            ImportedTexture::Fixed {
+                texture: made(),
+                version: VersionCell::new(),
+            }
+        };
+        let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+        let import = builder.import_texture(name_key("import"), imported, Use::Undefined, leave);
+        let mut pass = builder.pass(name_key("fill"));
+        match leave {
+            Use::CopyDest => {
+                pass.copy_to(DeclaredResource::Texture(import));
+            }
+            Use::StorageWrite(stage) => {
+                pass.storage_write(import, stage, None);
+            }
+            _ => {
+                pass.color(import, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+            }
+        }
+        pass.record(Box::new(Nothing));
+        opened.deposit_set(id, declared(builder));
+        opened.serve(0);
+        let by = opened.image_held(id).map(|image| {
+            let neutral = image.neutral().texture_index;
+            [0, 1].map(|case| match first_index(&image, case) {
+                Some(index) if index == neutral => NamedBy::Neutral,
+                _ => NamedBy::View,
+            })
+        });
+        named.push((name, by.ok_or(opened.graphs.failure(id))));
+    }
+    let expected = [
+        ("drawn", NamedBy::Neutral),
+        ("drawn_varying", NamedBy::Neutral),
+        ("copied", NamedBy::Neutral),
+        ("written", NamedBy::View),
+        ("read", NamedBy::View),
+    ];
+    assert_eq!(named, expected.map(|(name, by)| (name, Ok([by; 2]))));
+}
+
+/// An import has a view when a shader reads or writes it, and only then. Fault seen failing: a
+/// view made for every import.
+#[test]
+fn an_import_no_shader_touches_has_no_view() {
+    only_the_imports_of_the_shaders_have_a_view(reference());
+}
+
+/// The same on the card, through Metal, which refuses the form instead. Faults seen failing: a
+/// view made for every import; a view that reads for an import a shader only writes.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_import_no_shader_touches_has_no_view_on_metal() {
+    on_metal(only_the_imports_of_the_shaders_have_a_view);
 }
 
 /// Each resource the form makes is asked for its footprint once, by the very description it is

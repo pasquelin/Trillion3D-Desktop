@@ -34,9 +34,10 @@ const CLASS_TEXTURES: u8 = 2;
 
 /// The shape and the footprint of each resource of the graph sized here (graph textures and
 /// buffers, histories); `None` for an import, and no footprint for a transient the form does not
-/// make.
+/// make. The uses of the card of every resource, imports included.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Sizes {
+    pub(crate) usages: Vec<TextureUsage>,
     pub(crate) shapes: Vec<Option<ResourceShape>>,
     pub(crate) footprints: Vec<Option<Footprint>>,
 }
@@ -174,6 +175,7 @@ pub(crate) fn footprints(
         sizes.footprints.push(footprint);
         sizes.shapes.push(shape);
     }
+    sizes.usages = usages;
     Ok(sizes)
 }
 

@@ -506,3 +506,10 @@ Il part de la fusion de `graphe-sortie`, qui change `graphs.rs`. **Fichiers** : 
 8. **`neighbours_placed_by_their_footprint_keep_their_bytes`** est un cas de la suite de conformité : la référence et
    chaque réalisation le jouent. Sa faute se voit sur la carte seulement : la référence garde chaque ressource dans des
    octets à elle.
+9. **Une texture importée suit la règle du point 1** (issue #97), fixe ou une par image en vol. Ses usages sont ceux
+   que ses passes déclarent, avec l'usage de sortie, comme pour une texture du graphe (`texture_usages`). Sans lecture
+   ni écriture par un shader : pas de vue, l'indice de la texture neutre. Écrite par un shader : une vue qui écrit. La
+   règle est une seule fonction, `index_for_shaders` (`graphs.rs`). Une passe qui lit une texture créée sans usage de
+   lecture reste refusée par la carte : la faute se voit, elle ne lit pas la texture neutre en silence. Une importation
+   courante n'a jamais de vue : rien ne change pour elle. Essais : `an_import_no_shader_touches_has_no_view`, sur la
+   référence et sur Metal. Fichiers : `compile/memory.rs`, `compile/form.rs`, `graphs.rs`, `graphs_tests.rs`.

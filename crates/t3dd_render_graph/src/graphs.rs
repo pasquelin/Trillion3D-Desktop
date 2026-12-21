@@ -38,7 +38,8 @@ use t3dd_collections::{BoundedQueue, NameId};
 use t3dd_gpu::{
     AccessMask, BindIndex, BufferDesc, BufferUsage, DeviceObject, GpuDevice, HeapDesc, HeapId,
     ImageAccess, Layout, MemoryKind, PassHeader, PassRegion, Placement, QueueRole, ResourceDesc,
-    StageMask, SyncCut, TextureDesc, TextureFormat, TextureUsage, ViewDesc, ViewResource,
+    StageMask, SyncCut, TextureDesc, TextureFormat, TextureId, TextureUsage, ViewDesc,
+    ViewResource,
 };
 use t3dd_module::{BackgroundTicket, JobPriority, ServiceRequester};
 use t3dd_tasks::{BoundGraph, GraphCompiler};
@@ -2938,6 +2939,11 @@ impl RenderGraphs {
         };
         // The layers of a history, made with its layer before, given to its layer now.
         let mut history: Option<Vec<CardObject>> = None;
+        let import = |texture, usage, made: &mut Made| {
+            index_for_shaders(device, texture, usage, neutral.texture_index, made)
+                .map(|index| CardObject::Texture { texture, index })
+                .map_err(refused)
+        };
         for (rank, resource) in form.resources.iter().enumerate() {
             let shape = form.shape(rank);
             let at = |heaps: &Heaps| {
@@ -2954,12 +2960,12 @@ impl RenderGraphs {
             };
             let list = match (&resource.origin, resource.role) {
                 (ResourceOrigin::ImportedTexture(ImportedTexture::Fixed { texture, .. }), _) => {
-                    vec![view_texture(device, *texture, made)?]
+                    vec![import(*texture, resource.usage, made)?]
                 }
                 (ResourceOrigin::ImportedTexture(ImportedTexture::Varying(textures)), _) => {
                     textures
                         .iter()
-                        .map(|texture| view_texture(device, *texture, made))
+                        .map(|texture| import(*texture, resource.usage, made))
                         .collect::<Result<_, _>>()?
                 }
                 (ResourceOrigin::ImportedTexture(ImportedTexture::Current(_)), _) => {
@@ -3472,14 +3478,24 @@ fn noted_view(
     Ok(view.index())
 }
 
-/// The view of the texture `texture`, made and noted.
-fn view_texture(
+/// The index the shaders name `texture` by, made by the graph or imported, for the uses `usage`:
+/// the one of its view, made and noted, writable when a shader writes it. A texture no shader
+/// reads or writes (a depth only tested, a target only drawn into or copied) has no view, which
+/// an API refuses without a use of the shaders: its index is `unread`, the one of the neutral
+/// texture, as for a current import.
+fn index_for_shaders(
     device: &GpuDevice,
-    texture: t3dd_gpu::TextureId,
+    texture: TextureId,
+    usage: TextureUsage,
+    unread: BindIndex,
     made: &mut Made,
-) -> Result<CardObject, RenderGraphError> {
-    let index = noted_view(device, ViewResource::Texture(texture), false, made).map_err(refused)?;
-    Ok(CardObject::Texture { texture, index })
+) -> Result<BindIndex, t3dd_gpu::GpuError> {
+    let writable = usage.contains(TextureUsage::SHADER_WRITE);
+    if writable || usage.contains(TextureUsage::SHADER_READ) {
+        noted_view(device, ViewResource::Texture(texture), writable, made)
+    } else {
+        Ok(unread)
+    }
 }
 
 /// The view of the buffer `buffer`, made and noted; its bytes unknown to the graph, its range
@@ -3498,9 +3514,7 @@ fn view_buffer(
 }
 
 /// Makes the resource of `shape`, at `at` in the arena or apart, under its account and its name
-/// `(account, name)`, and its view. A texture no shader reads or writes (a depth only tested, a
-/// target only copied) has no view, which an API refuses without a use of the shaders: its index
-/// is `unread`, the one of the neutral texture, as for a current import.
+/// `(account, name)`, and its view, if a shader names it (`index_for_shaders`, given `unread`).
 fn make_one(
     device: &GpuDevice,
     shape: Option<ResourceShape>,
@@ -3518,12 +3532,7 @@ fn make_one(
         CardDesc::Texture(desc) => {
             let texture = device.create_texture(&desc, at)?;
             made.objects.push(DeviceObject::Texture(texture));
-            let writable = desc.usage.contains(TextureUsage::SHADER_WRITE);
-            let index = if writable || desc.usage.contains(TextureUsage::SHADER_READ) {
-                noted_view(device, ViewResource::Texture(texture), writable, made)?
-            } else {
-                unread
-            };
+            let index = index_for_shaders(device, texture, desc.usage, unread, made)?;
             Ok(CardObject::Texture { texture, index })
         }
         CardDesc::Buffer(desc) => {
