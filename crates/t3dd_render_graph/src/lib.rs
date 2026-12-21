@@ -1,5 +1,5 @@
 //! The render graph: passes declared once, compiled off the image, recorded only when they
-//! change (`docs/design/render-graph.md`).
+//! change (`docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/001-render-graph-sommaire-et-validation.md`).
 //!
 //! - **Declaring** (`declare`): a contribution of an author to an output, made off the image by
 //!   `PassSetBuilder`: its resources, imports, exports, histories, image blocks and passes, each

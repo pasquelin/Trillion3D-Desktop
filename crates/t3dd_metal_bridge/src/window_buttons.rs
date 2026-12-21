@@ -1,5 +1,5 @@
-//! The three buttons of the system in the header of a window (F35; `docs/design/gpu.md` §10 and
-//! its appendix, P210; `docs/design/presentation.md` 15.3 and 16.16).
+//! The three buttons of the system in the header of a window (F35; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` §10 and
+//! its appendix, P210; `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` 15.3 and 16.16).
 //!
 //! Under macOS, the close, minimize and zoom buttons of a window are moved into a row of the
 //! window's own header. This module reads, writes and reads back; it computes nothing. Where the

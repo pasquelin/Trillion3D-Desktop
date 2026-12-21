@@ -1,4 +1,4 @@
-//! The settings `shader.*` of the lot `shader-L1` (`docs/design/shaders-et-pipelines.md` §9):
+//! The settings `shader.*` of the lot `shader-L1` (`docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/006-surface-de-commande.md` §9):
 //! each declared once with its default, its bounds, its sources and when it takes effect. Those of
 //! the reading (a) of question 1 (`shader.ahead.*`, `shader.release.after_unload_ms`) are not
 //! declared while the question is open (§9).

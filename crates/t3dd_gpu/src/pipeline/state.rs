@@ -1,4 +1,4 @@
-//! The table of the pipelines of a device (`docs/design/gpu.md` §3.14, `010-carte-graphique/amendements/066-ce-que-shaders-et-pipelines-md-demande-a-la-couche-gpu-g-s1.md` lines 3 and
+//! The table of the pipelines of a device (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/009-gpu-lectures-gpu-vers-processeur-ex.md` §3.14, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` lines 3 and
 //! 7): per pipeline one word (its generation and its state, `Pending`, `Ready` or `Failed`) that
 //! a recording and an encoding read in one acquire load, its native slot once ready, and, off the
 //! image, what the commands and the graph of rendering read of it (its reads, its shape of
@@ -6,7 +6,7 @@
 //! of the creations.
 //!
 //! **A pipeline is kept** until its owner gives it back (no eviction by a timer, SHD-F9;
-//! `GpuDevice::release_pipeline`, `010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md` line 2). Given back, its slot reads "released" at
+//! `GpuDevice::release_pipeline`, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 2). Given back, its slot reads "released" at
 //! once, its generation advanced, so that every handle of before is stale; a pipeline made keeps
 //! its native object until the queue of the retirements gives it back, after the last submission
 //! that may bind it, and only then is its slot taken again. A handle never names another pipeline.
@@ -318,7 +318,7 @@ impl PipelineTable {
         }
     }
 
-    /// Gives `id` back (`010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md` line 2): refused while its creation runs or while a pipeline
+    /// Gives `id` back (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 2): refused while its creation runs or while a pipeline
     /// held names it as a fallback (`gpu.pipeline_in_use`). One that failed is freed at once; one
     /// made reads "released" (its generation advanced: every handle of before is stale) and its
     /// native object, which `retire` marks, is given back later by the queue of the retirements.
@@ -525,7 +525,7 @@ impl PipelineTable {
                 entry.bytes = bytes;
                 entry.error = made.err();
                 // Its memory counts in its account from now until its native object is given
-                // back (`010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md` line 2).
+                // back (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 2).
                 if made.is_ok()
                     && let Some(bytes) = bytes
                 {
@@ -628,7 +628,7 @@ pub(crate) struct EndsInbox {
 }
 
 /// What an end wakes: a thread, or the service point of a module, which has no thread of its own
-/// (`010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md` line 1).
+/// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 1).
 pub(crate) enum EndWake {
     /// A thread, woken.
     Thread(WakeHandle),

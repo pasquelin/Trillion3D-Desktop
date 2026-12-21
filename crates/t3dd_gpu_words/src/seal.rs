@@ -1,4 +1,4 @@
-//! The seal of the artifacts of shaders (`docs/design/gpu.md` §3.14, amendment 62 line 13 (b),
+//! The seal of the artifacts of shaders (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/009-gpu-lectures-gpu-vers-processeur-ex.md` §3.14, amendment 62 line 13 (b),
 //! amendment 72 line 1): the form of the signed table of a package and the public key of the
 //! build, written once for the one writer of the repository (the tooling of the test shaders) and
 //! for its two readers (the reference backend of `t3dd_gpu` and the boundary of Metal), which
@@ -23,7 +23,7 @@
 //! Reading and writing allocate nothing: the reader gives each artifact to its caller, which keeps
 //! it where it wants; the writer gives each run of bytes to its caller, which puts it where it
 //! wants. The writer lives under the option `write`, which only the tooling and the tests of the
-//! readers turn on: a shipped game holds the reader alone (`docs/design/shaders-et-pipelines.md`
+//! readers turn on: a shipped game holds the reader alone (`docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md`
 //! amendment 2).
 
 use t3dd_collections::{CONTENT_HASH_BYTES, ContentHash};

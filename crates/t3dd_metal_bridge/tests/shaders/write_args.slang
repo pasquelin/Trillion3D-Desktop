@@ -1,5 +1,5 @@
-// Kernels that write a buffer named by its case in the table of resources (docs/design/gpu.md
-// §3.7, `010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 6): the buffer of the identifiers of the resources at binding 0 holds,
+// Kernels that write a buffer named by its case in the table of resources (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/003-gpu-table-des-chemins-dec-142-dec-14.md
+// §3.7, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 6): the buffer of the identifiers of the resources at binding 0 holds,
 // for a view of a buffer, the address of the buffer on the GPU; the block of push data at binding 2
 // names the case and gives the words.
 //

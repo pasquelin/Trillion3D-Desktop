@@ -1,4 +1,4 @@
-//! The tests of the graph of an image on the reference backend (`docs/design/render-graph.md`
+//! The tests of the graph of an image on the reference backend (`docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/002-architecture.md`
 //! §3.5, §3.13, §12), each named by the fault it catches.
 
 use core::sync::atomic::{AtomicU64, Ordering};

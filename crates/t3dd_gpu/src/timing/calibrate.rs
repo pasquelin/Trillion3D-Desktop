@@ -1,4 +1,4 @@
-//! The clock of the card brought to the monotonic clock of the engine (`docs/design/gpu.md`
+//! The clock of the card brought to the monotonic clock of the engine (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/015-gpu-temps-gpu-marqueurs-diagnostic-en.md`
 //! §3.21, F24 of the annex of §10).
 //!
 //! **A sample.** The realization reads the clock of the card between two readings of the

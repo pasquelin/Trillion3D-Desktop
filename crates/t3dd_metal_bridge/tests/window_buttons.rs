@@ -1,6 +1,6 @@
 //! The tests of the buttons of the system in a row of the header (F35), and of the head of a window
 //! held in the full screen of the system (F36), in real windows, without the harness
-//! (`docs/design/presentation.md` 15.9 and 16.10).
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` 15.9 and 16.10).
 //!
 //! AppKit and the loop of events of winit need the main thread, and the standard harness runs each
 //! test on a thread of its own: this binary's `main` runs on the main thread of the process. Its
@@ -19,7 +19,7 @@
 //! `--shown`, and the two defaults of the system that simulate a language written from right to
 //! left without changing the session (`-AppleTextDirection YES
 //! -NSForceRightToLeftWritingDirection YES`), which AppKit reads itself
-//! from the arguments of the process (`docs/design/presentation.md` 15.9): the tests then read the
+//! from the arguments of the process (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` 15.9): the tests then read the
 //! buttons from the side the system started them from, the right edge. The context of a test
 //! is the session (the loop of events of winit and the marker of the main thread); without a
 //! screen, there is none, and every test of a window is said ignored (the two tests of the

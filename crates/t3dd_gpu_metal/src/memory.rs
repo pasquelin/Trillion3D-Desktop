@@ -1,4 +1,4 @@
-//! The objects of a device of Metal (`docs/design/gpu.md` §3.8, §3.12; F5, F6, F7, F11, F12):
+//! The objects of a device of Metal (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/004-gpu-memoire-gpu-genres-tas-sous-allo.md` §3.8, §3.12; F5, F6, F7, F11, F12):
 //! heaps, buffers and textures, placed or of their own, views, the upload ring and its regions,
 //! their retirement and their release after the counters.
 
@@ -35,7 +35,7 @@ pub(crate) struct ServicePointHeld<'d> {
 
 impl Drop for ServicePointHeld<'_> {
     /// Back to its queue, then a wake of the threads that sleep for it, only if one does: one
-    /// atomic read when nobody waits, and never a lock (`010-carte-graphique/amendements/022-ce-que-les-ajouts-du-premier-temps-de-metal-l1-ont-tranche.md` line 7).
+    /// atomic read when nobody waits, and never a lock (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 7).
     fn drop(&mut self) {
         if let Some(point) = self.point.take() {
             // Taken from this queue of one place: the push never fails.
@@ -62,7 +62,7 @@ pub(crate) struct ServiceSleep {
 
 /// A heap made and not made resident yet, given back at once by its device when this goes with
 /// it still here (a refusal of its residency, a panic included): its anchor and its count never
-/// lost (`010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md` line 1).
+/// lost (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 1).
 struct NewHeapHeld<'a> {
     device: &'a bridge::BridgeDevice,
     heap: Option<bridge::NewHeap>,
@@ -163,7 +163,7 @@ impl MetalDevice {
     /// back, which every holder does. The waiter counts itself, reads the point again, and, held,
     /// sleeps on the wake of the device, at most a slice of `gpu.watch.metal_slice_us`: a wake lost
     /// in the race between the read and the sleep costs at most a slice, off the image
-    /// (`010-carte-graphique/amendements/022-ce-que-les-ajouts-du-premier-temps-de-metal-l1-ont-tranche.md` line 7).
+    /// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 7).
     pub(crate) fn wait_with_service_point<R>(
         &self,
         with: impl FnOnce(&mut bridge::ServicePoint) -> R,
@@ -404,7 +404,7 @@ impl MetalDevice {
             left: 0,
         })?;
         // The one count of a slice is the boundary's: its word counts it live, and its position
-        // the bytes taken (`010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md` line 3).
+        // the bytes taken (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 3).
         let mut slice = ring
             .ring
             .upload_slice(region, asked)
@@ -533,7 +533,7 @@ impl ObjectBackend for MetalDevice {
             let made_ready = made_ready_by(&self.awaiting_ready, taken, report.is_some());
             self.rings.release_pending(self.bridge(), service);
             // The reserves of image a growth of the workers asked, off the image (`docs/design/
-            // gpu.md` `010-carte-graphique/amendements/020-le-second-temps-de-metal-l1-reserves-d-image-copies-reveil.md` line 1, `010-carte-graphique/amendements/025-ce-que-le-second-temps-de-metal-l1-a-trouve-empreinte.md` line 4): refused, the parts made are
+            // gpu.md` `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 1, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 4): refused, the parts made are
             // kept, the image takes those, encoded more in series, and the layer says it.
             ServiceNote {
                 growth_refused: self.image_cases.grow(
@@ -747,7 +747,7 @@ fn release_heap(
     }
 }
 
-/// The hold of the epochs a service point of the boundary read (`docs/design/gpu.md` amendment
+/// The hold of the epochs a service point of the boundary read (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` amendment
 /// 26 line 2 (c)): held by batches open since the instant the boundary saw them stop; `None`
 /// when they advanced, and when the ring of the snapshots is full without a batch held, which is
 /// the card late, said by `gpu.device.hung` past `gpu.watch.hang_ms`.

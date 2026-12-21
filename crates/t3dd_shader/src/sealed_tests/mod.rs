@@ -1,5 +1,5 @@
 //! The tests of the module that read the package of test shaders the tooling seals
-//! (`docs/design/shaders-et-pipelines.md` §12, §14): its artifacts, its signed table and its
+//! (`docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/007-plan-de-tests-et-de-mesures.md` §12, §14): its artifacts, its signed table and its
 //! signature, verified for real under the key of the build, put into a package of the format of the
 //! engine, loaded and prepared by the system on a device the module `gpu` opens and arms. Each is
 //! ignored by default and run by the step `sealed-draw` of `tools/check.sh`, which exports the folder
@@ -21,11 +21,11 @@ use std::path::{Path, PathBuf};
 use t3dd_collections::ContentHash;
 use t3dd_shader_package::format::SIGNATURE_BYTES;
 
-/// Fixed (format): the variable that names the folder of the package (`008-modules-et-compilation/amendements/048-le-sceau-des-shaders-d-essai-dev-test-shaders-seal-la-cle.md`
+/// Fixed (format): the variable that names the folder of the package (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`
 /// point 5).
 const PACKAGE_VARIABLE: &str = "T3DD_TEST_SHADERS";
 
-/// Fixed (format): what a sealed test says without the package (`008-modules-et-compilation/amendements/049-ce-que-le-lot-outils-sceau-essai-a-trouve-en-codant-le-15-68.md`
+/// Fixed (format): what a sealed test says without the package (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`
 /// point 1).
 const NO_PACKAGE: &str = "skipped: no sealed test shaders (run cargo xtask call \
                           dev.test_shaders.generate and export what it says)";

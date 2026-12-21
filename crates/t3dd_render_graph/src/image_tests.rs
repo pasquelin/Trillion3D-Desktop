@@ -1,4 +1,4 @@
-//! The tests of the plan of an image (`docs/design/render-graph.md` §3.13, §12), each named by
+//! The tests of the plan of an image (`docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/004-empreintes-et-bandes-gardees.md` §3.13, §12), each named by
 //! the fault it catches.
 
 use core::sync::atomic::{AtomicU64, Ordering};
