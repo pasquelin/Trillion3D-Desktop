@@ -103,7 +103,8 @@ pub struct CompactBuffers {
     pub marks: BindIndex,
     /// The spine of the scan of the marks, [`CompactPlan::spine_words`] words.
     pub spine: BindIndex,
-    /// The buffer of the count of draws kept, the indirect count of the draws.
+    /// The buffer of the count of draws kept, the indirect count of the draws: never the word of
+    /// a count of records the GPU wrote ([`ItemCount::Written`]), which the other groups still read.
     pub count: BindIndex,
     /// The word of that count in it.
     pub count_word: u32,

@@ -157,13 +157,12 @@ fn served(device: &GpuDevice, what: &str, done: &mut dyn FnMut() -> bool) {
     assert!(came, "{what}");
 }
 
-/// A device of Metal with the pipelines of the kernels, a ring of reading back, and the buffers
-/// made.
+/// A device of Metal with the pipelines of the kernels and a ring of reading back: the buffers
+/// made go with the device.
 struct KernelCard {
     device: GpuDevice,
     ring: ReadbackRing,
     pipelines: KernelPipelines,
-    buffers: Vec<BufferId>,
 }
 
 impl KernelCard {
@@ -194,7 +193,6 @@ impl KernelCard {
             device,
             ring,
             pipelines,
-            buffers: Vec::new(),
         })
     }
 
@@ -224,7 +222,7 @@ impl KernelCard {
     }
 
     /// A buffer of `words` words the kernels read and write, resident, and its case.
-    fn buffer(&mut self, words: u32) -> (BufferId, BindIndex) {
+    fn buffer(&self, words: u32) -> (BufferId, BindIndex) {
         let desc = BufferDesc {
             bytes: u64::from(words.max(1)) * WORD_BYTES,
             kind: MemoryKind::Device,
@@ -239,7 +237,6 @@ impl KernelCard {
             .device
             .create_buffer(&desc, None)
             .unwrap_or_else(|error| panic!("a buffer: {error:?}"));
-        self.buffers.push(buffer);
         let device = &self.device;
         served(device, "the buffer becomes resident", &mut || {
             device.buffer_state(buffer) == ResourceState::Ready
@@ -257,7 +254,7 @@ impl KernelCard {
     }
 
     /// A buffer of `words`, written.
-    fn filled(&mut self, words: &[u32]) -> (BufferId, BindIndex) {
+    fn filled(&self, words: &[u32]) -> (BufferId, BindIndex) {
         let made = self.buffer(t3dd_base::saturated_u32(words.len()));
         self.write(made.0, words);
         made
@@ -387,7 +384,7 @@ const LONG_SCAN: u32 = 300 * TILE_ITEMS + 77;
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn prefix_sum_matches_the_processor() {
-    let Some(mut card) = KernelCard::open() else {
+    let Some(card) = KernelCard::open() else {
         return;
     };
     let items = Draws(0x9E37_79B9).words(LONG_SCAN, |word| word >> 4);
@@ -435,7 +432,7 @@ fn segmented_prefix_sum_matches_the_processor() {
     const CAPACITY: u32 = 5 * TILE_ITEMS + 300;
     /// Fixed (test): the items the card counts, under the capacity.
     const COUNTED: u32 = 4 * TILE_ITEMS + 9;
-    let Some(mut card) = KernelCard::open() else {
+    let Some(card) = KernelCard::open() else {
         return;
     };
     let mut draws = Draws(0x2545_F491);
@@ -476,7 +473,7 @@ fn segmented_prefix_sum_matches_the_processor() {
 
 /// The keys and values of a sort, the sorted pair of the processor, and the buffers on the card.
 fn sorted_on_the_card(
-    card: &mut KernelCard,
+    card: &KernelCard,
     (keys, values): (&[u32], Option<&[u32]>),
     key_bits: u32,
 ) -> (Sorted, Vec<u32>, Option<Vec<u32>>) {
@@ -523,7 +520,7 @@ fn sorted_on_the_card(
 fn radix_sort_matches_the_processor() {
     /// Fixed (test): the keys, three tiles and a part.
     const KEYS: u32 = 3 * TILE_ITEMS + 333;
-    let Some(mut card) = KernelCard::open() else {
+    let Some(card) = KernelCard::open() else {
         return;
     };
     let mut draws = Draws(0x1234_5678);
@@ -534,7 +531,7 @@ fn radix_sort_matches_the_processor() {
     let ranks: Vec<u32> = (0..KEYS).collect();
     let (mut expected_keys, mut expected_ranks) = (keys.clone(), ranks.clone());
     reference::stable_sort_by_bits(&mut expected_keys, Some(&mut expected_ranks), 24);
-    let (sorted, card_keys, card_ranks) = sorted_on_the_card(&mut card, (&keys, Some(&ranks)), 24);
+    let (sorted, card_keys, card_ranks) = sorted_on_the_card(&card, (&keys, Some(&ranks)), 24);
     assert_eq!(sorted, Sorted::Second, "three passes");
     assert!(
         card_ranks == Some(expected_ranks),
@@ -546,7 +543,7 @@ fn radix_sort_matches_the_processor() {
     let keys = draws.words(KEYS, |word| (word & 0xFFF0_0000) | (word % 61));
     let (mut expected_keys, mut expected_ranks) = (keys.clone(), ranks.clone());
     reference::stable_sort_by_bits(&mut expected_keys, Some(&mut expected_ranks), 20);
-    let (sorted, card_keys, card_ranks) = sorted_on_the_card(&mut card, (&keys, Some(&ranks)), 20);
+    let (sorted, card_keys, card_ranks) = sorted_on_the_card(&card, (&keys, Some(&ranks)), 20);
     assert_eq!(sorted, Sorted::Second, "three passes, the last of 4 bits");
     assert!(
         card_ranks == Some(expected_ranks),
@@ -560,7 +557,7 @@ fn radix_sort_matches_the_processor() {
     let keys = draws.words(KEYS, |word| word);
     let mut expected = keys.clone();
     reference::stable_sort_by_bits(&mut expected, None, 32);
-    let (sorted, card_keys, card_values) = sorted_on_the_card(&mut card, (&keys, None), 32);
+    let (sorted, card_keys, card_values) = sorted_on_the_card(&card, (&keys, None), 32);
     assert_eq!(sorted, Sorted::First, "four passes");
     assert!(card_values.is_none());
     assert!(card_keys == expected, "the keys alone of the card");
@@ -580,7 +577,7 @@ fn compaction_matches_the_processor() {
     const COUNTED: u32 = 2 * TILE_ITEMS + 52;
     /// Fixed (test): the pipelines of the list.
     const BOUND: u32 = 3;
-    let Some(mut card) = KernelCard::open() else {
+    let Some(card) = KernelCard::open() else {
         return;
     };
     let mut draws = Draws(0xCAFE_F00D);
@@ -661,33 +658,33 @@ fn compaction_matches_the_processor() {
 fn recording_allocates_nothing_once_warm() {
     /// Fixed (test): the items of each kernel.
     const ITEMS: u32 = 2 * TILE_ITEMS;
-    let Some(mut card) = KernelCard::open() else {
+    let Some(card) = KernelCard::open() else {
         return;
     };
     let scan = ScanPlan::new(ITEMS).unwrap_or_else(|error| panic!("{error}"));
     let sort = SortPlan::new(ITEMS, 32).unwrap_or_else(|error| panic!("{error}"));
     let compact = CompactPlan::new(ITEMS).unwrap_or_else(|error| panic!("{error}"));
-    let case = |card: &mut KernelCard, words: u32| card.buffer(words).1;
+    let case = |card: &KernelCard, words: u32| card.buffer(words).1;
     let words = ITEMS * RECORD_WORDS;
     let scan_buffers = ScanBuffers {
-        source: case(&mut card, ITEMS),
-        target: case(&mut card, ITEMS),
-        spine: case(&mut card, scan.spine_words()),
+        source: case(&card, ITEMS),
+        target: case(&card, ITEMS),
+        spine: case(&card, scan.spine_words()),
         heads: None,
     };
     let sort_buffers = SortBuffers {
-        keys: [case(&mut card, ITEMS), case(&mut card, ITEMS)],
+        keys: [case(&card, ITEMS), case(&card, ITEMS)],
         values: None,
-        table: case(&mut card, sort.table_words()),
-        spine: case(&mut card, sort.spine_words()),
+        table: case(&card, sort.table_words()),
+        spine: case(&card, sort.spine_words()),
     };
     let compact_buffers = CompactBuffers {
-        records: case(&mut card, words),
-        draws: case(&mut card, compact.draw_words()),
+        records: case(&card, words),
+        draws: case(&card, compact.draw_words()),
         pipelines: None,
-        marks: case(&mut card, compact.marks_words()),
-        spine: case(&mut card, compact.spine_words()),
-        count: case(&mut card, 1),
+        marks: case(&card, compact.marks_words()),
+        spine: case(&card, compact.spine_words()),
+        count: case(&card, 1),
         count_word: 0,
     };
     let rule = CompactRule {
