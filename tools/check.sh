@@ -524,12 +524,32 @@ frame_realtime() {
 # The parity of the commands of the tooling: the catalogue follows its schema
 # (crates/t3dd_command/schema/catalog-v1.schema.json), each command is in it, in its help and
 # in its gate (criterion C-8; docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md §15.8, request D2). The parity tests of the
-# surfaces of the tool `t3dd` join this list with the lots that write them.
+# surfaces of the tool `t3dd` join this list with the lots that write them. The check of a lot runs
+# those of the crates touched: each crate alone compiles its dependencies again.
 command_parity() {
-    run_ignored_test xtask commands::tests::parity_dev_commands_reach_every_surface_of_the_tool \
-        && run_ignored_test t3dd_mcp parity_mcp_schemas --arg cargo_args --test --arg cargo_args surface \
-        && run_ignored_test t3dd_cli terminal::tests::parity_terminal --arg cargo_args --lib \
-        && run_ignored_test t3dd_cli parity_terminal_to_catalog --arg cargo_args --test --arg cargo_args terminal
+    if parity_wanted xtask; then
+        run_ignored_test xtask commands::tests::parity_dev_commands_reach_every_surface_of_the_tool \
+            || return 1
+    fi
+    if parity_wanted t3dd_mcp; then
+        run_ignored_test t3dd_mcp parity_mcp_schemas --arg cargo_args --test --arg cargo_args surface \
+            || return 1
+    fi
+    if parity_wanted t3dd_cli; then
+        run_ignored_test t3dd_cli terminal::tests::parity_terminal --arg cargo_args --lib \
+            && run_ignored_test t3dd_cli parity_terminal_to_catalog --arg cargo_args --test --arg cargo_args terminal
+    fi
+}
+
+# Whether the parity tests of the crate `$1` run: always in a full check, in the check of a lot when
+# it is touched; says so when they do not.
+parity_wanted() {
+    [ -n "$lot_scope" ] || return 0
+    case " $touched_crates " in
+        *" $1 "*) return 0 ;;
+    esac
+    printf 'command-parity: the tests of %s not run, the change does not touch it\n' "$1"
+    return 1
 }
 
 # The boundary crates and the realizations on them, one test at a time: first without the debug

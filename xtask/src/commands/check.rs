@@ -1008,13 +1008,21 @@ mod tests {
             "touch no crate, tested by no step here, in: README.md bench\n",
             "steps left to the full check: doc settings-coverage deny crate-graph",
             "ran xtask call dev.math_api.check",
+            "ran xtask call dev.ignored_test.run --arg package xtask",
+            "command-parity: the tests of t3dd_mcp not run",
+            "command-parity: the tests of t3dd_cli not run",
             "== command-parity: passed",
             "settings-no-default: not run, the change touches none of: t3dd_settings",
             "== settings-no-default: skipped",
         ] {
             assert!(said.contains(expected), "without `{expected}`: {said}");
         }
-        for left_to_the_full_check in ["== doc", "== release", "== test-optimized"] {
+        for left_to_the_full_check in [
+            "== doc",
+            "== release",
+            "== test-optimized",
+            "--arg package t3dd_mcp",
+        ] {
             assert!(!said.contains(left_to_the_full_check), "{said}");
         }
         Ok(())

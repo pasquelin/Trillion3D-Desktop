@@ -2397,6 +2397,7 @@ compiles.
 
 - `clippy-all-features` and `test-all-features` are skipped when their crates have no feature:
   the plain step does the same work.
+- `command-parity` runs the tests of the crates touched among its three, and names the others.
 - A file of the `tests/`, `benches/` or `examples/` of a crate compiles and tests that crate, not
   the crates that depend on it.
 - A change under `docs/` alone (`dev.changed_crates.document_paths`) compiles nothing of the
