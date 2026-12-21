@@ -18,11 +18,26 @@ Source :
 - **Ce qu'il apporte à l'image** : la fenêtre rendue par le graphe (ordre 2, `render-graph.md`)
 - **Débloque** : les specs 236, 237, 238 et 240 du plan
 
+## La précision F1
+
+**État : BROUILLON** (2026-12-21), à valider par l'agent qui conduit. Le texte complet est dans la spec de la
+boucle d'image, [partie 008, « Remplacer le graphe d'un étage en marche »](../../P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md) (F1.1 à F1.20). En bref :
+
+- `OutputBoard::replace_graph(&lease, graph)` dépose le graphe ; `StageLease::graph_state` lit la réponse.
+- Le conducteur prend la demande au retour du lot de service. Il échange quand l'image de l'étage est rentrée.
+- `swap_image_graph` (`src/conductor/output.rs`) est la seule fonction d'échange.
+- Un refus laisse l'ancien graphe en place. Après un échange, le conducteur demande une image.
+- L'ancien graphe tombe sur un worker de service.
+
+**Les fichiers exacts** sont en F1.18 ; ils remplacent la liste provisoire de la ligne ci-dessus. S'y ajoutent
+surtout `activity.rs`, `cycle.rs`, les commandes, les réglages et deux fichiers de `t3dd_tasks`.
+Les essais sont en F1.19, le critère de fin en F1.20.
+
 ## Attend
 
 - Aucune question au mainteneur : l'ordre 2 du chemin de la première image dit « Sans le mainteneur ? : oui ».
-- La demande F1 est « non écrite » dans `frame.md` (ni `replace_graph`) : sa précision doit être écrite et validée avant le départ du lot. C'est le travail de l'agent qui conduit, pas du mainteneur (`render-graph.md` est VALIDÉ, DEC-314).
-- `graphe-L1` et `frame-etages-en-marche` fusionnés (ils n'ont ni dossier ni ligne dans ce plan : à vérifier au départ).
+- La précision F1 est écrite. Sa validation revient à l'agent qui conduit, pas au mainteneur (`render-graph.md` est VALIDÉ, DEC-314).
+- `graphe-L1` et `frame-etages-en-marche` : **fusionnés** dans `develop`, vérifié le 2026-12-21 (`101736b96` du 2026-12-14 et `fb44a9650` du 2026-12-09).
 
 ## Rapport
 

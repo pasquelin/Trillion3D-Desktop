@@ -429,3 +429,125 @@ impl FrameConductor {
 - (A68.1) **Ce que la boucle donne** : `ImageInput::output_generation() -> u32` (neuf, public), la génération de la place de l'étage de l'image (A39.5), écrite par le conducteur **une fois, quand il ajoute l'étage** : l'entrée des images de l'étage est faite à son ajout, à côté de `output()`, et la génération de sa place y est posée aussitôt (`ImageInput::generation`, `pub(crate)`, dans `cycle.rs`, à la construction de l'entrée de l'étage) ; elle ne change plus pour la vie de l'étage, et aucune image ne la récrit. `output()` et `output_generation()` nomment ensemble un étage pour toute sa vie : un étage ajouté plus tard sur la même place porte une génération plus haute. Une lecture d'un champ déjà écrit, sans allocation ni attente **Fichiers** : `crates/t3dd_frame/src/conductor/lot.rs` (champ `generation`, `ImageInput::output_generation`), `crates/t3dd_frame/src/conductor/cycle.rs` (l'entrée préparée)
 
 - (A68.2) **Pourquoi** : la couche du GPU garde le temps de la carte de la dernière image de chaque sortie, une place par sortie (`gpu.md` amendement [`074-le-temps-de-la-carte-contrat-etalonnage-appariement`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/074-le-temps-de-la-carte-contrat-etalonnage-appariement.md), `gpu.timing.outputs`), et le dépose dans `ImageInput::gpu_ns` de l'image suivante de la même sortie, qui nourrit `FrameLoad::gpu_ns` (§3.16). Le numéro de la place seul ne suffit pas : une place rendue par un étage retiré, puis reprise par un étage neuf, a le même numéro. Sans la génération, l'étage neuf hériterait du temps de la carte de l'ancien, une charge qui n'est pas la sienne, et la régulation de la cadence partirait d'une mesure fausse. Avec elle, la clé de la sortie (`NumberedImage::output_key`, la place et sa génération) change, l'étage neuf part vide (« vide avant la première mesure »), et la place de l'ancien est reprise sans être comptée comme une sortie remplacée **Fichiers** : `crates/t3dd_gpu/src/submit.rs` (`SubmitTask::run`), `crates/t3dd_gpu/src/timing/mod.rs` **État de l'art (DEC-313)** : un identifiant générationnel (un index et une génération qui change à chaque reprise de la place) est la forme connue pour qu'une place reprise ne soit pas confondue avec l'ancienne, celle des handles générationnels du moteur (`docs/regles/07-conventions-rust.md`). **Défauts évités** : D14 (rien de recalculé : une valeur déjà tenue par le conducteur, posée dans l'entrée) ; les autres sans objet.
+
+#### Remplacer le graphe d'un étage en marche (F1)
+
+Précision du 2026-12-21, lot `frame-graphe-remplace` (spec 400). Elle répond à la demande F1 du graphe
+de rendu et réalise ce que A39.16 annonce. **État : BROUILLON**, à valider par l'agent qui conduit.
+
+- (F1.1) **Le résultat.** Un module remplace le graphe de l'image d'un étage pendant que la boucle tourne. L'étage garde sa place, sa génération, ses réglages, ses consommateurs, son historique et ses publications. L'ancien graphe dessine jusqu'à l'échange : aucune image noire, aucune image sautée par la boucle, aucune attente. L'échange a lieu entre deux images de l'étage. Avant F1, un module devait retirer l'étage et en ajouter un autre : une publication complète de la scène par piste, un historique neuf
+
+- (F1.2) **La surface.** Esquisse :
+
+  ```rust
+  impl OutputBoard {
+      /// Deposits `graph` for the stage of `lease`. Off the image, from any thread.
+      pub fn replace_graph(&self, lease: &StageLease, graph: BoundGraph) -> Result<(), BoundGraph>;
+  }
+  impl StageLease {
+      /// The answer to the last graph deposited with this lease; a final answer is read once.
+      pub fn graph_state(&mut self) -> GraphState;
+  }
+  pub enum GraphState { Idle, Waiting, InForce, Refused(ErrorCode) }
+  // t3dd_tasks
+  impl BoundGraph { pub fn keep_names(&self); }
+  ```
+
+  La signature de `replace_graph` est celle de la demande F1, sans changement. `Idle` : aucune demande, ou sa réponse déjà lue. `Waiting` : l'ancien graphe dessine. `InForce` : l'échange est fait. `Refused` : l'ancien graphe reste. Un étage ajouté avant `run` par `FrameConductor::add_output_stage` n'a pas de bail : F1 ne le sert pas
+
+- (F1.3) **Quand le graphe revient tout de suite.** `replace_graph` rend `Err(graph)`, graphe entier, demande comptée, dans cinq cas : (a) l'étage n'est pas encore ajouté, ou il est refusé ; (b) il est déjà retiré ; (c) toutes les cases ou places de la file sont prises (`frame.output.graph_requests_max`) ; (d) le conducteur est fermé ; (e) le bail vient d'un autre tableau. Le module redépose à son point de service suivant, sauf si l'étage est parti
+
+- (F1.4) **Le dépôt.** Il emploie le guichet commun de A56.4 : une troisième file, `RequestDesk<GraphRequest>` (`output`, `generation`, `graph`). Dans l'ordre, sur le fil du module : lire la place et la génération de l'étage dans le bail, sans rendre sa case ; garder les noms des nœuds (`BoundGraph::keep_names`) ; prendre une case ; pousser la demande ; lever `STAGE_NEWS`, qui réveille le conducteur. Le bail garde le rang de cette case dans un mot atomique (`graph_case`). **`keep_names`** est la boucle qu'`install_graph` fait déjà : elle interne les noms des nœuds, ce qui prend un verrou et alloue pour un nom neuf. Faite au dépôt, `install_graph` la saute. Un nom que la table refuse reste à la charge d'`install_graph`, comme aujourd'hui
+
+- (F1.5) **L'échange, en deux temps, chez le conducteur.** *Temps 1, la prise* : dans `apply_stage_news`, donc quand la charge de la piste principale est chez lui (au retour de son lot de service), après les retraits et les ajouts. La demande passe de la file à l'entrée de son étage (`StageEntry::next_graph`). *Temps 2, l'échange* : à chaque cycle, après `apply_stage_news` et avant la première passe d'images, pour chaque étage qui tient un graphe neuf et **dont l'image est rentrée** (`launched` vaut `None`). Un compte (`graphs_waiting`) évite tout parcours quand aucun graphe n'attend. **Pourquoi deux temps** : le module a fini son point de service avant que son graphe serve ; et la charge et l'image n'ont pas à être rentrées au même cycle, ce qui pourrait ne jamais arriver sous des images continues
+
+- (F1.6) **Une seule fonction échange** : `swap_image_graph(scheduler, slot, graph) -> GraphSwap` (`src/conductor/output.rs`, `pub(crate)`), avec `GraphSwap::{Done, PutOff(BoundGraph), Refused(ErrorCode, BoundGraph)}`. Elle appelle `Scheduler::install_graph` sur la place que l'étage tient déjà et classe la réponse. Aucun autre code n'installe un graphe dans la place d'un étage vivant ; l'ajout d'un étage (A39.3) installe dans une place vide. Une image dehors rend `task.graph_busy` : le test de `launched` l'évite, et l'ordonnanceur garde le second verrouillage
+
+- (F1.7) **Après un échange réussi**, dans cet ordre : la case passe à `ADDED` (`InForce`) ; `graphs_replaced` monte ; l'événement part ; le conducteur demande **une image** de l'étage par la route du système (`StageEntry::ask_image`). Sans cette image, une scène immobile garderait à l'écran l'image de l'ancien graphe (`on_demand`). Le conducteur la demande lui-même : demandée par le module avant l'échange, elle serait dessinée par l'ancien graphe
+
+- (F1.8) **Le retour arrière.** (a) *Refus passager* (`task.graph_busy`, `task.graph_retired_full`) : le graphe neuf reste dans l'entrée, l'ancien dessine. Le conducteur réessaie à chaque cycle, et au plus tard après `frame.output.graph_retry_ms`, même au repos. Chaque remise est comptée (`graph_swaps_put_off`). (b) *Refus définitif* (`task.inbox_too_small`, `task.unknown_graph`, tout autre code) : l'ancien graphe est resté en place, `install_graph` ne change rien quand il refuse ; la case dit `Refused(code)`, le journal l'écrit (`warn`), le graphe neuf tombe sur un worker de fond (`drop_apart`). (c) *Graphe échangé, puis une image échoue* : `frame.stage_failed` et `ImageReport::failed` le disent, comme pour toute image. **Le conducteur ne remet pas l'ancien graphe de lui-même.** Raison : le module peut avoir rendu les objets de l'ancienne forme, ou rouvert un appareil perdu ; l'ancien graphe dessinerait sur des objets morts. Le module qui tient une forme d'avant la redépose par `replace_graph`
+
+- (F1.9) **Ce que chacun voit.**
+
+  | Cas | Règle |
+  |-----|-------|
+  | une image en vol | elle finit avec l'ancien graphe, de la première à la dernière passe ; l'échange attend son retour ; ce retour réveille le conducteur (`wakes_awaited` compte `next_graph` comme `leaving`) |
+  | le travail de la carte en vol | l'échange n'attend jamais la carte ; un nœud d'image ne détruit aucun objet de la carte dans son `Drop` : il le rend à la file de retrait de la couche graphique (`GpuDevice::destroy`), qui attend la fin des images soumises |
+  | une image d'un autre étage du même groupe | elle n'empêche rien : chaque étage a sa place de graphe |
+  | une vue cachée ou au repos | l'échange se fait aussi, l'ancien graphe est rendu tout de suite ; l'étage reçoit la demande d'image ; une fenêtre cachée ne rend aucune image due et dessinera avec le graphe neuf à son retour |
+  | deux demandes de suite | la dernière gagne, chacune est comptée : le bail dépose la neuve, puis lâche la case de la précédente (`CANCELLED`) ; le conducteur qui prend une demande pour un étage qui en tient une remplace l'ancienne, répond `frame.output_graph_superseded` et la lâche sur un worker de fond ; une demande revenue `Err` laisse la précédente en attente |
+  | la première déjà en vigueur | elle peut servir une image avant la seconde : jamais une image faite de deux graphes |
+  | une sortie retirée | le bail lâché lâche aussi la case du graphe ; l'étage part comme en A39.4 ; un graphe pris mais pas échangé tombe sur un worker de fond ; une demande dont la génération est passée est refusée (`frame.unknown_output`), jamais donnée à l'étage qui a repris la place |
+  | un module qui panique ou se recharge | son bail tombe : même ligne que la sortie retirée |
+  | l'arrêt | `close` ferme le guichet, attend les images en vol, refuse chaque graphe en file ou pris (`frame.conductor_closed`), puis retire les étages ; un dépôt après la fermeture rend `Err` ; un conducteur lâché sans `close` refuse de même, et les graphes tombent sur son fil |
+  | pas à pas et rendu image par image | l'échange tombe entre deux images de l'étage ; l'image demandée suit la règle des demandes du système |
+
+- (F1.10) **La réponse et sa case.** `graph_state` lit la case ; une réponse finale la rend aussitôt (A39.2bis). Un bail tient au plus une case de graphe non lâchée. **Contrat** : le module lit `graph_state` à son point de service suivant ; sinon la case reste prise jusqu'au dépôt suivant ou à la chute du bail, visible dans `graph_requests_in_flight`. Une demande ne tombe pas parce que sa réponse n'est pas lue
+
+- (F1.11) **Zéro allocation, zéro verrou.** Par image : rien. Par cycle sans demande : une comparaison (`graphs_waiting`) ; le bit de nouvelle est dans le mot déjà lu. Le cycle qui échange : des déplacements de pointeur, l'échange d'`install_graph` (atomiques, une place réservée dans la liste des graphes retirés, un jeton de retrait), quelques écritures atomiques et un événement (`Registry::emit` n'alloue ni n'attend). Les noms sont déjà gardés (F1.4), donc aucun verrou de la table des noms. **Où tombe l'ancien graphe** : dans la liste des graphes retirés de l'ordonnanceur ; la tâche `task.graph.retire` le libère sur un worker de service quand plus aucun participant ne le garde en cache ; jamais sur le conducteur ni sur un worker de frame. Sans worker de service, le conducteur joue cette tâche hors des images, comme tout travail de service (A41). **Hors de ce chemin** : un refus définitif, une demande dépassée ou annulée alloue une boîte pour envoyer le graphe au fond ; si le fond la refuse, le graphe tombe sur le conducteur, dit au journal. Budget visé, non mesuré : un échange retarde le cycle de moins de 10 µs sur la machine de mesure ; scénario « graphe remplacé en marche » de `bench/frame-pipeline`, avec ceux de A39.9
+
+- (F1.12) **Commande, état, événement.** *Aucune commande ne remplace un graphe* : un graphe est du code lié, une commande porte des données (raison de A39.10). L'action pilotable est celle du module (`render_graph.pass.enable`, `render_graph.policy.set`, `module.reload`). *`frame.status`, par étage* : `graphs_replaced` (compte, remis à zéro avec l'étage) et `graph_waiting` (un graphe pris attend son échange). *`frame.status`, conducteur* : `graph_requests_refused`, `graph_requests_cancelled`, `graph_requests_in_flight`, `graph_requests_max`, `graph_swaps_put_off`. *Événement* `frame.output_graph_replaced {output, generation, replaced, image}` : `replaced` est le compte après l'échange, `image` le numéro de la première image que le graphe neuf dessinera. *Code neuf* : `frame.output_graph_superseded`. Il entre dans la table des refus des cases avant `frame.scheduler_refused`, qui reste le dernier
+
+- (F1.13) **Réglages**, dans `src/settings/conductor.rs`, montrés par l'éditeur sans code :
+
+  | Réglage | Défaut | Bornes | Unité | Raison |
+  |---------|:---:|:---:|---|---|
+  | `frame.output.graph_requests_max` (`OutputBoardSettings`) | 16 | 1 à 256 | demandes | un changement de niveau de rendu recompile le graphe de chaque fenêtre d'un coup ; même compte que `frame.output.stage_requests_max` ; au-delà, le graphe revient à son module, jamais perdu |
+  | `frame.output.graph_retry_ms` (`FrameOutputSettings`) | 1 | 1 à 1 000 | ms | un worker tient la place un instant ; une milliseconde réveille un conducteur au repos sans boucle active |
+
+  Tous deux : entier, `machine = none`, provenance `reasoning:`, sources `project`, `writer = author`, portée `global`, prise d'effet `reload(host)`, aucune valeur par niveau de rendu. Le premier garde sa valeur déclarée tant que `hote-tableau-sorties` n'a pas donné au tableau les réglages de l'hôte (A56.3) : son texte le dit
+
+- (F1.14) **État de l'art**, vérifié sur internet le 2026-12-21 (DEC-313). Aucune source trouvée ne décrit l'échange d'un graphe compilé pendant que des images sont en vol ; les pièces, elles, sont connues.
+
+  | Technique | Source | Retenue ? |
+  |-----------|--------|-----------|
+  | graphe refait de zéro à chaque image | Unity, *Render graph fundamentals*, https://docs.unity3d.com/Packages/com.unity.render-pipelines.core@17.0/manual/render-graph-fundamentals.html | non : un coût par image pour un changement rare (D16) |
+  | graphe compilé gardé, recompilé quand le rendu change | Unity, *What's new in 17*, https://docs.unity3d.com/Packages/com.unity.render-pipelines.core@17.0/manual/whats-new-17.html | dépassé : ici la compilation ne touche pas l'image |
+  | graphe modifié en place par son seul possesseur, « can not be modified while it is executed » | Bevy 0.18.1, `RenderGraph`, https://docs.rs/crate/bevy_render/0.18.1/source/src/render_graph/graph.rs | la règle oui (image rentrée) ; la modification en place non : un échange entier |
+  | libération retardée jusqu'à ce que plus aucun fil ne tienne l'ancienne valeur | `crossbeam-epoch` 0.9.21, https://docs.rs/crossbeam-epoch/latest/crossbeam_epoch/ | oui, celle de l'ordonnanceur ; la libération va à un worker de service, là où cette crate en fait une part sur le fil qui accède |
+  | objet de la carte détruit quand le compteur de la carte a dépassé son dernier emploi | Khronos, *Resource Lifetimes*, https://docs.vulkan.org/tutorial/latest/Synchronization/Frame_in_Flight/03_resource_lifetimes.html | oui, dans la couche graphique (F1.9) |
+
+- (F1.15) **Ce que F1 fait mieux, et sa mesure.** Changer de graphe ne vide pas la carte, ne saute aucune image et ne coûte rien aux images d'avant et d'après. C-10 : zéro coût par image, lu par `replace_allocates_nothing_on_the_image` et le scénario du banc. C-11 : aucune image noire ni figée à un changement de rendu, lu par `a_replaced_graph_takes_over_once_its_image_is_home` et `a_replaced_graph_draws_one_image_at_rest`
+
+- (F1.16) **Les défauts.**
+
+  | # | Réponse | Vérification |
+  |---|---------|--------------|
+  | D1 | l'ancien graphe est libéré par un worker de service, sans pause de l'image | `the_graph_replaced_falls_off_the_conductor` |
+  | D2 | dépôt depuis tout fil ; le conducteur seul échange | `a_replaced_graph_takes_over_once_its_image_is_home` |
+  | D3 | aucune attente : ni l'image, ni la carte, ni le service | `a_replaced_graph_takes_over_once_its_image_is_home` |
+  | D4 | zéro allocation à l'échange et à l'image | `replace_allocates_nothing_on_the_image` |
+  | D6 | un échange ne crée aucun pipeline ; le graphe arrive compilé et lié | revue |
+  | D10 | un module rechargé remplace son graphe sans arrêter la boucle | `a_dropped_lease_lets_its_graph_go` |
+  | D13 | aucune lecture de fichier, aucune compilation chez le conducteur | revue |
+  | D15 | l'ancien graphe dessine jusqu'à l'échange ; un refus passager ne retient aucune image | `a_graph_put_off_is_tried_again_at_rest` |
+  | D16 | sans demande, une comparaison par cycle ; après un échange, une seule image | `a_replaced_graph_draws_one_image_at_rest` |
+
+  D5, D7, D8, D9, D11, D12 et D14 : sans objet ; F1 n'ajoute ni réflexion, ni dessin, ni lecture de la carte, ni logique interprétée, ni lien avec l'éditeur ou le réseau, ni dépendance
+
+- (F1.17) **Écartés.** (a) *Deux places de graphe par étage*, l'indice basculé : le retour arrière serait gratuit, mais deux graphes tiendraient à la fois leurs places chez les fils attachés, et F1 demande la place de l'étage. (b) *Garder l'ancien graphe jusqu'à la première image réussie* : F1.8 (c). (c) *Attendre que la carte finisse* : un arrêt visible (D8, D15). (d) *Rendre un objet de réponse* au lieu de `()` : l'oublier annulerait le graphe ; le bail la porte. (e) *Échanger dès que l'image rentre, sans attendre le lot de service* : le graphe servirait avant la fin du point de service qui l'a fait
+
+- (F1.18) **Le lot `frame-graphe-remplace`.** **Fichiers** : `crates/t3dd_frame/src/conductor/activity.rs` (`replace_graph`, `graph_state`, `GraphState`, `GraphRequest`, le guichet, la table des refus), `src/conductor/output.rs` (`swap_image_graph`, `GraphSwap`), `src/conductor/cycle.rs` (la prise, le passage d'échange, l'échéance, `wakes_awaited`, le retrait, la fermeture), `src/conductor/request.rs` (le texte de `STAGE_NEWS`), `src/conductor/mod.rs` (le code, l'export), `src/conductor/config.rs` (la lecture de `graph_retry_ms`), `src/settings/conductor.rs`, `src/commands/board.rs`, `src/commands/declared.rs`, `src/commands/mod.rs`, `src/commands/board/tests.rs`, `src/commands/answers_tests.rs`, `src/commands/forms/frame.conductor_entry.json`, `src/commands/forms/frame.output_entry.json`, `tests/graph_replaced.rs` (neuf), `docs/help/en/frame/frame.md` (« Replacing the graph of an output »). **Exceptions nommées** : `crates/t3dd_tasks/src/graph/compile.rs` et `src/graph/table.rs` (`keep_names`, la boucle partagée avec `install`), `crates/t3dd_tasks/tests/l3_no_allocation.rs` (son essai), `crates/t3dd_editor/tests/fixtures/declared-names.txt` (deux lignes), `crates/t3dd_frame/tests/l2_cases/declared.rs` et `tests/l6_settings.rs` (les comptes et tables de réglages, seulement s'ils l'exigent). **Ordre** : jamais ouvert en même temps que `frame-calage-images` ni `hote-tableau-sorties` (§14)
+
+- (F1.19) **Les essais**, dans `tests/graph_replaced.rs` sauf mention, chacun vu rouge avec sa faute.
+
+  | Essai | Ce qu'il montre | Faute qui le rend rouge |
+  |-------|-----------------|-------------------------|
+  | `a_replaced_graph_takes_over_once_its_image_is_home` | dépôt depuis un autre fil, image tenue dehors : elle finit avec l'ancien graphe, la suivante est du neuf, `InForce`, aucune image refusée | l'échange tenté image dehors (`task.graph_busy`) |
+  | `replace_allocates_nothing_on_the_image` | noms de nœuds neufs ; ni le cycle qui échange, ni l'image d'après n'allouent sur le fil du conducteur | l'appel à `keep_names` retiré |
+  | `the_names_kept_before_an_installation_cost_it_nothing` (`t3dd_tasks`, `tests/l3_no_allocation.rs`) | après `keep_names`, `install_graph` n'alloue rien pour des noms neufs | `keep_names` vide |
+  | `a_graph_is_taken_at_the_return_of_the_main_lot` | charge principale dehors : l'ancien graphe dessine, puis l'échange | la prise faite sans regarder la charge |
+  | `a_replaced_graph_draws_one_image_at_rest` | étage à la demande, scène immobile : une image, une seule | la demande d'image retirée |
+  | `a_hidden_stage_takes_its_graph_without_an_image` | aucune image due : graphe échangé, zéro image ; la première image d'après est du neuf | l'échange fait au lancement d'une image |
+  | `the_last_of_two_graphs_wins` | deux dépôts avant l'échange : le second dessine, le premier jamais ; aucune case perdue | l'entrée qui garde le premier |
+  | `a_refused_graph_leaves_the_one_before` | nœud lié à un fil parti : `Refused(task.inbox_too_small)`, l'ancien dessine | l'ancien graphe vidé avant l'installation |
+  | `a_graph_put_off_is_tried_again_at_rest` | la liste des graphes retirés pleine (`task.graph_retired_full`), conducteur au repos : l'ancien graphe reste, puis l'échange se fait après `graph_retry_ms`, la liste vidée | l'échéance retirée |
+  | `a_failed_image_of_a_new_graph_keeps_it_until_the_module_replaces_it` | l'échec est dit, la forme d'avant redéposée dessine | la case non rendue à la lecture : le second dépôt revient |
+  | `a_dropped_lease_lets_its_graph_go` | bail lâché, graphe en file puis pris : étage parti, graphe tombé, case libre | la case du graphe oubliée au `Drop` du bail |
+  | `a_graph_never_reaches_the_stage_that_took_the_place` | place reprise : `frame.unknown_output` | la génération non comparée |
+  | `a_closed_conductor_refuses_the_graphs_that_wait` | en file et pris : `Refused(frame.conductor_closed)` ; dépôt d'après : `Err` | l'entrée non vidée à la fermeture |
+  | `a_full_desk_gives_the_graph_back` | borne à 1, deux étages : le second graphe revient, compté | la borne non lue |
+  | `the_graph_replaced_falls_off_the_conductor` | le fil qui lâche l'ancien graphe est un worker de service | un clone de l'ancien graphe gardé par le conducteur |
+  | `a_replaced_graph_is_said` | l'événement, ses quatre mots, les champs de `frame.status` | l'événement émis à la prise |
+
+- (F1.20) **Critère de fin** : ces essais verts, chacun vu rouge ; ceux de `tests/stages_in_play.rs` et `tests/slot_consumers.rs` verts sans changement ; le manuel écrit ; `tools/check.sh --changed` ; relecture complète et conformité. Le premier appelant est `graphe-sortie` : jusqu'à lui, `replace_graph` n'est appelé que par les essais, et cela est dit

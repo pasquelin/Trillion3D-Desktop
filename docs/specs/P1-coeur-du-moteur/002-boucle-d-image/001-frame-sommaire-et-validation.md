@@ -593,7 +593,7 @@ justifie un `unsafe` qu'en dernier recours, mesure à l'appui).
 
 ## 15. Décisions intégrées
 
-Ce design dit la règle actuelle, sans récit : chaque ancien amendement est écrit dans la partie qui le porte, en puces étiquetées `(A<n>.<p>)` sous « Précisions de conception ». Cette table dit seulement où lire chacun ; la colonne « Parties » donne le numéro du fichier de la partie (`NNN-…`). Les trois derniers étaient des brouillons jamais validés : ils ne sont pas des règles, ils sont proposés au mainteneur dans la partie 012, section « Propositions à valider par le mainteneur ».
+Ce design dit la règle actuelle, sans récit : chaque ancien amendement est écrit dans la partie qui le porte, en puces étiquetées `(A<n>.<p>)` sous « Précisions de conception ». Cette table dit seulement où lire chacun ; la colonne « Parties » donne le numéro du fichier de la partie (`NNN-…`). Les trois derniers (A70 à A72) étaient des brouillons jamais validés : ils ne sont pas des règles, ils sont proposés au mainteneur dans la partie 012, section « Propositions à valider par le mainteneur ».
 
 | Ancien amendement | Sujet | Parties |
 |---|---|---|
@@ -669,6 +669,7 @@ Ce design dit la règle actuelle, sans récit : chaque ancien amendement est éc
 | A70 | brouillon : lot L7, étage d'essai, monde vide, dépendances | 012 |
 | A71 | brouillon : publication sans allocation sous naissances, réserve de voies | 012 |
 | A72 | brouillon : joueur 0 de la piste principale dès l'ouverture ; à l'ouverture, réserve de l'anneau des empreintes (A72.7) | 012 |
+| F1 | brouillon : remplacer le graphe d'un étage en marche (lot `frame-graphe-remplace`, spec 400) | 008, renvois en 009, 010, 011, 014 |
 
 ## 16. Validation
 
