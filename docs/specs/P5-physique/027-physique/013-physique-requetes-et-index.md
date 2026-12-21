@@ -139,7 +139,7 @@ donc des **fenêtres** dans le graphe du pas :
 
 - Les requêtes non prédites forment la famille `physics_queries` de P1, non prédite, avec son budget
   `frame.family.physics_queries.budget_permille` (défaut : 100 ‰, le défaut commun des familles de P1,
-  `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` A20.197). Le régulateur de P1 le traduit en un quota de requêtes par pas, pondérées par
+  `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/010-reglages.md` A20.197). Le régulateur de P1 le traduit en un quota de requêtes par pas, pondérées par
   sorte (un balayage compte plus qu'un rayon ; poids mesurés au banc). La physique ne déclare aucun
   budget à elle.
 - Au-delà, une requête n'est **jamais jetée en silence** : elle passe au pas suivant, son résultat

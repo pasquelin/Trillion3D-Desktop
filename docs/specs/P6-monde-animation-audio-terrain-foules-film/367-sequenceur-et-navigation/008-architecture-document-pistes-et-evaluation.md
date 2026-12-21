@@ -183,7 +183,7 @@ marque la section « temps déformé ». Sans elle, tout reste exact.
 ### 3.5 L'évaluation et l'écriture
 
 **Le point d'écriture (EX-3, Q-2, DEC-357).** Un système `sequence.write`, phase `simulate`, déclaré
-`before = ["anim", "physics"]` par les contraintes d'ordre de module de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (A13.88 : un nom de
+`before = ["anim", "physics"]` par les contraintes d'ordre de module de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/007-temps-du-film-et-horloges.md` (A13.88 : un nom de
 module vise ses systèmes de la même phase). Sans module `anim` ni `physics`, la contrainte ne lie rien.
 Après lui écrivent seulement les systèmes qui **lisent** ce qu'il a écrit : l'animation (poses), la
 physique (corps), la caméra (029).
