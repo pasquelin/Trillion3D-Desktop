@@ -328,6 +328,34 @@ fn a_value_not_made_says_why() {
     assert_eq!(made_from::<Vec<u32>>(&vec![1u32]), Ok(vec![1]));
 }
 
+/// A text that is not a key of name is refused as an invalid text wherever the key is written:
+/// alone, as an item of a list, as the inside of an empty option, or made on its own; what was
+/// there stays. Fault seen failing (#69): a list and an empty option that answered a mismatch.
+#[test]
+fn a_key_of_name_refused_keeps_its_code_in_a_container() -> Outcome {
+    let key = NameKey::new("studio")?;
+    let bad = "Not A Key".to_owned();
+
+    let mut alone = key;
+    assert_eq!(alone.set_from(&bad), Err(ReflectError::TextInvalid));
+    let mut list = vec![key];
+    assert_eq!(list.push_item(&bad), Err(ReflectError::TextInvalid));
+    assert_eq!(list.push_item(&true), Err(ReflectError::TypeMismatch));
+    assert_eq!(list.push_item(&"print".to_owned()), Ok(()));
+    assert_eq!((alone, list), (key, vec![key, NameKey::new("print")?]));
+
+    let mut empty: Option<NameKey> = None;
+    assert_eq!(empty.set_from(&bad), Err(ReflectError::TextInvalid));
+    assert_eq!(empty.set_from(&true), Err(ReflectError::TypeMismatch));
+    assert_eq!(empty, None);
+
+    assert_eq!(
+        t3dd_reflect::derive_support::made_from::<NameKey>(&bad).err(),
+        Some(ReflectError::TextInvalid)
+    );
+    Ok(())
+}
+
 /// A wrapper without a starting value, made from a value of its type all the same.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Link(u32);

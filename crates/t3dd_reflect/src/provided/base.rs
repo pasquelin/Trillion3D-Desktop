@@ -198,6 +198,10 @@ impl Reflected for NameKey {
     fn from_reflected(value: &dyn Reflect) -> Option<Self> {
         name_key_of(value).ok()
     }
+
+    fn refusal_of(value: &dyn Reflect) -> Option<ReflectError> {
+        name_key_of(value).err()
+    }
 }
 
 /// A key of name from a key, or from the text that carries the kind `text`.

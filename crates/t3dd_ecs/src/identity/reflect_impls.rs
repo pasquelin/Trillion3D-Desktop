@@ -228,8 +228,24 @@ impl Reflected for AssetHandle {
     }
 
     fn from_reflected(value: &dyn Reflect) -> Option<Self> {
-        value_as::<Self>(value).copied()
+        asset_handle_of(value).ok()
     }
+
+    fn refusal_of(value: &dyn Reflect) -> Option<ReflectError> {
+        asset_handle_of(value).err()
+    }
+}
+
+/// An asset handle from a handle, or from the word `visit` gives, as a reader writes a value of
+/// its kind: what a field, an item of a list and the inside of an option all take.
+fn asset_handle_of(value: &dyn Reflect) -> Result<AssetHandle, ReflectError> {
+    if let Some(handle) = value_as::<AssetHandle>(value) {
+        return Ok(*handle);
+    }
+    let word = *value_as::<u64>(value).ok_or(ReflectError::TypeMismatch)?;
+    RawHandle::from_word(word)
+        .map(AssetHandle::from_raw)
+        .ok_or(ReflectError::OutOfRange)
 }
 
 impl Reflect for AssetHandle {
@@ -246,14 +262,7 @@ impl Reflect for AssetHandle {
     }
 
     fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
-        *self = match value_as::<Self>(other) {
-            Some(handle) => *handle,
-            // The word `visit` gives, as a reader writes a value of its kind.
-            None => {
-                let word = *value_as::<u64>(other).ok_or(ReflectError::TypeMismatch)?;
-                Self::from_raw(RawHandle::from_word(word).ok_or(ReflectError::OutOfRange)?)
-            }
-        };
+        *self = asset_handle_of(other)?;
         Ok(())
     }
 
@@ -387,5 +396,33 @@ mod tests {
         assert_eq!(read.set_from(&4_u64), Err(ReflectError::OutOfRange));
         assert_eq!(read.set_from(&true), Err(ReflectError::TypeMismatch));
         assert_eq!(read, handle);
+    }
+
+    /// An item of a list or the inside of an empty option takes the word of an asset handle
+    /// as a field of its type does, and answers the code that field would: a word of no
+    /// generation out of range, a value of another kind a mismatch of types; what was there
+    /// stays. Fault seen failing (#69): a list and an empty option that refused the word.
+    #[test]
+    fn an_asset_handle_takes_its_word_in_a_container() {
+        let handle = AssetHandle::from_raw(t3dd_base::test_support::handle_at(4));
+        let word = handle.raw().to_word();
+
+        let mut list: Vec<AssetHandle> = Vec::new();
+        assert_eq!(list.push_item(&word), Ok(()));
+        assert_eq!(list.push_item(&4_u64), Err(ReflectError::OutOfRange));
+        assert_eq!(list.push_item(&true), Err(ReflectError::TypeMismatch));
+        assert_eq!(list, vec![handle]);
+
+        let mut empty: Option<AssetHandle> = None;
+        assert_eq!(empty.set_from(&4_u64), Err(ReflectError::OutOfRange));
+        assert_eq!(empty.set_from(&true), Err(ReflectError::TypeMismatch));
+        assert_eq!(empty, None);
+        assert_eq!(empty.set_from(&word), Ok(()));
+        assert_eq!(empty, Some(handle));
+
+        assert_eq!(
+            t3dd_reflect::derive_support::made_from::<AssetHandle>(&4_u64),
+            Err(ReflectError::OutOfRange)
+        );
     }
 }
