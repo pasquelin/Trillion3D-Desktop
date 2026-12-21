@@ -4,6 +4,7 @@
 //! `main_thread_runner`, by the two programs of the bridge to Metal (`t3dd_metal_bridge`:
 //! `tests/surface.rs`, `tests/window_buttons.rs`), by the two programs of the windows of allocation
 //! of the scheduler (`t3dd_tasks`: `tests/l3_no_allocation.rs`, `tests/switch_no_allocation.rs`),
+//! by the one of the loop of images (`t3dd_frame`: `tests/late_slot.rs`),
 //! and by `one_test_on_main.rs` (`t3dd_platform`), which every program of one test of a window
 //! includes. It declares how a test ends, the module `outcome` (`outcome.rs`, beside it, included
 //! by path), once for all.

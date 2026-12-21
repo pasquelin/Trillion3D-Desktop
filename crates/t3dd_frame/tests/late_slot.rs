@@ -1,6 +1,11 @@
 //! Criterion C-2 for a slot taken late — never taken before, away while the marks of the reserve
 //! rose, or added to the ring —: no step allocates for it, on any thread. A program
 //! of its own: it counts the allocations of the whole process, the steps running on the workers.
+//! Run without the standard harness, its tests one after the other on the main thread
+//! (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/011-plan-de-tests-et-mesures.md`), so that nothing else allocates
+//! while a window is open: the harness allocates at the end of a test (its line written, its thread
+//! gone, the next started), after that test let go of its turn, which a loaded machine may delay
+//! into the window of the next.
 
 /// The host and the commands of the tests of the graph of a step, which its tracks use.
 #[expect(
@@ -14,6 +19,9 @@ mod commands;
     reason = "the helpers of the conductor's tests, shared whole: this program uses their scheduler, their conductor, their stages and their registry of settings only"
 )]
 mod l2_common;
+/// The runner of the test programs without the harness, shared by them, included by path.
+#[path = "../../t3dd_base/tests/common/main_thread_runner.rs"]
+mod main_thread_runner;
 /// The worlds, systems and tracks of the tests of the graph of a step, shared whole.
 #[expect(
     dead_code,
@@ -23,10 +31,12 @@ mod l2_common;
 mod trial;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::process::ExitCode;
 use std::sync::Arc;
 
 use l2_common::settings::TrialSettings;
 use l2_common::{Rig, TestStage, graph_of, within_alone};
+use main_thread_runner::Test;
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{NameKey, Nanos, TrackId};
@@ -45,6 +55,59 @@ use t3dd_math::WorldPosition;
 use t3dd_tasks::ExclusiveOutcome;
 
 t3dd_alloc::install_counting_allocator!();
+
+/// A test of the program, its window open on every allocation of the process.
+const fn window(name: &'static str, body: fn()) -> Test<fn()> {
+    Test {
+        name,
+        allocation: false,
+        body,
+    }
+}
+
+/// Runs the tests of the program one after the other on the main thread, as the arguments choose
+/// them.
+fn main() -> ExitCode {
+    let (arguments, []) = main_thread_runner::arguments(std::env::args(), []);
+    let tests = [
+        window(
+            "a_slot_first_taken_late_allocates_nothing",
+            a_slot_first_taken_late_allocates_nothing,
+        ),
+        window(
+            "deep_backlogs_in_a_row_allocate_nothing",
+            deep_backlogs_in_a_row_allocate_nothing,
+        ),
+        window(
+            "the_lanes_of_a_long_delay_come_back_to_the_reserve",
+            the_lanes_of_a_long_delay_come_back_to_the_reserve,
+        ),
+        window(
+            "slots_a_join_emptied_allocate_nothing_after_the_delay",
+            slots_a_join_emptied_allocate_nothing_after_the_delay,
+        ),
+        window(
+            "two_views_late_at_once_allocate_nothing",
+            two_views_late_at_once_allocate_nothing,
+        ),
+        window(
+            "slots_away_while_the_marks_rose_allocate_nothing",
+            slots_away_while_the_marks_rose_allocate_nothing,
+        ),
+        window(
+            "a_slot_added_with_a_stage_allocates_nothing",
+            a_slot_added_with_a_stage_allocates_nothing,
+        ),
+        window(
+            "a_track_served_at_a_place_past_the_limit_allocates_nothing",
+            a_track_served_at_a_place_past_the_limit_allocates_nothing,
+        ),
+    ];
+    main_thread_runner::run(&arguments, &tests, |body: fn()| {
+        body();
+        Ok(None)
+    })
+}
 
 /// Fixed (test): the entities of the world, each moved at every step.
 const MOVERS: u32 = 32;
@@ -291,7 +354,6 @@ fn add_view(
 /// steps that find both waiting for a late stage take a third no step ever wrote. Nothing is
 /// allocated then, on any thread, nor at the images after: the reserve made the part of that slot
 /// when the marks rose.
-#[test]
 fn a_slot_first_taken_late_allocates_nothing() {
     for with_channel in [false, true] {
         within_alone(move || {
@@ -334,7 +396,6 @@ const DEEPEST: u64 = 24;
 /// slots read before going back to the reserve; for the phase master alone, which shows every step,
 /// and with a second stage, which may skip, late through all of them: the values of the channel wait
 /// for it, every step, in a room that grew once, off the steps, at the first delay as long.
-#[test]
 fn deep_backlogs_in_a_row_allocate_nothing() {
     for skipping in [false, true] {
         within_alone(move || {
@@ -382,7 +443,6 @@ fn deep_backlogs_in_a_row_allocate_nothing() {
 /// channel written for the first time in its second half, past the steps a slot holds; the stage
 /// catches up. The lanes of that delay went back to the reserve: a second delay as long, in the
 /// free slots, allocates nothing, on any thread, nor at the images after.
-#[test]
 fn the_lanes_of_a_long_delay_come_back_to_the_reserve() {
     within_alone(|| {
         let systems = [
@@ -430,7 +490,6 @@ fn the_lanes_of_a_long_delay_come_back_to_the_reserve() {
 /// A long delay of the only stage, which may skip: each slot that waits is joined into the oldest,
 /// and goes back free with no lane left. The calm steps after it take those slots, no stage late:
 /// they write in them and allocate nothing, on any thread, nor at the images after.
-#[test]
 fn slots_a_join_emptied_allocate_nothing_after_the_delay() {
     for with_channel in [false, true] {
         within_alone(move || {
@@ -466,7 +525,6 @@ fn slots_a_join_emptied_allocate_nothing_after_the_delay() {
 /// Two stages that may skip, late at once beside the phase master that shows every step, as a
 /// stall of the graphics card delays every window: each join finds its own room. A second delay
 /// as long, whatever slots it falls in, allocates nothing, on any thread, nor at the images after.
-#[test]
 fn two_views_late_at_once_allocate_nothing() {
     within_alone(|| {
         let mut trial = Trial::with_channel(SLOTS, true);
@@ -508,7 +566,6 @@ fn two_views_late_at_once_allocate_nothing() {
 
 /// Slots that waited for a late stage while the marks rose come back with their older lanes: the
 /// steps that take them then allocate nothing.
-#[test]
 fn slots_away_while_the_marks_rose_allocate_nothing() {
     within_alone(|| {
         // Shown every step: its slots wait one by one.
@@ -534,7 +591,6 @@ fn slots_away_while_the_marks_rose_allocate_nothing() {
 
 /// A stage added grows the ring by a slot, which the next lot takes first, before any lot comes
 /// back: no step allocates for it.
-#[test]
 fn a_slot_added_with_a_stage_allocates_nothing() {
     within_alone(|| {
         // The fewest slots, each taken by a step since the marks rose: no part is left.
@@ -595,7 +651,6 @@ impl ServiceSource for RemoveOnce {
 /// A track at a place made past the limit, that of a track removed being still held, its every
 /// lot of steps with a lot of service, whose head node gives the answers: once warm, nothing is
 /// allocated, on any thread.
-#[test]
 fn a_track_served_at_a_place_past_the_limit_allocates_nothing() {
     within_alone(|| {
         let settings = FrameSettings {
