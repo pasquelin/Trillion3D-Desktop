@@ -234,8 +234,8 @@ pub(crate) struct TaskSignals {
     reread_asked: AtomicBool,
     /// The host closed the rereadings (`Scheduler::close_rereads`): none is asked any more.
     rereads_closed: AtomicBool,
-    /// What tells the host a rereading is asked, or a worker panicked, so that a host at rest
-    /// serves it: set once by the host (`Scheduler::set_host_waker`).
+    /// What tells the host a rereading is asked, a worker panicked or a system was resumed, so
+    /// that a host at rest serves it: set once by the host (`Scheduler::set_host_waker`).
     host_waker: OnceLock<Box<dyn Fn(HostWake) + Send + Sync>>,
     /// The stacks of panics kept in the nodes for the pump, counted.
     stacks_kept: AtomicU64,
@@ -413,7 +413,7 @@ impl TaskSignals {
     }
 
     /// Tells the host `why`, when it gave its waker: nothing allocated, no lock.
-    fn wake_host(&self, why: HostWake) {
+    pub(crate) fn wake_host(&self, why: HostWake) {
         if let Some(waker) = self.host_waker.get() {
             waker(why);
         }
@@ -560,9 +560,10 @@ impl Scheduler {
     /// `task.topology.reread` after the request is posed, on the caller's thread, and by the
     /// frontier of a worker after it counted a panic that stops the engine
     /// (`task.panic.on_system = stop`), on that worker, it asks the host a
-    /// service point, which takes the request or reads the panic. Once per scheduler: whether
-    /// it was taken. Without it, both wait for the next service point. Called after the change
-    /// only: nothing runs at rest while nothing comes.
+    /// service point, which takes the request or reads the panic; and by
+    /// `Scheduler::resume_system`, on the caller's thread, once the system may run again. Once
+    /// per scheduler: whether it was taken. Without it, each waits for the next service point.
+    /// Called after the change only: nothing runs at rest while nothing comes.
     pub fn set_host_waker(&self, waker: Box<dyn Fn(HostWake) + Send + Sync>) -> bool {
         self.shared.signals.host_waker.set(waker).is_ok()
     }
@@ -576,6 +577,9 @@ pub enum HostWake {
     /// The frontier of a worker caught a panic that stops the engine
     /// (`Scheduler::stopping_worker_panic_since`).
     WorkerPanicked,
+    /// A system suspended after a panic was resumed (`Scheduler::resume_system`): its graph may
+    /// owe it a step (`Scheduler::suspensions_moved`).
+    SystemResumed,
 }
 
 /// Whether the host closed the rereadings of the topology (`Scheduler::close_rereads`).

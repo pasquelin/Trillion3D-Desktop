@@ -93,6 +93,7 @@ impl ExclusiveTask for ClosingNode {
             }
             let graph = self.executed.graph();
             let last = lot.plan.ticks <= 1;
+            self.sleep.follow_suspensions(ctx, lot, graph);
             if let Some(sleep) = self.sleep.after_step(lot, wrote, last, graph) {
                 lot.sleep = sleep;
             }
