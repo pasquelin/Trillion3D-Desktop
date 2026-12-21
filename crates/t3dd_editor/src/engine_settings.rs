@@ -2340,24 +2340,25 @@ impl EngineSettings {
     }
 
     /// Whether the call of the window `invocation` (the word of an event) wrote, returned or kept
-    /// at a level the line `key`: still in flight, or answered, the line then holding its version. Its answer
-    /// gives that line its state; every other line it moved is read again.
+    /// at a level the line `key`: still in flight, or answered, the line then holding its version.
+    /// Its answer gives that line its state; every other line it moved is read again.
     fn wrote_line(&self, invocation: u64, key: SettingKey) -> bool {
         // The answered word first: one look, before a walk of the calls in flight.
         self.lines
             .get(key.index())
             .is_some_and(|line| line.answered_by == invocation)
             || self.asked.iter().any(|(id, asked)| {
-                let wrote = match asked {
-                    Asked::Write(line, _) | Asked::Settled(line) => *line == key,
-                    // A keeping at a level: every line it saves, whose answer reads them back.
-                    Asked::Saved(level) => self
-                        .saving
-                        .iter()
-                        .any(|(saving, keys)| saving == level && keys.contains(&key)),
-                    _ => false,
-                };
-                wrote && invocation_word(*id) == invocation
+                // The word first: the walk of the saved lines only for the call itself.
+                invocation_word(*id) == invocation
+                    && match asked {
+                        Asked::Write(line, _) | Asked::Settled(line) => *line == key,
+                        // A keeping at a level: every line it saves, whose answer reads them back.
+                        Asked::Saved(level) => self
+                            .saving
+                            .iter()
+                            .any(|(saving, keys)| saving == level && keys.contains(&key)),
+                        _ => false,
+                    }
             })
     }
 
