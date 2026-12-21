@@ -369,13 +369,13 @@ impl Served {
     }
 
     /// Follows the outputs of `present` as they are now. The views of one made again follow it; those
-    /// of a window gone are closed.
+    /// of a window gone are closed. Whether one is new, or made again: its heads are to be written.
     fn follow_outputs(
         &mut self,
         present: Option<&PresentShared>,
         world: &World,
         board: &ViewBoard,
-    ) {
+    ) -> bool {
         let places: Vec<(t3dd_platform::WindowId, Option<OutputPlace>)> = present
             .map(|present| {
                 let graphs = world.resource::<RenderGraphState>().ok();
@@ -398,6 +398,7 @@ impl Served {
                     .collect()
             })
             .unwrap_or_default();
+        let mut changed = false;
         let mut gone = Vec::new();
         let mut kept = Vec::with_capacity(self.outputs.len());
         for mut output in self.outputs.drain(..) {
@@ -410,6 +411,7 @@ impl Served {
                         let (from, to) = (output.place.graph, place.graph);
                         board.with(|table| table.move_output(from, to));
                         output.moved(place.clone(), &mut self.leaving);
+                        changed = true;
                     }
                     kept.push(output);
                 }
@@ -424,6 +426,7 @@ impl Served {
                 && !kept.iter().any(|held| held.window == window)
             {
                 kept.push(DrawnOutput::new(window, place));
+                changed = true;
             }
         }
         self.outputs = kept;
@@ -436,6 +439,7 @@ impl Served {
         for graph in gone {
             board.close_all(graph);
         }
+        changed
     }
 
     /// Makes the scenes the outputs show and lets go those none does.
@@ -470,7 +474,7 @@ impl Served {
         }
     }
 
-    /// Lets everything go. `at_once`: the module stops, or the device left.
+    /// Lets everything go: the module stops, or the device left.
     fn end(mut self, sink: Option<&ContributionSink>, device: Option<&GpuDevice>) {
         for output in self.outputs.drain(..) {
             output.end(sink, &mut self.leaving);
@@ -483,7 +487,7 @@ impl Served {
             bound.give_back(device);
         }
         for leaving in &mut self.leaving {
-            let _ = leaving.serve(device, &mut |_| {});
+            leaving.end(device);
         }
         for scene in self.scenes.iter_mut().chain(&mut self.scenes_leaving) {
             let _ = scene.give_back(device, true);
@@ -723,13 +727,15 @@ impl Running {
                     wanted,
                 ]));
             }
-            wants_image |= did.wants_image || (did.again && silent);
+            // Without passes, an image would bring the card nothing.
+            let drawn = outputs.iter().any(DrawnOutput::is_given);
+            wants_image |= drawn && (did.wants_image || (did.again && silent));
             self.come_back |= did.again;
         }
         wants_image
     }
 
-    /// Writes what the heads read, when it changed. The cameras to watch.
+    /// Writes what the heads read, when it changed.
     fn write_heads(&mut self, world: &World, open: &[(ViewOutputId, ViewDesc)]) {
         let near_m = self.rules.view.near_m;
         let Some(served) = &self.device else {
@@ -825,16 +831,16 @@ impl Running {
         shown
     }
 
-    /// Gives each output the contribution it needs.
+    /// Gives each output the contribution it needs. Whether one was given: its first image is asked.
     fn give_contributions(
         &mut self,
         device: &GpuDevice,
         sink: &ContributionSink,
         hooks: &SectionHooks,
         board: &ViewBoard,
-    ) {
+    ) -> bool {
         let Some(served) = &mut self.device else {
-            return;
+            return false;
         };
         let making = Making {
             device,
@@ -847,14 +853,17 @@ impl Running {
             max_triangles: self.rules.meshlet.max_triangles,
         };
         let mut left_out = Vec::new();
+        let mut given = false;
         for output in &mut served.outputs {
             let mut made = output.give(&making, &served.scenes);
             left_out.append(&mut made.left_out);
             self.come_back |= made.again;
+            given |= made.given;
         }
         for left_out in &left_out {
             self.say_left_out(left_out);
         }
+        given
     }
 
     /// Notes what the commands read.
@@ -1001,7 +1010,7 @@ impl RunningModule for Running {
         // The outputs first: a window gone closes its views.
         if let Some(served) = &mut self.device {
             let present = self.present.as_ref().map(|held| &*held.shared);
-            served.follow_outputs(present, ctx.world, &board);
+            self.seen.due |= served.follow_outputs(present, ctx.world, &board);
         }
         let (version, open) = board.with(|table| {
             let open: Vec<(ViewOutputId, ViewDesc)> =
@@ -1072,7 +1081,7 @@ impl RunningModule for Running {
                 .ok()
                 .map(|state| state.hooks().clone());
             if let (Some(sink), Some(hooks)) = (&sink, &hooks) {
-                self.give_contributions(device, sink, hooks, &board);
+                wants_image |= self.give_contributions(device, sink, hooks, &board);
             }
         }
         board.set_most(self.most_views());

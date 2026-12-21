@@ -59,6 +59,13 @@ impl LeavingWorld {
         (self.world == world).then_some(&*self.images)
     }
 
+    /// Gives the rings back at once: the module stops.
+    pub(super) fn end(&mut self, device: &GpuDevice) {
+        for reader in self.readers.drain(..) {
+            reader.give_back(device);
+        }
+    }
+
     /// Reads what the images still under way counted, then gives the rings back. Whether something
     /// is left for a later point of service.
     pub(super) fn serve(
@@ -160,6 +167,8 @@ pub(super) struct Making<'m> {
 pub(super) struct Made {
     /// The hooks left out.
     pub(super) left_out: Vec<LeftOut>,
+    /// Whether a contribution was given.
+    pub(super) given: bool,
     /// Whether to come back: the queue of the graph is full.
     pub(super) again: bool,
 }
@@ -202,10 +211,11 @@ impl DrawnOutput {
         self.place = place;
         self.given = None;
         self.deposited = false;
+        self.drawing = OutputDrawing::Waiting;
     }
 
     /// Takes the views `views` of the table that name this output, those there already kept with
-    /// their values. Whether it shows something else than before.
+    /// their values.
     pub(super) fn set_views(
         &mut self,
         views: &[(ViewOutputId, ViewDesc)],
@@ -305,6 +315,11 @@ impl DrawnOutput {
             missed |= taken.is_none();
         }
         missed
+    }
+
+    /// Whether its graph has its passes.
+    pub(super) fn is_given(&self) -> bool {
+        self.drawing == OutputDrawing::Given
     }
 
     /// The worlds it shows.
@@ -460,6 +475,7 @@ impl DrawnOutput {
         self.deposited = true;
         self.given = Some(given);
         self.drawing = OutputDrawing::Given;
+        made.given = true;
         made.left_out = left_out;
         made
     }
