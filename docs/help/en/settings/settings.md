@@ -179,8 +179,8 @@ the origin (`setting.get`, `task.preparation.status`, `task.topology.get`) follo
 The topic `setting.origin.changed` says it to a client that follows it. A value keeps its value
 and changes where it comes from: a value written equal to its default, a level cleared that held
 the default's value, `"auto"` over a rule that gives the same value. Its event carries the words of
-`setting.changed` (the key, the source, the cause, the version, the call), without a value: read
-the value with `setting.get` if you need its whole origin.
+`setting.changed` (the key, the source, the cause, the version, the target, the call), without a
+value: read the value with `setting.get` if you need its whole origin.
 
 ## The files
 

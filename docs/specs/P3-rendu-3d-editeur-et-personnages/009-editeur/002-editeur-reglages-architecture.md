@@ -82,10 +82,11 @@ l'export et la comparaison ; la version d'avant de chaque fichier écrit (`backu
   seulement la ligne qu'un de ses appels a écrite, retirée ou gardée à un niveau : la réponse de
   cet appel tient son état ou la fait relire. Une autre ligne que cet appel déplace (un sélecteur
   de profil écrit) est relue. La version que tient la ligne ne bouge pas : aucune valeur d'un
-  autre auteur n'est venue, et ce que la fenêtre garde à la fin d'un geste n'est pas dit changé par un autre (essai
-  `the_same_value_applied_again_is_kept_as_written`) ; essais
+  autre auteur n'est venue, et ce que la fenêtre garde à la fin d'un geste n'est pas dit changé
+  par un autre (essai `the_same_value_applied_again_is_kept_as_written`) ; essais
   `an_origin_moved_alone_by_another_caller_shows_in_the_open_window` et
-  `an_origin_moved_alone_reads_the_line_again_unless_the_window_wrote_it`.
+  `an_origin_moved_alone_reads_the_line_again_unless_the_window_wrote_it`. Le sujet est un choix
+  fait en l'absence du mainteneur : sa raison est dans la spec 170 (`170-reglages-api-publique.md`).
 - **Elle ne lit pas la mémoire du registre.** Pas de référence partagée, donc pas de verrou : ce qu'un
   agent voit par MCP est exactement ce que voit la fenêtre (même commande, même réponse).
 - **Ce que l'éditeur passe à l'hôte** : ses propres ensembles (`editor.*`, `controls.look.*`, déclarés aux
@@ -243,7 +244,7 @@ de `Words`, `Glyph` et `Tagged`). Ils se **demandent à l'agent des composants**
 | Ce que montre la ligne | Ce qu'elle lit | Quand elle le lit |
 |------------------------|----------------|-------------------|
 | la **marque de niveau** (ci-dessus) | `position` de `setting.list` et `setting.get` | à l'ouverture, puis à chaque `setting.changed` ou `setting.origin.changed` qui nomme la ligne |
-| au survol de la marque, la **provenance entière** : chaque source qui donne une valeur, de la plus forte à la plus faible, les masquées marquées, le fichier et la ligne, la valeur qui reviendrait, les limites de l'appareil qui ont ramené la valeur, la règle d'un défaut qui suit la machine et les faits qu'elle lit | `setting.source.list {name}` | au survol, une fois (gardée tant qu'aucun `setting.changed` ne la touche) |
+| au survol de la marque, la **provenance entière** : chaque source qui donne une valeur, de la plus forte à la plus faible, les masquées marquées, le fichier et la ligne, la valeur qui reviendrait, les limites de l'appareil qui ont ramené la valeur, la règle d'un défaut qui suit la machine et les faits qu'elle lit | `setting.source.list {name}` | au survol, une fois (gardée tant qu'aucun `setting.changed` ni `setting.origin.changed` ne la touche) |
 | **attend un rechargement** : « 4 maintenant · 8 après le rechargement de *module X* » ; pour un module, un bouton « Recharger le module » (`module.disable` avec `cascade`, à blanc puis en vrai, puis `module.enable` de chaque module éteint, quand le module le permet : `reloadable` de `module.describe`, lu une fois par module ; sinon pas de bouton) ; pour l'hôte : « au prochain lancement de l'éditeur » | `setting.pending.list`, sujet `setting.pending.changed` ; `module.describe` | à l'ouverture, puis aux sujets |
 | **ramené par une limite** : la valeur demandée (la dernière que la fenêtre a écrite, oubliée dès qu'un autre écrivain donne la valeur ou qu'elle est retirée), la valeur prise, la limite et son origine (fichier de plateforme ou fait de la machine : l'origine attend la demande L, §13.5) | avertissement `setting.clamped`, `setting.source.list` | à l'écriture, au survol |
 | **module éteint** : un bandeau en tête de sa page « Module éteint : vos valeurs prendront effet quand il sera allumé » et un bouton « Allumer » (`module.enable`) ; d'ici les pages par module (L4), la note et le bouton sont sur chaque ligne du module (décision intégrée 5) | `module_state` de `setting.list` ; avertissement `setting.module_off` | à l'ouverture, aux sujets `module.started`, `module.stopped` |
