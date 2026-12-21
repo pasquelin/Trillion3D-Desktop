@@ -171,8 +171,9 @@ pub struct ViewDesc {
 }
 
 /// Fixed (standard): the multiple of bytes a view of a part of a buffer starts at: the alignment of
-/// the widest vector of the Metal Shading Language, 16 bytes. A view of a buffer is its address,
-/// which a shader reads as any type of the language.
+/// a vector of four 32-bit values in the Metal Shading Language, 16 bytes. A view of a buffer is its
+/// address, which a shader reads as any type aligned on 16 bytes at most: not one of three or four
+/// 64-bit values, aligned on 32.
 pub const APPLE_BUFFER_VIEW_ALIGNMENT: u32 = 16;
 
 /// The part of a buffer a view names: where it starts, and its bytes. Metal gives a shader the

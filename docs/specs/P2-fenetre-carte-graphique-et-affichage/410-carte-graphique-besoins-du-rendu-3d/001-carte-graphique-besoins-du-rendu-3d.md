@@ -6,7 +6,7 @@
 
 ## Où est la spec
 
-Le texte complet est dans [`016-gpu-api-publique.md`](../010-carte-graphique/016-gpu-api-publique.md), règles G-R3.1 à G-R3.17 : surface, erreurs, coût, défauts, fichiers, essais et critère de fin. Il est validé le 2026-12-21.
+Le texte complet est dans [`016-gpu-api-publique.md`](../010-carte-graphique/016-gpu-api-publique.md), règles G-R3.1 à G-R3.18 : surface, erreurs, coût, défauts, fichiers, essais et critère de fin. Il est validé le 2026-12-21.
 
 - **Dépend de** : `metal-dessin` (fusionné) ; jamais ouvert en même temps que la spec 345 (`crates/t3dd_render_graph/src/nodes.rs`)
 - **Débloque** : la spec 336 (première image 3D)
