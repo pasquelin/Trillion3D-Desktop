@@ -210,7 +210,7 @@ pas non plus si `hecs` est pris (colonnes parallèles sur le bloc logique, §10)
   Rust 1.100.0 : il peut avoir changé (`bench/prep-ecs/README.md`, « Code généré »).
 - **Les causes du retard du témoin** (§12, second tour) sont des hypothèses tirées des chiffres
   (T0 aussi rapide que `hecs`, accès dépendants, écarts du témoin au design), pas des mesures.
-- **La forme R1 entière** a été essayée par `ordonnanceur.md` (`r1-essai`), pas par ce
+- **La forme R1 entière** a été essayée par `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` (`r1-essai`), pas par ce
   design : ses chiffres sont les siens, indicatifs, sur une machine chargée.
 - **Le tour d'accord final n'a pas d'essai compilé** : `ReflectReader` nourri par `toml_parser`
   (lu dans sa documentation 1.1.5 : analyseur qui pousse des événements avec leur empan, sans
@@ -237,7 +237,7 @@ pas non plus si `hecs` est pris (colonnes parallèles sur le bloc logique, §10)
 - **Unity Entities** : lu dans sa documentation publique seulement.
 - **Le coût réel des emprunts de la forme B** : mesuré par `prep-ecs` Q-ECS10, dans le bruit
   partout, sur une machine dont le bruit dépasse de loin le seuil de 1 % : le seuil n'est ni tenu
-  ni démenti ; le banc « emprunts » de `ordonnanceur.md` le vérifiera.
+  ni démenti ; le banc « emprunts » de `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` le vérifiera.
 - **La taille d'un objet de jeu dans un jeu de l'app de référence cuit** : `[à vérifier]` dans la spec ;
   aucun choix n'en dépend.
 

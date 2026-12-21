@@ -71,7 +71,7 @@ vides et ne prennent aucune mémoire. Chaque type de composant déclare son **r�
 | `runtime` : état de travail du module, reconstruit au démarrage | la poignée du corps dans le moteur de physique | **retirée** de toutes les entités par des changements différés que le module pose dans son `StopContext` (`core.md` §4) ; ses lignes partent, ses blocs sont rendus à l'étape `trim` | recréée par le module |
 | `derived` : calculé à partir d'autres composants | le placement global | retirée comme `runtime` si le module la possède | recalculée |
 
-Ses systèmes sont retirés de l'ordonnanceur et ses ressources rendues par `stop` (`core.md`
+Ses systèmes sont retirés de l'ordonnanceur et ses ressources rendues par `stop` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 §3.7) : après `stop`, l'étiquette mémoire du module vaut zéro et aucun de ses systèmes n'est
 ordonnancé, ce que le test de `core.md` §12 vérifie. Rallumer sans redémarrer est toujours
 possible pour le monde ; un module dont l'état ne se reconstruit pas le dit dans son design.
@@ -79,13 +79,13 @@ possible pour le monde ; un module dont l'état ne se reconstruit pas le dit dan
 Un **module absent** n'a aucun type au registre : une scène qui nomme un de ses composants
 reçoit `component.module_absent` avec le nom du module qui le fournit (l'annuaire de
 `core.md` §3.6 et sa clé `provides`) ; la donnée elle-même reste dans le document
-(`scene.md`, §3.15) : le monde ne la stocke pas.
+(`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`, §3.15) : le monde ne la stocke pas.
 
 ### 3.3 Les entités et leurs identités
 
 **Le handle.** `EntityHandle` est déclaré par `define_handle!` de `t3dd_base` : `{ index: u32,
 generation: NonZeroU32 }`, 8 octets, `Option<EntityHandle>` aussi. Sa forme textuelle est celle de
-`core.md` (`17v3`).
+`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (`17v3`).
 
 **La table des entités.** Une entrée par index, rangée par blocs (`ecs.entity.block_entries`,
 défaut 16 384 entrées ; la table des blocs est réservée à la création pour
@@ -93,7 +93,7 @@ défaut 16 384 entrées ; la table des blocs est réservée à la création pour
 
 | Champ | Taille | Sens |
 |-------|-------:|------|
-| `generation` | 4 octets | génération courante ; `u32::MAX` atteinte : l'index est retiré, jamais réutilisé (règle de `core.md`) |
+| `generation` | 4 octets | génération courante ; `u32::MAX` atteinte : l'index est retiré, jamais réutilisé (règle de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) |
 | `archetype` | 4 octets | archétype de l'entité vivante (ou marque « réservée », « libre ») |
 | `row` | 4 octets | ligne dans l'archétype |
 
@@ -116,7 +116,7 @@ des entités provisoires remplacées à l'application (§8). La première passe 
 réservait les index par une opération atomique ; elle est retirée : l'ordre des réservations
 suivait celui des threads.
 
-**Réserver d'un coup, dans un nœud exclusif** (`scene.md` §3.11). Ce que la seconde passe a
+**Réserver d'un coup, dans un nœud exclusif** (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.11). Ce que la seconde passe a
 retiré, c'est la réservation **depuis des tâches parallèles**, dont l'ordre suivait les threads.
 Dans un nœud exclusif — la frontière, un nœud du lot de service —, un seul thread touche la table :
 `World::reserve_entities(out)` y prend autant d'index que la tranche `out` a de places (liste libre, puis bout de la table) et les y écrit, dans un
@@ -131,7 +131,7 @@ une écriture de 12 octets par entité ; aucune allocation tant que la table a d
 (`ecs.entity.max`). Deux formes, donc, chacune à sa place : `PendingEntity` pour un système
 (parallèle, rangée à l'application), handles réservés pour un chargeur (exclusif, connus d'avance).
 
-**La référence pendante** (`scene.md` §3.8, attente 3). `EntityHandle::DANGLING` est une constante :
+**La référence pendante** (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.8, attente 3). `EntityHandle::DANGLING` est une constante :
 index `u32::MAX`, que la table ne donne jamais (`ecs.entity.max` vaut au plus 2³² − 1 entités, donc le plus grand index donné est `u32::MAX − 1`),
 génération 1. Toute lecture par lui rend `Stale`, comme un handle périmé, sans cas particulier
 dans le chemin de lecture (l'index est hors de la table) ; l'empreinte de contenu l'écrit
@@ -146,14 +146,14 @@ l'entité vit et se lit (Q-8). Il n'y a pas d'état « détruite mais encore là
 | Identité | Forme | Qui la porte | Où |
 |----------|-------|--------------|-----|
 | `EntityHandle` | handle de session, 8 octets | toute entité | table des entités |
-| `StableId` | 128 bits (`core.md` §3.3) | les objets d'un document (`scene.md`) | composant `StableIdentity` ; **index** `StableId → EntityHandle` (table à adressage ouvert, `FastMap`) tenu par le monde, mis à jour au point d'application, pour les seules entités qui portent le composant |
+| `StableId` | 128 bits (`core.md` §3.3) | les objets d'un document (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`) | composant `StableIdentity` ; **index** `StableId → EntityHandle` (table à adressage ouvert, `FastMap`) tenu par le monde, mis à jour au point d'application, pour les seules entités qui portent le composant |
 | `NetIdentity` | 64 bits, jamais réutilisé dans une session (P9) | les entités répliquées | composant posé par le module réseau ; index tenu de la même façon |
-| `Name` | nom interné (`NameId` de `core.md`) | les entités qui ont un nom lisible | composant ; aucune unicité imposée (le chemin et l'unicité dans un parent sont à `scene.md`) |
-| `ObjectLink` | `{ document: StableId, object: StableId }`, 32 octets | un champ de composant de jeu qui désigne un objet d'**un autre document** (une porte vers le point d'arrivée d'une autre scène) | type du socle, dans `t3dd_ecs` (module `identity`), décrit par la réflexion (genre `object_link`) : un jeu s'en sert sans dépendre du module `scene` ; il se résout par `World::find_stable(object)` quand le document visé est chargé ; « non chargé » est un état que `scene.md` nomme |
-| `AssetId` et `AssetRef` (seconde passe, DEC-145, T-IO-3) | `AssetId(u128)` : 128 bits **aléatoires**, sans date ni rang, forme textuelle de 32 chiffres hexadécimaux minuscules ; **défini dans `t3dd_base`** (`core.md` §3.3, lot `core-L1`), parce que l'outil, la scène et les assets de P4 le nomment sans dépendre de l'ECS, et **réexporté** par `t3dd_ecs::identity` ; `AssetRef(AssetId)`, 16 octets, `Copy`, défini ici | un champ de composant `authored` qui désigne un asset (un maillage, une matière, un clip) | `AssetRef` et `AssetHandle` vivent dans le module `identity`, genre de réflexion `asset_ref` : la scène l'écrit tel quel, **jamais un chemin** (`scene.md` §3.9) ; l'identité vient du fichier d'accompagnement de l'asset, que P4 conçoit (`assets.md`) ; aucun index par le monde (P4 tient le sien) |
+| `Name` | nom interné (`NameId` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) | les entités qui ont un nom lisible | composant ; aucune unicité imposée (le chemin et l'unicité dans un parent sont à `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`) |
+| `ObjectLink` | `{ document: StableId, object: StableId }`, 32 octets | un champ de composant de jeu qui désigne un objet d'**un autre document** (une porte vers le point d'arrivée d'une autre scène) | type du socle, dans `t3dd_ecs` (module `identity`), décrit par la réflexion (genre `object_link`) : un jeu s'en sert sans dépendre du module `scene` ; il se résout par `World::find_stable(object)` quand le document visé est chargé ; « non chargé » est un état que `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` nomme |
+| `AssetId` et `AssetRef` (seconde passe, DEC-145, T-IO-3) | `AssetId(u128)` : 128 bits **aléatoires**, sans date ni rang, forme textuelle de 32 chiffres hexadécimaux minuscules ; **défini dans `t3dd_base`** (`core.md` §3.3, lot `core-L1`), parce que l'outil, la scène et les assets de P4 le nomment sans dépendre de l'ECS, et **réexporté** par `t3dd_ecs::identity` ; `AssetRef(AssetId)`, 16 octets, `Copy`, défini ici | un champ de composant `authored` qui désigne un asset (un maillage, une matière, un clip) | `AssetRef` et `AssetHandle` vivent dans le module `identity`, genre de réflexion `asset_ref` : la scène l'écrit tel quel, **jamais un chemin** (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.9) ; l'identité vient du fichier d'accompagnement de l'asset, que P4 conçoit (`docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/008-registre-et-cuisson-sommaire-et-validation.md`) ; aucun index par le monde (P4 tient le sien) |
 | `AssetHandle` (seconde passe) | poignée générationnelle de session, 8 octets (`define_handle!`), `Copy` | un champ de composant `runtime` qui tient un asset chargé (la poignée du maillage dans le rendu) | déclarée dans le module `identity` pour que tous les chantiers parlent de la même poignée ; donnée par le registre d'assets de P4, jamais écrite dans un document ni envoyée sur le réseau (l'`AssetId` l'est) ; une poignée périmée se voit à la lecture, comme un `EntityHandle` |
 
-**L'index des identités stables ne remplace jamais** (`scene.md` §3.8, attente 6). Une identité
+**L'index des identités stables ne remplace jamais** (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.8, attente 6). Une identité
 déjà présente dans le monde est refusée, jamais écrasée :
 
 - dans un nœud exclusif (`insert_now`, `create_now`, `apply_creation_batch`, `insert_reflected`) :
@@ -183,27 +183,27 @@ pub static COMPONENTS: ComponentSet = component_set!(physics: RigidBody, BodyHan
 | `role` | `authored`, `runtime` ou `derived` (§3.2) |
 | `replicated` | voir §3.13 |
 
-Au **gel** (avant la première frame, `commandes.md` le gèle au même moment), le monde donne
+Au **gel** (avant la première frame, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` le gèle au même moment), le monde donne
 à chaque type une **clé** `ComponentKey(u16)` : rang dans l'ordre (ordre de démarrage du
 module, puis nom stable). **Une clé est locale à une construction** : elle dépend de
 l'ensemble des modules présents (DEC-101), et un serveur sans fenêtre et un client n'ont pas les
 mêmes modules, donc pas les mêmes clés. Elle ne sort donc jamais du processus : ni dans une
-empreinte (§3.16 range par nom stable), ni dans un document (`scene.md` écrit le nom stable),
+empreinte (§3.16 range par nom stable), ni dans un document (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` écrit le nom stable),
 ni sur le réseau (P9 négociera une table de correspondance par noms stables et empreintes de
 forme, §3.13). Un doublon de nom
 stable fait échouer le démarrage en nommant les deux modules. **Le nom stable commence par le
 nom du module qui le déclare** (`physics.rigid_body` appartient au module `physics`) : le gel
 le vérifie contre le champ `module` de l'ensemble (`ComponentSet::module`) et refuse un type
-dont le préfixe ne correspond pas, en nommant le type et le module. `scene.md` §3.6 s'en sert
+dont le préfixe ne correspond pas, en nommant le type et le module. `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.6 s'en sert
 pour nommer un module absent sans autre table (confirmation de son attente 8). Un type n'entre plus après le
 gel ; le rechargement à chaud de P7 regèle à une frontière de frame (nouvelles clés, ancien
-monde converti par la réflexion) — c'est à `code-de-jeu.md` de le concevoir, ce design rend
+monde converti par la réflexion) — c'est à `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/006-code-de-jeu-sommaire-et-validation.md` de le concevoir, ce design rend
 le gel recommençable.
 
 ### 3.5 Le stockage
 
 **Archétype.** L'ensemble exact des types `dense` d'une entité, gardé comme un ensemble de
-bits (`BitSet` de `core.md`) sur les clés, plus la liste triée des clés. Les archétypes sont
+bits (`BitSet` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) sur les clés, plus la liste triée des clés. Les archétypes sont
 créés à la demande, au point d'application, et ne sont jamais détruits pendant une session
 (un archétype vide ne garde ni bloc ni colonne remplie : quelques dizaines d'octets). Les
 passages d'un archétype à un autre (« ajouter `T` », « retirer `T` ») sont gardés en
@@ -265,8 +265,8 @@ défaut `auto` :
 > `ecs.chunk.l1_fraction` × (cache de données de premier niveau le plus petit parmi les niveaux
 > de cœurs qui portent des workers de frame), bornée entre une page et 1 Mio.
 
-Le cache de chaque niveau vient des faits de la topologie (`CpuTopology` de `ordonnanceur.md`,
-`CoreLevel::l1d_bytes` ; fait `cpu.levels` de `reglages.md`), lus au démarrage ; si le fait
+Le cache de chaque niveau vient des faits de la topologie (`CpuTopology` de `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`,
+`CoreLevel::l1d_bytes` ; fait `cpu.levels` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`), lus au démarrage ; si le fait
 manque (un système qui ne le dit pas), la règle prend la constante nommée `L1D_UNKNOWN_BYTES`
 (32 Kio, table des constantes du §9), le dit au journal et le montre dans `world.status`. Ce
 repli ne change aucun résultat, seulement la vitesse : un cache réel plus petit donne des blocs
@@ -317,7 +317,7 @@ saute en une comparaison les blocs où aucune ne l'est. C'est la forme d'un éta
 souvent (« au repos », « visible », « actif »). Basculer un commutateur depuis un système est
 une écriture déclarée sur ce composant (le bit appartient à son magasin) : elle se fait
 pendant le parcours, sans changement différé. **Basculer marque la ligne** pour un type suivi par
-ligne, sinon le bloc (confirmé à `frame.md` §3.9, §3.12, pour la ligne) : la marque de ligne du
+ligne, sinon le bloc (confirmé à `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.9, §3.12, pour la ligne) : la marque de ligne du
 composant commutateur (ou, pour un type suivi par bloc, la marque du bloc) passe à la version du
 nœud, avec les versions de son bloc, de sa colonne et de son type, comme toute écriture ; un
 basculement qui ne change rien (allumer une ligne allumée) ne marque rien. Par commande
@@ -325,7 +325,7 @@ basculement qui ne change rien (allumer une ligne allumée) ne marque rien. Par 
 veut publier une entité quand son placement **ou** son appartenance à un ensemble change filtre
 sur l'un **ou** l'autre : `AnyRowsChanged<(GlobalPlacement, LatePresented, CpuInterpolated)>`
 (un filtre « une de ces marques a bougé », §3.7) ; c'est ce que fait l'extraction de
-`frame.md` pour ses deux ensembles.
+`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` pour ses deux ensembles.
 
 **Magasin par clé (Q-11).** Un composant déclaré `keyed` ne fait pas partie de l'archétype :
 son magasin est un ensemble épars — un tableau dense de `(EntityHandle, T)` et une table de
@@ -372,9 +372,9 @@ détection de changement sont les mêmes que pour un magasin dense.
 - Aucun compteur partagé n'est écrit par ligne pendant un parcours : chaque tâche écrit ses
   propres blocs et son propre tampon (§3.8). Ce qui est écrit par un thread et lu par un autre
   pendant une étape (compteurs d'emprunt des magasins, versions de type et de colonne) est
-  aligné par `CacheAligned` de `core.md` : une **constante de compilation** de 128 octets sur
+  aligné par `CacheAligned` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` : une **constante de compilation** de 128 octets sur
   `aarch64` et `x86_64` (un alignement de type ne peut pas varier à l'exécution) ; si la ligne lue
-  au démarrage la dépasse, `core.md` le signale (`memory.cache_line_larger`).
+  au démarrage la dépasse, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` le signale (`memory.cache_line_larger`).
 
 ### Précisions de cette partie
 
@@ -395,7 +395,7 @@ Ces précisions complètent le texte de cette partie. Quand l'une contredit un p
 - **22.6** `World::set_local_machine` ; `WorldSeed([0,0])` naît avec le monde et `set_world_seed` pose la vraie graine ; `PlayersResource` et `BoundaryReadsResource` sont déclarées par le socle et insérées par le conducteur (`frame-L3`) *(§3.16)*
 - **22.7** `ReduceInOrder` : un arbre par groupe, puis la somme des groupes et des archétypes dans l'ordre *(§3)*
 - **22.8** `RemovedRowSink`, `RecordCheck` et `StructureObserver` exigent `Sync` (`WorldRead: Sync`) *(§3.16)*
-- **22.9** `apply_nodes` et `trim_nodes` prennent `&FrozenTypes` ; le monde est l'entrée possédée d'un lot (`impl RunInput for World`) : `frame-L3` s'y accorde *(§3, `frame.md`)*
+- **22.9** `apply_nodes` et `trim_nodes` prennent `&FrozenTypes` ; le monde est l'entrée possédée d'un lot (`impl RunInput for World`) : `frame-L3` s'y accorde *(§3, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`)*
 - **22.10** `set_ref` prend une `ComponentKey` en plus du chemin du champ *(§4)*
 - **22.11** l'API du différé reste interne (`add_writer(SystemId)`, `set_lanes`, `begin_writes`, `write_deferred`) jusqu'au paramètre de système de `ecs-L6`, qui la rend publique et traite les sous-passes *(§14)*
 - **22.12** `create_n` et `insert_matching` copient côté file de valeurs ; un type qui ne se copie pas est refusé (`NotCopyable`) *(§4)*
@@ -416,11 +416,11 @@ Ces précisions complètent le texte de cette partie. Quand l'une contredit un p
 - **23.7** **une version par copie de réglages** (§3.10 tel qu'écrit) : changer un jeu de réglages ne réveille que les systèmes qui le lisent, et `written_in` ne compte que lui *(§3.10)*
 - **23.8** la clé du générateur suit `WorldSeed` à chaque écriture (insertion, retrait, restauration du retour en arrière), pas seulement `set_world_seed` ; `resources_written_in` voit aussi une ressource écrite hors des nœuds (commande au nœud 1, table des joueurs) *(§3.16)*
 - **23.9** le vidage S5 d'un magasin garde au moins les morceaux promis par une réserve (`promised`) ; le compte de mémoire tenue (`held`) de l'application compte toutes ses listes, et `trim` rend `doomed`, `touched`, et rien tant qu'un plan est en attente *(§3, §9)*
-- **23.10** `PlayerTable` et `BoundaryReads` sont des ressources du monde par eux-mêmes : les types d'enveloppe `PlayersResource` et `BoundaryReadsResource` et le mécanisme `Wrapped` disparaissent (un seul chemin pour une ressource) ; `RollbackCopy` s'implémente sur `PlayerTable` (copie par `copy_into`, sans allocation) ; ces noms se lisent ainsi partout où `ecs.md` et `commandes.md` citent les anciens ; écrit par `ecs-L5` avec l'exception de `t3dd_command` qu'il demande *(§3.16, `commandes.md`)*
-- **23.11** les copies de réglages du monde passent par `PublishedCopies`, ce qui demande à `t3dd_settings` de dire, jeu par jeu, s'il a été appliqué ou refusé, et de garder les champs changés (`into_sets` ne les jette plus) : écrit par `frame-L3`, qui dépose les copies dans le monde (`SettingsFanout::deposited`), avec l'exception dans `t3dd_settings` *(§3.10, `reglages.md`)*
+- **23.10** `PlayerTable` et `BoundaryReads` sont des ressources du monde par eux-mêmes : les types d'enveloppe `PlayersResource` et `BoundaryReadsResource` et le mécanisme `Wrapped` disparaissent (un seul chemin pour une ressource) ; `RollbackCopy` s'implémente sur `PlayerTable` (copie par `copy_into`, sans allocation) ; ces noms se lisent ainsi partout où `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` et `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` citent les anciens ; écrit par `ecs-L5` avec l'exception de `t3dd_command` qu'il demande *(§3.16, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`)*
+- **23.11** les copies de réglages du monde passent par `PublishedCopies`, ce qui demande à `t3dd_settings` de dire, jeu par jeu, s'il a été appliqué ou refusé, et de garder les champs changés (`into_sets` ne les jette plus) : écrit par `frame-L3`, qui dépose les copies dans le monde (`SettingsFanout::deposited`), avec l'exception dans `t3dd_settings` *(§3.10, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`)*
 - **23.12** ce que le tour 3 de la relecture d'`ecs-L5` a tranché : un plan arrêté au milieu d'un bloc rend les numéros d'entité réservés par ses créations non planifiées ; un `set_ref` vers un champ en lecture seule est refusé, et un champ que la valeur n'a pas à l'écriture (autre variante) est compté refusé sans monter la version de son type ; ce qu'un appel de `write_queued_now` a appliqué reste lisible après son erreur par `World::last_apply_report(&self) -> &ApplyReport` (la signature de `write_queued_now` ne change pas) ; `extract` en `Move` trouve les marqueurs de chaque section une fois *(§4, §3)*
 - **23.13** ce que la conformité d'`ecs-L5` a tranché : **borne de `ecs.entity.max`** : 2³² − 1 − 2¹⁶ (4 294 901 759) au lieu de 2³² − 1, parce que les 2¹⁶ index juste sous `u32::MAX` sont les références locales d'un `CreationBatch`, une par section (`MOST_SECTIONS` = 2¹⁶, point 4) ; le §9 et le §3 se lisent ainsi ; constantes du §9 : `MOST_SECTIONS`, `REFERENCE_DEPTH`, `PENDING_GENERATION_BASE`, `LOCAL_TOP` (constantes de format, pas des réglages : elles fixent la forme des index) ; **un lien `ordered` déclaré à la main** (`RelationDecl::ordered` par `with_relation`) sans clé d'ordre est refusé au gel, avec sa raison ; **l'API du différé est publique dès `ecs-L5`** (`add_writer`, `set_lanes`, `begin_writes`, `write_deferred`) : les tests d'intégration et les outils s'en servent ; le manuel la présente comme l'API de bas niveau, et dit que le paramètre de système d'`ecs-L6` (qui traite les sous-passes) est la façon ordinaire d'écrire (le point 22.11 se lit ainsi) ; tests d'allocation demandés en plus : l'émission et la lecture des événements, et la copie des réglages au pas 1c, n'allouent rien (`*_allocates_nothing`) ; **le test d'identité entre architectures** (§13 question 4, B5 `prep-ecs-xarch`) est écrit à `ecs-L5` : 100 pas d'un monde dont les systèmes n'emploient que les maths de `t3dd_math`, empreintes par composant comparées à des empreintes de référence versionnées (un bit d'écart échoue) ; joué ici sur la machine du moment, puis par l'étape de CI `xarch-identity` (`core-LT7`) sur arm64, x86-64 et `wasm32-wasip1` ; exceptions de fichiers d'`ecs-L5` : `crates/t3dd_scene/tests/diff.rs` (suite mécanique d'un changement d'API) et la ligne du sommaire de `docs/help/en/README.md` ; demande à `ecs-L8` : `WorldSeed` est opaque aux commandes génériques de ressources, donc une commande dédiée la pose (rejouer une partie demande de poser la graine) *(§3, §4, §9, §13, §14)*
-- **23.14** ce que les corrections de la conformité d'`ecs-L5` ont montré : le test d'identité entre architectures (cible `l5_architectures`, empreintes de référence dans `tests/l5_architectures/reference.txt`) se joue **avec `t3dd_math/deterministic`** (`required-features`), seule voie dont le §3.16 point 2 promet l'identité d'une architecture à l'autre ; l'étape `test-all-features` le joue, et l'étape de CI `xarch-identity` de `core-LT7` passe cette option (demande à `core-LT7`) ; le total rendu par les nœuds du vidage S5 vit dans le monde et se lit par `World::take_trimmed_by_nodes()` (plus de compteur partagé) ; demande à `ecs-L8` : déclarer `ecs.entity.max` avec `ENTITY_MAX_MAX` pour maximum (une valeur hors plage est refusée par le registre, jamais ramenée en silence) *(§3.16, §9, §14, `workspace.md`)*
+- **23.14** ce que les corrections de la conformité d'`ecs-L5` ont montré : le test d'identité entre architectures (cible `l5_architectures`, empreintes de référence dans `tests/l5_architectures/reference.txt`) se joue **avec `t3dd_math/deterministic`** (`required-features`), seule voie dont le §3.16 point 2 promet l'identité d'une architecture à l'autre ; l'étape `test-all-features` le joue, et l'étape de CI `xarch-identity` de `core-LT7` passe cette option (demande à `core-LT7`) ; le total rendu par les nœuds du vidage S5 vit dans le monde et se lit par `World::take_trimmed_by_nodes()` (plus de compteur partagé) ; demande à `ecs-L8` : déclarer `ecs.entity.max` avec `ENTITY_MAX_MAX` pour maximum (une valeur hors plage est refusée par le registre, jamais ramenée en silence) *(§3.16, §9, §14, `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`)*
 - **23.15** ce que le tour 6 de la relecture d'`ecs-L5` a tranché : le gel refuse une clé d'ordre dont le type n'est pas celui du composant (`order_type`, gardé par `with_ordered_relation::<T>`, comparé comme la clé de groupe), et une clé d'ordre posée sur un lien qui ne se dit pas ordonné ; le manuel dit les trois refus d'un lien ordonné ; exception de fichier à `ecs-L5` : `crates/t3dd_frame/tests/l2_common/mod.rs`, une ligne `step_nanos` (le champ d'`EcsFacts` ajouté par L5), suite mécanique de la fusion de `frame-L2` ; demande au lot qui branche le vidage S5 dans l'image : lire `World::take_trimmed_by_nodes()` après les nœuds et l'ajouter au compte du stockage *(§3, §14)*
 
 #### Précision 25, suite 3 : Tout est réglable : valeurs en dur levées avant la fusion de `core-LT5` (DEC-236)
