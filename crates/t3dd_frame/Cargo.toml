@@ -66,6 +66,9 @@ arc-swap = { workspace = true }
 # The state of the plan of the publication, borrowed by its plan in exclusive mode and by its
 # tasks in shared mode, without waiting: a refusal is a fault of construction (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md §10).
 atomic_refcell = { workspace = true }
+# The record of a step is plain bytes (`Pod`): the render copies the lanes to the card as they are
+# (R2.17 of the scene render).
+bytemuck = { workspace = true }
 # t3dd_alloc through the trim of the world at node S5 (`TrimScope`, `TrimReport`), and the
 # lines of cache the reports of a family keep alone (`CacheAligned`); both stay inside the
 # crate (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md §10, amendment 12 point 70 (b)).

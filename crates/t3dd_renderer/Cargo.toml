@@ -12,6 +12,31 @@ publish.workspace = true
 chantier = "P3"
 couche = 3
 design = "docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md"
+# t3dd_alloc through the accounts of the scene; t3dd_base through the names, codes and handles;
+# t3dd_ecs through the component and the resources; t3dd_frame through the channels, the consumer
+# and the records of the steps; t3dd_geometry through the shapes and their build; t3dd_math through
+# the sizes of the shared structures; t3dd_reflect and t3dd_settings through what they describe;
+# bytemuck through the structures sent as they are.
+public-deps = ["t3dd_alloc", "t3dd_base", "t3dd_ecs", "t3dd_frame", "t3dd_geometry", "t3dd_math", "t3dd_reflect", "t3dd_settings", "bytemuck"]
+
+[dependencies]
+bytemuck = { workspace = true }
+t3dd_alloc = { path = "../t3dd_alloc" }
+t3dd_base = { path = "../t3dd_base" }
+# The table of the meshes by their source; the queue of one place that hands the scene over.
+t3dd_collections = { path = "../t3dd_collections" }
+t3dd_ecs = { path = "../t3dd_ecs" }
+t3dd_frame = { path = "../t3dd_frame" }
+t3dd_geometry = { path = "../t3dd_geometry" }
+t3dd_math = { path = "../t3dd_math" }
+t3dd_profiling = { path = "../t3dd_profiling" }
+t3dd_reflect = { path = "../t3dd_reflect" }
+t3dd_settings = { path = "../t3dd_settings" }
+
+[dev-dependencies]
+allocation-counter = { workspace = true }
+# The count of the allocations of a thread, for the test that proves the intake makes none.
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 
 [lints]
 workspace = true

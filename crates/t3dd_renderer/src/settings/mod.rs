@@ -1,0 +1,140 @@
+//! The settings `render.*` of the scene and of the building of its meshes
+//! (`docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/008-surface-de-commande.md`
+//! §9): each declared once with its default, its bounds, its sources and when it takes effect. A
+//! later part of the render adds its own file here, by a line `mod`.
+
+use t3dd_geometry::{BuildParams, MAX_MESHLET_VERTICES, MeshletLimits};
+use t3dd_reflect::Reflect;
+use t3dd_settings::{SettingSetDecl, Settings};
+
+/// The settings `render.scene.*`.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "render.scene_settings", version = 1, default)]
+#[settings(domain = "render.scene", group = none)]
+pub struct RenderSceneSettings {
+    /// The slots of a block of the scene.
+    #[reflect(range(256..=65_536), unit = "count(slots)")]
+    #[setting(default = 4_096, machine = none,
+              origin = "reasoning: a block is sent and grown whole, a few hundred kibibytes; to measure by bench/rendu-1m-instances",
+              sources = "project, platform", writer = author,
+              takes_effect = reload(module, reason = "the scene is made again with its blocks"))]
+    pub block_slots: u32,
+
+    /// The free slots kept over the instances alive, at least one block.
+    #[reflect(range(0..=4_000), unit = "count(thousandths)")]
+    #[setting(default = 250, machine = none,
+              origin = "reasoning: a burst of a quarter of the scene enters without waiting; to measure by the bursts of bench/rendu-1m-instances",
+              sources = "project", writer = author)]
+    pub headroom_permille: u32,
+
+    /// The records a unit of the upload copies at most.
+    #[reflect(range(256..=65_536), unit = "count(slots)")]
+    #[setting(default = 4_096, machine = none,
+              origin = "reasoning: a block of slots; to measure, the size from which several workers gain",
+              sources = "project, platform, user, session", writer = author)]
+    pub upload_unit_slots: u32,
+
+    /// The instances that may wait for a slot.
+    #[reflect(range(0..=1_000_000), unit = "count(slots)")]
+    #[setting(default = 4_096, machine = none,
+              origin = "reasoning: as many as a block; to measure by the bursts of bench/rendu-1m-instances",
+              sources = "project", writer = author)]
+    pub waiting_capacity: u32,
+}
+
+/// The settings `render.meshlet.*`.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "render.meshlet_settings", version = 1, default)]
+#[settings(domain = "render.meshlet", group = none)]
+pub struct RenderMeshletSettings {
+    /// The most triangles of a meshlet.
+    #[reflect(range(32..=128), unit = "count(triangles)")]
+    #[setting(default = 124, machine = none,
+              origin = "reasoning: a published starting point for the hardware that has mesh shaders; to measure among 64, 96, 124 and 128 by bench/rendu-chemins",
+              sources = "project", writer = author,
+              takes_effect = reload(module, reason = "the meshes are built again in the background"))]
+    pub max_triangles: u32,
+
+    /// The most vertices of a meshlet.
+    #[reflect(range(32..=256), unit = "count(vertices)")]
+    #[setting(default = 64, machine = none,
+              origin = "reasoning: half as many vertices as triangles, what a closed surface asks; to measure, 64 or 128",
+              sources = "project", writer = author,
+              takes_effect = reload(module, reason = "the meshes are built again in the background"))]
+    pub max_vertices: u32,
+
+    /// How much a meshlet prefers triangles that face the same way to triangles that are near.
+    #[reflect(range(0.0..=1.0))]
+    #[setting(default = 0.5, machine = none,
+              origin = "reasoning: both alike, a starting point; to measure by bench/geometrie-paquets",
+              sources = "project", writer = author,
+              takes_effect = reload(module, reason = "the meshes are built again in the background"))]
+    pub cone_weight: f32,
+}
+
+/// The settings `render.mesh.*`.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "render.mesh_settings", version = 1, default)]
+#[settings(domain = "render.mesh", group = none)]
+pub struct RenderMeshSettings {
+    /// The most triangles of a basic shape.
+    #[reflect(range(12..=4_294_967_295), unit = "count(triangles)")]
+    #[setting(default = 16_777_216, machine = none,
+              origin = "reasoning: two screens of 4K at one triangle a pixel",
+              sources = "project", writer = author)]
+    pub max_shape_triangles: u32,
+
+    /// The largest step of the grid of the positions of a mesh.
+    #[reflect(range(0.000_001..=0.01), unit = "m")]
+    #[setting(default = 0.000_1, machine = none,
+              origin = "reasoning: a tenth of a millimetre, under what an eye sees at arm's length; to measure",
+              sources = "project", writer = author,
+              takes_effect = reload(module, reason = "the meshes are built again in the background"))]
+    pub position_precision_m: f32,
+}
+
+/// The sets of settings of the module.
+pub static SETTING_SETS: &[&SettingSetDecl] = &[
+    RenderSceneSettings::DECL,
+    RenderMeshletSettings::DECL,
+    RenderMeshSettings::DECL,
+];
+
+/// What a mesh is built with, under these settings.
+pub fn build_params(meshlet: &RenderMeshletSettings, mesh: &RenderMeshSettings) -> BuildParams {
+    // The bounds of the settings are within those of the format.
+    let within = |value: u32, most: u16| u16::try_from(value).unwrap_or(most);
+    BuildParams {
+        limits: MeshletLimits {
+            max_vertices: within(meshlet.max_vertices, MAX_MESHLET_VERTICES),
+            max_triangles: within(
+                meshlet.max_triangles,
+                t3dd_geometry::MAX_MESHLET_TRIANGLES,
+            ),
+        },
+        position_precision_m: mesh.position_precision_m,
+        cone_weight: meshlet.cone_weight,
+        max_shape_triangles: mesh.max_shape_triangles,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_geometry::build_shape;
+
+    use super::*;
+    use crate::component::MeshShape;
+
+    /// The settings as declared build a shape. Fault to see failing: the triangles given for the
+    /// vertices.
+    #[test]
+    fn the_defaults_build_a_shape() {
+        let params = build_params(
+            &RenderMeshletSettings::default(),
+            &RenderMeshSettings::default(),
+        );
+        assert_eq!(params.limits.max_triangles, 124);
+        assert_eq!(params.limits.max_vertices, 64);
+        assert!(build_shape(&MeshShape::sphere(1.0).desc(), &params).is_ok());
+    }
+}
