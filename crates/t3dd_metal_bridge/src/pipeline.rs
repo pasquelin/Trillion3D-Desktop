@@ -208,6 +208,8 @@ impl PipelineHome {
     /// Keeps the state of a draw without a state of depth, which work the GPU did not end may
     /// still name, until the end of the process (P4); how many objects are kept.
     pub(crate) fn keep(&self) -> usize {
+        #[cfg(test)]
+        NO_DEPTH_KEPT_ON_THIS_THREAD.with(|kept| kept.set(kept.get() + 1));
         crate::keep_forever(&self.no_depth);
         1
     }
@@ -216,6 +218,19 @@ impl PipelineHome {
     pub(crate) fn carried(&self) -> t3dd_gpu_words::PathSet {
         self.carried
     }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// The neutral states of depth kept until the end of the process on this thread, for the
+    /// tests: Metal holds the state itself, so that a weak reference to it proves nothing.
+    static NO_DEPTH_KEPT_ON_THIS_THREAD: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
+/// The neutral states of depth kept on this thread so far, for the tests.
+#[cfg(test)]
+pub(crate) fn no_depth_kept_on_this_thread() -> u64 {
+    NO_DEPTH_KEPT_ON_THIS_THREAD.with(core::cell::Cell::get)
 }
 
 /// The channels of `mask` as Metal names them.

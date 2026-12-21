@@ -4030,7 +4030,6 @@ pub(crate) mod tests {
                         _ => None,
                     })
                     .must();
-                let no_depth = objc2::rc::Weak::new(device.pipeline_home().no_depth());
                 let (queue, pool, mut batch) = image_batch(device);
                 let held = (at_close != AtClose::Done).then(|| batch.hold_on_gpu(device));
                 batch.copy_buffer(device, &whole_copy(from, to)).must();
@@ -4058,7 +4057,9 @@ pub(crate) mod tests {
                         stopped
                     })
                 });
+                let no_depth = crate::pipeline::no_depth_kept_on_this_thread();
                 let kept_by_the_device = kept_by(|| drop(device));
+                let no_depth = crate::pipeline::no_depth_kept_on_this_thread() - no_depth;
                 if let Some(thread) = letting_go {
                     assert!(
                         thread.join().must(),
@@ -4077,12 +4078,12 @@ pub(crate) mod tests {
                     "{api:?}: the residency set and the heap kept, each once"
                 );
                 assert_eq!(kept_by_the_device > 0, held_past == 1, "{api:?}");
+                // Of no table: a draw in flight may name it all the same.
+                assert_eq!(no_depth, held_past, "{api:?}: the state of no depth");
                 if at_close == AtClose::HeldPastTheWait {
                     // The heap stays with the objects kept, which the GPU still reads.
                     assert!(heap.load().is_some(), "{api:?}");
                     assert!(watched.load().is_some(), "{api:?}");
-                    // Of no table: a draw in flight may name it all the same.
-                    assert!(no_depth.load().is_some(), "{api:?}: the state of no depth");
                     if let Some(held) = held {
                         held.setSignaledValue(1);
                         // Nothing written says a queue of Metal 4 retains the event it waits on,
