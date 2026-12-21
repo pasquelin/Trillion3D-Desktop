@@ -338,8 +338,7 @@ fn grandchild_left_after_a_normal_end_is_stopped() -> Outcome {
 #[test]
 fn a_free_lock_never_reads_held() -> Outcome {
     let dir = TrialDir::made()?;
-    let lock = dir.0.join("free.lock");
-    let earlier = std::fs::File::create(&lock)?;
+    let earlier = std::fs::File::create(dir.0.join("free.lock"))?;
     assert!(!looks_held(&earlier), "no process holds the lock");
     let mut keeper = std::process::Command::new(std::env::current_exe()?)
         .args(lead("plain"))
@@ -349,7 +348,7 @@ fn a_free_lock_never_reads_held() -> Outcome {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()?;
-    let next = dir.ready("keeper").map(|()| holds(&lock));
+    let next = dir.ready("keeper").map(|()| dir.lives("free"));
     let _stopped = keeper.kill();
     let _ended = keeper.wait();
     assert!(
