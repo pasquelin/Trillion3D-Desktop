@@ -4,10 +4,10 @@
 |---|---|
 | **But** | Faire du moteur un outil d'architecture et d'industrie : configurateurs de produits, jumeaux numériques branchés sur des données en direct, revue en réalité virtuelle, très grandes maquettes (bâtiments, usines), le tout bâti sur les modules des chantiers précédents. |
 | **Spec d'entrée** | aucune spec de l'app de référence nouvelle ; la référence est l'étude `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/012-etudes-etude-usages-hors-jeu.md` |
-| **Études d'entrée** | `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/012-etudes-etude-usages-hors-jeu.md` (DEC-177, DEC-181 à DEC-184) ; à connaître : `etude-rendu.md`, `etude-assets-streaming.md`, `etude-multijoueur.md` |
+| **Études d'entrée** | `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/012-etudes-etude-usages-hors-jeu.md` (DEC-177, DEC-181 à DEC-184) ; à connaître : `etude-rendu.md`, `docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/002-etudes-etude-assets-streaming.md`, `docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/002-etudes-etude-multijoueur.md` |
 | **Designs à produire** | `configurateurs.md`, `jumeaux-numeriques.md`, `revue-et-maquettes.md` |
 | **Porte** | **STOP-design** après chaque design. |
-| **Dépend de** | P10 validé ; s'appuie sur P1 (variantes et surcharges de `scene.md`, charge à la demande, commandes), P2 (module `xr`), P3 (stéréo multivue), P4 (import glTF, USD, STEP, IFC, 3D Tiles), P6 (grandes maquettes, `f64`), P6e (export d'images et de vidéo), P8 (panneaux de l'éditeur), P9 (revue à plusieurs) |
+| **Dépend de** | P10 validé ; s'appuie sur P1 (variantes et surcharges de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`, charge à la demande, commandes), P2 (module `xr`), P3 (stéréo multivue), P4 (import glTF, USD, STEP, IFC, 3D Tiles), P6 (grandes maquettes, `f64`), P6e (export d'images et de vidéo), P8 (panneaux de l'éditeur), P9 (revue à plusieurs) |
 
 P11 est le dernier chantier : l'ordre est P10, P11 (DEC-182).
 
@@ -17,10 +17,10 @@ Ces études sont **verrouillées** : leurs techniques retenues sont dans `docs/r
 
 | Étude | Ce qu'elle impose à ce chantier |
 |-------|--------------------------------|
-| `etude-usages-hors-jeu.md` | variantes comme commandes et export de l'état choisi ; liaisons de données (OPC UA, MQTT) qui écrivent une propriété adressable ; métadonnées de BIM hors de la boucle chaude ; maquettes de 10⁷ pièces en projection partielle ; revue en réalité virtuelle par le module `xr` et par le réseau ; regard et mains jamais journalisés ni répliqués sans accord (DEC-182, DEC-184) |
+| `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/012-etudes-etude-usages-hors-jeu.md` | variantes comme commandes et export de l'état choisi ; liaisons de données (OPC UA, MQTT) qui écrivent une propriété adressable ; métadonnées de BIM hors de la boucle chaude ; maquettes de 10⁷ pièces en projection partielle ; revue en réalité virtuelle par le module `xr` et par le réseau ; regard et mains jamais journalisés ni répliqués sans accord (DEC-182, DEC-184) |
 | `etude-monde-ouvert.md` | module `geo` : lecteur de 3D Tiles 1.1 écrit par nous, sources de données avec licence et mention montrées, tuiles Google jamais cuites (T-MON-18, T-MON-19 ; DEC-198) |
-| `etude-audio.md` | audio minimal des configurateurs (T-AUD-1) |
-| `etude-effets-visuels.md` | effets déterministes pour les captures des configurateurs (T-EFX-25, T-EFX-26 ; DEC-201) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/002-etudes-etude-audio.md` | audio minimal des configurateurs (T-AUD-1) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/026-particules/002-etudes-etude-effets-visuels.md` | effets déterministes pour les captures des configurateurs (T-EFX-25, T-EFX-26 ; DEC-201) |
 
 ## Pourquoi ce chantier
 
