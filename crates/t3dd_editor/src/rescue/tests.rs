@@ -22,15 +22,19 @@ fn copied(rescue: &Path, name: &str, project: &Path, file: Option<&Path>) -> Pat
 std::thread_local! {
     /// What [`noting`] was asked on this thread: whether the folder of the copy was there, and
     /// whether the writing was synced.
-    static NOTED: std::cell::RefCell<Vec<(bool, bool)>> = const {
-        std::cell::RefCell::new(Vec::new())
+    static NOTED: std::cell::Cell<Vec<(bool, bool)>> = const {
+        std::cell::Cell::new(Vec::new())
     };
 }
 
 /// The safe writing of the scenes, what it is asked written down first ([`NOTED`]).
 fn noting(path: &Path, bytes: &[u8], durable: bool) -> Result<(), String> {
     let there = path.parent().is_some_and(Path::is_dir);
-    NOTED.with(|noted| noted.borrow_mut().push((there, durable)));
+    NOTED.with(|noted| {
+        let mut list = noted.take();
+        list.push((there, durable));
+        noted.set(list);
+    });
     write_whole(path, bytes, durable)
 }
 

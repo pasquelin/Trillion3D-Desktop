@@ -588,6 +588,7 @@ setting editor.navigation.look_turn_per_point
 setting editor.navigation.orbit_turn_per_height
 setting editor.navigation.speed_choices
 setting editor.navigation.walk_seconds_per_point
+setting editor.preferences.durable
 setting editor.present.assumed_rate_hz
 setting editor.present.busy_wait_most_us
 setting editor.present.changed_rects_most
