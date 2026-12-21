@@ -3390,7 +3390,7 @@ impl Registry {
 
     /// The first step of `track` no lot planned yet, as the loop wrote it (`plan_steps`); 0 for a
     /// track whose place was never opened, or whose lots no loop plans.
-    pub(crate) fn planned_next(&self, track: TrackId) -> u64 {
+    pub fn planned_next(&self, track: TrackId) -> u64 {
         self.tracks
             .get(usize::from(track.to_raw()))
             .map_or(0, |inbound| inbound.planned_next.load(Ordering::SeqCst))

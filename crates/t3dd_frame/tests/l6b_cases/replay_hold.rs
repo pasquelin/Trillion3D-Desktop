@@ -5,8 +5,10 @@
 
 use t3dd_base::test_support::allocations_of;
 use t3dd_base::{NS_PER_MS, TickIndex, TrackId};
+use t3dd_command::Status;
 use t3dd_command::settings::defaults;
 use t3dd_command::test_support::hold_for_replay;
+use t3dd_frame::commands::FramePauseCommand;
 
 use super::bench::Bench;
 use crate::l2_common::{STEP_120, within};
@@ -109,5 +111,26 @@ fn a_track_held_for_a_replay_allocates_nothing() {
         });
         assert_eq!(bench.steps(track), HELD_AT, "held all along");
         assert_eq!(counted, 0, "the conductor allocated while held");
+    });
+}
+
+/// A lot cut short by a pause gives back the steps it planned and did not play: the first step
+/// no lot planned is the step the track plays next, where a replay that starts then starts.
+/// Fault posed: the steps of a lot back not given back → the replay would start past the pause,
+/// at a step never opened.
+#[test]
+fn a_lot_cut_short_plans_its_steps_left_no_more() {
+    within(|| {
+        let mut bench = Bench::new();
+        let track = main_track(&mut bench);
+        bench.steps_of_time(4);
+        let pause = bench.call(track, FramePauseCommand::NAME, "{}");
+        assert_eq!(bench.first_answer(pause).status, Status::Done);
+        bench.steps_of_time(4);
+        assert_eq!(
+            bench.registry().planned_next(track),
+            bench.steps(track),
+            "planned up to the step it plays next"
+        );
     });
 }
