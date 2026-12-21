@@ -37,6 +37,14 @@ changement et de sa cadence.
 | des workers partent | chacun est marqué « sur le départ » : il finit **la tâche en cours** (jamais interrompue), ne prend plus rien, rend ses emprunts, laisse voler ce qui reste dans ses files (au plus ⌈log₂ k⌉ moitiés de plage par nœud en cours) et sort à son prochain repos | la fin de sa tâche en cours : rien ne la borne d'office ; le budget de lot la rend observable et nomme le nœud qui le dépasse (§3.20) |
 | un worker de frame devient de service (ou l'inverse) | il repose sa classe sur lui-même à son prochain repos, et la relit | son prochain repos |
 
+**Le démarrage d'un worker, dans l'ordre** (issue #57). Un worker neuf regarde l'arrêt
+d'abord. Puis il prend son nœud de lecture des commandes, son anneau du journal et son
+arène, hors de la frame. Un worker de service né dans un arrêt sort donc sans rien prendre :
+ni nœud, ni anneau, ni arène, ni classe posée. Il n'alloue rien dans un processus qui
+continue, par exemple dans la frame d'un ordonnanceur démarré après. Raison de l'ordre :
+sous charge, des fils encore vivants peuvent tenir tous les nœuds de lecture ; un nœud pris
+alors naît d'une allocation. L'essai « worker de service né dans l'arrêt » (§12) le prouve.
+
 Ce qui en dérive suit seul : le nombre de lots d'un nœud se calcule à chaque exécution sur
 le nombre de participants **du moment** ; les tâches bloquantes permises et le budget de pas
 de fond se recalculent avec la règle. Les files et les emplacements de participants sont

@@ -120,10 +120,13 @@ impl RingEntry {
         self.missing.store(missing, Ordering::Relaxed);
         *self.handoff.locked() = Some(consumer);
         // The lock of the rest taken once here, at the birth of the ring, off the frame: where
-        // the system lock behind it is made at its first use (a box of the heap under macOS),
-        // it is made now, never at the end of the thread (`EndOfThread`), which may come in the
-        // frame of a scheduler started after — a frame worker of a stopped one. Made once per
-        // entry: the entries live as long as the process.
+        // the system lock behind it is made at its first use (a POSIX mutex in a box of the
+        // heap: macOS, iOS, others), it is made now, never at the end of the thread
+        // (`EndOfThread`), which may come in the frame of a scheduler started after — a frame
+        // worker of a stopped one. Made once per entry: the entries live as long as the process.
+        // The test `the_end_of_a_thread_takes_the_lock_of_the_rest_without_an_allocation` proves
+        // it on those systems; where the lock needs no box (Linux, Android, Windows), it passes
+        // without this line too.
         drop(self.more.locked());
         self.state.store(ENTRY_LIVE, Ordering::Release);
     }
@@ -1165,7 +1168,7 @@ mod tests {
 
     /// The end of a thread takes the lock of the rest of its ring without an allocation: an
     /// entry made live has made it already, even where the system lock behind it is a box of
-    /// the heap made at its first use (macOS).
+    /// the heap made at its first use (a POSIX mutex: macOS, iOS, others).
     #[test]
     fn the_end_of_a_thread_takes_the_lock_of_the_rest_without_an_allocation() {
         let entry = RingEntry::claimed();
