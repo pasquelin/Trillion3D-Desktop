@@ -680,3 +680,135 @@ fn a_refused_build_setting_says_its_variable_and_bounds() {
         "{said:?}"
     );
 }
+
+/// Fixed (format): the attribute whose `pattern = "…"` gives the pattern of a field.
+const REFLECT_ATTRIBUTE: &str = "reflect";
+
+/// Fixed (format): the key of that attribute that gives the pattern.
+const PATTERN_KEY: &str = "pattern";
+
+/// Fixed (format): the macro that compiles a pattern written by hand.
+const TEXT_PATTERN_MACRO: &str = "text_pattern";
+
+/// Fixed (structure): the folder of the crates of the engine, beside this crate.
+const CRATES_FOLDER: &str = "..";
+
+/// Fixed (structure): the folders a crate keeps its code and its tests in.
+const CODE_FOLDERS: &[&str] = &["src", "tests", "benches", "examples"];
+
+/// The patterns `tokens` writes, at any depth: the text of a `pattern = "…"` inside
+/// `reflect(…)`, and the literal given to `text_pattern!`.
+fn patterns_in(tokens: proc_macro2::TokenStream, inside_reflect: bool, found: &mut Vec<String>) {
+    use proc_macro2::TokenTree;
+    let trees: Vec<TokenTree> = tokens.into_iter().collect();
+    for (at, tree) in trees.iter().enumerate() {
+        let next = |step: usize| trees.get(at + step);
+        match tree {
+            TokenTree::Ident(name) if inside_reflect && name == PATTERN_KEY => {
+                if let (Some(TokenTree::Punct(mark)), Some(TokenTree::Literal(text))) =
+                    (next(1), next(2))
+                    && mark.as_char() == '='
+                    && let syn::Lit::Str(text) = syn::Lit::new(text.clone())
+                {
+                    found.push(text.value());
+                }
+            }
+            TokenTree::Ident(name) if name == TEXT_PATTERN_MACRO => {
+                if let (Some(TokenTree::Punct(mark)), Some(TokenTree::Group(call))) =
+                    (next(1), next(2))
+                    && mark.as_char() == '!'
+                    && let Some(TokenTree::Literal(text)) = call.stream().into_iter().next()
+                    && let syn::Lit::Str(text) = syn::Lit::new(text)
+                {
+                    found.push(text.value());
+                }
+            }
+            TokenTree::Group(group) => {
+                let reflect = at
+                    .checked_sub(1)
+                    .and_then(|before| trees.get(before))
+                    .is_some_and(|before| {
+                        matches!(before, TokenTree::Ident(name) if name == REFLECT_ATTRIBUTE)
+                    });
+                patterns_in(group.stream(), reflect, found);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The files of Rust under `folder`, at any depth.
+fn rust_files(folder: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            rust_files(&path, files);
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            files.push(path);
+        }
+    }
+}
+
+/// The least capacity of the program, `PATTERN_PROGRAM_CAPACITY_MIN`, is the measure of the
+/// longest pattern of the engine: each pattern a crate of the engine writes, in its code or its
+/// tests, compiles at it, and the longest needs it all. This crate is passed over, its tests write
+/// patterns made to be refused; so is a pattern refused at the most room, made to be refused too.
+/// A longer pattern fails here, in whatever crate it is: the bound then rises to its measure.
+/// Fault seen failing: at a bound of 140, the shape of the cursor of a window needs 141.
+#[test]
+fn the_least_capacity_is_the_longest_pattern_of_the_engine() -> Result<(), String> {
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(CRATES_FOLDER);
+    let own = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    let mut files = Vec::new();
+    for member in std::fs::read_dir(&crates).map_err(|error| error.to_string())? {
+        let member = member.map_err(|error| error.to_string())?.path();
+        if member.canonicalize().is_ok_and(|member| member == own) {
+            continue;
+        }
+        for folder in CODE_FOLDERS {
+            rust_files(&member.join(folder), &mut files);
+        }
+    }
+    let least = usize::try_from(PATTERN_PROGRAM_CAPACITY_MIN).map_err(|error| error.to_string())?;
+    let mut longest: Option<(usize, String, std::path::PathBuf)> = None;
+    let mut over = Vec::new();
+    for file in files {
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        let Ok(tokens) = text.parse::<proc_macro2::TokenStream>() else {
+            continue;
+        };
+        let mut found = Vec::new();
+        patterns_in(tokens, false, &mut found);
+        for pattern in found {
+            let Ok(Some(needs)) = program_needs(&pattern) else {
+                continue;
+            };
+            if needs > least {
+                over.push(format!("{} `{pattern}`: {needs}", file.display()));
+            }
+            if longest.as_ref().is_none_or(|(most, ..)| needs > *most) {
+                longest = Some((needs, pattern, file.clone()));
+            }
+        }
+    }
+    assert!(
+        over.is_empty(),
+        "patterns of the engine past the least capacity {least}: {over:?}"
+    );
+    let (needs, pattern, file) = longest.ok_or("no pattern of the engine found")?;
+    assert_eq!(
+        needs,
+        least,
+        "the longest pattern of the engine, `{pattern}` in {}, needs {needs}: the least \
+         capacity follows it",
+        file.display()
+    );
+    Ok(())
+}

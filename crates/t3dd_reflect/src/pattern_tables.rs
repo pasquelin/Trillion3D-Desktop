@@ -30,12 +30,12 @@ pub const DEFAULT_PATTERN_PROGRAM_CAPACITY: u64 = 256;
 
 /// Setting bound (reflect.pattern.program_capacity): the least program of a pattern, the
 /// instructions the longest pattern of the engine needs, so that every value admitted compiles
-/// the engine. Measured on 2026-12-21, each pattern of the engine read by the compiler of the
-/// patterns at every room from 1 up: the shape of the cursor of a window
-/// (`t3dd_platform`, `cursor_icon`) needs 141; next come the choice of an adapter
-/// (`t3dd_gpu`, 73) and the kind of an event of input simulated (`t3dd_input`, 66). A pattern of
-/// the engine that needs more stops the build at this bound (`tools/check.sh build-settings`),
-/// by the refusal of the derivation; this bound then rises to its measure.
+/// the engine. Measured, and kept, by the test
+/// `the_least_capacity_is_the_longest_pattern_of_the_engine` of `t3dd_reflect_macros`, which
+/// reads each pattern of the crates of the engine and fails when one needs more than this bound,
+/// or when the longest needs less: the shape of the cursor of a window (`t3dd_platform`,
+/// `cursor_icon`) needs 141; next come the choice of an adapter (`t3dd_gpu`, 73) and the kind of
+/// an event of input simulated (`t3dd_input`, 66). The bound then follows its measure.
 pub const PATTERN_PROGRAM_CAPACITY_MIN: u64 = 141;
 
 /// Setting bound (reflect.pattern.program_capacity): the most instructions the program of a
