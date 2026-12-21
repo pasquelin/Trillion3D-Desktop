@@ -116,6 +116,17 @@ de la règle du réglage (`PublishedCopies::by_rule`, `sets_with_origin`).
 - Quand l'origine change et que la valeur reste, la version porte l'origine seule
   (`TrackDelta::moves_values` rend alors `false`). Aucun champ n'est marqué changé, aucun
   événement `setting.changed` ne part, la version de la copie ne monte pas, rien ne se recharge.
+- Une origine qui change seule part dans le sujet `setting.origin.changed` (`ORIGIN_CHANGED`), quand
+  un client le suit : les mots de `setting.changed` (clé, cible, source, cause, version, appel), sans
+  ancienne ni nouvelle valeur. Il suit tout changement de `Position`, la valeur restée, pour la valeur
+  commune et pour chaque monde, sortie ou profil. Il prend le numéro de la passe, réservé pour lui
+  quand aucune version ne part : un client le range après ce qu'il a lu avant. Le service dit au
+  registre, à chaque lot, si le sujet a un abonné (`SettingsRegistry::follow_origins`) ; sans abonné,
+  rien n'est fait (`VersionOut::origin_events` reste vide). `setting.changed` garde sa promesse : il
+  part seulement quand la valeur effective change. La fenêtre des réglages de l'éditeur le suit
+  (issue #22) ; essais `an_origin_moved_alone_tells_its_followers_only`
+  (`t3dd_settings`) et `an_origin_moved_alone_by_another_caller_shows_in_the_open_window`
+  (`t3dd_editor`).
 - Une origine seule s'applique tout de suite, même pour un réglage qui attend un rechargement.
   Quand une autre valeur attend, la copie garde l'origine de la valeur en cours
   (`SettingsRegistry::running_by_rule`) ; le rechargement publie la valeur et son origine.

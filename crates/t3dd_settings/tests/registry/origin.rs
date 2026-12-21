@@ -298,3 +298,61 @@ fn an_origin_moved_marks_its_set_without_a_changed_field() {
         }
     }
 }
+
+/// A value written equal to its fixed default, then cleared: the value never moves, its origin
+/// does. A follower of `setting.origin.changed` hears each move once, with its source and a number
+/// newer than the one before; `setting.changed` stays silent; without a follower, nothing is made.
+/// Fault seen failing: an origin moved alone that no event said (a window kept its former origin).
+#[test]
+fn an_origin_moved_alone_tells_its_followers_only() {
+    let (mut registry, _copies) = born();
+    let mut out = VersionOut::new();
+    let seed = || {
+        write_in(
+            Source::Session,
+            "origin.seed",
+            EntryValue::Value(SettingValue::Unsigned(5)),
+        )
+    };
+    let seed_key = key(&registry, "origin.seed");
+    registry.follow_origins(true);
+    let mut last = 0;
+    for (entry, heard) in [
+        (seed(), Some(Source::Session)),
+        (seed(), None),
+        (clear("origin.seed"), Some(Source::Declared)),
+        (clear("origin.seed"), None),
+    ] {
+        let _outcome = registry.apply_entry(1, entry, &mut out);
+        assert!(registry.close_pass(&mut out).is_none(), "no value moved");
+        assert!(out.events.is_empty(), "{:?}", out.events);
+        let said: Vec<_> = out
+            .origin_events
+            .iter()
+            .map(|event| {
+                (
+                    event.key,
+                    event.position.source(),
+                    event.old.is_none(),
+                    event.new.is_none(),
+                )
+            })
+            .collect();
+        let expected: Vec<_> = heard
+            .map(|source| (seed_key, source, true, true))
+            .into_iter()
+            .collect();
+        assert_eq!(said, expected);
+        for event in &out.origin_events {
+            assert!(event.version > last, "{} after {last}", event.version);
+            last = event.version;
+        }
+    }
+    // Without a follower: the same moves, no event.
+    registry.follow_origins(false);
+    for entry in [seed(), clear("origin.seed")] {
+        let _outcome = registry.apply_entry(1, entry, &mut out);
+        let _version = registry.close_pass(&mut out);
+        assert!(out.origin_events.is_empty(), "{:?}", out.origin_events);
+    }
+}

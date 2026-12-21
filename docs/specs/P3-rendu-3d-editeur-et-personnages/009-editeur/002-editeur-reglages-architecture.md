@@ -73,8 +73,12 @@ l'export et la comparaison ; la version d'avant de chaque fichier écrit (`backu
   elle (origine `Local`, auteur `Person` : la personne devant l'éditeur, qui écrit sans confirmation même
   un réglage marqué `admin`, comme le dit `docs/help/en/settings/settings.md`) ; la réponse revient par la file de
   sortie de cette source, comme pour le serveur du lien, et réveille la boucle de la fenêtre ; elle
-  s'abonne aux sujets `setting.changed`, `setting.pending.changed`, `setting.file.changed` pour suivre ce
-  qu'un agent, un terminal ou une relecture de fichier change pendant qu'elle est ouverte.
+  s'abonne aux sujets `setting.changed`, `setting.origin.changed`, `setting.pending.changed`,
+  `setting.file.changed` pour suivre ce qu'un agent, un terminal ou une relecture de fichier change
+  pendant qu'elle est ouverte. `setting.origin.changed` dit une origine qui change seule, la valeur
+  restée (une valeur écrite égale au défaut, un niveau retiré qui la tenait) : `setting.changed` ne
+  part pas alors, et la ligne garderait sa marque de niveau d'avant (issue #22). La fenêtre relit la
+  ligne par un `setting.get` ; essai `an_origin_moved_alone_by_another_caller_shows_in_the_open_window`.
 - **Elle ne lit pas la mémoire du registre.** Pas de référence partagée, donc pas de verrou : ce qu'un
   agent voit par MCP est exactement ce que voit la fenêtre (même commande, même réponse).
 - **Ce que l'éditeur passe à l'hôte** : ses propres ensembles (`editor.*`, `controls.look.*`, déclarés aux
@@ -231,7 +235,7 @@ de `Words`, `Glyph` et `Tagged`). Ils se **demandent à l'agent des composants**
 
 | Ce que montre la ligne | Ce qu'elle lit | Quand elle le lit |
 |------------------------|----------------|-------------------|
-| la **marque de niveau** (ci-dessus) | `position` de `setting.list` et `setting.get` | à l'ouverture, puis à chaque `setting.changed` qui nomme la ligne |
+| la **marque de niveau** (ci-dessus) | `position` de `setting.list` et `setting.get` | à l'ouverture, puis à chaque `setting.changed` ou `setting.origin.changed` qui nomme la ligne |
 | au survol de la marque, la **provenance entière** : chaque source qui donne une valeur, de la plus forte à la plus faible, les masquées marquées, le fichier et la ligne, la valeur qui reviendrait, les limites de l'appareil qui ont ramené la valeur, la règle d'un défaut qui suit la machine et les faits qu'elle lit | `setting.source.list {name}` | au survol, une fois (gardée tant qu'aucun `setting.changed` ne la touche) |
 | **attend un rechargement** : « 4 maintenant · 8 après le rechargement de *module X* » ; pour un module, un bouton « Recharger le module » (`module.disable` avec `cascade`, à blanc puis en vrai, puis `module.enable` de chaque module éteint, quand le module le permet : `reloadable` de `module.describe`, lu une fois par module ; sinon pas de bouton) ; pour l'hôte : « au prochain lancement de l'éditeur » | `setting.pending.list`, sujet `setting.pending.changed` ; `module.describe` | à l'ouverture, puis aux sujets |
 | **ramené par une limite** : la valeur demandée (la dernière que la fenêtre a écrite, oubliée dès qu'un autre écrivain donne la valeur ou qu'elle est retirée), la valeur prise, la limite et son origine (fichier de plateforme ou fait de la machine : l'origine attend la demande L, §13.5) | avertissement `setting.clamped`, `setting.source.list` | à l'écriture, au survol |

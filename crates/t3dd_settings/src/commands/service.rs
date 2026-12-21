@@ -19,8 +19,8 @@ use t3dd_command::{
 use crate::address::{Address, TrackName, UserProfileId, split_address};
 use crate::commands::declared::FileSettings;
 use crate::commands::topics::{
-    CONTENT_HEAD_BYTES, EventTarget, FACT_CHANGED, FILE_CHANGED, PENDING_CHANGED, PendingState,
-    SETTING_CHANGED, fact_words, file_words, pending_words, setting_changed_words,
+    CONTENT_HEAD_BYTES, EventTarget, FACT_CHANGED, FILE_CHANGED, ORIGIN_CHANGED, PENDING_CHANGED,
+    PendingState, SETTING_CHANGED, fact_words, file_words, pending_words, setting_changed_words,
 };
 use crate::decl::{ReloadTarget, Source};
 use crate::fact::{FactSet, FactValue};
@@ -175,17 +175,19 @@ pub struct UserSave {
 #[derive(Clone, Copy, Default)]
 struct Listened {
     changed: Option<TopicId>,
+    origin: Option<TopicId>,
     pending: Option<TopicId>,
     file: Option<TopicId>,
     fact: Option<TopicId>,
 }
 
 impl Listened {
-    /// The four topics of the domain in `commands`, by their names: found once, at the first
+    /// The five topics of the domain in `commands`, by their names: found once, at the first
     /// service batch, since their identities never change after the freeze.
     fn of(commands: &Registry) -> Self {
         Self {
             changed: commands.topic(SETTING_CHANGED.name),
+            origin: commands.topic(ORIGIN_CHANGED.name),
             pending: commands.topic(PENDING_CHANGED.name),
             file: commands.topic(FILE_CHANGED.name),
             fact: commands.topic(FACT_CHANGED.name),
@@ -279,7 +281,7 @@ impl SettingsService {
 
     /// The start of a service batch, at `now`: which topics of the domain have a subscriber.
     /// Their identities are found once, at the first batch, by name; then only their counts of
-    /// subscribers are read, by identity (`Registry::subscribers`), four reads and no name
+    /// subscribers are read, by identity (`Registry::subscribers`), five reads and no name
     /// compared.
     pub fn begin_lot(&mut self, now: Nanos, commands: &Registry) {
         self.now = now;
@@ -289,6 +291,7 @@ impl SettingsService {
         let heard = |topic: Option<TopicId>| topic.filter(|topic| commands.subscribers(*topic) > 0);
         self.listened = Listened {
             changed: heard(topics.changed),
+            origin: heard(topics.origin),
             pending: heard(topics.pending),
             file: heard(topics.file),
             fact: heard(topics.fact),
@@ -467,22 +470,31 @@ impl SettingsService {
         };
         self.take_posed();
         self.take_waits();
-        if was_open && let Some(topic) = self.listened.changed {
-            for event in &self.out.events {
-                let word = place_word(&mut self.last_place, event.target);
-                let track = match event.target {
-                    Some(PublishTarget::Track(track)) => track,
-                    _ => TrackId::MAIN,
+        if was_open {
+            let listened = [
+                (self.listened.changed, &self.out.events),
+                (self.listened.origin, &self.out.origin_events),
+            ];
+            for (topic, events) in listened {
+                let Some(topic) = topic else {
+                    continue;
                 };
-                // The step 0: the step the version takes effect at is known only at node 1 of
-                // the track.
-                commands.emit(
-                    topic,
-                    track,
-                    TickIndex(0),
-                    invocation_of(event.invocation),
-                    setting_changed_words(event, word),
-                );
+                for event in events {
+                    let word = place_word(&mut self.last_place, event.target);
+                    let track = match event.target {
+                        Some(PublishTarget::Track(track)) => track,
+                        _ => TrackId::MAIN,
+                    };
+                    // The step 0: the step the version takes effect at is known only at node 1
+                    // of the track.
+                    commands.emit(
+                        topic,
+                        track,
+                        TickIndex(0),
+                        invocation_of(event.invocation),
+                        setting_changed_words(event, word),
+                    );
+                }
             }
         }
         for (topic, words, call) in self.events.drain(..) {
@@ -964,6 +976,7 @@ impl SettingsService {
         self.open = true;
         self.events.clear();
         let subscribed = self.listened.changed.is_some();
+        self.registry.follow_origins(self.listened.origin.is_some());
         self.registry.open_pass(self.now, subscribed, &mut self.out);
         // The buffers the worlds applied since come back, their capacity reused.
         self.registry.recycle(&mut self.batch, &mut self.out);

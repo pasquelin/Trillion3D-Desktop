@@ -559,7 +559,8 @@ t3dd_base::define_choice_table!(pub(crate) Cause {
     Imposed
 } read byte);
 
-/// The event `setting.changed`, made only when a client follows it.
+/// The event `setting.changed`, made only when a client follows it; the same words make
+/// `setting.origin.changed`, without values.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingChanged {
     /// The setting.
@@ -606,6 +607,9 @@ pub struct VersionOut {
     pub replies: Vec<SettingsReply>,
     /// The events `setting.changed`.
     pub events: Vec<SettingChanged>,
+    /// The events `setting.origin.changed`: the origin of a value moved, the value stayed. Made
+    /// only when a client follows that topic; never a former nor a new value.
+    pub origin_events: Vec<SettingChanged>,
     /// The warnings of the batch.
     pub notes: Vec<Note>,
     /// The ranks of the sets whose common values changed (their modules' `settings_changed`),
@@ -656,6 +660,7 @@ impl VersionOut {
         self.released_replies.append(&mut self.replies);
         self.released_notes.append(&mut self.notes);
         self.events.clear();
+        self.origin_events.clear();
         self.changed_sets.clear();
     }
 }

@@ -7,7 +7,9 @@
 //!   gives each setting its kind, its bounds, its choices and its sentence; the pages of
 //!   `setting.list` give the values and their sources, as they come. A value moves by the
 //!   answer of a write of the window, or by `setting.changed` for every other writer (an agent, a
-//!   terminal, a file read again): a line is updated in place, a scalar with no allocation.
+//!   terminal, a file read again): a line is updated in place, a scalar with no allocation. An
+//!   origin that moves while the value stays (a value written equal to its default, a source
+//!   cleared that held it) comes by `setting.origin.changed`: the line is read again.
 //! - **A write** of the window is kept at the level its target places it at
 //!   (`settings_target.rs`, §3.4, lot L2): the session at once (`setting.set`), then one
 //!   `setting.save` to its file at the end of the gesture; its return takes the value back from the
@@ -2203,8 +2205,11 @@ impl EngineSettings {
     /// counted, fewer events than the limit does not say none wait.
     fn read_events(&mut self, link: &EngineHostLink) {
         let (mut lost, mut pending) = (false, false);
-        // Only `setting.changed` carries a value: the other topics' words read as none.
+        // Only `setting.changed` carries a value: the other topics' words read as none. Its words
+        // also say an origin moved alone (`setting.origin.changed`), without a value: the line is
+        // read again.
         let changed = link.changed_topic();
+        let origin = link.origin_topic();
         let waits = link.pending_topic();
         let limit =
             usize::try_from(self.followed.engine_host.now().events_per_read).unwrap_or(usize::MAX);
@@ -2220,7 +2225,7 @@ impl EngineSettings {
                 pending |= Some(topic) == waits;
                 // A module turned on or off: every value read again, whose rows say it.
                 lost |= link.is_module_topic(topic);
-                if Some(topic) == changed
+                if (Some(topic) == changed || Some(topic) == origin)
                     && let Some(event) = SettingChangedEvent::from_words(&record.payload)
                     && event.target.is_none()
                 {
@@ -4623,6 +4628,64 @@ mod tests {
             "the window shows what the agent wrote"
         );
         assert!(window.changed(key));
+    }
+
+    /// Another caller writes a value equal to its default while the window is open, then clears
+    /// it: the value never moves, its origin does, and the line follows it (the level that gives
+    /// it, the mark « modified »), by `setting.origin.changed`. Each step is waited for by calls
+    /// answered, never by a delay. Fault caught: a line that kept its former origin until the next
+    /// reading, since `setting.changed` does not go out for an origin alone.
+    #[test]
+    fn an_origin_moved_alone_by_another_caller_shows_in_the_open_window() {
+        let mut turn = host_turn();
+        let (mut window, mut window_link) = turn.settings();
+        let (_agent, mut agent_link) = turn.settings();
+        let name = EditorSettings::WHEEL_ROWS_NAME;
+        let Some(key) = window.key(name) else {
+            panic!("{name} has a line");
+        };
+        assert!(window.serve_until(&mut window_link, |settings| {
+            !settings.waits() && settings.value(key).is_some()
+        }));
+        assert_eq!(window.given(key), Some(&Given::Default));
+        assert!(!window.changed(key));
+        let Some(SettingValue::Float(rows)) = window.value(key).cloned() else {
+            panic!("{name} holds a float");
+        };
+        let declared = SettingValue::Float(rows);
+        // The agent's call answered: its lot ended, its events sorted. A fence of the window, sent
+        // after it, is answered in a later lot: the events wait for the window's next reading.
+        fn answered(link: &mut EngineHostLink, command: &str, args: &str) {
+            let CallTicket::Queued(ticket) = link.call(command, args) else {
+                panic!("{command} is answered by the host");
+            };
+            assert!(
+                crate::test_kit::until(|| {
+                    std::iter::from_fn(|| link.next_answer())
+                        .any(|answer| answer.invocation == ticket)
+                }),
+                "{command} is answered"
+            );
+        }
+        fn seen(window: &mut EngineSettings, link: &mut EngineHostLink) {
+            window.fence();
+            assert!(window.serve_until(link, |settings| !settings.waits()));
+            window.serve(link);
+            assert!(window.serve_until(link, |settings| !settings.waits()));
+        }
+        let words = rows.to_string();
+        let args = serde_json::json!({"name": name, "value": words}).to_string();
+        answered(&mut agent_link, "setting.set", &args);
+        seen(&mut window, &mut window_link);
+        assert_eq!(window.value(key), Some(&declared));
+        assert_eq!(window.given(key), Some(&Given::Level(Level::Trial)));
+        assert!(window.changed(key));
+        let args = serde_json::json!({ "names": [name] }).to_string();
+        answered(&mut agent_link, "setting.clear", &args);
+        seen(&mut window, &mut window_link);
+        assert_eq!(window.value(key), Some(&declared));
+        assert_eq!(window.given(key), Some(&Given::Default));
+        assert!(!window.changed(key));
     }
 
     /// A window that waits for nothing sends nothing and moves nothing: no call, no reading, no
