@@ -1347,6 +1347,25 @@ impl SentCommandSink for CountingSink<'_> {
     }
 }
 
+std::thread_local! {
+    /// The folders whose entries the native files synced on this thread, in order
+    /// ([`folders_synced`]).
+    static FOLDERS_SYNCED: core::cell::RefCell<Vec<std::path::PathBuf>> =
+        const { core::cell::RefCell::new(Vec::new()) };
+}
+
+/// Notes that the native files synced the entries of `folder` on this thread.
+pub(crate) fn note_folder_synced(folder: &std::path::Path) {
+    FOLDERS_SYNCED.with(|synced| synced.borrow_mut().push(folder.to_path_buf()));
+}
+
+/// The folders whose entries the native files synced on this thread since its start, in order:
+/// what a test of another crate sees of a sync that no operation of a disk asks, such as the
+/// entry of a folder a write makes, synced in the folder that holds it.
+pub fn folders_synced() -> Vec<std::path::PathBuf> {
+    FOLDERS_SYNCED.with(|synced| synced.borrow().clone())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

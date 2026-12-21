@@ -3191,8 +3191,8 @@ mod native {
         } else {
             real
         };
-        #[cfg(test)]
-        crate::probe::count(crate::probe::Probe::FolderSync);
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        crate::test_support::note_folder_synced(real);
         match File::open(real) {
             Ok(file) => file.sync_all().map_err(|failure| error(real, &failure)),
             Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -5265,7 +5265,7 @@ mod tests {
     #[cfg(not(any(target_family = "wasm", windows)))]
     #[test]
     fn the_folder_of_a_link_target_is_synced_as_persist_sync_says() -> Outcome {
-        use crate::probe::{Probe, counted};
+        use crate::test_support::folders_synced;
         let folder = TestFolder::new("t3dd-persist-link-sync");
         let project = folder.path().join("project");
         let shared = project.join("shared");
@@ -5274,8 +5274,8 @@ mod tests {
         std::os::unix::fs::symlink(shared.join("target.toml"), project.join("link.toml"))?;
         let storage = NativeFiles::new(vec![(StorageRoot::Project, project)]);
         let file = path("link.toml")?;
-        let synced = |sync: PersistSync| -> Outcome<u64> {
-            let before = counted(Probe::FolderSync);
+        let synced = |sync: PersistSync| -> Outcome<usize> {
+            let before = folders_synced().len();
             let options = PersistOptions {
                 keeps_copies: false,
                 ..options(sync, None)
@@ -5285,7 +5285,7 @@ mod tests {
                 bytes: b"two",
             }];
             replace_files(&mut StorageCalls::immediate(&storage), &write, &options)?;
-            Ok(counted(Probe::FolderSync) - before)
+            Ok(folders_synced().len() - before)
         };
         assert_eq!(synced(PersistSync::None)?, 0);
         // The folder of the target, then the one of the link.
@@ -5814,17 +5814,17 @@ mod tests {
     #[cfg(not(any(target_family = "wasm", windows)))]
     #[test]
     fn the_folders_a_write_makes_are_synced_in_those_that_hold_them() -> Outcome {
-        use crate::probe::{Probe, counted};
+        use crate::test_support::folders_synced;
         let folder = TestFolder::new("t3dd-persist-folders");
         std::fs::create_dir_all(folder.path().join("project"))?;
         let storage = NativeFiles::new(vec![(StorageRoot::Project, folder.path().join("project"))]);
-        let syncs = |relative: &str, sync: bool| -> Outcome<u64> {
-            let before = counted(Probe::FolderSync);
+        let syncs = |relative: &str, sync: bool| -> Outcome<usize> {
+            let before = folders_synced().len();
             let file = path(relative)?;
             StorageCalls::immediate(&storage)
                 .write_holding_lock(&file, b"one", sync)
                 .map_err(io)?;
-            Ok(counted(Probe::FolderSync) - before)
+            Ok(folders_synced().len() - before)
         };
         assert_eq!(syncs("one/two/a.ckpt", true)?, 2);
         assert_eq!(syncs("one/two/b.ckpt", true)?, 0);

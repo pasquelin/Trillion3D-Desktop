@@ -225,6 +225,10 @@ mod tests {
         Renamed { onto: String },
         /// A folder synced.
         FolderSynced,
+        /// The entries of `folder` synced by a writing under its lock: a folder it made, synced in
+        /// the one that holds it (seen with the debug assertions only).
+        #[cfg(debug_assertions)]
+        EntriesSynced { folder: PathBuf },
         /// Any other operation.
         Other,
     }
@@ -338,7 +342,17 @@ mod tests {
                     keeps_no_lock: true,
                 });
             }
-            self.files.write_locked(path, bytes, sync)
+            #[cfg(debug_assertions)]
+            let before = t3dd_command::test_support::folders_synced().len();
+            let written = self.files.write_locked(path, bytes, sync);
+            #[cfg(debug_assertions)]
+            for folder in t3dd_command::test_support::folders_synced()
+                .into_iter()
+                .skip(before)
+            {
+                self.note(Asked::EntriesSynced { folder });
+            }
+            written
         }
 
         fn create_locked(
@@ -417,8 +431,11 @@ mod tests {
     }
 
     /// A file of the preferences in a folder not made yet is given whole, synced, to the safe
-    /// writing, which makes the folder and syncs it. The fault: the folder made before it, the safe
-    /// writing found it and never synced it; a cut of the power could take it away with the file.
+    /// writing, which makes the folder and syncs it in the one that holds it. The fault: the
+    /// folder made before it, or made without its sync, a cut of the power could take it away with
+    /// the file. No folder is synced on Windows, and the engine's files say their syncs with the
+    /// debug assertions only.
+    #[cfg(all(debug_assertions, not(windows)))]
     #[test]
     fn a_new_folder_of_the_preferences_is_made_by_the_safe_writing() {
         let folder = t3dd_base::test_support::TestFolder::new("kept-files-new-folder");
@@ -426,17 +443,20 @@ mod tests {
         let (written, asked) = write_watched(&path, "words", true, true);
         assert_eq!(written, Ok(()));
         assert!(std::fs::read_to_string(&path).is_ok_and(|words| words == "words"));
-        assert!(
-            matches!(
-                asked.first(),
-                Some(Asked::WrittenLocked {
-                    synced: true,
-                    folder_there: false,
-                    ..
-                })
-            ),
-            "the folder not there when the safe writing is asked: {asked:?}"
-        );
+        let [
+            Asked::WrittenLocked {
+                synced: true,
+                folder_there: false,
+                ..
+            },
+            Asked::EntriesSynced { folder: holder },
+            Asked::Renamed { .. },
+            Asked::FolderSynced,
+        ] = asked.as_slice()
+        else {
+            panic!("written aside in a folder not there, the folder made synced, renamed: {asked:?}");
+        };
+        assert_eq!(holder, folder.path(), "the new folder synced in the one that holds it");
     }
 
     /// On a disk that keeps no lock (a network share without its service of locks), a file of the
