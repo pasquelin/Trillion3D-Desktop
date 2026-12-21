@@ -13,7 +13,7 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 - **Fichiers possédés** : à fixer à son départ (`crates/t3dd_engine/src/run/**`, `crates/t3dd_module/src/host/**`, ses essais)
 - **Dépend de** : `mondes-graphe-de-pas` fusionné
 - **Critère de fin** : ses tests ; `tools/check.sh`
-- **Tests et bancs portés** : **FUSIONNÉ le 2026-12-11** (`de05340e0`) : la façade fait naître le monde d'une piste et le lâche à sa fin ; la table d'une piste a une génération, un travail la prend de qui l'a lancé, une piste fermée répond sa file (`command.unavailable`) ; `core.md` 59, `frame.md` 46, `commandes.md` 72 validés (DEC-233) ; sept tours de la relecture complète, conformité, contrôle complet ; reste à mesurer le coût de `deposit` (aucun banc ne le couvre)
+- **Tests et bancs portés** : **FUSIONNÉ le 2026-12-11** (`de05340e0`) : la façade fait naître le monde d'une piste et le lâche à sa fin ; la table d'une piste a une génération, un travail la prend de qui l'a lancé, une piste fermée répond sa file (`command.unavailable`) ; `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` 59, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` 46, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` 72 validés (DEC-233) ; sept tours de la relecture complète, conformité, contrôle complet ; reste à mesurer le coût de `deposit` (aucun banc ne le couvre)
 
 ## Rapport
 
