@@ -942,6 +942,59 @@ fn a_replaced_form_keeps_its_objects_until_the_new_graph_is_taken() {
     );
 }
 
+/// A code taken alone, then other forms, all before the owner takes a graph: the objects of the
+/// form whose graph still runs stay until the owner takes a new one, and it runs without a fault;
+/// those of a form whose graph was never taken go at its replacement, so that changes one after
+/// another hold no more. Fault seen failing: the graph of the new code, ready, taken for that of a
+/// form that never ran, and the objects the old graph still records on destroyed.
+#[test]
+fn a_code_then_a_form_keep_the_objects_of_the_graph_that_runs() {
+    let mut opened = Opened::new(PLACES);
+    let id = opened.id;
+    let window = Window::on(&opened.device);
+    let (mut me, slot) = attached_with_slot(&opened.scheduler);
+    opened.deposit_set(id, window.scene(&opened.log, "old"));
+    opened.compile_once();
+    opened.take_into(slot);
+    run_once(&mut me, slot);
+    let scene = first_texture(&opened.image(), 0).unwrap_or_else(|| panic!("the scene"));
+    let alive = |device: &GpuDevice| {
+        device
+            .resource(t3dd_gpu::DeviceObject::Texture(scene))
+            .is_some_and(|entry| !entry.retiring)
+    };
+    opened.deposit_set(id, window.scene(&opened.log, "new"));
+    assert_eq!(opened.serve(0).codes_taken, 1, "its code alone");
+    let _: Vec<_> = opened.graphs.take_said().collect();
+    let mut held = None;
+    for change in 0..4 {
+        // Another cell of the window each time: another form, of as many objects.
+        let other = Window {
+            texture: window.texture,
+            version: VersionCell::new(),
+        };
+        opened.deposit_set(id, other.scene(&opened.log, "other"));
+        opened.compile_once();
+        assert!(alive(&opened.device), "change {change}: its graph runs");
+        let now = live(&opened.device);
+        assert_eq!(*held.get_or_insert(now), now, "change {change}: no leak");
+        run_once(&mut me, slot);
+    }
+    let _ = opened.serve(0);
+    let said: Vec<_> = opened.graphs.take_said().collect();
+    assert!(
+        !said
+            .iter()
+            .any(|said| matches!(said, crate::graphs::Said::Skipped { .. })),
+        "{said:?}"
+    );
+    opened.take_into(slot);
+    assert!(
+        !alive(&opened.device),
+        "given back once a new graph is taken"
+    );
+}
+
 /// An output whose arena is its own keeps its heaps from one point of service to the next: no
 /// form compiled again at each. Fault seen failing: the heaps of the output made anew at each
 /// service, the arena of the device raised, every output compiled again forever.

@@ -512,7 +512,7 @@ fn open_on_system(
         ApiPath::Metal3 => 0,
     };
     // The capabilities an artifact may need, read once (P119).
-    let pipelines = crate::pipeline::PipelineHome::new(&device);
+    let pipelines = crate::pipeline::PipelineHome::new(&device)?;
     let opened = OpenedDevice {
         device: BridgeDevice {
             id,
