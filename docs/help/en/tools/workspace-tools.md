@@ -2392,7 +2392,7 @@ compiles.
 | `fmt`, `hardcoded` | unless the change holds documents alone | the whole repository |
 | `clippy`, `clippy-all-features` | when a crate is touched | the crates touched and those that depend on them, tests included |
 | `test` | when a crate is touched | the crates touched |
-| `test-all-features` | when a crate touched has a feature | the crates touched that have a feature, and the crates touched that depend on one of these |
+| `test-all-features` | when a crate touched has a feature | the crates touched, all compiled together as for `test`, so that no dependency is compiled again. It plays the tests of those that have a feature and of those that depend on one of these, then the documentation tests |
 | `settings-no-default`, `profiling-full`, `command-parity`, `math-api`, `bridge-alloc`, `sealed-draw` | when one of their crates is touched | what the step checks in a full check |
 
 - `clippy-all-features` and `test-all-features` are skipped when their crates have no feature:

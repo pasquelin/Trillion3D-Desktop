@@ -56,8 +56,8 @@
 #
 # The check of a lot (the rule of the maintainer of 2026-12-21, AGENTS.md, « Contrôle à trois
 # niveaux »): the crates touched are those that hold a file of the change, compile one, or whose
-# tests read one. Their tests run, then again with the features of those that have some, on the
-# crates these features change. The crates that depend on them
+# tests read one. Their tests run, then again with the features of those that have some, for the
+# crates these features change alone. The crates that depend on them
 # are compiled and analysed, their tests included (`clippy`, `clippy-all-features`), never tested.
 # A step tied to some crates runs when one of them is touched; `fmt`, `conformity` and `hardcoded`
 # read the whole repository and run. A change of documents alone
@@ -342,11 +342,14 @@ settings_no_default() {
 # (.config/nextest.toml says which are slow); then the documentation tests by `cargo test --doc`,
 # which cargo-nextest does not run. Both build what `cargo test` builds, so neither compiles twice.
 # A selection with no library has no documentation test (`with_library` false, which
-# `tests_on_crates` sets): the second command is left out, and said.
+# `tests_on_crates` sets): the second command is left out, and said. `played_tests`, set by a step,
+# is the filter of cargo-nextest that plays some of the tests built: a narrower selection would
+# instead resolve other features for the dependencies, and compile them all again.
 with_library=true
+played_tests=""
 run_tests() {
     require_cargo_nextest || return 1
-    cargo nextest run --no-tests=warn "$@" || return 1
+    cargo nextest run --no-tests=warn "$@" ${played_tests:+-E "$played_tests"} || return 1
     if [ "$with_library" = false ]; then
         printf 'no crate tested has a library: no documentation test to run\n'
         return 0
@@ -356,8 +359,8 @@ run_tests() {
 
 # The crates a step that builds or tests the workspace takes: `--workspace`, or, in the check of a
 # lot, `--package` for each crate of `taken_crates`, which the step sets with `taken_features`, the
-# argument of their features; the crates of `left_out`, which the step sets too, stay out
-# (`--exclude` for the workspace). Written into the array `selection`.
+# argument of their features; the crates of `left_out`, which the step sets too, stay out of the
+# workspace (`--exclude`). Written into the array `selection`.
 selection=()
 taken_crates=""
 taken_features=""
@@ -373,10 +376,7 @@ select_crates() {
         return 0
     fi
     for crate in $taken_crates; do
-        case " $left_out " in
-            *" $crate "*) ;;
-            *) selection+=(--package "$crate") ;;
-        esac
+        selection+=(--package "$crate")
     done
 }
 
@@ -711,7 +711,7 @@ sealed_draw() {
 # Describes the step `$1` when `$2` is `describe`; runs it when `$2` is `run`.
 # Returns 3 for an unknown step.
 step() {
-    local name="$1" action="$2" description shown=""
+    local name="$1" action="$2" description shown="" crate
     case "$name" in
         fmt)
             description="format of every crate"
@@ -736,9 +736,15 @@ step() {
             # `xtask` has no feature: its suite would only run a second time.
             description="tests, every feature permitted on this system on, without xtask: cargo-nextest, then the documentation tests"
             shown="cargo nextest run --no-tests=warn --workspace --exclude xtask \$(cargo xtask call dev.features.list --result-text argument); then cargo test --doc with the same selection"
-            taken_crates="$touched_with_features"
+            # In the check of a lot, built with the crates of the step `test`, so that no dependency
+            # is compiled again; only the tests a feature changes are played.
+            taken_crates="$touched_crates"
             taken_features="$touched_features"
             left_out=xtask
+            played_tests=""
+            for crate in $touched_with_features; do
+                played_tests="$played_tests${played_tests:+ + }package(=$crate)"
+            done
             set -- with_permitted_features tests_on_crates ;;
         settings-no-default)
             description="lints and tests of t3dd_settings without its default features (a shipped game: no file of the author), then its graph without options"
@@ -1055,6 +1061,7 @@ failed=""
 for step_name in $requested; do
     printf '\n== %s\n' "$step_name"
     left_out=""
+    played_tests=""
     if ! step_concerned "$step_name"; then
         printf '%s: not run, %s\n' "$step_name" "$skip_reason"
         printf '== %s: skipped\n' "$step_name"

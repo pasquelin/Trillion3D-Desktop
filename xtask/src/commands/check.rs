@@ -978,7 +978,7 @@ mod tests {
             "full_check_reason='Cargo.lock changed'",
             "touched_crates='t3dd_alpha t3dd_math xtask'",
             "touched_libraries=t3dd_alpha",
-            "touched_with_features=t3dd_alpha",
+            "touched_with_features='t3dd_alpha t3dd_math'",
             "outside_crates='README.md bench'",
             "touched_features=--features=t3dd_alpha/fast",
             "reached_crates='t3dd_alpha t3dd_beta t3dd_math t3dd_settings xtask'",
@@ -1002,8 +1002,9 @@ mod tests {
             "ran nextest run --no-tests=warn --package t3dd_alpha --package t3dd_math \
              --package xtask\n",
             "ran test --doc --package t3dd_alpha --package t3dd_math --package xtask\n",
-            "ran nextest run --no-tests=warn --package t3dd_alpha --features=t3dd_alpha/fast\n",
-            "ran test --doc --package t3dd_alpha --features=t3dd_alpha/fast\n",
+            "ran nextest run --no-tests=warn --package t3dd_alpha --package t3dd_math \
+             --package xtask --features=t3dd_alpha/fast -E package(=t3dd_alpha) + \
+             package(=t3dd_math)\n",
             "touch no crate, tested by no step here, in: README.md bench\n",
             "steps left to the full check: doc settings-coverage deny crate-graph",
             "ran xtask call dev.math_api.check",
