@@ -35,7 +35,7 @@
 
 use std::path::Path;
 
-use t3dd_base::test_support::bare_code as read;
+use t3dd_base::test_support::{bare_code as read, module_end};
 
 use crate::test_kit::text_of;
 
@@ -340,25 +340,28 @@ fn the_guard_reads_the_code_after_a_module_of_tests_in_the_middle_of_a_file() {
 /// on the line of its dependency on `t3dd_engine`, or by a feature that names
 /// `t3dd_engine/federation`. Comments aside.
 fn asks_federation_of_the_facade(manifest: &str) -> bool {
-    manifest
-        .lines()
-        .map(|line| line.split('#').next().unwrap_or_default())
-        .any(|line| {
-            line.contains("t3dd_engine/federation")
-                || (line.trim_start().starts_with("t3dd_engine") && line.contains("\"federation\""))
-        })
+    asks_option(manifest, "t3dd_engine", "federation")
 }
 
 /// Whether the manifest `manifest` of the editor asks the world for its option `rollback`: on
 /// the line of its dependency on `t3dd_ecs`, or by a feature that names `t3dd_ecs/rollback`.
 /// Comments aside.
 fn asks_rollback_of_the_world(manifest: &str) -> bool {
+    asks_option(manifest, "t3dd_ecs", "rollback")
+}
+
+/// Whether the manifest `manifest` asks the member `dependency` for its option `option`: on the
+/// line of its dependency on it, or by a feature that names `<dependency>/<option>`. Comments
+/// aside.
+fn asks_option(manifest: &str, dependency: &str, option: &str) -> bool {
+    let named = format!("{dependency}/{option}");
+    let quoted = format!("\"{option}\"");
     manifest
         .lines()
         .map(|line| line.split('#').next().unwrap_or_default())
         .any(|line| {
-            line.contains("t3dd_ecs/rollback")
-                || (line.trim_start().starts_with("t3dd_ecs") && line.contains("\"rollback\""))
+            line.contains(&named)
+                || (line.trim_start().starts_with(dependency) && line.contains(&quoted))
         })
 }
 
@@ -677,7 +680,7 @@ fn texts_shown(source: &str) -> Vec<String> {
     while let Some(at) = TEST_MODULES.iter().filter_map(|head| rest.find(head)).min() {
         code.push_str(&rest[..at]);
         rest = &rest[at..];
-        rest = &rest[t3dd_base::test_support::module_end(rest)..];
+        rest = &rest[module_end(rest)..];
     }
     code.push_str(rest);
     literals(&code)

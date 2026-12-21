@@ -571,13 +571,12 @@ pub fn module_end(module: &str) -> usize {
                     .position(|sign| *sign == b'\n')
                     .map_or(bytes.len(), |end| at + end);
             }
-            // A raw text (`r"…"`, `r#"…"#`) is not code: passed to its quote and as many `#`,
-            // its `r` included in the count of the end; nothing passed when none opens there or
-            // it is never closed.
+            // A raw text (`r"…"`, `r#"…"#`) is not code: passed to its quote and as many `#`;
+            // nothing passed when none opens there or it is never closed.
             b'r' => {
-                at += raw_string_end(&bytes[at - 1..], 0)
-                    .flatten()
-                    .map_or(0, |end| end - 1);
+                if let Some(Some(end)) = raw_string_end(bytes, at - 1) {
+                    at = end;
+                }
             }
             // A text is not code: passed to its closing quote, each sign escaped passed over.
             b'"' => {
