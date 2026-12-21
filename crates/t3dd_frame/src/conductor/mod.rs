@@ -38,8 +38,8 @@ pub use crate::history::ImageShown;
 pub(crate) use activity::CaseView;
 pub(crate) use activity::StageActivityView;
 pub use activity::{
-    ActivityHold, ActivityKey, ActivityReleaser, OutputActivity, OutputBoard, StageLease,
-    StageRequest, StageState,
+    ActivityHold, ActivityKey, ActivityReleaser, GraphState, OutputActivity, OutputBoard,
+    StageLease, StageRequest, StageState,
 };
 pub use config::{ConductorDrive, FrameSettings, MAIN_OUTPUT, TrackClockSettings};
 pub(crate) use config::{count_out_of_range, room_within_limit, wide};
@@ -110,6 +110,9 @@ pub mod codes {
         /// The conductor closed: the stage a module asked is refused, and every stage it held
         /// left.
         pub CONDUCTOR_CLOSED = "frame.conductor_closed";
+        /// The graph a module deposited for its stage gave way, before its exchange, to one
+        /// deposited after it: the last one draws.
+        pub OUTPUT_GRAPH_SUPERSEDED = "frame.output_graph_superseded";
         /// The board of the outputs given to a conductor was served by another one already: a
         /// board is made for one conductor, its desk closed with it.
         pub BOARD_SERVED = "frame.board_served";

@@ -69,8 +69,9 @@ const ASKED_AGAIN: u32 = EVERY_STAGE << 1;
 /// request.
 const RESTING: u32 = ASKED_AGAIN << 1;
 /// Fixed (format): the bit of the summary word that says the board of the outputs has news of
-/// its stages, the next: a request of a stage deposited, or a lease dropped (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
-/// amendment 39 point 2).
+/// its stages, the next: a request of a stage, of a graph that replaces its own or of a consumer
+/// deposited, or a lease dropped (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
+/// amendment 39 point 2, `008-api-publique.md` F1.4).
 const STAGE_NEWS: u32 = RESTING << 1;
 /// The bits a request of the system or a news of the stages raises: one that finds none of them
 /// raised, the conductor resting, wakes it.

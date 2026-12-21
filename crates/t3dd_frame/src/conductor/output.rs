@@ -3,7 +3,8 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use t3dd_base::{NanoDuration, Nanos, Rate};
+use t3dd_base::{ErrorCode, HasErrorCode, NanoDuration, Nanos, Rate};
+use t3dd_tasks::{BoundGraph, GraphError, GraphSlot, InstallRefused, Scheduler};
 
 /// The identifier of an output stage: its place among the stages. A place given back when its
 /// stage leaves is taken again by a stage added later, with a generation one higher
@@ -164,6 +165,36 @@ pub trait OutputStage: Send {
     /// stage of no group, whose images wait for no other stage.
     fn image_group(&self) -> Option<ImageGroup> {
         None
+    }
+}
+
+/// What an exchange of the graph of the image of a stage gave (`swap_image_graph`).
+pub(crate) enum GraphSwap {
+    /// The new graph is in the slot; the one before goes to the retired ones of the scheduler,
+    /// freed by a worker of the service.
+    Done,
+    /// Refused for now, the graph before in place: a worker still holds the slot, or the list of
+    /// the retired graphs is full. The new graph comes back, to try again.
+    PutOff(BoundGraph),
+    /// Refused for good by this code, the graph before in place: the new graph comes back.
+    Refused(ErrorCode, BoundGraph),
+}
+
+/// Exchanges the graph of the image of a living stage, held in `slot`, for `graph`: the one
+/// writing of that exchange (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md` F1.6), the image of the stage home. A
+/// swap of pointer; no allocation, and no lock once the names of the nodes are kept
+/// (`BoundGraph::keep_names`). Refused, the slot is as it was.
+pub(crate) fn swap_image_graph(
+    scheduler: &Scheduler,
+    slot: GraphSlot,
+    graph: BoundGraph,
+) -> GraphSwap {
+    match scheduler.install_graph(slot, graph) {
+        Ok(()) => GraphSwap::Done,
+        Err(InstallRefused { error, graph }) => match error {
+            GraphError::Busy | GraphError::RetiredFull => GraphSwap::PutOff(graph),
+            error => GraphSwap::Refused(error.code(), graph),
+        },
     }
 }
 

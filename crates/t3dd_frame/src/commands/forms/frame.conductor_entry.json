@@ -1,6 +1,6 @@
 {
   "name": "frame.conductor_entry",
-  "fingerprint": 5494812416805635660,
+  "fingerprint": 3576211682802247702,
   "schema": {
     "type": "object",
     "properties": {
@@ -310,6 +310,11 @@
         "pattern": "^[0-9]{1,20}$",
         "x-t3dd-int": "u64"
       },
+      "graph_swaps_put_off": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
       "stage_requests_refused": {
         "type": "string",
         "pattern": "^[0-9]{1,20}$",
@@ -326,6 +331,26 @@
         "maximum": 4294967295
       },
       "stage_requests_max": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      },
+      "graph_requests_refused": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "graph_requests_cancelled": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "graph_requests_in_flight": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      },
+      "graph_requests_max": {
         "type": "integer",
         "minimum": 0,
         "maximum": 4294967295
@@ -702,6 +727,12 @@
         "x-t3dd-int": "u64",
         "description": "The output stages added whose name was not kept, so said by no name: past\n`frame.output.names_limit` new names, or refused by the table of names."
       },
+      "graph_swaps_put_off": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The exchanges of the graph of an output stage the scheduler put off, each tried again:\na worker still held the place, or the list of the graphs retired was full."
+      },
       "stage_requests_refused": {
         "type": "string",
         "pattern": "^[0-9]{1,20}$",
@@ -725,6 +756,30 @@
         "minimum": 0,
         "maximum": 4294967295,
         "description": "The bound of the requests in flight (`frame.output.stage_requests_max`)."
+      },
+      "graph_requests_refused": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The graphs that replace the one of a stage given back to their module (its stage not\nadded or gone, every case of answer or place of the queue taken, or the conductor\nclosed), or answered refused: the graph before draws."
+      },
+      "graph_requests_cancelled": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The graphs let go before their exchange: their lease dropped, or a newer one deposited."
+      },
+      "graph_requests_in_flight": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295,
+        "description": "The graphs in flight: deposited, and whose answer their module has not read yet."
+      },
+      "graph_requests_max": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295,
+        "description": "The bound of the graphs in flight (`frame.output.graph_requests_max`)."
       },
       "group_waits": {
         "type": "string",
@@ -793,10 +848,15 @@
       "stages_added": "41",
       "stages_removed": "42",
       "stage_names_not_kept": "48",
+      "graph_swaps_put_off": "49",
       "stage_requests_refused": "43",
       "stage_requests_cancelled": "44",
       "stage_requests_in_flight": 45,
       "stage_requests_max": 46,
+      "graph_requests_refused": "50",
+      "graph_requests_cancelled": "51",
+      "graph_requests_in_flight": 52,
+      "graph_requests_max": 53,
       "group_waits": "47"
     },
     {
@@ -848,10 +908,15 @@
       "stages_added": "0",
       "stages_removed": "0",
       "stage_names_not_kept": "0",
+      "graph_swaps_put_off": "0",
       "stage_requests_refused": "0",
       "stage_requests_cancelled": "0",
       "stage_requests_in_flight": 0,
       "stage_requests_max": 0,
+      "graph_requests_refused": "0",
+      "graph_requests_cancelled": "0",
+      "graph_requests_in_flight": 0,
+      "graph_requests_max": 0,
       "group_waits": "0"
     }
   ]

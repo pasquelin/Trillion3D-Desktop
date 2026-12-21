@@ -10,8 +10,11 @@
 //! then the step mode asked (spec 343, precision 21), written once more; the
 //! form of the conductor gained the time of its last cycle (`cycle_ns`, amendment 14 point 137
 //! (d)), written once more, then the name of the phase master asked (point 135, amendment 69
-//! point 11), written once more; then the names of stages not kept, written once more; the form of a
-//! stage gained its name (point 137 (c)), written once more, and says since why it may be empty.
+//! point 11), written once more; then the names of stages not kept, written once more, then the
+//! requests that replace the graph of a stage and the exchanges put off (`008-api-publique.md`
+//! F1.12), written once more; the form of a stage gained its name (point 137 (c)), written once
+//! more, and says since why it may be empty, then the exchanges of its graph (F1.12), written once
+//! more.
 
 use t3dd_command::test_support::written_as_kept;
 
@@ -97,11 +100,16 @@ fn the_conductor_is_answered_as_before() -> Result<(), String> {
                 stages_added: 41,
                 stages_removed: 42,
                 stage_names_not_kept: 48,
+                graph_swaps_put_off: 49,
             },
             stage_requests_refused: 43,
             stage_requests_cancelled: 44,
             stage_requests_in_flight: 45,
             stage_requests_max: 46,
+            graph_requests_refused: 50,
+            graph_requests_cancelled: 51,
+            graph_requests_in_flight: 52,
+            graph_requests_max: 53,
             group_waits: 47,
         },
     };
@@ -188,6 +196,8 @@ fn an_output_stage_is_answered_as_before() -> Result<(), String> {
             leaving: true,
             group: Some(3),
             phase_master: true,
+            graphs_replaced: 14,
+            graph_waiting: true,
         },
         images: OutputImages {
             images: 4,

@@ -681,6 +681,8 @@ setting frame.interpolation.snap_distance_m
 setting frame.interpolation.starved_raise_fraction
 setting frame.lockstep.substeps
 setting frame.output.activity_holders_max
+setting frame.output.graph_requests_max
+setting frame.output.graph_retry_ms
 setting frame.output.hidden_after_ms
 setting frame.output.hidden_after_periods
 setting frame.output.names_limit

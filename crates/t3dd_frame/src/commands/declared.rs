@@ -9,11 +9,12 @@ pub use set::{
     ConductorEntry, ConsumerListArgs, FrameStatus, HistoryFingerprintEntry, HistoryImageEntry,
     HistoryPage, HistoryQuotaEntry, HistoryReadArgs, HistoryRecordEntry, IdleCheckArgs,
     IdleCheckResult, IdleWriterEntry, LATE_OVERFLOW, MemberStep, OUTPUT_ACTIVITY_RELEASED,
-    OUTPUT_ADDED, OUTPUT_REMOVED, OutputActivityList, OutputEntry, PHASE_MASTER_FALLBACK,
-    PauseResult, RELOAD_OVERRAN, ResumeResult, SET, STAGE_FAILED, STATE_PUBLISHED, SourceEntry,
-    StatusArgs, StepArgs, StepResult, TRACK_PAUSED, TRACK_RATE_CHANGED, TRACK_RESUMED, TRACK_SLEPT,
-    TRACK_STEPPED, TRACK_TICKED, TRACK_TIME_DROPPED, TRACK_WOKE, TrackArgs, TrackEntry, TrackList,
-    TrackListEntry, ViewRunEntry, WaitArgs, WaitResult,
+    OUTPUT_ADDED, OUTPUT_GRAPH_REPLACED, OUTPUT_REMOVED, OutputActivityList, OutputEntry,
+    PHASE_MASTER_FALLBACK, PauseResult, RELOAD_OVERRAN, ResumeResult, SET, STAGE_FAILED,
+    STATE_PUBLISHED, SourceEntry, StatusArgs, StepArgs, StepResult, TRACK_PAUSED,
+    TRACK_RATE_CHANGED, TRACK_RESUMED, TRACK_SLEPT, TRACK_STEPPED, TRACK_TICKED,
+    TRACK_TIME_DROPPED, TRACK_WOKE, TrackArgs, TrackEntry, TrackList, TrackListEntry, ViewRunEntry,
+    WaitArgs, WaitResult,
 };
 
 pub use set::markers;
@@ -936,6 +937,15 @@ mod set {
     #[event_topic(name = "frame.output_removed")]
     pub type OutputRemoved;
 
+    /// The graph of the image of an output stage was replaced by its module, between two images.
+    ///
+    /// Its place, the generation of its place, how many times its graph was replaced, this one
+    /// included, and the first image the new graph draws.
+    ///
+    /// Its words: `{output, generation, replaced, image}`.
+    #[event_topic(name = "frame.output_graph_replaced")]
+    pub type OutputGraphReplaced;
+
     /// A consumer of the slots of an output stage was inscribed by its module.
     ///
     /// Its stage, its place and the generation of its place: it is fed from the next image of
@@ -1650,14 +1660,15 @@ mod set {
     /// simulated time, rate, step mode, clock mode and speed, the limits of its catching up in
     /// effect, the time it dropped, the steps it played and slept, the slots of its ring asked
     /// and in effect, its lots, and when its next step is due. Per stage: the generation of its
-    /// place, whether it leaves, its group of images, its images, the steps it skipped, the load
-    /// of its last image, and, for a stage that may skip, whether it counts as hidden and its run
+    /// place, whether it leaves, its group of images, the times its graph was replaced and whether
+    /// a new one waits, its images, the steps it skipped, the load of its last image, and, for a stage that may skip, whether it counts as hidden and its run
     /// of publications on each track with the complete publications it opened on. The
     /// conductor: its cycles and wakes, the lots it had refused or failed, what held back its
     /// service, the main track, the phase master and whether its name fell back, the precision of
     /// its wait, the external source, the swaps of the game code, the stages added and removed,
-    /// the requests of stages refused, cancelled and in flight with their bound, and the waits of
-    /// a stage for its group. Read as the last cycle of the conductor left it.
+    /// the requests of stages, and of the graphs that replace theirs, refused, cancelled and in
+    /// flight with their bound, the exchanges of graphs put off, and the waits of a stage for its
+    /// group. Read as the last cycle of the conductor left it.
     #[command(
         name = "frame.status",
         effect = observe,
