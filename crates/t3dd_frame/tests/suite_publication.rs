@@ -1539,9 +1539,8 @@ fn a_view_added_while_its_stages_are_held_gets_the_scene() {
         // B's and the master's images held out around the adding of C, which draws only on
         // news: its complete publication waits for B, kept. The lots then continue the last
         // slot of the master rather than take back (amendment 9 point 27), until the steps
-        // pending hold the track: no take back is forced here, a limit said at amendment 38
-        // point 14 (c); C still holds the scene, and costs a bounded number of complete
-        // publications.
+        // pending hold the track: no slot is taken back from a view (amendment 38 point 2 (d));
+        // C still holds the scene, and costs a bounded number of complete publications.
         let mut step = still;
         {
             let _held_b = Lift::holding(&b.probe.hold);
