@@ -20,7 +20,7 @@
 //!   envelope the provider wrote. The lines of events of the provider move `job.progress`, its
 //!   ratio drawn from the pairs of the tooling (`grammar::PROGRESS_PAIRS`).
 //! - **Nothing waits**: no thread is made here; the transport waits on its own, outside the
-//!   foundation (commandes.md §3.14.1).
+//!   foundation (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.14.1).
 //!
 //! Under the option `federation` only: a shipped game holds nothing of it.
 
@@ -73,7 +73,7 @@ pub trait ProviderTransport: Send + Sync {
     /// Stops every call it holds, as `close` does, then waits until the tree of processes of each
     /// is stopped and reaped. What `Registry::close_providers` calls when the program stops, the
     /// provider marked closed before, so that the federation refuses every later call or reading
-    /// whatever the transport (commandes.md §3.14.1). By default, `close`: a transport that holds no
+    /// whatever the transport (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.14.1). By default, `close`: a transport that holds no
     /// process has nothing to wait for.
     fn close_and_wait(&self) {
         self.close();
@@ -1085,7 +1085,7 @@ impl Registry {
     /// Marks every provider declared closed, under its hand over, so that its later calls and
     /// readings are refused before they reach its transport, and tells its transport to close,
     /// without waiting for anything: what a program that stops and cannot wait calls, the trees of
-    /// the calls ending by themselves (commandes.md §3.14.1). Nothing without a provider declared.
+    /// the calls ending by themselves (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.14.1). Nothing without a provider declared.
     pub fn close_providers_at_once(&self) {
         for provider in self.providers_declared() {
             let hand = provider.hand();
@@ -1099,7 +1099,7 @@ impl Registry {
     /// tree of processes of each call they held is stopped and reaped: every transport told before
     /// any is waited for, so that the wait lasts the longest stop, not their sum. What a program
     /// that stops calls before it exits, so that no process of a provider outlives it whatever
-    /// thread holds the registry last (commandes.md §3.14.1). Nothing without a provider declared. Off
+    /// thread holds the registry last (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.14.1). Nothing without a provider declared. Off
     /// the frame: it waits for the end of processes.
     pub fn close_providers(&self) {
         self.close_providers_at_once();
@@ -1466,7 +1466,7 @@ impl Registry {
     /// when the build holds no texts (`unchanged`); when only their texts changed, the catalogue
     /// is not unchanged: one generation of the registry more and its event, the catalogue of
     /// today made again with the texts, what each name holds untouched, so the approval of a
-    /// person kept (commandes.md §3.14.1). Otherwise one generation more, the catalogue of today made
+    /// person kept (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.14.1). Otherwise one generation more, the catalogue of today made
     /// once and exchanged, then `command.catalog_changed`.
     fn inscribe(
         &self,
@@ -2041,7 +2041,7 @@ fn cancelled_error(provider: &str, written: Option<&'static str>) -> CommandErro
 }
 
 /// What a federated call of class `effect` cancelled wrote, as its answer `outcome` says it
-/// (commandes.md §3.14.1): `none` for a call that never left; for a write of files or a loss
+/// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.14.1): `none` for a call that never left; for a write of files or a loss
 /// in flight, `unknown`, or what the envelope that came says (`all` done, `none` unchanged,
 /// `unknown` failed); nothing said for another class.
 fn written_after(effect: Effect, outcome: &ProviderOutcome) -> Option<&'static str> {
@@ -2074,7 +2074,7 @@ const WRITTEN_UNKNOWN: &str = "unknown";
 
 // --- The commands of the federation -------------------------------------------------------
 
-/// The commands of the federation (commandes.md §3.14.1).
+/// The commands of the federation (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.14.1).
 pub use declared::SET as FEDERATION_SET;
 /// The markers of the commands that inscribe and withdraw a provider, which the tests call.
 #[cfg(test)]

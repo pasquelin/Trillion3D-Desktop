@@ -480,13 +480,13 @@ pub struct JobControl {
     /// What the housekeeping after its last checkpoint decided, kept until it is done.
     pub(crate) housekeeping: Option<Box<Housekeeping>>,
     /// A point of its own is written and durable: its write ended well, the sync of its
-    /// folder included. What lets a job resumed erase its old point (commandes.md §3.7.1).
+    /// folder included. What lets a job resumed erase its old point (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1).
     pub(crate) point_durable: bool,
     /// A wake came while its old point was being erased, the job asleep: its sleep is taken
     /// up at once once the erasing is done, never lost.
     pub(crate) woken_while_clearing: bool,
     /// Refused by a runner that stops (the engine stopping): its end keeps every point, its
-    /// own and the old one of a resume, as a cancel does, and erases none (commandes.md §3.7.1).
+    /// own and the old one of a resume, as a cancel does, and erases none (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1).
     pub(crate) stopped: bool,
     /// For the job of a command a provider inscribed: the number of its name in the table of
     /// names of the process, plus one; 0 for any other job (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1). A word, so that the task the runner moves at each step stays small.
@@ -497,7 +497,7 @@ pub struct JobControl {
     #[cfg(feature = "federation")]
     pub(crate) handed: bool,
     /// Its step said that nothing changed: the job ends `unchanged` (the reading again of a
-    /// catalogue that inscribes nothing new, commandes.md §3.14.1).
+    /// catalogue that inscribes nothing new, docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.14.1).
     #[cfg(feature = "federation")]
     pub(crate) unchanged: bool,
 }
@@ -1430,7 +1430,7 @@ pub struct JobInfo {
 // |                   |                                  | given back                                   |                                    |
 //
 // The old point of a job resumed stays until its command writes its first point of its own
-// (commandes.md §3.7.1): new written, then old erased, in a pass of its own. A cancel or a death
+// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1): new written, then old erased, in a pass of its own. A cancel or a death
 // before leaves the old point alone, resumable: no work is lost. Between the first new point
 // and the erasing, the job holds two points, the old one marked: the housekeeping of a
 // folder never chooses nor counts a point a resume holds, nor a point that could not be
@@ -1445,15 +1445,15 @@ pub struct JobInfo {
 //
 // A harvest reads a folder before it takes its lock: a registry retains for its life the
 // folders it saw holding checkpoints, kept for a file of another kind, or with their lock
-// held (commandes.md §3.7.1), and its housekeeping never visits them again (the next freeze does);
+// held (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1), and its housekeeping never visits them again (the next freeze does);
 // a try of a lock or an erasing that fails is not retained, the next harvest tries again.
 // No harvest lock is held across a wait on the storage or a pause of a job: a lock taken
 // once proves its registry gone, and nothing writes in its folder after.
 //
 // The giving back of an adopted folder that waits on the storage belongs to the call that
-// gives it back (commandes.md §3.7.1): no other call takes its lock meanwhile; a call that ends
+// gives it back (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1): no other call takes its lock meanwhile; a call that ends
 // otherwise during the wait gives the folder back as it ends. A point is written without a
-// kept copy, a record or a reading of the previous one (commandes.md §3.7.1): cut, it leaves the
+// kept copy, a record or a reading of the previous one (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1): cut, it leaves the
 // new point, or the old one and an orphan temporary its next write takes away.
 
 /// The format of a checkpoint.
@@ -2391,7 +2391,7 @@ impl Registry {
         if state == JobState::Cancelled && !task.control.stopped {
             // Cancelled while the first point of its own of a job resumed was being written:
             // when that point is there, durable, the old one goes, never two points left for
-            // one job (commandes.md §3.7.1).
+            // one job (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1).
             self.check_cancelled_point(&mut task);
             if task.control.storage.is_waiting() {
                 return self.park(slot, task, Parking::Wait);
@@ -2828,7 +2828,7 @@ impl Registry {
 
     /// What a call takes before it goes on as a job: a fresh result, no warning, and, for a call
     /// of a local source whose declaration announced no job, the place of the end of its job,
-    /// when its source has one (commandes.md §3.5.1).
+    /// when its source has one (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1).
     fn fresh_for_job(&self, envelope: &mut Envelope, decl: &'static CommandDecl) {
         envelope.result = decl.result.default_value.map(|make| make());
         envelope.warnings = Warnings::default();
@@ -3304,7 +3304,7 @@ impl Registry {
         }
     }
 
-    /// Harvests what registries gone left at the root of the checkpoints (commandes.md §3.7.1): the folder of each lock file of another registry is read first, without its
+    /// Harvests what registries gone left at the root of the checkpoints (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1): the folder of each lock file of another registry is read first, without its
     /// lock; seen with checkpoints, it is remembered and left; seen without, its lock is
     /// taken, it is read again under it and erased, its lock file last. A free file made
     /// aside at a freeze is erased under its lock. Best effort: what fails now is left to
@@ -3585,7 +3585,7 @@ impl Registry {
         .into_bytes();
         bytes.extend_from_slice(state);
         // A point is the state of a job running, not a file of the project: no copy kept,
-        // no record, its previous version never read (commandes.md §3.7.1).
+        // no record, its previous version never read (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1).
         let options = PersistOptions {
             keeps_copies: false,
             ..self.persist_options()
@@ -3610,7 +3610,7 @@ impl Registry {
             &options,
         )?;
         // Written and durable, the sync of its folder included: a job resumed may now erase
-        // its old point (commandes.md §3.7.1).
+        // its old point (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1).
         control.point_durable = true;
         // What an earlier run chose is kept until the housekeeping is done; its marks go then.
         let mut kept = control.housekeeping.take().unwrap_or_default();
@@ -3681,7 +3681,7 @@ impl Registry {
             .lock()
             .map_err(|_| crate::gate::internal())?;
         // A point a resume holds (the old point of a job resumed, kept until its first point
-        // of its own is written, commandes.md §3.7.1) and a point that could not be erased are out
+        // of its own is written, docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1) and a point that could not be erased are out
         // of the count, under the same lock as the marks: neither is ever chosen, and neither
         // ever makes another job's point, resumable, go in its place.
         names.retain(|old| !folders.holds(old));
@@ -4246,7 +4246,7 @@ impl Registry {
     /// stopping, read from the code of the refusal by the runner, never from a state read
     /// later), it ends as a cancel does and keeps every point, its own and the old one of a
     /// resume, erasing none: the stop of the engine never loses a job it could resume
-    /// (commandes.md §3.7.1); refused for another reason, it fails.
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1); refused for another reason, it fails.
     fn close_refused(&self, slot: &JobSlot, mut task: JobTask, error: CommandError) {
         if let Some((state, _)) = task.control.closing {
             self.close_off_runner(slot, task, state);

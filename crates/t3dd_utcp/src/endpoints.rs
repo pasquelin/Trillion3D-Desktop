@@ -96,8 +96,8 @@ static VARIABLE_NOT_A_NAME: MessageTemplate = MessageTemplate::checked(
 /// The variables of the environment the engine reads to find the folders of the person, under
 /// Unix (`UNIX_FOLDER_VARIABLES`) and under Windows (`WINDOWS_FOLDER_VARIABLES`), published by the
 /// crate that reads them (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`): the configuration, the data, the cache
-/// (`reglages.md` §3.6, `os.user_*_dir`), and the private folder where the tool finds its hosts
-/// (`commandes.md` §3.9.1). The `cli` template passes on each: without them, `t3dd call` run by
+/// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` §3.6, `os.user_*_dir`), and the private folder where the tool finds its hosts
+/// (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md` §3.9.1). The `cli` template passes on each: without them, `t3dd call` run by
 /// a client of UTCP would read other folders than the terminal does.
 pub use t3dd_user_folders::{UNIX_FOLDER_VARIABLES, WINDOWS_FOLDER_VARIABLES};
 

@@ -106,13 +106,13 @@ impl Kick {
     }
 }
 
-/// The turn of the reading of the catalogue of a server (commandes.md §3.12.2): one at a
+/// The turn of the reading of the catalogue of a server (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2): one at a
 /// time, whatever number of requests found the catalogue stale together.
 type Reading = tokio::sync::Mutex<()>;
 
 /// What `rmcp` handed to the adapter and is still served: the calls of tools, from their
 /// handing to the end of their service (the cancellation of their job included), and the
-/// cancellations being dealt with (commandes.md §3.12.2). The end of the input waits for them.
+/// cancellations being dealt with (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2). The end of the input waits for them.
 #[derive(Default)]
 struct Serving {
     count: AtomicUsize,
@@ -158,7 +158,7 @@ fn lost() -> ErrorData {
 /// Reads the catalogue again when the host froze a new one, off the threads of `rmcp`, since
 /// reading a catalogue may take a while: for a request whose caller found the catalogue stale
 /// in its own look under the lock. The lock of the server is held only to look and to store
-/// (commandes.md §3.12.2, F9): the catalogue is read and built out of it. One reading at a time, in its
+/// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2, F9): the catalogue is read and built out of it. One reading at a time, in its
 /// turn (`reading`): once a request has the turn, at once or after waiting for a reading going
 /// on, it looks under the lock here, on the thread of the server; it finds the catalogue fresh
 /// when a reading put it in place meanwhile, and goes on with no thread of blocking and no
@@ -524,7 +524,7 @@ impl ServerHandler for Adapter {
         &self,
         _context: RequestContext<RoleServer>,
     ) -> Result<DiscoverResult, ErrorData> {
-        // A copy of the settings the host posted, applied first (commandes.md §3.12.2): the
+        // A copy of the settings the host posted, applied first (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2): the
         // freshness the discovery says is `mcp.list_ttl_ms`, as on the plan B.
         let ttl_ms = {
             let mut server = self.server.locked();
@@ -725,7 +725,7 @@ fn request_of(message: &[u8]) -> Option<(Value, Value)> {
     Some((request["id"].take(), request["params"].take()))
 }
 
-/// What the adapter does with a message before the session of `rmcp` opens (commandes.md §3.12.2): `rmcp` stops on a notification or an answer then.
+/// What the adapter does with a message before the session of `rmcp` opens (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2): `rmcp` stops on a notification or an answer then.
 enum BeforeSession {
     /// Answered here, as the plan B answers it: not JSON, or no method.
     Refused(Line),
@@ -954,7 +954,7 @@ fn output_queue(settings: &McpSettings) -> (mpsc::Sender<Line>, mpsc::Receiver<L
 ///
 /// When the input ends, `rmcp` reads that end only once it took every message before it, and
 /// every call it handed over has ended, the cancellation of its job included, as has every
-/// cancellation being dealt with (commandes.md §3.12.2): a long `job.wait` loses no answer to
+/// cancellation being dealt with (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2): a long `job.wait` loses no answer to
 /// the drain of `rmcp` (5 s in `rmcp` 3.11.0), a job its client cancelled is cancelled, and no
 /// job is cancelled because the server stops. A message `rmcp` refuses or drops is never
 /// waited for. `rmcp` reads lines of at most `mcp.max_message_bytes` too: the bound of a

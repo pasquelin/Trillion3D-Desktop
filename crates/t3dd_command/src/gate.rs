@@ -718,7 +718,7 @@ impl Registry {
         let invocation = source.next_invocation();
         let track = request.track.unwrap_or(TrackId::MAIN);
         // 1. The name, looked up in the index before the envelope is born: an envelope its
-        // source keeps for that command, made new, or a new one (commandes.md §3.5.1).
+        // source keeps for that command, made new, or a new one (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1).
         let found = self.find(request.name);
         // A name the host does not know, looked up among the commands its providers inscribed,
         // under the option and once a provider is declared only: a call of a command of the host
@@ -753,7 +753,7 @@ impl Registry {
             }
             Err(error) => {
                 // Refused once its arguments were read: their box goes back to the boxes the
-                // envelope keeps, for the next call of its command (commandes.md §3.5.1).
+                // envelope keeps, for the next call of its command (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1).
                 if let Some(boxes) = envelope.kept.as_deref_mut()
                     && let Some(args) = envelope.args.take()
                 {
@@ -819,9 +819,9 @@ impl Registry {
     }
 
     /// The envelope of a call of the command `command`: one its source keeps for that command,
-    /// made new, or a new one (commandes.md §3.5.1). A source that gives nothing back reads one
+    /// made new, or a new one (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1). A source that gives nothing back reads one
     /// word here, the capacity of its reserve; one that keeps envelopes reads the setting too
-    /// (commandes.md §3.5.1, line D16).
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1, line D16).
     #[inline]
     fn reserved_envelope(
         &self,
@@ -959,7 +959,7 @@ impl Registry {
         Ok(Checked::Run(decl))
     }
 
-    /// The one scope that follows from an argument (§3.5.1, step 4; commandes.md §3.7.3): a
+    /// The one scope that follows from an argument (§3.5.1, step 4; docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.3): a
     /// command that switches a module on or off, for a module whose switch needs the scope
     /// `admin` (`RegistryBuilder::admin_switched`), is refused to a caller without it. Read for
     /// these commands only: the argument `field` names the module.
@@ -1127,7 +1127,7 @@ impl Registry {
         let new_tool = generation > seen && !source.approved.contains(&decl.name);
         let asks_person = (confirm || new_tool) && !request.dry_run;
         // The places of the answers of a local source, before anything is noted, logged or
-        // stamped: refused, the call ran nothing (commandes.md §3.5.1).
+        // stamped: refused, the call ran nothing (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1).
         if let Some(local) = source.local {
             self.reserve_local_places(local, envelope, decl, asks_person)?;
         }
@@ -1668,7 +1668,7 @@ impl Registry {
     }
 
     /// Takes the places of the answers a call of the local source `local` may give, at the gate,
-    /// before its deposit (commandes.md §3.5.1): its answer; one more when it waits for a
+    /// before its deposit (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1): its answer; one more when it waits for a
     /// person; one more when its declaration may start a job; one more when it may end on an
     /// event. Refused `busy`, with the delay advised on its track, when they do not hold under
     /// `command.local.answers_capacity`: nothing is deposited.
@@ -1695,7 +1695,7 @@ impl Registry {
     }
 
     /// Gives back the places of answers `envelope` still holds in the queue of its local source:
-    /// an answer given now, at the gate, that takes no place (commandes.md §3.5.1).
+    /// an answer given now, at the gate, that takes no place (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1).
     /// Nothing once the generation of its place changed: the count is the next generation's.
     pub(crate) fn release_local(&self, envelope: &mut Envelope) {
         let promised = core::mem::take(&mut envelope.local_promised);
@@ -2006,7 +2006,7 @@ impl Registry {
         if self.stop_state.load(Ordering::Relaxed) == crate::registry::STOP_RELEASED {
             self.wake_service();
         } else if self.main_held_by_program().is_some() && !self.track_ready(TrackId::MAIN) {
-            // A host whose program holds the main track (commandes.md §3.5.1), the track not
+            // A host whose program holds the main track (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1), the track not
             // ready after the barrier: no boundary will release the stop, node S2 does, at the
             // head of its next pass (`release_stop_without_main_track`). Against the
             // closing, which makes its exchange, passes a sequentially consistent barrier,
@@ -2024,7 +2024,7 @@ impl Registry {
     }
 
     /// The stop of the host when the main track is not open, in a host whose program holds it
-    /// (commandes.md §3.5.1): it takes its place all the same, never refused for want of a
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1): it takes its place all the same, never refused for want of a
     /// track; node S2 releases it at the head of its next pass. Any other call, or in any other
     /// host, comes back, refused as before.
     fn stop_without_its_track(
@@ -2281,7 +2281,7 @@ impl Registry {
 impl Registry {
     /// Starts the job of `envelope` by `launch` and writes its start in the ring of `source`
     /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.8.3): the date read before the launch, the
-    /// start written after it (commandes.md §3.8.3), the one order for every start at the gate.
+    /// start written after it (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.8.3), the one order for every start at the gate.
     pub(crate) fn start_recorded(
         &self,
         envelope: &mut Envelope,
@@ -2723,7 +2723,7 @@ pub(crate) fn unknown_track(track: TrackId) -> CommandError {
 }
 
 /// A call still in the queue of a track when its table closed: never played
-/// (`commandes.md` §3.9.2).
+/// (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md` §3.9.2).
 pub(crate) fn track_closed(track: TrackId) -> CommandError {
     CommandError::new(
         codes::UNAVAILABLE,

@@ -27,7 +27,7 @@
 //! to its call. Between two, the router sleeps: no round at rest, none before a deadline, and a
 //! wait wakes it only when it brings that deadline earlier.
 //!
-//! The source keeps its keys of request (commandes.md §3.9.2, under
+//! The source keeps its keys of request (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md §3.9.2, under
 //! `command.request_keys_kept` and `command.request_keys_bytes`, which the gate reads): every
 //! answer of a call that holds a key is given to `CallSource::remember` under the lock of the
 //! source before any call reads it, so that a call again by its key finds either its first call in
@@ -109,7 +109,7 @@ fn asked_wait_ms(call: &HostCall<'_>) -> u32 {
 /// What a call that waits in its place waits for.
 enum Awaits {
     /// The envelope a boundary gives its call: cancelled, the call keeps its place until that
-    /// envelope comes (commandes.md §3.12.2); a `pending` marked that its answer follows
+    /// envelope comes (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2); a `pending` marked that its answer follows
     /// then makes it leave, without a wait of the source.
     Boundary,
     /// The answer of end of its own wait of the source, or of the first call it joined under
@@ -474,7 +474,7 @@ impl Answers {
     /// Under the lock of the source too, which the call holds: its answer now, and an envelope
     /// held under a key, are given to the source before any other call reads it. A call again
     /// joined under its key while its first call waits, or leaves, in a place is refused `busy`
-    /// at once, never kept, its key left in flight for that first call (commandes.md §3.9.2).
+    /// at once, never kept, its key left in flight for that first call (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md §3.9.2).
     ///
     /// A call queued for a boundary whose envelope held is its `pending`, marked that its answer
     /// follows (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.1), waits in its place for its end,
@@ -713,7 +713,7 @@ impl Answers {
                 table.slots[rank] = match std::mem::replace(&mut table.slots[rank], Slot::Reserved)
                 {
                     // The deadline of the wait that held the end of a marked answer, which says
-                    // it by a `pending` (commandes.md §3.7.1), answered by the service of the
+                    // it by a `pending` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1), answered by the service of the
                     // waits with the source held: the call is given its marked answer, its mark
                     // taken off; that wait is gone already. Every other envelope for such a call
                     // passes by [`Answers::hand`], which takes its wait out of the source.
@@ -820,7 +820,7 @@ impl Answers {
         handed
     }
 
-    /// The waits of the source (commandes.md §3.12.2): those whose job ended, whose events
+    /// The waits of the source (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2): those whose job ended, whose events
     /// came, or whose time is past, answered by the registry and their places given back; their
     /// answers go to the calls that wait for them, or are counted. The source is taken only if no
     /// call holds it: a call on its way through the gate holds it, and wakes the router once it
@@ -1023,7 +1023,7 @@ fn waiting_rank(table: &Table, invocation: InvocationId) -> Option<usize> {
 }
 
 /// The marked answer a call kept while it waited for its end, given at the deadline of the wait
-/// that held that end (commandes.md §3.7.1), its mark taken off.
+/// that held that end (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1), its mark taken off.
 fn unmarked(mut marked: Box<Envelope>) -> Slot {
     marked.answer_follows = false;
     Slot::Answered(marked)
@@ -1201,7 +1201,7 @@ impl GateHost {
     /// `command.request_keys_kept` and `command.request_keys_bytes`; the router starts on a thread
     /// of `threads` and is the one waker of the registry until the gate closes. An error when its
     /// thread does not start, or when the registry already wakes another endpoint (one way out for
-    /// its answers, commandes.md §3.12.2); either way nothing is left behind: no waker installed when
+    /// its answers, docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2); either way nothing is left behind: no waker installed when
     /// the thread did not start, and a router refused ends, waited for, without taking anything of
     /// the other endpoint.
     pub fn new(
@@ -1397,7 +1397,7 @@ impl GateHost {
         // it asked.
         let rejoined = matches!(ticket, CallTicket::Queued(_)) && joined.is_some() && !own_wait;
         // What finds the call when it is cancelled: a call held leaves at once; a call queued for
-        // a boundary, once its marked answer came (commandes.md §3.7.1).
+        // a boundary, once its marked answer came (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1).
         let caller = call.cancelled.map(caller_of);
         // Its answer now, measured before the table is taken, when its key keeps it.
         let kept = match &ticket {

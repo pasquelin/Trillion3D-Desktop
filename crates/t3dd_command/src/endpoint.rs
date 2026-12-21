@@ -385,7 +385,7 @@ pub struct ReserveCounts {
 /// command. A list of a fixed capacity, made ahead by [`CallSource::reserve_envelopes`], or
 /// at the first give back with one place, which the next call takes to the setting; never
 /// grown by a give back. Never made for a source that gives nothing back, whose call reads one
-/// word of it: its capacity (commandes.md §3.5.1, line D16).
+/// word of it: its capacity (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1, line D16).
 #[derive(Default)]
 pub(crate) struct EnvelopeReserve {
     #[expect(
@@ -1439,7 +1439,7 @@ impl LocalSource {
         }
     }
 
-    /// Gives back `envelope`, read, to the reserve of envelopes of this source (commandes.md §3.5.1); its counts are published at the next call or read.
+    /// Gives back `envelope`, read, to the reserve of envelopes of this source (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1); its counts are published at the next call or read.
     pub fn give_back(&mut self, envelope: Box<Envelope>) {
         self.source.give_back(envelope);
     }
@@ -1611,7 +1611,7 @@ impl crate::Registry {
     }
 
     /// Ends what the local sources let go without their close left in the registry, at the
-    /// sorting of events (commandes.md §3.5.1): one atomic read when none was let go. Each place is held
+    /// sorting of events (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1): one atomic read when none was let go. Each place is held
     /// by an exchange on its state (`PLACE_OPENING`) while it is ended; a place an opening holds
     /// is left to that opening, which ends it itself.
     pub(crate) fn end_local_sources_let_go(&self) {
@@ -1665,7 +1665,7 @@ impl crate::Registry {
     }
 
     /// Each local source open and its counts, read in its place, none kept elsewhere: what
-    /// `command.status` says (commandes.md §3.5.1). Off every frame.
+    /// `command.status` says (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1). Off every frame.
     pub(crate) fn local_source_statuses(&self) -> Vec<crate::commands::LocalSourceStatus> {
         self.local_places
             .iter()

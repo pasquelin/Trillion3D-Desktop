@@ -1,5 +1,5 @@
 //! The refusals of the macros of `t3dd_command_macros` at compile time
-//! (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/021-commandes-decoupage-en-lots.md` §14, lot L2; commandes.md §3.3): each an example of
+//! (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/021-commandes-decoupage-en-lots.md` §14, lot L2; docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §3.3): each an example of
 //! documentation that must not compile, in a module named after its test. Read only by the
 //! tests of the documentation (`cfg(doctest)`). They live here, and not in
 //! `t3dd_command_macros`, because they need the registry, which that crate may not depend on:

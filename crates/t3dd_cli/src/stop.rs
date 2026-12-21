@@ -10,7 +10,7 @@
 //! in the background), so that a signal the launcher ignores stays ignored by the tool too.
 //!
 //! Under Windows, the facade reads the events of the console by `ctrlc`, which takes one handler
-//! per process: the tool reads none there yet (a demand to `core.md`: a way for a server of the
+//! per process: the tool reads none there yet (a demand to `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`: a way for a server of the
 //! host to learn that its host stops), and no watch is made. Whatever the system, once the stop of
 //! the host returns to the program, the tool ends what its server still waits for
 //! (`ToolContext::stop`): a stop it did not hear (`engine.stop`, a signal under Windows) ends it

@@ -233,7 +233,7 @@ impl Serialize for Details<'_> {
 
 /// Whether `schema` describes a text of the engine: a text, or one of a set, that it does not
 /// mark `x-t3dd-untrusted`. Any other text, one the schema does not describe included, comes
-/// from data (commandes.md §3.12.2): the schemas of the engine close their objects.
+/// from data (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2): the schemas of the engine close their objects.
 fn trusted_text(schema: &Value) -> bool {
     schema[UNTRUSTED_MARK] != true
         && (schema["type"] == "string"

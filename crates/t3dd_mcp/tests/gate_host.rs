@@ -989,7 +989,7 @@ fn a_held_read_answers_when_its_event_is_sorted() -> Outcome {
     })?;
     // An event of another topic does not answer it. (Read by the subscription of the test, it
     // wakes the endpoint all the same: a topic numbered that a live reader reads wakes it,
-    // `commandes.md` §3.7.3; the test of the sorter in `t3dd_command` counts those
+    // `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.7.3; the test of the sorter in `t3dd_command` counts those
     // wakes on the thread that sorts. The router, woken, finds nothing for this read.)
     publish(progress, &mut sorter);
     assert!(!reading.is_finished(), "a read answered by another topic");
@@ -1855,7 +1855,7 @@ fn a_cancelled_call_gets_nothing_and_its_place_comes_back_with_its_envelope() ->
     let (registry, mut boundary) = registry()?;
     let (go, mut serving, gate, before) = cancelled_in_its_place(&registry, &mut boundary)?;
     // The envelope comes after the cancellation: handed to the call that waits in its place,
-    // which gives the place back then; the server drops it, nothing written (commandes.md §3.12.2).
+    // which gives the place back then; the server drops it, nothing written (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2).
     go.send(())?;
     // The place given back: the next call is served, and answered.
     serving.send(&call(3, LaterCommand::NAME, json!({"value": 3})))?;
@@ -2863,7 +2863,7 @@ fn a_call_cancelled_before_its_boundary_leaves_at_its_marked_answer() -> Outcome
     until("the call queued for the boundary", || {
         registry.calls_waiting(TrackId::MAIN)
     })?;
-    // Cancelled while queued: it keeps its place until its envelope comes (commandes.md §3.12.2
+    // Cancelled while queued: it keeps its place until its envelope comes (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2
     // (c)), then leaves without holding a wait of the source.
     cancel_held(&gate, &cancelled);
     let mut hook = DatingHook::new(&registry);

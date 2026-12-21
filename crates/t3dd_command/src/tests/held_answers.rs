@@ -18,7 +18,7 @@ const RECEIPTS: usize = 3;
 
 /// Fixed (test): the places of answers held the loop asks for each of its tracks. Its one
 /// source will be the loop's, in `t3dd_frame`, once `frame-L6b` opens its tracks holding answers
-/// (commandes.md §3.7.1); until then this number stands for it here and as
+/// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1); until then this number stands for it here and as
 /// `LOOP_HELD_PLACES` in the tests of `t3dd_mcp` (`tests/gate_host.rs`).
 const LOOP_PLACES: usize = 2;
 

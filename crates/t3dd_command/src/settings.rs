@@ -186,7 +186,7 @@ pub mod defaults {
     /// Setting default (command.search.bm25_b): the usual value of BM25.
     pub const SEARCH_BM25_B: f64 = 0.75;
     /// Setting default (command.search.short_word_letters): a shorter word is not folded
-    /// (commandes.md, §3.7.1): its plural would fold to too little to tell
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.1): its plural would fold to too little to tell
     /// words apart.
     pub const SEARCH_SHORT_WORD_LETTERS: u32 = 3;
     /// Setting default (command.search.stop_words): a short English list of articles,
@@ -1566,7 +1566,7 @@ const PATH_UNITS_MOST: usize = 32 * KIB_BYTES;
 /// one unit, four for one of two.
 const UTF8_BYTES_PER_UNIT: usize = 3;
 
-/// Fixed (format): the bytes a path setting may hold, the cell of a path (commandes.md, §4 and
+/// Fixed (format): the bytes a path setting may hold, the cell of a path (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md, §4 and
 /// §3.4.1): room for the longest paths of Windows in any script, not in Latin letters alone; a
 /// longer path is refused when the setting is written.
 pub const PATH_SETTING_MAX_BYTES: usize = PATH_UNITS_MOST * UTF8_BYTES_PER_UNIT;

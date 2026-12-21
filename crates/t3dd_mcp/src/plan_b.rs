@@ -126,7 +126,7 @@ pub(crate) fn read_outcome(too_long: bool, line: &[u8]) -> Read {
 }
 
 /// Reads one message (a line) of `input` into `line`, at most `max` bytes: a longer one is
-/// skipped to its line break without being kept (commandes.md §3.12.2).
+/// skipped to its line break without being kept (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2).
 pub(crate) fn read_bounded(
     input: &mut dyn BufRead,
     line: &mut Vec<u8>,
@@ -165,7 +165,7 @@ pub(crate) enum Work {
 }
 
 /// The notifications that a list changed, on the connection, before the answer of a request of
-/// the revision `latest` (commandes.md §5): at `2025-11-25`, that of the tools and that of
+/// the revision `latest` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §5): at `2025-11-25`, that of the tools and that of
 /// the resources; at `2026-07-28`, none: a notification goes only on a stream that asked it.
 pub(crate) fn changed_lines(changed: Changed, latest: bool, lines: &mut Vec<Line>) {
     if latest {
@@ -289,7 +289,7 @@ const STREAM_METHODS: &[&str] = &[
     "resources/unsubscribe",
 ];
 
-/// Whether `method` is one of the resources and of their subscriptions (commandes.md §9.4):
+/// Whether `method` is one of the resources and of their subscriptions (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §9.4):
 /// served by [`resources`] on both servers, the server on `rmcp` handing them there.
 pub(crate) fn of_resources(method: &str) -> bool {
     READ_METHODS.contains(&method) || STREAM_METHODS.contains(&method)
@@ -834,7 +834,7 @@ fn stopping(id: &Value) -> Line {
     Line::Bytes(answer_error(id, &RpcError::new(INTERNAL_ERROR, STOPPING)))
 }
 
-/// Gives the calls waiting for a place to the group, as places come (commandes.md §3.12.2):
+/// Gives the calls waiting for a place to the group, as places come (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2):
 /// a call its client cancelled meanwhile never reaches the host; a call with a place goes;
 /// past the places, a call that waits goes with waits of 0 and no place; any other keeps
 /// waiting for its place.
@@ -896,7 +896,7 @@ pub fn serve_lines(
 /// call cancelled before its place never reaches the host. Only answers and notifications are
 /// written, never a request of the server (a confirmation is asked by a result).
 ///
-/// The resources and their subscriptions are served alike (commandes.md §9.4): a read of
+/// The resources and their subscriptions are served alike (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §9.4): a read of
 /// the host (a resource, the topics listed, the first read of a subscription) goes to the group,
 /// and one thread more, started at the first subscription, makes the read that watches the
 /// events of every open subscription; the end of the input answers each open stream, its end

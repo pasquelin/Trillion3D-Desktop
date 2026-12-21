@@ -1,7 +1,7 @@
 //! Terminal front end generated from the command registry: the tool `t3dd`.
 //!
 //! Work package P1, lot `commandes-L6` (first pass). Design: `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/003-commandes-architecture.md` (§3.1,
-//! §3.9, §3.12, §9.1, §9.4, §14; commandes.md §3.12.2, §9.4, §3.9.2 and §3.14.1).
+//! §3.9, §3.12, §9.1, §9.4, §14; docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2, docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §9.4, docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md §3.9.2 and docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.14.1).
 //!
 //! The tool is where every public protocol is translated: the terminal, MCP and UTCP. A host
 //! speaks only its link (`t3dd_link`); the tool reaches it by its announcement and relays.

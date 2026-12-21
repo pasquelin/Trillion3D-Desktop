@@ -1631,7 +1631,7 @@ pub struct BoundaryReport {
     /// Whether the boundary left work its track takes up at once (calls cut by the budget or run
     /// again, the stop that waits for reads, a read of the queue bounded by the tables, room
     /// come for the answers that wait): what it asks a lot of its track for, which a holder of a
-    /// track with its own wake, never woken by its own boundary, reads here (commandes.md §3.5.1).
+    /// track with its own wake, never woken by its own boundary, reads here (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1).
     /// Always false in the report of a pass of node S2, which asks through its own mark.
     pub goes_on: bool,
 }
@@ -1645,7 +1645,7 @@ pub struct ReadReport {
     pub left: u32,
     /// Whether node 2 left work its track takes up at once (reads left, room come for the answers
     /// it set aside for want of room): what it asks a lot of its track for, which a holder of a
-    /// track with its own wake, never woken by its own node 2, reads here (commandes.md §3.5.1).
+    /// track with its own wake, never woken by its own node 2, reads here (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1).
     pub goes_on: bool,
 }
 
@@ -1687,7 +1687,7 @@ impl Registry {
         held_places: usize,
     ) -> Result<TrackCommands, CommandError> {
         limits.checked()?;
-        // A track with its own wake opens again on its holder's thread only (commandes.md §3.5.1).
+        // A track with its own wake opens again on its holder's thread only (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1).
         self.check_holder(track)?;
         // The live value, converted and judged at each opening: 0 is refused with its range,
         // never raised to one place. It makes the inbound queue at the first opening of the
@@ -1811,7 +1811,7 @@ impl Registry {
         if !(is_open(state) && self.close_state(inbound, state)) {
             return false;
         }
-        // The calls still in its queue answer that it closed (`commandes.md` §3.9.2).
+        // The calls still in its queue answer that it closed (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md` §3.9.2).
         self.answer_left(inbound, &crate::gate::track_closed(track));
         self.closed_main_wakes_the_service(track);
         true
@@ -1902,7 +1902,7 @@ impl Registry {
         // The table of the track, its queue and its ends, only in its own generation: closed now,
         // or closed before in it (the calls refused at the removal, `close_track_of`); a track
         // born at the place since keeps its own. The calls still in its queue answer that it
-        // closed (`commandes.md` §3.9.2).
+        // closed (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md` §3.9.2).
         let inbound = self.close_in_generation(track, generation);
         if let Some(inbound) = inbound {
             #[cfg(test)]
@@ -1953,7 +1953,7 @@ impl Registry {
     }
 
     /// The main track of a host whose program holds it closed: the service is woken, whose next
-    /// lot releases a stop held in its place (`release_stop_without_main_track`, commandes.md §3.5.1), after every call of the track answered. Nothing for any other track or host.
+    /// lot releases a stop held in its place (`release_stop_without_main_track`, docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1), after every call of the track answered. Nothing for any other track or host.
     fn closed_main_wakes_the_service(&self, track: TrackId) {
         if track == TrackId::MAIN && self.main_held_by_program().is_some() {
             self.wake_service();
@@ -2667,7 +2667,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         },
     );
     // A track with its own wake hands its global calls to node S2, which its thread does not
-    // run: it wakes the service, through the mark of the global work, never lost (commandes.md §3.5.1). A track without one: its thread runs node S2 itself.
+    // run: it wakes the service, through the mark of the global work, never lost (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1). A track without one: its thread runs node S2 itself.
     if report.global > 0 && inbound.own_waker.get().is_some() {
         registry.wake_service();
     }
@@ -3844,7 +3844,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
     registry.global_pass_begins();
     // The stop of the host held when the main track is closed, released here, once the mark of
     // the global work is down: a gate that deposits it after this read finds the mark down and
-    // wakes the service again (commandes.md §3.5.1).
+    // wakes the service again (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1).
     registry.release_stop_without_main_track();
     // The waits of an end gone without the registry at hand: their modules told first.
     registry.end_owed_endings();
@@ -4246,7 +4246,7 @@ impl<'w> ServicePass<'w> {
     /// stop: the boundary of the main track counts them, then releases the stop, never during a
     /// pass. Both are lots of the main track (its lot of steps, or of a host without a track,
     /// and its lot of service), and a track has one lot in flight at most: in the conductor, a
-    /// lot is given only to a track at home (`frame.md` §6, the completion port); in a host
+    /// lot is given only to a track at home (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §6, the completion port); in a host
     /// without a track, the one lot plays the boundary, then the pass. A stop found released
     /// by this pass was so before it began, and what it took was counted in `stop_ahead`.
     fn run_the_stop(&mut self) {

@@ -225,7 +225,7 @@ fn a_waiting_thread_fallen_fails_its_call_and_is_born_again() -> Outcome {
 /// the tool `t3dd`, a call of HTTP past `cli.call_timeout_ms` on a thread of blocking): the leader
 /// of the call in flight is reaped before `close_providers` returns, its grandchild ends, and a
 /// later call is refused by the federation before it reaches the transport, nothing launched
-/// (`commandes.md` §3.14.1). Fault posed: a close that does not wait → the leader still
+/// (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md` §3.14.1). Fault posed: a close that does not wait → the leader still
 /// alive at the return.
 #[test]
 fn closing_the_providers_stops_every_tree_while_the_registry_lives() -> Outcome {

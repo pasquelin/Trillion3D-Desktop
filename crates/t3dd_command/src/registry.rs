@@ -314,7 +314,7 @@ pub(crate) struct TrackInbound {
     /// up while answers its boundary or its node 2 left wait for room in the outbound queue.
     /// The waiting answers are in the table of the track, in its world; this bit alone says
     /// they wait. A track asleep or in pause wakes for it through its mark, as for a call
-    /// (`frame.md` amendment 43).
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 43).
     pub(crate) room_bit: (usize, u64),
     /// The boundary of the track left its table full, answers waiting in it for room in the
     /// outbound queue: the calls in its queue cannot be read until a take of an envelope frees
@@ -358,7 +358,7 @@ pub(crate) struct TrackInbound {
     /// its ring; read by the gate and the commands of the session by one load, without a
     /// lock, never by a frame.
     pub(crate) record: crate::record::PublishedRecord,
-    /// The own wake of the track (`Registry::set_track_waker`, commandes.md §3.5.1): called in
+    /// The own wake of the track (`Registry::set_track_waker`, docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1): called in
     /// place of the wake of the service by all that goes through the mark of the track. Set once
     /// for the life of the registry; none, the track wakes the service as before.
     pub(crate) own_waker: OnceLock<Box<dyn ServiceWaker>>,
@@ -829,7 +829,7 @@ pub struct Registry {
     pub(crate) federation: OnceLock<Box<crate::federation::Federation>>,
     /// The federated names of the registry this one replaces, each with the generation it
     /// appeared in and the fingerprint of its entry without texts: a name inscribed again here
-    /// with the same entry keeps its generation, and the approval of a person (commandes.md §3.14.1).
+    /// with the same entry keeps its generation, and the approval of a person (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.14.1).
     #[cfg(feature = "federation")]
     pub(crate) federated_before: Box<[crate::federation::NameBefore]>,
     pub(crate) tracks: TrackSlots<TrackInbound>,
@@ -997,7 +997,7 @@ pub struct Registry {
     /// replay, never by a frame.
     source_numbers: AtomicU64,
     /// The places of the local sources, `command.local.sources_max` of them, made at the freeze
-    /// (commandes.md §3.5.1).
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1).
     pub(crate) local_places: Arc<LocalPlaces>,
     /// The number of this registry in the process, drawn at the freeze: what a local source
     /// compares to refuse a registry that is not the one it opened in.
@@ -1253,7 +1253,7 @@ impl RegistryBuilder {
                 .collect(),
         ));
         // The federated names keep their generation and their entry, never their provider: the
-        // program declares its providers again on this registry (commandes.md §3.14.1).
+        // program declares its providers again on this registry (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.14.1).
         #[cfg(feature = "federation")]
         {
             self.federated_before = previous.federated_names();
@@ -1825,7 +1825,7 @@ const TRACK_ID_RANGE: u64 = 1 << 40;
 
 /// Fixed (structure): the numbers of the live sources and of the replays stop below the range of
 /// the local sources, itself below the lowest number the reserved sources hold, so that a source
-/// taken is never taken for a local source nor for a reserved one (commandes.md §3.5.1). The live
+/// taken is never taken for a local source nor for a reserved one (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1). The live
 /// sources take them from 1 up, the replays from the last one down: neither has a share of its
 /// own, and the numbers are spent only when the two meet (two stacks in one array, Cormen,
 /// Leiserson, Rivest and Stein, Introduction to Algorithms, 3rd edition, exercise 10.1-2).
@@ -2966,7 +2966,7 @@ impl Registry {
     /// (a call, an end of a job), through the mark of that track (`wake_service_for`), unless
     /// the boundary of the track left its table full of answers waiting for room
     /// (`TrackInbound::table_full`): the deposit cannot be read before a take of an envelope
-    /// frees a place, and that take wakes the track (`frame.md` amendment 43). Without a waker
+    /// frees a place, and that take wakes the track (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 43). Without a waker
     /// set, one read. Lock-free, allocates nothing.
     ///
     /// Why no wake is lost: the deposit is in the queue, passes a barrier, then reads the flag
@@ -3076,7 +3076,7 @@ impl Registry {
         }
     }
 
-    /// What a wake through the mark of the track of `inbound` calls (commandes.md §3.5.1): its
+    /// What a wake through the mark of the track of `inbound` calls (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1): its
     /// own wake when it has one, the wake of the service otherwise; nothing on the thread that
     /// holds a track with its own wake, which plays its boundary at its own turn and is told
     /// what is left by the report of its boundary, nor without a waker set. One read of the
@@ -3324,7 +3324,7 @@ impl Registry {
     }
 
     /// Releases the stop of the host held in its place when the main track is closed, in a host
-    /// whose program holds the main track (`core.md` amendment 68): no boundary of it will ever
+    /// whose program holds the main track (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 68): no boundary of it will ever
     /// release it (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1). **The one
     /// rule, the one call**: node S2 calls it, at the head of each of its passes
     /// (`apply_global_writes`), in the lot of the service, once the mark of the global work is
@@ -3347,11 +3347,11 @@ impl Registry {
     }
 
     /// Whether calls wait for the boundary of `track`: its mark of wake raised, or calls in its
-    /// queue it can read (`frame.md` §3.10): what the conductor reads for a track in pause or
+    /// queue it can read (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.10): what the conductor reads for a track in pause or
     /// asleep, to give it its lot, and the node that closes a step for a track that would fall
     /// asleep. Calls in a queue whose boundary left its table full of answers waiting for room
     /// (`TrackInbound::table_full`) do not count: the take of an envelope that frees a place
-    /// raises the mark (`frame.md` amendment 43). Three atomic reads at most, no lock; `false`
+    /// raises the mark (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 43). Three atomic reads at most, no lock; `false`
     /// for a track whose place was never opened.
     pub fn calls_waiting(&self, track: TrackId) -> bool {
         self.tracks
@@ -3529,7 +3529,7 @@ impl Registry {
     /// node 2 of a track left something that waits for room there, it has work, and the
     /// service is woken: the mark of the global work raised once until node S2 runs, when a
     /// waker is set; for the tracks, the mark of each whose bit of `tracks_want_room` is up,
-    /// so that a track asleep or in pause gets its lot (`frame.md` amendment 43), with a waker
+    /// so that a track asleep or in pause gets its lot (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 43), with a waker
     /// or without (a host without one reads `calls_waiting` itself); one call of the waker for
     /// all the marks it raised. No track waits: one read of `room_groups`, and the waker is not
     /// looked at; otherwise one read per word of each group whose bit is up, up to
@@ -3654,7 +3654,7 @@ impl Registry {
     }
 
     /// Whether the main track has its own wake, set once by the program that holds it: a host
-    /// where the program, not the facade, holds the main track (`core.md` amendment 68). One read.
+    /// where the program, not the facade, holds the main track (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 68). One read.
     pub(crate) fn main_held_by_program(&self) -> Option<&TrackInbound> {
         self.tracks
             .get(usize::from(TrackId::MAIN.to_raw()))
@@ -3662,7 +3662,7 @@ impl Registry {
     }
 
     /// Refuses an opening of `track` from another thread than its holder's, its own wake set: the
-    /// wake stays right at the next generation (commandes.md §3.5.1).
+    /// wake stays right at the next generation (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1).
     pub(crate) fn check_holder(&self, track: TrackId) -> Result<(), CommandError> {
         match self.tracks.get(usize::from(track.to_raw())) {
             Some(inbound) if inbound.own_waker.get().is_some() && !inbound.held_here() => {
@@ -3677,7 +3677,7 @@ impl Registry {
         }
     }
 
-    /// What a take of an answer does, whatever queue it comes from (commandes.md §3.5.1): the
+    /// What a take of an answer does, whatever queue it comes from (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1): the
     /// end of a job is kept for `job.status` and `job.wait`; the answer to a call of a replay of
     /// `script.run` goes to its script, which it wakes (`None`). Off every frame.
     pub(crate) fn taken(&self, envelope: Box<Envelope>) -> Option<Box<Envelope>> {

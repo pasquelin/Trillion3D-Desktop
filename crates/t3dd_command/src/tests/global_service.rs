@@ -314,7 +314,7 @@ fn the_global_pass_stops_at_the_end_of_its_budget() -> Outcome {
 /// Fixed (test): how far past the start of the pass a distant end of its budget lies.
 const DISTANT_END_NS: u64 = 60 * t3dd_base::NS_PER_SECOND;
 
-/// The global pass ends at the instant given (`core.md` amendment 35 point 7): an end already
+/// The global pass ends at the instant given (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 7): an end already
 /// passed, the first element alone begins; a distant end, all of them.
 #[test]
 fn a_global_pass_ends_at_the_instant_given() -> Outcome {

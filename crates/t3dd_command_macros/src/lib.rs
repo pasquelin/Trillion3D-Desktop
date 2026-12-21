@@ -11,7 +11,7 @@
 //! erased entry and plan that call the typed functions, and the static list of the module,
 //! `SET`, which its step `declare` gives the registry. `t3dd_command` re-exports every macro,
 //! and the code they write names `::t3dd_command` alone: what it needs of the reflection and
-//! of the foundation goes through `t3dd_command::__macro_support`, hidden (commandes.md §3.3).
+//! of the foundation goes through `t3dd_command::__macro_support`, hidden (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §3.3).
 //! `#[command_args]` and `#[command_result]` pose the derivation of the reflection with
 //! `#[reflect(crate = "::t3dd_command::__macro_support")]`: its code names `t3dd_command` too,
 //! and a crate that declares commands and their types depends on `t3dd_command` alone.

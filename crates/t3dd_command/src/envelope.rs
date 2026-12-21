@@ -815,7 +815,7 @@ impl Envelope {
     /// The pending envelope of the same call that carries it on, with `request_key`, the copy of
     /// the key of this call: its arguments and its result move there. Of the places of answers
     /// of a local source the call holds, this one keeps the place of the answer it gives now,
-    /// and the call carried on takes the others (commandes.md §3.5.1).
+    /// and the call carried on takes the others (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1).
     fn handed(&mut self, request_key: Option<String>) -> Envelope {
         let kept_here = self.local_promised.min(1);
         let handed = self.local_promised - kept_here;
@@ -1093,7 +1093,7 @@ static TOO_LONG: MessageTemplate = MessageTemplate::checked(
     None,
 );
 
-/// The refusal kept under a key in the place of an answer without JSON (commandes.md §3.9.2).
+/// The refusal kept under a key in the place of an answer without JSON (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md §3.9.2).
 static UNWRITABLE: MessageTemplate = MessageTemplate::checked(
     "the call ran, and its answer cannot be written: do not call it again; read its result another way",
     &[],

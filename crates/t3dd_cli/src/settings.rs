@@ -135,7 +135,7 @@ pub(crate) struct CliSettings {
 
     /// The folder where the tool keeps the catalogues it read, by their fingerprints; empty: none
     /// kept. Marked `admin`: the tool reads again what it finds there, and a catalogue decides
-    /// what the terminal offers (commandes.md §3.9.2).
+    /// what the terminal offers (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md §3.9.2).
     #[reflect(length(0..=PATH_BYTES_MOST))]
     #[setting(default = derived(catalog_cache_dir, reads = ["os.user_cache_dir"]),
               origin = "fact: os.user_cache_dir: the cache folder of the person",

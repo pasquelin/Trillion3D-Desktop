@@ -493,7 +493,7 @@ fn ctrl_c_gives_up_a_launch_and_stops_its_host() -> Outcome {
 }
 
 /// Ctrl-C while a federated call runs: the tool closes the transport of its provider, waits for
-/// the end of the tree of the call, then ends; no process of the tree lives after it (core.md,
+/// the end of the tree of the call, then ends; no process of the tree lives after it (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md,
 /// amendment 74 point 14).
 #[cfg(unix)]
 #[test]

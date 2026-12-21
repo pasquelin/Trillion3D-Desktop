@@ -285,7 +285,7 @@ pub(crate) struct EventHub {
     pub(crate) local_readers: Box<[AtomicU64]>,
     /// The subscriptions of the other sources (those the endpoint serves) to each topic, by rank:
     /// with the waits of events and of an end (`waited`), what wakes the endpoint, one count
-    /// read alone (commandes.md §3.5.1).
+    /// read alone (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1).
     pub(crate) remote_subscriptions: Box<[AtomicU32]>,
     /// The reads of events after a number made so far (`read_events`): what the tests of the
     /// waits count.
@@ -1171,7 +1171,7 @@ impl Registry {
     }
 
     /// A subscription of `source` to `topic` is made: a local source is woken for it, apart
-    /// from the endpoint (commandes.md §3.5.1); another source counts among those the endpoint
+    /// from the endpoint (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1); another source counts among those the endpoint
     /// is woken for. Under the lock of the subscriptions.
     fn subscription_made(&self, source: SourceId, topic: TopicId) {
         let rank = usize::from(topic.0);
@@ -1388,7 +1388,7 @@ impl Registry {
         // reader counted before its event was emitted is seen here: the record popped carries
         // the emitter's read of that count (`emit` reads it, then pushes).
         // The endpoint for the readers of the other sources; each local source that follows a
-        // topic numbered, once, through its own wake (commandes.md §3.5.1).
+        // topic numbered, once, through its own wake (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1).
         let mut read = false;
         let mut locals = 0_u64;
         let topics = sorter
