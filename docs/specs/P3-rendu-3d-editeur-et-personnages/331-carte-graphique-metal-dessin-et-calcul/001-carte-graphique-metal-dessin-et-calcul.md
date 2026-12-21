@@ -92,3 +92,67 @@ Le lot tient les points ci-dessus. Ce qu'il change :
 - Écarts mineurs fermés le 2026-12-20 : le rang d'un état de profondeur vient d'une table écrite (`COMPARISONS`), jamais de l'ordre de `CompareOp`, et un essai le fixe (`each_comparison_has_its_own_rank`) ; le pas des arguments d'un dessin vient de `DRAW_ARGS_BYTES` ; l'aide explique `gpu.table_full`, qui nomme `declared_per_pass` et donne la place entière.
 - Choix du mainteneur : sur un Mac sans Metal 4 ou sans `slangc`, les essais concernés disent « non joué » au lieu d'échouer.
 - `tools/check.sh` passé en entier le 2026-12-19.
+
+## Une transaction implicite peut-elle retenir une image ? (issue #21, 2026-12-20)
+
+**Conclusion.** Non, pas avec le code actuel : aucun chemin ne le permet. L'essai sans fenêtre le confirme. Le compositeur du système reste à voir en fenêtre.
+
+**Ce que dit Apple** (pages lues le 2026-12-20) :
+
+- Un fil qui modifie l'arbre des couches sans transaction en ouvre une, implicite. La boucle d'événements du fil la valide à son tour suivant (`CATransaction`).
+- Un fil sans boucle d'événements doit appeler `flush` lui-même. `flush` attend la fin des transactions explicites imbriquées (`CATransaction.flush()`).
+- `presentsWithTransaction` vaut faux par défaut. L'image part alors au plus vite, sans attendre aucune transaction. À vrai, elle suit la transaction en cours à l'appel de `present()` (`CAMetalLayer.presentsWithTransaction`).
+
+**Ce que fait notre code** (`crates/t3dd_metal_bridge/src/surface.rs` et `encode.rs`) :
+
+| Appel | Fil | Transaction | Qui la valide |
+|-------|-----|-------------|---------------|
+| `create_surface` : réglages de la couche, vue fille | principal | implicite du tour | la boucle du fil principal |
+| `create_surface`, `resize_layer` : cadre, échelle, taille des images | principal | explicite, dans celle du tour s'il y en a une | `commit`, puis la boucle du fil principal |
+| `configure`, `set_hdr_metadata` | celui qui tient la surface, souvent celui de présentation | explicite, seule | `commit`, avant le retour |
+| `recreate` | celui qui tient la surface | aucune : lecture seule | sans objet |
+| `acquire`, présentation (Metal 3 et Metal 4) | présentation | aucune | sans objet |
+| fin de la surface : vue fille retirée | principal | implicite du tour | la boucle du fil principal |
+
+Aucun code du dépôt ne pose `presentsWithTransaction` : il reste faux.
+
+**Essai sans fenêtre.** Un programme jetable, hors du dépôt, reproduit ces appels d'Apple. `CARenderer` dessine l'arbre des couches dans une texture, relue ensuite. Un fil sans boucle d'événements présente une image verte. Il change ensuite la couleur d'une couche témoin, dans une transaction explicite. Le fil vit encore à la lecture. Machine : MacBook Pro M2 Max, macOS 27.2.1. Cinq passages ont donné le même résultat, sauf pour la ligne marquée « un passage ».
+
+| Cas | Image visible | Témoin visible |
+|-----|---------------|----------------|
+| Présentation seule, Metal 3 ou Metal 4 | oui | oui |
+| Première image de la couche, Metal 3 ou Metal 4 | oui | oui |
+| Image prise, puis lâchée sans présentation | sans objet | oui |
+| Taille ou réglages changés en transaction explicite, puis présentation | oui | oui |
+| Transaction implicite du fil principal encore ouverte, avec ou sans changement de taille | oui | oui |
+| Faute posée : réglage écrit sans transaction explicite, puis présentation | **oui** | **non**, jusqu'à la fin du fil |
+| Faute posée : `presentsWithTransaction` à vrai, sans `flush` | **non**, jusqu'à la fin du fil | **non**, jusqu'à la fin du fil |
+| Couche créée, tour du fil principal pas encore fini (un passage) | non, jusqu'à la fin du tour | non, jusqu'à la fin du tour |
+
+Ce que l'essai établit :
+
+- Prendre ou présenter une image n'ouvre pas de transaction implicite : le témoin passe. Cela répond au point « reste non vérifié » de la ligne 213 des précisions de la spec de la carte graphique, sur cette machine.
+- Une transaction implicite oubliée retiendrait un **réglage**, jamais une **image**.
+- La toute première image attend la fin du tour qui crée la couche. C'est normal : la couche n'est pas encore dans l'arbre validé.
+
+Ce que l'essai n'établit pas : le comportement du compositeur du système, celui du lien d'affichage, ni celui d'iOS.
+
+**Aucun code changé.** Deux règles gardent ce résultat. N'écris aucune propriété de la couche hors de `in_transaction` depuis un autre fil que le fil principal. Ne mets jamais `presentsWithTransaction` à vrai.
+
+**Reste à faire : l'essai en fenêtre, avec le mainteneur.**
+
+1. Lance `T3DD_WINDOW_LOOP_TESTS=1 cargo test -p t3dd_present --test winit_child_view`. Regarde les quatre coins de la fenêtre pendant 8 secondes.
+   - Coins transparents et centre coloré : le réglage du fil de présentation et l'image arrivent à l'écran.
+   - Coins opaques : un réglage est retenu.
+   - Centre vide pendant que l'essai compte des images présentées : des images sont retenues.
+   - Limite : cet essai règle la couche avant sa première image, et montre toujours la même image.
+2. Lance `cargo run --release -p t3dd_editor`. Survole un bouton, arrête la souris dessus, puis ne touche plus à rien. Recommence dix fois, puis fais de même en quittant le bouton.
+   - L'état du bouton est juste sans autre geste : la dernière image n'est pas retenue.
+   - Il ne change qu'au geste suivant : une image manque. Cherche alors si elle a été présentée avant d'accuser une transaction.
+3. Dans l'éditeur, change la taille de la fenêtre, lâche la souris, puis ne touche plus à rien.
+   - Le contenu remplit la fenêtre, net, sans autre geste : ni la taille ni l'image ne sont retenues.
+   - Il reste étiré, ou à l'ancienne taille, jusqu'au geste suivant : la taille ou l'image est retenue.
+
+Ferme l'issue #21 si les trois pas sont justes. Sinon, note le pas, le geste et ce que montre l'écran dans l'issue.
+
+Sources : https://developer.apple.com/documentation/quartzcore/catransaction ; https://developer.apple.com/documentation/quartzcore/catransaction/flush() ; https://developer.apple.com/documentation/quartzcore/cametallayer ; https://developer.apple.com/documentation/quartzcore/cametallayer/presentswithtransaction
