@@ -16,7 +16,7 @@ publish = false
 [workspace]
 
 [features]
-# The parser of TOML with its `simd` option, as the engine links it (`scene.md` takes it, and
+# The parser of TOML with its `simd` option, as the engine links it (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` takes it, and
 # Cargo unifies the options of the shared `toml_parser`): the main measure. On by default, so
 # that the checks of bench/ see every candidate; the bench builds with `--no-default-features`
 # and names it, or leaves it out for the variant without it.

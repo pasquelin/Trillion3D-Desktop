@@ -22,7 +22,7 @@
 //!    read;
 //! 3. the join of the listed constants of a default or a bound of a setting
 //!    (`Setting default (<key>):`, `Setting bound (<key>):`, listed by `dev.hardcoded.check`)
-//!    to the constants the declarations name, as the test of point 1 prints them (reglages.md,
+//!    to the constants the declarations name, as the test of point 1 prints them (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md,
 //!    amendment 19, points 16 and 59 (c)), and to those the declarations of the games name, as
 //!    point 2 reads them. The games register the sets of their hosts only: the constants not
 //!    joined are said `unverified_setting_constants`, without a failure, until the declarations
@@ -250,7 +250,7 @@ impl GamePoint {
     /// settings, once the point has read them: none while it is not run. The games register the
     /// sets of their hosts only: the join fails for a constant joined by none once the
     /// declarations of every set are given too (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 59 (c);
-    /// commandes.md, §3.12.1).
+    /// docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.12.1).
     pub fn declarations_named(&self) -> Option<&[NamedConstant]> {
         match self {
             Self::NotRun(_) => None,
@@ -695,7 +695,7 @@ pub struct NamedConstant {
 }
 
 impl NamedConstant {
-    /// The constant the check of the set of a setting names: a bound (reglages.md, amendment
+    /// The constant the check of the set of a setting names: a bound (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md, amendment
     /// 19, point 46).
     pub fn bound(checked: &crate::hardcoded::checks::CheckedBound) -> Self {
         Self {

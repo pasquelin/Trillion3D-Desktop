@@ -82,7 +82,7 @@ pub struct Topology {
     pub page: Result<u64, String>,
 }
 
-/// The topology of this machine: by `gdt-cpus` (the library `ordonnanceur.md` retains), which
+/// The topology of this machine: by `gdt-cpus` (the library `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` retains), which
 /// reads the levels of the cores and their caches on macOS, Linux and Windows and counts every
 /// core as of the fastest kind on a machine of one kind; if it cannot, every logical processor,
 /// said, and no cache line. On macOS, the cache line is read by the bench itself
@@ -200,7 +200,7 @@ fn caches_of(info: &gdt_cpus::CpuInfo) -> (Result<u64, String>, Value) {
 }
 
 /// The counts of readers by default: 1, half and all of the fastest level, each once (the
-/// design's 1, 4 and 8 read on the machine, `reglages.md` §12, « Question ouverte de la fiche
+/// design's 1, 4 and 8 read on the machine, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` §12, « Question ouverte de la fiche
 /// de banc : réponse »). A level of one core gives 1 alone.
 pub fn auto_readers(fastest: u64) -> Vec<u64> {
     let mut counts = vec![1, (fastest / 2).max(1), fastest.max(1)];

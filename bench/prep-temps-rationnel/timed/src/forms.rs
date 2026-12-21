@@ -1,5 +1,5 @@
 //! The formulas the bench times and checks, written from the sentences of the design
-//! (`core.md` §3.13) and of the demand (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`, « Banc neuf
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.13) and of the demand (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`, « Banc neuf
 //! — `bench/prep-temps-rationnel/` »): the instant of the image or step `k`, and the image that
 //! holds an instant, for a rate of `num / den` images per second. The shortest reference loops
 //! (`reference_*`), the same for every part; never the code of an engine crate.
@@ -32,7 +32,7 @@ pub fn reference_integer(k: u64, rate: Rate) -> u64 {
     k * NANOS_PER_SECOND / u64::from(rate.num)
 }
 
-/// `⌊k × 10⁹ × den / num⌋` in 128 bits: the rational rate of the design (`core.md` §3.13). Under
+/// `⌊k × 10⁹ × den / num⌋` in 128 bits: the rational rate of the design (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.13). Under
 /// 2¹²⁶ for every `k` under 2⁶⁴: no overflow; the quotient fits in 64 bits as long as the
 /// instant is under 2⁶⁴ ns, which the parts check for their indices.
 pub fn reference_rational(k: u64, rate: Rate) -> u64 {
@@ -41,7 +41,7 @@ pub fn reference_rational(k: u64, rate: Rate) -> u64 {
 }
 
 /// [`reference_rational`], with a branch that takes [`reference_integer`] when `den = 1`: the
-/// path the design keeps as its fallback (`core.md` §12).
+/// path the design keeps as its fallback (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §12).
 pub fn reference_rational_den1(k: u64, rate: Rate) -> u64 {
     if rate.den == 1 {
         reference_integer(k, rate)
@@ -57,7 +57,7 @@ pub fn reference_integer_inverse(ns: u64, rate: Rate) -> u64 {
 }
 
 /// `⌊ns × num / (10⁹ × den)⌋` in 128 bits: the image that holds the instant `ns`, the inverse
-/// the design writes (`core.md` §3.13).
+/// the design writes (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.13).
 pub fn reference_rational_inverse(ns: u64, rate: Rate) -> u64 {
     (u128::from(ns) * u128::from(rate.num) / (u128::from(NANOS_PER_SECOND) * u128::from(rate.den)))
         as u64

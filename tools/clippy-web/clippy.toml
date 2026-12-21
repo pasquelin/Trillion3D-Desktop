@@ -9,7 +9,7 @@
 # return an error (standard library of Rust 1.100.0,
 # `library/std/src/sys/time/unsupported.rs`). The crates the web target compiles go
 # through their own interfaces instead: the clock of `t3dd_base`, the task provider of the
-# scheduler, the storage backend of `commandes.md` §3.18.7. Native code, under
+# scheduler, the storage backend of `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/009-commandes-troisieme-passe-interface-grand.md` §3.18.7. Native code, under
 # `cfg(not(all(target_arch = "wasm32", target_os = "unknown")))`, is not analysed for this
 # target; WASI, where the clock and the files of the system exist, keeps them.
 #

@@ -5,7 +5,7 @@
 //! source it reads, so the compiler knows of them what it would know in a system.
 //!
 //! No code of the engine: the published copy is an ordinary field of a structure, modelled here
-//! (`reglages.md` §12).
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` §12).
 
 use crate::fields;
 use arc_swap::ArcSwap;

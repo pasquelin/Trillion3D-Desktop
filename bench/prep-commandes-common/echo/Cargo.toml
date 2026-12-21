@@ -1,5 +1,5 @@
-# The host-side echo server of the preparatory benches of `commandes.md`, in the three forms
-# of the host's entry point (`commandes.md` §3.1.1): A, the standard library alone; B, `mio`
+# The host-side echo server of the preparatory benches of `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`, in the three forms
+# of the host's entry point (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/003-commandes-architecture.md` §3.1.1): A, the standard library alone; B, `mio`
 # alone; C, `tokio` `current_thread`. One function for the three forms, no engine logic:
 # messages prefixed by their length (4 bytes, little endian), echoed as they came.
 #

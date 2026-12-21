@@ -1,4 +1,4 @@
-# What the measured programs of the four preparatory benches of `commandes.md` share, on
+# What the measured programs of the four preparatory benches of `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` share, on
 # their side (the side that runs the candidates): samples, load threads, thread classes,
 # the resources of the process, and the count of allocations in the build that has it.
 # Not linked by the host-side echo servers that `prep-commandes-compilation` weighs: they
@@ -24,7 +24,7 @@ count-allocations = ["dep:stats_alloc"]
 serde_json = "=1.0.154"
 # The step of the clock, measured one way for every bench (bench/shared, `clock_step_ns`).
 bench-runner = { path = "../../shared" }
-# Thread classes, through a safe interface (the library chosen by `ordonnanceur.md`).
+# Thread classes, through a safe interface (the library chosen by `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`).
 gdt-cpus = { version = "=0.2606.1", default-features = false }
 # The resources of the process (`getrusage`: CPU time, context switches), safe interface.
 nix = { version = "=0.32.0", default-features = false, features = ["resource"] }

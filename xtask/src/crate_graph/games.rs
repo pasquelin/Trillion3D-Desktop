@@ -1,4 +1,4 @@
-//! What the graph of a game of the workspace may hold (`core.md` §3.2, §3.6, §3.12): no
+//! What the graph of a game of the workspace may hold (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.2, §3.6, §3.12): no
 //! crate of the tools, no module of the editor only; in a program built for the server
 //! host, no module that does not name that host and no crate of the visual effects; and no
 //! module a game keeps in more outputs than a module it requires.
@@ -16,7 +16,7 @@
 //!
 //! A program is built for the server host when its graph holds the module of the
 //! dedicated server, the only module that composition takes besides the ones that name
-//! the server (`core.md` §3.12).
+//! the server (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.12).
 //!
 //! The helpers of the crates of macros (`t3dd_macro_support`) reach a game only through a
 //! crate of procedural macros, built for the machine that compiles and never linked into
@@ -39,14 +39,14 @@ use super::modules::MARKS;
 use super::platform_features::{DEPENDENCY_PREFIX, PLATFORM_TARGETS};
 use super::violation::Violation;
 
-/// The host of the editor (`core.md` §3.6).
+/// The host of the editor (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.6).
 const EDITOR_HOST: &str = "editor";
 
-/// The host of the dedicated server (`core.md` §3.12).
+/// The host of the dedicated server (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.12).
 const SERVER_HOST: &str = "server";
 
 /// The module of the dedicated server: its presence makes a program one built for the
-/// server host (`core.md` §3.12).
+/// server host (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.12).
 const SERVER_MODULE: &str = "server";
 
 /// The helpers the crates of procedural macros share: only those crates take it

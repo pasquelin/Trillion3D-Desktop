@@ -29,7 +29,7 @@
 //! | `T3DD_PREP_REVEIL_WARMUP` | 100 | wakes before each series of each run, not timed |
 //! | `T3DD_PREP_REVEIL_LOADS` | `idle,saturated` | idle cores; every logical core under a load thread |
 //! | `T3DD_PREP_REVEIL_LOAD_THREADS` | `auto` | load threads; `auto`: the logical cores |
-//! | `T3DD_PREP_REVEIL_WAKER_CLASS` | `critical` | class of the waker (the frame thread, `ordonnanceur.md`) |
+//! | `T3DD_PREP_REVEIL_WAKER_CLASS` | `critical` | class of the waker (the frame thread, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`) |
 //! | `T3DD_PREP_REVEIL_ENDPOINT_CLASS` | `economy` | class of the entry point's threads (`link.thread_class`) |
 //! | `T3DD_PREP_REVEIL_CONTROL_CLASS` | `standard` | class of the receiver in the control series |
 //! | `T3DD_PREP_REVEIL_CONTROL_WHEN` | `missed` | `missed`: a control series where the latency does not hold; `always`: at every rate, for every candidate but T |
@@ -89,7 +89,7 @@ const TIMED: Build = prep_commandes_common::timed_build!("timed", "");
 
 const COUNTING: Build = prep_commandes_common::timed_build!("counting", common::COUNT_ALLOCATIONS);
 
-/// The demand's rule of a wake (`commandes.md` §5): its cost on the frame's side.
+/// The demand's rule of a wake (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` §5): its cost on the frame's side.
 const WAKER_P99_NS: f64 = 5_000.0;
 /// The demand's rule of a wake: its latency.
 const LATENCY_P99_NS: f64 = 100_000.0;

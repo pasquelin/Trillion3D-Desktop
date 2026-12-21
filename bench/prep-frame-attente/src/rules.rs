@@ -1,7 +1,7 @@
 //! The figures each question of the demand reads (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`,
 //! « Questions et règles de décision »), set against its thresholds. The thresholds are the
 //! demand's, not settings: changing one would change the question. The bench gives the figures
-//! and says whether each threshold is met; the architect of `frame.md` decides.
+//! and says whether each threshold is met; the architect of `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` decides.
 
 use crate::drift::{DELAYS_GROW, DELAYS_SHRINK};
 use crate::fields;
@@ -51,10 +51,10 @@ pub fn noise_rule() -> String {
         noise_rule_text_with_the_clock()
     )
 }
-/// Q-W5: the time threshold of C-5 (`frame.md` §3.10): 1 ms of CPU per second.
+/// Q-W5: the time threshold of C-5 (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.10): 1 ms of CPU per second.
 const C5_CPU_NS_PER_SECOND: f64 = 1_000_000.0;
 /// Q-W5: the period of part C at one wake per second, the most C-5 allows the whole process
-/// (`frame.md` §3.10): the time threshold is tenable if this period costs no more than
+/// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.10): the time threshold is tenable if this period costs no more than
 /// `C5_CPU_NS_PER_SECOND`. The demand's, like the thresholds: not a setting.
 const C5_PERIOD_NS: u64 = NANOS_PER_SECOND;
 /// Q-W7: the publication of 10⁶ entities on the frame workers.

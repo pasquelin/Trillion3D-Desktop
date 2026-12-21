@@ -62,7 +62,7 @@ use std::process::ExitCode;
 
 const TIMED: Build = prep_commandes_common::timed_build!("timed", "");
 
-/// The demand's budget of an `immediate` round trip, 256 bytes (`commandes.md` §6).
+/// The demand's budget of an `immediate` round trip, 256 bytes (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` §6).
 const BUDGET_P50_NS: f64 = 100_000.0;
 const BUDGET_P99_NS: f64 = 500_000.0;
 /// (c): the relay is kept if its hop costs at most this at the 99th percentile.
@@ -601,7 +601,7 @@ fn unix_or_tcp(series: &[Value]) -> Value {
     })
 }
 
-/// Rule (b) of the demand, read by DEC-130 (`commandes.md` of the demands, bench 2, and its
+/// Rule (b) of the demand, read by DEC-130 (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` of the demands, bench 2, and its
 /// « Conditions », point 3).
 fn unix_or_tcp_rule() -> String {
     format!(

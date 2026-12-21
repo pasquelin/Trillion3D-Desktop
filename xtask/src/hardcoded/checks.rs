@@ -1,4 +1,4 @@
-//! What the join of the constants of settings reads of the checks of the sets (reglages.md,
+//! What the join of the constants of settings reads of the checks of the sets (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md,
 //! amendment 19, points 46 and 59 (c)): a bound the attribute of a setting cannot say (a range
 //! with a hole) lives in a constant `Setting bound (<key>):` that the check of its set reads, and
 //! the join admits it when that check names it. The reader of a file gives, when it is asked,

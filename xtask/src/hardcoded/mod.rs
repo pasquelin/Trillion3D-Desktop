@@ -60,7 +60,7 @@ pub const PATH_SEPARATOR: &str = "::";
 
 /// Fixed (standard): the folders of a package that Cargo gives to its tests, its benches and its
 /// examples, and the folder of builds that Cargo makes by default: none is the code of the
-/// engine (reglages.md §3.15), so a package named by a path is read without them.
+/// engine (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md §3.15), so a package named by a path is read without them.
 const PACKAGE_FOLDERS_LEFT_OUT: [&[&str]; 2] = [
     CRATE_ROOT_FOLDERS,
     &[crate::workspace::DEFAULT_BUILD_FOLDER],
@@ -108,7 +108,7 @@ pub struct Report {
     /// The numeric build settings declared, by file, then in their order in the file
     /// (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 34).
     pub build_settings: Vec<ListedBuildSetting>,
-    /// The constants the checks of the sets name, for each of their settings (reglages.md,
+    /// The constants the checks of the sets name, for each of their settings (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md,
     /// `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 46).
     pub checked_bounds: Vec<checks::CheckedBound>,
 }

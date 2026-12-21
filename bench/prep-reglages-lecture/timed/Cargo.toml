@@ -20,7 +20,7 @@ publish = false
 # R4: the rival the demand names (MIT OR Apache-2.0), in this bench only, never in the
 # workspace (docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md, « Seconde passe »).
 arc-swap = "=1.9.5"
-# The allocations of each pass, counted on the thread that makes them (the version `core.md`
+# The allocations of each pass, counted on the thread that makes them (the version `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 # retains for the counting per thread, Q-E2). It installs its own global allocator.
 allocation-counter = "=0.8.1"
 serde_json = "=1.0.154"

@@ -23,7 +23,7 @@ pub fn noise_rule() -> String {
     )
 }
 
-/// The rule of the cost, the demand's proposed reading, retained by `scene.md` (§12, question 1 of
+/// The rule of the cost, the demand's proposed reading, retained by `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` (§12, question 1 of
 /// the second pass).
 const COST_RULE: &str = "The time in whole ticks is decided (scene.md §3.20) and this bench does \
                          not question it. Where the ticks cost more than float seconds beyond the \

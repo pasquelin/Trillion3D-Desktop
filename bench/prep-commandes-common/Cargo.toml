@@ -1,4 +1,4 @@
-# What the commands of the four preparatory benches of `commandes.md` share, on the side
+# What the commands of the four preparatory benches of `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` share, on the side
 # of the command (the side that builds, launches, merges and decides): the builds of the
 # measured programs, the folder of temporary files, the merge of the runs, the statistics.
 # The machine side (lock, refusals, wait, conditions, result file) stays `bench/shared/`'s.

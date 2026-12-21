@@ -593,7 +593,7 @@ fn without_a_window_the_module_is_served_once_per_wait() {
         ],
         &WINDOW_OFF,
     );
-    // The switch-off answers at the end of its request (`core.md` amendment 25 points 48 and
+    // The switch-off answers at the end of its request (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 25 points 48 and
     // 265, amendment 62): asked from the point of service of the module, which cannot wait, it
     // answers `pending` at once and names what reads its outcome; the module is off once watched.
     let disabled = seen.answer("module.disable");

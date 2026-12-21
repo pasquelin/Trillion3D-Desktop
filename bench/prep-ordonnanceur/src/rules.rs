@@ -712,7 +712,7 @@ impl<'a> Outcome<'a> {
     }
 }
 
-/// Q-S2 of the calm remeasure: the three service series of Aservice (`ordonnanceur.md` §3.25
+/// Q-S2 of the calm remeasure: the three service series of Aservice (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` §3.25
 /// point 1), read by DEC-130 on the frame speed and on the progress of the service.
 fn service_series(s: &Value) -> Value {
     if s.is_null() {
@@ -915,7 +915,7 @@ fn probe_case(
     read
 }
 
-/// Q-S10 of the remeasures: the speed probe in each case this result holds (`ordonnanceur.md`
+/// Q-S10 of the remeasures: the speed probe in each case this result holds (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
 /// §3.25 point 3): on the machine as it is and beside a load (Aprobe, one play, one reference),
 /// under each bridle of A5 and the low power mode on (E2), against Aprobe's reference; a launch
 /// already bridled (A5start), against that reference and against its own, a limit of the design.
@@ -1497,7 +1497,7 @@ fn calibration(b4: &Value, b: &Value) -> Value {
     let share_at_least =
         |x: &Value, key: &str| x[key].as_f64().is_some_and(|s| s >= CALIBRATION_SHARE);
     let holds = |x: &Value| share_at_least(x, SHARE_WITHIN_THE_GAP);
-    // The two methods (`ordonnanceur.md` §3.25 point 5), on the calm starts, at the design's count.
+    // The two methods (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` §3.25 point 5), on the calm starts, at the design's count.
     let calm_short = per_round_trips(calm, first, AFTER_A_SHORT_SLEEP);
     let under_the_duration = |x: &Value| share_at_least(x, "share_under_the_duration");
     let mut methods = methods_read(
@@ -1638,7 +1638,7 @@ fn calibration(b4: &Value, b: &Value) -> Value {
     })
 }
 
-/// The two methods of B4 read by DEC-130 (`ordonnanceur.md` §3.25 point 5): the method nearer
+/// The two methods of B4 read by DEC-130 (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` §3.25 point 5): the method nearer
 /// B1's median (frame to frame, asleep 50 µs) beyond the noise wins, whatever its lead; in the
 /// noise, the back-to-back method stays; a method that does not last under 20 ms in 90 % of the
 /// calm starts is out (a budget, absolute). `back` and `short`: the calm figures of each, at the
@@ -1689,7 +1689,7 @@ fn methods_read(
 }
 
 /// The C3 series: the worst p99.9 of a push and of a pop. The verdict comes from the series whose
-/// producers and consumers fit the processors (`ordonnanceur.md` §3.25 point 6), the rule applied
+/// producers and consumers fit the processors (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` §3.25 point 6), the rule applied
 /// only if the series at [`C3_PRODUCERS`] producers misses the budget too; without that series
 /// (part C always runs it: without it, not measured). Every outcome says what decides it, not
 /// measured and not posed alike.

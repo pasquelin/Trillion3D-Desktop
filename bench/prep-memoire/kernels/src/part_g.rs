@@ -31,7 +31,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-/// A record of the engine's log format: 128 bytes (`core.md` §3.5). A constant of the load, not
+/// A record of the engine's log format: 128 bytes (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.5). A constant of the load, not
 /// a setting: the type is sized at compile time.
 #[derive(Clone, Copy)]
 struct Entry([u64; 16]);

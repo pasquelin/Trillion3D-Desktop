@@ -2,7 +2,7 @@
 //!
 //! - `toml_edit` and `kdl` with its `span` option: the tree of the parser, walked; each value
 //!   with the position its span gives, turned into a line and a column (the shape of the
-//!   engine's reader, design `reglages.md` §3.11; the engine's reader itself is not here);
+//!   engine's reader, design `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` §3.11; the engine's reader itself is not here);
 //! - `kdl` without `span`: the same walk, without positions;
 //! - `toml`, `serde_json`, `ron` (witnesses): a table `key → value` by serde, without positions,
 //!   then walked.

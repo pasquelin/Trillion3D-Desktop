@@ -129,7 +129,7 @@ fn every_refused_case_is_found_with_its_reason() -> Result<()> {
 }
 
 /// The constants of a default or a bound of a setting are listed, each with its key and its
-/// path, for the coverage of the settings to join them to the declarations (reglages.md,
+/// path, for the coverage of the settings to join them to the declarations (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md,
 /// `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, points 7 and 16); one seen less far than its kind admits is not listed
 /// (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, point 8).
 #[test]
@@ -507,7 +507,7 @@ fn a_link_is_refused_by_its_name() -> Result<()> {
 }
 
 /// A path given by hand that names a package leaves out its tests, benches and examples, as
-/// the default path does (reglages.md §3.15; `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, point 6 (b)); a
+/// the default path does (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md §3.15; `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, point 6 (b)); a
 /// folder of tests named itself is read.
 #[test]
 fn a_package_given_by_hand_leaves_its_tests_out() -> Result<()> {

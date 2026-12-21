@@ -531,7 +531,7 @@ fn move_plan(
 /// Ends every mover of the swarm in `world`, at once: what the stop of the module leaves no
 /// trace of. Gives the count ended. Off the frame, at the stop: the handles are gathered first,
 /// in a list made once at the size of the swarm, then each mover destroyed by a whole change of
-/// the world (no destruction of a list of entities out of a node yet, `ecs.md` amendment 83
+/// the world (no destruction of a list of entities out of a node yet, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` amendment 83
 /// point 10: at the bound of the settings, millions of changes at the stop). A mover no longer in
 /// the world (taken by a link that destroys its source) is skipped.
 ///

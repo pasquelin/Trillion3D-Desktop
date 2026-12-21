@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 /// The parts, in the order they run.
 pub const PARTS: [&str; 3] = [fields::EVALUATE, fields::ROUNDTRIP, "wasm"];
-/// The kinds of curve P1 evaluates (`scene.md` §3.20), and `mixed`: each curve's kind drawn among
+/// The kinds of curve P1 evaluates (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.20), and `mixed`: each curve's kind drawn among
 /// the four, as a sequence holds them.
 pub const KINDS: [&str; 5] = [
     fields::STEP,

@@ -1,5 +1,5 @@
-//! The host-side echo server of the preparatory benches of `commandes.md`, in the three forms
-//! of the host's entry point (`commandes.md` §3.1.1), and the blocking client of the `t3dd` tool.
+//! The host-side echo server of the preparatory benches of `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`, in the three forms
+//! of the host's entry point (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/003-commandes-architecture.md` §3.1.1), and the blocking client of the `t3dd` tool.
 //!
 //! The wire: a message is its length (4 bytes, little endian), then that many bytes; the server
 //! sends it back as it came. With the feature `report`, a message of length 0 is answered by the
