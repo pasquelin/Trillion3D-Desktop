@@ -41,8 +41,8 @@ pub struct Chain {
 /// Why `slangc` 2026.24 writes no function of tile, whatever its target: the language has no
 /// stage of tile and no type of imageblock, and the read of the tile is refused outside a
 /// fragment.
-const SLANG_NO_TILE_FUNCTION: &str = "slangc 2026.24 knows no stage of tile (slangc -h stage) \
-     and no type of imageblock, and refuses the read of the tile outside a fragment (error \
+const SLANG_NO_TILE_FUNCTION: &str = "read by hand on 2026-12-21, not by this run: slangc \
+     2026.24 knows no stage of tile (slangc -h stage) and no type of imageblock, and refuses the read of the tile outside a fragment (error \
      E36107): a Slang source cannot write a function of tile, and the probe compiles as a \
      compute kernel whose pixels stay in the memory of its group";
 
@@ -69,9 +69,11 @@ pub const CHAINS: [Chain; 3] = [
         route: Route::SpirvCross,
         said: "Slang to SPIR-V by slangc (scalar layout), MSL by SPIRV-Cross for each entry \
                point, then the compiler of Metal and metallib",
-        no_tile_function: "SPIR-V has no execution model of a function of tile, and spirv-cross \
-             1.4.370.0 writes none (spirv-cross --help-msl); slangc 2026.24 writes none either \
-             (no stage of tile, no type of imageblock): the probe compiles as a compute kernel",
+        no_tile_function: "read by hand on 2026-12-21, not by this run: spirv-cross 1.4.370.0 \
+             writes no function of tile (spirv-cross --help-msl), and SPIR-V carries the work of \
+             a tile only through the extension SPV_QCOM_tile_shading, which it does not \
+             translate; slangc 2026.24 writes none either (no stage of tile, no type of \
+             imageblock): the probe compiles as a compute kernel",
     },
 ];
 
@@ -364,6 +366,18 @@ mod tests {
     fn the_bindless_probe_binds_by_the_convention() {
         let bindless = crate::probes::probe("bindless");
         assert!(bindless.is_some_and(|p| p.binding_convention));
+    }
+
+    /// Each reason for no function of tile says it was read by hand, not by the run.
+    #[test]
+    fn each_tile_reason_says_it_was_read_by_hand() {
+        for chain in CHAINS {
+            assert!(
+                chain.no_tile_function.starts_with("read by hand on "),
+                "{}",
+                chain.name
+            );
+        }
     }
 
     /// The chains are numbered as the spec numbers them, each once.

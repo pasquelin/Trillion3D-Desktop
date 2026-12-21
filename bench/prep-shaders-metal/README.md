@@ -119,7 +119,7 @@ Les raisons, écrites aussi dans le résultat (`tile_function_why_not`) :
 | Chaîne | Pourquoi elle n'écrit pas de fonction de tuile |
 |--------|-----------------------------------------------|
 | 1 et 2 | `slangc` 2026.24 ne connaît aucune étape de tuile (`slangc -h stage`) ni aucun type `imageblock`. Il refuse la lecture de la tuile hors d'un fragment (erreur E36107). Un type déclaré pour Metal par l'utilisateur n'est pas repris en argument. Une source Slang ne peut donc pas écrire une fonction de tuile : la sonde compile en noyau de calcul. |
-| 3 | SPIR-V n'a aucun modèle d'exécution de fonction de tuile, et `spirv-cross` 1.4.370.0 n'en écrit aucune (`spirv-cross --help-msl`). `slangc` n'en écrit pas non plus (raison des chaînes 1 et 2). |
+| 3 | `spirv-cross` 1.4.370.0 n'écrit aucune fonction de tuile (`spirv-cross --help-msl`). SPIR-V porte le travail d'une tuile seulement par l'extension `SPV_QCOM_tile_shading`, que `spirv-cross` ne traduit pas vers Metal. `slangc` n'en écrit pas non plus (raison des chaînes 1 et 2). |
 
 La spec des shaders (T-GPU-8) dit : si la chaîne retenue ne sait pas écrire un shader de tuile, la
 recette de tuile est bloquée et dite. Le banc donne ce fait ; il ne retire aucune promesse.
@@ -194,7 +194,8 @@ Par cas (`cases`) :
 Par chaîne, version et niveau (`chains`) : toutes les sondes compilent, octets identiques à chaque tour,
 somme des temps médians, somme des instructions des points d'entrée, les quatre lectures ;
 `tile_function_why_not` dit pourquoi la chaîne n'écrit pas de fonction de tuile, quand elle n'en
-écrit pas.
+écrit pas. Ce texte est lu à la main le 2026-12-21, pour les versions qu'il nomme ; le passage ne le
+relit pas.
 Par paire de chaînes (`comparisons`) : verdict de la règle du bruit sur le temps, même code AIR ou
 non, instructions des points d'entrée.
 
