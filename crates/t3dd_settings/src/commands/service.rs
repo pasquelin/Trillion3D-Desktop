@@ -27,10 +27,12 @@ use crate::fact::{FactSet, FactValue};
 use crate::index::SettingKey;
 use crate::registry::publish::{PublishTarget, SettingsVersion, TrackDelta};
 use crate::registry::types::{
-    ClearWhat, Note, ReplyOutcome, SettingTarget, SettingsBatch, SettingsEntry, SettingsReply,
-    VersionOut, WriteStatus,
+    ClearWhat, Note, Position, ReplyOutcome, SettingTarget, SettingsBatch, SettingsEntry,
+    SettingsReply, VersionOut, WriteStatus,
 };
-use crate::registry::{ProfileCompiler, SettingsError, SettingsRegistry, WaitStep, release_into};
+use crate::registry::{
+    Ctx, ProfileCompiler, SettingsError, SettingsRegistry, WaitStep, release_into,
+};
 use crate::source::{FileLayer, FileOrigin, PreparedSource, SourceSnapshot};
 use crate::value::SettingValue;
 
@@ -997,13 +999,13 @@ impl SettingsService {
     /// it refused first of all. A file written the same is not swapped, so its write alone asks
     /// it; a value the swap changed was said already, the same, and a value in force asks
     /// nothing. The wait is said with the others, by the close of the next pass
-    /// (`close_pass`, at node S2), even when no pass is open now. A walk of the waits; nothing
-    /// allocated beyond the room of the waits of the pass.
+    /// (`close_pass`, at node S2), even when no pass is open now. A walk of the waits; the list of
+    /// the waits of the pass keeps its room from one pass to the next.
     pub fn say_waits_again(&mut self, call: InvocationId, key: SettingKey, source: Source) {
         self.registry.say_waits_again(
             key,
-            crate::registry::Ctx::Common,
-            crate::registry::types::Position::direct(source, false),
+            Ctx::Common,
+            Position::direct(source, false),
             invocation_word(call),
         );
     }

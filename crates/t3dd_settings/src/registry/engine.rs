@@ -2671,9 +2671,11 @@ impl SettingsRegistry {
     /// each value of `key` that still waits for the reload of its target and comes from that
     /// entry — in `ctx`, or, for a common entry, in each context that follows it — is said
     /// again (`WaitStep::Changes`), so that what reloads its target tries once more, a reload it
-    /// refused first of all. What reads the waits keeps a reload under way for the same value.
-    /// A value in force waits for nothing: the write asks nothing. A walk of the waits, none at
-    /// rest; nothing allocated beyond the room of the waits of the pass.
+    /// refused first of all. A reader that keeps the value it reloads for (the port of end) keeps
+    /// a reload under way for the same value; one that keeps none (the graph of steps) builds
+    /// once more, off the frame. A value in force waits for nothing: the write asks nothing. A
+    /// walk of the waits, none at rest; the list of the waits of the pass keeps its room from
+    /// one pass to the next, so a write grows it only past the most waits a pass held.
     pub(crate) fn say_waits_again(
         &mut self,
         key: SettingKey,

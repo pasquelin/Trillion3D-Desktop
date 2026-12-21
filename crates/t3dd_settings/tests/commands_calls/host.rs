@@ -1002,13 +1002,8 @@ impl Host {
         args: &str,
         watch: &mut dyn FnMut(&SettingsService),
     ) -> Envelope {
-        match self.call(name, args) {
-            CallTicket::Ready(envelope) => *envelope,
-            CallTicket::Queued(invocation) => {
-                self.settle_watching(watch);
-                self.answer(invocation)
-            }
-        }
+        let ticket = self.call(name, args);
+        self.settled_watching(ticket, watch)
     }
 
     /// Calls, settles, and gives the final answer.
@@ -1025,10 +1020,19 @@ impl Host {
 
     /// The final answer of a call: at once, or once everything settled.
     pub fn settled(&mut self, ticket: CallTicket) -> Envelope {
+        self.settled_watching(ticket, &mut |_| {})
+    }
+
+    /// [`Host::settled`], `watch` shown the service after each service batch.
+    pub fn settled_watching(
+        &mut self,
+        ticket: CallTicket,
+        watch: &mut dyn FnMut(&SettingsService),
+    ) -> Envelope {
         match ticket {
             CallTicket::Ready(envelope) => *envelope,
             CallTicket::Queued(invocation) => {
-                self.settle();
+                self.settle_watching(watch);
                 self.answer(invocation)
             }
         }

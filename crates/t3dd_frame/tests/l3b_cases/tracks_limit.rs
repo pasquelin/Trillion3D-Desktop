@@ -236,7 +236,8 @@ fn a_port_too_small_for_a_track_born_since_its_order_is_ordered_again() {
 
 /// A port of end the scheduler refuses leaves the limit before in force: the journal says it,
 /// and the value waits, never in force. The file of the project read again the same asks nothing;
-/// the same value written again (`setting.project.set`, its wait said again) orders a port again,
+/// the same value written again (its wait said again, as the end of `setting.project.set` does,
+/// called here directly) orders a port again,
 /// refused and said again. Faults caught: a limit taken without its port; a refusal that the same
 /// value written again cannot try again.
 #[test]
