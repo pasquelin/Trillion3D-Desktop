@@ -131,6 +131,32 @@ enum Pace {
     ToItsEnd,
 }
 
+impl Pace {
+    /// Where an undo or a redo at this pace runs. A batch all or nothing refuses an undo at its
+    /// check: a step of a batch undone or redone is one of a batch that is not.
+    const fn place(self) -> StepPlace {
+        match self {
+            Self::Slices => StepPlace::Alone,
+            Self::Batch => StepPlace::Batch,
+            Self::ToItsEnd => StepPlace::Rollback,
+        }
+    }
+}
+
+/// Where a step that never ends ran: what its failure leaves, and so its text (`never_ends`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum StepPlace {
+    /// An undo or a redo called alone, one slice per boundary.
+    Alone,
+    /// An edit as a step of a batch all or nothing: the batch puts back every step it applied.
+    AtomicBatch,
+    /// An edit, an undo or a redo as a step of a batch that is not all or nothing: the steps
+    /// before stay.
+    Batch,
+    /// The undo of a step by the rollback of a batch all or nothing.
+    Rollback,
+}
+
 /// The document side, implemented by the module that owns the kind of document.
 pub trait DocumentAccess: Send + Sync {
     /// The revision of the document.
@@ -1656,7 +1682,7 @@ fn run_slices(
         }
         if ctx.slice >= most {
             return Err(Box::new(SlicesFailed {
-                error: never_ends(most),
+                error: never_ends(most, call.pace.place()),
                 halfway: true,
             }));
         }
@@ -1667,16 +1693,32 @@ fn run_slices(
 }
 
 /// The failure of a step that still goes on after `most` slices (`history.max_slices`): an undo
-/// or a redo, or an edit run to its end as a step of a batch.
-pub(crate) fn never_ends(most: u32) -> CommandError {
-    CommandError::new(
-        codes::STEP_FAILED,
-        t3dd_base::message!(
+/// or a redo, or an edit run to its end as a step of a batch. Its text says what the failure
+/// leaves at `place`; this is the one place that writes it.
+pub(crate) fn never_ends(most: u32, place: StepPlace) -> CommandError {
+    let message = match place {
+        StepPlace::Alone => t3dd_base::message!(
             "the step still goes on after {most} slices (`history.max_slices`): the document stays halfway, part of the step done",
             most = most;
             hint = "raise history.max_slices, then call again: the step starts over and goes to its end"
         ),
-    )
+        StepPlace::AtomicBatch => t3dd_base::message!(
+            "the step still goes on after {most} runs (`history.max_slices`): the batch is all or nothing, so every step it applied is put back",
+            most = most;
+            hint = "raise history.max_slices, then call the batch again; or call this step alone, out of the batch: it goes on over several boundaries"
+        ),
+        StepPlace::Batch => t3dd_base::message!(
+            "the step still goes on after {most} runs or slices (`history.max_slices`): it stops there, its document halfway, part of the step done; the steps before it stay applied",
+            most = most;
+            hint = "raise history.max_slices; called again, an undo or a redo starts over and goes to its end, but an edit goes on from the document as this step left it"
+        ),
+        StepPlace::Rollback => t3dd_base::message!(
+            "the step still goes on after {most} slices (`history.max_slices`): the batch could not put it back, its document halfway, part of the step undone",
+            most = most;
+            hint = "raise history.max_slices, then undo the step with history.undo: it starts over and goes to its end"
+        ),
+    };
+    CommandError::new(codes::STEP_FAILED, message)
 }
 
 /// The refusal of the selective undo, blocked until the reading of the patents.

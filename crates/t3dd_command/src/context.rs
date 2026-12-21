@@ -618,7 +618,7 @@ impl<'a> EditCtx<'a> {
     /// `history.*` commands: they say `false`, as their undo entry says the length and a batch
     /// refuses a long one before any effect. A batch refuses an edit said to take several
     /// boundaries before any effect; in a step of a batch, an edit said not to that calls it runs
-    /// again at once, to its end, at most `history.max_slices` times.
+    /// again at once, to its end, in at most `history.max_slices` runs.
     pub fn again(&mut self) {
         self.again = true;
     }

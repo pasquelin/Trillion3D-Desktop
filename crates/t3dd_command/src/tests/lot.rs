@@ -1269,6 +1269,113 @@ fn a_batch_runs_an_undo_said_short_to_its_end() -> Outcome {
     Ok(())
 }
 
+/// An undo entry said to end at one boundary that answers `Continue` for ever: each slice moves its
+/// document halfway and counts.
+struct NeverEnds {
+    slices: Arc<core::sync::atomic::AtomicU32>,
+}
+
+impl NeverEnds {
+    /// The value its document holds once a slice ran.
+    const HALFWAY: i64 = 5;
+
+    fn run(&self, target: &mut dyn DocumentAccess) -> Result<UndoProgress, CommandError> {
+        let document = test_document(target)?;
+        document.revision += 1;
+        document.value = Self::HALFWAY;
+        self.slices
+            .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        Ok(UndoProgress::Continue)
+    }
+}
+
+impl UndoEntry for NeverEnds {
+    fn label(&self) -> &'static str {
+        "demo.set_value"
+    }
+    fn bytes(&self) -> usize {
+        16
+    }
+    fn keys(&self) -> &[ChangeKey] {
+        &[]
+    }
+    fn takes_several_boundaries(&self) -> bool {
+        false
+    }
+    fn revert(
+        &self,
+        target: &mut dyn DocumentAccess,
+        _ctx: &mut UndoCtx<'_>,
+    ) -> Result<UndoProgress, CommandError> {
+        self.run(target)
+    }
+    fn reapply(
+        &self,
+        target: &mut dyn DocumentAccess,
+        _ctx: &mut UndoCtx<'_>,
+    ) -> Result<UndoProgress, CommandError> {
+        self.run(target)
+    }
+    fn absorb(&mut self, _next: &dyn UndoEntry) -> bool {
+        false
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// An undo entry said to end at one boundary that never ends, undone as a step of a batch that is
+/// not all or nothing: its step fails (`history.step_failed`) after `history.max_slices` slices,
+/// all in the boundary of the batch, in the text of a step of such a batch. Its document stays
+/// halfway, its step kept, the document free. Faults caught: a loop with no end; one slice per
+/// boundary; the step failed in another code or text; the step lost or its document held.
+#[test]
+fn a_batch_fails_an_undo_said_short_that_never_ends() -> Outcome {
+    let most = crate::settings::bounds::HISTORY_MAX_SLICES_LEAST;
+    let values = crate::settings::CommandSettingsValues {
+        history_max_slices: most,
+        ..settings()
+    };
+    let registry = registry_with(&values, host(true), |_| Ok(()))?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    open_doc(&mut track, 10)?;
+    let slices = Arc::new(core::sync::atomic::AtomicU32::new(0));
+    let entry = NeverEnds {
+        slices: Arc::clone(&slices),
+    };
+    let call = super::history::scope(1, StepGroup::Call);
+    track.history.record(&call, doc(), Box::new(entry))?;
+    let steps = format!(
+        r#"{{"steps":[{{"name":"history.undo","args":{{"document":"{}"}}}}]}}"#,
+        doc()
+    );
+    let request = CallRequest::json(RUN_BATCH, &steps);
+    let answer = call_on_track(&registry, &mut track, &mut interface(), request)?;
+    let result = answer
+        .result_as::<crate::batch::BatchResult>()
+        .ok_or("a result")?;
+    assert_eq!(result.status, "partial", "{result:?}");
+    assert_eq!(result.steps[0].error, codes::STEP_FAILED.as_str());
+    let said = crate::envelope::message_text(&crate::history::never_ends(
+        most,
+        crate::history::StepPlace::Batch,
+    ));
+    assert_eq!(result.steps[0].message, said);
+    assert_eq!(
+        slices.load(core::sync::atomic::Ordering::Relaxed),
+        most,
+        "every slice, in the boundary of the batch"
+    );
+    assert_eq!(value_of(&mut track, doc()), Some(NeverEnds::HALFWAY));
+    assert_eq!(
+        track.history.steps(doc()).map(|(_, applied)| applied),
+        Some(1)
+    );
+    assert_eq!(track.history.halves(doc()), 1, "halfway");
+    assert!(!track.history.is_sliced(doc()), "free");
+    Ok(())
+}
+
 /// An undo is no step of a batch all or nothing: the failure of the batch would not redo it. Run
 /// dry, the batch says it too.
 #[test]

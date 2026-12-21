@@ -22,7 +22,7 @@ use crate::endpoint::{CallSource, Grants};
 use crate::envelope::{Envelope, Warnings};
 use crate::error::{CommandError, built};
 use crate::gate::{CallRequest, CallTicket};
-use crate::history::{HistoryStore, OpenDocuments};
+use crate::history::{HistoryStore, OpenDocuments, StepPlace};
 use crate::ids::{BatchId, DocumentId, StepGroup, StepScope};
 use crate::registry::Registry;
 use crate::settings::{LiveSettings, names};
@@ -587,10 +587,15 @@ pub(crate) fn run_batch(
         group: batch.0,
         ..BatchResult::default()
     };
+    let place = if args.atomic {
+        StepPlace::AtomicBatch
+    } else {
+        StepPlace::Batch
+    };
     for (number, step) in args.steps.iter().enumerate() {
         let number = t3dd_base::saturated_u32(number);
         let wanted = args.returned.is_empty() || args.returned.contains(&number);
-        match run_step(ctx, &scope, step, &results) {
+        match run_step(ctx, &scope, step, &results, place) {
             Ok((applied, value)) => {
                 report.applied += 1;
                 if wanted {
@@ -637,12 +642,14 @@ pub(crate) fn run_batch(
     Ok(Applied::Done)
 }
 
-/// Runs one step of a batch on the world of the batch, under the scope of the batch.
+/// Runs one step of a batch on the world of the batch, under the scope of the batch; `place` says
+/// whether the batch is all or nothing.
 fn run_step(
     ctx: &mut EditCtx<'_>,
     scope: &StepScope,
     step: &BatchStep,
     results: &[Option<Value>],
+    place: StepPlace,
 ) -> Result<(Applied, Value), CommandError> {
     let registry = ctx.site.registry;
     let decl = registry
@@ -680,7 +687,7 @@ fn run_step(
     // No deadline: a step of a batch ends at the boundary of the batch. An edit that says it may
     // take several boundaries is refused above, before any effect; one that says no runs to its
     // end, never stopped halfway then refused: it reads no deadline, and its `again` runs it again
-    // here, at most `history.max_slices` times.
+    // here, in at most `history.max_slices` runs.
     let site = CallSite::plain(
         registry,
         ctx.site.track,
@@ -732,6 +739,7 @@ fn run_step(
                 result.as_mut(),
                 &mut edit,
                 decl.name,
+                place,
             )
         }
         _ => Err(crate::gate::internal()),
@@ -747,13 +755,14 @@ fn run_step(
 /// to end at one boundary that asks to run again all the same (`EditCtx::again`) is run again
 /// here, as its boundary would, on the same arguments and result. Its declaration is false: a
 /// debug build says it once the edit is over. An edit still asking after `history.max_slices` runs
-/// fails its step.
+/// fails its step, its text said at `place`.
 fn run_to_its_end(
     handler: crate::decl::EditFn,
     args: &dyn Reflect,
     result: &mut dyn Reflect,
     edit: &mut EditCtx<'_>,
     name: &str,
+    place: StepPlace,
 ) -> HandlerResult {
     let registry = edit.site.registry;
     let (outcome, runs) = run_while_asked(
@@ -762,6 +771,7 @@ fn run_to_its_end(
             (run, core::mem::take(&mut edit.again))
         },
         || registry.history_bounds().max_slices,
+        place,
     );
     debug_assert!(
         runs == 0,
@@ -771,11 +781,12 @@ fn run_to_its_end(
 }
 
 /// Runs `run` again as long as it succeeds and asks it (its second answer), counted as the slices
-/// of an undo: once it asked `most()` times, it fails (`history::never_ends`). Gives its last
-/// outcome and how many times it asked. `most` is read only when it asks.
+/// of an undo: once it asked `most()` times, it fails (`history::never_ends`, said at `place`).
+/// Gives its last outcome and how many times it asked. `most` is read only when it asks.
 pub(crate) fn run_while_asked(
     mut run: impl FnMut() -> (HandlerResult, bool),
     most: impl Fn() -> u32,
+    place: StepPlace,
 ) -> (HandlerResult, u32) {
     let mut runs: u32 = 0;
     loop {
@@ -786,7 +797,7 @@ pub(crate) fn run_while_asked(
         runs = runs.saturating_add(1);
         let most = most();
         if runs >= most {
-            return (Err(crate::history::never_ends(most)), runs);
+            return (Err(crate::history::never_ends(most, place)), runs);
         }
     }
 }

@@ -1388,6 +1388,7 @@ fn a_step_runs_again_while_asked_up_to_its_bound() -> Outcome {
                 read.set(true);
                 most
             },
+            crate::history::StepPlace::Batch,
         );
         assert_eq!(calls, ran, "{asks} asked");
         assert_eq!(runs, ran - u32::from(!failed), "{asks} asked");
@@ -1405,6 +1406,7 @@ fn a_step_runs_again_while_asked_up_to_its_bound() -> Outcome {
             (Err(crate::gate::internal()), true)
         },
         || most,
+        crate::history::StepPlace::Batch,
     );
     assert_eq!((calls, runs), (1, 0), "an error ends the step");
     assert!(outcome.is_err());
