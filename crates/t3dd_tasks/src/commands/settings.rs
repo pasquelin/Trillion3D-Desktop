@@ -1084,7 +1084,7 @@ pub struct TaskSettings {
     /// back to the workers of service, until its end; read at each step.
     #[reflect(range(1..=JOB_WAIT_MAX_MS_MOST), unit = "ms")]
     #[setting(default = 2_000, machine = none,
-              origin = "measure: the largest write of persist (commandes.md 3.4.1), 256 files of 1 MiB in 1.29 s on the machine of measure, taken one and a half times and rounded up to the thousand; provisional until TM-15, to measure again on each machine",
+              origin = "measure: the largest write of persist (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md 3.4.1), 256 files of 1 MiB in 1.29 s on the machine of measure, taken one and a half times and rounded up to the thousand; provisional until TM-15, to measure again on each machine",
               sources = "project", writer = author)]
     pub waited_job_budget_ms: u32,
 
@@ -2279,7 +2279,7 @@ pub struct TaskPreparationSettings {
     /// The prudent cost of one creation, until a measure lowers it.
     #[reflect(range(CREATION_BYTES_LEAST..=CREATION_BYTES_MOST), unit = "bytes")]
     #[setting(default = CREATION_BYTES_DECLARED, machine = none,
-              origin = "reasoning: a thread that compiles pipelines may hold up to 2 GB (ordonnanceur.md amendment 72 point 6 (a)); no public source gives one per platform",
+              origin = "reasoning: a thread that compiles pipelines may hold up to 2 GB; no public source gives one per platform",
               sources = "project, platform", writer = author)]
     pub creation_bytes: u64,
 
