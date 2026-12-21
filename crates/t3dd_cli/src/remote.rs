@@ -268,7 +268,7 @@ fn write_on(
             .map_err(refused_by_storage);
     }
     t3dd_link::write_private_file(&folder.join(&beside), bytes).map_err(io::Error::other)?;
-    if let Err(failure) = calls.rename(&temporary, &file) {
+    if let Err(failure) = calls.rename(&temporary, &file, false) {
         let _removed = calls.remove(&temporary);
         return Err(refused_by_storage(failure));
     }
