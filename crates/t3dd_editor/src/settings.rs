@@ -167,6 +167,15 @@ pub(crate) struct EditorSettings {
               scope = user, sources = "user, session", writer = author)]
     pub(crate) scroll_unknown_most: f32,
 
+    /// The most times a lock file of the editor (the folder of the test images, a rescue copy) is
+    /// made and taken again when another editor's cleaning removes it under its taking; past
+    /// them, the taking is refused and says so.
+    #[reflect(range(1..=4096), unit = "count(tries)", editor(title = "Takings of a lock", category = "debug"))]
+    #[setting(default = 16, machine = none,
+              origin = "reasoning: a cleaning removes a free lock once; sixteen editors cleaning at the same instant, far more than a person opens, still leave one taking",
+              scope = user, sources = "user, session", writer = author)]
+    pub(crate) lock_tries_most: u32,
+
     /// The language of the window, by its code (`fr`, `en`…); empty, the language of the system.
     /// `--language` writes it for the session.
     #[reflect(editor(title = "Language", category = "general"))]
@@ -519,6 +528,18 @@ pub(crate) struct PreferencesSettings {
               origin = "reasoning: a cut of the power never leaves a file of the preferences empty, as a scene saved",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) durable: bool,
+
+    /// How long a file the former writing of a preference left beside it (`<file>.writing`, a
+    /// close cut short) stays unchanged before the launch removes it: that writing took no lock,
+    /// and a file changed since is one another editor may be writing still.
+    #[reflect(range(0..=86_400_000), unit = "ms", editor(
+        title = "Quiet time of a file a cut writing left",
+        category = "general"
+    ))]
+    #[setting(default = 60_000, machine = none,
+              origin = "reasoning: that writing filled its file in one call and renamed it at once, in milliseconds; a minute unchanged is a writing no editor finishes",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) leftover_quiet_ms: u32,
 }
 
 /// The calibrator of the test scenes (`editor.calibrator.*`, docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, amendments

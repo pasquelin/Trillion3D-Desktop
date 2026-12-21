@@ -573,6 +573,7 @@ setting editor.history.depth
 setting editor.key_steps
 setting editor.key_turn
 setting editor.language
+setting editor.lock_tries_most
 setting editor.log_lines
 setting editor.look.density
 setting editor.look.reduce_motion
@@ -590,6 +591,7 @@ setting editor.navigation.orbit_turn_per_height
 setting editor.navigation.speed_choices
 setting editor.navigation.walk_seconds_per_point
 setting editor.preferences.durable
+setting editor.preferences.leftover_quiet_ms
 setting editor.present.assumed_rate_hz
 setting editor.present.busy_wait_most_us
 setting editor.present.changed_rects_most

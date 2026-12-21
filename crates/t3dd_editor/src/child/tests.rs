@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::labels::Language;
+use crate::test_kit::lock_tries;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 use t3dd_base::test_support::{TestFolder, until_within};
@@ -59,7 +60,10 @@ fn children(program: PathBuf, folder: &Path) -> (Children, Arc<std::sync::atomic
 
 /// The launch `at` (view, launch) of `children` on `backend`, in a pane of the tests: never refused.
 fn launch_at(children: &mut Children, at: (u32, u32), backend: BackendChoice) {
-    assert_eq!(children.launch(at, (backend, said_bytes()), pane()), Ok(()));
+    assert_eq!(
+        children.launch(at, (backend, said_bytes(), lock_tries()), pane()),
+        Ok(())
+    );
 }
 
 /// The launches of `program`, writing under `folder`, whose wakes are counted; the first launch
@@ -559,7 +563,7 @@ fn the_first_launch_sweeps_the_folders_dead_editors_left() {
     // An editor that lives: its lock held.
     let alive = named("103");
     make(&alive);
-    let Some(alive_held) = take_lock(&lock_beside(&alive)) else {
+    let Ok(Some(alive_held)) = take_lock(&lock_beside(&alive), lock_tries()) else {
         panic!("the lock of the editor that lives is taken");
     };
     // An editor killed once its lock was made, its folder not: the lock alone, older than the
@@ -571,7 +575,7 @@ fn the_first_launch_sweeps_the_folders_dead_editors_left() {
     assert!(aged.is_ok(), "a lock of the test: {aged:?}");
     // The same, held by an editor that lives.
     let alone_held = lock_beside(&named("106"));
-    let Some(alone_alive) = take_lock(&alone_held) else {
+    let Ok(Some(alone_alive)) = take_lock(&alone_held, lock_tries()) else {
         panic!("a lock of the test is taken");
     };
     assert!(alone_alive.set_modified(an_hour_ago).is_ok());
@@ -639,4 +643,62 @@ fn a_lock_not_taken_by_the_first_launch_is_taken_by_the_next() {
     let _came = delivered(&mut children);
     assert!(!dead.exists(), "the next launch took the lock and swept");
     assert!(own_lock.is_file(), "the lock of its own folder is held");
+}
+
+/// A taking of the lock at a path of `folder` whose check of the path answers `answers` at each
+/// call, counted; the test fails past the bound of the takings (`editor.lock_tries_most`), so that
+/// a taking without end stops there. The answer, and the calls of the check.
+fn taken_with(
+    folder: &TestFolder,
+    answers: impl Fn(u32) -> std::io::Result<bool>,
+) -> (std::io::Result<Option<std::fs::File>>, u32) {
+    let lock = folder.path().join("held");
+    let asked = std::cell::Cell::new(0_u32);
+    let taken = take_lock_by(&lock, lock_tries(), |_, _| {
+        asked.set(asked.get() + 1);
+        assert!(
+            asked.get() <= lock_tries(),
+            "the lock is taken again past the bound of its takings"
+        );
+        answers(asked.get())
+    });
+    (taken, asked.get())
+}
+
+/// The fault (issue #65): a system that could not say whether the path still named the lock taken
+/// held `take_lock` in a loop without end. Its error comes back at the first taking.
+#[test]
+fn a_lock_whose_path_the_system_cannot_read_is_refused_at_once() {
+    let folder = TestFolder::new("lock-unread");
+    let (taken, asked) = taken_with(&folder, |_| {
+        Err(std::io::Error::other("the disk does not answer"))
+    });
+    assert!(
+        taken.is_err_and(|error| error.to_string() == "the disk does not answer"),
+        "the error of the system is given back"
+    );
+    assert_eq!(asked, 1);
+}
+
+/// The fault (issue #65): a lock removed under each of its takings was made and taken again
+/// without end. Past the bound of its takings, the taking is refused and names the setting.
+#[test]
+fn a_lock_removed_under_each_taking_is_refused_past_its_bound() {
+    let folder = TestFolder::new("lock-removed");
+    let (taken, asked) = taken_with(&folder, |_| Ok(false));
+    assert!(
+        taken.is_err_and(|error| error.to_string().contains("editor.lock_tries_most")),
+        "the refusal names the setting of its bound"
+    );
+    assert_eq!(asked, lock_tries());
+}
+
+/// A lock removed under two takings, then kept, is taken at the third: the bound stops only a
+/// taking that never ends.
+#[test]
+fn a_lock_removed_under_a_few_takings_is_taken_after_them() {
+    let folder = TestFolder::new("lock-removed-twice");
+    let (taken, asked) = taken_with(&folder, |asked| Ok(asked > 2));
+    assert!(matches!(taken, Ok(Some(_))), "the lock is taken: {taken:?}");
+    assert_eq!(asked, 3);
 }

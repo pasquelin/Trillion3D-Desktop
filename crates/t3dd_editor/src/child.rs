@@ -101,28 +101,50 @@ fn lock_beside(folder: &Path) -> PathBuf {
 
 /// The lock at `path`, made and taken, if no other program holds it; taken, it is still the file
 /// the path names, as a sweep removes a lock only while it holds it ([`remove_if_free`]). Never
-/// waits. A lock removed by a sweep between its making and its taking is made again at once. A file
-/// already there is never emptied: the path, known in advance, may name another's file through a
-/// link.
-pub(crate) fn take_lock(path: &Path) -> Option<std::fs::File> {
-    loop {
-        let held = std::fs::OpenOptions::new()
+/// waits. A lock removed by a sweep between its making and its taking is made again at once, at
+/// most `tries_most` times in all (`editor.lock_tries_most`). None when another program holds it,
+/// or when it cannot be made. An error when the system cannot say whether the path still names
+/// it, or when it was removed under each of its `tries_most` takings: told, never tried without
+/// end. A file already there is never emptied: the path, known in advance, may name another's file
+/// through a link.
+pub(crate) fn take_lock(path: &Path, tries_most: u32) -> std::io::Result<Option<std::fs::File>> {
+    take_lock_by(path, tries_most, t3dd_base::still_names)
+}
+
+/// [`take_lock`], whether the path still names the file taken read by `still_names`
+/// (`t3dd_base::still_names`, the one answer of every lock file: by the device and the number of
+/// the file on Unix, never by its dates; a test gives a system that fails).
+fn take_lock_by(
+    path: &Path,
+    tries_most: u32,
+    still_names: impl Fn(&std::fs::File, &Path) -> std::io::Result<bool>,
+) -> std::io::Result<Option<std::fs::File>> {
+    for _ in 0..tries_most {
+        let Ok(held) = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
             .open(path)
-            .ok()?;
-        held.try_lock().ok()?;
-        if still_named(&held, path) {
-            return Some(held);
+        else {
+            return Ok(None);
+        };
+        if held.try_lock().is_err() {
+            return Ok(None);
+        }
+        if still_names(&held, path)? {
+            return Ok(Some(held));
         }
     }
+    Err(std::io::Error::other(format!(
+        "{}: the lock was removed under each of its {tries_most} takings \
+         (editor.lock_tries_most)",
+        path.display()
+    )))
 }
 
-/// Whether `path` still names the file `held`: neither removed nor made again since
-/// (`t3dd_base::still_names`, the one answer of every lock file, by the device and the number of
-/// the file on Unix, never by its dates). A path the system cannot read names it no more.
+/// Whether `path` still names the file `held` (`t3dd_base::still_names`). A path the system cannot
+/// read names it no more: a sweep then leaves the lock alone.
 fn still_named(held: &std::fs::File, path: &Path) -> bool {
     matches!(t3dd_base::still_names(held, path), Ok(true))
 }
@@ -132,14 +154,14 @@ fn still_named(held: &std::fs::File, path: &Path) -> bool {
 /// without its lock is no living program's, its lock being made before it: the lock is made and
 /// held here, so that no program takes the folder meanwhile. `folder` the lock itself, only the
 /// lock goes, if it is there. The standard library opens files sharing their removal, which
-/// Windows then allows.
-pub(crate) fn remove_if_free(folder: &Path, lock: &Path) {
+/// Windows then allows. A lock not taken within `tries_most` takings ([`take_lock`]) is left alone.
+pub(crate) fn remove_if_free(folder: &Path, lock: &Path, tries_most: u32) {
     let held = if folder == lock {
         std::fs::File::open(lock)
             .ok()
             .filter(|held| held.try_lock().is_ok() && still_named(held, lock))
     } else {
-        take_lock(lock)
+        take_lock(lock, tries_most).ok().flatten()
     };
     if held.is_none() {
         return;
@@ -156,8 +178,8 @@ pub(crate) fn remove_if_free(folder: &Path, lock: &Path) {
 /// without its folder is left alone when it is not older than this editor, open since `began`: an
 /// editor at its first launch may have made it and not taken it yet, its folder made only after.
 /// Older, and held by no one, an editor killed left it: it goes too. Off the images, on the thread
-/// of a launch.
-fn sweep_left(own: &Path, began: SystemTime) {
+/// of a launch; each lock taken within `tries_most` takings ([`take_lock`]).
+fn sweep_left(own: &Path, began: SystemTime, tries_most: u32) {
     let Some(temp) = own.parent() else {
         return;
     };
@@ -173,7 +195,7 @@ fn sweep_left(own: &Path, began: SystemTime) {
         };
         let Some(of_lock) = past.strip_prefix(LOCK_MARK) else {
             if found != own {
-                remove_if_free(&found, &lock_beside(&found));
+                remove_if_free(&found, &lock_beside(&found), tries_most);
             }
             continue;
         };
@@ -184,7 +206,7 @@ fn sweep_left(own: &Path, began: SystemTime) {
             .and_then(|about| about.modified())
             .is_ok_and(|made| made < began);
         if folder != own && older && !folder.exists() {
-            remove_if_free(&found, &found);
+            remove_if_free(&found, &found, tries_most);
         }
     }
 }
@@ -385,13 +407,15 @@ impl Children {
     /// `view`, a failure quoting at most `said_bytes` of the end of what it said
     /// (`editor.calibrator.said_bytes`, as it stands at this launch), its image to be scaled for
     /// a pane of the size of `pane` (as laid last, or as [`Self::set_room`] says by then) with
-    /// `look`; a program of the view still running is stopped first. Returns at once: the program
-    /// is spawned, and its image read, on a thread of their own; a program that could not start
-    /// comes back as what came, with why. Why the thread could not start, if it could not.
+    /// `look`; a program of the view still running is stopped first. The lock of the folder of the
+    /// images is taken within `lock_tries` takings (`editor.lock_tries_most`, [`take_lock`]).
+    /// Returns at once: the program is spawned, and its image read, on a thread of their own; a
+    /// program that could not start comes back as what came, with why. Why the thread could not
+    /// start, if it could not.
     pub(crate) fn launch(
         &mut self,
         (view, launch): (u32, u32),
-        (backend, said_bytes): (BackendChoice, usize),
+        (backend, said_bytes, lock_tries): (BackendChoice, usize, u32),
         (look, pane): (Look, Rect),
     ) -> Result<(), Failure> {
         self.stop_where(|run| run == view);
@@ -408,6 +432,7 @@ impl Children {
             program: self.setup.program.clone(),
             folder: self.setup.folder.join(format!("{view}-{launch}")),
             said_bytes,
+            lock_tries,
             sent: self.sent.clone(),
             wake: Arc::clone(&self.wake),
             closed: Arc::clone(&self.closed),
@@ -539,6 +564,8 @@ struct Waited {
     program: PathBuf,
     folder: PathBuf,
     said_bytes: usize,
+    /// The most takings of a lock (`editor.lock_tries_most`).
+    lock_tries: u32,
     sent: Sender<Delivered>,
     wake: Arc<dyn Fn() + Send + Sync>,
     closed: Arc<AtomicBool>,
@@ -627,13 +654,17 @@ impl Waited {
             return Ok(None);
         }
         // The lock of the folder of the images first, once for the editor (a launch that comes
-        // meanwhile waits for it): no moment where a folder of its own is seen without it.
+        // meanwhile waits for it): no moment where a folder of its own is seen without it. Held by
+        // another, it is tried again by the next launch; a system that cannot say whether it holds
+        // it fails the launch, with why.
         {
             let mut held = self.held.locked();
             if held.is_none() {
-                *held = take_lock(&lock_beside(&self.images));
+                let lock = lock_beside(&self.images);
+                *held = take_lock(&lock, self.lock_tries)
+                    .map_err(|error| Failure::about(Failed::Folder, lock.display(), error))?;
                 if held.is_some() {
-                    sweep_left(&self.images, self.began);
+                    sweep_left(&self.images, self.began, self.lock_tries);
                 }
             }
         }

@@ -419,14 +419,19 @@ impl HostTestFolder {
     }
 }
 
+/// The most takings of a lock of a test: the default of its setting (`editor.lock_tries_most`).
+pub(crate) fn lock_tries() -> u32 {
+    crate::settings::EditorSettings::default().lock_tries_most
+}
+
 /// The lock at `lock`, made and held ([`crate::child::take_lock`]). The cleaning of another
 /// program ([`remove_leftovers`]) may hold it a moment, or remove it while it holds it, between its
-/// making and its taking: the lock is then made and taken again.
+/// making and its taking: the lock is then made and taken again, past the bound of its takings too.
 fn hold_lock(lock: &std::path::Path) -> std::fs::File {
     let mut held = None;
     // Taken or not by the bound of a wait, what was taken last says.
     let _taken = until(|| {
-        held = crate::child::take_lock(lock);
+        held = crate::child::take_lock(lock, lock_tries()).ok().flatten();
         held.is_some()
     });
     match held {
@@ -442,7 +447,7 @@ fn hold_lock(lock: &std::path::Path) -> std::fs::File {
 fn the_lock_of_a_folder_is_held_whatever_a_cleaning_does() {
     let folder = t3dd_base::test_support::TestFolder::new("lock-of-a-test");
     let lock = folder.path().join("held");
-    let cleaning = crate::child::take_lock(&lock);
+    let cleaning = crate::child::take_lock(&lock, lock_tries()).ok().flatten();
     assert!(cleaning.is_some());
     let waited = std::thread::spawn(move || {
         std::thread::sleep(4 * t3dd_base::test_support::TEST_PAUSE);
@@ -459,7 +464,7 @@ fn the_lock_of_a_folder_is_held_whatever_a_cleaning_does() {
                 while !over.load(std::sync::atomic::Ordering::Relaxed)
                     && began.elapsed() < TEST_WAIT_LIMIT
                 {
-                    crate::child::remove_if_free(&lock, &lock);
+                    crate::child::remove_if_free(&lock, &lock, lock_tries());
                 }
             });
         }
@@ -514,7 +519,7 @@ fn remove_leftovers() {
                 let _removed = std::fs::remove_dir_all(entry.path());
             }
         } else {
-            crate::child::remove_if_free(&entry.path(), &lock);
+            crate::child::remove_if_free(&entry.path(), &lock, lock_tries());
         }
     }
 }

@@ -717,11 +717,13 @@ pub(crate) enum Job {
     Forget,
     /// Write the rescue copy of the scene, as the editor closes on a failure.
     Rescue(Box<RescueJob>),
-    /// Look for a rescue copy of the project `project` in `folder`, of `most_bytes` of scene.
+    /// Look for a rescue copy of the project `project` in `folder`, of `most_bytes` of scene, the
+    /// lock of each taken within `lock_tries` takings (`editor.lock_tries_most`).
     FindRescue {
         folder: PathBuf,
         project: PathBuf,
         most_bytes: u64,
+        lock_tries: u32,
     },
     /// Remove a rescue copy restored and saved, or refused.
     RemoveRescue(Box<crate::rescue::Offer>),
@@ -1075,8 +1077,9 @@ fn run(keeper: &mut SceneKeeper, job: Job) -> Option<Answer> {
             folder,
             project,
             most_bytes,
+            lock_tries,
         } => {
-            let found = crate::rescue::find(&folder, &project, most_bytes);
+            let found = crate::rescue::find(&folder, &project, (most_bytes, lock_tries));
             Answer::RescueFound(Box::new(found))
         }
         Job::RemoveRescue(offer) => Answer::RescueRemoved(offer.remove()),
@@ -1121,8 +1124,9 @@ fn refused(job: Job, why: String) -> Option<Answer> {
             folder,
             project,
             most_bytes,
+            lock_tries,
         } => {
-            let found = crate::rescue::find(&folder, &project, most_bytes);
+            let found = crate::rescue::find(&folder, &project, (most_bytes, lock_tries));
             Answer::RescueFound(Box::new(found))
         }
         Job::RemoveRescue(offer) => Answer::RescueRemoved(offer.remove()),
