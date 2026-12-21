@@ -145,20 +145,84 @@ mod tests {
         )));
     }
 
-    /// Fixed (standard): `ENOTSUP` on Apple's systems, the answer of a network share to a lock.
-    #[cfg(target_vendor = "apple")]
-    const SHARE_REFUSAL: i32 = 45;
+    /// Fixed (standard): `ENOTSUP` and `EOPNOTSUPP`, "operation not supported", the answer of a
+    /// network share to a lock, on Linux and Android: one number (as the `libc` crate names it).
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        not(any(
+            target_arch = "mips",
+            target_arch = "mips32r6",
+            target_arch = "mips64",
+            target_arch = "mips64r6",
+            target_arch = "sparc",
+            target_arch = "sparc64"
+        ))
+    ))]
+    const SHARE_REFUSALS: &[i32] = &[95];
 
-    /// On Apple's systems, the "operation not supported" of a network share to a lock (SMB, AFP,
-    /// NFS without its lock service) says that the disk keeps no lock: the standard library names
-    /// it unsupported. Kept should a toolchain name it otherwise: a share of the Finder without
-    /// locks would be taken for a failure of the disk, the preferences never written there.
+    /// Fixed (standard): `ENOTSUP` and `EOPNOTSUPP` on Linux for the MIPS processors.
+    #[cfg(all(
+        target_os = "linux",
+        any(
+            target_arch = "mips",
+            target_arch = "mips32r6",
+            target_arch = "mips64",
+            target_arch = "mips64r6"
+        )
+    ))]
+    const SHARE_REFUSALS: &[i32] = &[122];
+
+    /// Fixed (standard): `ENOTSUP` and `EOPNOTSUPP` on Linux for the SPARC processors.
+    #[cfg(all(target_os = "linux", any(target_arch = "sparc", target_arch = "sparc64")))]
+    const SHARE_REFUSALS: &[i32] = &[45];
+
+    /// Fixed (standard): `ENOTSUP` (45), then `EOPNOTSUPP` (102), on Apple's systems.
     #[cfg(target_vendor = "apple")]
+    const SHARE_REFUSALS: &[i32] = &[45, 102];
+
+    /// Fixed (standard): `ENOTSUP` and `EOPNOTSUPP`, one number, on FreeBSD and DragonFly.
+    #[cfg(any(target_os = "freebsd", target_os = "dragonfly"))]
+    const SHARE_REFUSALS: &[i32] = &[45];
+
+    /// Fixed (standard): `EOPNOTSUPP` (45), then `ENOTSUP` (86), on NetBSD.
+    #[cfg(target_os = "netbsd")]
+    const SHARE_REFUSALS: &[i32] = &[45, 86];
+
+    /// Fixed (standard): `EOPNOTSUPP` (45), then `ENOTSUP` (91), on OpenBSD.
+    #[cfg(target_os = "openbsd")]
+    const SHARE_REFUSALS: &[i32] = &[45, 91];
+
+    /// Fixed (standard): `ENOTSUP` (48), then `EOPNOTSUPP` (122), on illumos and Solaris.
+    #[cfg(any(target_os = "illumos", target_os = "solaris"))]
+    const SHARE_REFUSALS: &[i32] = &[48, 122];
+
+    /// The other systems of the Unix family: no number of theirs is guarded here, as the engine
+    /// names none of them a target.
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_vendor = "apple",
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "illumos",
+        target_os = "solaris"
+    )))]
+    const SHARE_REFUSALS: &[i32] = &[];
+
+    /// On every system of the Unix family, the "operation not supported" of a network share to a
+    /// lock (SMB, AFP, NFS without its lock service) says that the disk keeps no lock: the standard
+    /// library names `ENOTSUP` and `EOPNOTSUPP` unsupported. Kept should a toolchain name them
+    /// otherwise: a share without locks would be taken for a failure of the disk, the preferences
+    /// never written there.
     #[test]
-    fn a_share_without_locks_is_told_on_apple_systems() {
-        assert!(keeps_no_lock(&std::io::Error::from_raw_os_error(
-            SHARE_REFUSAL
-        )));
+    fn a_share_without_locks_is_told_on_every_unix() {
+        for &code in SHARE_REFUSALS {
+            let refused = std::io::Error::from_raw_os_error(code);
+            assert_eq!(refused.kind(), std::io::ErrorKind::Unsupported, "{code}");
+            assert!(keeps_no_lock(&refused), "{code}");
+        }
     }
 
     /// Fixed (test): the date of writing every lock file of the test bears, seconds after the
