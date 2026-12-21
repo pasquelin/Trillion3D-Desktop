@@ -57,7 +57,8 @@ fn a_track_plans_no_step_past_the_hold_of_a_replay() {
 const MARGIN: u64 = 4;
 
 /// Held at a step that never comes, the track waits `script.hold_max_ms` of the time of the
-/// bench there, then plays on though the hold stays. Fault posed: no bound → it waits for ever.
+/// bench there, the conductor asleep until then, then plays on though the hold stays. Fault
+/// posed: no bound → it waits for ever; the step due read as the deadline → the conductor spins.
 #[test]
 fn a_track_waits_no_longer_than_script_hold_max_ms() {
     within(|| {
@@ -70,6 +71,12 @@ fn a_track_waits_no_longer_than_script_hold_max_ms() {
         }
         bench.step();
         assert_eq!(bench.steps(track), HELD_AT);
+        // Held, the conductor sleeps until the bound or a wake, never spins on the step due.
+        let (now, report) = bench.cycle_report();
+        assert!(
+            report.deadline.is_some_and(|deadline| deadline > now),
+            "{report:?} at {now:?}"
+        );
         let bound = u64::from(defaults::SCRIPT_HOLD_MAX_MS) * NS_PER_MS;
         let steps_of_bound = bound / STEP_120;
         // A few steps of time before the bound: still held.
