@@ -301,6 +301,14 @@ fn every_line() -> [(SettingRef, Outside, bool); 21] {
             true,
         ),
         (
+            FrameOutputSettings::GRAPH_RETRY_MS,
+            |s, above| {
+                s.output_graph_retry_ms =
+                    outside_u32(&FrameOutputSettings::GRAPH_RETRY_MS_RANGE, above)
+            },
+            true,
+        ),
+        (
             FrameWaitSettings::PRECISION_WINDOW,
             |s, above| {
                 s.wait_precision_window =
