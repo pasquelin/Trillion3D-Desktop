@@ -54,7 +54,7 @@ pub struct StepArgs {
 ```
 
 `#[command_set]` rassemble les commandes d'un module Rust en une liste statique
-(`commands::SET`) ; la crate l'expose, la façade de `core.md` l'inscrit **si le module de
+(`commands::SET`) ; la crate l'expose, la façade de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` l'inscrit **si le module de
 moteur est présent**. Aucune collecte par sections de l'éditeur de liens ni par
 constructeur avant `main` (§11) : l'inscription est un appel explicite, dans l'ordre de
 démarrage tiré du graphe des modules présents.
@@ -62,19 +62,19 @@ démarrage tiré du graphe des modules présents.
 #### 3.3.1 Une seule description, un seul lecteur : la réflexion pilote `serde_json`
 
 `#[command_args]` et `#[command_result]` n'ajoutent au type **qu'une** dérivation : celle de
-la réflexion de `t3dd_reflect` (`ecs.md` §3.14). Aucune dérivation `serde` sur nos types.
+la réflexion de `t3dd_reflect` (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.14). Aucune dérivation `serde` sur nos types.
 Les attributs de la réflexion (`range`, `length`, `pattern`, `unit`, `default`, `rename`,
 documentation des champs) sont la seule source des noms et des bornes, pour :
 
 - le **schéma JSON 2020-12**, écrit par un seul rédacteur dans `t3dd_command`, qui lit les
   descripteurs statiques (`TypeDesc`, `FieldDesc`) ; construit une fois au gel, mis en
   cache avec le catalogue ; il accepte les mots-clés d'annotation `x-t3dd-*` que
-  `reglages.md` déclare pour ses réglages ;
+  `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` déclare pour ses réglages ;
 - la **lecture** des arguments : `serde_json` reste le lecteur (éprouvé, rapide), piloté
   par la réflexion. Le lecteur de valeurs est **`ReflectReader`** de `t3dd_reflect`, un lecteur
-  à événements **sans `serde`**, le seul du moteur (`ecs.md` §3.14) : `t3dd_settings` (TOML par
+  à événements **sans `serde`**, le seul du moteur (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.14) : `t3dd_settings` (TOML par
   `toml_edit`, JSON du joueur par notre lecteur) et `t3dd_scene` (TOML par `toml_parser`) lui
-  passent leurs événements directement, sans `serde` (`reglages.md` §3.11, `scene.md` §3.4).
+  passent leurs événements directement, sans `serde` (`reglages.md` §3.11, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.4).
   La graine de lecture et l'écrivain `serde` (`ReflectSeed`, `ValueToSerde`) sont **les
   adaptateurs `serde` des seules commandes** : écrits une fois dans `t3dd_reflect`, derrière son
   option `serde` (sans aucune dérivation), ils traduisent le visiteur de `serde_json` en
@@ -95,11 +95,11 @@ Ce que cela change, par rapport au premier brouillon (dérivation `serde` à cô
 | schémas | aucun changement : ils venaient déjà de la réflexion |
 | validation | elle n'est plus générée par une macro à part : elle a lieu pendant la lecture, une seule passe, avec le chemin exact du champ (`/spawn/count`) et la plage admise ; le test `validator_agrees_with_schema` (validateur JSON Schema indépendant, `jsonschema`, test seulement) reste et compare son verdict à celui du lecteur |
 | messages d'erreur | même enveloppe ; les erreurs de syntaxe JSON gardent la ligne et la colonne de `serde_json`, les erreurs de forme et de bornes donnent le chemin du champ |
-| un type d'argument | doit offrir une valeur de départ, `TypeDesc::default_value` (`ecs.md` §3.14), dans laquelle le lecteur écrit ; un type d'argument qui n'en a pas est **refusé à l'enregistrement de la commande**, avec le champ fautif, avant tout démarrage, et `#[command_args]` le vérifie déjà à la compilation |
+| un type d'argument | doit offrir une valeur de départ, `TypeDesc::default_value` (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.14), dans laquelle le lecteur écrit ; un type d'argument qui n'en a pas est **refusé à l'enregistrement de la commande**, avec le champ fautif, avant tout démarrage, et `#[command_args]` le vérifie déjà à la compilation |
 | latence | une lecture par la réflexion fait, par champ, un appel par rang et une conversion vérifiée au lieu du code en ligne d'une dérivation : plus lente, sur le thread du point d'entrée seulement, jamais dans la frame. Budget proposé : ≤ 20 µs pour 1 Kio d'arguments et ≤ 2 µs de plus que le témoin `serde` dérivé pour un argument de 5 champs `[à mesurer : banc annoncé bench/commandes-latence, partie « lecture »]` — c'est du code du moteur (la réflexion), donc un banc annoncé, pas préparatoire |
-| compilation | une dérivation de moins par type (`bench/macros-expansion` d'`ecs.md` le lit) |
+| compilation | une dérivation de moins par type (`bench/macros-expansion` d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` le lit) |
 
-C'est la forme tranchée au tour d'accord final (point 6) et accordée avec `ecs.md` §3.14 :
+C'est la forme tranchée au tour d'accord final (point 6) et accordée avec `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.14 :
 la valeur de départ (`TypeDesc::default_value`) et `field_mut` par rang sont donnés par la
 réflexion pour tout type d'argument.
 
@@ -273,7 +273,7 @@ gardées ; `backup.list {path?}` les liste, `backup.restore {path, copy?}` remet
 **Ce qui est promis après une coupure** — de courant, ou un arrêt du système ; un arrêt du
 seul processus laisse toujours l'ancienne ou la nouvelle version complète, le cache du
 système survivant. Ce que fait chaque appel de synchronisation sur chaque système est établi
-et sourcé dans `scene.md` (`67355ac`, §3.13 : `File::sync_all` fait `F_FULLFSYNC` sur une
+et sourcé dans `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` (`67355ac`, §3.13 : `File::sync_all` fait `F_FULLFSYNC` sur une
 plateforme Apple, page `fcntl(2)` ; `fsync` et l'entrée de dossier sous Linux, page `fsync(2)` ;
 `FlushFileBuffers` et `MoveFileExW` sans `MOVEFILE_WRITE_THROUGH` sous Windows) ; ce design
 ne fait que s'en servir :
@@ -320,7 +320,7 @@ renommé a besoin de son temporaire pour se terminer :
 **Lire n'écrit rien.** Un lecteur qui passe par le mécanisme (`persist::pending_write(path)`,
 une lecture du dossier `pending/`) apprend qu'une écriture coupée concerne son fichier, et
 quoi lire ; il le **signale** et ne réécrit rien. Ainsi l'ouverture d'un document reste une
-lecture (`scene.md` dit ce que la scène en montre).
+lecture (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` dit ce que la scène en montre).
 
 `persist::TEMPORARY_NAME_EXTRA_BYTES` (69 : `.<fichier>.b<jeton>-<numéro>.t3dd-writing`) et
 `persist::COPY_PATH_EXTRA_BYTES` (`copies/<racine>/<chemin>/<numéro>`) disent la place qu'une
@@ -342,7 +342,7 @@ chemins (`scene.path_too_long`) laisse cette place.
   tel qu'il est).
 - Le jugement s'écrit une fois : `resume_record` se coupe en un jugement qui lit seulement,
   employé par `pending_outcome` et `resume`, puis l'application, propre à `resume`. La scène en
-  tire `scene.save_interrupted` et `scene.save_torn` (`scene.md` §3.13).
+  tire `scene.save_interrupted` et `scene.save_torn` (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.13).
 - `MemoryStorage` gagne le levier `cut_at(CutPoint)` sous `test-support` : avant le premier
   renommage, après le premier, après le dernier, avant l'effacement de la fiche.
 - Essais : `persist_outcome_reads_without_writing`, `persist_outcome_is_what_resume_does`,
@@ -361,10 +361,10 @@ revenir. Deux processus qui écrivent le même fichier en même temps ne sont pa
 de l'autre (la dernière écriture gagne, l'autre version est dans la réserve).
 
 C'est **le seul mécanisme d'écriture de fichier et de copie de secours du moteur** (DEC-072) :
-`reglages.md` et `scene.md` passent par lui, avec ces réglages et ces commandes communs, et ne
+`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` et `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` passent par lui, avec ces réglages et ces commandes communs, et ne
 gardent que ce qui leur est propre (ce que déclenche la remise d'un fichier de réglages ; pour
 la scène, qui enregistre un document en tranches comme un seul lot de `replace_files` et n'a
-plus de fiche à elle (`scene.md` `cc0070f`), ce que l'ouverture montre d'une écriture coupée et
+plus de fiche à elle (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` `cc0070f`), ce que l'ouverture montre d'une écriture coupée et
 la remise d'une copie dans un document ouvert, `scene.reload {backup}`). L'outil `t3dd` lie `t3dd_command` : ses écritures
 (`utcp.export_manual`, `project.module.generate`, `session.export_script` avec `path`)
 suivent la même règle.
@@ -408,28 +408,28 @@ redémarrage, dans la borne de `persist.backups_kept`. L'aller-retour est vérif
 `no_way_back`, que l'essai à blanc et le résultat affichent (« ne peut pas être annulée ») et que
 `check_decl` exige ; l'accord d'une personne d'abord, qu'une IA ne donne jamais, pour ce qui fait
 perdre le travail d'une personne (`loses_work`) ; un retour donné quand il coûte peu (le
-rembobinage d'une partie de test garde ce qu'il abandonne et le rejoue, `002-boucle-d-image` A24). **Le recensement** des commandes sans retour par nature est le tableau ci-dessous ; chaque design écrit le retour des autres dans sa colonne « Destructrice ? ». `history.clear` garde ce qu'il
+rembobinage d'une partie de test garde ce qu'il abandonne et le rejoue, `002-boucle-d-image/001-frame-sommaire-et-validation.md` A24). **Le recensement** des commandes sans retour par nature est le tableau ci-dessous ; chaque design écrit le retour des autres dans sa colonne « Destructrice ? ». `history.clear` garde ce qu'il
 retire (§3.8.2, sujet `history.changed`), `journal.clear` ne fait que poser une marque de
-lecture (§9.2, `core.md`). Le chemin de confirmation est éprouvé par une commande `destroy`
+lecture (§9.2, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`). Le chemin de confirmation est éprouvé par une commande `destroy`
 qui n'existe que dans l'hôte de test (`destroy_from_mcp_needs_confirmation`, §12).
 
 **Commandes sans retour par nature, et leur retour quand il coûte peu.** « Marque » : `no_way_back`, « ne peut pas être annulée », dite avant et après. « Accord » : `loses_work`, l'accord d'une personne d'abord (§3.9.2). Le design qui possède la commande écrit sa ligne dans sa colonne « Destructrice ? ».
 
 | Commande | Design | Ce qui est perdu | Retour ou marque | Accord |
 |----------|--------|------------------|------------------|:------:|
-| `gpu.crash.simulate` | `gpu.md` | l'image en cours, ce qui ne vivait que sur la carte | marque `test`, absente d'une sortie « production » | non (outil d'essai) |
-| `frame.rollback.restore` | `frame.md` | ce que la piste a joué après `tick` | **retour donné** : la branche abandonnée est gardée, `frame.rollback.replay` la rejoue à l'identique, tant que le pas du rembobinage reste dans la fenêtre de retour (environ 30 pas, 250 ms de jeu au défaut de `command.play.max_lead_ms`) ; au-delà, ou si `frame.rollback.keep_abandoned` est faux, la marque ; pour revenir plus loin, `world.rollback.photo.create` avant d'essayer, puis `world.rollback.photo.restore` | non (partie de test) |
-| `frame.rollback.replay` | `frame.md` | la branche jouée depuis le rembobinage, gardée à son tour | retour : `frame.rollback.replay` de nouveau (les deux branches s'échangent) ; au-delà de la fenêtre, la marque | non |
-| `frame.pairing.destroy` | `frame.md` | le monde du miroir quand la paire a divergé ; rien si elle est restée égale | marque | non (outil d'essai) |
-| `frame.resim.run` | `frame.md` | l'état prédit, remplacé par l'état rejoué | marque | non |
-| `frame.resim.disable` | `frame.md` | la fenêtre de retour et son journal d'actions | marque ; `frame.resim.enable` ouvre une fenêtre neuve | non |
-| `frame.output.activity.reset` | `frame.md` | les prises tenues d'une place | marque ; le module reprend une prise s'il bouge encore | non (diagnostic) |
+| `gpu.crash.simulate` | `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` | l'image en cours, ce qui ne vivait que sur la carte | marque `test`, absente d'une sortie « production » | non (outil d'essai) |
+| `frame.rollback.restore` | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` | ce que la piste a joué après `tick` | **retour donné** : la branche abandonnée est gardée, `frame.rollback.replay` la rejoue à l'identique, tant que le pas du rembobinage reste dans la fenêtre de retour (environ 30 pas, 250 ms de jeu au défaut de `command.play.max_lead_ms`) ; au-delà, ou si `frame.rollback.keep_abandoned` est faux, la marque ; pour revenir plus loin, `world.rollback.photo.create` avant d'essayer, puis `world.rollback.photo.restore` | non (partie de test) |
+| `frame.rollback.replay` | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` | la branche jouée depuis le rembobinage, gardée à son tour | retour : `frame.rollback.replay` de nouveau (les deux branches s'échangent) ; au-delà de la fenêtre, la marque | non |
+| `frame.pairing.destroy` | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` | le monde du miroir quand la paire a divergé ; rien si elle est restée égale | marque | non (outil d'essai) |
+| `frame.resim.run` | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` | l'état prédit, remplacé par l'état rejoué | marque | non |
+| `frame.resim.disable` | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` | la fenêtre de retour et son journal d'actions | marque ; `frame.resim.enable` ouvre une fenêtre neuve | non |
+| `frame.output.activity.reset` | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` | les prises tenues d'une place | marque ; le module reprend une prise s'il bouge encore | non (diagnostic) |
 | `play.player.remove` | §9.1 | le joueur, ses liaisons | marque | non (partie en cours) |
-| `world.rollback.photo.restore`, `world.rollback.photo.remove` | `ecs.md` | le monde après la photo ; la photo gardée | marque | non |
-| `entity.destroy`, `component.add`, `component.remove` en forme par filtre, `entity.move {mode: move}` | `ecs.md` | des entités et des composants du monde vivant d'une piste | marque ; ce qu'une personne a fait vit dans le document de scène, qui a ses pas (`scene.*`) | non (monde vivant) |
-| `xr.session.destroy` | `presentation.md` | la session du casque | marque ; `xr.session.create` en ouvre une neuve | non |
-| `engine.stop` (forme ordinaire) | `core.md` | le monde de chaque piste en jeu ; les changements non enregistrés sont gardés en copie d'abord | marque | non (partie en cours) |
-| `engine.stop {discard_unsaved: true}` | `core.md` | les changements non enregistrés | marque | **oui** |
+| `world.rollback.photo.restore`, `world.rollback.photo.remove` | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` | le monde après la photo ; la photo gardée | marque | non |
+| `entity.destroy`, `component.add`, `component.remove` en forme par filtre, `entity.move {mode: move}` | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` | des entités et des composants du monde vivant d'une piste | marque ; ce qu'une personne a fait vit dans le document de scène, qui a ses pas (`scene.*`) | non (monde vivant) |
+| `xr.session.destroy` | `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` | la session du casque | marque ; `xr.session.create` en ouvre une neuve | non |
+| `engine.stop` (forme ordinaire) | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` | le monde de chaque piste en jeu ; les changements non enregistrés sont gardés en copie d'abord | marque | non (partie en cours) |
+| `engine.stop {discard_unsaved: true}` | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` | les changements non enregistrés | marque | **oui** |
 | `archive.destroy` (`t3dd_mcp`, `t3dd_utcp`), `probe.text.remove` (`t3dd_link`) | hôtes d'essai des transports | rien | marque (« test host ») | non |
 | vider la corbeille (P4), effacer sur un service hors de la machine | à concevoir | le travail d'une personne | marque | **oui** |
 
@@ -461,7 +461,7 @@ qui n'existe que dans l'hôte de test (`destroy_from_mcp_needs_confirmation`, §
 
 **Promis, pas encore dans le code : les copies et les fiches rangées par dossier réel.** Aujourd'hui les copies d'un fichier vont sous `backup:copies/<racine>/<chemin relatif>/`, commun à tous les projets de la réserve : deux projets ouverts tour à tour mêlent leurs copies, `persist.backups_kept` les compte ensemble, `backup.restore` peut remettre la version d'un autre projet, et une fiche de `pending/` coupée dans un projet est reprise dans l'autre. La règle promise :
 - **Un fichier est le couple (dossier réel de sa racine, chemin relatif).** Ses copies vont sous `backup:places/<racine>/<marque>/<chemin relatif>/`. `persist.backups_kept` les compte par fichier ainsi compris ; défaut et bornes ne changent pas. La racine `user` a une marque pour tous les projets d'une personne : ses copies restent communes. Le nom d'une copie dans son dossier ne change pas.
-- **`FolderMark(pub u64)`**, seize chiffres hexadécimaux minuscules (`MARK_DIGITS = 16`, `Fixed (format)`) : la tête (huit octets, petit-boutiste) du `ContentHash` des octets du chemin canonique du dossier (`std::fs::canonicalize`, octets lus par `OsStr::as_encoded_bytes`). `FolderMark::of_folder(dossier) -> Result<FolderMark, io::Error>` (natif) : un dossier qui n'existe pas encore prend le plus long préfixe existant, rendu canonique, plus le reste. `FolderMark::of_text(texte)` sert un stockage sans dossiers. Sous Windows, que `GetFinalPathNameByHandleW` rende la casse du disque reste `[à vérifier]` (l'essai le dira sur la première machine Windows). `HostFacts::project_fingerprint` doit valoir cette marque (demande à `core.md`).
+- **`FolderMark(pub u64)`**, seize chiffres hexadécimaux minuscules (`MARK_DIGITS = 16`, `Fixed (format)`) : la tête (huit octets, petit-boutiste) du `ContentHash` des octets du chemin canonique du dossier (`std::fs::canonicalize`, octets lus par `OsStr::as_encoded_bytes`). `FolderMark::of_folder(dossier) -> Result<FolderMark, io::Error>` (natif) : un dossier qui n'existe pas encore prend le plus long préfixe existant, rendu canonique, plus le reste. `FolderMark::of_text(texte)` sert un stockage sans dossiers. Sous Windows, que `GetFinalPathNameByHandleW` rende la casse du disque reste `[à vérifier]` (l'essai le dira sur la première machine Windows). `HostFacts::project_fingerprint` doit valoir cette marque (demande à `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
 - **Le stockage donne la place de chaque racine.** `StorageBackend::root_place(&self, root) -> Result<&RootPlace, StorageError>` (sans corps par défaut), `RootPlace { mark, folder, exact }`. `NativeFiles::new(roots)` la calcule une fois, à sa construction. Une racine dont la marque n'a pas pu se calculer rend l'erreur gardée (`command.io_failed`) : toute écriture qui garderait une copie d'un de ses fichiers est refusée avant son premier temps. `MemoryStorage` donne `of_text("memory/<racine>")` ; `MemoryStorage::with_places` règle les places d'un essai (même barrière que ses autres leviers).
 - **La fiche de place** `backup:places/<racine>/<marque>.place` est écrite une fois par processus et par place, à la première copie gardée (temps 2, avant la fiche de reprise) : `t3dd.kept-place.v1`, puis `root\t<racine>`, `exact\t<true|false>`, `folder\t<dossier échappé>`. Échappement (`Fixed (format)`) : chaque octet de contrôle (`0x00` à `0x1F`, `0x7F`) et `%` s'écrit `%XX` (majuscules) ; une fiche illisible donne le dossier `?`. `StorageBackend::place_notes() -> Option<&PlaceNotes>` retient les marques connues. `StorageOp::FolderFound(&str)` (réponse `Flag`) demande si un dossier existe ; sans réponse (dossier non `exact`, stockage du web) : `found: None`. Elle ne sert qu'à `backup.place.list` et à la reprise d'une fiche d'ailleurs.
 - **Les fiches de reprise `t3dd.persist-record.v2`** portent, après `batch` et `synced`, une ligne `place\t<racine>\t<marque>\t<exact>\t<dossier>` par place touchée, et chaque ligne `file` commence par la marque de son fichier. Une fiche `v1` (sans marque) est lue. Une ligne se résout ici quand sa marque est celle du stockage pour sa racine ; une fiche se résout ici quand toutes ses lignes s'y résolvent. `PendingNames` retient les clés (marque, chemin) de chaque fiche : une écriture ne relit que la fiche qui nomme son fichier.
@@ -471,4 +471,4 @@ qui n'existe que dans l'hôte de test (`destroy_from_mcp_needs_confirmation`, §
 - **Fonctions publiques** (§4) : `list_kept_copies(&mut StorageCalls, &BackupArgs) -> Result<BackupList, CommandError>`, `restore_kept_copy(&mut PersistCtx, &BackupArgs) -> Result<BackupList, CommandError>`, `plan_persist`, `StorageError::into_command`, `copies_at(storage, path, KeptPlaceName)` avec `KeptPlaceName { Here, Mark(FolderMark), Legacy }` ; l'outillage (`dev.setting.backup.list` et `.restore`) les appelle. Pour la façade et `t3dd_settings` : `write_place_file`, `read_place_file`, `PlaceFile`, `folder_found`, `PLACE_FILE_SUFFIX`, `NativeFiles::with_places` (reprend des places données, un échec tel quel), `RootPlace::born` (création du dossier de la racine `project`), `StorageOp::LastWritten` et `StorageCalls::last_written`, `MemoryPlace`.
 - **La réserve de l'outillage** (`t3dd/tooling-backup`) reste à part ; son stockage suit la même règle (`places/project/<marque du dépôt>`).
 - **Dette** : retirer une place entière sera `backup.place.remove {root, place}` (`destroy`, `no_way_back(…, loses_work)`, accord d'une personne), après `commandes-destruction-annulable` ; elle refusera la place d'ici et une place qu'une fiche cite. Lot `commandes-retrait-de-place`.
-- **Demandes** : `core.md` (`fingerprint(project)` devient `FolderMark::of_folder(project)`) et `reglages.md` (le fichier du joueur d'un hôte de développement se range sous la marque du projet). Lots : `commandes-copies-par-projet` (tout ce qui précède) puis `commandes-places-du-demarrage` (`with_places`, `born`, `LastWritten`, `MemoryPlace`).
+- **Demandes** : `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (`fingerprint(project)` devient `FolderMark::of_folder(project)`) et `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` (le fichier du joueur d'un hôte de développement se range sous la marque du projet). Lots : `commandes-copies-par-projet` (tout ce qui précède) puis `commandes-places-du-demarrage` (`with_places`, `born`, `LastWritten`, `MemoryPlace`).

@@ -15,7 +15,7 @@ Index : [001-editeur-reglages-sommaire-et-validation.md](001-editeur-reglages-so
 | **Où elle écrit** | dans la **séance** de la copie privée, sinon dans sa source « utilisateur » si la séance est refusée (essai à blanc à l'ouverture, `writable`) ; **rien n'est enregistré** : tout est perdu à la fermeture | `engine_settings.rs` l. 208 à 259 |
 | **Ce qu'elle ne peut pas changer** | un réglage qui n'admet ni la séance ni l'utilisateur (projet seul, ou compilation) est grisé, avec la bulle « Seuls les fichiers du projet fixent ce réglage » — **fausse pour un réglage de compilation**, qu'aucun fichier ne fixe | `config.rs` l. 851 à 855, l. 552 ; `labels.rs` l. 2139 |
 | **Les commandes** | `preview.setting.set {name, value}` (la valeur en mots, un choix par son rang) et `preview.setting.clear {name}` ; `preview.settings.open`, `.close` ; aucune commande `setting.*` du moteur n'est dans le registre de l'éditeur | `command.rs` l. 1245 à 1380 |
-| **Appliquer** | la fenêtre attend **Appliquer** ou **OK** (Annuler oublie) : `mires.md` A1.2 F le change en « aussitôt » au lot `calibreur` temps 0 | `config.rs` l. 1 à 6, l. 1539 à 1560 |
+| **Appliquer** | la fenêtre attend **Appliquer** ou **OK** (Annuler oublie) : `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md` A1.2 F le change en « aussitôt » au lot `calibreur` temps 0 | `config.rs` l. 1 à 6, l. 1539 à 1560 |
 | **Le bouton de fin de ligne** | rend le défaut (`preview.setting.clear`) | `config.rs` |
 | **« Projet / Cette scène »** | deux boutons en tête des pages « Qualité » et « Monde » ; le choix est une **valeur d'exemple** (`settings.scope`) : il **n'oriente aucune écriture**, alors que sa bulle promet « Écrit dans les paramètres du projet » | `config.rs` l. 40, 887 à 890, 1608 à 1616 ; `labels.rs` l. 2136 |
 | **Les pages** | quinze pages écrites à la main (`PAGES`), chacune avec la liste des **premiers mots** des réglages qu'elle range ; un domaine que nulle page ne nomme va à la page « Débogage » ; une section par domaine | `config.rs` l. 63 à 84, 781 à 881 |
@@ -60,13 +60,13 @@ l'export et la comparaison ; la version d'avant de chaque fichier écrit (`backu
   attente écrits dans `engine.stop.user_files_budget_ms`). `EngineSettings` (la copie privée) disparaît.
   **Ce fil est créé par l'éditeur**, avant que l'ordonnanceur de l'hôte n'existe (`serve_without_track`
   fait tourner la boucle de service sur le fil qui l'appelle, `host/serve.rs` l. 53 à 101) : c'est un fil
-  dédié **listé** ici, le seul que ce design ajoute (règle 07, « Concurrence ») ; `editeur.md` le liste à
-  son §5 et l'excepte du critère de son pas 8 (demande accordée, §13.5) ; **demande H à `core.md`** : une
+  dédié **listé** ici, le seul que ce design ajoute (règle 07, « Concurrence ») ; `docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md` le liste à
+  son §5 et l'excepte du critère de son pas 8 (demande accordée, §13.5) ; **demande H à `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`** : une
   forme de la façade qui ouvre la boucle de service sur un fil dédié de son propre ordonnanceur et rend la
   main à l'appelant ; elle tenue, l'éditeur ne crée plus ce fil.
 - **Les ensembles que l'hôte porte** : tout ensemble que déclare une crate ou un module que l'éditeur lie,
   inscrit comme le moteur l'inscrit à son démarrage, jamais une liste choisie crate par crate (la règle de
-  `mires.md` A1.4, qui passe à ce lot par la demande D) : `gpu.*`, `input.*`, `link.*`, `mcp.*`,
+  `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md` A1.4, qui passe à ce lot par la demande D) : `gpu.*`, `input.*`, `link.*`, `mcp.*`,
   `keeper.*` y entrent avec leurs crates ; essai `the_settings_window_shows_every_set_its_modules_declare`
   (L1).
 - **La fenêtre n'emploie que des commandes.** Elle appelle `Registry::call` avec une source d'appels à
@@ -90,13 +90,13 @@ l'export et la comparaison ; la version d'avant de chaque fichier écrit (`backu
 - **Elle ne lit pas la mémoire du registre.** Pas de référence partagée, donc pas de verrou : ce qu'un
   agent voit par MCP est exactement ce que voit la fenêtre (même commande, même réponse).
 - **Ce que l'éditeur passe à l'hôte** : ses propres ensembles (`editor.*`, `controls.look.*`, déclarés aux
-  lots E1 et E2 d'`editeur.md`) par `HostLaunch::sets`, qui existe pour cela (« les ensembles des crates que la
+  lots E1 et E2 d'`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md`) par `HostLaunch::sets`, qui existe pour cela (« les ensembles des crates que la
   façade ne lie pas »). Les modules arrivent par l'hôte des modules (`t3dd_module`,
   `ModuleDeclarations::settings`) quand l'hôte de l'éditeur les porte (§3.6).
 - **Un seul hôte par processus** (la façade le garde) : l'éditeur en porte un ; chaque mire du calibreur
-  tourne dans son propre programme, avec son propre hôte (`mires.md` A1.2 D).
-- **Un seul registre de commandes, celui de l'hôte** (demande C, accordée par `editeur.md` et portée à
-  `core.md`). Les commandes `editor.*` y entrent au pas 3 d'`editeur.md` (`editeur-lien`), qui ouvre le
+  tourne dans son propre programme, avec son propre hôte (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md` A1.2 D).
+- **Un seul registre de commandes, celui de l'hôte** (demande C, accordée par `docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md` et portée à
+  `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`). Les commandes `editor.*` y entrent au pas 3 d'`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md` (`editeur-lien`), qui ouvre le
   lien de l'hôte : `editor.*` et `setting.*` sont atteints par **le même** lien, au terminal, par MCP et
   par UTCP (parité, C-8, T-PIL-3). Entre L1 et le pas 3, l'éditeur garde son registre pour `editor.*` et
   la fenêtre appelle celui de l'hôte pour `setting.*` : deux registres dans le processus, aucun ouvert au
@@ -104,7 +104,7 @@ l'export et la comparaison ; la version d'avant de chaque fichier écrit (`backu
 
 ### 3.3 La valeur changée : aussitôt, puis gardée une fois
 
-Le pied de la fenêtre et « aussitôt » viennent de `mires.md` A1.2 F (Annuler rejoue pour chaque ligne
+Le pied de la fenêtre et « aussitôt » viennent de `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md` A1.2 F (Annuler rejoue pour chaque ligne
 changée depuis l'ouverture la valeur d'avant, dans la même source ; OK garde et ferme). Ce design dit
 comment une valeur va de la ligne au fichier sans rien coûter aux images :
 
@@ -212,7 +212,7 @@ registre (`scope = global`, `x-t3dd-scope`, « un réglage global ne peut pas ve
 **Ce que Global ne doit jamais faire** : changer en silence ce que fait le projet. Une valeur globale d'un
 réglage du moteur vaut sur ce poste seulement : un coéquipier qui ouvre le projet ne l'a pas, et le jeu
 livré non plus. D'où : la marque « Global » sur la ligne (§3.5) ; le filtre `@source:all_projects` (L5) ;
-« Mettre dans le projet » d'un clic ; et une demande à `application-native.md` (P7, demande F, §13.5) : la
+« Mettre dans le projet » d'un clic ; et une demande à `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/025-jeu-livre-sommaire-et-validation.md` (P7, demande F, §13.5) : la
 préparation d'un jeu livré liste les réglages dont la valeur, dans l'éditeur de cette personne, vient de
 Global, puisque le jeu ne les aura pas. Pour les préférences de l'éditeur, Global est exactement ce qu'on
 veut : un thème, une langue, des raccourcis qui vous suivent dans tous vos projets.
@@ -249,7 +249,7 @@ de `Words`, `Glyph` et `Tagged`). Ils se **demandent à l'agent des composants**
 | **ramené par une limite** : la valeur demandée (la dernière que la fenêtre a écrite, oubliée dès qu'un autre écrivain donne la valeur ou qu'elle est retirée), la valeur prise, la limite et son origine (fichier de plateforme ou fait de la machine : l'origine attend la demande L, §13.5) | avertissement `setting.clamped`, `setting.source.list` | à l'écriture, au survol |
 | **module éteint** : un bandeau en tête de sa page « Module éteint : vos valeurs prendront effet quand il sera allumé » et un bouton « Allumer » (`module.enable`) ; d'ici les pages par module (L4), la note et le bouton sont sur chaque ligne du module (décision intégrée 5) | `module_state` de `setting.list` ; avertissement `setting.module_off` | à l'ouverture, aux sujets `module.started`, `module.stopped` |
 | **compilation** : contrôle inactif, raison de la déclaration | `x-t3dd-takes-effect` du schéma | à l'ouverture |
-| **la note** (`presentation.md` amendement [`017-les-textes-que-le-systeme-dessine-pour-nous-parlent`](../../P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/amendements/017-les-textes-que-le-systeme-dessine-pour-nous-parlent.md), 17.14) : une phrase d'état sous la phrase de la ligne, sur toute sa largeur, et au plus un bouton qui joue une commande ou une courte suite de commandes, sous le bouton de fin de ligne, qui garde sa place ; le composant est la ligne qui agit (`ActionLine`, décision intégrée 3, point 5). Sans note, la ligne est celle d'aujourd'hui. **Le mécanisme, commun à tout réglage** (17.14 (2)) : la déclaration d'un réglage nomme sa commande d'état et le sujet qui la fait relire (`x-t3dd-note` du schéma, demande I) ; la commande rend la phrase, ou rien, et le bouton : ses mots et ses appels, avec leurs arguments. Pour la langue : `language.status` et `language.changed`, sous leurs noms du moment. Aucun cas écrit pour un réglage dans la fenêtre | `x-t3dd-note` du schéma ; la commande d'état qu'il nomme | à l'ouverture, puis à chaque événement du sujet nommé |
+| **la note** (`presentation.md` amendement [`017-les-textes-que-le-systeme-dessine-pour-nous-parlent`](../../P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md), 17.14) : une phrase d'état sous la phrase de la ligne, sur toute sa largeur, et au plus un bouton qui joue une commande ou une courte suite de commandes, sous le bouton de fin de ligne, qui garde sa place ; le composant est la ligne qui agit (`ActionLine`, décision intégrée 3, point 5). Sans note, la ligne est celle d'aujourd'hui. **Le mécanisme, commun à tout réglage** (17.14 (2)) : la déclaration d'un réglage nomme sa commande d'état et le sujet qui la fait relire (`x-t3dd-note` du schéma, demande I) ; la commande rend la phrase, ou rien, et le bouton : ses mots et ses appels, avec leurs arguments. Pour la langue : `language.status` et `language.changed`, sous leurs noms du moment. Aucun cas écrit pour un réglage dans la fenêtre | `x-t3dd-note` du schéma ; la commande d'état qu'il nomme | à l'ouverture, puis à chaque événement du sujet nommé |
 | **valeur propre à un monde, une sortie, une personne** (une entrée `nom@piste`, `nom@output:…`, `nom@user:…`) | les lignes par adresse de `setting.get` | à l'ouverture ; la fenêtre règle la valeur commune, l'adresse se règle par commande (§9) ; les lignes par adresse dans la fenêtre sont livrées avec la scène, lot L7 (décision intégrée 5) |
 
 Les mots de la marque et des bulles sont dans la table des mots de l'éditeur (`labels.rs`), en ses
@@ -322,8 +322,8 @@ cartes, budget de mémoire). Chacun aura sa page sans une ligne de code dans `t3
 | **Exemples** | la distance de bascule des niveaux de détail pour tout le projet ; le nombre de sondes mises à jour par image ; la résolution des cartes de reflets | les distances de niveaux de détail **d'un maillage** ; **une sonde posée** dans la scène, sa place, son rayon, son influence |
 | **Déclaré par** | `#[derive(Settings)]`, un ensemble du module | un composant ou un asset, `#[derive(Reflect)]`, avec les mêmes indices d'affichage (`editor(title, unit, range, display…)`) |
 | **Gardé dans** | le registre ; défaut, Global, projet, plateforme, scène, joueur, séance | le document de la scène, ou celui de l'asset |
-| **Réglé dans** | la fenêtre Réglages | le **panneau Détails**, tiré de la réflexion (`editeur.md` pas 11, T-EDI-5) |
-| **Écrit par** | `setting.*` (et `scene.setting.*` pour la table d'une scène) | `scene.component.set` (classe `edit`, `scene.md` §9) ; les commandes de l'asset (P4) |
+| **Réglé dans** | la fenêtre Réglages | le **panneau Détails**, tiré de la réflexion (`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md` pas 11, T-EDI-5) |
+| **Écrit par** | `setting.*` (et `scene.setting.*` pour la table d'une scène) | `scene.component.set` (classe `edit`, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §9) ; les commandes de l'asset (P4) |
 | **Annuler** | Annuler de la fenêtre ; la version d'avant du fichier (L6) ; la table d'une scène, elle, s'annule (`scene.setting.set` est un pas) | toujours : un pas par geste, gestes fusionnés (T-EDI-4) |
 | **Interface écrite par le module** | aucune (§3.6) | aucune : l'inspecteur lit la réflexion |
 

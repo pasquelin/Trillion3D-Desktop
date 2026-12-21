@@ -10,7 +10,7 @@ Source : `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/01
 
 - **Ordre** : 1
 - **Lot** : `graphe-L1`
-- **Design** : `render-graph.md` (VALIDÉ)
+- **Design** : `docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/001-render-graph-sommaire-et-validation.md` (VALIDÉ)
 - **Ce qu'il apporte à l'image** : les passes déclarées, la liste des pipelines de chaque forme
 - **Attend** : lancé ; **fusion permise** (DEC-318)
 - **Sans le mainteneur ?** : oui

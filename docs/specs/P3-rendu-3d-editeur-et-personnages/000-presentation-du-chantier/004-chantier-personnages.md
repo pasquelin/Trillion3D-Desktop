@@ -17,10 +17,10 @@ Ces études sont **verrouillées** : leurs techniques retenues sont dans `docs/r
 
 | Étude | Ce qu'elle impose à ce chantier |
 |-------|--------------------------------|
-| `etude-matieres-eclairage.md` | peau, cheveux et fourrure, yeux, tissu : un chemin borné et un repli par palier ; OpenPBR comme contrat d'import ; l'enveloppe de 8,33 ms est une cible de design à valider par bancs (T-RND-21 à T-RND-25, T-RND-28) |
-| `etude-brevets-rendu.md` | la peau suit une méthode à nous, hors des brevets Disney US 9,659,404 (jusqu'en 2035) et NVIDIA US 8,064,726 (jusqu'en 2030) ; module éteint par défaut jusqu'à l'avis d'un conseil ; brevets des cheveux, du sheen et des LTC « non tranchés », à lire avant d'écrire (T-NON-3, DEC-166) |
-| `etude-ombres.md` | cheveux : visibilité cuite, volume de densité et proxy ; opacité profonde en cinématique seulement ; chaque matériau déclare son ombre (T-RND-38) |
-| `etude-animation.md` | interface de l'animation de l'œil et du visage arrêtée avec P6b ; déformation par os correctifs (T-ANI-8, T-ANI-10) |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/005-etudes-etude-matieres-eclairage.md` | peau, cheveux et fourrure, yeux, tissu : un chemin borné et un repli par palier ; OpenPBR comme contrat d'import ; l'enveloppe de 8,33 ms est une cible de design à valider par bancs (T-RND-21 à T-RND-25, T-RND-28) |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/002-etudes-etude-brevets-rendu.md` | la peau suit une méthode à nous, hors des brevets Disney US 9,659,404 (jusqu'en 2035) et NVIDIA US 8,064,726 (jusqu'en 2030) ; module éteint par défaut jusqu'à l'avis d'un conseil ; brevets des cheveux, du sheen et des LTC « non tranchés », à lire avant d'écrire (T-NON-3, DEC-166) |
+| `docs/specs/P10-rendu-avance/025-ombres-detaillees/002-etudes-etude-ombres.md` | cheveux : visibilité cuite, volume de densité et proxy ; opacité profonde en cinématique seulement ; chaque matériau déclare son ombre (T-RND-38) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/019-animation/002-etudes-etude-animation.md` | interface de l'animation de l'œil et du visage arrêtée avec P6b ; déformation par os correctifs (T-ANI-8, T-ANI-10) |
 
 ## Pourquoi ce chantier
 

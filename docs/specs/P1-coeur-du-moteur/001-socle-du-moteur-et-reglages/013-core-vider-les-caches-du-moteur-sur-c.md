@@ -38,7 +38,7 @@ threads, ni message aux abonnés).
     numéro de demande (`trim_requested_epoch`, une valeur atomique) ; chaque worker le lit
     une fois par étape, à sa remise à zéro, et ramène alors son arène à son plus haut niveau
     récent (`WorkerArena::end_stage`) ;
-  - les **`FrameBuffer`** des emplacements de frame appartiennent à `frame.md`, qui les
+  - les **`FrameBuffer`** des emplacements de frame appartiennent à `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, qui les
     traite à son étape `trim`.
   Ce qui est ainsi libéré retourne à l'allocateur global. **Qu'il le rende au système n'est
   pas acquis** : mesuré (`prep-memoire` A5, §12), mimalloc 3 n'a rendu **rien** d'un Gio
@@ -50,7 +50,7 @@ threads, ni message aux abonnés).
   question 11 du §13. Les
   `trim` des modules passent dans le nœud exclusif de S5, module après module (§3.7) ; ce
   qu'un module garde **dans le monde** est vidé côté monde : les magasins dans les nœuds parallèles
-  de S5, un par magasin (`trim_nodes(world)`, `ecs.md`), le reste par `World::trim` au début du
+  de S5, un par magasin (`trim_nodes(world)`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`), le reste par `World::trim` au début du
   nœud exclusif de S5.
 - **Qui le déclenche.** La commande `memory.trim` (portée : arènes, pools, tampons,
   tout) ; la pression du système quand elle atteint le niveau réglé ; jamais une opération
@@ -99,7 +99,7 @@ threads, ni message aux abonnés).
   seconde**. La source d'événements du système ferait 0 : c'est une crate-frontière que ce
   design ne demande pas (on peut faire autrement, DEC-083). Le mainteneur a retenu la
   lecture, sans aucun `unsafe` (DEC-108, question 8 du §13). **Remplacé sous les systèmes
-  d'Apple par le amendement [`045-la-pression-des-systemes-d-apple-sans-allocation-le-signal`](amendements/045-la-pression-des-systemes-d-apple-sans-allocation-le-signal.md) (DEC-311)** : la source d'événements du système, par la
+  d'Apple par le amendement [`045-la-pression-des-systemes-d-apple-sans-allocation-le-signal`](001-core-sommaire-et-validation.md) (DEC-311)** : la source d'événements du système, par la
   crate-frontière `t3dd_apple_pressure_signal` (un seul `unsafe`, justifié) ; 0 allocation et
   aucun appel au système par lecture au niveau Normal, une relecture de la clé par passage lent
   sous pression ; Linux, Android et Windows gardent la lecture ci-dessus.
@@ -119,7 +119,7 @@ threads, ni message aux abonnés).
   - la **mémoire résidente** du processus (`memory-stats`, qui lit `resident_size`) ;
   - le **rapport de l'allocateur global** (`MiMalloc::stats_json`, option `extended`,
     version 3, sur les cibles où l'option se prend, ailleurs dit non disponible par son code,
-    amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md) point 285 (accordé par le point 285) : interface sûre, qui alloue, donc seulement dans une commande). **Relevé**
+    amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](001-core-sommaire-et-validation.md) point 285 (accordé par le point 285) : interface sûre, qui alloue, donc seulement dans une commande). **Relevé**
     (`prep-memoire` A5, build sans statistiques détaillées de mimalloc) : il remplit la
     mémoire réservée et engagée, les purges (appels et octets), les appels au système, les
     pages et les arènes, les threads et les tas, et un bloc `process` (résident, engagé, temps
@@ -135,7 +135,7 @@ threads, ni message aux abonnés).
     réponse le dit avec sa raison. La lire demande `task_info` du noyau (un appel C, donc une
     crate-frontière) ou `libproc`, écartée pour son coût de build (§10). Elle diffère du
     résident quand la mémoire est rendue en « réutilisable » (CL-3). Ce qui lèverait la
-    limite : la crate-frontière des appels au système de macOS, si `ordonnanceur.md` en
+    limite : la crate-frontière des appels au système de macOS, si `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` en
     demande une (la lecture s'y ajouterait par amendement), ou une bibliothèque sûre sans
     `bindgen`. **Ce que l'écart pèse, mesuré** (`prep-memoire` A5) : tout ce qui est rendu.
     Une mémoire rendue en « réutilisable » quitte l'empreinte et reste résidente : snmalloc a
@@ -201,7 +201,7 @@ l'attribution par bloc suffit (§11).
 | Chemin | Allocations du tas global par frame, régime établi | Opérations sur les compteurs par frame |
 |--------|:---:|:---:|
 | systèmes chauds, données de tâche, écriture du journal, pools dans leur capacité | 0 | 0 |
-| service : pression et mémoire permise | aucune dans le graphe de frame ; la lecture par `sysctl` (et, sous Linux et Windows, par `sysinfo` ou `std::fs`) alloue, une fois par intervalle, sur le thread de service. **Mesuré sur macOS** (`prep-memoire` Q-D2, §12) : 4 allocations et 1 réallocation par lecture, 29 à 37 octets selon le compteur, pour 1,66 µs. **Remplacé sous les systèmes d'Apple par le amendement [`045-la-pression-des-systemes-d-apple-sans-allocation-le-signal`](amendements/045-la-pression-des-systemes-d-apple-sans-allocation-le-signal.md) (DEC-311)** : 0 allocation et aucun appel au système par lecture au niveau Normal ; sous pression, une relecture de la clé par passage lent (2 allocations) ; la fonction de rappel du système n'alloue rien | 0 |
+| service : pression et mémoire permise | aucune dans le graphe de frame ; la lecture par `sysctl` (et, sous Linux et Windows, par `sysinfo` ou `std::fs`) alloue, une fois par intervalle, sur le thread de service. **Mesuré sur macOS** (`prep-memoire` Q-D2, §12) : 4 allocations et 1 réallocation par lecture, 29 à 37 octets selon le compteur, pour 1,66 µs. **Remplacé sous les systèmes d'Apple par le amendement [`045-la-pression-des-systemes-d-apple-sans-allocation-le-signal`](001-core-sommaire-et-validation.md) (DEC-311)** : 0 allocation et aucun appel au système par lecture au niveau Normal ; sous pression, une relecture de la clé par passage lent (2 allocations) ; la fonction de rappel du système n'alloue rien | 0 |
 | service : vidage du journal | 0 (historique borné, alloué au démarrage) | 0 |
 | commande `memory.trim` | hors frame, au point de service | quelques-unes par bloc rendu |
 
@@ -239,7 +239,7 @@ deux versions (recommandation de la fiche, retenue).
 **Les gros blocs d'octets rendus au système, sans `unsafe` (T-CPU-9, MUST).** Mesuré, mimalloc 3
 ne rend rien tant qu'aucune page ne se libère (§6.4, question 11). Pour les gros tampons faits de
 **types simples** (des octets ou des types `bytemuck::Pod` : les voies de publication de
-`frame.md`, l'historique du journal, les tampons de copie), un `DirectBuffer<T>` prend sa mémoire
+`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, l'historique du journal, les tampons de copie), un `DirectBuffer<T>` prend sa mémoire
 directement au système, par une mémoire anonyme de `memmap2` (`MmapMut::map_anon`, fonction sûre,
 lue sur docs.rs, version 0.9.12, le 2026-11-18), et la vue typée par `bytemuck` (sûre parce que `T`
 est `Pod`). Il la **rend au système à sa destruction** ou à l'étape `trim` de son propriétaire : un

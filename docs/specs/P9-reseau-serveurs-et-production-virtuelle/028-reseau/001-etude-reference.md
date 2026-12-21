@@ -7,7 +7,7 @@
 | **Version de l'app de référence lue** | 5.8 |
 | **Date** | 2026-11-17 ; complétée le 2026-12-05 (flux 7 à 10) ; relue le 2026-12-18 (DEC-323 : points ouverts levés par lecture, flux 11 ajouté) |
 | **Modules de l'app de référence parcourus** | Engine (pilote réseau, connexions, canaux, réplication de propriétés et d'appels distants, composant de mouvement de personnage, mode de jeu et joueurs inactifs, voyage fluide, voix, rejeu serveur), Net/Core, Net/Common, Net/Iris, le modèle objet de l'app de référence (types réseau), PacketHandlers (chiffrement AES-GCM), Sockets (survol), OnlineSubsystemUtils (transport IP, balises), Replication Graph, Network Prediction, Mover, Iris (greffon) |
-| **Design associé** | `docs/design/reseau.md` |
+| **Design associé** | `docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/010-reseau-sommaire-et-validation.md` |
 
 ## 1. Périmètre
 

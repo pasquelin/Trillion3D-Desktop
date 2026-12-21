@@ -3,7 +3,7 @@ Index : [réseau](010-reseau-sommaire-et-validation.md)
 
 ### 3.10 Ce qui est répliqué, décrit une fois (EX-2, EX-7, EX-21, EX-24, Q-1)
 
-**La source unique** est la réflexion statique de P1 (`ecs.md` §3.13, §3.14) : `replicated` sur la
+**La source unique** est la réflexion statique de P1 (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.13, §3.14) : `replicated` sur la
 déclaration du composant, `#[reflect(replicate = false)]` pour un champ exclu, `#[reflect(quantize =
 "<nom de réglage>")]` pour la précision. Ce design n'ajoute aucune seconde déclaration ; à
 l'inscription d'un module, `t3dd_replication` lit les descripteurs et bâtit la **disposition du fil**
@@ -55,7 +55,7 @@ effet ne voyage que comme événement de présentation à clé (T-EFX-27, §3.15
 
 ### 3.11 Ce qui a changé, par destinataire (EX-3, EX-24, EX-25, Q-2, Q-16, Q-17)
 
-**La règle**, posée par P1 (`ecs.md` §3.6, §3.13) et tenue ici sans rien y ajouter : chaque ligne d'un
+**La règle**, posée par P1 (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.6, §3.13) et tenue ici sans rien y ajouter : chaque ligne d'un
 type suivi porte une **version** (le numéro du nœud qui l'a écrite en la changeant) ; chaque
 destinataire garde, par entité, la **version de l'envoi qu'il a acquitté**. Une entité a des
 changements pour lui si une de ses lignes a une version plus grande. Le masque de champs se calcule à

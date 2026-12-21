@@ -199,7 +199,7 @@ le soleil, 0,1° pour la lune (à vérifier par le lot L8 sur des éphémérides
 **La date pour les autres.** `sky.time.get` rend aussi le jour de l'année ; la constante d'image
 `celestial_day_of_year` le porte en Slang (`030` R-TV-4 (3) : saisons de la végétation).
 
-**Déterminisme.** L'heure du monde vient du temps simulé (`frame.md`) : deux machines au même pas ont le
+**Déterminisme.** L'heure du monde vient du temps simulé (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`) : deux machines au même pas ont le
 même ciel (T-MON-13).
 
 **Ce que le cycle coûte.** La direction quantifiée (§3.25) borne les recalculs. Les ombres du soleil

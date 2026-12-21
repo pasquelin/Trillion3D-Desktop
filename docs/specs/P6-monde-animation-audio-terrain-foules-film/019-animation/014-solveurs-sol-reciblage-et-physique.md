@@ -291,10 +291,10 @@ combat, au même pas.
 ### 3.26 Les attaches (Q-5)
 
 Une entité attachée à un os (arme, chapeau, caméra) porte `BoneAttach { bone: u16, offset: Placement }`
-(`cosmetic`) et un `ParentLink` vers le personnage (`ecs.md` §3.12). `anim_after_physics` écrit, **par
+(`cosmetic`) et un `ParentLink` vers le personnage (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.12). `anim_after_physics` écrit, **par
 lot**, le `Placement` local de chaque attache = pose du modèle de l'os × décalage ; la propagation
-d'`ecs.md` (phase `react`) calcule le global. Aucune finalisation par personnage. Seuls les niveaux 0 et
-1 ont des attaches (règle d'`ecs.md` pour la foule) ; au niveau 2, un accessoire est un **maillage
+d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (phase `react`) calcule le global. Aucune finalisation par personnage. Seuls les niveaux 0 et
+1 ont des attaches (règle d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` pour la foule) ; au niveau 2, un accessoire est un **maillage
 attaché à la peau** (os rigide dans la peau compacte, §3.30), sans entité. Une attache d'un personnage
 qui passe au niveau 2 est **cachée** (drapeau de rendu), pas détruite ; elle reprend au retour.
 

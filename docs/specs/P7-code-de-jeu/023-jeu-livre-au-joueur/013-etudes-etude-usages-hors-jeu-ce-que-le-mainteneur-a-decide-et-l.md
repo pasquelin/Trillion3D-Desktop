@@ -13,11 +13,11 @@ dans cette étude.
 **La question que l'étude tranche** : qu'est-ce que les sept designs de P1 doivent contenir dès
 maintenant pour ne fermer aucun de ces usages, et où mettre chaque usage dans le plan ?
 
-**La réponse courte.** P1 est bien placé : positions `f64` (`ecs.md` §3.12), pas fixe en entiers
-exacts (`frame.md` §3.3), `as_fast_as_possible`, composition avec variantes (`scene.md` §3.9).
+**La réponse courte.** P1 est bien placé : positions `f64` (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.12), pas fixe en entiers
+exacts (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.3), `as_fast_as_possible`, composition avec variantes (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.9).
 Il manque cinq choses à poser maintenant, parce qu'elles touchent des
 types ou des formats que tout le reste utilisera : (1) une cadence **fractionnaire** (24000/1001
-images par seconde ; aujourd'hui `frame.sim.rate_hz` est un entier, `frame.md` §9) et un type
+images par seconde ; aujourd'hui `frame.sim.rate_hz` est un entier, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §9) et un type
 **code temporel** ; (2) un mode d'horloge **image par image** qui ne saute rien et rend un
 instant choisi, pas « le dernier état » ; (3) des **courbes animables par identité** avec un
 temps entier, pas flottant, dans le format de scène ; (4) un moyen de **piloter l'horloge de
@@ -88,7 +88,7 @@ Le but : une image par image, en qualité maximale, sans dépendre de l'horloge 
 - **Flou de mouvement et profondeur de champ exacts** : en accumulation, on tire N instants dans
   l'obturateur et N points dans l'ouverture (**inférence** : c'est la définition de la méthode
   par accumulation). **Conséquence de design** : l'extraction de la scène doit accepter un
-  **instant arbitraire dans le pas**, pas seulement « le dernier état publié » (`frame.md` §3.9
+  **instant arbitraire dans le pas**, pas seulement « le dernier état publié » (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.9
   ne garde que deux états par entité en mouvement, ce qui suffit pour un obturateur linéaire,
   pas pour une trajectoire courbe d'animation : la courbe elle-même doit être évaluée à
   l'instant, **inférence**).
@@ -118,7 +118,7 @@ possède déjà l'ID de triangle et d'instance ; les écrire dans une passe d'ID
 - **ACES 2.0** : publiée par l'Académie en 2025 (**source** : article Variety, par recherche ;
   date exacte non relue).
 - **Inférence pour le moteur** : une **étiquette d'espace colorimétrique** doit exister sur
-  chaque valeur de couleur dès `ecs.md` et `scene.md` (sinon une couleur écrite dans un
+  chaque valeur de couleur dès `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` et `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` (sinon une couleur écrite dans un
   document ne dit pas dans quel espace). Les transformations elles-mêmes (ACES, vue d'écran, HDR)
   sont le travail de P3 et de P2 (affichage HDR, DEC-155 à DEC-158), pas de P1.
 - **Option** (inférence) : OCIO est en C++, donc `unsafe` de frontière (DEC-083). Écrire en Rust
@@ -130,7 +130,7 @@ possède déjà l'ID de triangle et d'instance ; les écrire dans une passe d'ID
 Outils connus de mémoire (OpenCue, Open Job Description, Deadline) : **non vérifié**, aucune page
 lue. **Inférence** : le moteur a déjà des travaux reprenables, des voies ordonnées
 (`ordonnanceur.md` §3.14), des serveurs (P9) et un hôte sans fenêtre (`HostProfile::Headless`,
-`core.md`). Une ferme n'a besoin que de commandes `render.job.*` (soumettre, suivre, annuler,
+`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`). Une ferme n'a besoin que de commandes `render.job.*` (soumettre, suivre, annuler,
 reprendre). Rien de plus en P1.
 
 ---
@@ -160,13 +160,13 @@ quand elle existe ». Aucun banc publié comparant ces crates : **non vérifié*
 
 - **Précision** : un `f32` a 24 bits de mantisse ; à 10 km de l'origine, un pas fait environ 1 mm
   (**inférence** de calcul : 10 000 m ÷ 2²³ ≈ 1,2 mm). Un `f64` fait environ 10⁻⁹ m à 6 400 km
-  (rayon de la Terre). Nos positions de monde sont déjà en `f64` (`ecs.md` §3.12, **source** :
+  (rayon de la Terre). Nos positions de monde sont déjà en `f64` (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.12, **source** :
   le design) : bien, et on reste à `f32` relatif à la caméra pour le rendu. **Rien à changer.**
 - **Nombre** : une entité placée coûte 56 octets (`Placement`) plus 64 (`GlobalPlacement`)
-  (**source** : `ecs.md` §3.12), soit environ 120 octets sans marques ; 10⁷ objets font donc
+  (**source** : `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.12), soit environ 120 octets sans marques ; 10⁷ objets font donc
   environ 1,2 Go **rien que pour les positions** (**inférence** de calcul). Une maquette de
   bâtiment ou d'usine peut dépasser 10⁷ pièces (**non vérifié**, ordre de grandeur de métier).
-  Il faut donc **ne pas tout projeter**. `scene.md` §3.11 projette déjà « sous budget » ; la
+  Il faut donc **ne pas tout projeter**. `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.11 projette déjà « sous budget » ; la
   condition à ajouter : un objet ou un sous-arbre peut être **déclaré chargé à la demande**
   (équivalent d'une charge différée d'USD), et la projection partielle est une propriété du
   document, pas une astuce d'un chantier.
@@ -179,7 +179,7 @@ quand elle existe ». Aucun banc publié comparant ces crates : **non vérifié*
 
 - **Métadonnées de BIM** : un objet IFC porte des **jeux de propriétés** (pièce, matériau,
   coût, résistance au feu, GUID). Dans notre document, elles ont leur place comme **composant
-  libre** dont les champs ne sont pas typés par le moteur ; `scene.md` §3.4 garde déjà les blocs
+  libre** dont les champs ne sont pas typés par le moteur ; `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.4 garde déjà les blocs
   inconnus (**source** : le design). **Inférence** : déclarer un composant `meta.properties`
   (table clé/valeur) dans le **document** et **ne le projeter dans l'ECS qu'à la demande** :
   1 million d'objets × 40 propriétés n'a pas à vivre dans des colonnes de la boucle chaude.
@@ -188,7 +188,7 @@ quand elle existe ». Aucun banc publié comparant ces crates : **non vérifié*
   champ `source_key` facultatif sur l'objet ; sans lui, chaque réimport crée des doublons (c'est
   ce qui rend les synchronisations « pénibles » citées plus haut, **inférence**).
 - **Variantes et configurateurs** : le moteur a déjà `[[variant]]` et les surcharges par identité
-  (`scene.md` §3.9). C'est ce qu'il faut pour un configurateur de produit (couleur, option,
+  (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.9). C'est ce qu'il faut pour un configurateur de produit (couleur, option,
   finition) : **un changement de variante est une commande** (`scene.instance.set variant`). Rien
   de plus en P1. Reste, pour P8/P11 : un panneau de configuration et un export de l'état choisi.
 
@@ -201,9 +201,9 @@ adressable (règle 3 du dépôt, déjà posée).
 ### 3.5 Rendu physiquement exact
 
 - **Unités réelles** : lumens, candelas, lux, nits ; les unités sont déjà déclarées par la
-  réflexion (`ecs.md` §3.14, `scene.md` Q-3). **À poser** : l'énumération d'unités du socle doit
+  réflexion (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.14, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` Q-3). **À poser** : l'énumération d'unités du socle doit
   contenir les unités photométriques, sinon une lumière « en candelas » ne peut pas se déclarer
-  proprement (**inférence**, à vérifier dans `core.md`).
+  proprement (**inférence**, à vérifier dans `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
 - **Profils IES** (ANSI/IES LM-63) : format texte de distribution d'intensité d'un luminaire ;
   lecture simple, aucun frein de licence connu (**non vérifié**). P3.
 - **Ciel physique** : étudié dans `etude-rendu.md` (moteur de ciel, DEC-138).
@@ -284,7 +284,7 @@ chemin OpenGL (groupes d'échange) fonctionnait (**source** : forum NVIDIA ; un 
 **non vérifié**.
 
 **Trois couches** (**inférence**) : (a) une **horloge commune** (PTP, IEEE 1588 ; `linuxptp` existe,
-**non vérifié**) ; (b) un **pas daté** sur cette horloge, que `frame.md` sait ancrer ; (c) une
+**non vérifié**) ; (b) un **pas daté** sur cette horloge, que `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` sait ancrer ; (c) une
 **barrière de présentation**, matérielle si possible. (c) tient au matériel : P2 et P9 ; (a) et (b)
 se préparent en P1 (section 9).
 
@@ -348,7 +348,7 @@ se préparent en P1 (section 9).
 
 ### 5.2 Latence mouvement-photon et reprojection
 
-- La reprojection est déjà étudiée (`etude-brevets-rendu.md`, DEC-166/167) : **la reprojection
+- La reprojection est déjà étudiée (`docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/002-etudes-etude-brevets-rendu.md`, DEC-166/167) : **la reprojection
   de rotation seule est libre** (brevet Microsoft US 9,514,571 jusqu'au 2033-12, revendication
   1 écartée car elle exige un afficheur qui décale lui-même les pixels) ; la reprojection avec
   profondeur et décalage de position (6 degrés de liberté) reste **non tranchée** ; l'extrapolation
@@ -360,7 +360,7 @@ se préparent en P1 (section 9).
   « de la pose prédite à la soumission », jamais un « motion-to-photon ».
 - **Rythme** : en XR, le temps d'affichage prévu vient du runtime (`xrWaitFrame`, **non vérifié** pour
   le nom exact) : c'est une **horloge externe**. Comme le code temporel d'un plateau, elle
-  pilote la boucle (voir section 9, `frame.md`).
+  pilote la boucle (voir section 9, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`).
 
 ### 5.3 Réalité augmentée sur téléphone
 
@@ -374,7 +374,7 @@ seront de l'`unsafe` de frontière, à étudier au design.
 
 **Couverture faible.** Je n'ai pu lire que des résumés ; aucune revendication n'est relue ici.
 Les trois premières lignes relèvent des résumés de la recherche ; pour les autres, la table des
-brevets du rendu (`etude-brevets-rendu.md`) fait foi.
+brevets du rendu (`docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/002-etudes-etude-brevets-rendu.md`) fait foi.
 
 | Brevet | Titulaire | Sujet | Statut | Effet sur nous |
 |--------|-----------|-------|--------|----------------|
@@ -383,7 +383,7 @@ brevets du rendu (`etude-brevets-rendu.md`) fait foi.
 | US 11,176,637 ; demande US 2022/0076373 ; US 12,141,935 | Meta (ex-Facebook) | « Foveated rendering using eye motion » : tuiles autour du regard, rayon de la fovéa réglé par la position du regard et sa distance au bord | accordé (le premier, nov. 2021) ; continuation (**source** : résumés) | **à lire** |
 | US 6,686,918 | Avid Technology | montage non linéaire d'animations 3D : éléments en clips sur des pistes d'une ligne de temps | accordé le 2004-02-03 (**source** : Google Patents) ; **inférence** : déposé vers 1999-2000, donc **expiré** | séquenceur libre (à confirmer par le conseil) |
 | US 8,134,558 B1 | non lu | édition d'une animation sur plusieurs paires de clés, la plage de temps déplace plusieurs paires | demande de 2007-12-06 ; accord **non confirmé** ; si accordé, échéance **vers 2027** (**inférence**) | **à lire** avant le design du séquenceur ; un séquenceur à « paires de clés » peut y toucher |
-| US 9,514,571 ; US 11,783,533 ; US 11,455,705 | Microsoft ; Meta ; Qualcomm | reprojection tardive ; extrapolation avec profondeur ; rendu à distance | voir `etude-brevets-rendu.md` | déjà arbitrés (DEC-166, DEC-167) |
+| US 9,514,571 ; US 11,783,533 ; US 11,455,705 | Microsoft ; Meta ; Qualcomm | reprojection tardive ; extrapolation avec profondeur ; rendu à distance | voir `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/002-etudes-etude-brevets-rendu.md` | déjà arbitrés (DEC-166, DEC-167) |
 
 **Non couvert** : brevets de production virtuelle (rendu en frustum intérieur, suivi de caméra
 couplé au rendu, calibrage de mur LED), de séquenceurs modernes (temps rationnel, splines),

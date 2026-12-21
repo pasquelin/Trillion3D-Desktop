@@ -7,7 +7,7 @@
 | **Version de l'app de référence lue** | 5.8 |
 | **Date** | 2026-11-16 ; complétée le 2026-12-05 (écouteurs, effet Doppler, concurrence, formats et décodeurs, rendu hors temps réel, horloges quantifiées, graphes procéduraux, spatialisation, passerelle externe, macOS) ; points ouverts levés le 2026-12-18 (réverbération et intérieurs avec plusieurs écouteurs, bornes du Doppler, précision des départs quantifiés, taux d'échantillonnage macOS, valeurs par défaut de l'atténuation, du panoramique et du rééchantillonnage, écrêtage de la sortie, graphe procédural, licences, rendu hors temps réel, lecteur d'échantillons bruts, occlusion hors du thread de jeu) |
 | **Modules de l'app de référence parcourus** | Engine (partie audio), AudioMixer, AudioMixerCore, AudioMixerCoreAudio, AudioMixerAudioUnit (survol, iOS), AudioExtensions, AudioPlatformConfiguration, SignalProcessing (en-têtes), Core (plateforme Apple, threads), Launch (démarrage) ; complément du 2026-12-05 : Engine (écouteurs, concurrence, précache), AudioMixer (sources générées, horloges quantifiées), SoundFields, ResonanceAudio, MicrosoftSpatialAudio et SteamAudio (existence), NonRealtimeAudioRenderer, AudioLink, l'audio procédural de l'app de référence (générateur), AudioCapture (existence), décodeurs (Opus, Vorbis, ADPCM, Bink Audio, RAD Audio, PCM) |
-| **Design associé** | `docs/design/audio.md` |
+| **Design associé** | `docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/010-audio-sommaire-et-validation.md` |
 
 ## 1. Périmètre
 

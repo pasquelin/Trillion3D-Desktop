@@ -1,7 +1,7 @@
 # Étude R&D : animation (évaluation, mélange, motion matching, cinématique inverse, visages, déformation, foules)
 
 > **Date : 2026-11-18 ; mise à jour du 2026-12-18 (parties 4 à 6, DEC-323, DEC-335).** Étude de recherche et développement (DEC-150, vague 3), faite sur
-> internet. Elle nourrit la spec `docs/specs/P6-monde-animation-audio-terrain-foules-film/019-animation/001-etude-reference.md` et le futur design `animation.md` de
+> internet. Elle nourrit la spec `docs/specs/P6-monde-animation-audio-terrain-foules-film/019-animation/001-etude-reference.md` et le futur design `docs/specs/P6-monde-animation-audio-terrain-foules-film/019-animation/009-animation-sommaire-et-validation.md` de
 > P6. Elle ne contient ni design, ni spec, ni code. Chaque affirmation porte une marque :
 > **[source]** (page, présentation ou publication nommée), **[inférence]** (mon raisonnement pour
 > notre moteur) ou **[non vérifié]** (vu dans un résumé, de mémoire, ou page illisible). Aucun

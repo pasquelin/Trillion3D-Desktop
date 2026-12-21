@@ -14,7 +14,7 @@
 - Aucune question ne reste ouverte : DEC-224 les a toutes tranchées, selon le conseil.
 - Les huit se valident ensemble : les premiers lots du socle les attendent tous (voir en bas de page).
 
-## 1. Le socle : mémoire, temps, maths, modules (`core.md`)
+## 1. Le socle : mémoire, temps, maths, modules (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`)
 
 **À quoi ça sert.** C'est ce sur quoi tout le reste s'appuie : la mémoire, les identifiants, le temps
 exact, les maths, le journal, et le choix des modules qu'un jeu embarque.
@@ -30,7 +30,7 @@ et pas seulement dans le rendu. Un module que le jeu n'a pas choisi n'est ni com
 **Le code commence par** `core-L0` (les crates neuves), puis `core-L1` (types de base), `core-L2`
 (maths), `core-L3` (mémoire) et `core-L4` (collections).
 
-## 2. Les réglages (`reglages.md`)
+## 2. Les réglages (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`)
 
 **À quoi ça sert.** Chaque valeur du moteur est un réglage déclaré une fois, avec son défaut, ses
 bornes et son unité, lisible et modifiable par commande.
@@ -63,7 +63,7 @@ entre crates n'est toléré. Le critère est la vitesse de la boucle d'essai du 
 **Le code commence par** le lot `core-LT`, livré en sept passes, jamais deux à la fois : d'abord
 `core-LT1` (graphe des crates et features), puis `core-LT2` (série de mesure du build).
 
-## 4. L'ordonnanceur (`ordonnanceur.md`)
+## 4. L'ordonnanceur (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`)
 
 **À quoi ça sert.** Il répartit tout le travail du processeur entre les cœurs de la machine.
 
@@ -78,7 +78,7 @@ travailleur sans travail dort.
 
 **Le code commence par** `ordonnanceur-L0`, qui attend les autres validations.
 
-## 5. Le rythme de l'image (`frame.md`)
+## 5. Le rythme de l'image (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`)
 
 **À quoi ça sert.** Il fait avancer le temps : le monde avance par pas fixes (120 par seconde par
 défaut), puis l'image et le son sont produits sans que les étages s'attendent.
@@ -93,7 +93,7 @@ attend un autre. Une scène immobile ne coûte presque rien, et un rejeu redonne
 
 **Le code commence par** `frame-L0` (une coquille), puis `frame-L1`, qui attend `reglages-L1`.
 
-## 6. Le monde du jeu, les entités et leurs données (`ecs.md`)
+## 6. Le monde du jeu, les entités et leurs données (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`)
 
 **À quoi ça sert.** C'est ce qui contient les données d'un jeu pendant qu'il tourne : les entités, leurs
 composants, les requêtes, le suivi de ce qui change.
@@ -106,10 +106,10 @@ coûte rien à ceux qui le lisent, et aucune pause ne grandit avec la taille du 
 - Une position est une seule colonne de trois nombres de 64 bits.
 - L'adresse d'une cellule du monde tient sur 64 bits.
 
-**Le code commence par** `ecs-L1` (le premier lot, qui attend `core.md` et `commandes.md`), puis
+**Le code commence par** `ecs-L1` (le premier lot, qui attend `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` et `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`), puis
 `ecs-L2` et `ecs-L3`.
 
-## 7. Les commandes (`commandes.md`)
+## 7. Les commandes (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`)
 
 **À quoi ça sert.** Toute action du moteur est une commande, jouable depuis un terminal, par MCP et par
 UTCP, avec une seule déclaration.
@@ -125,7 +125,7 @@ et un message qui dit quoi corriger. Sans client connecté, aucun fil ni aucune 
 
 **Le code commence par** `commandes-L1` (le registre et la porte d'exécution), puis `commandes-L2`.
 
-## 8. Le document de scène (`scene.md`)
+## 8. Le document de scène (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`)
 
 **À quoi ça sert.** C'est ce que l'éditeur ouvre et enregistre, et ce que le jeu charge ; les commandes
 et l'annulation le modifient.
@@ -153,5 +153,5 @@ lisible que git peut fusionner objet par objet et champ par champ.
 
 ## Pourquoi les huit ensemble
 
-`core-L0` attend `core.md` et `commandes.md` ; `core-L0b`, et tout ce qui s'appuie dessus, attend
+`core-L0` attend `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` et `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` ; `core-L0b`, et tout ce qui s'appuie dessus, attend
 les huit. Valider les huit d'un coup permet au code de partir sans attente.

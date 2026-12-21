@@ -21,7 +21,7 @@ projet (« humain », « enfant », « cheval », « véhicule léger »).
   (372) : la taille d'une cellule est un multiple entier de la taille d'une tuile. Le défaut se fixe
   par `nav-generation` (compromis temps de correction contre nombre de portails).
 - **Coordonnées** : sommets en `f32` locaux au coin de la tuile ; la tuile est placée en `f64` dans le
-  monde (`ecs.md` EX-24). Un chemin à 100 km de l'origine est aussi exact qu'à l'origine
+  monde (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` EX-24). Un chemin à 100 km de l'origine est aussi exact qu'à l'origine
   (`far_from_origin_paths_are_exact`).
 - **Chargement** : une tuile cuite entre et sort avec sa cellule, sur l'événement d'activation de la
   cellule (T-MON-6, demande R-PNJ-2 à 372). Aucun invocateur à poser.

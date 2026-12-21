@@ -52,7 +52,7 @@ porte une fois (§3.9).
 - **R3. Tout se lit par commande.** Ce que la vue 3D dessine, ce que le journal visuel montre, ce que
   le profil trace se lit en JSON par les commandes de §9. Une IA vérifie sans voir l'image.
 - **R4. Rien ne bloque un pas.** Écriture sur disque, compression, resimulation : familles à budget de
-  P1 (`frame.md` §3.16).
+  P1 (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16).
 
 ### 3.3 Le dessin de débogage
 
@@ -92,7 +92,7 @@ debug_log!(Cat::AI_TARGET, e, "target lost: {}", reason);
 - Sans le module `debug`, la macro se développe en rien ; ses arguments ne sont pas compilés en code.
   `project.module.check_presence` prouve qu'aucun symbole ne reste.
 - Allumée : la forme s'écrit dans le tampon du worker courant (un écrivain par anneau, sans verrou, comme
-  le journal). Le tampon se publie à la frontière du pas par le mécanisme de publication de `frame.md`.
+  le journal). Le tampon se publie à la frontière du pas par le mécanisme de publication de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`.
 - Hors d'un système (fil de rendu, outil), la macro écrit dans le tampon du fil avec le dernier pas
   publié, et marque l'enregistrement `off_step`.
 
@@ -244,7 +244,7 @@ sur l'état publié du dernier pas : aucune lecture ne prend de verrou sur le pa
 - `inspect.entity.list` : liste des entités d'un monde, recherche par nom, identifiant, composant, requête.
 - `inspect.get` : les composants et champs d'une entité, par réflexion, avec unités et bornes.
 - `inspect.subscribe` : abonnement sur une entité, une requête ou un champ. Il repose sur la détection de
-  changement (`ecs.md` §3.6). **Au plus un message par pas et par abonné**, groupé. Rien ne part quand
+  changement (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.6). **Au plus un message par pas et par abonné**, groupé. Rien ne part quand
   rien ne change. Un abonné lent reçoit le dernier état et le compte des pas sautés, jamais une file qui
   grossit.
 - Plusieurs mondes (DEC-136) : chaque commande prend une piste. Serveur et client locaux s'inspectent

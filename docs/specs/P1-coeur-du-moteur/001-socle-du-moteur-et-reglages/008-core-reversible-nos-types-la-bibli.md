@@ -46,7 +46,7 @@ l'enveloppe (même nombre d'instructions).
 **Aucune voie exacte dans le cœur** (DEC-122). L'égalité au bit près avec le moteur web
 n'est plus un critère du cœur : aucun module `exact`, aucun code de Trillion3D dans le dépôt,
 aucun test de valeurs de référence du web dans `t3dd_math`. Elle se traite à l'export
-(`export-web.md`, P8b ; exigence au §13), qui reçoit les chiffres de Q-M2 (§3.11.3) comme
+(`docs/specs/P8-editeur-complet-export-web-et-ia/374-export-web/003-export-web-sommaire-et-validation.md`, P8b ; exigence au §13), qui reçoit les chiffres de Q-M2 (§3.11.3) comme
 information. **Garde-fou** : `crate-graph` refuse toute dépendance vers la crate
 `trillion3d-math`, partout dans le workspace (et `cargo-deny` refuse sa licence) ; seuls les
 projets de banc hors du workspace la lient.

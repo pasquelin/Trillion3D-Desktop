@@ -13,7 +13,7 @@ Cette étude décrit ce que voit et obtient la personne qui fait un grand monde 
 contient ni code, ni nom de fichier, de classe, de fonction ou de variable d'Unreal. Les noms de
 fonctionnalités publiques (World Partition, Data Layers, HLOD, One File Per Actor, Level Instance,
 Large World Coordinates, PCG) servent seulement à dire de quoi on parle. La trace de lecture est dans
-`.ue-ref/lecture/monde-ouvert.md` (non versionnée), avec la trace plus ancienne `monde.md`.
+`.ue-ref/lecture/monde-ouvert.md` (non versionnée), avec la trace plus ancienne `docs/specs/P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/003-monde-ouvert-sommaire-et-validation.md`.
 « Unreal » nomme l'app de référence : le concurrent à battre, jamais un modèle (DEC-069).
 
 ## 1. Périmètre

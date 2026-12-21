@@ -9,7 +9,7 @@
 Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `ecs-lots-de-creation-reutilises` (créé par le conducteur le 2026-12-10, relecture d'`ecs-archetypes-directs`)
-- **Contenu** : **un lot de création se réemploie sans allouer** : un `CreationBatch` n'a aujourd'hui ni `clear` ni réemploi ; un jeu qui crée un lot à chaque image (projectiles, particules) alloue à chaque image ses listes au remplissage (`sections`, `columns`, `spans`…) et, à l'application, `covered` (`Vec<BitSet>`, `deferred/batch.rs:643`), `at`, `origin`, `handles`, `placing` ; un `CreationBatch::clear` qui garde sa place, les ensembles `covered` gardés par le monde ; un amendement d'`ecs.md` à son départ ; DEC-080
+- **Contenu** : **un lot de création se réemploie sans allouer** : un `CreationBatch` n'a aujourd'hui ni `clear` ni réemploi ; un jeu qui crée un lot à chaque image (projectiles, particules) alloue à chaque image ses listes au remplissage (`sections`, `columns`, `spans`…) et, à l'application, `covered` (`Vec<BitSet>`, `deferred/batch.rs:643`), `at`, `origin`, `handles`, `placing` ; un `CreationBatch::clear` qui garde sa place, les ensembles `covered` gardés par le monde ; un amendement d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` à son départ ; DEC-080
 - **Fichiers possédés** : à fixer à son départ par amendement (`src/deferred/batch.rs`, `src/entity/world.rs`, ses essais)
 - **Dépend de** : `ecs-archetypes-directs` fusionné (fait) ; après `ecs-L8b` s'ils se croisent
 - **Critère de fin** : ses tests ; `tools/check.sh`

@@ -1,5 +1,5 @@
 # reglages — amendement 7
-Index : [reglages.md](163-reglages-sommaire-et-validation.md) · [amendements](../../P1/001-core/README.md)
+Index : [reglages.md](163-reglages-sommaire-et-validation.md) · [amendements](001-core-sommaire-et-validation.md)
 
 **Amendement 7 (2026-11-23, validé par DEC-233)** : ce que les corrections du tour 2 de `reglages-L1` ont précisé.
 

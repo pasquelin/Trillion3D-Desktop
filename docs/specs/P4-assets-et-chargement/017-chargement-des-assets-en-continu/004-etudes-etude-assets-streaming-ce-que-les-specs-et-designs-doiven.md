@@ -31,7 +31,7 @@ Index : [etude-assets-streaming.md](002-etudes-etude-assets-streaming.md)
 | Cause d'un blocage (Q-9) | chaque lecture porte son demandeur ; un chargement bloquant hors vidage est une **erreur journalisée** |
 | Format de propriétés (Q-10) | cuit = schéma fixé ; l'évolutif reste dans la source texte |
 
-**`texturing-virtuel.md`**
+**`docs/specs/P10-rendu-avance/031-textures-virtuelles/003-textures-virtuelles-sommaire-et-validation.md`**
 
 | Défaut ou question | Recommandation |
 |---|---|
@@ -48,7 +48,7 @@ Index : [etude-assets-streaming.md](002-etudes-etude-assets-streaming.md)
 | Q-3, Q-4, Q-5 | deux chemins sous une interface ; aucun plafond en dur, adressage de pages 64 bits ; **tuile = 64 Kio** |
 | Q-10, Q-11 | production par rendu = variante du même producteur (EX-14) ; racines dans le paquet de démarrage |
 
-**`P4-assets.md`, `assets.md`, `io-et-streaming.md`** : ajouter la table DEC-142 (§4.2), la section
+**`P4-assets.md`, `docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/008-registre-et-cuisson-sommaire-et-validation.md`, `docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/007-chargement-sommaire-et-validation.md`** : ajouter la table DEC-142 (§4.2), la section
 « Par plateforme » (§4.1), l'empreinte du cuiseur, le mode hermétique, le conteneur à blocs, le codec
 neuronal réservé ; faire dépendre P4 des capacités de P2 (éparse, retour d'échantillonnage, file de
 copie, matrices coopératives, décompression mémoire). Licences : aucune nouvelle ligne pour
@@ -61,7 +61,7 @@ copie, matrices coopératives, décompression mémoire). Licences : aucune nouve
 | Chantier | Ce qui s'y range |
 |---|---|
 | **P1** | lien « document → asset » par identifiant 128 bits (à décider avec P4, DEC-145) ; poignée générationnelle d'asset dans l'ECS ; `project.create` met le cache hors de git |
-| **P2** | capacités dans `gpu.md` (éparse, retour d'échantillonnage, file de copie, matrices coopératives, décompression mémoire) ; interface de lecture de fichiers de la plateforme |
+| **P2** | capacités dans `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` (éparse, retour d'échantillonnage, file de copie, matrices coopératives, décompression mémoire) ; interface de lecture de fichiers de la plateforme |
 | **P3** | échantillonneur virtuel unique ; biais de mip ; trilinéaire explicite |
 | **P4** | registre, cuisson hermétique, conteneur, E/S, gestionnaire de résidence, texture virtuelle disque, rechargement à chaud, paquet de démarrage, listes de pipelines |
 | **P6, P6** | texture virtuelle de terrain (production par rendu), HLOD : même producteur |

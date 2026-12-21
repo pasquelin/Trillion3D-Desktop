@@ -323,10 +323,10 @@ et son essai de parité.
 
 | Point du brief | Ce que fait ce design | Pourquoi |
 |----------------|-----------------------|----------|
-| « Designs à produire : `assets.md` » | ce design en tient lieu, au format des dossiers de P1 ; les manifestes des trois crates nomment `docs/design/assets.md` : le lot `registre-cuisson-format` demande leur nouvelle colonne design | format des specs du dépôt (DEC-323) |
-| simplificateur à nous, conçu dans `assets.md` | déjà conçu et validé dans `014-rendu-de-la-scene` (`t3dd_geometry`) ; appelé ici | un seul endroit pour le commun (DEC-072) |
-| le raccord de `t3dd_ui` par un texte validé de `interface-de-jeu.md` | demandé à son design, qui est en brouillon : une précision de son texte suffit | DEC-322 : une précision s'écrit dans le texte du design |
-| `io-et-streaming.md` | tenu par 017 | partage du §2.5 de la partie 009 |
+| « Designs à produire : `docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/008-registre-et-cuisson-sommaire-et-validation.md` » | ce design en tient lieu, au format des dossiers de P1 ; les manifestes des trois crates nomment `docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/008-registre-et-cuisson-sommaire-et-validation.md` : le lot `registre-cuisson-format` demande leur nouvelle colonne design | format des specs du dépôt (DEC-323) |
+| simplificateur à nous, conçu dans `docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/008-registre-et-cuisson-sommaire-et-validation.md` | déjà conçu et validé dans `014-rendu-de-la-scene` (`t3dd_geometry`) ; appelé ici | un seul endroit pour le commun (DEC-072) |
+| le raccord de `t3dd_ui` par un texte validé de `docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/039-interface-en-jeu-sommaire-et-validation.md` | demandé à son design, qui est en brouillon : une précision de son texte suffit | DEC-322 : une précision s'écrit dans le texte du design |
+| `docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/007-chargement-sommaire-et-validation.md` | tenu par 017 | partage du §2.5 de la partie 009 |
 
 ### 14.5 Ce qui attend un avis ou un autre lot
 

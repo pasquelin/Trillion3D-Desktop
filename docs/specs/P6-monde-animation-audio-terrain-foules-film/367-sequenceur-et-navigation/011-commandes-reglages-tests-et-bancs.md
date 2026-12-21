@@ -4,13 +4,13 @@ Index : [Sommaire et validation](006-sequenceur-et-film-sommaire-et-validation.m
 ## 9. Surface de commande
 
 Règle : `docs/regles/09-tout-pilotable.md`. Toute action et tout état ; terminal, MCP et UTCP par le
-registre unique de `commandes.md`. Rien n'est accessible par la seule interface graphique.
+registre unique de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`. Rien n'est accessible par la seule interface graphique.
 
 **Domaines.** Le module `sequence` possède le domaine `sequence`. Le module `film` possède le domaine
 `film` et reçoit le sous-domaine `render.job`, cédé par le module `render` (DEC-360 ; une ligne de
-`CEDED_SUBDOMAINS`, `crates/t3dd_command/src/grammar.rs` ; demande au §13) : `T-FILM-11` et `commandes.md`
+`CEDED_SUBDOMAINS`, `crates/t3dd_command/src/grammar.rs` ; demande au §13) : `T-FILM-11` et `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`
 §3.7.1 nomment déjà `render.job.*`. Les verbes d'un travail (`job.status`, `job.wait`, `job.cancel`,
-`job.pause`, `job.resume`, `job.list`) sont ceux de `commandes.md` : ce design n'en ajoute aucun.
+`job.pause`, `job.resume`, `job.list`) sont ceux de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` : ce design n'en ajoute aucun.
 
 ### 9.1 Lectures
 
@@ -132,7 +132,7 @@ Les champs non fiables (noms venus d'un document) sont marqués comme tels (PIL-
 ## Réglages
 
 Règle : `docs/regles/10-tout-reglable.md`. Portées : M moteur, P projet, Pl plateforme, S scène, U
-utilisateur, O sortie (`output`, `frame.md` §3.16 point 5). Prise d'effet : I immédiat, R
+utilisateur, O sortie (`output`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16 point 5). Prise d'effet : I immédiat, R
 rechargement, B build.
 
 | Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
@@ -148,7 +148,7 @@ rechargement, B build.
 | `sequence.preload.lead_s` | flottant | 2, à mesurer (`bench/sequenceur-prechargement`) | 0 à 60 | s | P, Pl | I | — |
 | `sequence.autokey.mode` | choix | `off` (T3D §4.2 : désactivée par défaut, notion retenue) | `off`, `key`, `track`, `all` | — | U | I | — |
 | `sequence.autokey.scope` | choix | `field` | `field`, `component`, `object` | — | U | I | — |
-| `sequence.key.default_kind` | choix | `hermite` | genres de `scene.md` | — | U, P | I | — |
+| `sequence.key.default_kind` | choix | `hermite` | genres de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` | — | U, P | I | — |
 | `sequence.record.countdown_s` | flottant | 3, valeur de départ à essayer auprès des utilisateurs | 0 à 30 | s | U | I | — |
 | `sequence.record.rate` | `Rate` | la cadence du pas (019 §3.37 : à la cadence du moteur) | — | — | P | I | — |
 | `sequence.exchange.rate_snap` | flottant | 0,001 (règle : 24000/1001 − 23,976 = 0,000024 **[calcul]** ; un « 23,976 » écrit est rattrapé, une vraie cadence voisine non) | 0 à 0,1 | images/s | U | I | — |
@@ -223,9 +223,9 @@ Constantes gardées en dur, et pourquoi chacune ne peut pas être un réglage :
 | `evaluation_never_writes_document` | 019 EX-36, avec 019 `editor_never_writes_animated_state` | idem |
 | `events_forward_reversed_equal_backward` | EX-4 | idem |
 | `jump_emits_no_event`, `loop_loses_no_event` | EX-4, CL-4 | idem |
-| `sequence_dated_command_applied_at_its_step` | réutilisé de `commandes.md`, avec une vraie base de séquence | idem |
+| `sequence_dated_command_applied_at_its_step` | réutilisé de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`, avec une vraie base de séquence | idem |
 | `head_is_a_pure_function_of_state_and_step` | EX-10 | idem |
-| `presentation_event_same_key_after_resim` (de `ecs.md`, avec une vraie séquence) | un événement « présentation » réémis par une resimulation garde sa `PresentationKey` | idem |
+| `presentation_event_same_key_after_resim` (de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, avec une vraie séquence) | un événement « présentation » réémis par une resimulation garde sa `PresentationKey` | idem |
 | `two_views_two_shots`, `shot_blend_keeps_its_curve` | EX-8, EX-9 | `sequenceur-plans-et-vues` |
 | `shot_with_camera_module_is_a_layer` | branchement à 029 | idem |
 | `film_frame_n_alone_equals_frame_n_in_order` | EX-13 | `sequenceur-film-etats` |
@@ -297,7 +297,7 @@ Android et consoles sont conçus sans être mesurés ; aucun chiffre de macOS n'
 - plusieurs processus sur plusieurs cartes (la machine de mesure n'en a qu'une) ;
 - l'hôte `film` dans le processus de l'application sur iOS, iPadOS et Android ;
 - la tolérance FLIP entre deux familles de cartes (une seule famille sur la machine de mesure) ;
-- `persist.sync = full` sous Windows, où aucune synchronisation de dossier n'existe (`commandes.md`
+- `persist.sync = full` sous Windows, où aucune synchronisation de dossier n'existe (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`
   §3.4.1) : la reprise après une coupure de courant n'y est pas promise, seulement après l'arrêt du
   processus.
 

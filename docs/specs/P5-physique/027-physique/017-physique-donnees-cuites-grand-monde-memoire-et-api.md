@@ -8,7 +8,7 @@ Index : [physique](009-physique-sommaire-et-validation.md)
 | | Source | Cuit |
 |---|---|---|
 | Ce que c'est | la description d'une forme dans notre format : primitives, sommets d'enveloppe, triangles, hauteurs, matériaux, poupée, graphe de soutien | les données prêtes pour la bibliothèque : l'état binaire de Jolt, restauré sans arbre ni enveloppe (l'état binaire cuit, le module des formes restaurées et des lancers) |
-| Format | à nous, décrit par la réflexion, versionné, migré par les règles de `scene.md` | binaire de Jolt écrit par `joltCook` (la cuisson native) plus nos tables, jamais le format principal |
+| Format | à nous, décrit par la réflexion, versionné, migré par les règles de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` | binaire de Jolt écrit par `joltCook` (la cuisson native) plus nos tables, jamais le format principal |
 | Stabilité | stable d'une version du moteur à l'autre | refait quand sa clé change |
 | Qui l'écrit | l'import (P4) et l'éditeur | la sorte `physics` (`CookKind`) de `t3dd_physics_cook`, exécutée par le cuiseur de P4 (un programme à part, DEC-332) |
 
@@ -79,7 +79,7 @@ la même option de déterminisme que la bibliothèque, pour des octets identique
 ### 3.19.6 Grand monde : cellules et régions
 
 - Les corps fixes d'une **cellule** (P6) entrent par `BatchOrigin::Cell` de P1, au pas daté : rejouable,
-  sans faire monter le plancher du rejeu (`ecs.md` §3.22.2, T-MON-5).
+  sans faire monter le plancher du rejeu (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.22.2, T-MON-5).
 - Leurs formes arrivent cuites ; la bibliothèque les restaure sans construire d'arbre (`RESTORE`, le module des formes restaurées et des lancers) ; la phase large de Jolt les range (demande D-9 : ajout par lots).
 - Les positions `f64` de la cellule deviennent des `f32` relatives à l'origine de la région à l'entrée,
   et redeviennent `f64` à la sortie (§3.5).

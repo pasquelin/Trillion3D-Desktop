@@ -5,7 +5,7 @@ Index : [Sommaire et validation](020-terrain-et-vegetation-sommaire-et-validatio
 
 Esquisses, en anglais comme le code. Aucun générique public entre crates : types concrets, traits objets aux frontières
 froides (installation, cuisson). Les structures partagées entre Rust et shaders (`TileHeader`, `PlantRecord`, `BladeRecord`,
-`TerrainOp`, les arguments des passes) sont **écrites en Slang et générées** en Rust (`shaders-et-pipelines.md` §3.7), leur
+`TerrainOp`, les arguments des passes) sont **écrites en Slang et générées** en Rust (`docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md` §3.7), leur
 empreinte vérifiée au chargement.
 
 ```rust
@@ -122,8 +122,8 @@ impl GrassModule {
 pub enum GrassPath { Auto, Instances, Indices, Mesh, WorkGraph, Reduced }
 ```
 
-`CellKey`, `AssetRef`, `Component`, `Reflect`, `CreationBatch` viennent d'`ecs.md` ; `CellSource`, `CellDelta` de
-`scene.md` §3.22.1 ; `WorldPosition`, `Vec3` de `t3dd_math` ; `NameKey` de `core.md` ; `TaskContext` d'`ordonnanceur.md` ;
+`CellKey`, `AssetRef`, `Component`, `Reflect`, `CreationBatch` viennent d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` ; `CellSource`, `CellDelta` de
+`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.22.1 ; `WorldPosition`, `Vec3` de `t3dd_math` ; `NameKey` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` ; `TaskContext` d'`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` ;
 `ResidencyClient` de `017` ; `MeshData` de `014` (`t3dd_geometry`) ; `MaterialId`, `ShadingClassDecl` de `015` ;
 `PhysicsMaterialId` de `027` ; `GeometrySourceDecl` est la demande `R-TV-1` à `014`.
 

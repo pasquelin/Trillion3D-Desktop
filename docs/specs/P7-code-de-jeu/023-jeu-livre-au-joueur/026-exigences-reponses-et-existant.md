@@ -15,24 +15,24 @@ Index : [jeu livré](025-jeu-livre-sommaire-et-validation.md)
 | `EX-6` aucun fichier publié sans classement ; règle par défaut « non » | spec §14 | **remplacée par DEC-300 point 8** : un fichier de configuration non classé est publié **avec avertissement** ; l'avertissement nomme le fichier, sa taille et la commande qui le classe (partie 027, §3.5, étape `stage`) |
 | `EX-7` données du joueur dans le dossier de la plateforme, sous un nom choisi par l'auteur ; jamais dans l'application | spec §14 | partie 030, §3.40 ; `t3dd_user_folders` (existe) ; réglage `project.bundle.identity.data_folder` |
 | `EX-8` signature, droits, fiche d'identité, runtime durci, notarisation dans la même commande, valeurs réglables, aucun outil lancé à la main | spec §14 | partie 029, §3.25 à §3.31 ; DEC-300 point 5, DEC-343 |
-| `EX-9` démarrage sans compilation de pipeline ; temps jusqu'à la première image dit | spec §14 | partie 030, §3.37 à §3.39 ; repères demandés à `core.md` (D-1) ; C-3 |
+| `EX-9` démarrage sans compilation de pipeline ; temps jusqu'à la première image dit | spec §14 | partie 030, §3.37 à §3.39 ; repères demandés à `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (D-1) ; C-3 |
 | `EX-10` table des langues déclarée à la plateforme ; seules les langues retenues livrées | spec §14 | partie 030, §3.45 ; demande D4 de `presentation.md` (17.14) tenue ; cultures cuites par `cook.release.cultures` (018) |
 | `EX-11` priorité explicite des correctifs, jamais portée par un nom de fichier | spec §14 | champ `priority` du manifeste (demande D-6 à 018) ; montage par `MountSpec::priority` de 017 ; partie 028, §3.16 |
 | `EX-12` rapport local lisible avec les symboles gardés, même sans client et en version « sous licence » | spec §14 | partie 030 ; `project.crash.read` ; essai `crash_report_reads_with_kept_symbols` |
 | `EX-13` droits Mac selon les besoins réels ; deux profils nommés | spec §14 | trois profils : `direct` (défaut), `direct_steam`, `store` (DEC-343) ; droits déclarés par module (partie 029, §3.27) |
-| `EX-14` fenêtre à la résolution native par défaut | spec §14 | fiche d'identité `NSHighResolutionCapable` (comme l'éditeur aujourd'hui) ; la fenêtre suit `presentation.md` ; essai `info_plist_declares_high_resolution` |
+| `EX-14` fenêtre à la résolution native par défaut | spec §14 | fiche d'identité `NSHighResolutionCapable` (comme l'éditeur aujourd'hui) ; la fenêtre suit `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` ; essai `info_plist_declares_high_resolution` |
 | `EX-15` montage hors du chemin d'un montage archive par archive ; coût indépendant des parties non utilisées | spec §14 | montage paresseux et parallèle (partie 028, §3.14) ; demandes D-5 à 018 et D-3 à 017 |
-| `EX-16` sauvegarde écrite à côté puis échangée | spec §14 | renvoi : écriture durable de `scene.md` §3.13, module de sauvegarde de `mecaniques-de-jeu.md` (T-JEU-26) ; ce design fixe le dossier (partie 030, §3.44) |
+| `EX-16` sauvegarde écrite à côté puis échangée | spec §14 | renvoi : écriture durable de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.13, module de sauvegarde de `mecaniques-de-jeu.md` (T-JEU-26) ; ce design fixe le dossier (partie 030, §3.44) |
 | `EX-17` aucune option écrite dans le paquet sans lecteur | spec §14 | aucun fichier d'options n'est écrit ; essai `bundle_writes_no_unread_launch_file` (partie 030, §3.41) |
 
-### 2.2 Les exigences du brief (`000-presentation-du-chantier/001-chantier-code-de-jeu.md`, « Ce que `application-native.md` doit établir »)
+### 2.2 Les exigences du brief (`000-presentation-du-chantier/001-chantier-code-de-jeu.md`, « Ce que `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/025-jeu-livre-sommaire-et-validation.md` doit établir »)
 
 | Exigence du brief | Prise en compte |
 |-------------------|-----------------|
 | étapes du build, ce que chacune produit, ce qui est réutilisé | partie 027, §3.5 (table des étapes) et §3.6 (empreintes) |
-| profils : développement, livraison, profilage | partie 027, §3.8 : `dev` (développement), `game-release` (livraison, existe), `profiling` (existe, `Cargo.toml` racine, `workspace.md` partie 003 ligne des profils : `release` plus symboles) et `game-profiling` (neuf : hérite de `profiling`, ne change que la stratégie de panique, `unwind`, DEC-204) |
+| profils : développement, livraison, profilage | partie 027, §3.8 : `dev` (développement), `game-release` (livraison, existe), `profiling` (existe, `Cargo.toml` racine, `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md` partie 003 ligne des profils : `release` plus symboles) et `game-profiling` (neuf : hérite de `profiling`, ne change que la stratégie de panique, `unwind`, DEC-204) |
 | niveau de processeur et sélection au lancement (T-BUILD-2, DEC-096) | partie 027, §3.9 |
-| réglages laissés au joueur, réservés à l'auteur | partie 030, §3.42 (droits `writer` de `reglages.md`) |
+| réglages laissés au joueur, réservés à l'auteur | partie 030, §3.42 (droits `writer` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`) |
 | commandes exposées, fermeture de l'accès | partie 030, §3.41 (sorties de DEC-113, liste de l'auteur, console de DEC-144) |
 | démarrage sans compilation de pipeline (C-3) | partie 030, §3.37 |
 | langues d'un jeu livré (`presentation.md` 17.14 D4) | partie 030, §3.45 ; partie 029, §3.30 (la fonction qui écrit la fiche d'identité passe de l'éditeur à `t3dd_bundle`) |
@@ -59,7 +59,7 @@ Index : [jeu livré](025-jeu-livre-sommaire-et-validation.md)
 | `Q-13` correctifs sur notre canal | DEC-344 : parties immuables lues par recouvrement, index séparé, racine signée, fusion rare ; `zstd --patch-from` pour l'exécutable seul ; fichiers ordinaires aux boutiques | partie 028, §3.16 à §3.24 |
 | `Q-14` brevets à lire avant ce design | sept brevets de livraison de 023 §6 et trois de 024 §5 ajoutés à la liste du conseil (DEC-214) ; DEC-344 tranche la voie : aucune voie des brevets relevés | §2.7 ci-dessous |
 | `Q-15` titulaire de la signature Windows | DEC-343 : **un réglage du projet**, deux voies prises en charge (Azure Artifact Signing, certificat classique), aucun défaut imposé | partie 029, §3.28 |
-| `Q-16` mods WebAssembly et mémoire exécutable sur Mac | DEC-343 : interprétés par défaut ; aucun droit de compilation à la volée ; compilation en option mesurée | partie 030, §3.43 ; demande D-9 à `code-de-jeu.md` |
+| `Q-16` mods WebAssembly et mémoire exécutable sur Mac | DEC-343 : interprétés par défaut ; aucun droit de compilation à la volée ; compilation en option mesurée | partie 030, §3.43 ; demande D-9 à `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/006-code-de-jeu-sommaire-et-validation.md` |
 | `Q-17` plantages sur Windows ARM64 et Linux ARM64 | DEC-343 : couverts maintenant ; `minidump-writer` ; API du système en crate-frontière pour Windows ARM64 | partie 030, §3.55 |
 | `Q-18` outil de signature et de notarisation Mac | DEC-343 : outils d'Apple, enveloppés par notre commande | partie 029, §3.26 |
 | `Q-19` données Mac hors de l'application | DEC-343 : oui dans le profil « direct » | partie 027, §3.10 ; partie 029, §3.27 |
@@ -92,14 +92,14 @@ ci-dessous.
 | Ce qui existe | Où | Ce que ce design en fait |
 |---------------|----|--------------------------|
 | crate `t3dd_bundle`, vide (5 lignes), couche 5, P7, « Builds, bundles and signs a native game application » | `crates/t3dd_bundle`, `tools/crates.tsv` | **la** crate de la commande de production ; aucune autre crate d'outil neuve |
-| profils `release` (outils) et `game-release` (jeu livré, `panic = "unwind"`, `strip = "symbols"`) | `Cargo.toml` racine, `workspace.md` §15.18 | le jeu livré se compile au profil `game-release` ; un profil `game-profiling` s'y ajoute (ligne partagée du manifeste racine, partie 031) |
+| profils `release` (outils) et `game-release` (jeu livré, `panic = "unwind"`, `strip = "symbols"`) | `Cargo.toml` racine, `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md` §15.18 | le jeu livré se compile au profil `game-release` ; un profil `game-profiling` s'y ajoute (ligne partagée du manifeste racine, partie 031) |
 | marque de construction `t3dd.build_mark.v1` (sortie, options, modules, cible) et `project.module.check_presence` | `crates/t3dd_project/src/build_mark.rs`, `core.md` §3.6 | lue par l'étape `verify` pour prouver la sortie et les modules ; jamais doublée |
 | `t3dd_base::ShippedOutput` (`Development`, `Test`, `Production`) | `crates/t3dd_base/src/module.rs` | le type de l'argument `output` ; aucun type neuf |
-| options du jeu `t3dd-development` et `t3dd-test`, marques `only_in` (`all`, `test`, `development`) | `core.md` §3.2, `commandes.md` §3.2.3 | la commande allume l'option de la sortie demandée, rien d'autre |
-| `dev.shipped_build.check` (aucune aide d'essai dans un build livré ; refus de la clé de développement) | `xtask/src/shipped_build.rs`, `workspace.md`, décisions 046 et 049 de son dossier | l'étape `verify` rejoue la même règle sur le binaire du jeu (appel de la même fonction, aucune copie) ; précision D-10, lot `jeu-livre-socle-commande` |
+| options du jeu `t3dd-development` et `t3dd-test`, marques `only_in` (`all`, `test`, `development`) | `core.md` §3.2, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/003-commandes-architecture.md` §3.2.3 | la commande allume l'option de la sortie demandée, rien d'autre |
+| `dev.shipped_build.check` (aucune aide d'essai dans un build livré ; refus de la clé de développement) | `xtask/src/shipped_build.rs`, `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, décisions 046 et 049 de son dossier | l'étape `verify` rejoue la même règle sur le binaire du jeu (appel de la même fonction, aucune copie) ; précision D-10, lot `jeu-livre-socle-commande` |
 | dossiers de la personne (`config`, `data`, `cache`, `runtime`), lus une fois, jamais devinés | `crates/t3dd_user_folders` (660 lignes) | base du dossier des données du joueur, des rapports de plantage et du cache d'installation |
 | droits des réglages (`writer = player` ou `author`), fichier du joueur en JSON, table cuite des sources de l'auteur, `--set` borné aux réglages du joueur dans un jeu livré, option `author-files` éteinte par la préparation d'un jeu livré | `reglages.md` §3.8, §3.11 | la liste blanche de Q-12 ; la commande éteint `author-files` aux deux sorties (comme `reglages.md` §3.11 le demande à ce design) |
-| lecture des arguments de lancement : tout argument inconnu refusé et nommé | `crates/t3dd_engine/src/boot/arguments.rs` | reprise ; deux refus de plus en sortie « production » demandés à `core.md` (D-1) |
+| lecture des arguments de lancement : tout argument inconnu refusé et nommé | `crates/t3dd_engine/src/boot/arguments.rs` | reprise ; deux refus de plus en sortie « production » demandés à `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (D-1) |
 | travaux de fond, progression, annulation (`job.*`) | `commandes.md` §3.4 | la commande de production est un travail ; aucun suivi à nous |
 | transport d'un processus enfant (arbre arrêté entier, lignes lues au fil) | `crates/t3dd_process_transport` | tous les outils externes de la commande |
 | écriture de la fiche d'identité de l'éditeur (`Info.plist` dans le paquet, et section `__info_plist` liée au binaire) | `crates/t3dd_editor/src/bundle.rs`, `crates/t3dd_editor/build.rs` | la fonction passe dans `t3dd_bundle::apple::facts` (une seule écriture), l'éditeur la prend de là (D4 de `presentation.md` 17.14) ; lot `jeu-livre-fiche-apple`, lignes partagées de l'éditeur |
@@ -108,8 +108,8 @@ ci-dessous.
 | montage `io.mount` avec priorité, vérification des tables par la clé du projet (`io.trust.project_key`), source téléchargée, cache d'installation, installation d'avance, HTTPS par `rustls` sans C | 017, parties 010, 013, 014 | lecture des parties de correctif (priorité), mise à jour sur notre canal (installation d'avance), transport de l'envoi des rapports |
 | crate-frontière `t3dd_zstd_c_bridge` (décompression ; `compress_to` sous l'option `encode`) | 017, §10 | le correctif de l'exécutable ; une fonction de plus demandée (D-11) |
 | l'écriture d'un fichier par une commande : fichiers temporaires verrouillés et synchronisés, copies gardées, relevé de reprise, dossiers synchronisés, renommages | `crates/t3dd_command/src/persist.rs` (`StorageBackend`, `NativeFiles`, `StorageCalls::write`, `StorageCalls::rename`) | l'échange du manifeste actif (partie 028, §3.21), `steps.json` (partie 027), les rapports de plantage (partie 030) ; appelé, jamais recopié |
-| hôte des mods (`t3dd_wasm_host`, vide), `wasmtime` 50 au manifeste | `tools/crates.tsv`, `Cargo.toml` | rien ici ; D-9 à `code-de-jeu.md` |
-| module `link`, catalogue avec ou sans textes, `session.info` qui dit la sortie | `commandes.md` §3.2.3 | sortie `test` : `link` présent et éteint ; `production` : absent |
+| hôte des mods (`t3dd_wasm_host`, vide), `wasmtime` 50 au manifeste | `tools/crates.tsv`, `Cargo.toml` | rien ici ; D-9 à `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/006-code-de-jeu-sommaire-et-validation.md` |
+| module `link`, catalogue avec ou sans textes, `session.info` qui dit la sortie | `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/003-commandes-architecture.md` §3.2.3 | sortie `test` : `link` présent et éteint ; `production` : absent |
 
 ## Qui possède quoi
 
@@ -124,22 +124,22 @@ ci-dessous.
 | format des conteneurs, de la table, du manifeste, du registre embarqué | 018 | demandes D-5 à D-8 |
 | cuisson de livraison, compression, signature et chiffrement des tables | 018 | appelé |
 | montage, priorité de lecture, vérification, déchiffrement, téléchargement, cache d'installation | 017 | appelé ; demandes D-2 à D-4 |
-| ordre de démarrage, lecture des arguments, marque de construction | `core.md` | précisions D-1 et D-16, lots `jeu-livre-precision-demarrage` et `jeu-livre-precision-main` |
-| droits des réglages, fichier du joueur | `reglages.md` | appelé |
-| sorties, module `link`, grammaire des commandes, travaux | `commandes.md` | appelé |
-| profils de Cargo du manifeste racine, `dev.shipped_build.check` | `workspace.md` | une ligne partagée (profil `game-profiling`) ; précision D-10, lot `jeu-livre-socle-commande` |
+| ordre de démarrage, lecture des arguments, marque de construction | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` | précisions D-1 et D-16, lots `jeu-livre-precision-demarrage` et `jeu-livre-precision-main` |
+| droits des réglages, fichier du joueur | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` | appelé |
+| sorties, module `link`, grammaire des commandes, travaux | `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` | appelé |
+| profils de Cargo du manifeste racine, `dev.shipped_build.check` | `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md` | une ligne partagée (profil `game-profiling`) ; précision D-10, lot `jeu-livre-socle-commande` |
 | gestionnaire de plantage, veilleur, rapport, accord, envoi | ce design (`t3dd_crash`, `t3dd_crash_bridge`) | écrit |
 | client de mise à jour de notre canal | ce design (`t3dd_update`) | écrit |
-| hôte des mods | `code-de-jeu.md` | demande D-9 |
-| écriture d'une sauvegarde | `mecaniques-de-jeu.md` sur `scene.md` §3.13 | renvoi |
+| hôte des mods | `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/006-code-de-jeu-sommaire-et-validation.md` | demande D-9 |
+| écriture d'une sauvegarde | `mecaniques-de-jeu.md` sur `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.13 | renvoi |
 | cache de pipelines | `013-shaders-et-pipelines` | renvoi |
-| export web | `export-web.md` (P8) | renvoi |
+| export web | `docs/specs/P8-editeur-complet-export-web-et-ia/374-export-web/003-export-web-sommaire-et-validation.md` (P8) | renvoi |
 
 ## Demandes aux autres designs
 
-Deux sortes : les **demandes aux designs brouillons** (017, 018, `code-de-jeu.md`), écrites et accordées
-par leurs propriétaires ; les **précisions aux designs validés de P1** (`core.md`, `workspace.md`,
-`commandes.md`), écrites par un lot nommé de ce design dans le texte du design visé, sans retirer de
+Deux sortes : les **demandes aux designs brouillons** (017, 018, `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/006-code-de-jeu-sommaire-et-validation.md`), écrites et accordées
+par leurs propriétaires ; les **précisions aux designs validés de P1** (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`,
+`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`), écrites par un lot nommé de ce design dans le texte du design visé, sans retirer de
 promesse (DEC-264, DEC-322), et relues par la conformité.
 
 ### Demandes accordées par les designs brouillons
@@ -153,7 +153,7 @@ promesse (DEC-264, DEC-322), et relues par la conformité.
 | D-6 | 018 (écrit), 017 (lit `priority` et `role`) | `release_version`, `expires_unix_s`, `priority`, `role` par conteneur, section `app_files` ; `ManifestWriter` public (option `write`) ; réglage `cook.release.priorities` ; refus d'une version qui ne croît pas ; `release_version` et `expires_unix_s` ne servent qu'ici (refus d'un retour en arrière, partie 028 §3.19) | 018, partie 013 §3.37 ; 017, §13.3.2 | `jeu-livre-correctifs-outil`, `jeu-livre-mise-a-jour` |
 | D-7 | 018 | classe d'étendue « démarrage » : drapeau `boot_class`, `cook.pack.boot_codec` (`lz4` par défaut, `none`), `cook.pack.boot_class_max_bytes`, classe forcée par asset, jamais un niveau ; rien à faire chez 017 | 018, partie 013 §3.34, partie 015 | aucun (018 l'écrit) |
 | D-8 | 018 et 017 (DEC-360) | conteneur `patch` (bit 5 de `flags`) seul à pouvoir avoir `file_count > 1` ; section `bases` (nom et `content_root`) ; étendue réutilisée : drapeau `by_identity`, `file` = rang de sa base, `offset` = 0, `digest` ; 017 vérifie le `content_root` et trouve l'étendue par son empreinte dans la table de la base installée ; écrivain `ContainerWriter::new_patch(bases: &[PatchBaseSpec])` et `add_reused_extent(base, digest)` publics | 018, partie 013 §3.32, §3.36.1 ; 017, partie 010 §3.15 et F-3 ; lots `registre-cuisson-format`, `io-socle` | `jeu-livre-correctifs-outil` |
-| D-9 | `code-de-jeu.md` | tenue (sa demande D-6 en réponse) : Pulley par défaut sous Apple, iOS et consoles ; `mods.execution` ; cache en `<cache>/<data_folder>/mods/` ; composants WIT, carburant, aucun état propre (DEC-353) ; `native` éteint par défaut (DEC-350) | `029-…/007-…`, demandes, D-6 ; lot `code-de-jeu-mods-hote` | `jeu-livre-signature-apple` (assemblage du droit) |
+| D-9 | `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/006-code-de-jeu-sommaire-et-validation.md` | tenue (sa demande D-6 en réponse) : Pulley par défaut sous Apple, iOS et consoles ; `mods.execution` ; cache en `<cache>/<data_folder>/mods/` ; composants WIT, carburant, aucun état propre (DEC-353) ; `native` éteint par défaut (DEC-350) | `029-…/007-…`, demandes, D-6 ; lot `code-de-jeu-mods-hote` | `jeu-livre-signature-apple` (assemblage du droit) |
 | D-11 | 017 | `decompress_with_prefix(dst, src, prefix, window_log_max)` et, sous `encode`, `compress_with_prefix(…)` dans `t3dd_zstd_c_bridge`, option `prefix`, **livrée avec le module `update` indépendamment du banc des décodeurs** ; aucun `unsafe` chez nous | 017, §13.3.2 ; lot `io-zstd-c`, essai `prefix_round_trips` | `jeu-livre-binaire-correctif` |
 | D-14 | 017 | `MountLocation::PathAt { path, base_offset }` | 017, partie 014 §4.1, partie 010 §3.15 ; lot `io-socle` | `jeu-livre-mobiles` |
 
@@ -166,15 +166,15 @@ promesse (DEC-264, DEC-322), et relues par la conformité.
 | D-19 | 017 | état de montage `pending_install` : conteneur connu du manifeste, que la plateforme installe encore ; une lecture attend en classe basse sans bloquer l'image ; montage à l'arrivée ; octets restants lus par `io.status` | paquets d'assets mobiles et morceaux des consoles (partie 028, §3.22.2, §3.22.3) | `jeu-livre-paquets-plateforme` |
 
 Aucune demande refusée. D-12 est retirée (l'écriture passe par `t3dd_command::persist`, existant). D-13
-n'était pas une demande : toutes les commandes prennent des verbes de la liste fermée de `commandes.md`
+n'était pas une demande : toutes les commandes prennent des verbes de la liste fermée de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`
 §9.3 ; les domaines `crash` et `update` sont ceux de modules de même nom.
 
 ### Demandes reçues
 
 | De | Demande | Réponse | Où |
 |----|---------|---------|----|
-| `code-de-jeu.md` (`029-…/007-…`, D-3) | `t3dd_crash::report_hang(&HangContext)` : minidump de tous les fils sans arrêter le jeu, avec système, pas, dernières commandes ; rend quand le fichier est écrit | **accordée** ; les fils sont suspendus pendant l'écriture seulement (lecture d'un autre processus) ; durée publiée par `bench/plantage-minidump` | partie 030, §3.50.1 ; partie 031, §4.2 ; lot `jeu-livre-plantage` |
-| `code-de-jeu.md` (D-6) | réponse à notre D-9 | tenue | ci-dessus |
+| `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/006-code-de-jeu-sommaire-et-validation.md` (`029-…/007-…`, D-3) | `t3dd_crash::report_hang(&HangContext)` : minidump de tous les fils sans arrêter le jeu, avec système, pas, dernières commandes ; rend quand le fichier est écrit | **accordée** ; les fils sont suspendus pendant l'écriture seulement (lecture d'un autre processus) ; durée publiée par `bench/plantage-minidump` | partie 030, §3.50.1 ; partie 031, §4.2 ; lot `jeu-livre-plantage` |
+| `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/006-code-de-jeu-sommaire-et-validation.md` (D-6) | réponse à notre D-9 | tenue | ci-dessus |
 | `028-reseau` (`011-…`, demandes) | une cible de livraison pour l'hôte `Server` (Linux x86-64 et arm64 d'abord), avec le contrôle du graphe des crates serveur de P1, sans commande neuve | **accordée** : cible `server` de `project.bundle.run` ; étape `verify` qui rejoue le contrôle de `core.md` §3.6 ; aucune fenêtre ; envoi des plantages par `crash.send.server_auto` | partie 027, §3.10 ; partie 030, §3.53 ; lot `jeu-livre-linux` |
 
 ### Précisions aux designs validés de P1, portées par un lot nommé
@@ -185,11 +185,11 @@ dans la crate du design visé, dont le propriétaire reste ce design ; aucune pr
 
 | N° | Design visé, place | Lot qui la porte | Fichiers de code touchés (lignes partagées) |
 |----|--------------------|------------------|---------------------------------------------|
-| D-1 a | `core.md`, fin de §3.7 (`001-socle-du-moteur-et-reglages/006-…`) | `jeu-livre-precision-demarrage` | `crates/t3dd_engine/src/boot/mod.rs` (le tableau des repères, une écriture par étape), `crates/t3dd_engine/src/events.rs` (le sujet `engine.boot.finished`), le champ `boot_phases_ns` d'`engine.info` |
+| D-1 a | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, fin de §3.7 (`001-socle-du-moteur-et-reglages/006-…`) | `jeu-livre-precision-demarrage` | `crates/t3dd_engine/src/boot/mod.rs` (le tableau des repères, une écriture par étape), `crates/t3dd_engine/src/events.rs` (le sujet `engine.boot.finished`), le champ `boot_phases_ns` d'`engine.info` |
 | D-1 b | `core.md`, §3.7, lecture des arguments | `jeu-livre-precision-demarrage` | `crates/t3dd_engine/src/boot/arguments.rs` (deux drapeaux refusés quand la sortie est `production`) |
 | D-1 c, D-16 | `core.md`, §3.6 (le `main` généré) | `jeu-livre-precision-main` | `crates/t3dd_project/src/generate.rs` (deux appels dans le `main` généré) ; fichier neuf `crates/t3dd_engine/src/boot/cpu_relaunch.rs` (la relance), sa ligne `mod` |
-| D-10 | `workspace.md`, partie 002 (règle de `dev.shipped_build.check`, décision 046 de son dossier) | `jeu-livre-socle-commande` | `xtask/src/shipped_build.rs` déplacé en fonction publique d'une crate d'outillage lue par `t3dd_bundle` (`crates/t3dd_project/src/shipped_rules.rs`, neuf), `xtask` l'appelle |
-| D-15 | `commandes.md`, registre des codes (§9) | `jeu-livre-socle-commande` | `crates/t3dd_command/src/codes.rs` (une ligne) et la porte des commandes (refus d'une commande hors liste appelée par du texte dans un jeu livré) |
+| D-10 | `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, partie 002 (règle de `dev.shipped_build.check`, décision 046 de son dossier) | `jeu-livre-socle-commande` | `xtask/src/shipped_build.rs` déplacé en fonction publique d'une crate d'outillage lue par `t3dd_bundle` (`crates/t3dd_project/src/shipped_rules.rs`, neuf), `xtask` l'appelle |
+| D-15 | `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`, registre des codes (§9) | `jeu-livre-socle-commande` | `crates/t3dd_command/src/codes.rs` (une ligne) et la porte des commandes (refus d'une commande hors liste appelée par du texte dans un jeu livré) |
 
 **Texte des précisions** (à recopier tel quel par le lot) :
 

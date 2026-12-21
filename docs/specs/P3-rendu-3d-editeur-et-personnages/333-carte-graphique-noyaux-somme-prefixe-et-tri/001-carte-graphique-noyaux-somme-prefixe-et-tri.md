@@ -10,7 +10,7 @@ Source : `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/01
 
 - **Ordre** : 4
 - **Lot** : `noyaux-L1`
-- **Design** : `gpu.md`
+- **Design** : `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
 - **Ce qu'il apporte à l'image** : somme préfixe, tri, encodage des arguments (pour `rendu-L2`, pas pour la première image)
 - **Attend** : `gpu-L6` ; `shader-L1`
 - **Sans le mainteneur ?** : oui
@@ -110,7 +110,7 @@ les attentes passent par `until_within`, bornées par `TEST_WAIT_LIMIT`.
 | un tampon de paramètres refait à chaque passe | un bloc de données poussées, rien d'alloué |
 | ni somme segmentée ni compaction commune | somme segmentée et compaction d'arguments, une seule écriture |
 
-Mesure qui le dira : B-GPU-6 (`gpu.md` §11), non mesurée ici.
+Mesure qui le dira : B-GPU-6 (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` §11), non mesurée ici.
 
 ## Promesses reportées, non retirées
 

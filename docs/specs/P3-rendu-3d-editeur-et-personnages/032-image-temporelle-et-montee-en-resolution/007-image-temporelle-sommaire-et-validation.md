@@ -122,7 +122,7 @@ gain : B1 et `bench/cmp-agrandissement` se lisent ensemble.
 | brief de P3 : agrandisseur maison, fabricants, résolution dynamique, vecteurs de mouvement ; MetalFX mesuré, DLSS et XeSS conçus | parties 3 à 6 ; état par chemin : §3.9 |
 | brief : surface minimale (choisir l'agrandisseur, la fraction, réinitialiser l'historique) | §9 |
 | `014` §13.6 : contrat de la vitesse et des masques, gigue dans le bloc de caméra, fait « gigue figée », historiques du graphe, section `Resolve` | §3.5, §3.11, §3.19, §3.14, §3.1 |
-| `mires.md` : mode de référence, déclarations d'histoire, mires nommées | §3.28 (mode de `014`), §3.20 ter, §12 |
+| `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md` : mode de référence, déclarations d'histoire, mires nommées | §3.28 (mode de `014`), §3.20 ter, §12 |
 | `presentation` : la boucle de résolution est à P3 et reçoit le temps de carte daté | §3.38, §3.39 |
 | T-RND-41 à T-RND-45, T-RND-49, T-RND-50 | §8 |
 
@@ -234,7 +234,7 @@ Vérifié sur internet le 2026-12-18 (DEC-313), en plus de la mise à jour de l'
 | diffusion causale pour l'agrandissement (CIDER) | arXiv 2611.26963, 2026-11-20 (étude, [S56]) | environ 13 images par seconde publiées : hors budget | non (génératif, trop lent ; DEC-327) | — |
 | rendu neuronal génératif (DLSS 5) | NVIDIA, 2026-09-01 (étude, [S49]) | change le contenu de l'image | non en P3 (DEC-327) | — |
 | anticrénelage morphologique conservateur en calcul (CMAA2) ; anticrénelage morphologique à formes riches (SMAA 1×) | Intel, article CMAA2 et dépôt `GameTechDev/CMAA2` (Apache-2.0) ; Jimenez et coll., Eurographics 2012 (lus le 2026-12-19) | bords doux sans historique ni flou des traits fins : **C-11** des captures et vues techniques | oui, méthode `edge_antialias` (§3.28 ter) ; CMAA2 par défaut, B1 tranche ; forme avec multiéchantillonnage (US 10,902,605, US 11,354,807) non écrite | B1 |
-| matrices coopératives de Metal en f16 | wgpu 30.0.0, 2026-07-01 (étude, [S66]) | chemin `matrix` sous Metal | oui, par notre couche (`cooperative_matrix` de `gpu.md`) | B3 |
+| matrices coopératives de Metal en f16 | wgpu 30.0.0, 2026-07-01 (étude, [S66]) | chemin `matrix` sous Metal | oui, par notre couche (`cooperative_matrix` de `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`) | B3 |
 
 ### Notions tirées de Trillion3D
 
@@ -261,7 +261,7 @@ Le dossier de cette spec n'a pas d'étude de Trillion3D. Les notions ci-dessous 
 | agrandisseurs des fabricants | perdue | dit avant l'export |
 | résolution dynamique | gardée | correspondance vers la résolution dynamique de Trillion3D (son budget de frame) |
 | gel de la scène immobile | gardée | correspondance vers l'image tenue de Trillion3D |
-| coupures (`upscale.history.cut`) | gardée | correspondance tenue par `export-web.md` (T3D-7) |
+| coupures (`upscale.history.cut`) | gardée | correspondance tenue par `docs/specs/P8-editeur-complet-export-web-et-ia/374-export-web/003-export-web-sommaire-et-validation.md` (T3D-7) |
 | commandes et réglages `upscale.*` | réduite | table de correspondance de l'export |
 
 ## 9. Surface de commande

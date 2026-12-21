@@ -7,8 +7,8 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
 `end_timing`), une par passe au moins. Par API : requêtes d'horodatage (Direct3D 12,
 Vulkan), tas de compteurs de Metal 4 (Apple7) ou échantillons aux frontières d'étage de
 Metal 3. Les valeurs reviennent par l'anneau de lecture, N images plus tard, et nourrissent :
-les chronologies GPU du profileur (`GpuTimeline` de `workspace.md`, une par file native) ;
-`FrameLoad::gpu_ns` et `PresentationClock::last_gpu_end` de `frame.md` (horloge GPU étalonnée
+les chronologies GPU du profileur (`GpuTimeline` de `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, une par file native) ;
+`FrameLoad::gpu_ns` et `PresentationClock::last_gpu_end` de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (horloge GPU étalonnée
 sur l'horloge monotone : étalonnage de Vulkan, de Direct3D 12, échantillonnage des horloges de
 Metal, par la fonction F24 de la frontière, au point de service, une fois par
 `gpu.timing.calibration_ms`) ; le budget en millisecondes des effets (T-EFX-24) ; le répartiteur (§3.22). Un fil de
@@ -55,7 +55,7 @@ envoyé (DEC-158) ; `gpu.crash.export` le copie où l'on veut.
 
 **Appareil perdu** (CL-7, RHI-F13). Après le rapport, `gpu.lost.policy` choisit : `reopen`
 (le défaut, décidé par DEC-241, question 2 du §13.4) arrête le module `gpu` et ceux qui le requièrent, puis
-les rallume par l'hôte des modules de `core.md` ; chacun recrée ses ressources dans son
+les rallume par l'hôte des modules de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` ; chacun recrée ses ressources dans son
 `install`, comme au premier démarrage ; au plus `gpu.lost.max_reopens` fois par session.
 `stop` arrête proprement le jeu. Jamais l'arrêt brutal du processus.
 

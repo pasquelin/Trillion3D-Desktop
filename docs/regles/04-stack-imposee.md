@@ -108,7 +108,7 @@ se traite à l'export (DEC-122 (4)).
 Le choix se fait calcul par calcul, sur les trois critères de DEC-102 (« Ajouter ou changer une dépendance »,
 point 5) : ce que chaque candidate sait faire face à ce dont le moteur aura besoin, sa
 vitesse, et la liberté d'en changer. Pour la vitesse,
-`core.md` les fait mesurer sur la machine de mesure, boucle chaude par boucle chaude,
+`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` les fait mesurer sur la machine de mesure, boucle chaude par boucle chaude,
 par un banc préparatoire (`docs/regles/03-techniques-de-pointe/00-sommaire.md`, « Mesurer avant la porte ») : il
 compare les formes, sans code du moteur. Le design écrit laquelle sert où. Le
 SIMD portable (`wide`) passe lui aussi par `t3dd_math` : les lots de calcul vectorisés y

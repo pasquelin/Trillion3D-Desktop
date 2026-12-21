@@ -438,7 +438,7 @@ du budget, les plus petits passent en effet visuel sans collision (particules, G
 multijoueur, **événements de dégâts + graine** : le serveur décide qui casse quoi, les clients
 reconstruisent les morceaux de façon déterministe à partir de la graine. Un banc de préparation
 « destruction » (morceaux par ms ; coût d'un mur de 1 000 morceaux qui s'effondre) décide.
-La partie visuelle (poussière, éclats) revient à `etude-effets-visuels.md` (à lancer).
+La partie visuelle (poussière, éclats) revient à `docs/specs/P6-monde-animation-audio-terrain-foules-film/026-particules/002-etudes-etude-effets-visuels.md` (à lancer).
 
 ### 2.12 Tissu, corps mous, cordes
 

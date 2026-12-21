@@ -1,5 +1,5 @@
 # reglages — `004-monde-entites-et-composants` 25.1, suite 2
-Index : [reglages.md](163-reglages-sommaire-et-validation.md) · [amendements](../../P1/001-core/README.md)
+Index : [reglages.md](163-reglages-sommaire-et-validation.md) · [amendements](001-core-sommaire-et-validation.md)
 
 | # | Ce qui change | Où |
 |:--:|---------------|----|

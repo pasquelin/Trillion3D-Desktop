@@ -4,7 +4,7 @@ Index : [sommaire et validation](001-ecs-sommaire-et-validation.md)
 ### Seconde passe (2026-11-17) : ce qui a changé, et où
 
 Après la relecture de l'agent qui conduit le chantier, DEC-105 et la lecture des brouillons
-de `ordonnanceur.md`, `frame.md` et `reglages.md`.
+de `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` et `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`.
 
 | Point | Ce qui a changé | Où |
 |-------|-----------------|-----|
@@ -22,18 +22,18 @@ de `ordonnanceur.md`, `frame.md` et `reglages.md`.
 | B7 une seule dérivation | formats `serde` pilotés par la réflexion, proposés aux trois designs | §3.14 |
 | B8 `Structural` | précisé | §3.9 |
 | B9 l'auteur d'un jeu | paramètres en vrais types ; alias, fonctions auxiliaires, regroupements, erreurs, test d'un système seul | §3.9, §4, §6.6 |
-| Accord avec `ordonnanceur.md` (`7a8bf74`) : possession partagée | tenue par le nœud, prise à la liaison du graphe (temps 2 de `ordonnanceur.md` §3.7) ; `TaskContext::input()` disparaît ; nœud exclusif et `run_graph_owned` fournis | §3.8, §3.9, §13 |
+| Accord avec `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` (`7a8bf74`) : possession partagée | tenue par le nœud, prise à la liaison du graphe (temps 2 de `ordonnanceur.md` §3.7) ; `TaskContext::input()` disparaît ; nœud exclusif et `run_graph_owned` fournis | §3.8, §3.9, §13 |
 | … : découpage | l'ordonnanceur seul ; aucune taille minimale de lot connue du monde ; le plan peut donner le nombre de lignes occupées | §3.7, §3.9 |
 | … : ordre des changements différés | rang de bloc, jamais rang de lot ; voies par participant, sortie rangée par bloc lue dans l'ordre, sans tri ni fusion | §3.8, §6.1, §11 |
 | … : `WorkerLocal` et `BlockOutput` | le contrat entre dans la documentation ; ce que chaque nœud du socle utilise ; somme de flottants par arbre aligné sur les rangs de ligne, `REDUCTION_ROWS` retirée | §3.8, §3.9, §3.12, §9, §11 |
 | … : même worker, groupes de cache | promesse retirée ; conçue pour Linux et Windows seulement, par `task.range_affinity` | §3.5, §6.4 |
 | … : `NodeRank`, `shuffle_seed`, `atomic_refcell` par son L0 | acceptés | §3.6, §12, §14 |
-| `commandes.md` (`1125d30`) et `core.md` (`428e254`) | valeur de départ d'un type d'argument et `field_mut` par rang donnés ; graine réfléchie unique dans `t3dd_reflect` ; acceptations de `core.md` notées, `Mat3` encore attendu | §3.14, §13 |
+| `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (`1125d30`) et `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (`428e254`) | valeur de départ d'un type d'argument et `field_mut` par rang donnés ; graine réfléchie unique dans `t3dd_reflect` ; acceptations de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` notées, `Mat3` encore attendu | §3.14, §13 |
 | Tour d'accord final : graphe du pas | phases `boundary`, `simulate`, `react`, `publish` ; propagation en `react` ; fabrique des nœuds d'application par point | §5, §3.12 |
 | … : « le pas a-t-il écrit ? » | `World::written_in`, en O(types écrits), sans compteur partagé ; version de type écrite seulement si une ligne a changé ; `change_counter` et le compte de lignes marquées par bloc retirés | §3.6, §4, §5 |
 | … : commandes des systèmes | `DeferredWriter::send` (le paramètre `Deferred` est renommé), même clé ; `drain_sent_commands` au nœud 1 du pas suivant ; commande interdite refusée à la compilation | §3.8, §4 |
 | … : un seul lecteur de valeurs | `ReflectReader` à événements dans `t3dd_reflect`, adaptateurs `serde` en option ; alias de variantes | §3.14, §4 |
-| … : `scene.md` | colonne détachée, `CreationBatch` à sections, handles réservés et groupes, `EntityHandle::DANGLING`, `ObjectLink`, index qui refuse, préfixe de module vérifié ; réservation en bloc dans un nœud exclusif | §3.3, §3.4, §3.8, §3.15, §13 |
+| … : `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` | colonne détachée, `CreationBatch` à sections, handles réservés et groupes, `EntityHandle::DANGLING`, `ObjectLink`, index qui refuse, préfixe de module vérifié ; réservation en bloc dans un nœud exclusif | §3.3, §3.4, §3.8, §3.15, §13 |
 | … : réglages | `SettingsPublisher` implémenté par le monde, étape 1c ; colonne « Machine » dans la table ; `ecs.log.retained_ticks` en pas | §3.1, §3.10, §9 |
 | … : `WorldAccess` | accès aux ressources par fermeture, pas par référence nue (raison écrite) | §3.16, §13 |
 | … : cisaillement publié | décomposition la plus proche et bit « cisaillé » en P1 ; forme matrice au rendu (P3) | §3.12 |
@@ -66,7 +66,7 @@ autre bibliothèque ne l'est pas). Les autres designs qui citent l'ancien nom s'
 | `SpawnBatch`, `World::spawn_batch` | `CreationBatch`, `World::apply_creation_batch` | méthode de `bevy_ecs` |
 | `spawn_now`, `despawn_now` ; `DeferredWriter::spawn`, `despawn` ; enregistrements `Spawn`, `Despawn` | `create_now`, `destroy_now` ; `create`, `destroy` ; `Create`, `Destroy` | vocabulaire « spawn » |
 | `ReflectRef` | `BorrowedValue` | type de `bevy_reflect` |
-| `Deferred` (paramètre) | `DeferredWriter` | déjà au tour d'accord : `Deferred` est aussi une bande de `ordonnanceur.md` |
+| `Deferred` (paramètre) | `DeferredWriter` | déjà au tour d'accord : `Deferred` est aussi une bande de `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` |
 | `SystemInput`, `#[derive(SystemInputs)]` (nom de la relecture précédente) | `SystemNeed`, `#[derive(SystemNeeds)]` | seconde lecture de conformité : `SystemInput` est un trait de `bevy_ecs` |
 | `apply_deferred_now` | `write_queued_now` | `apply_deferred` est un nom de `bevy_ecs` |
 | `ReflectSer` | `ValueToSerde` | `ReflectSerializer` de `bevy_reflect` en est trop proche |
@@ -138,15 +138,15 @@ DEC-223, après la validation, le code partant sur notre stockage, TM-E1).
   reste et l'écart est publié (lecture de l'architecte, confirmée par DEC-128, §10).
 - **Le suivi par bloc par défaut** (Q-ECS3) : un lecteur aval qui voulait la ligne et ne l'a pas
   déclarée voit tout le bloc changé et travaille plus, sans faute de résultat. Moyen : marques de
-  ligne d'office pour les types répliqués, spatiaux et `authored` ; demande à `frame.md` pour ses deux
+  ligne d'office pour les types répliqués, spatiaux et `authored` ; demande à `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` pour ses deux
   ensembles (§13) ; `component.list` montre le marquage de chaque type.
 - **Le nœud exclusif** est maintenant fourni par `ordonnanceur.md` (§3.7, §3.8) et essayé
   (`r1-essai`) ; le risque qui reste est son coût par pas (quatre barrières au moins), mesuré
-  par le banc « un pas » de `ordonnanceur.md` et par `bench/ecs-structure`.
+  par le banc « un pas » de `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` et par `bench/ecs-structure`.
 - **La ligne du compteur d'emprunt d'un magasin** est partagée par toutes les tâches qui
   touchent ce type ; sur une très grosse machine, des centaines de lots la font passer d'un
   cœur à l'autre. Moyen : `task.min_blocks_per_batch` assez grand, et le banc « emprunts » de
-  `ordonnanceur.md` ; `prep-ecs` Q-ECS10 n'a rien pu lire hors du bruit (§12 : au plus 0,6 % à
+  `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` ; `prep-ecs` Q-ECS10 n'a rien pu lire hors du bruit (§12 : au plus 0,6 % à
   4 000 000 d'entités, 5 à 10 % en médiane à 16 Kio par bloc) ; dès que ce coût est lisible
   au-delà du bruit (DEC-130, plus de seuil de 1 %), la prise du magasin passe au nœud (une fois par exécution, comptée par un compteur que
   le dernier lot rend), par précision.
@@ -164,16 +164,16 @@ DEC-223, après la validation, le code partant sur notre stockage, TM-E1).
   taille de l'arbre. Moyen : le banc `bench/ecs-hierarchie` ajoute cette charge ; si elle
   pèse, la reconstruction se limite au sous-arbre déplacé, par précision.
 - **Le niveau « textes » absent d'un jeu livré piloté par `link`** : le projet choisit (réglage
-  de build) ; `commandes.md` l'a accepté, son catalogue le dit (`texts: "absent"`).
+  de build) ; `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` l'a accepté, son catalogue le dit (`texts: "absent"`).
 
 ### Réponses aux attentes des autres designs
 
 Lues sur `develop` le 2026-11-17, puis au tour d'accord final (page de l'agent qui conduit le
-chantier, treize points) : `frame.md` (`55080b6`) §3.7, §3.9, §3.10 et §13 ; `ordonnanceur.md`
-(`7a8bf74`) §13 ; `reglages.md` (`89b2829`) §13 ; `commandes.md` (`1125d30`) §13 ; `core.md`
-(`428e254`) ; `scene.md` (`26b08a8`) §13.
+chantier, treize points) : `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (`55080b6`) §3.7, §3.9, §3.10 et §13 ; `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
+(`7a8bf74`) §13 ; `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` (`89b2829`) §13 ; `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (`1125d30`) §13 ; `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
+(`428e254`) ; `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` (`26b08a8`) §13.
 
-**`frame.md`** (seconde passe et tour d'accord)
+**`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`** (seconde passe et tour d'accord)
 
 | Attente | Réponse |
 |---------|---------|
@@ -181,19 +181,19 @@ chantier, treize points) : `frame.md` (`55080b6`) §3.7, §3.9, §3.10 et §13 ;
 | Graphe du pas : phases `boundary`, `simulate`, `react`, `publish` ; la fabrique des nœuds d'application | **acceptée** (§5) : les systèmes déclarent leur phase (défaut `simulate`) ; la propagation et les réactions sont en `react` ; `apply_nodes(world, point)` fabrique la suite plan ▪ → magasins → entités et journal ▪ pour chacun des deux points d'application (après `simulate`, après `react`) ; sans rien à appliquer au second, ses deux nœuds exclusifs rendent `Continue` aussitôt et ses nœuds de magasins ont un plan nul |
 | (a) `World::written_in(versions du pas, nœuds exécutés)`, en O(colonnes écrites), sans compteur partagé pendant les tâches | **acceptée, mieux** : en O(**types** écrits par les nœuds exécutés), à partir des versions de type (§3.6) ; une version de type n'est écrite que par une tâche qui a vraiment changé une ligne, sur la ligne de cache du compteur d'emprunt qu'elle a déjà prise ; `change_counter` disparaît |
 | (b) rien pour l'extraction : les voies remplacent le compte par tranche | **acceptée** : le compte de lignes marquées par bloc est retiré (§3.6) ; les tâches d'extraction lisent les marques de `GlobalPlacement` et écrivent dans le `BlockOutput` du nœud de publication ; le bilan échange les cases contre les voies (§3.9, tableau « Réduire en parallèle ») |
-| (c) `DeferredWriter` porte aussi les commandes des systèmes | **acceptée** (tour d'accord, point 5) : `DeferredWriter::send`, même clé ; lues au nœud 1 du pas suivant par `World::drain_sent_commands`, dans l'ordre de la clé (§3.8). Le nom du paramètre devient `DeferredWriter` (il s'appelait `Deferred`, qui est aussi le nom d'une bande de `ordonnanceur.md`). **À aligner chez `frame.md`** : son §3.7 écrit encore « un tampon par plage de parcours, possédé par l'état du système, fusion des k listes triées » ; la forme retenue est celle de §3.8 ici (voies par participant et cases par bloc, dans le monde ; ni tri ni fusion) |
+| (c) `DeferredWriter` porte aussi les commandes des systèmes | **acceptée** (tour d'accord, point 5) : `DeferredWriter::send`, même clé ; lues au nœud 1 du pas suivant par `World::drain_sent_commands`, dans l'ordre de la clé (§3.8). Le nom du paramètre devient `DeferredWriter` (il s'appelait `Deferred`, qui est aussi le nom d'une bande de `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`). **À aligner chez `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`** : son §3.7 écrit encore « un tampon par plage de parcours, possédé par l'état du système, fusion des k listes triées » ; la forme retenue est celle de §3.8 ici (voies par participant et cases par bloc, dans le monde ; ni tri ni fusion) |
 | (d) la fabrique des nœuds d'application | **acceptée** : ci-dessus |
 | (e) la propagation écrit `GlobalPlacement` avec `set_if_changed` | **acceptée** (§3.12) |
-| `ecs.log.retained_versions` exprimé en pas | **acceptée** : `ecs.log.retained_ticks`, `machine = none` (§9). **Changé depuis le tour d'accord** (relecture de conformité, M3) : le défaut n'est plus 128 pas sans provenance, mais `auto` = 2 × `frame.sim.max_backlog_ticks` (un lecteur hors du pas passe au moins une fois par lot), borné par une mémoire `ecs.log.max_bytes` dérivée de `memory.allowed_bytes` ; et le pas en cours n'est jamais coupé. Avec les défauts de `frame.md` (`max_pending_ticks` = `max_backlog_ticks`), c'est la valeur que `frame.md` proposait (2 × `max_pending_ticks`) |
+| `ecs.log.retained_versions` exprimé en pas | **acceptée** : `ecs.log.retained_ticks`, `machine = none` (§9). **Changé depuis le tour d'accord** (relecture de conformité, M3) : le défaut n'est plus 128 pas sans provenance, mais `auto` = 2 × `frame.sim.max_backlog_ticks` (un lecteur hors du pas passe au moins une fois par lot), borné par une mémoire `ecs.log.max_bytes` dérivée de `memory.allowed_bytes` ; et le pas en cours n'est jamais coupé. Avec les défauts de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (`max_pending_ticks` = `max_backlog_ticks`), c'est la valeur que `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` proposait (2 × `max_pending_ticks`) |
 | Personne ne garde le placement précédent | **acceptée** : la règle « dernier publié » de son interpolateur suffit (son §3.9) ; le monde ne garde rien |
 | 3. Activation des systèmes : `SimClock` « à chaque pas », `WakeAt`, sinon « sur changement » | **acceptée** (§3.6) ; `SimClock` n'est pas comptée par `written_in` |
 | 4. Type de la transformation, téléportation | **acceptée avec un changement** : placement global affine ; une ligne cisaillée est publiée par sa décomposition la plus proche, avec un bit « cisaillé » dans ses drapeaux, et comptée ; la forme matrice exacte est au rendu (P3) (§3.12). Téléportation : un bit par ligne de `Placement`, effacé après publication |
 | 5. Tampons différés appliqués au point d'application ; même ordre | **acceptée** (§3.8) |
 | 6. Aucun système de simulation ne reçoit le temps réel | **acceptée** |
-| 7. L'étape `trim` du monde | **acceptée** : dans le lot de service (`frame.md` §3.8), un nœud parallèle par magasin (`trim_nodes`), puis le nœud exclusif qui appelle `World::trim` pour le reste et vide les modules l'un après l'autre (forme alignée le 2026-11-19) |
+| 7. L'étape `trim` du monde | **acceptée** : dans le lot de service (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.8), un nœud parallèle par magasin (`trim_nodes`), puis le nœud exclusif qui appelle `World::trim` pour le reste et vide les modules l'un après l'autre (forme alignée le 2026-11-19) |
 | §3.4 : qui crée un monde et sa piste | **tranché chez lui** (`scene.open {into: new_track}`, piste créée au lot de service) ; ce design fournit `World::new` et ne déclare pas de `world.create` |
 
-**`ordonnanceur.md`**
+**`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`**
 
 | Attente | Réponse |
 |---------|---------|
@@ -204,19 +204,19 @@ chantier, treize points) : `frame.md` (`55080b6`) §3.7, §3.9, §3.10 et §13 ;
 | 5. Un module éteint ne fournit aucun nœud | **acceptée** (§3.2) |
 | Réglages de découpage | **un seul découpe : l'ordonnanceur** (`task.min_blocks_per_batch`, `task.batches_per_participant`) ; les réglages de découpage du monde sont retirés (point A5) ; le monde ne connaît pas de taille minimale de lot, il peut donner le nombre de lignes occupées du plan (§3.9) |
 
-Ses réponses de seconde passe (son §13, « Attendu de `ecs.md` », neuf points), et ce que ce
+Ses réponses de seconde passe (son §13, « Attendu de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` », neuf points), et ce que ce
 design en fait :
 
 | Sa réponse | Ici |
 |------------|-----|
-| 1. Possession partagée de `WorldCells` tenue par le nœud, prise à sa construction | **alignée, puis précisée** (suite des graphes, troisième lecture de conformité de `ordonnanceur.md`) : prise à la **liaison** du graphe, dans le lot de service, par `StorageBinding` ; §3.9 (« Le nœud généré », tableau de la forme B) ; plus rien n'y passe par la boucle des workers |
+| 1. Possession partagée de `WorldCells` tenue par le nœud, prise à sa construction | **alignée, puis précisée** (suite des graphes, troisième lecture de conformité de `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`) : prise à la **liaison** du graphe, dans le lot de service, par `StorageBinding` ; §3.9 (« Le nœud généré », tableau de la forme B) ; plus rien n'y passe par la boucle des workers |
 | 2. Graphe depuis `SystemDecl`, rangs comme versions (`NodeRank`) | **accepté** : §3.6 ; la base du pas avance du nombre de nœuds du graphe joué, donc les versions restent croissantes quand le graphe est recompilé |
 | 3. `task.access_conflict` ; rien ne tourne pendant l'application, encadrée par les barrières « plan » et « entités et journal » | **accepté** : §3.8 |
 | 4. Même worker pour la même plage, groupes de cache : refusés sous macOS ; `task.range_affinity` sous Linux et Windows | **accepté** : la promesse est retirée de §3.5 et de §6.4, qui l'écrivent comme conçue pour Linux et Windows seulement, par son réglage |
 | 5. Portée sûre sans allocation : non offerte en P1 | **accepté** : la forme A reste ouverte, rien n'en dépend (§3.9) |
 | 6. Systèmes `exclusive` en nœuds exclusifs, `&mut World` par l'entrée | **accepté** : §3.9 ; `TaskContext::input()` disparaît de ce design |
 | 7. `task.test.shuffle_seed` | **accepté** : le test d'invariance (§12) le joue sur dix graines, en plus de 1, 2, 3, 8, 64 participants |
-| 8. `atomic_refcell` par son lot L0 | **accepté**, puis précisé par `005-table-des-lots.md` : ce design ne l'ajoute pas lui-même ; la clé est écrite par la passe `core-L0b` de `core.md`, dont dépend son lot L3 (§14) |
+| 8. `atomic_refcell` par son lot L0 | **accepté**, puis précisé par `005-table-des-lots.md` : ce design ne l'ajoute pas lui-même ; la clé est écrite par la passe `core-L0b` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, dont dépend son lot L3 (§14) |
 | 9. Le contrat de son §3.18 dans la documentation des systèmes qui réduisent | **accepté** : §3.9 (« Réduire en parallèle ») ; et ce que les nœuds du socle utilisent : voies + `BlockOutput` pour les changements différés, `BlockOutput` pour la liste de propagation et pour l'extraction, `WorkerLocal<u64>` pour les compteurs, ni l'un ni l'autre pour le bilan (nœud exclusif) ; l'ordre des changements différés porte sur le **rang de bloc** (§3.8), et une somme de flottants qui entre dans le monde suit un arbre fixé par les rangs de ligne, pour ne pas dépendre de la taille des blocs, qui suit la machine (§3.8) |
 
 Ses réponses au tour d'accord (`13a337d`, §13, points 10 à 13), dont ce design prend acte :
@@ -232,7 +232,7 @@ Ses réponses au tour d'accord (`13a337d`, §13, points 10 à 13), dont ce desig
   du magasin passe au nœud et `finish` la rend, par précision ;
 - **l'arène de tâche pour la propagation** : `TaskContext::scratch()` (§3.12).
 
-**`reglages.md`**
+**`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`**
 
 | Attente | Réponse |
 |---------|---------|
@@ -243,25 +243,25 @@ Ses réponses au tour d'accord (`13a337d`, §13, points 10 à 13), dont ce desig
 | `t3dd_settings` ne dépend pas de `t3dd_ecs` | **accepté par lui** (§3.1) |
 | Chaque réglage dit s'il dépend du matériel (`machine = none` ou `derived`) | **fait** : table de §9 ; deux réglages sont dérivés de la machine : `ecs.chunk.target_bytes` (faits `cpu.levels`, `memory.page_bytes`) et `ecs.log.max_bytes` (fait `memory.allowed_bytes`) ; `l1_fraction` est une part du cache lu, `level_pass_margin` un multiple de coûts étalonnés au démarrage sur la machine même ; `parallel_min_moves` est retiré (l'ordonnanceur décide, sur l'estimation du plan) |
 
-**`commandes.md`**
+**`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`**
 
 | Attente | Réponse |
 |---------|---------|
 | La réflexion porte la documentation, les bornes, les unités, les motifs | **acceptée** ; aucune dérivation `serde` sur les types de commandes : `serde_json` lit par `ReflectSeed` et écrit par `ValueToSerde`, les deux dans `t3dd_reflect`, option `serde` (§3.14, tour d'accord point 6) |
-| Le monde implémente `WorldAccess` ; lectures parallèles à la frontière | **acceptée pour `as_any` et `as_any_mut`** (le monde lui-même, que le gestionnaire convertit en `World`). **Refusée telle qu'écrite pour `resource` et `resource_mut`**, avec la raison : une ressource vit dans une cellule à emprunt contrôlé de `WorldCells`, que les nœuds tiennent aussi ; même `&mut World` ne donne pas de référence nue sans garde d'emprunt, et une garde ne peut pas être rendue derrière `&dyn Any` sans allocation. Forme que ce design implémente : `with_resource(&self, id, f: &mut dyn FnMut(&dyn Any)) -> bool` et `with_resource_mut(&mut self, id, f: &mut dyn FnMut(&mut dyn Any)) -> bool` (une fermeture, ni allocation ni attente) ; **repris** par `commandes.md` (`391a616`) |
+| Le monde implémente `WorldAccess` ; lectures parallèles à la frontière | **acceptée pour `as_any` et `as_any_mut`** (le monde lui-même, que le gestionnaire convertit en `World`). **Refusée telle qu'écrite pour `resource` et `resource_mut`**, avec la raison : une ressource vit dans une cellule à emprunt contrôlé de `WorldCells`, que les nœuds tiennent aussi ; même `&mut World` ne donne pas de référence nue sans garde d'emprunt, et une garde ne peut pas être rendue derrière `&dyn Any` sans allocation. Forme que ce design implémente : `with_resource(&self, id, f: &mut dyn FnMut(&dyn Any)) -> bool` et `with_resource_mut(&mut self, id, f: &mut dyn FnMut(&mut dyn Any)) -> bool` (une fermeture, ni allocation ni attente) ; **repris** par `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (`391a616`) |
 | (tour de clôture, `1a9ad54`) `World` implémente `WorldRead` et `WorldAccess` ; la vue du nœud de lecture sur sa `StorageShare` implémente `WorldRead` ; une ressource `BoundaryReads` par monde | **acceptée** (§3.16, §4) : `StorageReadView` pour la vue ; `BoundaryReadsResource`, ressource du socle créée avec chaque monde, qui enveloppe le type de `t3dd_command` |
 | `CommandSender` | **devient** `DeferredWriter::send` (tour d'accord, point 5 ; §3.8) |
 | (troisième passe) la valeur de départ d'un type et `field_mut` par rang pour tout type d'argument | **donnés** : `TypeDesc::default_value`, exigée pour un type d'argument et refusée à l'enregistrement de la commande sinon ; `field_mut` dans le trait `Reflect` pour tout type dérivé et tout type fourni (§3.14) |
-| `applied_at_frame` et l'indice de pas (`frame.md` §3.7) | sans objet ici |
+| `applied_at_frame` et l'indice de pas (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.7) | sans objet ici |
 
-**`core.md`** (§3.9, ligne `ecs.md`) : handles, `define_handle!`, pools par blocs, arène de
+**`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`** (§3.9, ligne `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`) : handles, `define_handle!`, pools par blocs, arène de
 tâche, `FastMap`, `WorldPosition`, étiquette par module — **acceptés**. Sa troisième passe
 accepte les six demandes de ce design : `from_array` et `to_array` sur `WorldPosition`,
 `Vec3`, `Quat`, et `WorldPosition::offset_rotated` (la propagation, §3.12, s'en sert) ; les
 collections du socle ; `ModuleDeclarations::components` ; les étiquettes `ecs.*` ; le comptage
 des allocations par thread. Qui assemble les nœuds de `StartOutput` en graphe : **tranché**
-(tour d'accord, point 1) — `frame.md` fournit le gabarit, ce design les nœuds,
-`ordonnanceur.md` compile. **`Mat3` : acceptée** (`core.md` `1d68a3f`) : `Mat3` (`f32`, colonnes
+(tour d'accord, point 1) — `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` fournit le gabarit, ce design les nœuds,
+`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` compile. **`Mat3` : acceptée** (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` `1d68a3f`) : `Mat3` (`f32`, colonnes
 `x_axis`, `y_axis`, `z_axis`, `from_cols_array`, `to_cols_array`) et
 `WorldPosition::offset_linear(linear, local)`, que la propagation emploie (§3.12) pour
 `global.position = parent.position + parent.linear × local.position`, en `f64`. Tour de clôture (`ee9006c`) : `World::trim` est appelé au nœud S5 du lot de service, par le nœud
@@ -270,7 +270,7 @@ magasins sont vidés avant, un nœud parallèle par magasin (`trim_nodes`) ; ce 
 par `World::trim`, par la fonction de vidage que sa ressource déclare (§5). `TrackId` vit dans
 `t3dd_base` : ce design ne le nomme pas (un monde ne connaît pas sa piste).
 
-### Ce que ce design fournit à `scene.md`, et ce qu'il lui laisse
+### Ce que ce design fournit à `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`, et ce qu'il lui laisse
 
 §3.15, ligne par ligne. Rien n'en est retiré à la seconde passe. Ce qui a changé de forme :
 `read_reflected` rend une valeur réfléchie empruntée (`BorrowedValue`), le temps d'un emprunt ;
@@ -281,7 +281,7 @@ texte de la scène se lit par `ReflectReader`, nourri des événements de `toml_
 budget en fraction du pas ; une entité créée **par un système** est une entité en attente
 jusqu'à l'application.
 
-**Réponses à son §13 « Attendu de `ecs.md` » (huit points, `26b08a8`) :**
+**Réponses à son §13 « Attendu de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` » (huit points, `26b08a8`) :**
 
 | # | Demande | Réponse |
 |:---:|---------|---------|
@@ -293,7 +293,7 @@ jusqu'à l'application.
 | 6 | l'index des identités stables rend une erreur au lieu de remplacer | **acceptée** : `IdentityTaken` dans un nœud exclusif ; pour un changement différé, l'ajout de l'identité est retiré, signalé et compté (§3.3) |
 | 7 | les composants `authored` se copient | **acceptée** : `Clone` exigé par la dérivation pour ce rôle, copie monomorphisée (§3.8) |
 | 8 | `insert_reflected` marque la ligne ; le nom stable commence par le nom du module | **confirmé** : les deux (§3.4, §3.15) ; le gel refuse un préfixe qui ne correspond pas au module |
-| §3.11 | « réserver d'un coup les `EntityHandle` de tous les objets, pour remplir les références avant la création » reste-t-il possible, puisque la seconde passe donne les handles des entités créées par un système à l'application ? | **oui, sous cette forme** : `World::reserve_entities(n)` dans un **nœud exclusif** (la frontière, ou un nœud du lot de service), où un seul thread touche la table, donc dans un ordre déterministe. Ce que la seconde passe a retiré, c'est la réservation depuis des tâches parallèles. Conséquence pour son étape 2 : la réservation se fait au lot de service (ou à la frontière), **avant** le travail de fond qui remplit les colonnes ; elle ne peut pas se faire dans le travail de fond lui-même, qui ne tient pas le monde. Coût : un aller et retour de plus entre le lot de service et le travail de fond, une fois par chargement (§3.3). **Retenu par `scene.md`** (`35b7bf8`, au nœud S4 du lot de service, avant le travail de fond) ; la forme sans aller et retour (références locales au lot) proposée au tour d'accord n'est donc pas fournie |
+| §3.11 | « réserver d'un coup les `EntityHandle` de tous les objets, pour remplir les références avant la création » reste-t-il possible, puisque la seconde passe donne les handles des entités créées par un système à l'application ? | **oui, sous cette forme** : `World::reserve_entities(n)` dans un **nœud exclusif** (la frontière, ou un nœud du lot de service), où un seul thread touche la table, donc dans un ordre déterministe. Ce que la seconde passe a retiré, c'est la réservation depuis des tâches parallèles. Conséquence pour son étape 2 : la réservation se fait au lot de service (ou à la frontière), **avant** le travail de fond qui remplit les colonnes ; elle ne peut pas se faire dans le travail de fond lui-même, qui ne tient pas le monde. Coût : un aller et retour de plus entre le lot de service et le travail de fond, une fois par chargement (§3.3). **Retenu par `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`** (`35b7bf8`, au nœud S4 du lot de service, avant le travail de fond) ; la forme sans aller et retour (références locales au lot) proposée au tour d'accord n'est donc pas fournie |
 | §3.4 | un réceptacle des champs inconnus qui reçoit le texte d'origine | **acceptée** : `UnknownFields::Keep` rend le chemin et l'empan de toute la valeur ; la scène tire le texte de son tampon (§3.14) |
 | §3.5 | le contrôle de version ne refuse que le genre changé d'un champ existant | **acceptée** (§3.14) |
 | budget | son §3.11 cite `ecs.apply.batch_budget_us` | le réglage est `ecs.apply.batch_budget_fraction`, en fraction du pas (DEC-105) |
