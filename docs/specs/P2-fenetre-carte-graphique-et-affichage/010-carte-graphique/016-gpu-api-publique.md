@@ -402,6 +402,20 @@ que `graphe-sortie` (`crates/t3dd_render_graph/src/nodes.rs`) : le second part d
 `tools/check.sh --changed` ; le manuel ; relecture complète et conformité. Vulkan et Direct3D 12 réalisent
 `UploadView`, les deux limites et le format à leur lot de dessin ; d'ici là, chaque essai s'y dit « non joué ».
 
+**G-R3.18** **Précisions écrites par le lot, là où le texte est muet.**
+
+- **La taille d'une région** est arrondie au plus petit multiple commun de `buffer_view_align_bytes` et de
+  `upload_align_bytes` : la couche et la réalisation comptent alors les mêmes régions.
+- **L'effacement d'une cible entière** est refusé à l'encodage, par `check_clear` (`backend/submit.rs`), une seule
+  écriture pour toute réalisation. L'enregistrement ne lit pas le format d'une texture : il prendrait un verrou.
+  La passe est sautée et comptée.
+- **Le graphe de rendu.** Une image dont la tranche de blocs n'a pas encore de vue est perdue, comme celle dont la
+  région n'est pas ouverte. `PassContext::image_block` prend `&mut self`. Un bloc refusé à une passe met la passe
+  en faute, même si son code l'oublie.
+- **`gpu.surface.export`** partage le chemin de `gpu.texture.export` : sa réponse gagne aussi `clamped`.
+- **Le bloc récrit.** Aucune fonction ne récrit aujourd'hui un bloc après son envoi. L'essai récrit donc le bloc
+  pendant que sa tranche est prêtée.
+
 #### G6 : l'empreinte mémoire d'une ressource
 
 **G6.1** **L'état, constaté dans le code le 2026-12-21.** La lecture existe dans chaque réalisation

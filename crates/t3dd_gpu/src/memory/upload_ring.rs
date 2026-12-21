@@ -1139,9 +1139,9 @@ impl GpuDevice {
     /// change of the buffer, while no image region is open and no buffer waits for its return, in
     /// two service points: a new buffer made, of the size of the setting when `shrink` (a trim asked
     /// it), else of the size a sealed region that refused slices wanted, when it is larger; at the
-    /// next one, once that buffer is resident, its views written and the ring switched to it. Returns whether a shrink stays
-    /// asked (the ring still larger than the size of the setting), whether a buffer the ring
-    /// left still waits for its return, whether it left at this point, and the bytes a shrink
+    /// next one, once that buffer is resident, its views written and the ring switched to it.
+    /// Returns whether a shrink stays asked (the ring still larger than the size of the setting),
+    /// whether a buffer the ring left still waits for its return, whether it left at this point, and the bytes a shrink
     /// done here gave back. Off the frame; a change makes a buffer and retires one, and
     /// allocates nothing in this layer.
     pub(crate) fn serve_upload_ring(&self, shrink: bool) -> RingServed {
@@ -1213,8 +1213,7 @@ impl GpuDevice {
     }
 
     /// Makes the buffer the ring grows to, from regions of `current` bytes towards `wanted`, under the
-    /// budget: the
-    /// measure the pressure reads plus the footprint of the new buffer stay under the critical
+    /// budget: the measure the pressure reads plus the footprint of the new buffer stay under the critical
     /// threshold, the old buffer still counted until its return; past it, the size is brought to
     /// the largest that holds, on the steps of a region; not above `current`, nothing grows, the
     /// point is counted (`upload.growth_held`) and said once per run of such points (the size
