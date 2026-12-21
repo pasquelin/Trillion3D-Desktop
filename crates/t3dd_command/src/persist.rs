@@ -362,7 +362,8 @@ pub trait StorageBackend: Send + Sync {
     /// for a replay.
     fn answers_at_once(&self) -> bool;
     /// Takes the exclusive lock of a file; `None` when another holder has it. Never waits:
-    /// a lock taken or refused at once.
+    /// a lock taken or refused at once. A disk that keeps no lock refuses it, said by
+    /// `StorageError::keeps_no_lock`.
     fn try_lock(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError>;
     /// Creates `path` (and its folders), takes its exclusive lock and writes `bytes`, synced
     /// when `sync`, all by the same handle: a lock never blocks its own write, on any
@@ -1613,7 +1614,8 @@ fn sync_parents<'a>(
     Ok(())
 }
 
-/// Removes the orphan temporaries of `path`: those no record names and whose lock is free.
+/// Removes the orphan temporaries of `path`: those no record names and whose lock is free; on a
+/// disk that keeps no lock, as `no_lock` says (a write of one writer takes them all for orphans).
 /// `true` when it met a temporary whose record exists though none read named it: a record
 /// written by another process after `pending/` was read.
 fn remove_orphans(
@@ -1621,6 +1623,7 @@ fn remove_orphans(
     path: &StoragePath,
     named: &[StoragePath],
     listed: &mut Vec<(StoragePath, Vec<String>)>,
+    no_lock: NoLockKept,
 ) -> Result<bool, CommandError> {
     let folder = path.folder();
     let rank = match listed.iter().position(|(seen, _)| *seen == folder) {
@@ -1650,7 +1653,12 @@ fn remove_orphans(
             unknown = true;
             continue;
         }
-        if storage.lock_is_free(&temp).map_err(io)? {
+        let free = match storage.lock_is_free(&temp) {
+            Ok(free) => free,
+            Err(failure) if failure.keeps_no_lock && no_lock == NoLockKept::WrittenUnlocked => true,
+            Err(failure) => return Err(io(failure)),
+        };
+        if free {
             storage.remove(&temp).map_err(io)?;
         }
     }
@@ -1702,11 +1710,13 @@ fn next_copy(
 /// write or a removal of these files does first. A record met there that was not read
 /// (another process wrote it since): `pending/` is listed again, once, and its files resumed
 /// like the others; a file a record names is never written over, nor removed, while that
-/// record waits. The writes resumed, and the records that could not be read.
+/// record waits. The writes resumed, and the records that could not be read. On a disk that keeps
+/// no lock, the orphans are told as `no_lock` says.
 fn settle_interrupted(
     storage: &mut StorageCalls<'_>,
     paths: &[&StoragePath],
     options: &PersistOptions,
+    no_lock: NoLockKept,
 ) -> Result<(Vec<ResumeOutcome>, Vec<String>), CommandError> {
     let mut resumed = Vec::new();
     let mut relist = false;
@@ -1750,7 +1760,7 @@ fn settle_interrupted(
         let mut listed = Vec::new();
         let mut unknown = false;
         for path in paths {
-            unknown |= remove_orphans(storage, path, &named, &mut listed)?;
+            unknown |= remove_orphans(storage, path, &named, &mut listed, no_lock)?;
         }
         if !unknown || relist {
             return Ok((resumed, unreadable));
@@ -1830,7 +1840,8 @@ pub fn remove_files(
 ) -> Result<RemovedFiles, CommandError> {
     within_project(storage, paths.iter().copied())?;
     let sync = options.sync == PersistSync::Full;
-    let (resumed, unreadable_records) = settle_interrupted(storage, paths, options)?;
+    let (resumed, unreadable_records) =
+        settle_interrupted(storage, paths, options, NoLockKept::Refused)?;
     let mut removed = RemovedFiles {
         resumed,
         unreadable_records,
@@ -2014,7 +2025,7 @@ pub fn replace_files(
     let sync = options.sync == PersistSync::Full;
     let mut written = WrittenFiles::default();
     let paths: Vec<&StoragePath> = files.iter().map(|file| file.path).collect();
-    let (resumed, unreadable) = settle_interrupted(storage, &paths, options)?;
+    let (resumed, unreadable) = settle_interrupted(storage, &paths, options, NoLockKept::Refused)?;
     written.resumed = resumed;
     written.unreadable_records = unreadable;
     let batch = storage.next_batch_name();
@@ -2128,7 +2139,8 @@ pub enum NoLockKept {
     Refused,
     /// The temporary is written anyway, without its lock (synced per `persist.sync`), renamed onto
     /// the file, its folder synced per `persist.sync`: a file of one person that no other writer
-    /// shares (the preferences of an editor). Never half written; only another writer could take
+    /// shares (the preferences of an editor). A temporary a cut write left beside it is taken for
+    /// an orphan and removed, its lock unknown. Never half written; only another writer could take
     /// its temporary for an orphan, and none writes it.
     WrittenUnlocked,
 }
@@ -2160,7 +2172,8 @@ fn replace_alone(
     options: &PersistOptions,
     no_lock: NoLockKept,
 ) -> Result<WrittenFiles, CommandError> {
-    let (resumed, unreadable_records) = settle_interrupted(storage, &[file.path], options)?;
+    let (resumed, unreadable_records) =
+        settle_interrupted(storage, &[file.path], options, no_lock)?;
     put_by_own_temporary(storage, file, options, no_lock)?;
     Ok(WrittenFiles {
         resumed,
@@ -3390,7 +3403,7 @@ mod native {
                     _file: Arc::new(file),
                 })))),
                 Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-                Err(std::fs::TryLockError::Error(failure)) => Err(error(&real, &failure)),
+                Err(std::fs::TryLockError::Error(failure)) => Err(lock_refused(&real, &failure)),
             }
         }
 
@@ -3427,7 +3440,7 @@ mod native {
                     ))),
                     Err(std::fs::TryLockError::Error(failure)) => {
                         let _ = fs::remove_file(&aside);
-                        Err(error(&aside, &failure))
+                        Err(lock_refused(&aside, &failure))
                     }
                 }
             })?;
@@ -5896,6 +5909,19 @@ mod tests {
             .list(&file.folder())
             .map_err(io)?;
         assert_eq!(names, ["layout.toml"], "no temporary left");
+        // A temporary a cut write left beside it, its lock unknown on this disk: an orphan, removed.
+        // The fault: its lock refused, every later write of the file failed.
+        let orphan_name = temporary_name("layout.toml", &batch_name_of(1, 1));
+        let orphan = file.sibling(&orphan_name).ok_or("a temporary beside the file")?;
+        storage.inner.write(&orphan, b"cut").map_err(io)?;
+        let mut calls = StorageCalls::immediate(&storage);
+        replace_file_without_copy(
+            &mut calls,
+            &write,
+            &without_copy,
+            NoLockKept::WrittenUnlocked,
+        )?;
+        assert!(!storage.inner.exists(&orphan), "the orphan removed");
         // A write that keeps copies is no write without copy.
         let with_copies = options(PersistSync::Full, None);
         let kept = replace_file_without_copy(
