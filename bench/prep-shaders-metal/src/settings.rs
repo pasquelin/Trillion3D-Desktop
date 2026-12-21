@@ -130,6 +130,7 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     /// The defaults of a measure keep at least the least of a measure.
     #[test]
@@ -146,9 +147,8 @@ mod tests {
             return;
         };
         let temp = std::env::temp_dir();
-        let given = |folder: &std::path::Path, name: &str| {
-            folder.join("tools").join(name).display().to_string()
-        };
+        let under =
+            |folder: &Path, name: &str| folder.join("tools").join(name).display().to_string();
         let settings = Settings {
             chains: Vec::new(),
             versions: Vec::new(),
@@ -157,9 +157,9 @@ mod tests {
             samples: DEFAULT_SAMPLES,
             warmup: DEFAULT_WARMUP_ROUNDS,
             seed: DEFAULT_SEED,
-            slangc: given(&home, DEFAULT_SLANGC),
-            spirv_cross: given(&temp, DEFAULT_SPIRV_CROSS),
-            xcrun: given(&home, DEFAULT_XCRUN),
+            slangc: under(&home, DEFAULT_SLANGC),
+            spirv_cross: under(&temp, DEFAULT_SPIRV_CROSS),
+            xcrun: under(&home, DEFAULT_XCRUN),
         };
         let folder = bench_runner::test_support::TestFolder::new("prep-shaders-metal-personal");
         let result = folder.join("result.json");
@@ -167,16 +167,10 @@ mod tests {
         assert_eq!(written, Ok(()));
         let text = std::fs::read_to_string(&result).unwrap_or_default();
         let read: Value = serde_json::from_str(&text).unwrap_or_default();
-        let masked = |mask: &str, name: &str| {
-            std::path::Path::new(mask)
-                .join("tools")
-                .join(name)
-                .display()
-                .to_string()
-        };
-        assert_eq!(read["slangc"], masked("<home>", DEFAULT_SLANGC));
-        assert_eq!(read["spirv_cross"], masked("<temp>", DEFAULT_SPIRV_CROSS));
-        assert_eq!(read["xcrun"], masked("<home>", DEFAULT_XCRUN));
+        let (home_mask, temp_mask) = (Path::new("<home>"), Path::new("<temp>"));
+        assert_eq!(read["slangc"], under(home_mask, DEFAULT_SLANGC));
+        assert_eq!(read["spirv_cross"], under(temp_mask, DEFAULT_SPIRV_CROSS));
+        assert_eq!(read["xcrun"], under(home_mask, DEFAULT_XCRUN));
         assert!(!text.contains(&home.display().to_string()), "{text}");
     }
 }
