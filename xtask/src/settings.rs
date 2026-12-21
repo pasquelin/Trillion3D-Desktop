@@ -945,15 +945,25 @@ pub struct ChangedCratesSettings {
                   String::from("docs/help t3dd_settings"),
                   String::from("**/settings/**/*.toml t3dd_settings"),
                   String::from("**/settings/**/*.json t3dd_settings"),
-                  String::from("docs xtask"),
-                  String::from("crates xtask"),
-                  String::from("examples xtask"),
-                  String::from("bench xtask"),
-                  String::from("crates t3dd_editor"),
               ]), machine = none,
-              origin = "reasoning: read in the code on 2026-12-21: the tests of t3dd_mcp and of t3dd_settings read their pages of docs/help, and those of t3dd_settings every file of settings of the repository (git ls-files of **/settings/**/*.toml and *.json); those of xtask read the manifests and the code of every member (the guards of the features, of the crate graph, of the maths), the code of every bench of bench/ (the guard of the benches left out of the values in code) and the specs and rules the manifests name; the guards of t3dd_editor read the sources and the manifests of every crate",
+              origin = "reasoning: read in the code on 2026-12-21: the tests of t3dd_mcp and of t3dd_settings read their pages of docs/help, and those of t3dd_settings every file of settings of the repository (git ls-files of **/settings/**/*.toml and *.json); the tests of xtask, which read the whole repository, are the step tooling-tests (dev.changed_crates.tooling_test_paths), and the guard of t3dd_editor that read every crate is now one of them, against the sets the editor pins",
               sources = "project, session", writer = author)]
     pub read_by: SettingList<String>,
+
+    /// The paths, relative to the root of the repository, each a file or a folder named whole,
+    /// under which a change runs the tests of the tooling (the step `tooling-tests` of
+    /// `tools/check.sh`): those tests read the whole repository, never built with the crates the
+    /// change reaches. A path absent today stays, so that the file a lot adds is read at once.
+    #[reflect(length(0..=256), path)]
+    #[setting(default = SettingList::of(&[
+                  String::from("crates"),
+                  String::from("examples"),
+                  String::from("bench"),
+                  String::from("docs"),
+              ]), machine = none,
+              origin = "reasoning: read in the code on 2026-12-21: the tests of xtask read the manifests and the code of every member (the guards of the features, of the crate graph, of the maths, of the sets of settings the editor pins), the code of every bench of bench/ (the guard of the benches left out of the values in code), the specs and rules the manifests name, and the manual of the tooling in docs/help; what else they read (tools/, xtask/, .github/, .cargo/) is common to every crate",
+              sources = "project, session", writer = author)]
+    pub tooling_test_paths: SettingList<String>,
 }
 
 /// Every set of the settings of the tooling.

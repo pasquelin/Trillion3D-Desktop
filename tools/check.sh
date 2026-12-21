@@ -59,9 +59,12 @@
 # change touched (a crate also touches the files it reads or compiles from outside its folder) and
 # every crate that depends on one of them, tests included; a step tied to some crates
 # runs when one of them is reached; the steps that read the whole repository (fmt, conformity,
-# deny, crate-graph, bench-locks, math-api, hardcoded) always run. A step that does not run says
-# why, then `== <step>: skipped`. The full check, without `--changed`, checks develop each night
-# and before main.
+# deny, crate-graph, bench-locks, math-api, hardcoded) always run. The tests of the tooling, which
+# read the whole repository too, are the step `tooling-tests`: it runs when a file of the change
+# lies under `dev.changed_crates.tooling_test_paths` (crates/, examples/, bench/, docs/), without
+# building the crates that do not reach the tooling. A step that does not run says why, then
+# `== <step>: skipped`. The full check, without `--changed`, checks develop each night and before
+# main.
 #
 # What the script reads from its environment, each with its default:
 #   CARGO_BUILD_JOBS        the jobs of Cargo; unset, the logical cores of the machine divided
@@ -142,7 +145,7 @@ fi
 # before its merge: none of them depends on data that changes without a commit, but
 # `bench-locks`, which reads the index of the registry through the network when the cache
 # lacks an entry a bench needs (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 56, point 7).
-default_steps="fmt clippy clippy-all-features test test-all-features settings-no-default doc profiling-full command-parity settings-coverage conformity deny crate-graph bench-locks math-api bridge-alloc sealed-draw hardcoded release shipped-build test-optimized"
+default_steps="fmt clippy clippy-all-features test tooling-tests test-all-features settings-no-default doc profiling-full command-parity settings-coverage conformity deny crate-graph bench-locks math-api bridge-alloc sealed-draw hardcoded release shipped-build test-optimized"
 
 # Steps that run only when named: `advisories`, `build-time-tool`, `web-target`,
 # `mobile-targets` and `build-settings` each in a job of its own in the CI, `bench` never
@@ -510,6 +513,12 @@ frame_realtime() {
     fi
 }
 
+# The tests of the tooling alone, by cargo-nextest, as the step `test` runs them on the workspace.
+tooling_tests() {
+    require_cargo_nextest || return 1
+    cargo nextest run --no-tests=fail --package xtask
+}
+
 # The parity of the commands of the tooling: the catalogue follows its schema
 # (crates/t3dd_command/schema/catalog-v1.schema.json), each command is in it, in its help and
 # in its gate (criterion C-8; docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md §15.8, request D2). The parity tests of the
@@ -715,6 +724,14 @@ step() {
             description="tests, default features: cargo-nextest, then the documentation tests"
             shown="cargo nextest run --no-tests=warn --workspace; then cargo test --doc --workspace"
             set -- tests_on_crates ;;
+        tooling-tests)
+            # The tests of the tooling read the whole repository (the manifests and the code of
+            # every member, the benches, the specs, the manual): in a check by change they run on
+            # their own, building the tooling alone, when the change reaches files they read
+            # (`step_reached`). `xtask` has no library: no documentation test.
+            description="tests of the tooling (xtask), which read the whole repository: cargo-nextest; skipped when the step test of the run tests xtask"
+            shown="cargo nextest run --no-tests=fail --package xtask"
+            set -- tooling_tests ;;
         test-all-features)
             # `xtask` has no feature: its suite would only run a second time.
             description="tests, every feature permitted on this system on, without xtask: cargo-nextest, then the documentation tests"
@@ -862,6 +879,10 @@ skip_reason=""
 step_reached() {
     local wanted="" crate
     skip_reason=""
+    if [ "$1" = tooling-tests ]; then
+        tooling_tests_reached
+        return
+    fi
     case "$changed_scope" in
         crates|none) ;;
         *) return 0 ;;
@@ -904,10 +925,40 @@ step_reached() {
     return 1
 }
 
+# Whether the step `tooling-tests` runs: never when the step `test` of this run tests xtask (a full
+# check, or a change that reaches xtask), which would run its tests a second time; else in a full
+# check, and in a check by change when a file of the change lies under a path of
+# `dev.changed_crates.tooling_test_paths` (`changed_tooling_tests`). 1, `skip_reason` saying why,
+# when it does not run.
+tooling_tests_reached() {
+    local tested=false
+    case " $requested " in
+        *" test "*)
+            case "$changed_scope" in
+                crates|none)
+                    case " $changed_crates " in
+                        *" xtask "*) tested=true ;;
+                    esac ;;
+                *) tested=true ;;
+            esac ;;
+    esac
+    if [ "$tested" = true ]; then
+        skip_reason="the step test of this run runs every test of xtask"
+        return 1
+    fi
+    case "$changed_scope" in
+        crates|none) ;;
+        *) return 0 ;;
+    esac
+    [ "$changed_tooling_tests" = true ] && return 0
+    skip_reason="no file of the change lies under dev.changed_crates.tooling_test_paths"
+    return 1
+}
+
 # What the check by change reads, from `dev.changed_crates.list`: the scope (`everything`, `crates`
 # or `none`; empty in a full check), the base, why every crate is reached, the crates reached and,
-# among them, those with a library, a program or a bench target, and the argument of their
-# features permitted on this system.
+# among them, those with a library, a program or a bench target, the argument of their
+# features permitted on this system, and whether the tests of the tooling run.
 changed_scope=""
 changed_base=""
 changed_reason=""
@@ -916,6 +967,7 @@ changed_libraries=""
 changed_programs=""
 changed_benches=""
 changed_features=""
+changed_tooling_tests=false
 
 # Reads the change since the commit `$1`, empty for the default of the tooling. When it cannot be
 # read (a lot whose tooling does not compile), the check is the full one, and says why.

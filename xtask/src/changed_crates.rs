@@ -19,6 +19,10 @@
 //!
 //! The crates reached are those touched and every member that depends on one of them, directly or
 //! through other members, their tests included ([`Workspace::dependents_with_tests_of`]).
+//!
+//! The tests of the tooling read the whole repository: they are not a crate a file touches, which
+//! would build the tooling in every step, but the step `tooling-tests`, run when a file of the
+//! change lies under a path of `dev.changed_crates.tooling_test_paths` ([`runs_tooling_tests`]).
 
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
@@ -236,6 +240,14 @@ pub fn reach(
     })
 }
 
+/// Whether a file of `files` is one of the paths `paths` or lies under it: the tests of the tooling
+/// read it (`dev.changed_crates.tooling_test_paths`, the step `tooling-tests`).
+pub fn runs_tooling_tests(files: &[String], paths: &[String]) -> bool {
+    files
+        .iter()
+        .any(|file| paths.iter().any(|path| lies_under(file, path)))
+}
+
 /// The paths each literal of `BORROWING_MARKS` in the Rust text `text` names, as written.
 fn borrowed_literals(text: &str) -> Vec<&str> {
     BORROWING_MARKS
@@ -417,7 +429,7 @@ mod tests {
 
     use super::{
         Reach, ReadBy, borrowed_literals, changed_files, features_of, lies_under, reach,
-        read_by_entries, read_through, resolved,
+        read_by_entries, read_through, resolved, runs_tooling_tests,
     };
     use crate::settings::{self, ChangedCratesSettings};
     use crate::test_support::TemporaryDirectory;
@@ -650,14 +662,6 @@ mod tests {
                 "examples/p1-simulation/settings/project.toml",
                 "t3dd_settings",
             ),
-            // The tests of the tooling read the manifests and the code of every member, and the
-            // specs and rules that the manifests name.
-            ("examples/p2-fenetre/src/main.rs", "xtask"),
-            ("crates/t3dd_alloc/src/lib.rs", "xtask"),
-            ("docs/specs/a.md", "xtask"),
-            ("docs/regles/04-stack-imposee.md", "xtask"),
-            // The guard of the values in code walks the code of every bench of bench/.
-            ("bench/prep-ecs/src/main.rs", "xtask"),
         ] {
             let reached = reached_here(&[file])?;
             assert!(
@@ -667,6 +671,29 @@ mod tests {
                 "`{file}` reaches {reached:?}, without `{reader}`"
             );
         }
+        // A crate on which no other depends reaches itself alone: neither the editor nor the
+        // tooling, whose tests that read every crate are the step `tooling-tests`.
+        assert_eq!(
+            reached_here(&["crates/t3dd_animation/src/lib.rs"])?,
+            Some(files(&["t3dd_animation"]))
+        );
+        // The tests of the tooling read the manifests and the code of every member, the specs and
+        // rules that the manifests name, the manual of the tooling, and the code of every bench of
+        // bench/ (the guard of the values in code); a report at the root does not run them.
+        let paths = settings::texts(&ChangedCratesSettings::default().tooling_test_paths);
+        for file in [
+            "examples/p2-fenetre/src/main.rs",
+            "crates/t3dd_alloc/src/lib.rs",
+            "crates/t3dd_editor/tests/fixtures/engine-sets.txt",
+            "docs/specs/a.md",
+            "docs/regles/04-stack-imposee.md",
+            "docs/help/en/tools/workspace-tools.md",
+            "bench/prep-ecs/src/main.rs",
+        ] {
+            assert!(runs_tooling_tests(&files(&[file]), &paths), "{file}");
+        }
+        assert!(!runs_tooling_tests(&files(&["README.md"]), &paths));
+        assert!(!runs_tooling_tests(&files(&["benchmarks.md"]), &paths));
         // The workflow of the CI names the steps and the versions of the tools: the full check.
         assert_eq!(reached_here(&[".github/workflows/ci.yml"])?, None);
         // The tests of the conformity read the rules of git on the files.

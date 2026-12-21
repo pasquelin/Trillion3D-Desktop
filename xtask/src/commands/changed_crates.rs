@@ -51,6 +51,9 @@ pub struct ChangedCratesReport {
     /// crates reached, `--features=…`; empty when there is none.
     #[reflect(untrusted)]
     pub features_argument: String,
+    /// Whether a file of the change lies under a path of `dev.changed_crates.tooling_test_paths`:
+    /// the tests of the tooling, which read the whole repository, run (the step `tooling-tests`).
+    pub tooling_tests: bool,
     /// The lines of a shell `tools/check.sh` evaluates: one variable for each field, each value
     /// quoted for a shell.
     #[reflect(untrusted)]
@@ -68,7 +71,8 @@ const SCOPE_NONE: &str = "none";
 
 impl ChangedCratesReport {
     /// The lines of a shell of this report, which `tools/check.sh` evaluates: `changed_scope`,
-    /// `changed_base`, `changed_reason`, then the lists, each name separated by a space.
+    /// `changed_base`, `changed_reason`, then the lists, each name separated by a space, then
+    /// `changed_tooling_tests`, `true` or `false`.
     fn shell_lines(&self) -> String {
         let scope = if self.everything {
             SCOPE_EVERYTHING
@@ -90,6 +94,7 @@ impl ChangedCratesReport {
                 "changed_features={}",
                 bench_runner::quote(&self.features_argument)
             ),
+            format!("changed_tooling_tests={}", self.tooling_tests),
         ]
         .join("\n")
     }
@@ -103,7 +108,7 @@ pub mod commands {
     use super::{ChangedCratesArgs, ChangedCratesReport};
     use crate::changed_crates::{
         Reach, base_commit, benches, changed_files, features_of, libraries, programs, reach,
-        read_by_entries,
+        read_by_entries, runs_tooling_tests,
     };
     use crate::commands::{command_error, start_root};
     use crate::error::Result as ToolResult;
@@ -125,8 +130,9 @@ pub mod commands {
     /// it, the crate an entry of `dev.changed_crates.read_by` names for its path, and the crate
     /// whose code names it by a literal path of `#[path]` or of `include!`, `include_str!` or
     /// `include_bytes!`; the crates reached are those touched and every crate that depends on
-    /// one, tests included. Runs git and `cargo metadata`, and reads the Rust files of the
-    /// members; changes nothing. Fails with `dev.changed_crates.read_failed`.
+    /// one, tests included. A file under a path of `dev.changed_crates.tooling_test_paths` sets
+    /// `tooling_tests`: the tests of the tooling run. Runs git and `cargo metadata`, and reads the
+    /// Rust files of the members; changes nothing. Fails with `dev.changed_crates.read_failed`.
     #[command(name = "dev.changed_crates.list", effect = control, phase = immediate,
               scope = global, idempotent, errors(READ_FAILED, PROJECT_FILE_INVALID),
               example(args = r#"{"base": "develop"}"#))]
@@ -182,6 +188,8 @@ pub mod commands {
                 report.crates = reached;
             }
         }
+        report.tooling_tests =
+            runs_tooling_tests(&files, &settings::texts(&held.tooling_test_paths));
         report.files = files;
         report.shell_exports = report.shell_lines();
         Ok(report)

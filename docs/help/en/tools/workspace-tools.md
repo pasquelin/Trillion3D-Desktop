@@ -162,7 +162,8 @@ format = "t3dd.settings.v1"
 | `dev.check.tail_lines` | the last lines of each step `dev.check.run` keeps | `20` | `0` to `4294967295` | project, session |
 | `dev.changed_crates.base_branch` | the branch `dev.changed_crates.list` reads a change from when the call names no base: what differs between the last commit this branch and `HEAD` share and the working tree | `develop` | `1` to `4096` characters | project, session |
 | `dev.changed_crates.common_paths` | the paths common to every crate, each a file or a folder named whole: a change to one of them makes the check by change the full check. A path absent today stays, so that the file a lot adds is common at once | `["Cargo.toml","Cargo.lock","deny.toml",".cargo",".config",".gitattributes",".github",".gitignore","tools","xtask","rust-toolchain","rust-toolchain.toml","rustfmt.toml",".rustfmt.toml","clippy.toml",".clippy.toml"]` | `1` to `256` items | project, session |
-| `dev.changed_crates.read_by` | the files outside a crate that the tests of a crate read at run time, each entry `<path> <member>`: a change under the path, or matching it when it holds a `*` (`*` within a part, `**` for any number of parts), touches that member too. What a crate compiles or embeds from elsewhere by a literal path is read in its code, never listed here; a member that no longer exists is refused | `["docs/help t3dd_mcp","docs/help t3dd_settings","**/settings/**/*.toml t3dd_settings","**/settings/**/*.json t3dd_settings","docs xtask","crates xtask","examples xtask","bench xtask","crates t3dd_editor"]` | `0` to `256` items | project, session |
+| `dev.changed_crates.read_by` | the files outside a crate that the tests of a crate read at run time, each entry `<path> <member>`: a change under the path, or matching it when it holds a `*` (`*` within a part, `**` for any number of parts), touches that member too. What a crate compiles or embeds from elsewhere by a literal path is read in its code, never listed here; a member that no longer exists is refused | `["docs/help t3dd_mcp","docs/help t3dd_settings","**/settings/**/*.toml t3dd_settings","**/settings/**/*.json t3dd_settings"]` | `0` to `256` items | project, session |
+| `dev.changed_crates.tooling_test_paths` | the paths, each a file or a folder named whole, under which a change runs the tests of the tooling (the step `tooling-tests` of `tools/check.sh`): those tests read the whole repository, and are never built with the crates the change reaches. A path absent today stays, so that the file a lot adds is read at once | `["crates","examples","bench","docs"]` | `0` to `256` items | project, session |
 
 `<date>` in a folder stands for the date of the call, in UTC, so that each call writes a folder
 of its own. `dev.bench.load_limit_percent` takes `auto`, in any source, for its rule. The
@@ -1975,12 +1976,17 @@ Then each file:
   call, so a crate that starts to borrow a file of another is seen at once;
 - anywhere else (the specs, the reports, a bench outside the workspace) touches no crate.
 
+A file under a path of `dev.changed_crates.tooling_test_paths` (`crates/`, `examples/`, `bench/`,
+`docs/`) also sets `tooling_tests`: the tests of the tooling, which read the whole repository,
+run in the step `tooling-tests`, without the tooling being a crate the file touches.
+
 The crates reached (`crates`) are those touched (`touched`) and every member that depends on
 one of them, directly or through other members, with the members whose tests use one of those.
 Among them, `libraries`, `programs` and `benches` have a library, a program or a bench target,
 and `features_argument` turns on their features permitted on this system, as
 [`dev.features.list`](#list-the-features-of-a-system-devfeatureslist) gives them for the
-workspace. `shell_exports` holds the same as lines of a shell that `tools/check.sh` evaluates.
+workspace. `shell_exports` holds the same as lines of a shell that `tools/check.sh` evaluates,
+`changed_tooling_tests` (`true` or `false`) among them.
 It changes nothing. It fails (`dev.changed_crates.read_failed`) when git or Cargo cannot be read;
 an entry of `read_by` that names no member is refused (status `2`).
 
@@ -2263,6 +2269,7 @@ Without an argument, the script runs these steps in this order:
 | `clippy` | lints, default features | `cargo clippy --workspace --all-targets` |
 | `clippy-all-features` | lints, every feature permitted on this system on | `cargo clippy --workspace --all-targets $(cargo xtask call dev.features.list --result-text argument)` |
 | `test` | tests, default features: every test but the documentation tests through `cargo-nextest`, each test in a process of its own, then the documentation tests | `cargo nextest run --no-tests=warn --workspace`, then `cargo test --doc --workspace` |
+| `tooling-tests` | the tests of the tooling (`xtask`), which read the whole repository: the manifests and the code of every member, the sets of settings the editor pins, the benches, the specs and this manual. Skipped when the step `test` of the same run tests `xtask` (a full check, or a change that reaches `xtask`), which runs them already; in a check by change, run when a file of the change lies under `dev.changed_crates.tooling_test_paths`, building the tooling alone | `cargo nextest run --no-tests=fail --package xtask` |
 | `test-all-features` | tests, every feature permitted on this system on, without `xtask`, as `test` runs them | `cargo nextest run --no-tests=warn --workspace --exclude xtask $(cargo xtask call dev.features.list --result-text argument)`, then `cargo test --doc` with the same selection |
 | `settings-no-default` | lints and tests of the settings as a shipped game builds them, without the files of the author: no other step builds them so; then their graph without options holds neither `toml_edit` nor `toml_parser` | `cargo clippy --all-targets`, then `cargo nextest run --no-tests=warn` and `cargo test --doc`, `--package t3dd_settings --no-default-features`; then `cargo xtask call dev.bare_graph.check` |
 | `doc` | documentation of the workspace's crates, every feature permitted on this system on | `cargo doc --workspace --no-deps $(cargo xtask call dev.features.list --result-text argument)` |
@@ -2296,7 +2303,7 @@ installs the pinned version. To print that command:
 tools/check.sh --cargo-deny-install
 ```
 
-`test`, `test-all-features` and `settings-no-default` need `cargo-nextest`, found the same
+`test`, `tooling-tests`, `test-all-features` and `settings-no-default` need `cargo-nextest`, found the same
 way; the CI pins its version beside the one of `cargo-deny`. If it is missing, the step fails
 and prints the command that installs it. To print that command:
 
@@ -2366,6 +2373,7 @@ is read since `--base <commit>`, by default since the last commit `HEAD` shares 
 | a file common to every crate (`dev.changed_crates.common_paths`) | the full check, the file named |
 | files of some crates | `clippy`, `clippy-all-features`, `test`, `doc`, `release` and `test-optimized` on the crates touched and every crate that depends on one of them, tests included; `test-all-features` on the same crates but `xtask`; the features of the crates reached only (a feature of a crate they depend on, not reached, stays off: the full check of each night turns it on); `settings-coverage` on the whole workspace |
 | — | `settings-no-default`, `profiling-full`, `command-parity`, `bridge-alloc` and `sealed-draw` when one of their crates is reached; `shipped-build` when a crate reached builds a program |
+| a file under `crates/`, `examples/`, `bench/` or `docs/` (`dev.changed_crates.tooling_test_paths`) | `tooling-tests`, the tests of the tooling, which read the whole repository: they build the tooling alone, never the crates the change does not reach; skipped when `test` tests `xtask` already |
 | no file of a crate | none of the steps above |
 
 `fmt`, `conformity`, `deny`, `crate-graph`, `bench-locks`, `math-api` and `hardcoded` read the
@@ -2405,6 +2413,7 @@ runs on a push to `main` and on a pull request.
 `bridge-alloc` says "skipped" and passes on the machines of the CI, which have no graphics card; the proof is held by the full check before a merge, on a machine that has one. On Linux and Windows its second command runs no test and must say "0 passed".
 `sealed-draw` runs on macOS only: the machines of the CI have neither `slangc` nor a graphics card, so the step says why and passes; the proof is held by the full check on the machine of measure, where `slangc` is installed.
 `advisories` runs in a job of its own, so a new advisory does not block the other steps.
+`tooling-tests` does not run in the CI: its step `test` runs every test of `xtask`.
 `bench` does not run in the CI: it needs the machine of the maintainer. `profiler-capture` does
 not run in the CI either: it needs the capture tools of Tracy. Nor does `frame-realtime`: the
 machines of the CI are shared, and never at rest.
