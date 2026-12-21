@@ -137,4 +137,46 @@ mod tests {
         assert!(DEFAULT_SAMPLES >= bench_runner::least_samples(false));
         assert!(DEFAULT_TRIAL_SAMPLES >= bench_runner::least_samples(true));
     }
+
+    /// A program given by a path under the home directory or the temporary folder reaches the
+    /// result with that folder masked: the result writes the settings as they are given.
+    #[test]
+    fn a_program_given_by_a_personal_path_is_masked_in_the_result() {
+        let Some(home) = std::env::home_dir() else {
+            return;
+        };
+        let temp = std::env::temp_dir();
+        let given = |folder: &std::path::Path, name: &str| {
+            folder.join("tools").join(name).display().to_string()
+        };
+        let settings = Settings {
+            chains: Vec::new(),
+            versions: Vec::new(),
+            optimizations: Vec::new(),
+            probes: Vec::new(),
+            samples: DEFAULT_SAMPLES,
+            warmup: DEFAULT_WARMUP_ROUNDS,
+            seed: DEFAULT_SEED,
+            slangc: given(&home, DEFAULT_SLANGC),
+            spirv_cross: given(&temp, DEFAULT_SPIRV_CROSS),
+            xcrun: given(&home, DEFAULT_XCRUN),
+        };
+        let folder = bench_runner::test_support::TestFolder::new("prep-shaders-metal-personal");
+        let result = folder.join("result.json");
+        let written = bench_runner::write_hidden_json(&result, &settings.written());
+        assert_eq!(written, Ok(()));
+        let text = std::fs::read_to_string(&result).unwrap_or_default();
+        let read: Value = serde_json::from_str(&text).unwrap_or_default();
+        let masked = |mask: &str, name: &str| {
+            std::path::Path::new(mask)
+                .join("tools")
+                .join(name)
+                .display()
+                .to_string()
+        };
+        assert_eq!(read["slangc"], masked("<home>", DEFAULT_SLANGC));
+        assert_eq!(read["spirv_cross"], masked("<temp>", DEFAULT_SPIRV_CROSS));
+        assert_eq!(read["xcrun"], masked("<home>", DEFAULT_XCRUN));
+        assert!(!text.contains(&home.display().to_string()), "{text}");
+    }
 }
