@@ -76,7 +76,7 @@ publication et de l'interpolation se mesure après l'implémentation (`bench/fra
 | `W3-25`, `W3-50`, `W3-100`, `W3-200`, `W3-500` | W3, marges 25 à 500 µs | W1 jusqu'à `échéance − marge`, puis une boucle `std::hint::spin_loop()` qui relit `Instant::now()` et une valeur atomique « réveil demandé » (lecture relâchée) | oui |
 | `W4-default` | W4, `SpinSleeper::default()` | `spin_sleep` : `sleep_until(échéance)` ; sous macOS, `std::thread::sleep` (comme W2, pas `park_timeout` comme W3) jusqu'à `échéance − 125 µs`, puis boucle qui relit `Instant::now()` et **cède le cœur** (`yield_now`) — le défaut lu et relevé à chaque build (`result.compiled.spin_sleep_default`) | non |
 | `W4-spin-hint` | W4, `SpinStrategy::SpinLoopHint` | le même sommeil, puis boucle `spin_loop()` | non |
-| `W5` | A2' de `002-boucle-d-image` A22.7 | `DispatchSemaphore::wait(DispatchTime::try_from(échéance − maintenant))` de `dispatch2`, sur un sémaphore à 0 propre au thread qui attend, fait à sa première attente (l'échauffement) ; sous les systèmes d'Apple seulement, refusée ailleurs | oui (`signal`) |
+| `W5` | A2' de `002-boucle-d-image` A22.7 | `DispatchSemaphore::wait(DispatchTime::try_from(échéance − maintenant))` de `dispatch2`, sur un sémaphore à 0 propre au thread qui attend, fait à la naissance de ce thread, avant toute attente chronométrée, même avec `T3DD_PREP_FRAME_A_WARMUP_WAITS=0` ; sous les systèmes d'Apple seulement, refusée ailleurs | oui : la primitive se réveille par `signal` ; le banc ne la réveille pas |
 
 Règle commune à toutes les formes, pour l'équité : si l'appel qui dort revient avant
 l'instant qu'on lui a demandé, c'est **un réveil en avance** ; il est compté (avec son
@@ -169,7 +169,7 @@ Un p99,9 demande 1 000 attentes : une série qui en a moins (100 ms par défaut,
 ou une grille réglée plus courte) publie son p99,9 à `null` et le dit
 (`under_sampled_for_p99_9`) ; ses autres centiles restent publiés.
 
-**Grille absolue** : 60, 120, 144 et 240 Hz (`T3DD_PREP_FRAME_A_GRID_HZ`) pendant 60 s
+**Grille absolue** : 30, 60, 120, 144 et 240 Hz (`T3DD_PREP_FRAME_A_GRID_HZ`) pendant 60 s
 (`T3DD_PREP_FRAME_A_GRID_SECONDS`) par forme et par charge. L'échéance n est
 `t0 + n · 10⁹ / f` nanosecondes, calculée depuis n à chaque fois en entiers, jamais par une
 somme de pas : la grille elle-même ne dérive pas, ce qui dérive vient de l'attente. Aucune
@@ -536,9 +536,9 @@ réglages (`T3DD_PREP_FRAME_STEPS_PER_SECOND`, `T3DD_PREP_FRAME_IMAGES_PER_SECON
 Comment le banc lit chaque règle :
 
 - **Q-W1** : « les échéances de 1 à 33 ms » = les échéances relatives de 1 à 33,333 ms **et**
-  les grilles dont le pas y tombe (60 à 240 Hz : 16,7 à 4,2 ms). La règle a besoin de chacune
-  de celles de la demande (1 ; 4 ; 8,333 ; 16,667 ; 33,333 ms et les grilles à 60, 120, 144 et
-  240 Hz) sur les deux charges : il en manque une (`missing`), ou un chiffre est inconnu (un
+  les grilles dont le pas y tombe (30 à 240 Hz : 33,3 à 4,2 ms). La règle a besoin de chacune
+  (1 ; 4 ; 8,333 ; 16,667 ; 33,333 ms et les grilles à 30, 60, 120, 144 et 240 Hz : celles de la
+  demande, et 30 Hz, avec 60 Hz le pire cas, `002-boucle-d-image` A22.6) sur les deux charges : il en manque une (`missing`), ou un chiffre est inconnu (un
   p99,9 sous 1 000 attentes, une grille sans verdict de dérive), et la réponse est « non
   mesurée », sauf si un chiffre connu manque déjà le seuil. « Aucune accumulation » = aucune
   grille de W1 dont la dérive soit `delays grow`, sur chaque grille dont le pas tombe dans la
@@ -552,15 +552,18 @@ Comment le banc lit chaque règle :
   tourné, quand aucune marge lancée ne tient la règle), la plus petite marge est « non
   mesurée » et la lecture nomme les marges manquantes (`w3_margins_of_the_rule_not_run`).
 - **Q-W1, le budget par forme** (`budget_by_form`, `budget_rule`) : pour chaque forme qui a
-  tourné dans la classe, sur A-repos et A-charge, aux échéances et grilles de la règle : le pire
+  tourné dans la classe, sur A-repos, A-charge et A-charge-12 (cœurs saturés, `002-boucle-d-image`
+  A22.7 et A22.8 : sous les charges du banc), aux échéances et grilles de la règle : le pire
   p95, p99 et p99,9 (`worst_p95`, `worst_p99`, `worst_p99_9`, avec la charge et l'échéance qui
   les donnent), ce qui manque (`missing`), les quatre portes (`p99_at_most_250_us`,
   `p99_9_at_most_1_ms`, `no_accumulation`, `cpu_at_most_2_percent` sur la grille à la cadence
-  des pas, la plus forte des deux charges) et `holds`. Une échéance ou une grille de la règle qui
+  des pas, la plus forte des trois charges) et `holds`. Une échéance ou une grille de la règle qui
   manque, ou un chiffre inconnu, rend la porte « non mesurée » (`null`), sauf si un chiffre connu
   la manque déjà. C'est la lecture d'EX-6 voie par voie que demande `002-boucle-d-image` A22.8 :
   A1 se lit sur W1 en `critical`, A2 sur les W3 en `critical`, A2' sur W5, A4' sur W1 en `fifo`
-  ou `round-robin`. L'essai `the_budget_is_read_on_every_form` la tient.
+  ou `round-robin`. Les essais `the_budget_is_read_on_every_form` et
+  `the_budget_reads_the_saturated_cores` la tiennent ; `the_rule_needs_the_grid_at_30_hz` tient
+  la grille à 30 Hz.
 - **Q-W3** : la latence p99 lue conducteur endormi, réveilleur inoccupé et occupé ; le coût,
   dans les quatre états, sur la moyenne des 99 % d'appels les moins chers
   (`T3DD_PREP_FRAME_B_KEPT_PERCENT`), moins la moyenne des 99 % de paires d'horloge les
@@ -672,7 +675,7 @@ dans le résultat (`environment`), les valeurs effectives aussi (`bench_settings
 | `T3DD_PREP_FRAME_A_WAITS` | `1000` | attentes par forme et échéance relative ; au moins 1 000 hors essai ; une série qui en a moins publie son p99,9 à `null` | le plancher du p99,9 (une attente sur mille) ; la demande ne fixe pas de nombre |
 | `T3DD_PREP_FRAME_A_SERIES_LIMIT_S` | `40` | durée au plus des attentes d'une forme à une échéance relative | défaut de l'auteur du banc |
 | `T3DD_PREP_FRAME_A_ROUND_WAITS` | `20` | attentes d'une forme par tour | défaut de l'auteur du banc |
-| `T3DD_PREP_FRAME_A_GRID_HZ` | `60,120,144,240` | cadences des grilles | la demande |
+| `T3DD_PREP_FRAME_A_GRID_HZ` | `30,60,120,144,240` | cadences des grilles | la demande (60 à 240 Hz), et 30 Hz : l'attente la plus longue de la fenêtre de Q-W1, avec 60 Hz le pire cas (`002-boucle-d-image` A22.6) ; la règle de Q-W1 demande chacune |
 | `T3DD_PREP_FRAME_A_GRID_SECONDS` | `60` | durée d'une grille | la demande (60 s) |
 | `T3DD_PREP_FRAME_A_WARMUP_WAITS` | `10` | attentes d'échauffement par forme avant chaque série | défaut de l'auteur du banc |
 | `T3DD_PREP_FRAME_A_SETTLE_MS` | `2000` | pause après le départ des threads de charge | défaut de l'auteur du banc |
@@ -811,9 +814,13 @@ la charge de threads de même classe que lui.
 
 **Ce que la mesure tranche.** EX-6, lu par le budget de Q-W1, voie par voie, sous macOS : retard
 p99 ≤ 250 µs et p99,9 ≤ 1 ms, sans dérive, pour toute échéance de 1 à 33 ms, pour au plus 2 %
-d'un cœur à 120 Hz (`budget_by_form`). La voie qui tient le budget au moindre coût devient le
-défaut (lot `frame-attente-precise`). Aucune voie ne le tient : la question va au mainteneur,
-avec les chiffres de chaque voie et leur coût. Le banc donne les chiffres ; il ne choisit pas.
+d'un cœur à 120 Hz (`budget_by_form`). Le budget se lit sous les trois charges : au repos,
+sous charge, cœurs saturés (A-charge-12, A22.7 et A22.8). La voie qui tient le budget au moindre
+coût devient le défaut (lot `frame-attente-precise`). Deux coûts dans le bruit se départagent
+par DEC-130 : la voie dont le retard est le plus bas au-delà du bruit est prise, quel que soit
+l'écart, sans seuil relatif (`002-boucle-d-image`, TM-F1). Aucune voie ne tient le budget : la
+question va au mainteneur, avec les chiffres de chaque voie et leur coût. Le banc donne les
+chiffres ; il ne choisit pas.
 
 **Ce que le banc mesure.** Le retard du réveil : `Instant::now()` au retour de l'attente, moins
 l'instant voulu (« Métriques », `lateness_ns`). Pour chaque série : médiane (`p50`), écart
@@ -850,7 +857,7 @@ T3DD_PREP_FRAME_PARTS=A \
 T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES=unset,critical,fifo \
 T3DD_PREP_FRAME_A_FORMS=W1,W3,W5 T3DD_PREP_FRAME_A_MARGINS_US=25,50,100,200,500 \
 T3DD_PREP_FRAME_A_DEADLINES_NS=1000000,4000000,8333333,16666667,33333333 \
-T3DD_PREP_FRAME_A_GRID_SECONDS=30 \
+T3DD_PREP_FRAME_A_GRID_HZ=30,60,120,144,240 T3DD_PREP_FRAME_A_GRID_SECONDS=34 \
   cargo run --locked --manifest-path bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente --
 
 T3DD_PREP_FRAME_PARTS=A \
@@ -858,7 +865,7 @@ T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES=unset,critical,fifo \
 T3DD_PREP_FRAME_A_LOAD_CLASSES=critical \
 T3DD_PREP_FRAME_A_FORMS=W1,W3,W5 T3DD_PREP_FRAME_A_MARGINS_US=25,50,100,200,500 \
 T3DD_PREP_FRAME_A_DEADLINES_NS=1000000,4000000,8333333,16666667,33333333 \
-T3DD_PREP_FRAME_A_GRID_SECONDS=30 \
+T3DD_PREP_FRAME_A_GRID_HZ=30,60,120,144,240 T3DD_PREP_FRAME_A_GRID_SECONDS=34 \
   cargo run --locked --manifest-path bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente --
 
 T3DD_PREP_FRAME_PARTS=A \
@@ -866,7 +873,7 @@ T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES=unset,critical,fifo \
 T3DD_PREP_FRAME_A_LOAD_CLASSES=unset,critical \
 T3DD_PREP_FRAME_A_FORMS=W1,W3,W5 T3DD_PREP_FRAME_A_MARGINS_US=25,50,100,200,500 \
 T3DD_PREP_FRAME_A_DEADLINES_NS=1000000,4000000,8333333,16666667,33333333 \
-T3DD_PREP_FRAME_A_GRID_SECONDS=30 \
+T3DD_PREP_FRAME_A_GRID_HZ=30,60,120,144,240 T3DD_PREP_FRAME_A_GRID_SECONDS=34 \
   cargo run --locked --manifest-path bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente --
 ```
 
@@ -878,10 +885,11 @@ intacte.
 
 **Durée, estimée, pas mesurée.** Par commande : 7 formes × 3 classes = 21 séries par échéance.
 Aux échéances relatives, 1 000 attentes de 1 + 4 + 8,3 + 16,7 + 33,3 ms font 63 s, plus un quart
-de retard au plus : environ 80 s par série, 28 min par charge. Sur les grilles, 4 cadences × 30 s
-× 21 séries font 42 min par charge. Trois charges : **environ 3 h 30 par commande**, plus le
-build (une minute environ), la pause de 60 s et l'attente du calme. Les trois commandes :
-**environ 10 h 30**, une série de nuit (`014-decoupage-en-lots.md`).
+de retard au plus : environ 80 s par série, 28 min par charge. Sur les grilles, 5 cadences × 34 s
+× 21 séries font 60 min par charge. Une charge : environ 1 h 30. Trois charges : **environ
+4 h 25 par commande**, plus le build (une minute environ), la pause de 60 s et l'attente du
+calme. Les trois commandes : **environ 13 h 15**, une série de nuit
+(`014-decoupage-en-lots.md`). Chaque commande refait A-repos, pour environ 1 h 30 (« Durée »).
 
 **Réglages qui diffèrent du défaut, et pourquoi.**
 
@@ -892,7 +900,7 @@ build (une minute environ), la pause de 60 s et l'attente du calme. Les trois co
 | `T3DD_PREP_FRAME_A_LOAD_CLASSES` | `unset`, puis `critical`, puis `unset,critical` | `unset` | la charge de threads de même classe que le conducteur, puis la charge mêlée (A22.7) |
 | `T3DD_PREP_FRAME_A_FORMS` | `W1,W3,W5` | `W1,W2,W3,W4-default,W4-spin-hint` | les voies de A22.7 ; W2 et W4 sont des témoins déjà publiés, qu'aucun autre thread ne peut réveiller |
 | `T3DD_PREP_FRAME_A_DEADLINES_NS` | les cinq de la règle, de 1 à 33,3 ms | aussi 0,5 et 100 ms | 0,5 et 100 ms sont hors de la fenêtre de la règle |
-| `T3DD_PREP_FRAME_A_GRID_SECONDS` | `30` | `60` | une grille de 30 s fait encore 1 800 attentes à 60 Hz, assez pour le p99,9 ; 60 s doublerait les 42 min de grilles par charge |
+| `T3DD_PREP_FRAME_A_GRID_SECONDS` | `34` | `60` | une grille de 34 s fait 1 020 attentes à 30 Hz, la cadence la plus lente, au-dessus des 1 000 du p99,9 (30 s n'en ferait que 900, et le p99,9 à 30 Hz serait `null`) ; 60 s porterait les 60 min de grilles par charge à 1 h 45 |
 
 **Ce que la mesure ne mesure pas, et pourquoi.**
 
@@ -1069,8 +1077,8 @@ donneront.
 
 - **A**, par charge : aux échéances relatives, environ 104 s d'attente par forme (0,5 + 1 + 4
   + 8,3 + 16,7 + 33,3 + 40 s), plus le retard au réveil, soit 16 à 24 min pour les neuf
-  formes ; sur les grilles, 9 formes × 4 cadences × 60 s = 36 min. Trois charges : **2 h 35 à
-  3 h**.
+  formes ; sur les grilles, 9 formes × 5 cadences (30 à 240 Hz) × 60 s = 45 min. Trois
+  charges : **3 h 05 à 3 h 30**.
 - **B** : 4 états × 3 réveils × 10⁵ réveils, chacun les 200 µs de pause plus le réveil :
   **5 à 6 min**.
 - **C** : 6 périodes × (2 + 60 s + la lecture des conditions) : **environ 6,5 min**.
@@ -1086,11 +1094,21 @@ donneront.
 - Avant : le build (quelques dizaines de secondes, LTO complète), la pause de 60 s et
   l'attente réglée.
 
-Total estimé : **environ 3 h** (2 h 50 à 3 h 20) ; mesuré le 2026-11-18 : 10 525 s (175 min),
-dont la partie A pour l'essentiel. Avec deux classes, la partie A double : environ 5 h 20 à
+Total estimé : **environ 3 h 35** (3 h 20 à 3 h 50) ; mesuré le 2026-11-18, avec 4 cadences
+(sans 30 Hz) : 10 525 s (175 min), dont la partie A pour l'essentiel.
+Avec deux classes, la partie A double : environ 5 h 20 à
 grille entière ; la remesure en grille réduite, environ 3 h 40 (« Remesures »). Pour une mesure plus courte, réduire
 `T3DD_PREP_FRAME_A_GRID_SECONDS` ou les formes ; le résultat écrit ce qui a été réglé, et la
 fiche de la demande fixe 60 s.
+
+**Mesure du retard du réveil (spec 380)**, estimée, pas mesurée (section du même nom) :
+
+| Poste | Durée |
+|-------|-------|
+| une charge, par commande : 21 séries aux échéances relatives (28 min), 21 séries × 5 cadences × 34 s sur les grilles (60 min) | environ 1 h 30 |
+| A-repos, refait par chaque commande : la règle de Q-W1 le lit dans chaque résultat | environ 1 h 30 par commande, dont 2 h 55 pour les deux reprises des commandes 2 et 3 |
+| une commande : trois charges, plus le build, la pause de 60 s et l'attente du calme | environ 4 h 25 |
+| les trois commandes | **environ 13 h 15** (10 h 30 avant la grille à 30 Hz) |
 
 ## Pièges connus
 
