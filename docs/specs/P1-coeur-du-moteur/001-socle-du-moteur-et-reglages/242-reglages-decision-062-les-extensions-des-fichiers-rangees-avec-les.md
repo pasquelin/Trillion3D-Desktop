@@ -1,5 +1,5 @@
 # reglages — amendement 62
-Index : [reglages.md](163-reglages-sommaire-et-validation.md) · [amendements](../../P1/001-core/README.md)
+Index : [reglages.md](163-reglages-sommaire-et-validation.md) · [amendements](001-core-sommaire-et-validation.md)
 
 **Amendement 62, « Les extensions des fichiers rangées avec les fichiers ; le dossier du moteur chez l'utilisateur écrit une fois »** — **Validé par la session des doublons le 2026-12-14, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en 3 tours, conformité ; à confirmer par le mainteneur à son retour.** (2026-12-14 ; écrit par l'implémenteur de `lot/doublons-44-restes`, parti de `develop` à `0420b3821`, pour la chasse aux doublons ; le mainteneur est absent (DEC-090) ; numéro vérifié libre le 2026-12-14 sur `develop` (`7eaac546c`) et sur toutes les branches locales (61 le plus haut) ; jumeau de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` `005-commandes-la-porte-unique-et-l-enveloppe.md` §3.8.3 ; **aucune promesse retirée** (DEC-264), aucun réglage, code d'erreur ni commande neufs, aucun `unsafe` ; aucune dépendance externe neuve ; `t3dd_user_folders` devient une dépendance de `t3dd_settings`). Le statut et le bloc « Validation » ne changent pas.
 

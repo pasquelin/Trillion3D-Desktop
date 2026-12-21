@@ -1,5 +1,5 @@
 # reglages — `002-boucle-d-image` A18
-Index : [reglages.md](163-reglages-sommaire-et-validation.md) · [amendements](../../P1/001-core/README.md)
+Index : [reglages.md](163-reglages-sommaire-et-validation.md) · [amendements](001-core-sommaire-et-validation.md)
 
 **`002-boucle-d-image` A18 (2026-11-25, validé par DEC-233)** : ce que la première relecture complète de `reglages-L4b` a tranché. Le statut et le bloc « Validation » ne changent pas.
 

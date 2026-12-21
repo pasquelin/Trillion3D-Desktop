@@ -1,5 +1,5 @@
 # reglages — amendement 49
-Index : [reglages.md](163-reglages-sommaire-et-validation.md) · [amendements](../../P1/001-core/README.md)
+Index : [reglages.md](163-reglages-sommaire-et-validation.md) · [amendements](001-core-sommaire-et-validation.md)
 
 **Amendement 49, « La source Global telle que le lot l'écrit »** — **validé par l'agent qui conduit le 2026-12-12 (DEC-233), après trois tours de la relecture complète, la conformité finale (retouches relues) et le contrôle complet du lot** (2026-12-12 ; écrit par l'implémenteur de `lot/reglages-source-global`, partie de `develop` à `c49de8f4f` ; numéro vérifié libre le 2026-12-12 sur `develop`, les branches `lot/*` ouvertes et les arbres de `.claude/worktrees/` : 48 est le dernier sur `develop`, 47 est tenu par `lot/doublons-22-drapeaux` ; **précise** l'amendement 26 sur ce que son texte laissait au code, sans rien en retirer (DEC-264) : aucune promesse retirée, aucun réglage, aucune commande ni aucun code neufs au-delà de ceux de l'amendement 26 ; aucune crate ni dépendance neuve ; aucun `unsafe`) : le statut et le bloc « Validation » ne changent pas.
 

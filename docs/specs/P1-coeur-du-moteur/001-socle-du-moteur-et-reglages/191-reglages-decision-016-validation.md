@@ -1,5 +1,5 @@
 # reglages — amendement 16
-Index : [reglages.md](163-reglages-sommaire-et-validation.md) · [amendements](../../P1/001-core/README.md)
+Index : [reglages.md](163-reglages-sommaire-et-validation.md) · [amendements](001-core-sommaire-et-validation.md)
 
 **Amendement 16 (2026-11-24, validé par DEC-233)** : comment une commande `setting.*` atteint le registre. L'implémenteur de L4 s'est arrêté avant le code : le design ne le disait pas, et `t3dd_command` (lots `commandes-L1`, `L2`) ne prêtait un état qu'aux commandes globales `control`, `destroy` et `external`. L'agent qui conduit a retenu sa proposition A et un découpage de L4 (DEC-233) ; l'architecte l'a vérifiée dans le code et corrigée là où elle était fausse ou plus lente (points 2, 6, 8, 9, 11). Accordé avec `007-commandes-les-trois-surfaces.md` §3.15. Le statut et le bloc « Validation » ne changent pas.
 

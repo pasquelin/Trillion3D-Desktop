@@ -1,5 +1,5 @@
 # reglages — amendement 17
-Index : [reglages.md](163-reglages-sommaire-et-validation.md) · [amendements](../../P1/001-core/README.md)
+Index : [reglages.md](163-reglages-sommaire-et-validation.md) · [amendements](001-core-sommaire-et-validation.md)
 
 **Amendement 17 (2026-11-24, validé par DEC-233)** : ce que l'écriture de `reglages-L4b` a montré. Le statut et le bloc « Validation » ne changent pas.
 

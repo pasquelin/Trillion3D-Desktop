@@ -1,5 +1,5 @@
 # reglages — `004-monde-entites-et-composants`
-Index : [reglages.md](163-reglages-sommaire-et-validation.md) · [amendements](../../P1/001-core/README.md)
+Index : [reglages.md](163-reglages-sommaire-et-validation.md) · [amendements](001-core-sommaire-et-validation.md)
 
 **`004-monde-entites-et-composants`, « Les attentes des valeurs communes, lues par cible » (2026-12-10 ; écrit par l'implémenteur de `lot/reglages-graphe-de-pas`, partie de `develop` à `13fea8546`, d'après l'écart ouvert d'`004-monde-entites-et-composants` 53.3 ; **validé par l'agent qui conduit le 2026-12-10 (DEC-233), après trois tours de relecture complète et la conformité finale du lot, ses retouches relues** ; pendant côté moteur : `004-monde-entites-et-composants` 55.1 ; aucune promesse retirée (DEC-264), aucun `unsafe`, aucun réglage neuf)** : le statut et le bloc « Validation » ne changent pas.
 

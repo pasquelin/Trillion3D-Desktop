@@ -1,5 +1,5 @@
 # reglages — amendement 68
-Index : [reglages.md](163-reglages-sommaire-et-validation.md) · [amendements](../../P1/001-core/README.md)
+Index : [reglages.md](163-reglages-sommaire-et-validation.md) · [amendements](001-core-sommaire-et-validation.md)
 
 **Amendement 68, « Les commandes `setting.*` nommées par leur déclaration »** — **validé par le mainteneur le 2026-12-16 (questionnaire).** (2026-12-15 ; écrit par l'implémenteur de `lot/doublons-53-noms-de-commandes`, parti de `develop` à `969a2056a`, pour la chasse aux doublons ; le mainteneur est absent (DEC-090) ; numéro vérifié libre le 2026-12-15 sur `develop`, sur toutes les branches locales et dans tous les arbres de travail ; note jumelle de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` [`010-commandes-api-publique.md` §4](../007-commandes-et-pilotage/010-commandes-api-publique.md), qui porte le détail et l'état de l'art (DEC-313) ; **aucune promesse retirée** (DEC-264), aucun réglage, code d'erreur ni commande neufs, aucun `unsafe`, aucune dépendance neuve ; **aucun texte écrit ne change**). Le statut et le bloc « Validation » ne changent pas.
 

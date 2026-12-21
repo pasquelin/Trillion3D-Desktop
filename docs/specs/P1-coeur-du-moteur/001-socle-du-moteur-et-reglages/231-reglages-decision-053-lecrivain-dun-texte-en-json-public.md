@@ -1,5 +1,5 @@
 # reglages — amendement 53
-Index : [reglages.md](163-reglages-sommaire-et-validation.md) · [amendements](../../P1/001-core/README.md)
+Index : [reglages.md](163-reglages-sommaire-et-validation.md) · [amendements](001-core-sommaire-et-validation.md)
 
 **Amendement 53, « L'écrivain d'un texte en JSON, public »** — **validé par l'agent qui conduit le 2026-12-13 (DEC-233), après trois tours de la relecture complète et deux lectures de conformité** (2026-12-13 ; écrit par l'implémenteur du pas 1b d'`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md`, branche `lot/editeur-geste-sans-allocation`, partie de `develop` à `b10dba68e` ; numéro vérifié libre sur toutes les branches du dépôt, de nouveau à la conformité du 2026-12-13 : 51 est sur `lot/doublons-31-aides-essai-2`, 52 et 54 sur `develop` (et `lot/core-reglages-projet-lies`), aucune branche ne tient le 53 ; à la reprise de `develop`, le 53 se range avant le 54 ; jumeau d'`009-editeur` ; **aucune promesse retirée** (DEC-264), aucun `unsafe`, aucune dépendance neuve, aucun réglage neuf, aucun code d'erreur neuf). Le statut et le bloc « Validation » ne changent pas.
 
