@@ -4,13 +4,19 @@
 //! so that a process that runs on — another scheduler started after, a window open — sees no
 //! allocation from it. One test in this program, so that no other test allocates while its
 //! window is open.
+//!
+//! The load is played in full: the other threads of the program keep what they hold on their
+//! thread while the workers come back — every node `arc-swap` gives a thread for its reads is
+//! held —, so that a worker that took one would make it by an allocation (issue #57).
 
 #[path = "l2_common/machine.rs"]
 mod machine;
 mod poll;
 
+use core::cell::RefCell;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+use std::thread::JoinHandle;
 
 use machine::{one_level, quiet_config};
 use t3dd_alloc::counting::AllocationWindow;
@@ -23,6 +29,11 @@ t3dd_alloc::install_counting_allocator!();
 /// The workers of service of the test.
 const SERVICE_WORKERS: u32 = 2;
 
+/// Fixed (test): the threads the test makes to hold every node of the reads of a command
+/// (`t3dd_command::prime_this_thread`): far above the threads of the program ever alive at once,
+/// the most nodes there may be free.
+const HOLDERS: u32 = 64;
+
 /// What the test and the provider share.
 #[derive(Default)]
 struct Held {
@@ -32,6 +43,28 @@ struct Held {
     released: AtomicBool,
     /// Those whose body ran and ended.
     left: AtomicU64,
+    /// The other threads of the scheduler, made.
+    others_made: AtomicU64,
+    /// Those whose thread ended, what it kept on the thread given back.
+    others_gone: AtomicU64,
+    /// Whether the holders of the nodes may end.
+    holders_released: AtomicBool,
+}
+
+/// Counts a thread of the scheduler gone as it falls, at the end of its thread. Made on the
+/// thread before its body: where the locals of a thread fall in the reverse order of their first
+/// use (macOS, Linux), it falls after the node the body took is given back. Elsewhere the test
+/// may see a node free, and proves less; it never fails wrongly.
+struct Gone(Arc<Held>);
+
+impl Drop for Gone {
+    fn drop(&mut self) {
+        self.0.others_gone.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+thread_local! {
+    static GONE: RefCell<Option<Gone>> = const { RefCell::new(None) };
 }
 
 /// The threads of the system, those of the workers of service held at their beginning until
@@ -46,25 +79,31 @@ impl ThreadProvider for KeptOff {
         stack_bytes: usize,
         body: Box<dyn FnOnce() + Send>,
     ) -> Result<(), TaskError> {
-        let held = (worker_role_of(name) == Some(WorkerRole::Service)).then(|| Arc::clone(&self.0));
-        NativeThreads.spawn(
+        let service = worker_role_of(name) == Some(WorkerRole::Service);
+        let held = Arc::clone(&self.0);
+        let spawned = NativeThreads.spawn(
             name,
             stack_bytes,
             Box::new(move || {
+                if !service {
+                    GONE.with(|gone| *gone.borrow_mut() = Some(Gone(held)));
+                    body();
+                    return;
+                }
                 // Counted once the thread began: what the system gives a new thread is made
                 // before the window opens.
-                if let Some(held) = &held {
-                    held.arrived.fetch_add(1, Ordering::AcqRel);
-                    // Let go by the guard of the test, whatever way it ends; at most the bound of
-                    // a whole test, as a last resort.
-                    held_until(&held.released);
-                }
+                held.arrived.fetch_add(1, Ordering::AcqRel);
+                // Let go by the guard of the test, whatever way it ends; at most the bound of a
+                // whole test, as a last resort.
+                held_until(&held.released);
                 body();
-                if let Some(held) = held {
-                    held.left.fetch_add(1, Ordering::AcqRel);
-                }
+                held.left.fetch_add(1, Ordering::AcqRel);
             }),
-        )
+        );
+        if spawned.is_ok() && !service {
+            self.0.others_made.fetch_add(1, Ordering::AcqRel);
+        }
+        spawned
     }
 
     fn max_threads(&self) -> u32 {
@@ -95,6 +134,13 @@ fn a_worker_born_into_a_stop_allocates_nothing() {
             == u64::from(SERVICE_WORKERS)),
         "a thread of a worker of service never began"
     );
+    assert!(
+        poll::until_within(TEST_WAIT_LIMIT, || held.others_gone.load(Ordering::Acquire)
+            == held.others_made.load(Ordering::Acquire)),
+        "another thread of the scheduler never ended"
+    );
+    let holders_released = Lift::releasing(&held.holders_released);
+    let holders = hold_every_node(&held);
     let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
     drop(released);
     let left = poll::until_within(TEST_WAIT_LIMIT, || {
@@ -106,4 +152,33 @@ fn a_worker_born_into_a_stop_allocates_nothing() {
         allocated, 0,
         "bytes allocated by the workers of service born into the stop"
     );
+    drop(holders_released);
+    for holder in holders {
+        assert!(holder.join().is_ok(), "a holder of a node fell");
+    }
+}
+
+/// Makes threads that each take a node of the reads of a command and hold it: more of them than
+/// nodes may be free, so that no node is free once each took its own. Their handles.
+fn hold_every_node(held: &Arc<Held>) -> Vec<JoinHandle<()>> {
+    // Said by each holder once it took its node.
+    let (says, took) = mpsc::channel();
+    let holders = (0..HOLDERS)
+        .map(|_| {
+            let says = says.clone();
+            let held_by_it = Arc::clone(held);
+            std::thread::spawn(move || {
+                t3dd_command::prime_this_thread();
+                let _ = says.send(());
+                held_until(&held_by_it.holders_released);
+            })
+        })
+        .collect();
+    for _ in 0..HOLDERS {
+        assert!(
+            took.recv_timeout(TEST_WAIT_LIMIT).is_ok(),
+            "a holder of a node never took it"
+        );
+    }
+    holders
 }

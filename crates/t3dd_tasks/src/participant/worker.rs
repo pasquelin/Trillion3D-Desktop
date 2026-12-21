@@ -667,8 +667,6 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     let mut life: Life<'_> = Some(shared.slots[start.place].life.locked());
     // Its thread never waits nor is attached (§3.10): marked once, for its life.
     let _worker = super::caller::WorkerThread::mark(start.family, shared, start.place);
-    // A step it plays may answer a command in an image: nothing is left to make there.
-    t3dd_command::prime_this_thread();
     let place = start.place;
     let slot = &shared.slots[place];
     put_cell(&slot.thread, Some(std::thread::current()));
@@ -677,7 +675,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         .store(os_thread_id(place), Ordering::Release);
     // Born into a stop — a worker of service the stop did not wait for, kept off the cores
     // since its spawn —, it leaves before it makes anything: no ring of the journal, no arena,
-    // no class posed (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 13). It allocates nothing in a process
+    // no node of the reads of a command, no class posed (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 13). It allocates nothing in a process
     // that runs on, and its end wakes no loop of the journal: a ring it never made has nothing to
     // give back. The stop written after this read, it leaves by the way below, its ring made.
     if start.family == Family::Service
@@ -687,6 +685,11 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         leaves_having_run_nothing(shared, &start, &mut life);
         return;
     }
+    // A step it plays may answer a command in an image: nothing is left to make there. Made
+    // after the look at the stop: the node it takes is made by an allocation when every node
+    // is held by a thread still alive, as under a load that keeps the threads of the stop
+    // from their end.
+    t3dd_command::prime_this_thread();
     // The journal gives the thread its ring now, off the frame; without it, the first
     // record would make it.
     let _ = t3dd_journal::register_current_thread();

@@ -517,7 +517,17 @@ pub(crate) fn description(variant: &str, dir: &Path) -> Outcome<LaunchDescriptio
 #[cfg(any(feature = "provider", feature = "runs"))]
 /// Whether a process holds the lock `lock`.
 fn holds(lock: &Path) -> bool {
-    File::open(lock).is_ok_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
+    File::open(lock).is_ok_and(|file| looks_held(&file))
+}
+
+#[cfg(any(feature = "provider", feature = "runs"))]
+/// Whether a process holds the lock of the open file `file`. The look takes the lock shared,
+/// never alone: a process of the trials holds it alone (`roles::mark`), and a launch by another
+/// thread of this program copies the descriptor of a look for a moment, until its exec. A look
+/// that took the lock alone would leave it held that moment, and the next look would read a
+/// process that ended as living; a shared one held a moment stops no other look.
+pub(crate) fn looks_held(file: &File) -> bool {
+    matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock))
 }
 
 #[cfg(any(feature = "provider", feature = "runs", all(unix, feature = "held")))]
