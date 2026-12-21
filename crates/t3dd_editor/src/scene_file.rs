@@ -2,9 +2,9 @@
 //! (`t3dd_scene`), its objects made the entities of the world of the view, and written back with
 //! what the person changed, by the engine's one safe writing of a file
 //! (`t3dd_command::persist::replace_file_without_copy`: a file beside it, synced, renamed over it,
-//! its folder synced). All of it off the images, on a thread of its own ([`SceneFiles`]), which keeps the
-//! document read: what the editor does not show (blocks it does not know, comments, objects with
-//! none of its components) is written back as it was read.
+//! its folder synced). All of it off the images, on a thread of its own ([`SceneFiles`]), which
+//! keeps the document read: what the editor does not show (blocks it does not know, comments,
+//! objects with none of its components) is written back as it was read.
 //!
 //! An entity is an object of the document by its identity (`editor.identity`); its name is the
 //! name of the object (« Box 3 »), its components `editor.position`, `editor.tint`,
@@ -608,11 +608,11 @@ fn parse(
 }
 
 /// Writes `bytes` in the file at `path` by the engine's one safe writing of a file
-/// (`replace_file_without_copy`, docs/design/commandes.md §3.4.1): into a file beside it, locked and
-/// synced, renamed over it, its folder synced (when `durable`); a temporary a writing cut short left
-/// beside it is taken away first. Never a file half written: cut anywhere, the file holds what it
-/// held, or what is written. A disk that keeps no lock refuses it ([`NoLockKept::Refused`]): a
-/// scene may be shared with another writer.
+/// (`replace_file_without_copy`, docs/design/commandes.md §3.4.1): into a file beside it, locked
+/// and synced, renamed over it, its folder synced (when `durable`); a temporary a writing cut
+/// short left beside it is taken away first. Never a file half written: cut anywhere, the file
+/// holds what it held, or what is written. A disk that keeps no lock refuses it
+/// ([`NoLockKept::Refused`]): a scene may be shared with another writer.
 pub(crate) fn write_whole(path: &Path, bytes: &[u8], durable: bool) -> Result<(), String> {
     write_with(path, bytes, &persist_options(durable))
 }
@@ -634,7 +634,7 @@ pub(crate) fn persist_options(durable: bool) -> PersistOptions {
 /// Writes `bytes` in the file at `path` as a scene, as `options` say.
 fn write_with(path: &Path, bytes: &[u8], options: &PersistOptions) -> Result<(), String> {
     let (backend, file) = local_file(path)?;
-    write_on(&backend, &file, bytes, (options, NoLockKept::Refused))
+    write_on(&backend, &file, bytes, options, NoLockKept::Refused)
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
@@ -646,7 +646,8 @@ pub(crate) fn write_on(
     backend: &dyn StorageBackend,
     file: &StoragePath,
     bytes: &[u8],
-    (options, no_lock): (&PersistOptions, NoLockKept),
+    options: &PersistOptions,
+    no_lock: NoLockKept,
 ) -> Result<(), CommandError> {
     replace_file_without_copy(
         &mut StorageCalls::immediate(backend),

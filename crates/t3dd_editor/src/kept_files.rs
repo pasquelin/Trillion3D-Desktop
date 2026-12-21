@@ -47,7 +47,8 @@ fn write_whole_by<D: StorageBackend>(
         &disk(files),
         &file,
         words.as_bytes(),
-        (&options, NoLockKept::WrittenUnlocked),
+        &options,
+        NoLockKept::WrittenUnlocked,
     )
     .map_err(|error| format!("{}: {error}", path.display()))
 }
