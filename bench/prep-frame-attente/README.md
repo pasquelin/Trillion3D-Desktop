@@ -1042,8 +1042,8 @@ Q-W2 et Q-W6 se jugent pour chaque classe, sur ses seules séries ; une classe d
 dégradée dans un lancement y dit « not measured: the pose of <classe> was degraded ». Un thread
 de charge dont la pose a été dégradée dans un lancement (`result.a[].result.load_classes`) fait
 dire à toutes les classes « not measured: the pose of a load thread was degraded », et la
-comparaison de `critical` à `unset` ne donne aucun verdict : la charge n'était pas celle demandée. C'est sur
-`critical` que `frame.md` §3.5 juge Q-W1 et Q-W2.
+comparaison de `critical` à `unset` ne donne aucun verdict : la charge n'était pas celle
+demandée. C'est sur `critical` que `frame.md` §3.5 juge Q-W1 et Q-W2.
 
 Le texte de cette lecture (la `rule` du bloc des classes) cite la règle du bruit par le texte
 commun de `bench/shared` (`noise_rule_text_with_the_clock`) depuis le lot de nettoyage du
