@@ -73,6 +73,12 @@ const OTHER_PACE: usize = 2;
 /// Fixed (test): the other track of the tests.
 const OTHER: TrackId = TrackId::from_raw(1);
 
+/// A call line of `demo.set` to `value` on `track` at its step `tick`.
+fn set_line(track: TrackId, value: u64, tick: u64) -> String {
+    let track = track.to_raw();
+    format!(r#"{{"call":"demo.set","args":{{"value":{value}}},"track":{track},"tick":{tick}}}"#)
+}
+
 /// The answers of `report`, its report checked done.
 fn done_report(report: &Envelope) -> Outcome<ScriptReport> {
     let report = report
@@ -317,9 +323,7 @@ fn a_track_opened_again_starts_its_lines_at_its_first_step() -> Outcome {
     for _ in 0..MAIN_AHEAD {
         other.step(&registry);
     }
-    let line = |value: u64, tick: u64| {
-        format!(r#"{{"call":"demo.set","args":{{"value":{value}}},"track":1,"tick":{tick}}}"#)
-    };
+    let line = |value: u64, tick: u64| set_line(OTHER, value, tick);
     let mut run = replay_of(
         REPLAY_RUN,
         &[&line(3, 0), &line(5, GAP)],
@@ -403,9 +407,7 @@ fn a_line_after_a_pause_of_another_track_is_given() -> Outcome {
     let runner = held_jobs(&registry);
     let _main = Track::open(&registry, TrackId::MAIN)?;
     let mut other = Track::open(&registry, OTHER)?;
-    let line = |value: u64, tick: u64| {
-        format!(r#"{{"call":"demo.set","args":{{"value":{value}}},"track":1,"tick":{tick}}}"#)
-    };
+    let line = |value: u64, tick: u64| set_line(OTHER, value, tick);
     let script = script_text(&[&line(3, SET_AT), &line(5, SET_AT + 1)]);
     let args = serde_json::json!({ "script": script }).to_string();
     let pending = called_at_once(&registry, &mut interface(), "script.run", &args)?;
@@ -440,9 +442,7 @@ fn a_replay_asleep_on_a_track_that_closes_ends() -> Outcome {
     let runner = held_jobs(&registry);
     let mut main = Track::open(&registry, TrackId::MAIN)?;
     let mut other = Track::open(&registry, OTHER)?;
-    let line = |value: u64, tick: u64| {
-        format!(r#"{{"call":"demo.set","args":{{"value":{value}}},"track":1,"tick":{tick}}}"#)
-    };
+    let line = |value: u64, tick: u64| set_line(OTHER, value, tick);
     let script = script_text(&[&line(3, 0), &line(5, SET_AT)]);
     let args = serde_json::json!({ "script": script }).to_string();
     let pending = called_at_once(&registry, &mut interface(), "script.run", &args)?;
@@ -480,9 +480,7 @@ fn a_line_after_a_pause_of_a_pass_without_a_step_is_given() -> Outcome {
     let registry = registry()?;
     let runner = held_jobs(&registry);
     let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let line = |value: u64, tick: u64| {
-        format!(r#"{{"call":"demo.set","args":{{"value":{value}}},"track":0,"tick":{tick}}}"#)
-    };
+    let line = |value: u64, tick: u64| set_line(TrackId::MAIN, value, tick);
     let script = script_text(&[&line(3, SET_AT), &line(5, SET_AT + 1)]);
     let args = serde_json::json!({ "script": script }).to_string();
     let pending = called_at_once(&registry, &mut interface(), "script.run", &args)?;
@@ -521,9 +519,7 @@ fn a_line_after_a_resume_keeps_its_recorded_step() -> Outcome {
     let registry = registry()?;
     let runner = held_jobs(&registry);
     let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let line = |value: u64, tick: u64| {
-        format!(r#"{{"call":"demo.set","args":{{"value":{value}}},"track":0,"tick":{tick}}}"#)
-    };
+    let line = |value: u64, tick: u64| set_line(TrackId::MAIN, value, tick);
     let script = script_text(&[&line(3, SET_AT), &line(5, SET_AT + 1)]);
     let args = serde_json::json!({ "script": script }).to_string();
     let pending = called_at_once(&registry, &mut interface(), "script.run", &args)?;
