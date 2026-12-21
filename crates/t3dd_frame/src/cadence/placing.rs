@@ -276,8 +276,9 @@ mod tests {
     /// The real instant the first step is due at.
     const START: Nanos = Nanos(1_000_000_000);
 
-    /// How long after it is due a step is published.
-    const PUBLISHED_AFTER_NS: u64 = 1_000_000;
+    /// How long after it is due a step is published: past the shortest time from a step due to an
+    /// image at the rates of the tests, so that an image placed without the delay passes the steps.
+    const PUBLISHED_AFTER_NS: u64 = 2_000_000;
 
     /// The steps a slot of the tests holds, and how far an image may show behind the newest one.
     const SLOT_STEPS: usize = 4;

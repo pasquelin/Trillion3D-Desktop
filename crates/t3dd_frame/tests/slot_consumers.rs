@@ -42,7 +42,7 @@ use t3dd_ecs::{
 };
 use t3dd_frame::clock::SimClock;
 use t3dd_frame::commands::{
-    ChannelList, ConsumerList, FRAME_SET, FrameHistoryReadCommand, HistoryPage,
+    ChannelList, ConsumerList, FRAME_SET, FrameHistoryReadCommand, HistoryPage, StatusBoard,
 };
 use t3dd_frame::conductor::{
     ConsumerLease, ConsumerState, FrameSettings, ImageReport, ImageRequest, OutputId, OutputRedraw,
@@ -64,7 +64,8 @@ use t3dd_reflect::Reflect;
 use t3dd_settings::{
     PublishedCopies, ReplyOutcome, SettingSetDecl, SettingValue, SettingsBatch, VersionOut,
 };
-use t3dd_tasks::ExclusiveOutcome;
+use t3dd_tasks::test_support::{bound, exclusive_node};
+use t3dd_tasks::{ExclusiveOutcome, GraphSpec, NodeOrigin};
 
 use l2_common::settings::TrialSettings;
 use l2_common::{Rig, STEP_120, TestStage, graph_of, within, within_alone};
@@ -2802,16 +2803,20 @@ fn the_history_says_the_delay_once_a_consumer_is_fed() {
         let (world, _, _) = scene(STILL);
         let (mut rig, _, start) = rig_of(world, false);
         let (output, generation, _) = add_consumers_view(&mut rig, OutputRedraw::Continuous, start);
+        let (board, reader) = StatusBoard::new();
+        let status = test_registry(&[&FRAME_SET], vec![Box::new(reader)])
+            .unwrap_or_else(|said| panic!("{said}"));
+        rig.conductor.set_status_board(Some(Box::new(board)));
         trial::play(&mut rig, start, 0..6);
-        let read = |rig: &Rig| -> HistoryPage {
+        let read = || -> HistoryPage {
             result_now(
-                &registry_of(rig),
+                &status,
                 FrameHistoryReadCommand::NAME,
                 r#"{"kind":"image"}"#,
             )
             .unwrap_or_else(|said: String| panic!("the history of the images: {said}"))
         };
-        let alone = read(&rig);
+        let alone = read();
         assert!(!alone.images.is_empty(), "images without a consumer");
         assert!(
             alone
@@ -2823,7 +2828,7 @@ fn the_history_says_the_delay_once_a_consumer_is_fed() {
         let now = start.saturating_add(NanoDuration(6 * STEP_120));
         let _consumer = inscribe(&mut rig, output, generation, Shape::of("scene"), now);
         trial::play(&mut rig, start, 7..24);
-        let fed = read(&rig);
+        let fed = read();
         let last = fed
             .images
             .last()
@@ -2903,13 +2908,17 @@ fn a_panic_of_a_consumer_is_said_in_the_report_of_its_image() {
             asked: None,
             reports: Arc::clone(&reports),
         };
-        let graph = graph_of(&rig.scheduler, "consumers.reported", |_, input| {
+        let mut head = exclusive_node("consumers.reported", MODULE, |_, input| {
             let image = l2_common::image(input);
             image.apply_settings();
             let instant = image.place_image();
             let _ = image.feed_consumers(instant);
             Ok(ExclusiveOutcome::Finish)
         });
+        // A node of the stage itself: its panic fails the image, where a system is suspended.
+        head.origin = NodeOrigin::Template;
+        let spec = GraphSpec::new("consumers.reported", vec![head]);
+        let graph = bound(&rig.scheduler, spec);
         let (output, generation) =
             rig.add_output(name_key("consumers_reported"), Box::new(stage), graph);
         let wants = ConsumerWants {
