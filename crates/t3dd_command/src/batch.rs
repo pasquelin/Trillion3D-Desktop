@@ -441,7 +441,7 @@ fn check_step(
         Ok(Value::Null)
     })?;
     if !cites {
-        crate::gate::read_args(decl, &text)?;
+        registry.read_registered_args(decl, &text)?;
     }
     Ok(confirm)
 }
@@ -560,9 +560,11 @@ fn run_step(
     place: StepPlace,
 ) -> Result<(Applied, Value), CommandError> {
     let registry = ctx.site.registry;
-    let decl = registry
+    let id = registry
         .find(&step.name)
-        .and_then(|id| registry.decl(id))
+        .ok_or_else(|| registry.unknown(&step.name))?;
+    let decl = registry
+        .decl(id)
         .ok_or_else(|| registry.unknown(&step.name))?;
     if decl.is_long_edit() {
         return Err(too_long_in_batch(decl.name, decl.name));
@@ -586,7 +588,7 @@ fn run_step(
             return Err(crate::history::sliced());
         }
     }
-    let args = crate::gate::read_args(decl, &text)?;
+    let args = registry.read_registered_args(decl, &text)?;
     let mut result = (decl
         .result
         .default_value
@@ -655,7 +657,11 @@ fn run_step(
     for code in warnings.codes() {
         ctx.site.warn(*code);
     }
-    let value = serde_json::to_value(ValueToSerde(result.as_ref())).unwrap_or(Value::Null);
+    let mut value = serde_json::to_value(ValueToSerde(result.as_ref())).unwrap_or(Value::Null);
+    // A place of the result is the JSON it holds, as a client reads it and `$step` cites it.
+    if let Some(places) = registry.result_places(id) {
+        places.as_objects(&mut value);
+    }
     Ok((applied, value))
 }
 

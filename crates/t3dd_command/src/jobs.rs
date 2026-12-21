@@ -1831,11 +1831,24 @@ impl Registry {
         if decl.resumable != crate::decl::Resumable::Checkpoint {
             return Vec::new();
         }
-        envelope
-            .args
-            .as_deref()
-            .map(|args| serde_json::to_vec(&t3dd_reflect::ValueToSerde(args)).unwrap_or_default())
-            .unwrap_or_default()
+        let Some(args) = envelope.args.as_deref() else {
+            return Vec::new();
+        };
+        // Places kept as the objects a client writes: the resume reads them as the gate does.
+        match envelope
+            .command
+            .and_then(|id| self.commands.get(id.index()))
+            .map(|command| &command.places)
+            .filter(|places| !places.is_empty())
+        {
+            Some(places) => {
+                let mut value =
+                    serde_json::to_value(t3dd_reflect::ValueToSerde(args)).unwrap_or_default();
+                places.as_objects(&mut value);
+                serde_json::to_vec(&value).unwrap_or_default()
+            }
+            None => serde_json::to_vec(&t3dd_reflect::ValueToSerde(args)).unwrap_or_default(),
+        }
     }
 
     /// Takes the place of a job before it starts, hidden until then: refused when nothing
@@ -3955,7 +3968,7 @@ impl Registry {
             .decl(id)
             .ok_or_else(|| self.unknown(&checkpoint.command))?;
         envelope.command = Some(id);
-        envelope.args = Some(crate::gate::read_args(decl, &args)?);
+        envelope.args = Some(self.read_registered_args(decl, &args)?);
         envelope.result = Some((decl
             .result
             .default_value

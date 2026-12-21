@@ -2138,7 +2138,6 @@ fn check_summary(what: &str, name: &str, summary: &str) -> Result<(), Registrati
     Ok(())
 }
 
-/// Checks a declaration against the rules of the registry.
 /// The ranks of the arguments `decl` names in `lends_tracks`, in its order; checked by
 /// `check_decl` when its set was registered.
 fn lent_ranks(decl: &'static CommandDecl) -> [Option<usize>; LENT_TRACKS_MOST] {
@@ -2183,6 +2182,7 @@ fn check_lends_tracks(decl: &'static CommandDecl) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Checks a declaration against the rules of the registry.
 fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
     let invalid = |reason: &str| {
         refused(

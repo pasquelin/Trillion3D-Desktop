@@ -1359,7 +1359,9 @@ impl Registry {
                 crate::scripts::line_command(self, &call.name, call.provider.as_deref(), call.line)
                     .and_then(|command| {
                         if !command.federated {
-                            return crate::gate::read_args(command.decl, &call.args).map(drop);
+                            return self
+                                .read_registered_args(command.decl, &call.args)
+                                .map(drop);
                         }
                         let object = call.args.trim_start().starts_with('{')
                             && serde_json::from_str::<serde::de::IgnoredAny>(&call.args).is_ok();

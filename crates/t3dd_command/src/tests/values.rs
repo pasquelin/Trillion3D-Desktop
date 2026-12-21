@@ -118,9 +118,19 @@ static VT_ECHO: CommandDecl = CommandDecl::new(
 .phase(Phase::Immediate)
 .examples(ONE);
 
+/// `vt.read` at the frame boundary: a step of a batch.
+static VT_ECHO_AT_BOUNDARY: CommandDecl = CommandDecl::new(
+    "vt.read_at_boundary",
+    "Read a value of the type the call names at the boundary, and give it back.",
+    desc!(EchoArgs),
+    desc!(EchoResult),
+    crate::decl::Entry::Observe(vt_echo),
+)
+.examples(ONE);
+
 static VT_SET: CommandSet = CommandSet {
     module: Some(ModuleName("vt")),
-    commands: &[&VT_ECHO],
+    commands: &[&VT_ECHO, &VT_ECHO_AT_BOUNDARY],
     topics: &[],
 };
 
@@ -362,6 +372,29 @@ fn a_null_args_is_an_empty_object_and_a_list_is_refused() -> Outcome {
         );
         assert_eq!(written["error"]["field"], field, "{written}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_step_cites_inside_the_value_a_step_before_gave() -> Outcome {
+    let registry = vt_registry(&settings())?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    let mut source = interface();
+    // The value of step 0 is the object it holds, never its text: a pointer reaches inside.
+    let batch = r#"{"steps":[
+        {"name":"vt.read_at_boundary","args":{"value":{"a":{"b":3}}}},
+        {"name":"vt.read_at_boundary","args":{"value":{"$step":0,"pointer":"/value/a"}}}]}"#;
+    let answer = call_on_track(
+        &registry,
+        &mut track,
+        &mut source,
+        CallRequest::json(crate::batch::RUN_BATCH, batch),
+    )?;
+    let mut text = Vec::new();
+    answer.write_json(&registry, &mut text)?;
+    let written: serde_json::Value = serde_json::from_slice(&text)?;
+    assert_eq!(written["status"], "done", "{written}");
+    assert_eq!(written["result"]["steps"][1]["status"], "done", "{written}");
     Ok(())
 }
 

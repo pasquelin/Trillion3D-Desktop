@@ -4030,6 +4030,15 @@ pub(crate) fn wait_for_room(registry: &Registry, waiting: usize) {
 /// Fixed (structure): the rank of the list of the global queue, among those node S2 serves
 /// from their head.
 const LEFT_GLOBAL: usize = 0;
+/// Fixed (structure): the rank of the list of the ends applied in several slices.
+const LEFT_POSES: usize = 1;
+/// Fixed (structure): the rank of the list of the starts held for room.
+const LEFT_HELD: usize = 2;
+/// Fixed (structure): the rank of the list of the commands waiting for a retry.
+const LEFT_LATER: usize = 3;
+/// Fixed (structure): the lists node S2 serves from their head: the global queue, the ends
+/// applied in several slices, the starts held, the commands waiting for a retry.
+pub(crate) const LEFT_LISTS: usize = 4;
 
 /// What node S2 does with a call that needs the worlds of tracks.
 enum Lending {
@@ -4040,15 +4049,6 @@ enum Lending {
     /// It ended (a track closed since its acceptance): its answer is out.
     Ended,
 }
-/// Fixed (structure): the rank of the list of the ends applied in several slices.
-const LEFT_POSES: usize = 1;
-/// Fixed (structure): the rank of the list of the starts held for room.
-const LEFT_HELD: usize = 2;
-/// Fixed (structure): the rank of the list of the commands waiting for a retry.
-const LEFT_LATER: usize = 3;
-/// Fixed (structure): the lists node S2 serves from their head: the global queue, the ends
-/// applied in several slices, the starts held, the commands waiting for a retry.
-pub(crate) const LEFT_LISTS: usize = 4;
 
 /// What a list of node S2 alone could not take back (its places full, which no pass ever
 /// makes): given back by the caller, never lost.
@@ -4907,8 +4907,6 @@ impl<'w> ServicePass<'w> {
         self.out(envelope);
     }
 
-    /// Runs a global command that is not prepared on what the lot lends; a dry run is
-    /// planned here, on the same state, in its rank.
     /// What a call of a command that declares `lends_tracks` finds at node S2: it reads again
     /// the tracks its arguments name; a track closed since its acceptance ends it `not_found`;
     /// a world the lot does not lend is asked for (`LentWorlds::want`), and the call waits for
@@ -4922,19 +4920,10 @@ impl<'w> ServicePass<'w> {
                 .and_then(|id| registry.commands.get(id.index())),
             envelope.args.as_deref(),
         ) {
-            (Some(command), Some(args)) => command.lent_tracks(args),
+            (Some(command), Some(args)) => registry.open_lent_tracks(command, args),
             _ => return Lending::Ready(envelope),
         };
-        let tracks = match read.and_then(|tracks| {
-            match tracks
-                .iter()
-                .flatten()
-                .find(|track| registry.track_open(**track).is_none())
-            {
-                Some(closed) => Err(crate::gate::unknown_track(*closed)),
-                None => Ok(tracks),
-            }
-        }) {
+        let tracks = match read {
             Ok(tracks) => tracks,
             Err(error) => {
                 finish(&mut envelope, Err(error));
@@ -4959,6 +4948,8 @@ impl<'w> ServicePass<'w> {
         }
     }
 
+    /// Runs a global command that is not prepared on what the lot lends; a dry run is
+    /// planned here, on the same state, in its rank.
     fn run(&mut self, mut envelope: Box<Envelope>, decl: &'static CommandDecl) {
         let registry = self.registry;
         if envelope.dry_run {

@@ -2553,18 +2553,34 @@ impl Registry {
         read_placed_args(decl, places, text, Some(most))
     }
 
+    /// Reads the arguments of `decl` off the gate (a step of a batch, a line of a script, a
+    /// checkpoint), with the places its registration computed: a command without a place pays
+    /// a look at its empty list; places are unbounded there. A declaration the host did not
+    /// register has its places found again.
+    pub(crate) fn read_registered_args(
+        &self,
+        decl: &'static CommandDecl,
+        text: &str,
+    ) -> Result<Box<dyn Reflect>, CommandError> {
+        match self
+            .find(decl.name)
+            .and_then(|id| self.commands.get(id.index()))
+            .filter(|command| core::ptr::eq(command.decl, decl))
+        {
+            Some(command) => read_placed_args(decl, &command.places, text, None),
+            None => read_args(decl, text),
+        }
+    }
+
     /// The tracks a call of the command `id` needs the worlds of, at its acceptance: each open
     /// (else `not_found`, as an unknown track), and two distinct ones (else
     /// `invalid_arguments`). Nothing is kept: node S2 reads them again when it serves the call.
     fn check_lent_tracks(&self, id: CommandId, args: &dyn Reflect) -> Result<(), CommandError> {
-        let tracks = self.commands[id.index()].lent_tracks(args)?;
+        let tracks = self.open_lent_tracks(&self.commands[id.index()], args)?;
         for (rank, track) in tracks.iter().enumerate() {
             let Some(track) = *track else {
                 break;
             };
-            if self.track_open(track).is_none() {
-                return Err(unknown_track(track));
-            }
             if tracks[..rank].contains(&Some(track)) {
                 return Err(invalid(
                     format!(
@@ -2576,6 +2592,24 @@ impl Registry {
             }
         }
         Ok(())
+    }
+
+    /// The tracks the arguments `args` of `command` name in its `lends_tracks`, each open (else
+    /// `not_found`, as an unknown track): read at the gate and again at node S2.
+    pub(crate) fn open_lent_tracks(
+        &self,
+        command: &crate::registry::Command,
+        args: &dyn Reflect,
+    ) -> Result<[Option<TrackId>; crate::decl::LENT_TRACKS_MOST], CommandError> {
+        let tracks = command.lent_tracks(args)?;
+        match tracks
+            .iter()
+            .flatten()
+            .find(|track| self.track_open(**track).is_none())
+        {
+            Some(closed) => Err(unknown_track(*closed)),
+            None => Ok(tracks),
+        }
     }
 }
 

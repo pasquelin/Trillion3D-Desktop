@@ -12,6 +12,7 @@
 //! objects too. A command without a place pays the look at an empty list.
 
 use core::any::TypeId;
+use std::borrow::Cow;
 
 use serde::de::DeserializeSeed;
 use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
@@ -130,12 +131,10 @@ pub fn write_value_json(value: &dyn Reflect, out: &mut ValueText) -> Result<(), 
     let mut bytes = core::mem::take(&mut out.0).into_bytes();
     bytes.clear();
     serde_json::to_writer(&mut bytes, &ValueToSerde(value)).map_err(|error| {
-        CommandError(t3dd_base::EngineError::built(
+        crate::error::built(
             codes::INVALID_ARGUMENTS,
-            &crate::error::BUILT,
             format!("the value has no JSON: {error}"),
-            Vec::new(),
-        ))
+        )
     })?;
     // The writer of `serde_json` writes UTF-8 only.
     out.0 = String::from_utf8(bytes).map_err(|_| crate::gate::internal())?;
@@ -298,7 +297,7 @@ impl ValueSlots {
     pub(crate) fn placed<'a>(&'a self, tree: &'a Value) -> PlacedJson<'a> {
         PlacedJson {
             value: tree,
-            at: self.places.iter().map(|place| (place, 0)).collect(),
+            at: Cow::Owned(self.places.iter().map(|place| (place, 0)).collect()),
         }
     }
 }
@@ -599,8 +598,9 @@ fn place_to_object(value: &mut Value, steps: &[Step]) {
 /// A JSON value written with the places that `at` reaches as the JSON they hold.
 pub(crate) struct PlacedJson<'a> {
     value: &'a Value,
-    /// The places reaching into `value`, each with the step it is at.
-    at: Vec<(&'a Place, usize)>,
+    /// The places reaching into `value`, each with the step it is at: borrowed by the values
+    /// inside, never copied for each.
+    at: Cow<'a, [(&'a Place, usize)]>,
 }
 
 impl Serialize for PlacedJson<'_> {
@@ -608,7 +608,7 @@ impl Serialize for PlacedJson<'_> {
         // The steps that move no level of JSON are passed; a place at its end is here.
         let mut here = false;
         let mut deeper = Vec::new();
-        for &(place, mut at) in &self.at {
+        for &(place, mut at) in self.at.iter() {
             while place.steps.get(at).is_some_and(|step| !step.enters_json()) {
                 at += 1;
             }
@@ -642,7 +642,7 @@ impl Serialize for PlacedJson<'_> {
                             key,
                             &PlacedJson {
                                 value: item,
-                                at: inner,
+                                at: Cow::Borrowed(&inner),
                             },
                         )?;
                     }
@@ -659,7 +659,7 @@ impl Serialize for PlacedJson<'_> {
                 for item in items {
                     out.serialize_element(&PlacedJson {
                         value: item,
-                        at: inner.clone(),
+                        at: Cow::Borrowed(&inner),
                     })?;
                 }
                 out.end()

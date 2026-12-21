@@ -70,7 +70,8 @@ pub trait LentWorlds {
     /// Whether the world of `track` is lent now.
     fn has(&self, track: TrackId) -> bool;
     /// Asks the world of `track` for a next pass: the call that needs it waits at the head of
-    /// the global queue until then.
+    /// the global queue until then. A waiting call asks again at each pass: the value keeps a
+    /// track once, its list bounded by the tracks open.
     fn want(&mut self, track: TrackId);
     /// The world of `track`, to write.
     fn world(&mut self, track: TrackId) -> Result<&mut dyn WorldAccess, LendRefusal>;
