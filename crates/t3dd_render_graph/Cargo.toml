@@ -51,6 +51,11 @@ t3dd_profiling = { path = "../t3dd_profiling" }
 # The nodes, the output ranged by block, the compiler of the graph of an image.
 t3dd_tasks = { path = "../t3dd_tasks" }
 
+# The aids of the tests of the crates that own outputs (`OutputImage::lose_tapes_for_tests`), asked
+# only by the dependency of their tests.
+[features]
+test-support = []
+
 [dev-dependencies]
 # The gate of the commands of the tests, its world lent.
 t3dd_command = { path = "../t3dd_command", features = ["test-support"] }

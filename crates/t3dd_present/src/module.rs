@@ -248,6 +248,9 @@ pub struct OutputRecord {
     pub shared: Arc<OutputShared>,
     /// Its stage, once added: its number and generation.
     pub stage: Option<(u16, u32)>,
+    /// Its output of the graph of rendering, once open: where a module deposits its passes for
+    /// this window (`RenderGraphs::sink`). Another once the output is made again.
+    pub graph: Option<t3dd_render_graph::RenderOutputId>,
     /// Its restarts.
     pub restarts: RestartBook,
     /// The code that failed it last.
@@ -1295,6 +1298,7 @@ impl Life {
             window: output.window,
             shared: Arc::clone(&output.shared),
             stage: output.stage,
+            graph: None,
             restarts: output.restarts,
             failure: output.failure,
             entry: Arc::clone(&output.entry),
