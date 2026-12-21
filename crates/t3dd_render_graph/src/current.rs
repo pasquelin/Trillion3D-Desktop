@@ -389,12 +389,11 @@ impl CurrentSlots {
             .any(|slot| slot.first_at.load(Ordering::Relaxed) == position)
     }
 
-    /// Whether a cell the plan read has a newer publication: its texture was replaced during the
-    /// image.
-    pub(crate) fn retaken(&self) -> bool {
-        self.slots
-            .iter()
-            .any(|slot| slot.cell.publication() != slot.publication.load(Ordering::Relaxed))
+    /// Whether the cell of the import `resource` has a newer publication than the one the plan
+    /// read: its texture was replaced during the image. Never for another resource.
+    pub(crate) fn retaken(&self, resource: u32) -> bool {
+        self.slot(resource)
+            .is_some_and(|slot| slot.cell.publication() != slot.publication.load(Ordering::Relaxed))
     }
 
     /// Notes in its cell each first entry whose pass is in the image `image` gathered now:

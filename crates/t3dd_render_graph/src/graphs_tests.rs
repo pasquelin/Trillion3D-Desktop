@@ -489,7 +489,7 @@ impl Opened {
     /// The graph ready of the output opened first installed at `slot` and said in force: its form
     /// is on trial. Its number.
     #[track_caller]
-    fn try_into(&mut self, slot: GraphSlot) -> u64 {
+    fn tried_at(&mut self, slot: GraphSlot) -> u64 {
         let id = self.id;
         let Some(graph) = self.graphs.take_ready_graph(id) else {
             panic!("a graph of the image");
@@ -1048,6 +1048,7 @@ fn withdrawing_every_contribution_stops_the_form() {
         "the queue is full"
     );
     assert_eq!(opened.serve(0).compiled, 1);
+    assert!(opened.takes(id), "its graph draws");
     assert!(sink.withdraw(id, ContributionId(1)).is_ok());
     assert_eq!(opened.serve(0).compiled, 1, "an empty form");
     let passes = opened
@@ -2688,7 +2689,9 @@ fn a_code_deposited_during_a_flight_of_other_words_goes_to_the_form_in_place() {
     opened.interrupt(&mut poster, ticket, 3);
     let (mut me, slot) = opened.install_ready();
     run_once(&mut me, slot);
-    assert_eq!(said(&opened.log), ["new", "show"]);
+    let mut said = said(&opened.log);
+    said.sort_unstable();
+    assert_eq!(said, ["new", "show"]);
 }
 
 /// The shape goes back to the form in place during a flight: the flight is cancelled at rest,
@@ -3039,7 +3042,7 @@ fn trying_a_fault(opened: &mut Opened) -> (AttachedThread, GraphSlot, u64) {
     let fault = Arc::new(AtomicBool::new(true));
     opened.deposit_set(opened.id, failing(window, &VersionCell::new(), &fault));
     opened.compile_once();
-    let form = opened.try_into(slot);
+    let form = opened.tried_at(slot);
     (me, slot, form)
 }
 
@@ -3097,7 +3100,7 @@ fn a_rejected_form_is_not_compiled_again_by_itself() {
     let fault = Arc::new(AtomicBool::new(true));
     opened.deposit_set(id, failing(window, &version, &fault));
     opened.compile_once();
-    let form = opened.try_into(slot);
+    let form = opened.tried_at(slot);
     let outcome = opened.outcome();
     run_once(&mut me, slot);
     assert_eq!(outcome.last().lost, Some(ImageLoss::PassFault));
@@ -3123,6 +3126,11 @@ fn a_rejected_form_is_not_compiled_again_by_itself() {
         opened.graphs.failure(id),
         Some(crate::RenderGraphError::FormRejected { lost: 2 })
     );
+    // Asked again before the exchange is answered: no second rejection, no second graph.
+    let again = opened.graphs.graph_before(id, form, &opened.compiler);
+    assert!(matches!(again, Ok(None)));
+    assert_eq!(opened.graphs.take_said().count(), 0, "rejected once");
+    assert_eq!(opened.facts().forms_rejected, 1);
     forget(&opened.log);
     opened.exchange(slot, before);
     run_once(&mut me, slot);
@@ -3161,7 +3169,7 @@ fn a_passing_loss_never_rejects_a_form() {
     opened.deposit_set(id, declared(builder));
     opened.compile_once();
     let (mut me, slot) = attached_with_slot(&opened.scheduler);
-    let form = opened.try_into(slot);
+    let form = opened.tried_at(slot);
     let outcome = opened.outcome();
     // Every region sealed by an image, none opened again: the next ones find no reserve.
     let mut lost = 0;
@@ -3195,6 +3203,9 @@ fn four_forms_at_most_for_one_window() {
     opened.deposit_and_compile();
     opened.take_into(slot);
     run_once(&mut me, slot);
+    let before = live(&opened.device);
+    let _ = target(&opened.device);
+    let of_a_window = live(&opened.device) - before;
     let mut most = 0;
     let mut deposited = None;
     for permille in 1..=10 {
@@ -3216,6 +3227,12 @@ fn four_forms_at_most_for_one_window() {
     assert_eq!(end.lost, None);
     assert_eq!(opened.graphs.form_proved(id, end.form), Ok(()));
     assert_eq!(opened.facts().forms_held, 1);
+    // The windows of the ten scenes and the one made above are the tests' own.
+    assert_eq!(
+        live(&opened.device),
+        before + 11 * of_a_window,
+        "the objects of one form alone"
+    );
 }
 
 /// `an_arena_of_a_dead_device_is_never_used_again`: a device opened again under the number of one

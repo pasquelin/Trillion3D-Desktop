@@ -574,6 +574,9 @@ struct HeldForm {
     generation: u64,
     /// Whether it is the form proved, drawn again after the rejection of another.
     restored: bool,
+    /// Whether it was rejected (`graph_before`): it draws until the exchange, and is never
+    /// rejected twice.
+    rejected: bool,
     /// What was said of its images.
     watched: Watched,
     /// The watch of the uses never bound of each of its passes, by position.
@@ -1480,7 +1483,8 @@ impl RenderGraphs {
     /// itself. The form proved keeps its objects and its binding; its graph alone is made again,
     /// its tapes recorded once. `None` without a form proved before it, the memory having taken it
     /// back included: the output fails, for its owner to open again. `None` too, nothing rejected,
-    /// when `form` is not the form on trial.
+    /// when `form` is not the form on trial, or was rejected already: its owner reads its trial
+    /// (`TrialState::Waiting` until the graph given is answered) before it asks.
     ///
     /// # Errors
     ///
@@ -1493,9 +1497,11 @@ impl RenderGraphs {
     ) -> Result<Option<BoundGraph>, RenderGraphError> {
         let slot = usize::try_from(id.slot).map_err(|_| RenderGraphError::UnknownOutput)?;
         let output = self.output_mut(id)?;
-        let Some(trial) = output.forms.trial.take_if(|held| held.number == form) else {
+        let answered = |held: &mut HeldForm| held.number == form && !held.rejected;
+        let Some(mut trial) = output.forms.trial.take_if(answered) else {
             return Ok(None);
         };
+        trial.rejected = true;
         let lost = output.outcome.lost_images();
         output.give_up(&trial, RenderGraphError::FormRejected { lost });
         output.forms_rejected += 1;
@@ -2668,6 +2674,7 @@ impl RenderGraphs {
             scope: old.scope,
             generation: old.generation,
             restored: false,
+            rejected: false,
             watched: output.watched_anew(),
         };
         Ok((held, graph))
@@ -2842,6 +2849,7 @@ impl RenderGraphs {
             scope,
             generation,
             restored: false,
+            rejected: false,
             watched: output.watched_anew(),
             unused: vec![UnusedWatch::NotRecorded; passes],
         };

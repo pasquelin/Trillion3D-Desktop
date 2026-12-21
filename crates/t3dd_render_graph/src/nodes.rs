@@ -1148,16 +1148,29 @@ impl OutputImage {
         .unwrap_or_else(|| self.lose(ImageLoss::Interrupted))
     }
 
-    /// Why an image is lost once a pass on which it depends failed: the device that ends, a
-    /// current texture replaced since the plan read it, or the pass itself.
-    fn fault_loss(&self) -> ImageLoss {
+    /// Why an image is lost once a pass on which it depends failed: the device that ends; its
+    /// passes, when one of its faults `blames` them; a texture replaced meanwhile otherwise.
+    fn fault_loss(&self, blames: bool) -> ImageLoss {
         if self.access.enter().is_none() {
             ImageLoss::DeviceEnded
-        } else if self.current.retaken() {
-            ImageLoss::Retaken
-        } else {
+        } else if blames {
             ImageLoss::PassFault
+        } else {
+            ImageLoss::Retaken
         }
+    }
+
+    /// Whether the pass at `position` failed by `code` for a texture replaced during the image
+    /// alone: the card says the object gone, and the pass itself touches a current import
+    /// published again since the plan read it. Any other fault is its own, whatever its owner
+    /// publishes meanwhile.
+    fn failed_for_a_replacement(&self, position: usize, code: ErrorCode) -> bool {
+        code == t3dd_gpu::codes::STALE_HANDLE
+            && self
+                .form
+                .uses_at(position)
+                .iter()
+                .any(|used| self.current.retaken(used.resource))
     }
 
     /// Writes the times of this image into the ring of the times, the oldest replaced, by the
@@ -1249,12 +1262,13 @@ impl OutputImage {
             && list.push(ImageTape::Recorded(head)).is_err()
         {
             self.slot.put(list);
-            return self.lose(self.fault_loss());
+            return self.lose(self.fault_loss(true));
         }
         let facts = self.facts();
         let kept_on = self.kept.load(Ordering::Relaxed);
         let mut block = 0u32;
         let mut lost = false;
+        let mut blames = false;
         for position in 0..self.form.passes.len() {
             let Some(pass) = self.form.pass_at(position) else {
                 continue;
@@ -1288,6 +1302,7 @@ impl OutputImage {
                     // again at the next image.
                     if !broken {
                         self.note_fault(pass.name, refused);
+                        blames |= !self.failed_for_a_replacement(position, refused);
                     }
                     state.plan.forget(&self.form, position);
                     if let Some(flag) = state.broken.get_mut(position) {
@@ -1340,6 +1355,7 @@ impl OutputImage {
                     }
                 };
                 if !pushed {
+                    blames = true;
                     lost |= pass.writes_root;
                     // Not submitted: what took heaps over is taken over again.
                     if let Some(flag) = state.broken.get_mut(position) {
@@ -1350,7 +1366,7 @@ impl OutputImage {
         }
         self.slot.put(list);
         if lost {
-            return self.lose(self.fault_loss());
+            return self.lose(self.fault_loss(blames));
         }
         self.current.note_entries(self.outcome.image(), |position| {
             Self::submitted(state, position)

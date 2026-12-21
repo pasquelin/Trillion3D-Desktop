@@ -272,8 +272,11 @@ impl ImageTapesSlot { pub fn reporting(access: &ImageAccess, kept_places: u32, r
    reprise écrivent dans l'`ImageTapesReport` commun aux cases de toutes les formes de la sortie. `last` lit
    les deux ; une image commencée que rien ne finit est `Interrupted`. Une seule image d'une sortie tourne à
    la fois, et l'échange attend son retour (F1.5) : aucun mot n'a deux écrivains. `take_for_new_image` qui ne
-   rend rien se dit `DeviceEnded` si la porte est fermée, `TapesLost` sinon. Une passe qui échoue alors qu'une cellule
-   lue par le plan a une publication plus récente écrit `Retaken`, jamais `PassFault`
+   rend rien se dit `DeviceEnded` si la porte est fermée, `TapesLost` sinon. Une perte est `Retaken` seulement si les
+   deux conditions tiennent : (1) la passe qui échoue touche elle-même une cellule publiée de nouveau depuis la
+   lecture du plan ; (2) la couche graphique refuse un objet qui n'existe plus (`gpu.stale_handle`). Tout autre refus
+   est `PassFault`, et une seule faute de cette sorte suffit dans l'image. Un producteur qui publie à chaque image
+   ne cache donc pas une forme fautive (essai `a_publication_at_each_image_never_hides_a_fault`)
 
 **R5.5** **Le propriétaire est réveillé** (`OutputDesc::owner`) quand un graphe est prêt, quand une compilation est
    refusée, et quand une forme en place prend le code d'un dépôt. Avant, rien ne lui disait de revenir
@@ -332,7 +335,8 @@ impl ImageTapesSlot { pub fn reporting(access: &ImageAccess, kept_places: u32, r
    sautée comme inchangée sans avoir jamais atteint la carte. (f) *Pertes comptées* (R5.4, R5.6) :
    `lost_images` compte de suite `PassFault` et `Interrupted` ; une perte passagère ne compte pas et ne rompt
    pas la suite ; une image partie, ou une autre forme, la remet à zéro. `OutputOutcome::gives_up` compare ce
-   compte à `render_graph.trial.lost_images` : le réglage a un seul lecteur. (g) *Numéro de forme* : chaque
+   compte à `render_graph.trial.lost_images` : le réglage a un seul lecteur. Un second `graph_before` pour la même
+   forme ne compte pas de second rejet et rend `None` : son appelant lit d'abord l'essai (`Waiting`). (g) *Numéro de forme* : chaque
    graphe fait en porte un, celui de `graph_before` et celui d'un code repris aussi. (h) *Un seul dépôt* :
    `take_ready_graph` rend `None` tant que ni `graph_in_force` ni `graph_refused` n'a répondu. (i) *Mots
    rejetés* : ils sont gardés jusqu'à la contribution suivante, tous, pour qu'une capacité qui change deux
