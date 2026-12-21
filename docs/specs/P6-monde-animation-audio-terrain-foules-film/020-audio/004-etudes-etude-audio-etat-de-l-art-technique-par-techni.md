@@ -33,7 +33,7 @@ allocation, ni lecture de fichier.
   chercher) à part `[inférence]`.
 - `thread-priority` (MIT, 3.1.1, 2026-06-20) existe ; sa couverture de la politique « contrainte de temps » de macOS, du
   MMCSS de Windows et de `rtkit` n'est pas établie `[non vérifié]`. Le dossier d'`unsafe` de
-  DEC-083 reste à faire dans `audio.md` (le design de l'ordonnanceur l'annonce).
+  DEC-083 reste à faire dans `docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/010-audio-sommaire-et-validation.md` (le design de l'ordonnanceur l'annonce).
 - **Rendre dans le rappel ou dans un fil à part ?** La spec pose la question. Le rappel du périphérique est déjà
   temps réel ; un fil séparé ajoute un tampon et donc de la latence. Les bibliothèques de jeu en Rust
   rendent dans le rappel (kira, Firewheel : `cpal` appelle le rendu) `[source : dépendances sur crates.io]`.
@@ -50,7 +50,7 @@ prouvée par un test » (AGENTS.md) s'y appuie plus un compteur d'allocation à 
 
 **Gestion de l'énergie au repos.** Un petit bloc réveille le processeur souvent (Microsoft le dit : « 1 ms » =
 plus de réveils, moins de batterie) `[source : même page]`. Le spec de l'app de référence montre un moteur de comparaison qui se
-réveille des dizaines de fois par seconde au repos (`audio.md` spec, section 6) `[source : spec]`. `[Inférence]` : un
+réveille des dizaines de fois par seconde au repos (`docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/010-audio-sommaire-et-validation.md` spec, section 6) `[source : spec]`. `[Inférence]` : un
 « mode repos » qui grossit le bloc quand aucune voix n'est audible ; mais sous Windows, changer la période du moteur
 partagé peut être refusé (`AUDCLNT_E_ENGINE_PERIODICITY_LOCKED`, même page), donc à mesurer.
 
@@ -254,7 +254,7 @@ fait entendre ; priorité et plafond par catégorie décident qui est volé `[so
    (voir plus bas), avec hystérésis. Rien dans le rappel ne décide.
 2. **Trois niveaux de détail** de voix : *complète* (HRTF directe, occlusion fine, effets), *légère* (ambisonique d'ordre 1, filtre simple),
    *virtuelle* (position de lecture seulement). Les foules lointaines deviennent des **bus de zone** pré-mixés : une boucle de foule par
-   zone, modulée par la densité, au lieu de mille voix (voir le continuum héros-foule des PNJ, `etude-pnj-navigation.md`).
+   zone, modulée par la densité, au lieu de mille voix (voir le continuum héros-foule des PNJ, `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/008-etudes-etude-pnj-navigation.md`).
 3. Le mélange des voix légères se fait **en SIMD sur tableaux de structures séparés** (voix par groupes de 8 ou 16), sans branche par voix.
 4. Les sons déclenchés sans effet audible (silence, hors portée) ne coûtent qu'une entrée dans une liste (D16).
 5. Un **budget de voix** par niveau de rendu, réglable, avec le nombre de voix volées visible par commande.

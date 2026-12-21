@@ -4,7 +4,7 @@
 |---|---|
 | **Date** | 2026-11-18 |
 | **Auteur** | agent de recherche (DEC-140) |
-| **Specs couvertes** | `docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/001-etude-reference.md` ; liens avec `etude-pnj-navigation.md` (ouïe) et `etude-usages-hors-jeu.md` (code temporel, cinéma) |
+| **Specs couvertes** | `docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/001-etude-reference.md` ; liens avec `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/008-etudes-etude-pnj-navigation.md` (ouïe) et `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/012-etudes-etude-usages-hors-jeu.md` (code temporel, cinéma) |
 | **Chantiers** | P1 (fil temps réel, horloge), P4, P5, P6 (principal), P6, P6, P8, P8, P9, P9, P9 |
 | **Statut** | proposition ; rien ici n'est une décision |
 
