@@ -53,13 +53,13 @@ La ligne E1b du §14.1 renvoie à ce point ; son critère de fin gagne les cinq 
 
 **Point 2 — le second `Rect` de `ui.rs`, fermé.** Le rectangle propre de l'éditeur (`ui::Rect`, champs `width` et `height`) devient un alias de celui des composants ; ses méthodes à lui (`cut_to`, `overlaps`, `bounding`, `pixels`, `fits`, `within`, `numbers`) sont celles des composants, et `control()` n'a plus lieu d'être. Le doublon restant de `ui.rs` (le §13, ligne « un doublon ») attend le pas 5.
 
-**Point 3 — la promesse du §4 (l'esquisse de `t3dd_controls`) (« devient le rectangle de `t3dd_math` au pas 5 »), tenue au pas 5.** `t3dd_math::Rect` est le rectangle du plan, en double ; celui des composants compte des pixels entiers, que le dessin, les zones de clic et les rectangles changés demandent exacts. Ce lot n'en fait pas un seul type : le rectangle des composants **s'écrit déjà sur** celui du plan pour ce qu'ils ont en commun (le test d'un point, le centre). La promesse reste pour le pas 5 : le rectangle des pixels y entre dans `t3dd_math`, à côté de celui du plan, avec la conversion entre les deux, par un amendement de `core.md` ; elle n'est pas retirée.
+**Point 3 — la promesse du §4 (l'esquisse de `t3dd_controls`) (« devient le rectangle de `t3dd_math` au pas 5 »), tenue au pas 5.** `t3dd_math::Rect` est le rectangle du plan, en double ; celui des composants compte des pixels entiers, que le dessin, les zones de clic et les rectangles changés demandent exacts. Ce lot n'en fait pas un seul type : le rectangle des composants **s'écrit déjà sur** celui du plan pour ce qu'ils ont en commun (le test d'un point, le centre). La promesse reste pour le pas 5 : le rectangle des pixels y entre dans `t3dd_math`, à côté de celui du plan, avec la conversion entre les deux, par un amendement de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` ; elle n'est pas retirée.
 
 **Point 4 — l'en-tête : une bande, autant d'air dessus que dessous** (la promesse du §3.4, « l'en-tête (une ligne, autant d'air dessous que dessus, écart voulu 3) »). La bande de l'en-tête et la tête de la fenêtre principale ont une seule source, `theme::header_band` (la barre du titre de la charte, `title_bar`, au pixel). `theme::header_line` donne l'air au-dessus de la ligne du contenu, la moitié tronquée de la place que laisse un contrôle, et la hauteur de la ligne, la bande moins deux fois cet air : **le pixel impair va à la ligne**, l'air dessous restant égal à l'air dessus.
 - **Ce qui change à l'écran.** Aux échelles entières (1 et 2) et à 1,5 et 2,5, rien : la place autour de la ligne est paire. À 1,25 et à 1,75 (bande de 50 et 70 pixels, contrôle de 35 et 49), la ligne du contenu de l'en-tête (le bouton des réglages, le choix du projet, la scène, la lecture) et la rangée des trois boutons du système sont d'un pixel plus hautes (36 et 50), et l'air sous la ligne redevient égal à l'air dessus (7 et 10). L'air au-dessus et la bande ne changent pas. Au tour 3, la bande de ces échelles avait gagné le pixel qu'elle perdait, et ce qui est dessous (panneaux, rails, document) était descendu d'un pixel.
 - **Les marques.** À une échelle où leur diamètre est impair (1,5 : 9 pixels), la marque d'un réglage changé et celle de la scène non enregistrée de l'en-tête bougent d'un demi-pixel. Les autres centrages passés par `centred_in` donnent les mêmes valeurs, sauf ceux de la fenêtre « À propos » (la marque, le bouton, les lignes) qui centraient en deux temps (le milieu, puis la moitié de la taille) et peuvent venir d'un pixel à gauche quand la largeur et la place n'ont pas la même parité.
 - **Les essais.** `the_header_keeps_as_much_air_under_its_line_as_over_it_and_the_rails_start_at_its_end` (`shell.rs`) vérifie l'air égal à 1, 1,25, 1,5, 1,75, 2 et 2,5 ; il est rouge à 1,25 si le pixel impair va sous la ligne. `the_band_of_the_header_is_as_high_as_the_head_of_the_window` (`editor.rs`) garde la bande égale à la tête. Le manuel (`docs/help/en/editor/editor.md`) le dit.
-- **Face à la charte.** Aucun texte n'impose la hauteur de la ligne de l'en-tête. La charte donne le contrôle et le bouton d'en-tête à 28 points (`trillion3d-interface.md`) ; ses valeurs sont des défauts en points, et l'arrondi aux échelles fractionnaires est le nôtre. À 1,25 et 1,75, la bande moins un contrôle laisse une place impaire : l'écart voulu 3 (la marge sous le contenu égale à la marge au-dessus, le contenu ni plus haut ni plus bas, la hauteur de l'en-tête jugée bonne) et un contrôle exact au pixel ne peuvent pas tenir ensemble, et c'est le contrôle qui prend le pixel (36 pixels, soit 28,8 points, au lieu de 35).
+- **Face à la charte.** Aucun texte n'impose la hauteur de la ligne de l'en-tête. La charte donne le contrôle et le bouton d'en-tête à 28 points (`docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/028-etudes-trillion3d-interface.md`) ; ses valeurs sont des défauts en points, et l'arrondi aux échelles fractionnaires est le nôtre. À 1,25 et 1,75, la bande moins un contrôle laisse une place impaire : l'écart voulu 3 (la marge sous le contenu égale à la marge au-dessus, le contenu ni plus haut ni plus bas, la hauteur de l'en-tête jugée bonne) et un contrôle exact au pixel ne peuvent pas tenir ensemble, et c'est le contrôle qui prend le pixel (36 pixels, soit 28,8 points, au lieu de 35).
 
 ## L'état d'un contrôle qu'on presse, écrit une fois ; des traductions fausses
 
@@ -90,7 +90,7 @@ la durée (A1.2 H). Chacun suit le contrat du §3.5 (l'état dans le composant, 
 une intention ; `draw` dessine au rectangle ; le style vient de `Look`), n'a qu'une écriture (DEC-265) et
 réemploie ce qui existe : la poignée de partage (`Sash`) pour les gouttières, l'état vide (`EmptyState`)
 pour un volet sans image, le rectangle et ses centrages (décision intégrée 13), la courbe de transfert sRGB du
-socle (`t3dd_math::color`). Recherche faite avant d'écrire (`mires.md` A1.14) : aucun composant de
+socle (`t3dd_math::color`). Recherche faite avant d'écrire (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md` A1.14) : aucun composant de
 volets, d'image reçue ni de courbe n'existait sous un autre nom dans `widgets/` ni dans l'éditeur (la
 « bulle à courbes » du compteur, `readout.rs`, n'écrit que des chiffres). Ils passeront au contrat de
 `interface-de-jeu.md` §3.5 en place, au pas 12, comme les autres (§3.11).
@@ -107,7 +107,7 @@ registre (essai existant `every_setting_of_the_registry_has_one_line_on_the_page
 (`Canvas::resize_kept` ouvert à la crate, tour 1) et `crates/t3dd_controls/src/widgets/sash.rs`
 (`Sash::holds`, tour 2).
 
-**Ces réglages ne contredisent pas `mires.md` (« le calibreur n'écrit aucun réglage neuf », décision intégrée 1).**
+**Ces réglages ne contredisent pas `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md` (« le calibreur n'écrit aucun réglage neuf », décision intégrée 1).**
 Cette phrase porte sur le calibreur : il ne déclare aucun réglage du moteur ni des mires, et les
 réglages se changent dans la fenêtre Réglages qui existe. Les cinq réglages de ce lot sont ceux de
 l'apparence de trois composants de `t3dd_controls` (`controls.look.*`, comme les cent autres de la
@@ -387,11 +387,11 @@ Essais `a_copy_while_the_size_moves_takes_the_pixel_under_the_centre_of_each`,
 son contenu et sa place, ses fichiers lus selon le point 2. Le statut et le bloc « Validation » ne
 changent pas.
 
-## La liste des composants suit le lot L2b d'`editeur-reglages.md`
+## La liste des composants suit le lot L2b d'`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/001-editeur-reglages-sommaire-et-validation.md`
 
 1. **§3.5, la liste** : `AlertLine` devient **`ActionLine`** (avec `ActionWords`), la seule « ligne qui agit » :
    ses mots dans leur encre, pliés ou coupés, l'état de son bouton et son événement ; l'alerte d'un raccourci
-   déjà pris et la note d'une ligne de réglage passent toutes deux par elle (`editeur-reglages.md` décision intégrée 3,
+   déjà pris et la note d'une ligne de réglage passent toutes deux par elle (`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/001-editeur-reglages-sommaire-et-validation.md` décision intégrée 3,
    point 5). **`Tag`** s'ajoute aux pièces dessinées seulement : une étiquette lue, jamais jouée, qui partage
    avec `Chip` l'écriture de son fond, de sa marge et de son style (même décision, point 4). `SettingLine` se
    pose une fois (`lay`), se place (`at`) et se dessine (`draw`), avec `SettingWords` (point 3).

@@ -5,12 +5,12 @@
 | **Chantier** | P3b (l'éditeur entre dans `develop` dès sa validation, avant la porte de P2, par la décision du 2026-12-03 ; ce qui grandit ensuite suit P3b) |
 | **Statut** | **VALIDÉ** le 2026-12-05 par le mainteneur (DEC-289) |
 | **Validation par le mainteneur** | **Réponse du mainteneur au questionnaire du 2026-12-03** : « Je valide (Recommandé) » ; et pour les bulles d'aide sous Mac : « Les garder en attendant (Recommandé) » (versé au §13.4 et au lot E2 le 2026-12-03). Le bloc « Validation » du §16 reste à remplir par lui (règle : un agent ne l'écrit jamais). |
-| **Date** | 2026-12-03 ; repris le même jour après sa conformité (`.claude/worktrees/comptes-rendus/conformite/editeur-design-conformite-2026-12-03.md` : 2 bloquants, 20 majeurs, 10 mineurs, tous versés) ; accordé le même jour avec `editeur-reglages.md` après sa seconde conformité (`.claude/worktrees/comptes-rendus/conformite/editeur-design-conformite-2-2026-12-03.md` : 4 majeurs, 3 mineurs, tous versés) |
+| **Date** | 2026-12-03 ; repris le même jour après sa conformité (`.claude/worktrees/comptes-rendus/conformite/editeur-design-conformite-2026-12-03.md` : 2 bloquants, 20 majeurs, 10 mineurs, tous versés) ; accordé le même jour avec `docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/001-editeur-reglages-sommaire-et-validation.md` après sa seconde conformité (`.claude/worktrees/comptes-rendus/conformite/editeur-design-conformite-2-2026-12-03.md` : 4 majeurs, 3 mineurs, tous versés) |
 | **Specs d'entrée** | `docs/specs/000-etudes/009-editeur/etude-reference.md` (toute, §1 à §18) ; `docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/024-etude-reference.md` (ce que l'éditeur en emploie) ; à connaître : `docs/specs/000-etudes/007-pilotage-et-automatisation/etude-reference.md` |
 | **Études et références** | `docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/028-etudes-trillion3d-interface.md` (la charte : ses valeurs sont des défauts) ; `docs/specs/000-etudes/009-editeur/etudes/etude-editeur.md` (verrouillée, DEC-150) ; `docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/025-etudes-etude-interface-jeu.md` ; les écarts voulus au web (`.claude/worktrees/comptes-rendus/interface/ecarts-voulus-au-web.md`, hors de git, **font foi**) ; les défauts vus par le mainteneur (`.claude/worktrees/comptes-rendus/relecture-editeur/defauts-vus-par-le-mainteneur.md`) |
 | **Décisions qui l'encadrent** | la décision du 2026-12-03 (ci-dessous) ; DEC-040, DEC-063, DEC-081, DEC-101, DEC-236, DEC-258, DEC-260, DEC-264, DEC-265, DEC-266, DEC-272, DEC-275, DEC-276, DEC-277, DEC-279 à DEC-285 |
 | **Crates concernées** | `t3dd_controls` (neuve, couche 4 : les composants), `t3dd_editor` (couche 5 : l'éditeur, bibliothèque et programme `t3dd-editor`) |
-| **Designs dont celui-ci dépend** | validés : `core.md`, `ecs.md`, `commandes.md`, `reglages.md`, `scene.md`, `frame.md`, `gpu.md`, `presentation.md` ; en brouillon : `interface-de-jeu.md` (`t3dd_ui`), `mires.md` (décision intégrée 1, le calibreur), `editeur-reglages.md` (la fenêtre Réglages du moteur dans l'éditeur, §3.7 ; ses lots dans la file du §14.2) |
+| **Designs dont celui-ci dépend** | validés : `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`, `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` ; en brouillon : `docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/039-interface-en-jeu-sommaire-et-validation.md` (`t3dd_ui`), `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md` (décision intégrée 1, le calibreur), `docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/001-editeur-reglages-sommaire-et-validation.md` (la fenêtre Réglages du moteur dans l'éditeur, §3.7 ; ses lots dans la file du §14.2) |
 | **Code d'où il part** | `examples/p2-apercu`, branche `apercu/relecture`, tête `41b918d7` (2026-12-03) : 106 fichiers, 92 196 lignes, 627 essais (`#[test]`) ; la branche avance (la partie 3 de la relecture, la reprise du plein écran) : les chiffres sont ceux de cette tête |
 
 **La décision du mainteneur** (questionnaire du 2026-12-03, ses mots) : « on le jete pas on a travailler
@@ -66,7 +66,7 @@ dessiné au repos. Sa vue 3D est dessinée par le processeur en attendant que le
    moteur) ; les mires dans l'éditeur (le calibreur) **au plus vite**, chaque étape dès que la partie du
    moteur qu'elle emploie est là ; la fenêtre, les menus, les alertes, les bulles et l'affichage du
    moteur quand leurs lots du moteur sont fusionnés ; puis les modules un par un ; la vue 3D passe au
-   rendu du moteur quand il existe. Les lots de la fenêtre Réglages (`editeur-reglages.md`) et ceux du
+   rendu du moteur quand il existe. Les lots de la fenêtre Réglages (`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/001-editeur-reglages-sommaire-et-validation.md`) et ceux du
    calibreur sont dans **la même file**, une seule, un lot à la fois (§14.2, « La file unique »).
 5. **Toute action passe par une commande.** Aujourd'hui, quelques gestes de la fenêtre changent
    l'éditeur sans commande (ouvrir, choisir ou fermer un document, tirer une poignée entre deux zones,
@@ -102,8 +102,8 @@ que vous ne les renommez pas.
 
 **Non-objectifs.** Le mode Jouer et son processus enfant (P8, `mode-play.md`) ; les éditeurs spécialisés
 et le navigateur d'assets complet (P4, P8, `editeur-complet.md`) ; le système d'interface lui-même
-(`interface-de-jeu.md`) ; le rendu de la vue 3D (`renderer.md`, P3) ; la fenêtre et l'affichage du moteur
-(`presentation.md`, `gpu.md`, déjà validés). Les manipulateurs, la sélection par la carte graphique,
+(`docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/039-interface-en-jeu-sommaire-et-validation.md`) ; le rendu de la vue 3D (`docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md`, P3) ; la fenêtre et l'affichage du moteur
+(`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`, déjà validés). Les manipulateurs, la sélection par la carte graphique,
 l'inspecteur tiré de la réflexion et le document de scène sont les pas de P3b (§14.2, pas 9 à 12), qui
 seront écrits en détail dans le texte de ce design quand le rendu existera.
 
@@ -168,7 +168,7 @@ Légende : **suivi** (le code le tient) · **en partie** · **pas encore** (le l
 | EX-41 remplacement d'un raccourci | par emplacement | suivi | `widgets/capture.rs` |
 
 **Les questions de la spec.** Q-1, Q-13 : le jeu enfant et son protocole sont à `mode-play.md` (P8) ; le
-calibreur en donne le premier usage (un programme à part piloté par le lien, `mires.md` A1.2 D). Q-2 à
+calibreur en donne le premier usage (un programme à part piloté par le lien, `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md` A1.2 D). Q-2 à
 Q-5, Q-10 : à `commandes.md` (§3.8, la classe d'effet et l'inverse déclarés par commande, l'historique
 par document) ; l'éditeur y passe au pas 6 ; la sélection et la disposition sont des données d'éditeur,
 jamais de document, et ne s'annulent pas (elles passent pourtant par des commandes, pas 2). Q-6, Q-7 : aujourd'hui une couche repeinte entière quand un
@@ -178,11 +178,11 @@ seule table (`shell::MENUS`) nourrit les menus du système, les raccourcis et la
 donnée de commandes au pas 2. Q-12 : la disposition dans un fichier de l'utilisateur aujourd'hui ; au
 pas 5, des réglages de l'éditeur écrits **en Global** par défaut (choix du mainteneur du 2026-12-03,
 `editeur-reglages.md` §3.4 ; la source `all_projects`), un projet pouvant en changer un pour lui dans le
-fichier du joueur de ce projet (T-EDI-6). Q-14, Q-15 : P4, P8. Q-16, Q-17 : `presentation.md` 15 et
+fichier du joueur de ce projet (T-EDI-6). Q-14, Q-15 : P4, P8. Q-16, Q-17 : `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` 15 et
 16 (le pont place les boutons ; les menus du système partout). Q-18 : une fenêtre par sorte de surface,
 faite une fois et gardée (§3.3). Q-19 : sans objet dans l'éditeur (pas de plein écran exclusif) ; à
-`interface-de-jeu.md` pour un jeu. Q-20 : §3.3. Q-21, Q-22, Q-25 : pas 5 et 8 (place des fenêtres par
-identité d'écran, `presentation.md`). Q-23 : pas 5. Q-24 : pas de glisser vers l'extérieur avant P4. Q-26 :
+`docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/039-interface-en-jeu-sommaire-et-validation.md` pour un jeu. Q-20 : §3.3. Q-21, Q-22, Q-25 : pas 5 et 8 (place des fenêtres par
+identité d'écran, `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`). Q-23 : pas 5. Q-24 : pas de glisser vers l'extérieur avant P4. Q-26 :
 refus à la frappe, sans message, la valeur d'avant revient (logique de la spec §18.1). Q-28 à Q-36 :
 tranchées par la logique de l'éditeur étudié (DEC-277), dans les composants cités au tableau ci-dessus.
 
@@ -279,16 +279,16 @@ pub fn run_headless(options: EditorOptions) -> std::process::ExitCode; // pas 4 
   porte l'hôte du moteur, dont la boucle de service tourne sur le fil qui l'appelle
   (`serve_without_track`) ; l'éditeur crée donc ce fil, nommé, avant que l'ordonnanceur de l'hôte
   n'existe. Il part quand la façade sait ouvrir sa boucle de service sur un fil dédié de son propre
-  ordonnanceur et rendre la main (demande H d'`editeur-reglages.md` à `core.md`, §13.5).
-- **Les trois fils du transport d'un fournisseur de commandes externe** (`provider-transport`, `provider-wait`, `provider-read`, de la crate `t3dd_process_transport`, `core.md` amendement [`072-le-transport-d-un-fournisseur-de-commandes-par-processus`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md), point 10) : dans tout éditeur qui fédère un outil — la construction `dev-tools` pour le fournisseur `dev` (L3c), **et tout éditeur, livré compris**, dès le lot de la fenêtre des modules pour le fournisseur `t3dd` (`commandes.md` §3.2.2) —, un jeu de trois fils par fournisseur déclaré. **Ils ne naissent qu'au premier appel d'une commande du fournisseur**, d'où qu'il vienne (la page, le terminal, un agent), jamais au démarrage de l'éditeur ni à l'ouverture de la fenêtre Réglages, et vivent jusqu'à `command.provider.disable` ou l'arrêt de l'hôte ; au repos, ils dorment sur une attente du système, sans réveil (D16). Sous Windows, un fil de lecture peut être **laissé** finir seul quand un programme hors de la tâche retient la sortie d'erreur d'un appel : au plus un fil laissé par transport, et **jamais deux fils de lecture vivants à la fois** ; tant qu'il vit, le transport ne lance plus d'appel (chacun répond `Failed`, sa raison dite), et à sa fin il redevient le fil de lecture (`core.md` amendement [`072-le-transport-d-un-fournisseur-de-commandes-par-processus`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md), point 8) : un transport tient donc toujours trois fils au plus.
+  ordonnanceur et rendre la main (demande H d'`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/001-editeur-reglages-sommaire-et-validation.md` à `core.md`, §13.5).
+- **Les trois fils du transport d'un fournisseur de commandes externe** (`provider-transport`, `provider-wait`, `provider-read`, de la crate `t3dd_process_transport`, `core.md` amendement [`072-le-transport-d-un-fournisseur-de-commandes-par-processus`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md), point 10) : dans tout éditeur qui fédère un outil — la construction `dev-tools` pour le fournisseur `dev` (L3c), **et tout éditeur, livré compris**, dès le lot de la fenêtre des modules pour le fournisseur `t3dd` (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/003-commandes-architecture.md` §3.2.2) —, un jeu de trois fils par fournisseur déclaré. **Ils ne naissent qu'au premier appel d'une commande du fournisseur**, d'où qu'il vienne (la page, le terminal, un agent), jamais au démarrage de l'éditeur ni à l'ouverture de la fenêtre Réglages, et vivent jusqu'à `command.provider.disable` ou l'arrêt de l'hôte ; au repos, ils dorment sur une attente du système, sans réveil (D16). Sous Windows, un fil de lecture peut être **laissé** finir seul quand un programme hors de la tâche retient la sortie d'erreur d'un appel : au plus un fil laissé par transport, et **jamais deux fils de lecture vivants à la fois** ; tant qu'il vit, le transport ne lance plus d'appel (chacun répond `Failed`, sa raison dite), et à sa fin il redevient le fil de lecture (`core.md` amendement [`072-le-transport-d-un-fournisseur-de-commandes-par-processus`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md), point 8) : un transport tient donc toujours trois fils au plus.
 - **Ces fils sont des fils dédiés, listés ici** (règle 07, « Concurrence ») : celui qui fait un monde,
   celui qui lâche l'ancien, ceux des lectures de dossier et les fils des bandes passent aux tâches de
   l'ordonnanceur au pas 8 ; les deux fils de la nuée partent avec elle au pas 10 ; le fil du journal
   reste un fil dédié (une écriture sur le disque qui peut attendre, jamais une tâche de l'ordonnanceur) ;
-  le fil de l'hôte reste jusqu'à la demande H tenue ; les trois fils du transport restent des fils dédiés, jamais des tâches de l'ordonnanceur : ils attendent un processus enfant, des minutes pour un `cargo` qui construit, et ne doivent tenir aucune place de service (`commandes.md` §3.7.1, décision intégrée 87 point B13) ; le fil d'une image d'essai reste un fil dédié (voir sa puce).
-- **Ce qui ne tourne pas encore sur le moteur** : le conducteur d'images (`frame.md`), les tâches de
+  le fil de l'hôte reste jusqu'à la demande H tenue ; les trois fils du transport restent des fils dédiés, jamais des tâches de l'ordonnanceur : ils attendent un processus enfant, des minutes pour un `cargo` qui construit, et ne doivent tenir aucune place de service (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.7.1, décision intégrée 87 point B13) ; le fil d'une image d'essai reste un fil dédié (voir sa puce).
+- **Ce qui ne tourne pas encore sur le moteur** : le conducteur d'images (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`), les tâches de
   l'ordonnanceur (`t3dd_tasks`) pour les bandes, la fenêtre et la présentation du moteur
-  (`presentation.md`). Les bandes passent sur l'ordonnanceur au pas 8 ; la boucle, au conducteur et au fil
+  (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`). Les bandes passent sur l'ordonnanceur au pas 8 ; la boucle, au conducteur et au fil
   de présentation de `presentation.md` §3.13 au pas 8 et 9 (c'est là qu'une image n'attend plus le système
   sur le fil de la fenêtre, l'écart du 2026-12-01 vers 9 h 30 dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md`).
 - **Zones de profilage** (règle 07, « Instrumentation ») : aucune aujourd'hui ; au pas 1, la couche, la
@@ -311,7 +311,7 @@ pub fn run_headless(options: EditorOptions) -> std::process::ExitCode; // pas 4 
   réponse sont réemployées, et la copie JSON des arguments est écrite dans la réserve du journal de la
   séance, par une demande à `commandes.md` (§13.5) ; l'essai `a_camera_drag_allocates_nothing_per_image`
   le prouve (dix secondes de caméra tirée, zéro allocation après la première image du geste), et
-  `a_settings_drag_allocates_nothing_per_value` (`editeur-reglages.md` §6) de même pour un curseur de la
+  `a_settings_drag_allocates_nothing_per_value` (`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/001-editeur-reglages-sommaire-et-validation.md` §6) de même pour un curseur de la
   fenêtre Réglages, quand L1 y est fusionné.
 - **Mémoire réservée une fois** : la couche et l'image composée (4 octets par pixel, retaillées au
   changement de taille), l'anneau d'envoi (quatre régions d'image), les tampons de chaque bande, les caches
@@ -330,12 +330,12 @@ pub fn run_headless(options: EditorOptions) -> std::process::ExitCode; // pas 4 
 | D3 | en partie | la vue provisoire est dessinée dans l'image ; le pipelining vient avec le conducteur et le rendu (pas 8 à 10) | mire `editor-cadence` |
 | D4 | en partie | aucune allocation par image dans le chemin d'une image déjà vue (§6) ; un geste continu alloue à chaque appel : un appel par image au pas 1, aucune allocation au pas 1b | les essais d'allocation du §12 ; `a_camera_drag_allocates_nothing_per_image` (pas 1b) |
 | D5 | oui | réglages lus par le registre et la réflexion à la compilation ; aucune édition par texte | essais des champs typés ; inspecteur par réflexion en P3b |
-| D6 | sans objet | aucun pipeline de la carte aujourd'hui | au pas 9 et 10 : `shaders-et-pipelines.md` |
+| D6 | sans objet | aucun pipeline de la carte aujourd'hui | au pas 9 et 10 : `docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md` |
 | D7 | oui | l'interface ne fait aucun appel de dessin par élément : une image entière par fenêtre, une copie | au passage à `t3dd_ui` : instances en peu de lots |
-| D8 | sans objet | aucune ressource de la carte gérée ici hors du pont | au pas 9 : `render-graph.md` |
+| D8 | sans objet | aucune ressource de la carte gérée ici hors du pont | au pas 9 : `docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/001-render-graph-sommaire-et-validation.md` |
 | D9 | sans objet | aucun script | — |
 | D10 | oui | deux crates, la seconde seule recompilée quand un panneau change | C-1 mesuré au lot d'entrée (§12) |
-| D11 | oui | les mires tournent dans leur propre programme (calibreur) ; le jeu, en P8 | `no_child_outlives_the_editor` (`mires.md` A1.12) |
+| D11 | oui | les mires tournent dans leur propre programme (calibreur) ; le jeu, en P8 | `no_child_outlives_the_editor` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md` A1.12) |
 | D12 | sans objet | — | — |
 | D13 | oui | aucun chargement bloquant pendant une image : la disposition est lue avant la première image, le monde fait sur un fil | essai : `at_rest_no_image_is_asked` et le journal des images |
 | D14 | oui | petites API sans générique (§3.2) ; composants à part | `dev.crate_graph.check` ; C-1 |
@@ -346,16 +346,16 @@ pub fn run_headless(options: EditorOptions) -> std::process::ExitCode; // pas 4 
 
 | Défaut | Réponse | Vérification |
 |--------|---------|--------------|
-| EDT-F1, F2, F10 | le jeu en processus enfant (P8) ; les mires déjà ainsi | `mires.md` A1.12 |
+| EDT-F1, F2, F10 | le jeu en processus enfant (P8) ; les mires déjà ainsi | `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md` A1.12 |
 | EDT-F3 | la vue ne réveille pas les panneaux (§3.9) | §12, part « interface » d'une image de vue |
 | EDT-F4, F5 | aucun sondage, aucun tick au repos | `at_rest_no_image_is_asked` |
 | EDT-F6 | valeurs typées, jamais du texte | essais des champs |
-| EDT-F7, F8, F9 | pas 6 (transactions par différences de `commandes.md`) | essais de `commandes.md` §3.8 |
+| EDT-F7, F8, F9 | pas 6 (transactions par différences de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`) | essais de `commandes.md` §3.8 |
 | EDT-F11 | pas d'attente de la carte au clic | essai de sélection |
 | EDT-F12, F13 | toute action est une commande (les gestes encore sans commande en reçoivent une au pas 2) | `every_gesture_of_the_self_test_is_a_command_in_the_calls_log` (pas 2) ; parité (pas 3) |
 | EDT-F14, F17 | aucune boîte de son propre chef | revue de `asks.rs` |
 | EDT-F15, F16 | aucun monde courant global : la session est passée à chaque commande | revue |
-| EDT-F18, F19 | boutons et barre du système ; une seule façon de déplacer (le système) | `presentation.md` 15, 16 |
+| EDT-F18, F19 | boutons et barre du système ; une seule façon de déplacer (le système) | `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` 15, 16 |
 | EDT-F20 | aucune attente dans le redimensionnement | journal des événements |
 | EDT-F21 | une fenêtre par sorte de surface, gardée | `a_list_opened_again_allocates_nothing` et ses pareils |
 | EDT-F22, F23 | alertes et boîtes du système ; notifications du système au pas 8b | essais de `presentation.md` 14.6 et 14.7 au pas 8b |
@@ -373,7 +373,7 @@ pub fn run_headless(options: EditorOptions) -> std::process::ExitCode; // pas 4 
 | Technique | Niveau | Appliquée ici ? | Comment | Statut sur la machine de mesure |
 |-----------|:---:|:---:|---------|------------------------------------|
 | T-GPU-4 | MUST | oui | un seul appareil ouvert pour toutes les fenêtres (`Gpu`) ; la vue sur ce même appareil (§3.10) | mesuré ici |
-| T-GPU-2 | MUST | plus tard (pas 9) — **écart déclaré** | aujourd'hui le chemin Metal 3 forcé par l'éditeur (`presenter.rs` : une faute connue du pont sous Metal 4, corrigée ailleurs) ; au pas 9, le chemin de `gpu.md` (Metal 4 en voie principale, Metal 3 en plancher ; Vulkan 1.3 ; D3D12) | mesuré ici (Metal 3) ; le reste conçu |
+| T-GPU-2 | MUST | plus tard (pas 9) — **écart déclaré** | aujourd'hui le chemin Metal 3 forcé par l'éditeur (`presenter.rs` : une faute connue du pont sous Metal 4, corrigée ailleurs) ; au pas 9, le chemin de `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` (Metal 4 en voie principale, Metal 3 en plancher ; Vulkan 1.3 ; D3D12) | mesuré ici (Metal 3) ; le reste conçu |
 | T-LAT-2 | MUST | plus tard (pas 1 si sa mesure le permet, au plus tard pas 9) — **écart déclaré** | aujourd'hui quatre régions d'envoi et quatre réserves de commandes (`IMAGES_IN_FLIGHT = 4`, une de plus que les images d'une couche de Metal) : la règle « au plus deux images en vol, réglable » n'est pas tenue ; raison : une région encore lue par la carte fait sauter l'image (§3.9), et tant que l'image entière (≈ 44 Mo) est copiée à chaque image, deux régions en feraient sauter davantage ; le pas 1 réduit la copie, puis le réglage descend à 2 dès que la mesure du pas 1 montre qu'aucune image n'est sautée de plus, lu par la règle du bruit de DEC-103 : deux images en vol sont prises quand leur part d'images sautées est dans le bruit de celle de quatre, ou plus petite ; seul un écart au-delà du bruit en faveur de quatre les garde (`bench/editeur-interface-locale`, champ `take_the_few`) ; au pas 9, les images en vol de `t3dd_present` (au plus 2, 1 ou 2 choisi à chaud, T-LAT-9) | conçu |
 | T-PIL-1 | MUST | oui | registre unique `t3dd_command` | mesuré ici |
 | T-PIL-2 | MUST | plus tard (pas 4) | mode sans fenêtre | conçu |
@@ -407,7 +407,7 @@ Recherche faite le 2026-12-03.
 | Une couche gardée réduit fortement un écran immobile redessiné (une branche de GPUI annonce 3,31 ms → 0,19 ms pour 60 panneaux) | [gpui-fast](https://raw.githubusercontent.com/longbridge/gpui-fast/main/README.md) (chiffres de l'auteur, non vérifiés) | confirme la couche gardée et la repeinte par panneau | oui (pas 1 : par panneau) | `bench/editeur-interface-locale` |
 | Éditeur redessiné seulement quand quelque chose change, mode continu en réglage (Godot) | [docs Godot](https://docs.godotengine.org/en/stable/tutorials/troubleshooting.html) | déjà fait ; Godot garde un réglage « mise à jour continue », que nous gardons en mode de mesure seulement (`--spin`) | déjà fait | `at_rest_no_image_is_asked` |
 | Le menu du clic droit du système depuis Rust : `muda` l'offre sous macOS et Windows, mais par `ContextMenu::show_context_menu_for_nsview` et `show_context_menu_for_hwnd`, des fonctions `unsafe` qui prennent un pointeur brut vers la vue | [docs.rs, `muda` 0.17.1, trait `ContextMenu` (cible `aarch64-apple-darwin`)](https://docs.rs/muda/0.17.1/aarch64-apple-darwin/muda/trait.ContextMenu.html) (lu le 2026-12-03) ; le source de la version employée, `muda` 0.21.2, `src/context_menu.rs` l. 30 et 121 (lu dans le cache local le 2026-12-03 ; la dernière version publiée est 0.22.0) | le menu du système, comme DEC-275 (1) le veut | non dans l'éditeur (aucun `unsafe` hors d'une crate-frontière, DEC-083) : le menu passe par `system_ui` (`fenetre-menu-natif`, sa frontière et son dossier), pas 8b | essai de `fenetre-menu-natif` |
-| Dessin 2D sur le processeur par bandes creuses, SIMD et plusieurs fils (`vello_cpu`, `vello_hybrid`) | [vello, sparse strips](https://skia.googlesource.com/external/github.com/linebender/vello/+/refs/heads/main/sparse_strips) (encore en développement) | pourrait remplacer `paint` comme dessinateur de référence | non pour l'instant : API instable ; `interface-de-jeu.md` le garde en option (T-UI-6) | — |
+| Dessin 2D sur le processeur par bandes creuses, SIMD et plusieurs fils (`vello_cpu`, `vello_hybrid`) | [vello, sparse strips](https://skia.googlesource.com/external/github.com/linebender/vello/+/refs/heads/main/sparse_strips) (encore en développement) | pourrait remplacer `paint` comme dessinateur de référence | non pour l'instant : API instable ; `docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/039-interface-en-jeu-sommaire-et-validation.md` le garde en option (T-UI-6) | — |
 
 ### Notions tirées de Trillion3D
 
@@ -424,7 +424,7 @@ Recherche faite le 2026-12-03.
 | Fonction du système | À l'export web | Ce que fait l'export |
 |---------------------|:---:|----------------------|
 | l'éditeur | perdu | l'éditeur ne s'exporte pas : l'export produit un jeu, et l'éditeur web est celui de Trillion3D |
-| les composants (`t3dd_controls`) dans un jeu | réduits | ce que `interface-de-jeu.md` dit de l'export (T-UI-12) |
+| les composants (`t3dd_controls`) dans un jeu | réduits | ce que `docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/039-interface-en-jeu-sommaire-et-validation.md` dit de l'export (T-UI-12) |
 
 ## 9. Surface de commande
 [011-editeur-surface-de-commande.md](011-editeur-surface-de-commande.md)
@@ -448,7 +448,7 @@ retenue si la construction sous Linux le demande.
 
 | Besoin du moteur (et le chantier où il arrive) | Candidate retenue | Autre candidate | Si cela manque : ce que coûte de le compléter |
 |-----------------------------------------------|-------------------|-----------------|-----------------------------------------------|
-| menus du système sur les trois systèmes (P3b) | `muda` : offert sous macOS et Windows, GTK sous Linux, pour la barre de menus | écrire le pont nous-mêmes (`presentation.md`, demande 23) : `fenetre-menu-natif` | le service `system_ui` remplace `muda` au pas 8b, sans changer la table des menus ; `muda` sort alors de l'éditeur |
+| menus du système sur les trois systèmes (P3b) | `muda` : offert sous macOS et Windows, GTK sous Linux, pour la barre de menus | écrire le pont nous-mêmes (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`, demande 23) : `fenetre-menu-natif` | le service `system_ui` remplace `muda` au pas 8b, sans changer la table des menus ; `muda` sort alors de l'éditeur |
 | menu du clic droit du système | le service `system_ui` (`fenetre-menu-natif`, `ContextMenuRequest`), pas 8b | `muda` : son menu du clic droit demande un appel `unsafe` (§8, « État de l'art »), interdit dans l'éditeur | le nôtre dans une fenêtre sans cadre d'ici le pas 8b (écart à DEC-275 (1), §13.1) |
 | alertes et boîtes de fichiers du système (P3b) | `rfd` : offert sur les trois, portail sous Linux ; puis le service `system_ui` (`fenetre-alertes-notifications`, `fenetre-boites-fichiers`) au pas 8b | écrire chaque appel : absent | une boîte à nous dans une fenêtre du système là où le système manque |
 | texte de toutes les écritures (P3b) | Parley, Skrifa, `ab_glyph_rasterizer` (DEC-192) | — (décidé) | — |
@@ -481,7 +481,7 @@ Aucune. L'éditeur n'a aucun `unsafe` (`#![forbid(unsafe_code)]` hérité des li
 tout ce qui touche au système passe par `t3dd_metal_bridge` (crate-frontière déjà inscrite) et par des
 bibliothèques à interface sûre. Bibliothèques tierces qui contiennent du `unsafe` : `winit`, `muda`,
 `rfd`, `objc2-foundation` (appels au système, très employées, la première déjà choisie par
-`presentation.md`) ; Parley, Skrifa (lecture de polices, projets de Linebender et de Google Fonts,
+`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`) ; Parley, Skrifa (lecture de polices, projets de Linebender et de Google Fonts,
 essayés à grande échelle) ; pour les essais seulement, `rustix` (appels au système, sa lecture de
 l'horloge d'un fil derrière une interface sûre ; décision intégrée 10).
 

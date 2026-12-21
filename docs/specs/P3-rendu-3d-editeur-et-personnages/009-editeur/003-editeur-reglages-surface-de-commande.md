@@ -4,14 +4,14 @@ Index : [001-editeur-reglages-sommaire-et-validation.md](001-editeur-reglages-so
 ## 9. Surface de commande
 
 La fenêtre n'a **aucune commande à elle pour écrire un réglage** : les deux commandes d'aujourd'hui
-(`preview.setting.set`, `preview.setting.clear`, nommées `editor.setting.*` au pas 2 d'`editeur.md`)
+(`preview.setting.set`, `preview.setting.clear`, nommées `editor.setting.*` au pas 2 d'`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md`)
 disparaissent au lot L1, qui fait appeler à la fenêtre les seules `setting.*` dans la cible choisie (demande
 E, versée dans `editeur.md` §9). Ce qu'elle appelle :
 
 | Commande ou requête | Arguments | Résultat | Effet | Destructrice ? | Événements émis |
 |---------------------|-----------|----------|-------|:---:|-----------------|
-| `editor.settings.open` (existe ; tous ses arguments au pas 2 d'`editeur.md`, une seule extension) | `page?`, `search?`, `name?` (ouvrir sur cette ligne) | — | ouvre la fenêtre ou la ramène devant ; dès L4, `page` nomme une page tirée du schéma | non | — |
-| `editor.settings.close` (existe) | — | — | ferme (comme OK, `mires.md` A1.2 F) | non | — |
+| `editor.settings.open` (existe ; tous ses arguments au pas 2 d'`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md`, une seule extension) | `page?`, `search?`, `name?` (ouvrir sur cette ligne) | — | ouvre la fenêtre ou la ramène devant ; dès L4, `page` nomme une page tirée du schéma | non | — |
+| `editor.settings.close` (existe) | — | — | ferme (comme OK, `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md` A1.2 F) | non | — |
 | `setting.get_schema` | `format: index` | schéma et empreinte | les pages, les lignes, les contrôles | non | — |
 | `setting.list` | `cursor?`, `limit?` | valeurs, source gagnante, unité, état du module | les valeurs à l'ouverture | non | — |
 | `setting.get`, `setting.source.list`, `setting.pending.list` | `names` ; `name` | état, provenance, attentes | marque, bulle, attente | non | — |
@@ -19,24 +19,24 @@ E, versée dans `editeur.md` §9). Ce qu'elle appelle :
 | `setting.save` | `names`, `to: all_projects \| project \| user`, `keep_in_session: false` | fichiers écrits | la fin d'un geste vers « Global » ou « Ce projet » ; « Mettre dans le projet » et « Mettre en global » d'une valeur d'essai | oui, retour par le résultat (`backup.restore`, puis `setting.import` des valeurs rendues) | `setting.file.changed` |
 | `setting.project.set`, `setting.all_projects.set`, `setting.user.set` | `name`, `value`, `dry_run` | verdict, `setting.masked` | l'essai à blanc du début de geste (`dry_run: true`, rien d'écrit) ; « Mettre dans le projet » d'une valeur Global (`setting.project.set`) | oui, retour `backup.restore` (copie gardée) | `setting.changed`, `setting.file.changed` (hors essai à blanc) |
 | `setting.project.clear`, `setting.all_projects.clear`, `setting.user.clear` | `names` | ce qui reparaît | « Revenir au niveau du dessus », « Retirer de… » | oui, retour `backup.restore` (copie gardée) | `setting.changed`, `setting.file.changed` |
-| `scene.setting.set`, `scene.setting.clear` (L7) | `name`, `value` / `name` | valeur et source | la cible « Cette scène » ; un pas d'annulation | oui : un pas (`history.undo`), `scene.md` | `scene.changed`, `setting.changed` |
+| `scene.setting.set`, `scene.setting.clear` (L7) | `name`, `value` / `name` | valeur et source | la cible « Cette scène » ; un pas d'annulation | oui : un pas (`history.undo`), `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` | `scene.changed`, `setting.changed` |
 | `setting.platform.list`, `.set`, `.clear`, `.create` (L8) | `platform`, … | | « Pour une plateforme… » | `.list` : non ; les autres : oui, retour `backup.restore` (copie gardée) | idem |
 | `setting.selector.list`, `setting.profile.list`, `.describe`, `.diff`, `.set` (L8) | | | la page « Niveaux » | `.set` : oui, retour `backup.restore` (copie gardée) ; les lectures : non | idem |
 | `setting.machine.check` (L8) | `machines?`, `prefix?` | valeurs par machine synthétique | « Voir sur d'autres machines » | non | — |
 | `setting.file.list`, `setting.file.reload`, `setting.file.check` (L6) | `path?` | fichiers, lignes gardées, changés sur le disque | le volet des fichiers, « Relire » | `.reload` : oui, retour par le résultat (`backup.restore` de la copie gardée quand le fichier avait changé) ; les lectures : non | `setting.file.changed` |
-| `backup.list`, `backup.restore` (L6) | `path` ; la version choisie | versions d'avant ; fichier remis | « Versions précédentes… », suivi de `setting.file.reload {path}` | `.list` : non ; `.restore` : oui, les versions remplacées gardées à leur tour, `backup.restore {group}` de nouveau (`commandes.md`) | `setting.file.changed`, `setting.changed` |
+| `backup.list`, `backup.restore` (L6) | `path` ; la version choisie | versions d'avant ; fichier remis | « Versions précédentes… », suivi de `setting.file.reload {path}` | `.list` : non ; `.restore` : oui, les versions remplacées gardées à leur tour, `backup.restore {group}` de nouveau (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`) | `setting.file.changed`, `setting.changed` |
 | `setting.export`, `setting.import`, `setting.diff` (L6) | `path` (boîte du système) | fichier écrit ; valeurs posées dans la séance ; différences | le menu de la fenêtre | `export` sans `path` et `diff` : non ; `export {path}` sur un fichier qui existe : oui, retour `backup.restore` ; `import` : oui, retour par le résultat | `setting.changed` |
 | `module.describe` (L3) | `name` | sa description, dont `reloadable` | « Recharger le module » seulement pour un module qui le permet | non | — |
 | `editor.setting.copy_name` (L3, commande de l'éditeur) | `name` | — | « Copier le nom » du menu d'une ligne : le nom technique dans le presse-papiers du système | non | — |
-| `module.enable`, `module.disable` (L3) | `name` ; `cascade` (vrai pour « Recharger le module ») | | « Allumer », « Recharger le module » | `enable` : non ; `disable` : oui, retour `module.enable` (`core.md`) | `module.*` |
-| `confirmation.list`, `confirmation.approve`, `confirmation.reject` (L9) | `token` | | les demandes d'un agent sur un réglage `admin` | `list` : non ; `approve` : selon la commande confirmée ; `reject` : oui, retour par le résultat (`commandes.md`) | `confirmation.resolved` |
+| `module.enable`, `module.disable` (L3) | `name` ; `cascade` (vrai pour « Recharger le module ») | | « Allumer », « Recharger le module » | `enable` : non ; `disable` : oui, retour `module.enable` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) | `module.*` |
+| `confirmation.list`, `confirmation.approve`, `confirmation.reject` (L9) | `token` | | les demandes d'un agent sur un réglage `admin` | `list` : non ; `approve` : selon la commande confirmée ; `reject` : oui, retour par le résultat (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`) | `confirmation.resolved` |
 
-La colonne reprend `001-socle-du-moteur-et-reglages/201-reglages-decision-023-destructrice.md`, `commandes.md`, `scene.md` et `core.md` ; la personne
+La colonne reprend `001-socle-du-moteur-et-reglages/201-reglages-decision-023-destructrice.md`, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` et `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` ; la personne
 devant l'éditeur n'a pas d'accord à donner pour une commande dont le retour est gardé.
 
 **États lisibles sans la fenêtre** : la cible choisie (`setting.get {names: ["editor.settings.save_target"]}`),
 les valeurs et leur provenance (les commandes ci-dessus) ; l'état de la fenêtre elle-même (ouverte, page,
-ligne) entre dans `editor.state.get` au pas 3 d'`editeur.md`. Rien n'est accessible par la seule fenêtre :
+ligne) entre dans `editor.state.get` au pas 3 d'`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md`. Rien n'est accessible par la seule fenêtre :
 la garde de L1 le tient.
 
 ### Réglages
@@ -60,7 +60,7 @@ Repris tels quels, sans nouveau nom : `setting.user_save_delay_ms` (la fin d'un 
 molette), `setting.list_page_size` (la taille des pages lues à l'ouverture), `persist.backups_kept` (le
 nombre de versions d'avant), `engine.stop.user_files_budget_ms` (l'attente des fichiers personnels à la
 fermeture). Les tailles de la fenêtre et de ses champs sont des réglages `editor.*` et `controls.look.*`
-d'`editeur.md`, déclarés aux lots E1 et E2.
+d'`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md`, déclarés aux lots E1 et E2.
 
 Constantes gardées en dur, et pourquoi chacune ne peut pas être un réglage :
 
