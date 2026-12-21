@@ -63,10 +63,11 @@ t3dd_collections = { path = "../crates/t3dd_collections" }
 # of a signature it refuses (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 15).
 proc-macro2 = { workspace = true, features = ["span-locations"] }
 
-# The seal of the test shaders (`dev.test_shaders.generate`, docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment
-# 49): the key of development of the machine drawn by `getrandom` (the option `random`) and the
-# table signed with Ed25519; the BLAKE3 hashes come from `t3dd_collections::ContentHash`.
-ed25519-compact = { workspace = true, features = ["random"] }
+# The key of development of the machine, the signature, the needs a source declares and the search of
+# `slangc`, written once for the build of the engine and for the seal of the test shaders
+# (`dev.test_shaders.generate`; docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/004-chaine-de-compilation-et-rechargement.md
+# §3.11): the option `signing` alone, which launches no process and takes no layer of the GPU.
+t3dd_shader_build = { path = "../crates/t3dd_shader_build", default-features = false, features = ["signing"] }
 # The form of the signed table and the variable of the key of the build, written once for the
 # writer of the tooling and for the readers of the engine (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md, amendment 72,
 # line 1): words without state, nothing of the GPU layer itself.
@@ -95,6 +96,9 @@ t3dd_base = { path = "../crates/t3dd_base", features = ["test-support"] }
 # The examples of each command validated against the schema of its arguments in the
 # catalogue, by a validator that is not ours.
 jsonschema = { workspace = true }
+# A signature read back and another key made, by the tests of the seal: the crate of the signature
+# itself, so that they do not judge the shared writing by itself.
+ed25519-compact = { workspace = true }
 # The arguments compared with their form kept from before (`test_support::written_as_kept`), and
 # read back from the JSON they are written as (`test_support::read_back`).
 t3dd_command = { path = "../crates/t3dd_command", features = ["test-support"] }
