@@ -22,6 +22,7 @@ mod held_answers;
 mod history;
 mod idle;
 mod jobs;
+mod lent;
 mod local;
 mod local_source;
 mod lot;
@@ -33,6 +34,7 @@ pub(crate) mod spied_storage;
 mod started_record;
 mod topic_waits;
 mod track_waker;
+mod values;
 
 use core::any::{Any, TypeId};
 use std::collections::VecDeque;

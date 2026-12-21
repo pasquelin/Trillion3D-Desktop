@@ -3932,7 +3932,26 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         };
         if envelope.kind == CallKind::JobEnd {
             pass.end_applied(envelope, decl);
-        } else if decl.prepare.is_some() {
+            continue;
+        }
+        // A call that needs the worlds of tracks the lot does not lend yet asks for them and
+        // waits at the head, the pass stopped there: never applied nor refused for that, the
+        // calls behind it kept in their order.
+        let envelope = if decl.lends_tracks.is_empty() {
+            envelope
+        } else {
+            match pass.worlds_for(envelope) {
+                Lending::Ready(envelope) => envelope,
+                Lending::Ended => continue,
+                Lending::Waits(envelope) => {
+                    pass.global_taken -= 1;
+                    pass.leave(LEFT_GLOBAL, left + 1);
+                    pass.hold_at_head(envelope);
+                    break;
+                }
+            }
+        };
+        if decl.prepare.is_some() {
             // What an end applied gave back goes first to the commands that waited for it,
             // oldest first, before a newer one; so do the starts held for room.
             pass.restart_held();
@@ -4011,6 +4030,16 @@ pub(crate) fn wait_for_room(registry: &Registry, waiting: usize) {
 /// Fixed (structure): the rank of the list of the global queue, among those node S2 serves
 /// from their head.
 const LEFT_GLOBAL: usize = 0;
+
+/// What node S2 does with a call that needs the worlds of tracks.
+enum Lending {
+    /// Every world it needs is lent: it is served now.
+    Ready(Box<Envelope>),
+    /// A world it needs is not lent yet: it waits at the head of the global queue.
+    Waits(Box<Envelope>),
+    /// It ended (a track closed since its acceptance): its answer is out.
+    Ended,
+}
 /// Fixed (structure): the rank of the list of the ends applied in several slices.
 const LEFT_POSES: usize = 1;
 /// Fixed (structure): the rank of the list of the starts held for room.
@@ -4880,6 +4909,56 @@ impl<'w> ServicePass<'w> {
 
     /// Runs a global command that is not prepared on what the lot lends; a dry run is
     /// planned here, on the same state, in its rank.
+    /// What a call of a command that declares `lends_tracks` finds at node S2: it reads again
+    /// the tracks its arguments name; a track closed since its acceptance ends it `not_found`;
+    /// a world the lot does not lend is asked for (`LentWorlds::want`), and the call waits for
+    /// the next pass. A lot that lends no world besides its own lets the call run, and its
+    /// handler meets `LendRefusal::NotLent`.
+    fn worlds_for(&mut self, mut envelope: Box<Envelope>) -> Lending {
+        let registry = self.registry;
+        let read = match (
+            envelope
+                .command
+                .and_then(|id| registry.commands.get(id.index())),
+            envelope.args.as_deref(),
+        ) {
+            (Some(command), Some(args)) => command.lent_tracks(args),
+            _ => return Lending::Ready(envelope),
+        };
+        let tracks = match read.and_then(|tracks| {
+            match tracks
+                .iter()
+                .flatten()
+                .find(|track| registry.track_open(**track).is_none())
+            {
+                Some(closed) => Err(crate::gate::unknown_track(*closed)),
+                None => Ok(tracks),
+            }
+        }) {
+            Ok(tracks) => tracks,
+            Err(error) => {
+                finish(&mut envelope, Err(error));
+                self.out(envelope);
+                return Lending::Ended;
+            }
+        };
+        let Some(lent) = self.lent.lent_worlds() else {
+            return Lending::Ready(envelope);
+        };
+        let mut waits = false;
+        for &track in tracks.iter().flatten() {
+            if !lent.has(track) {
+                lent.want(track);
+                waits = true;
+            }
+        }
+        if waits {
+            Lending::Waits(envelope)
+        } else {
+            Lending::Ready(envelope)
+        }
+    }
+
     fn run(&mut self, mut envelope: Box<Envelope>, decl: &'static CommandDecl) {
         let registry = self.registry;
         if envelope.dry_run {

@@ -27,7 +27,8 @@ use t3dd_collections::{
 use crate::catalog::{self, Catalog, CatalogBytes, CatalogEntry, CatalogRef};
 use crate::codes;
 use crate::decl::{
-    Capabilities, CommandDecl, CommandId, CommandRef, CommandSet, Effect, Entry, PlayKind, Scope,
+    Capabilities, CommandDecl, CommandId, CommandRef, CommandSet, Effect, Entry, LENT_TRACKS_MOST,
+    PlayKind, Scope,
 };
 use crate::envelope::Envelope;
 use crate::error::{CommandError, RegistrationError, built, refused};
@@ -43,6 +44,8 @@ use crate::play::{PlayLimits, PublishedPlayers, TimeBase, TimeBaseName};
 use crate::record::CallRecordEntry;
 use crate::search::SearchIndex;
 use crate::settings::{CommandSettingsChanged, CommandSettingsValues, LiveSettings};
+use crate::value::ValueSlots;
+use t3dd_reflect::{Reflect, Reflected, TypeDesc, value_as};
 
 /// Which output of the preparation of a shipped game this host is (DEC-113): the type of the
 /// foundation, under the name the registry gives it.
@@ -187,6 +190,62 @@ pub(crate) struct Command {
     /// Whether its arguments bear a bound somewhere (`t3dd_reflect::holds_bounds`), read at
     /// the freeze: typed arguments of a command that bears none are not walked at the gate.
     pub(crate) args_bounded: bool,
+    /// The places of its arguments (`ValueText`, `ArgsText`): empty for almost every command.
+    pub(crate) places: ValueSlots,
+    /// The places of its result.
+    pub(crate) result_places: ValueSlots,
+    /// The ranks of the arguments `lends_tracks` names, in its order.
+    pub(crate) lent_ranks: [Option<usize>; LENT_TRACKS_MOST],
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// For the tests: the arguments read for the tracks a call needs the worlds of, on this
+    /// thread.
+    pub(crate) static LENT_READS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
+impl Command {
+    /// The tracks the arguments `args` of this command name in its `lends_tracks`, in its
+    /// order; `None` past them. A number that names no track is refused `not_found`, as an
+    /// unknown track.
+    pub(crate) fn lent_tracks(
+        &self,
+        args: &dyn Reflect,
+    ) -> Result<[Option<TrackId>; LENT_TRACKS_MOST], CommandError> {
+        let mut tracks = [None; LENT_TRACKS_MOST];
+        for (track, rank) in tracks.iter_mut().zip(self.lent_ranks) {
+            let Some(rank) = rank else {
+                break;
+            };
+            #[cfg(test)]
+            LENT_READS.with(|reads| reads.set(reads.get() + 1));
+            let field = args.field(rank).ok_or_else(crate::gate::internal)?;
+            let number = match (value_as::<u32>(field), value_as::<Option<u32>>(field)) {
+                (Some(number), _) => *number,
+                (None, Some(number)) => number.unwrap_or(u32::from(TrackId::MAIN.to_raw())),
+                (None, None) => return Err(crate::gate::internal()),
+            };
+            let raw = u16::try_from(number).map_err(|_| unnamed_track(number))?;
+            *track = Some(TrackId::from_raw(raw));
+        }
+        Ok(tracks)
+    }
+}
+
+/// A number that names no track: past the numbers of the tracks.
+fn unnamed_track(number: u32) -> CommandError {
+    CommandError::new(
+        codes::NOT_FOUND,
+        t3dd_base::message!("no track {track} is open", track = number; hint_command = "frame.track.list"),
+    )
+}
+
+/// Whether `desc`, the type of an argument, holds the number of a track: `u32`, or an
+/// optional one (absent: the main track).
+fn holds_a_track(desc: &TypeDesc) -> bool {
+    desc.same_type(<u32 as Reflected>::TYPE_DESC)
+        || desc.same_type(<Option<u32> as Reflected>::TYPE_DESC)
 }
 
 /// The topics of the end of a command whose end is an event, found at the freeze.
@@ -1434,6 +1493,10 @@ impl RegistryBuilder {
                 module: *module,
                 ending,
                 args_bounded: t3dd_reflect::holds_bounds(decl.args),
+                // Places out of reach are refused when the set is registered (`check_decl`).
+                places: ValueSlots::of(decl.args).unwrap_or_default(),
+                result_places: ValueSlots::of(decl.result).unwrap_or_default(),
+                lent_ranks: lent_ranks(decl),
                 // A name already known keeps the generation it had; a new one takes this.
                 generation: kept.get(decl.name).copied().unwrap_or(generation),
             })
@@ -2076,6 +2139,50 @@ fn check_summary(what: &str, name: &str, summary: &str) -> Result<(), Registrati
 }
 
 /// Checks a declaration against the rules of the registry.
+/// The ranks of the arguments `decl` names in `lends_tracks`, in its order; checked by
+/// `check_decl` when its set was registered.
+fn lent_ranks(decl: &'static CommandDecl) -> [Option<usize>; LENT_TRACKS_MOST] {
+    let mut ranks = [None; LENT_TRACKS_MOST];
+    for (rank, field) in ranks.iter_mut().zip(decl.lends_tracks) {
+        *rank = decl.args.field_rank(field);
+    }
+    ranks
+}
+
+/// The rules of `lends_tracks`: a global control command, at most `LENT_TRACKS_MOST` distinct
+/// arguments, each the number of a track (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.15).
+fn check_lends_tracks(decl: &'static CommandDecl) -> Result<(), &'static str> {
+    if decl.lends_tracks.is_empty() {
+        return Ok(());
+    }
+    if decl.scope != Scope::Global || decl.effect() != Effect::Control {
+        return Err(
+            "only a global control command needs the worlds of tracks (`lends_tracks`): it is \
+             served at node S2, where the service lot lends them",
+        );
+    }
+    if decl.lends_tracks.len() > LENT_TRACKS_MOST {
+        return Err("a call needs the worlds of two tracks at most (`lends_tracks`)");
+    }
+    for (rank, field) in decl.lends_tracks.iter().enumerate() {
+        if decl.lends_tracks[..rank].contains(field) {
+            return Err("`lends_tracks` names an argument twice");
+        }
+        let track = decl
+            .args
+            .field_rank(field)
+            .and_then(|rank| decl.args.fields.get(rank))
+            .is_some_and(|desc| holds_a_track(desc.type_desc()));
+        if !track {
+            return Err(
+                "an argument `lends_tracks` names is not the number of a track (`u32`, or \
+                 `Option<u32>` for the main track when absent) among its arguments",
+            );
+        }
+    }
+    Ok(())
+}
+
 fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
     let invalid = |reason: &str| {
         refused(
@@ -2083,6 +2190,17 @@ fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
             format!("the command {}: {reason}", decl.name),
         )
     };
+    check_lends_tracks(decl).map_err(invalid)?;
+    for desc in [decl.args, decl.result] {
+        if let Err(out) = ValueSlots::of(desc) {
+            return Err(invalid(&format!(
+                "a value whose type the call names (`command.value_json`, `command.args_json`) \
+                 lies inside `{}`, an enumeration or a tuple: the gate reaches it through \
+                 fields, items of lists and optional values only",
+                out.holder
+            )));
+        }
+    }
     check_summary("command", decl.name, decl.summary)?;
     if !decl.details.is_empty() && decl.details == decl.summary {
         return Err(invalid("its details say more than its summary"));
@@ -2315,6 +2433,15 @@ impl Registry {
     /// The declaration of a command of the host; none for a command a provider inscribed.
     pub fn decl(&self, id: CommandId) -> Option<&'static CommandDecl> {
         self.commands.get(id.index()).map(|command| command.decl)
+    }
+
+    /// The places of the result of the command `id`, when it has any: what the serializer of
+    /// the envelope writes as the JSON they hold.
+    pub(crate) fn result_places(&self, id: CommandId) -> Option<&ValueSlots> {
+        self.commands
+            .get(id.index())
+            .map(|command| &command.result_places)
+            .filter(|places| !places.is_empty())
     }
 
     /// Resolves a reference of the interface by name, at this generation:

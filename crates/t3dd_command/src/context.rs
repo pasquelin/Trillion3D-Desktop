@@ -9,6 +9,7 @@ use core::any::{Any, TypeId};
 use t3dd_base::{ErrorCode, IdSource, TickIndex, TrackId};
 
 use crate::codes;
+use crate::decl::LENT_TRACKS_MOST;
 use crate::endpoint::CallSource;
 use crate::envelope::{UndoRef, Warnings};
 use crate::error::CommandError;
@@ -29,6 +30,12 @@ pub trait WorldRead: Sync {
     fn with_resource(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool;
     /// The concrete read view, for reads.
     fn as_any(&self) -> &dyn Any;
+    /// The worlds of other tracks this value lends to read: what the service lot lends at
+    /// node S2 to the plan of a move (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.15).
+    /// `None` everywhere else.
+    fn lent_reads(&self) -> Option<&dyn LentReads> {
+        None
+    }
 }
 
 /// A world, written: `&mut World`.
@@ -37,6 +44,49 @@ pub trait WorldAccess: WorldRead + Send {
     fn with_resource_mut(&mut self, id: TypeId, f: &mut dyn FnMut(&mut dyn Any)) -> bool;
     /// The concrete world, for writes.
     fn as_any_mut(&mut self) -> &mut dyn Any;
+    /// The worlds of the tracks this value lends: what the service lot lends at node S2 to a
+    /// command that declares `lends_tracks` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md
+    /// §3.15). `None` everywhere else.
+    fn lent_worlds(&mut self) -> Option<&mut dyn LentWorlds> {
+        None
+    }
+}
+
+/// Why a world is not lent to a call.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LendRefusal {
+    /// The world of that track is not lent here: the call is played off node S2, or the lot
+    /// lends no such world. The command says `command.unavailable`.
+    NotLent,
+    /// The world is one of a pair in motion: no world leaves or enters it. The command says
+    /// so with its own code.
+    PairRunning,
+}
+
+/// The worlds of the tracks the service lot lends at node S2, to write: the world of the main
+/// track and the lots lent besides. A call takes two distinct worlds at once, never two
+/// borrows of one world.
+pub trait LentWorlds {
+    /// Whether the world of `track` is lent now.
+    fn has(&self, track: TrackId) -> bool;
+    /// Asks the world of `track` for a next pass: the call that needs it waits at the head of
+    /// the global queue until then.
+    fn want(&mut self, track: TrackId);
+    /// The world of `track`, to write.
+    fn world(&mut self, track: TrackId) -> Result<&mut dyn WorldAccess, LendRefusal>;
+    /// The worlds of `a` and of `b`, two distinct tracks, to write together.
+    fn two(
+        &mut self,
+        a: TrackId,
+        b: TrackId,
+    ) -> Result<[&mut dyn WorldAccess; LENT_TRACKS_MOST], LendRefusal>;
+}
+
+/// The worlds of the tracks the service lot lends at node S2, to read: what the plan of a move
+/// reads.
+pub trait LentReads {
+    /// The world of `track`, to read.
+    fn read(&self, track: TrackId) -> Result<&dyn WorldRead, LendRefusal>;
 }
 
 /// Calls `f` with the resource `T` of `world`, to read.
@@ -399,6 +449,15 @@ impl<'a> ObserveCtx<'a> {
         self.world
     }
 
+    /// The world of `track` the service lot lends, to read: at node S2 only, for the plan of a
+    /// command that declares `lends_tracks`; `LendRefusal::NotLent` everywhere else.
+    pub fn lent_world(&self, track: TrackId) -> Result<&dyn WorldRead, LendRefusal> {
+        self.world
+            .and_then(WorldRead::lent_reads)
+            .ok_or(LendRefusal::NotLent)?
+            .read(track)
+    }
+
     /// What every context shares.
     pub fn site(&mut self) -> &mut CallSite<'a> {
         &mut self.site
@@ -470,6 +529,21 @@ impl<'a> ControlCtx<'a> {
     /// The world of the track (or, for a global command, what the service lot lends).
     pub fn world(&mut self) -> Result<&mut dyn WorldAccess, CommandError> {
         world_or_refuse(&mut self.world)
+    }
+
+    /// The worlds of the tracks `a` and `b` the service lot lends, to write together: at node
+    /// S2 only, for a command that declares `lends_tracks`; `LendRefusal::NotLent` everywhere
+    /// else.
+    pub fn lent_worlds(
+        &mut self,
+        a: TrackId,
+        b: TrackId,
+    ) -> Result<[&mut dyn WorldAccess; LENT_TRACKS_MOST], LendRefusal> {
+        self.world
+            .as_deref_mut()
+            .and_then(WorldAccess::lent_worlds)
+            .ok_or(LendRefusal::NotLent)?
+            .two(a, b)
     }
 
     /// What every context shares.

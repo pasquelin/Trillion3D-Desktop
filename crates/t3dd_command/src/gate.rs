@@ -26,6 +26,7 @@ use crate::ids::{CallOrigin, InvocationId, SourceId, StepGroup};
 use crate::play::{DateKind, DateTarget, PlayStamp, StampTarget, TimeBaseIndex};
 use crate::registry::{Registry, Standing, TrackInbound};
 use crate::settings::LiveSettings;
+use crate::value::ValueSlots;
 
 /// The template of the refusal of a class of effect the session is not granted: what to call.
 static NOT_GRANTED: t3dd_base::MessageTemplate = t3dd_base::MessageTemplate::checked(
@@ -699,7 +700,7 @@ pub(crate) fn key_out_of_bounds() -> CommandError {
 }
 
 /// The template of a refused argument.
-static INVALID_ARGUMENTS: MessageTemplate = MessageTemplate::checked(
+pub(crate) static INVALID_ARGUMENTS: MessageTemplate = MessageTemplate::checked(
     "{what}",
     &["what"],
     Some("read the schema of the arguments"),
@@ -794,7 +795,7 @@ impl Registry {
             CallArgs::Json(text) => {
                 // In the envelope from here: a call that stops before it runs gives its box
                 // back with the envelope; a refusal moves it to its kept boxes.
-                envelope.args = Some(read_args(decl, text)?);
+                envelope.args = Some(self.read_call_args(id, decl, text)?);
                 None
             }
             CallArgs::Value(value) => Some(checked_args(decl, bounded, value.as_ref())?),
@@ -804,6 +805,9 @@ impl Registry {
             Some(value) => value,
             None => envelope.args.as_deref().ok_or_else(internal)?,
         };
+        if !decl.lends_tracks.is_empty() {
+            self.check_lent_tracks(id, args)?;
+        }
         if let Some(check) = decl.gate_check {
             confirm = check(self, args, source.grants)?;
             // The steps of a batch are available or not on its own track, which no check of a
@@ -1141,10 +1145,13 @@ impl Registry {
         let args = envelope.args.as_deref().ok_or_else(internal)?;
         if !solo_play {
             let log_bytes = self.args_log_bytes();
-            envelope.args_ref = if crate::batch::carries_nested_args(decl) {
-                // A batch or a script: the one call that keeps its pass through a value of JSON.
+            let places = &self.commands[id.index()].places;
+            envelope.args_ref = if !places.is_empty() {
+                // A command with places (a batch, a call by name, a value of a type the call
+                // names): the one call that keeps its pass through a value of JSON, its places
+                // kept as the objects the client wrote.
                 let mut value = serde_json::to_value(ValueToSerde(args)).unwrap_or_default();
-                crate::batch::nested_args_as_objects(decl, &mut value);
+                places.as_objects(&mut value);
                 let canonical = serde_json::to_vec(&value).unwrap_or_default();
                 source.args_log.write(&canonical, log_bytes)
             } else {
@@ -2502,19 +2509,78 @@ fn result_box(
     Ok(make())
 }
 
-/// Reads the arguments of `decl` from JSON, in one pass, bounds checked as they are read.
+/// Reads the arguments of `decl` from JSON, in one pass, bounds checked as they are read; each
+/// place of a value whose type the call names taken as its text, unbounded: the bound
+/// `command.value_max_bytes` is the gate's (`Registry::read_call_args`).
 pub(crate) fn read_args(
     decl: &'static CommandDecl,
     text: &str,
 ) -> Result<Box<dyn Reflect>, CommandError> {
-    match crate::batch::nested_args_as_text(decl, text)? {
+    // Places out of reach are refused when the set is registered.
+    let places = ValueSlots::of(decl.args).unwrap_or_default();
+    read_placed_args(decl, &places, text, None)
+}
+
+/// Reads the arguments of `decl`, whose places are `places`, from JSON: each place turned into
+/// its text first, at most `max_bytes` long when given.
+fn read_placed_args(
+    decl: &'static CommandDecl,
+    places: &ValueSlots,
+    text: &str,
+    max_bytes: Option<u64>,
+) -> Result<Box<dyn Reflect>, CommandError> {
+    match places.as_texts(text, max_bytes)? {
         Some(text) => read_reflected_args(decl, &text),
         None => read_reflected_args(decl, text),
     }
 }
 
+impl Registry {
+    /// Reads the arguments of the command `id` at the gate: a command without a place reads
+    /// them as they are, after a look at its empty list of places; one with places takes each
+    /// as its text, bounded by `command.value_max_bytes` (one atomic read).
+    pub(crate) fn read_call_args(
+        &self,
+        id: CommandId,
+        decl: &'static CommandDecl,
+        text: &str,
+    ) -> Result<Box<dyn Reflect>, CommandError> {
+        let places = &self.commands[id.index()].places;
+        if places.is_empty() {
+            return read_reflected_args(decl, text);
+        }
+        let most = self.live.value_max_bytes.load(Ordering::Relaxed);
+        read_placed_args(decl, places, text, Some(most))
+    }
+
+    /// The tracks a call of the command `id` needs the worlds of, at its acceptance: each open
+    /// (else `not_found`, as an unknown track), and two distinct ones (else
+    /// `invalid_arguments`). Nothing is kept: node S2 reads them again when it serves the call.
+    fn check_lent_tracks(&self, id: CommandId, args: &dyn Reflect) -> Result<(), CommandError> {
+        let tracks = self.commands[id.index()].lent_tracks(args)?;
+        for (rank, track) in tracks.iter().enumerate() {
+            let Some(track) = *track else {
+                break;
+            };
+            if self.track_open(track).is_none() {
+                return Err(unknown_track(track));
+            }
+            if tracks[..rank].contains(&Some(track)) {
+                return Err(invalid(
+                    format!(
+                        "the call needs the worlds of two distinct tracks; both name track {}",
+                        track.to_raw()
+                    ),
+                    None,
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Reads arguments already in the form of their reflection.
-fn read_reflected_args(
+pub(crate) fn read_reflected_args(
     decl: &'static CommandDecl,
     text: &str,
 ) -> Result<Box<dyn Reflect>, CommandError> {
@@ -2559,7 +2625,7 @@ fn refused_text(
     text
 }
 
-fn invalid(text: String, field: Option<t3dd_base::FieldPath>) -> CommandError {
+pub(crate) fn invalid(text: String, field: Option<t3dd_base::FieldPath>) -> CommandError {
     let error = CommandError::built(
         codes::INVALID_ARGUMENTS,
         &INVALID_ARGUMENTS,
