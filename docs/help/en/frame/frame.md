@@ -749,6 +749,26 @@ Both commands exist in every host that runs modules. They act only when that hos
 the frame loop; otherwise they answer `command.unavailable`. A host without modules does not
 have them (`command.unknown_command`).
 
+### Changing the most tracks while running
+
+`frame.tracks.limit` (256 by default, from 1 to 65 535) is the most tracks that may live at
+once. You can change it while the engine runs, with `setting.set` or a project file. The new
+value waits a few lots of service of the main track, then runs:
+
+1. The next lot of service of the main track reads the new value.
+2. When the loop needs room for another count of lots, the lot after reserves it on a worker.
+3. The loop takes the new room and the new limit, and the value is in force at the lot after.
+
+The value is in force only once the loop holds it: `setting.get` shows the value before until
+then. Nothing stops a step or an image meanwhile, and the loop allocates nothing on its own
+thread for it.
+
+A raised limit lets more tracks be born at once, and more births wait for
+`world.track.open`. A lowered limit removes no track: every track that lives plays on, even past
+the new limit, and `world.track.close` can still close it. No track is born until fewer tracks
+live than the limit; until then a birth is refused with `frame.track_limit`. As many births may
+wait as the limit in force: births that already wait stay in the queue.
+
 ## Swapping the game code
 
 When the game code is swapped while the game runs, the steps stop for the time of the swap.
