@@ -2050,6 +2050,7 @@ mod tests {
                     cause: "refused".to_owned(),
                     not_found: false,
                     waiting: false,
+                    keeps_no_lock: false,
                 })),
                 None => self.files.begin(op, wake),
             }

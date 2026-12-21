@@ -391,9 +391,21 @@ holds them when the editor waits: a value the person's file or the window gives 
 line before them. Before it writes its layout and its preferences, the window plays the calls
 that still wait on its main track (a burst of a terminal or an agent), a boundary after the other,
 at most `editor.engine_host.close_boundaries` boundaries (default 64); what still waits past that
-bound is answered by the closing of the track, and the journal of the editor says so. Started again on another project, the editor first says it waits for the end of
-the host before, at most `editor.engine_host.restart_wait_factor` times that bound
-(`--host-restart-factor <n>`, default 4); a host that does not stop leaves the editor without a
+bound is answered by the closing of the track, and the journal of the editor says so. Each file
+of your preferences (the layout, the shortcuts, the recent projects) is written the safe way, as a
+scene is: into a file beside it, renamed over it. A scene is synced to the disk, then its folder,
+as `editor.scene_file.durable` says; a file of your preferences, as `editor.preferences.durable`
+says (default on). A crash never leaves it half written; synced, a cut of the power never leaves
+it empty. On a disk that keeps no lock (a network share without its service of locks), a scene
+is refused, as another editor may write it; your preferences are written anyway, without the
+lock. Two editors of yours may write the same file of your preferences on such a disk at the same
+instant: the file stays whole, and one of the two writings says that it failed. A folder of the
+preferences that is missing is made by that writing; it is synced only when
+`editor.preferences.durable` is on. A folder of the rescue copies that is missing is made by the
+writing of a copy, and always synced, as a copy always is. Started again on another project, the editor
+first says it waits for the end of the host before, at most
+`editor.engine_host.restart_wait_factor` times that bound (`--host-restart-factor <n>`, default
+4); a host that does not stop leaves the editor without a
 host, said as a start refused. A host not ended within its bound is left to the end of the program,
 and the journal of the editor says so. The window of settings reads the events of the settings
 changed at most `editor.engine_host.events_per_read` at once (default 64). A host that

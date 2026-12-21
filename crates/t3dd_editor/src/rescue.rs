@@ -154,16 +154,23 @@ pub(crate) fn text_of(path: &Path, most_bytes: u64) -> Result<String, String> {
 }
 
 /// Writes at `copy` the rescue copy of the scene of text `text`, of the file `file` in the project
-/// `project`, its folder made if need be: whole or not at all, always synced.
-pub(crate) fn write(
+/// `project`, its folder made and synced by the safe writing if need be: whole or not at all,
+/// always synced.
+pub(crate) fn write(copy: &Path, from: (&Path, Option<&Path>), text: &str) -> Result<(), String> {
+    write_by(copy, from, text, write_whole)
+}
+
+/// How a copy is written whole: `crate::scene_file::write_whole`, or a disk of a test.
+type WriteWhole = fn(&Path, &[u8], bool) -> Result<(), String>;
+
+/// [`write`] by `write_whole`. The folder is never made here: made before, the safe writing would
+/// find it and never sync it, and a cut of the power could take it away with the copy.
+fn write_by(
     copy: &Path,
     (project, file): (&Path, Option<&Path>),
     text: &str,
+    write_whole: WriteWhole,
 ) -> Result<(), String> {
-    if let Some(folder) = copy.parent() {
-        std::fs::create_dir_all(folder)
-            .map_err(|error| format!("{}: {error}", folder.display()))?;
-    }
     let head = Head {
         project: project.to_path_buf(),
         file: file.map(Path::to_path_buf),

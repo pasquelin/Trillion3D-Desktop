@@ -434,6 +434,17 @@ qui n'existe que dans l'hôte de test (`destroy_from_mcp_needs_confirmation`, §
 - Le numéro du lot et le jeton du processus se rendent en deux mots (`ResumeOutcome::batch_token`).
 
 - **Écriture sans copie gardée** (un point de reprise : l'état d'un travail en cours, pas un fichier du projet) : un seul fichier, ni fiche dans `pending/` ni empreinte ancienne. Le temporaire est écrit (et synchronisé selon `persist.sync`), renommé, puis le dossier est synchronisé selon `persist.sync`. `PersistOptions` dit si une écriture garde des copies ; `keeps_copies: false` avec plus d'un fichier est refusé. Coupée, elle laisse le point neuf, ou l'ancien et un temporaire orphelin, retiré par l'écriture suivante du même point ou par la récolte (jamais le temporaire d'un autre point). « Jamais zéro copie gardée » vaut pour les fichiers du projet et de l'utilisateur.
+- **Disque sans verrou** (un partage réseau sans service de verrou) :
+  - Le verrou du temporaire est refusé. `StorageError::keeps_no_lock` le dit, d'après la réponse du système (`t3dd_base::keeps_no_lock`).
+  - Le système le dit par « non pris en charge » (dont `ENOTSUP` d'un partage), par `ENOLCK` ou par les erreurs de Windows d'un partage (`t3dd_base::NO_LOCK_ERRORS`).
+  - Une écriture refuse alors, sans rien remplacer. `replace_files` et `put_by_temporary` refusent toujours (`NoLockKept::Refused`).
+  - Seule exception, déclarée par l'appelant : une écriture sans copie gardée d'un fichier qu'aucun autre écrivain ne partage. Exemple : les préférences d'une personne dans l'éditeur (issue #63).
+  - Cette écriture appelle `replace_file_without_copy` avec `NoLockKept::WrittenUnlocked`. Le temporaire s'écrit sans verrou, synchronisé selon `persist.sync`.
+  - Le temporaire est ensuite renommé, puis le dossier est synchronisé selon `persist.sync`.
+  - Un temporaire laissé à côté du fichier par une écriture coupée est pris pour un orphelin et retiré : son verrou est inconnu.
+  - Deux éditeurs d'une même personne peuvent écrire le même fichier au même instant. Chacun peut alors retirer le temporaire de l'autre.
+  - Dans ce cas, celui qui perd dit son échec. Le fichier reste entier.
+  - Essais `a_write_declared_for_a_disk_without_locks_puts_its_file_in_place` et `a_share_without_locks_is_told_on_every_unix`.
 - Une écriture relit `pending/` au plus une fois, quand elle trouve une fiche qu'aucune lecture n'a nommée. Le verrou de chaque fichier est rendu juste après son renommage. Le journal de rejeu garde la prise du verrou : un rejeu ne recrée jamais le temporaire.
 - Une fiche de `pending/` dont un temporaire est encore verrouillé (écriture d'un autre processus en cours) n'est pas reprise : l'écriture répond `busy`, à réessayer.
 

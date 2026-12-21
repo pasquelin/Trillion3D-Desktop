@@ -217,6 +217,25 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
   (`FieldPath::push` rend une erreur, la réflexion `ReflectError::PathTooLong`), et un message
   d'erreur le montre tronqué.
 
+  **Le fichier verrou tenu ouvert** (précision du lot `issues-fichiers-editeur`, issue #14 : la
+  vérification était écrite deux fois, dans `t3dd_editor` et dans `t3dd_project`). Elle vit
+  **ici**, une seule fois, dans le module `lock_file`. `share_lock_file` règle l'ouverture d'un
+  verrou : sous Windows, il partage la lecture et l'écriture, jamais la suppression
+  (`LOCK_FILE_SHARING`) ; ailleurs, il ne change rien. `still_names` dit si un chemin nomme encore
+  le fichier tenu. Sous Unix, il compare le périphérique et le numéro du fichier, jamais ses dates.
+  Ailleurs, il répond oui : sous Windows, un verrou ouvert ainsi ne peut pas être supprimé. Un
+  chemin qui ne nomme rien répond non ; une autre erreur du système revient à l'appelant. La
+  création d'un projet et le verrou du dossier d'images de l'éditeur l'emploient.
+
+  **Le disque sans verrou** (précision du lot `issues-fichiers-editeur`, issue #63). Le module
+  `lock_file` dit aussi, une seule fois pour toute crate qui verrouille un fichier, si un verrou
+  refusé vient d'un disque qui n'en garde aucun. `keeps_no_lock` répond oui quand la bibliothèque
+  standard nomme l'échec « non pris en charge ». Il répond oui aussi pour une des erreurs du
+  système de `NO_LOCK_ERRORS` : `ENOLCK` sous Unix, les erreurs d'un partage sous Windows. Toute
+  autre erreur répond non. Ce que fait une écriture sur ce disque : règle « Disque sans verrou »
+  de la spec des commandes
+  (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md`).
+
 ### 3.4 `t3dd_collections` : tables, noms, files, anneaux, petits conteneurs
 
 - **`FastMap<K, V>`, `FastSet<K>`** : hashbrown 0.17, hachage **`rustc-hash`**

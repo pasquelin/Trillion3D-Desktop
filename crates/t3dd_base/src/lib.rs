@@ -2,8 +2,12 @@
 //! crate counts in, the one reading of a numeric build setting, the one reading of the
 //! text of a caught panic, the one writing of a set of flags (`define_flags!`) and of the
 //! table of a closed choice (`define_choice_table!`), the placement of the frame workers
-//! (`Placement`), a choice the reflection and the settings name, and the one taking of a lock of
-//! the standard library through poison (`sync`).
+//! (`Placement`), a choice the reflection and the settings name, the one taking of a lock of
+//! the standard library through poison (`sync`), the one answer of whether a path still names
+//! a lock file held open (`still_names`), and the one answer of whether a lock refused says that
+//! the disk keeps none (`keeps_no_lock`, by the system's errors of `NO_LOCK_ERRORS`; what a write
+//! does there: the rule "Disque sans verrou" of
+//! `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md`).
 //!
 //! Work package P1. Design: `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/004-core-t3dd-base-handles-identifiants-t.md` (§3.3, §3.12, §3.13, §3.16, §4;
 //! `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` and `007-commandes-et-pilotage/010-commandes-api-publique.md`, §15).
@@ -34,6 +38,8 @@ mod id;
 mod integer;
 mod json_file;
 mod label;
+// A lock file held open: how it is opened, and whether its path still names it, written once.
+mod lock_file;
 mod message;
 pub mod mix;
 mod module;
@@ -88,6 +94,9 @@ pub use label::{
     MODULE_NAME_RULE, NAME_KEY_MAX_BYTES, NAME_MAX_BYTES, NameKey, PhotometricUnit, TransferCurve,
     is_dotted_name, is_name_segment, name_distance, same_text,
 };
+#[cfg(windows)]
+pub use lock_file::LOCK_FILE_SHARING;
+pub use lock_file::{NO_LOCK_ERRORS, keeps_no_lock, share_lock_file, still_names};
 pub use message::{
     BuiltDetail, BuiltMessage, CODE_SEPARATOR, EngineError, ErrorMessage, MessageTemplate,
     write_code_head,

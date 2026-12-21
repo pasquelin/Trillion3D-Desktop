@@ -19,6 +19,54 @@ fn copied(rescue: &Path, name: &str, project: &Path, file: Option<&Path>) -> Pat
     copy
 }
 
+std::thread_local! {
+    /// What [`noting`] was asked on this thread: whether the folder of the copy was there, whether
+    /// the writing was synced, and whether the folder made was synced in the one that holds it.
+    #[cfg(all(debug_assertions, not(windows)))]
+    static NOTED: std::cell::Cell<Vec<(bool, bool, bool)>> = const {
+        std::cell::Cell::new(Vec::new())
+    };
+}
+
+/// The safe writing of the scenes, what it is asked and the folders it syncs written down
+/// ([`NOTED`]).
+#[cfg(all(debug_assertions, not(windows)))]
+fn noting(path: &Path, bytes: &[u8], durable: bool) -> Result<(), String> {
+    let folder = path.parent();
+    let there = folder.is_some_and(Path::is_dir);
+    let before = t3dd_command::test_support::folders_synced_count();
+    let written = write_whole(path, bytes, durable);
+    let holder = folder.and_then(Path::parent);
+    let made_synced = t3dd_command::test_support::folders_synced_since(before)
+        .iter()
+        .any(|one| Some(one.as_path()) == holder);
+    NOTED.with(|noted| {
+        let mut list = noted.take();
+        list.push((there, durable, made_synced));
+        noted.set(list);
+    });
+    written
+}
+
+/// A copy in a folder of copies not made yet is given whole, synced, to the safe writing, which
+/// makes the folder and syncs it in the one that holds it. The fault: the folder made before it,
+/// or made without its sync, a cut of the power could take it away with the copy (issue #66).
+#[cfg(all(debug_assertions, not(windows)))]
+#[test]
+fn a_new_folder_of_the_copies_is_made_by_the_safe_writing() {
+    let folder = HostTestFolder::new(None);
+    let (rescue, project) = folders(&folder);
+    let copy = rescue.join(format!("new{EXTENSION}"));
+    assert_eq!(write_by(&copy, (&project, None), TEXT, noting), Ok(()));
+    assert_eq!(text_of(&copy, u64::MAX).as_deref(), Ok(TEXT));
+    let noted = NOTED.with(|noted| noted.take());
+    assert_eq!(
+        noted,
+        [(false, true, true)],
+        "(folder there, synced, folder made synced)"
+    );
+}
+
 /// A copy is found again with its scene's file and its text; a scene never saved too. The fault:
 /// the copy of a scene without a file was lost.
 #[test]

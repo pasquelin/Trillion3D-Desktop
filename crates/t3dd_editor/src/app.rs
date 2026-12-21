@@ -2537,7 +2537,9 @@ impl Running {
         }
         if due.is_some() {
             if let Some(file) = self.recent_file.as_mut() {
-                file.follow(self.session.recent_projects_shown(), &mut self.kept_files);
+                let durable = self.session.settings.followed().preferences.now().durable;
+                let projects = self.session.recent_projects_shown();
+                file.follow(projects, &mut self.kept_files, durable);
             }
             self.follow_project();
             self.follow_documents();
@@ -11783,19 +11785,28 @@ impl App {
         let images = running.children.take().map(crate::child::Children::end);
         // The layout and the shortcuts kept for the next session, where the person's preferences
         // lie.
+        let durable = running
+            .session
+            .settings
+            .followed()
+            .preferences
+            .now()
+            .durable;
         if let Some(path) = self.preferences_file(crate::layout::FILE_NAME) {
             let editor = &running.session.editor;
             let open = editor.panels_kept();
             let words = crate::layout::written(&editor.kept().layout, &open, editor.kept().readout);
-            running.kept_files.keep(&path, words, "the layout");
+            running.kept_files.keep(&path, words, "the layout", durable);
         }
         if let Some(path) = self.preferences_file(command::SHORTCUTS_FILE) {
             let words = running.session.shortcuts.written();
-            running.kept_files.keep(&path, words, "the shortcuts");
+            running
+                .kept_files
+                .keep(&path, words, "the shortcuts", durable);
         }
         if let Some(file) = running.recent_file.as_mut() {
             let projects = running.session.recent_projects_shown();
-            file.follow(projects, &mut running.kept_files);
+            file.follow(projects, &mut running.kept_files, durable);
         }
         // The host of the engine stopped in its order: what the files of the person wait for is
         // written before it returns (`engine.stop.user_files_budget_ms`). The main track the
@@ -14512,7 +14523,7 @@ mod tests {
             widgets::Mods::NONE.with_command(true),
         );
         assert!(given.set(Action::Undo, 0, command::Held::Given(Some(undo_u))));
-        assert!(crate::kept_files::write_whole(&path, &given.written()).is_ok());
+        assert!(crate::kept_files::write_whole(&path, &given.written(), true).is_ok());
         let mut log = Log::new(command::LOG_ROOM);
         let mut shortcuts = command::Shortcuts::new();
         let french = Language::French;
@@ -14561,7 +14572,7 @@ mod tests {
         // Put aside, whole: the close writes the file again, never over what the person kept.
         let aside = put_aside(&path);
         assert!(!path.exists(), "moved");
-        assert!(crate::kept_files::write_whole(&path, &shortcuts.written()).is_ok());
+        assert!(crate::kept_files::write_whole(&path, &shortcuts.written(), true).is_ok());
         let read_aside = std::fs::read_to_string(&aside);
         assert_eq!(read_aside.ok().as_deref(), Some(later), "kept aside");
         // No file: the defaults, said nowhere.

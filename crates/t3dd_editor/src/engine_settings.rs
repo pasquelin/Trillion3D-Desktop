@@ -49,8 +49,8 @@ use crate::engine_host::{Copier, EngineHostLink};
 use crate::settings::{
     CalibratorSettings, CameraSettings, ChartCompactValues, ChartLightValues, ChartValues,
     ClickSettings, Density, EditorSettings, EngineHostSettings, FontSettings, FullScreenSettings,
-    HistorySettings, LookSettings, MeasureSettings, NavigationSettings, PresentSettings,
-    ProjectSettings, ReadoutSettings, SceneFileSettings, SettingsWindowSettings,
+    HistorySettings, LookSettings, MeasureSettings, NavigationSettings, PreferencesSettings,
+    PresentSettings, ProjectSettings, ReadoutSettings, SceneFileSettings, SettingsWindowSettings,
     SystemButtonsSettings, TooltipSettings, ViewSettings, WheelSettings, WindowSettings,
     WindowSizeSettings, WindowTarget,
 };
@@ -621,7 +621,7 @@ macro_rules! followed {
 }
 
 /// Fixed (structure): the count of the sets the editor follows, the editor's own and the controls'.
-const FOLLOWED_SETS: usize = 28;
+const FOLLOWED_SETS: usize = 29;
 
 /// Fixed (structure): every set the editor follows, the editor's own and the controls', in the order
 /// of [`FollowedSets`]: what it passes to the host and what the host follows for it.
@@ -656,6 +656,7 @@ pub(crate) static FOLLOWED: [(&SettingSetDecl, &TypeDesc, Copier); FOLLOWED_SETS
         followed!(own::EngineHostSettings),
         followed!(own::CalibratorSettings),
         followed!(own::SceneFileSettings),
+        followed!(own::PreferencesSettings),
     ]
 };
 
@@ -3494,6 +3495,7 @@ pub(crate) struct FollowedSets {
     pub(crate) engine_host: Followed<EngineHostSettings>,
     pub(crate) calibrator: Followed<CalibratorSettings>,
     pub(crate) scene_file: Followed<SceneFileSettings>,
+    pub(crate) preferences: Followed<PreferencesSettings>,
 }
 
 impl FollowedSets {
@@ -3535,6 +3537,7 @@ impl FollowedSets {
             &mut self.engine_host,
             &mut self.calibrator,
             &mut self.scene_file,
+            &mut self.preferences,
         ]
     }
 
