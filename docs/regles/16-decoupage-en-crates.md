@@ -90,8 +90,8 @@ Ils répondent à D14 (temps de compilation) et à la spec `P1-coeur-du-moteur/0
 | `t3dd_shader` | P2 | `001-shaders-et-pipelines-sommaire-et-validation.md` | The module shader: recipes, inventory, load gate, fallback chain and table of variants; pipelines prepared at load, never waited for. |
 | `t3dd_render_graph` | P2 | `001-render-graph-sommaire-et-validation.md` | Render graph: passes declared once, compiled off the image, recorded only when they change; aliasing, tile fusion, cuts and async by measured policy. |
 | `t3dd_present` | P2 | `011-presentation-sommaire-et-validation.md` | Presentation, frame pacing, FPS limiter and latency markers. |
-| `t3dd_screen_pass` | P3 | `011-presentation-sommaire-et-validation.md` | The module screen_pass: the final pass that draws the linear image of the engine into the output of a window, in the colours of its screen. |
 | `t3dd_gpu_kernels` | P3 | `001-gpu-sommaire-et-validation.md` | Shared compute kernels: prefix sum, stable radix sort, indirect argument compaction. |
+| `t3dd_screen_pass` | P3 | `011-presentation-sommaire-et-validation.md` | The module screen_pass: the final pass that draws the linear image of the engine into the output of a window, in the colours of its screen. |
 | `t3dd_io` | P4 | `007-chargement-sommaire-et-validation.md` | Native asynchronous I/O backends. |
 
 ### Couche 3 — Contenu et rendu

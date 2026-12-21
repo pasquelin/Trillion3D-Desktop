@@ -13,8 +13,10 @@ use crate::reference::seal::unrun::package_of;
 
 /// Fixed (test): the bytes of the artifact, which the reference hashes and never runs.
 const ARTIFACT: &[u8] = b"an artifact that runs nothing";
-/// Fixed (test): its functions, of vertices and of fragments.
-const ENTRIES: [&str; 2] = ["unrun_vertex", "unrun_fragment"];
+/// Fixed (test): its function of vertices.
+const VERTEX_ENTRY: &str = "unrun_vertex";
+/// Fixed (test): its function of fragments.
+const FRAGMENT_ENTRY: &str = "unrun_fragment";
 
 /// A pipeline of `device`, a device of the reference, that draws into one target of `color` with a
 /// block of pushed data of `push_bytes`; made at once, named `name`, counted in `account`. Its
@@ -36,7 +38,7 @@ pub fn unrun_pipeline(
         package: &package,
         index: 0,
     };
-    let [vertex, fragment] = ENTRIES
+    let [vertex, fragment] = [VERTEX_ENTRY, FRAGMENT_ENTRY]
         .map(|entry| intern(entry).unwrap_or_else(|error| panic!("the name {entry}: {error:?}")));
     device.create_pipeline_now(&render_desc(
         (artifact, vertex, fragment),
