@@ -2272,3 +2272,64 @@ fn a_job_whose_pending_is_let_go_is_closed() -> Outcome {
     );
     Ok(())
 }
+
+/// A runner that runs each `gi.check` to its end as it is given, then hands its answer to the
+/// replay that called it: the end of a job that comes while the turn of that replay runs, as a
+/// worker that ends at once does. Every other job is held for the test.
+#[derive(Default)]
+struct EndingJobs {
+    inner: Arc<crate::test_support::HeldJobs>,
+    registry: std::sync::OnceLock<std::sync::Weak<Registry>>,
+}
+
+impl BackgroundRunner for EndingJobs {
+    fn spawn(&self, job: JobTask) -> Result<(), Box<crate::jobs::SpawnRefused>> {
+        let Some(registry) = self
+            .registry
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+            .filter(|_| job.command() == "gi.check")
+        else {
+            return self.inner.spawn(job);
+        };
+        let mut task = job;
+        while let crate::jobs::JobPoll::Continue(next) = registry.step_job(task) {
+            task = next;
+        }
+        // The answers to the calls of a replay go to its inbox; the others are not read here.
+        while registry.take_outbound().is_some() {}
+        Ok(())
+    }
+}
+
+/// The end of a job comes inside the turn of `script.run`, at the same steps: the pause on its
+/// line of end ends there, and the line after it is given in that turn, held first. Fault posed:
+/// the turn leaves its loop as its steps did not change → the line waits for a turn more, and
+/// the step that follows plays without it.
+#[test]
+fn an_end_inside_the_turn_gives_the_line_after_it_in_that_turn() -> Outcome {
+    let registry = Arc::new(Session::registry_of(&settings(), &[&GI_JOBS])?);
+    let runner = Arc::new(EndingJobs::default());
+    registry.set_runner(Box::new(Arc::clone(&runner)));
+    runner
+        .registry
+        .set(Arc::downgrade(&registry))
+        .map_err(|_| "the registry of the runner")?;
+    let mut main = Track::open(&registry, TrackId::MAIN)?;
+    let script = script_text(&[
+        "{\"call\":\"gi.check\",\"args\":{\"value\":5},\"track\":0,\"tick\":0}",
+        "{\"job_end\":{\"of\":2,\"at\":0}}",
+        "{\"call\":\"demo.set\",\"args\":{\"value\":1},\"track\":0,\"tick\":0}",
+    ]);
+    let args = serde_json::json!({ "script": script }).to_string();
+    let pending = called_at_once(&registry, &mut interface(), "script.run", &args)?;
+    assert_eq!(pending.status, Status::Pending, "{pending:?}");
+    // One turn of the replay: its job ends in it, and the line after its end is given.
+    runner.inner.run_once(&registry);
+    main.step(&registry);
+    assert_eq!(
+        main.world.value, 1,
+        "the line after the end, given in the turn"
+    );
+    Ok(())
+}

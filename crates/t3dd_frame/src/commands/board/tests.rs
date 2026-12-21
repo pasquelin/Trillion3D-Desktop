@@ -624,6 +624,7 @@ fn records_read_back_as_written() {
             slot_blocked: 110,
             pending_blocked: 111,
             service_graphs_refused: 112,
+            replay_waits: 199,
         },
         main_track: Some(113),
         phase_master: Some(114),
@@ -704,7 +705,8 @@ fn records_read_back_as_written() {
     // its lots that failed, one for the step the steps of its last control ended at and one for
     // its lots of service that failed in a row; a stage, one more since, its name, then one for its images that
     // failed and three for its cadence; the conductor, four for the name of the phase master
-    // asked, then one for the names of stages not kept.
+    // asked, then one for the names of stages not kept, then one for the waits of a track for
+    // the line of a replay (spec 379).
     assert_eq!(
         [
             TrackRecord::WORDS,
@@ -712,7 +714,7 @@ fn records_read_back_as_written() {
             ViewRecord::WORDS,
             ConductorRecord::WORDS
         ],
-        [60, 22, 4, 50]
+        [60, 22, 4, 51]
     );
 }
 

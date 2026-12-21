@@ -19,7 +19,7 @@ use crate::error::{CommandError, built};
 use crate::ids::{InvocationId, JobId, SourceId};
 use crate::persist::{self, StoragePath};
 use crate::record::{REPLAYED_SOURCE, Script, ScriptLine, ScriptRun};
-use crate::registry::Registry;
+use crate::registry::{NO_REPLAY_HOLD, Registry};
 use crate::settings::LiveSettings;
 
 /// The replays of `script.run` running, and the answers of their calls not yet read; the
@@ -60,6 +60,9 @@ struct ScriptInbox {
     /// The line that waits for a person, as the replay last wrote it: the token of its request
     /// and the line, from 1. Read by `confirmation.list` and `job.status`.
     waits_for_person: Option<(u64, usize)>,
+    /// The step the replay holds the main track at (`Registry::hold_for_replay`):
+    /// `NO_REPLAY_HOLD` when it holds none.
+    holds_main: u64,
 }
 
 impl ScriptInboxes {
@@ -70,6 +73,7 @@ impl ScriptInboxes {
                 job,
                 answers: Vec::new(),
                 waits_for_person: None,
+                holds_main: NO_REPLAY_HOLD,
             });
             self.active.fetch_add(1, Ordering::AcqRel);
         }
@@ -108,6 +112,16 @@ impl ScriptInboxes {
     /// Writes the line the replay `run` waits a person for, when it changed.
     fn publish_wait(&self, run: u32, wait: Option<(u64, usize)>) {
         self.of_run(run, |inbox| inbox.waits_for_person = wait);
+    }
+
+    /// The smallest step the open inboxes hold the main track at, `NO_REPLAY_HOLD` when none
+    /// does, `inboxes` held under its lock.
+    fn smallest_hold(inboxes: &[ScriptInbox]) -> u64 {
+        inboxes
+            .iter()
+            .map(|inbox| inbox.holds_main)
+            .min()
+            .unwrap_or(NO_REPLAY_HOLD)
     }
 
     /// The inboxes open.
@@ -217,6 +231,48 @@ impl Registry {
         None
     }
 
+    /// The replay `run` holds the main track at the step `hold`, or no more (`None`)
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/
+    /// 005-commandes-la-porte-unique-et-l-enveloppe.md, « La piste principale attend la ligne de
+    /// son pas »): the track holds at the smallest step of the replays that hold it, published
+    /// under the lock of the inboxes, so that two replays never publish out of order. A hold
+    /// that rose or went wakes the loop, which plans the steps it let go. Called by the job of the
+    /// replay, off a frame, after it gave its lines due: a lot that reads the hold reads their
+    /// calls in its queue. Nothing for a replay whose inbox is closed.
+    pub(crate) fn hold_for_replay(&self, run: u32, hold: Option<TickIndex>) {
+        let Ok(mut inboxes) = self.scripts.inboxes.lock() else {
+            return;
+        };
+        let Some(inbox) = inboxes.iter_mut().find(|inbox| inbox.run == run) else {
+            return;
+        };
+        inbox.holds_main = hold.map_or(NO_REPLAY_HOLD, |hold| hold.0);
+        let rose = self.publish_hold(&inboxes);
+        drop(inboxes);
+        if rose {
+            self.wake_service_now();
+        }
+    }
+
+    /// Publishes the smallest hold of `inboxes`, held under their lock, on the main track:
+    /// whether it rose, or went. Nothing for a main track whose place was never opened.
+    fn publish_hold(&self, inboxes: &[ScriptInbox]) -> bool {
+        self.swap_replay_hold(TrackId::MAIN, ScriptInboxes::smallest_hold(inboxes))
+    }
+
+    /// The hold of a replay that ended goes: the main track holds at the smallest hold of the
+    /// replays left, and the loop is woken when it rose.
+    fn release_hold(&self) {
+        if self
+            .scripts
+            .inboxes
+            .lock()
+            .is_ok_and(|inboxes| self.publish_hold(&inboxes))
+        {
+            self.wake_service_now();
+        }
+    }
+
     /// Wakes the replay of `script.run` whose source is `source`: a person approved one of
     /// its calls, which it takes again at its next step. Nothing for a live source, or when no
     /// replay runs.
@@ -284,6 +340,7 @@ impl Registry {
         for job in started {
             let _stopped = self.cancel_job(job);
         }
+        self.release_hold();
         run.end(self);
     }
 
@@ -491,6 +548,10 @@ pub struct ScriptReport {
     /// The ends of jobs that came at an earlier step than their line of end: not held back,
     /// counted; the lines after such an end may have run before their recorded order.
     pub ends_early: u32,
+    /// The call lines given once their step had begun on the track that paces them: they
+    /// applied late (a game action as `command.play.late_policy` says). The main track waits for
+    /// its lines `script.hold_max_ms` at most; another track does not wait.
+    pub lines_late: u32,
 }
 
 /// What the job of `script.run` keeps between its steps.
@@ -976,7 +1037,9 @@ pub(crate) fn script_run(
             .unwrap_or_else(|| registry.live.script_stop_on_error.load(Ordering::Relaxed));
         let kept =
             usize::try_from(LiveSettings::get(&registry.live.list_limit_max)).unwrap_or(usize::MAX);
-        let mut run = ScriptRun::new(script, number, grants, stop_on_error).keep_results(kept);
+        let mut run = ScriptRun::new(script, number, grants, stop_on_error)
+            .keep_results(kept)
+            .holding_main();
         if args.timing == ScriptTiming::Asap {
             run = run.asap();
         }
@@ -1001,6 +1064,12 @@ pub(crate) fn script_run(
     let steps = |run: &ScriptRun| (run.step_now(registry), run.step_now_of_next_line(registry));
     let mut given_at = steps(&state.run);
     loop {
+        // The first turn at its recorded steps, or a pause that ended by the answers collected,
+        // holds the main track at once, before `submit_due` reads its start: no lot plans a step
+        // from then on until the replay holds it further.
+        if state.run.starts_now() {
+            registry.hold_for_replay(state.number, Some(TickIndex(0)));
+        }
         while state.run.submit_due(registry, given_at.0).is_some() {
             state.unchecked += 1;
         }
@@ -1008,11 +1077,16 @@ pub(crate) fn script_run(
             state.run.collect(registry, &envelope);
         }
         let now = steps(&state.run);
-        if now == given_at {
+        // A pause that ended by the answers collected gives its lines again, held first, even at
+        // the same steps: its start moves at its `submit_due`.
+        if now == given_at && !state.run.starts_now() {
             break;
         }
         given_at = now;
     }
+    // The main track held at the step of its next line, once the lines due are in their queues:
+    // a lot that reads the hold reads their calls too.
+    registry.hold_for_replay(state.number, state.run.main_hold(registry));
     // The pause said where `confirmation.list` and `job.status` read it, when it changed.
     let wait = state.run.waits_for_person();
     if wait != state.published {
@@ -1070,6 +1144,7 @@ pub(crate) fn script_run(
         differs: state.run.differs(),
         unchecked_checkpoints: state.unchecked,
         ends_early: state.run.ends_early(),
+        lines_late: state.run.lines_late(),
     };
     *out = report;
     Ok(JobStep::Done)

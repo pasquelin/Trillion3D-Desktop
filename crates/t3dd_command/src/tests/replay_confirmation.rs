@@ -223,3 +223,44 @@ fn an_approved_line_that_waits_for_an_event_ends_its_replay() -> Outcome {
     run.end(&registry);
     Ok(())
 }
+
+/// Fixed (test): the steps a lot of the main track planned while the replay waited for a person.
+const LOT_OUT: u32 = 8;
+
+/// Nothing is held while the replay waits for a person, and a lot of the main track plans steps
+/// meanwhile. Once the person approves, the line after the pause keeps its recorded spacing from
+/// the first step no lot planned, never from a step that lot may open before the line comes
+/// (005-commandes-la-porte-unique-et-l-enveloppe.md, « La piste principale attend la ligne de son
+/// pas »). Fault posed: the pause counted up to the step the track plays next → the line held at a
+/// step the lot out opens without reading the hold.
+#[test]
+fn the_end_of_a_pause_starts_past_the_steps_a_lot_out_planned() -> Outcome {
+    let (registry, mut person) = person_and_registry()?;
+    let main = Track::open(&registry, TrackId::MAIN)?;
+    let gap = 2;
+    let read_line =
+        format!(r#"{{"call":"demo.read","args":{{"seed":"1","small":2}},"track":0,"tick":{gap}}}"#);
+    let mut run = paused_replay(REPLAY_RUN, &[WRITE_LINE, &read_line])?.holding_main();
+    let _ = run.submit_due(&registry, TickIndex(main.tick));
+    let (token, _) = run.waits_for_person().ok_or("the replay waits")?;
+    assert_eq!(
+        run.main_hold(&registry),
+        None,
+        "nothing held during the pause"
+    );
+    // A lot leaves while the replay waits: it reads no hold.
+    let first = TickIndex(main.tick);
+    assert_eq!(registry.plan_steps(TrackId::MAIN, first, LOT_OUT), None);
+    approve(&registry, &mut person, token)?;
+    run.take_approved(&registry);
+    assert!(
+        run.starts_now(),
+        "the turn of the answer holds the track first"
+    );
+    let _ = run.submit_due(&registry, TickIndex(main.tick));
+    assert_eq!(
+        run.main_hold(&registry),
+        Some(TickIndex(first.0 + u64::from(LOT_OUT) + gap))
+    );
+    Ok(())
+}

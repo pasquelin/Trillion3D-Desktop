@@ -668,6 +668,9 @@ in_words! {
         pub pending_blocked: u64,
         /// The graphs of service the scheduler refused to install.
         pub service_graphs_refused: u64,
+        /// The times a track reached the step a replay of `script.run` holds it at, and waited
+        /// there for the line of that step (`script.hold_max_ms` at most).
+        pub replay_waits: u64,
     }
 }
 

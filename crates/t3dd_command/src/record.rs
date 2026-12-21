@@ -1516,6 +1516,12 @@ pub struct ScriptRun {
     ended: Vec<(usize, Option<u64>)>,
     /// The ends of jobs that came earlier than their line of end: not held back, counted.
     ends_early: u32,
+    /// The call lines given once their step had begun on the track that paces them: they
+    /// applied late, counted.
+    lines_late: u32,
+    /// The rank in `script.lines` the look for the next dated line the main track paces starts
+    /// from (`main_hold`): never before `next`, so that each line is looked at once in a replay.
+    hold_from: usize,
     results: Vec<LineResult>,
     /// The results kept at most: those past it are counted, not kept.
     results_kept: usize,
@@ -1526,6 +1532,9 @@ pub struct ScriptRun {
     stopped: Option<CommandError>,
     stop_on_error: bool,
     asap: bool,
+    /// Whether its host holds the main track for it (`main_hold`): its first line then counts
+    /// from the first step no lot planned (`Registry::planned_next`).
+    holds_main: bool,
 }
 
 impl ScriptRun {
@@ -1554,6 +1563,8 @@ impl ScriptRun {
             now: 0,
             ended: Vec::new(),
             ends_early: 0,
+            lines_late: 0,
+            hold_from: 0,
             results: Vec::new(),
             results_kept: usize::MAX,
             results_dropped: 0,
@@ -1561,12 +1572,22 @@ impl ScriptRun {
             stopped: None,
             stop_on_error,
             asap: false,
+            holds_main: false,
         }
     }
 
     /// Keeps at most `count` results: those past it are counted (`results_dropped`).
     pub fn keep_results(mut self, count: usize) -> Self {
         self.results_kept = count;
+        self
+    }
+
+    /// Its host holds the main track at the step of its next line (`main_hold`), and holds it at
+    /// once before its first turn: the start of the main track is then the first step no lot
+    /// planned, past the steps a lot out may open before the first line comes. A host that does
+    /// not hold the track keeps the start at the step the track plays next.
+    pub fn holding_main(mut self) -> Self {
+        self.holds_main = true;
         self
     }
 
@@ -1586,6 +1607,46 @@ impl ScriptRun {
         // Before the first line, no track has a start: `None`.
         self.next_line_due(registry)
             .map(|(track, due)| (track, TickIndex(due)))
+    }
+
+    /// Whether the next `submit_due` reads the start of the main track afresh: the first turn at
+    /// its recorded steps, or the turn a pause ended at, once no line waits again. The host that holds the main track for
+    /// the replay holds it at once (`Registry::hold_for_replay`), before `submit_due` reads that
+    /// start: nothing held during the pause, a lot out may have planned past the step the track
+    /// plays next.
+    pub fn starts_now(&self) -> bool {
+        (self.start.is_none() || self.pause_ended.is_some())
+            && !self.asap
+            && self.holds_main
+            && !self.paused()
+    }
+
+    /// The step the host that drives the replay holds the main track at: the step of the next
+    /// dated line that track paces, whatever the track of the lines before it, so that no lot of
+    /// the main track opens that step before the line is given
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/
+    /// 005-commandes-la-porte-unique-et-l-enveloppe.md, « La piste principale attend la ligne de
+    /// son pas »). Counted from the start of the main track as the last `submit_due` left it:
+    /// a pause that ended since moves it later, never earlier, so the hold comes early at worst,
+    /// and the turn that wakes for it holds again further. `None` as soon as possible, before the
+    /// first line, while a line waits for a person or for the end of a job (the steps of the
+    /// lines after it are known once the answer comes), or when no dated line of the main track
+    /// is left. Each line is looked at once in a replay; nothing allocated.
+    pub fn main_hold(&mut self, registry: &Registry) -> Option<TickIndex> {
+        if self.asap || self.paused() {
+            return None;
+        }
+        let start = self.start?;
+        self.hold_from = self.hold_from.max(self.next);
+        while self.hold_from < self.script.lines.len() {
+            if let Some((track, at)) = self.line_step(registry, self.hold_from)
+                && track == TrackId::MAIN
+            {
+                return Some(TickIndex(start.saturating_add(at)));
+            }
+            self.hold_from += 1;
+        }
+        None
     }
 
     /// The track whose steps pace the line of rank `rank` and its step, relative to the start of
@@ -1625,6 +1686,19 @@ impl ScriptRun {
     fn next_line_due(&self, registry: &Registry) -> Option<(TrackId, u64)> {
         let (track, at) = self.line_step(registry, self.next)?;
         Some((track, self.start_of(track)?.saturating_add(at)))
+    }
+
+    /// The step the next dated line the main track paces is due at, from the start of that track
+    /// not moved by a pause that ended; `None` before the first line, or when none is left. Read
+    /// once a pause ended alone, from where `main_hold` looks: nothing allocated.
+    fn next_main_due(&self, registry: &Registry) -> Option<u64> {
+        // Past `hold_from`: the lines `main_hold` passed are no dated lines of the main track.
+        let at = (self.hold_from.max(self.next)..self.script.lines.len()).find_map(|rank| {
+            self.line_step(registry, rank)
+                .filter(|(track, _)| *track == TrackId::MAIN)
+                .map(|(_, at)| at)
+        })?;
+        Some(self.start?.saturating_add(at))
     }
 
     /// Whether nothing is given now: stopped, or paused on a person or on the end of a job.
@@ -1692,10 +1766,16 @@ impl ScriptRun {
                 at: pace.at,
             }
         };
-        let due = self
-            .next_line_due(registry)
-            .filter(|(on, _)| *on == track)
-            .map(|(_, due)| due);
+        // For a host that holds the main track, the next line that track paces, whatever the
+        // track of the lines before it: none of its lines left falls before `step`, past the
+        // steps a lot out planned (`past_lots_out`), even when the answer came at once.
+        let due = if track == TrackId::MAIN && self.holds_main {
+            self.next_main_due(registry)
+        } else {
+            self.next_line_due(registry)
+                .filter(|(on, _)| *on == track)
+                .map(|(_, due)| due)
+        };
         Some(start.saturating_add(pause.length(step, due)))
     }
 
@@ -1806,7 +1886,8 @@ impl ScriptRun {
     /// steps up to the step it plays next: never the step held back for a line on a track
     /// paused (`step_now_on`), which no step of the track reaches. The one rule of every track,
     /// the main one included. A track not open counts up to `not_open`; `None` there, before
-    /// the first line, or for a track that paces no line.
+    /// the first line, or for a track that paces no line. For a host that holds the main track,
+    /// the pause of that track counts past the steps a lot out planned (`past_lots_out`).
     fn start_after_pause(
         &self,
         registry: &Registry,
@@ -1814,7 +1895,18 @@ impl ScriptRun {
         not_open: Option<u64>,
     ) -> Option<u64> {
         let step = played_next(registry, track).or(not_open)?;
-        self.start_on(registry, track, step)
+        self.start_on(registry, track, self.past_lots_out(registry, track, step))
+    }
+
+    /// `step`, or, for a host that holds the main track, the first step no lot planned when a lot
+    /// out planned further (`Registry::planned_next`): that lot may open its steps before the
+    /// line comes. Any other track, or a host that holds nothing: `step`.
+    fn past_lots_out(&self, registry: &Registry, track: TrackId, step: u64) -> u64 {
+        if track == TrackId::MAIN && self.holds_main {
+            step.max(registry.planned_next(track))
+        } else {
+            step
+        }
     }
 
     /// Moves the start of each other track by the length of the pause that ended
@@ -1867,10 +1959,12 @@ impl ScriptRun {
         self.renew_paces(registry);
         self.move_paces(registry);
         // The main track not open (or not driven through the registry) counts the pause up to
-        // `tick`; its first line starts at `tick`.
+        // `tick`. Its first line starts at `tick`; for a host that holds the track, past the
+        // steps a lot out planned already (`Registry::planned_next`): that lot may open them
+        // before the line comes, and the host holds the track from the first step no lot planned.
         let start = self
             .start_after_pause(registry, TrackId::MAIN, Some(tick.0))
-            .unwrap_or(tick.0);
+            .unwrap_or_else(|| self.past_lots_out(registry, TrackId::MAIN, tick.0));
         self.start = Some(start);
         self.pause_ended = None;
         let elapsed = tick.0.saturating_sub(start);
@@ -1942,6 +2036,14 @@ impl ScriptRun {
                     };
                     if early {
                         return None;
+                    }
+                    // Its step begun already on the track that paces it: given late, counted.
+                    if call
+                        .tick
+                        .zip(elapsed_on)
+                        .is_some_and(|(at, elapsed)| at < elapsed)
+                    {
+                        self.lines_late = self.lines_late.saturating_add(1);
                     }
                     self.next += 1;
                     let track = TrackId::from_raw(call.track);
@@ -2304,6 +2406,13 @@ impl ScriptRun {
     /// The calls whose result differs from the one expected, kept or not.
     pub fn differs(&self) -> u32 {
         self.differs
+    }
+
+    /// The call lines given once their step had begun on the track that paces them: they
+    /// applied late. At least that many: a step a lot planned and did not open yet counts as
+    /// not begun.
+    pub fn lines_late(&self) -> u32 {
+        self.lines_late
     }
 
     /// The ends of jobs that came at an earlier step than their line of end: not held back,

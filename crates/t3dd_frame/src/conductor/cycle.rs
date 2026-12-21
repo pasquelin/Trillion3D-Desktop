@@ -200,6 +200,9 @@ struct TrackEntry {
     /// woken meanwhile, whatever woke it. Written for every track as the turn switches to its
     /// image, read by that image as it leaves.
     asleep_at_image: bool,
+    /// The step a replay held it at when it last reached it, and until when it waits there
+    /// (`Registry::plan_steps`); none before.
+    replay_wait: Option<ReplayWait>,
     /// Whether its graph of service is the main one: only then may it be the main track.
     main_service: bool,
     /// The flag of presence of the nodes of the trim of the stores of its graph of service
@@ -1428,6 +1431,22 @@ enum ImagePass {
     Master,
     /// Every stage still at home, after the lots.
     All,
+}
+
+/// A track that reached the step a replay of `script.run` holds it at
+/// (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/005-scene-immobile-et-latence.md, §3.11,
+/// point 379): it plans no step until the replay gives the line of that step, `script.hold_max_ms`
+/// at most.
+#[derive(Clone, Copy, Debug)]
+struct ReplayWait {
+    /// The step it is held at.
+    at: TickIndex,
+    /// When it stops waiting there: its lots then plan their steps whole while the hold stays at
+    /// that step.
+    until: Nanos,
+    /// Whether its last lot of steps was held back at that step: the deadline of the conductor
+    /// is then `until`, not the step due.
+    held: bool,
 }
 
 /// When a lot or an image refused by the scheduler is tried again.
@@ -3070,6 +3089,7 @@ impl FrameConductor {
             sleeps_held: 0,
             images_wanted: ImagesWanted::None,
             asleep_at_image: false,
+            replay_wait: None,
             main_service,
             trim_nodes,
             trimming: false,
@@ -5551,6 +5571,11 @@ impl FrameConductor {
         }
         let played = steps_played(&plan, &back.report, back.outcome);
         sim.clock.complete_lot(&plan, played);
+        // Steps planned and not played are planned no more: the first turn of a replay starts
+        // from the step the track plays next (`Registry::planned_next`).
+        if played < plan.ticks {
+            lot.boundary.planned_up_to(track, sim.clock.next_tick());
+        }
         if let Some(moved) = entry.master_moved.take() {
             // A stage added while the lot was out: its steps per image now, as a track at home
             // took them; its clock is already marked to be read again, for its ring.
@@ -7804,6 +7829,68 @@ impl FrameConductor {
         };
         plan.ticks = plan.ticks.min(cap);
         let (mut lot_rejoin, mut lot_waits) = (None, false);
+        // A replay holds the track at the step of its next line (`Registry::plan_steps`): the lot
+        // plans the steps before it alone, and none once the track reached it, until the replay
+        // gives that line or `script.hold_max_ms` passed. One store and one load per lot.
+        let cut = if plan.ticks > 0 {
+            track_lot(&mut entry.carrier).and_then(|lot| {
+                lot.boundary
+                    .replay_cut(track, first, plan.ticks)
+                    .map(|hold| (hold, lot.boundary.replay_hold_max_ns()))
+            })
+        } else {
+            None
+        };
+        let mut held = false;
+        // A lot planned past no hold, or cut at another step, ends the wait noted: the next hold
+        // the track reaches, even at the same step for another replay, waits its own
+        // `script.hold_max_ms`.
+        if plan.ticks > 0
+            && entry
+                .replay_wait
+                .is_some_and(|wait| cut.is_none_or(|(hold, _)| hold != wait.at))
+        {
+            entry.replay_wait = None;
+        }
+        if let Some((hold, max_ns)) = cut {
+            let until = match entry.replay_wait {
+                Some(wait) if wait.at == hold => wait.until,
+                _ => Nanos(now.0.saturating_add(max_ns)),
+            };
+            if now < until {
+                let allowed = t3dd_base::saturated_u32_of(hold.0.saturating_sub(first.0));
+                if let Some(lot) = track_lot(&mut entry.carrier) {
+                    lot.boundary
+                        .planned_up_to(track, TickIndex(hold.0.max(first.0)));
+                }
+                if allowed == 0 {
+                    if entry.replay_wait.is_none_or(|wait| wait.at != hold) {
+                        self.status.holds.replay_waits += 1;
+                    }
+                    entry.replay_wait = Some(ReplayWait {
+                        at: hold,
+                        until,
+                        held: true,
+                    });
+                    held = true;
+                    // Nothing planned: the clock as it was, its time kept for the lot that
+                    // plays the steps once the line is given. The calls in its table still go,
+                    // in a lot of no step, as for a track paused: a person never waits for the
+                    // line of a replay.
+                    calls = calls
+                        || track_lot(&mut entry.carrier)
+                            .is_some_and(|lot| lot.boundary.calls_waiting(track));
+                    sim.clock = clock_before;
+                    plan =
+                        LotPlan::none(sim.clock.next_tick(), sim.clock.anchor(), sim.clock.step());
+                } else {
+                    plan.ticks = allowed;
+                }
+            }
+        }
+        if !held && let Some(wait) = entry.replay_wait.as_mut() {
+            wait.held = false;
+        }
         let slot = if plan.ticks > 0 {
             // Free, continued, or left by joining two slots a view has not read.
             let mut rejoin = None;
@@ -8581,6 +8668,15 @@ impl FrameConductor {
                 let limit = u64::from(track.clock.limits().max_backlog_ticks);
                 let drop_at = TickIndex(track.clock.next_tick().0.saturating_add(limit));
                 deadline = earlier(deadline, track.clock.due_at(drop_at).max(now));
+                continue;
+            }
+            // Held at the step a replay owes a line to: woken by the replay that gives it, or
+            // when it stops waiting.
+            if track.state == TrackState::Awake
+                && let Some(wait) = entry.replay_wait
+                && wait.held
+            {
+                deadline = earlier(deadline, wait.until.max(now));
                 continue;
             }
             match track.state {
