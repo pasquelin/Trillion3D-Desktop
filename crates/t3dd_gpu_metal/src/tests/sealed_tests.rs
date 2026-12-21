@@ -11,16 +11,17 @@ use std::time::Instant;
 
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_gpu::conformance::{
-    CaseComparison, CaseFailure, CaseOutcome, ConformanceCase, SealedKernel, open_reference, play,
-    service_point,
+    CaseComparison, CaseFailure, CaseOutcome, ConformanceCase, SealedKernel, WRITE_ID_PUSH_BYTES,
+    open_reference, play, service_point,
 };
 use t3dd_gpu::{
-    AccessMask, BufferCopy, BufferId, BufferUsage, COMPUTE_PIPELINE_OUTSIDE_ITS_PASS, CommandTape,
-    CompareOp, DRAW_ARGS_BYTES, DepthAttachment, DepthState, DeviceOptions, DrawArgs, GpuDevice,
-    GpuError, GpuHandleSettings, MemoryKind, MetalApi, PassHeader, PassRegion, PipelineId,
-    PipelineState, QueueRole, RENDER_PIPELINE_OUTSIDE_ITS_PASS, ReadTicket, RegionOutcome,
-    RenderPassDesc, ResourceState, SkipReason, StageMask, StoreAction, SyncCut, TextureDesc,
-    TextureId, TextureUsage, ViewDesc, ViewResource,
+    AccessMask, BufferCopy, BufferId, BufferRange, BufferRef, BufferUsage,
+    COMPUTE_PIPELINE_OUTSIDE_ITS_PASS, CommandTape, CompareOp, DRAW_ARGS_BYTES, DepthAttachment,
+    DepthState, DeviceOptions, DrawArgs, GpuDevice, GpuError, GpuHandleSettings, ImageTape,
+    MemoryKind, MetalApi, PassHeader, PassRecorder, PassRegion, PipelineId, PipelineState,
+    QueueRole, RENDER_PIPELINE_OUTSIDE_ITS_PASS, ReadOutcome, ReadTicket, ReadbackRing,
+    RegionOutcome, RenderPassDesc, ResourceState, SkipReason, StageMask, StoreAction, SyncCut,
+    TextureDesc, TextureFormat, TextureId, TextureUsage, UploadSpan, ViewDesc, ViewResource,
 };
 
 use super::draw::{
@@ -30,8 +31,8 @@ use super::draw::{
     sealed_shaders, upload_into, view_case, words_of,
 };
 use super::{
-    EXTENT, FIRST, FOLDED_ROUNDS, FOLDED_SIDE, Folded, SECOND, account, all_texels, buffer_desc,
-    encode_alone, name, open, paths, run_tapes, served_until,
+    AFTER_COLOUR, EXTENT, FIRST, FOLDED_ROUNDS, FOLDED_SIDE, Folded, SECOND, account, all_texels,
+    buffer_desc, encode_alone, images, name, open, paths, read_ticket, run_tapes, served_until,
 };
 
 /// Fixed (test): a red the triangle is drawn in, and the texel it gives.
@@ -1005,6 +1006,403 @@ fn folded_queue_wait_orders_the_tape_that_waits() {
                 "{api:?} {round} (f): the compute after the leading copy reads what the render \
                  pass waited for drew: {:?}",
                 words_of(&read)
+            );
+        }
+    }
+}
+
+/// Fixed (test): the words a kernel copies out of the upload ring.
+const SPAN_WORDS: u32 = 16;
+/// Fixed (test): the bytes of those words.
+const SPAN_BYTES: usize = SPAN_WORDS as usize * 4;
+
+/// The words number `rank` of these tests writes into the upload ring: none zero, no two ranks
+/// alike.
+fn span_pattern(rank: u32) -> Vec<u32> {
+    (1..=SPAN_WORDS)
+        .map(|word| rank * SPAN_WORDS + word)
+        .collect()
+}
+
+/// The bytes of `words`, as the ring holds them.
+fn bytes_of(words: &[u32]) -> Vec<u8> {
+    words.iter().flat_map(|word| word.to_le_bytes()).collect()
+}
+
+/// What the tests of the reading of the upload ring play on: a device whose images run, the kernel
+/// that copies out of the ring, the one that keeps the card busy, and the buffer they write.
+struct SpanStage {
+    device: Arc<GpuDevice>,
+    images: t3dd_gpu::test_images::TestImages,
+    ring: ReadbackRing,
+    read_span: PipelineId,
+    mark_groups: PipelineId,
+    /// The words copied, and the case of its view.
+    copied: (BufferId, u32),
+    /// The marks of the groups, and the case of its view.
+    marks: (BufferId, u32),
+}
+
+impl SpanStage {
+    /// The stage of `api`; `None`, said, without the path or the package.
+    fn open(api: MetalApi) -> Option<Self> {
+        let device = Arc::new(open(&DeviceOptions {
+            metal_api: api,
+            ..DeviceOptions::default()
+        })?);
+        let shaders = sealed_shaders(&device)?;
+        let kernel = |kernel| ready_pipeline(&device, &shaders.kernel(kernel, name(), account()));
+        let (read_span, mark_groups) = (
+            kernel(SealedKernel::ReadSpan),
+            kernel(SealedKernel::MarkGroups),
+        );
+        let written = BufferUsage::SHADER_WRITE.with(BufferUsage::COPY_SOURCE);
+        let [copied, marks] =
+            [u64::from(SPAN_WORDS) * 4, FoldedCompute::MARKS_BYTES].map(|bytes| {
+                device
+                    .create_buffer(&buffer_desc(bytes, MemoryKind::Device, written), None)
+                    .unwrap_or_else(|error| panic!("a buffer: {error:?}"))
+            });
+        let ring = device
+            .create_readback_ring(1, u64::from(SPAN_WORDS) * 4)
+            .unwrap_or_else(|error| panic!("a ring of reading back: {error:?}"));
+        served_until(
+            || service_point(&device),
+            "the objects become resident and the upload ring is read",
+            || ring.is_ready(&device) && device.upload_ring().is_readable(),
+        );
+        let images = images(&device);
+        Some(Self {
+            images,
+            ring,
+            read_span,
+            mark_groups,
+            copied: (copied, view_case(&device, copied)),
+            marks: (marks, view_case(&device, marks)),
+            device,
+        })
+    }
+
+    /// Records in `pass` the copy of [`SPAN_WORDS`] words of the ring at `span` into the buffer of
+    /// the stage.
+    fn copy_span(&self, pass: &mut PassRecorder<'_>, span: UploadSpan) {
+        assert_eq!(pass.set_pipeline(self.read_span), Ok(()));
+        let words = kernel_bytes([span.offset, span.index.0, 0, 0], self.copied.1);
+        assert_eq!(pass.push_data(&words), Ok(()));
+        pass.dispatch([SPAN_WORDS, 1, 1]);
+    }
+
+    /// Uploads `words` in `pass`, after a slice of another size so that they never lie at the start
+    /// of the region, and records their copy by the kernel.
+    fn upload_and_copy(&self, pass: &mut PassRecorder<'_>, words: &[u32]) {
+        let before = pass.upload(SPAN_BYTES / 2, &mut |slice| {
+            let _ = slice.fill(0, SPAN_BYTES / 2, 0xEE);
+        });
+        assert!(before.is_ok(), "{before:?}");
+        let range = pass
+            .upload(SPAN_BYTES, &mut |slice| {
+                // The slice holds exactly the bytes asked: the write is never refused.
+                let _ = slice.write(0, &bytes_of(words));
+            })
+            .unwrap_or_else(|error| panic!("an upload: {error:?}"));
+        let span = pass
+            .upload_span(&range)
+            .unwrap_or_else(|error| panic!("a span: {error:?}"));
+        assert_ne!(span.offset, 0);
+        self.copy_span(pass, span);
+    }
+
+    /// Opens the image region `region`: service points until the card reached its image before.
+    fn open_region(&self, region: u32) {
+        served_until(
+            || service_point(&self.device),
+            "the region of the image of the upload ring opens",
+            || self.device.begin_upload_region(region) == Ok(RegionOutcome::Opened),
+        );
+    }
+
+    /// The tape that reads the words copied back, and its ticket.
+    fn read_copied(&self) -> (CommandTape, ReadTicket) {
+        read_buffer_tape(
+            &self.device,
+            &self.ring,
+            &[AFTER_COMPUTE],
+            range(self.copied.0, 0, u64::from(SPAN_WORDS) * 4),
+        )
+    }
+
+    /// Submits `tapes` as the image of the region `region`, without waiting for the card.
+    fn submit_image(&mut self, region: u32, tapes: Vec<CommandTape>) {
+        assert_eq!(self.device.claim_image_cases(region), Ok(()));
+        let mut lent = self.device.new_image_tapes();
+        for tape in tapes {
+            assert!(lent.push(ImageTape::Recorded(tape)).is_ok());
+        }
+        assert!(self.device.lend_image_tapes(lent).is_ok());
+        self.images.run();
+        assert!(self.device.take_back_image_tapes().is_some());
+    }
+
+    /// The words `ticket` reads back once the card wrote them.
+    fn words(&self, ticket: ReadTicket) -> Vec<u32> {
+        let (outcome, read) = read_ticket(&self.device, &self.ring, ticket);
+        assert_eq!(outcome, ReadOutcome::Ready, "the words copied");
+        words_of(&read)
+    }
+}
+
+/// `a_shader_reads_what_the_ring_was_given` (G-R3.2, G-R3.3): a kernel copies a slice of the upload
+/// ring into a buffer, by the case of the view of its region and the offset in it; the words read
+/// back are those written, in each region of the images and in the background region, the slice
+/// never at the start of its region. On each path. Fault seen failing: the offset counted from the
+/// start of the ring, right in the first region alone.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_shader_reads_what_the_ring_was_given() {
+    for api in paths() {
+        let Some(mut stage) = SpanStage::open(api) else {
+            continue;
+        };
+        let device = Arc::clone(&stage.device);
+        let regions = device.upload_ring().regions();
+        assert!(regions > 1, "{api:?}: more regions than the first");
+        for region in 0..regions {
+            stage.open_region(region);
+            let pattern = span_pattern(region);
+            let copy = compute_tape(
+                &device,
+                QueueRole::Main,
+                PassRegion::image(region),
+                |pass| stage.upload_and_copy(pass, &pattern),
+            );
+            let (read, ticket) = stage.read_copied();
+            stage.submit_image(region, vec![copy, read]);
+            assert_eq!(stage.words(ticket), pattern, "{api:?}: the region {region}");
+        }
+        let pattern = span_pattern(regions);
+        let lease = lease_of(&device);
+        let copy = compute_tape(&device, QueueRole::Main, lease.pass_region(), |pass| {
+            stage.upload_and_copy(pass, &pattern);
+        });
+        let (read, ticket) = stage.read_copied();
+        run_tapes(&device, &[&copy, &read], Some(lease));
+        assert_eq!(
+            stage.words(ticket),
+            pattern,
+            "{api:?}: the background region"
+        );
+    }
+}
+
+/// `a_block_rewritten_before_the_submission_reaches_the_shader` (G-R3.7): the pass that reads a block
+/// is recorded, its span taken, on a first value; the block is written again before the submission,
+/// and the shader reads the last value, as the camera the lock writes last. The block is held lent
+/// while the pass is recorded: the one way a slice is written twice. On each path. Fault seen
+/// failing: the view made on a copy of the block, the first value read.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_block_rewritten_before_the_submission_reaches_the_shader() {
+    for api in paths() {
+        let Some(stage) = SpanStage::open(api) else {
+            continue;
+        };
+        let device = &stage.device;
+        let lease = lease_of(device);
+        let region = lease.pass_region();
+        // The first slice of a region just leased lies at its start.
+        let start = u64::from(region.index()) * device.upload_ring().region_bytes();
+        let (first, last) = (span_pattern(1), span_pattern(2));
+        let mut copy = None;
+        let head = copies_tape(device, QueueRole::Main, region, |pass| {
+            let block = pass
+                .upload(SPAN_BYTES, &mut |slice| {
+                    let _ = slice.write(0, &bytes_of(&first));
+                    copy = Some(compute_tape(device, QueueRole::Main, region, |pass| {
+                        let span = pass
+                            .upload_span(&BufferRange {
+                                buffer: BufferRef::Upload,
+                                offset: start,
+                                bytes: SPAN_BYTES as u64,
+                            })
+                            .unwrap_or_else(|error| panic!("a span: {error:?}"));
+                        stage.copy_span(pass, span);
+                    }));
+                    let _ = slice.write(0, &bytes_of(&last));
+                })
+                .unwrap_or_else(|error| panic!("an upload: {error:?}"));
+            assert_eq!(block.offset, start, "{api:?}");
+        });
+        let copy = copy.unwrap_or_else(|| panic!("the pass that reads the block"));
+        let (read, ticket) = stage.read_copied();
+        run_tapes(device, &[&head, &copy, &read], Some(lease));
+        assert_eq!(stage.words(ticket), last, "{api:?}: the last value written");
+    }
+}
+
+/// `a_ring_that_grows_keeps_what_the_images_in_flight_read` (G-R3.4, G-R3.5): an image keeps the card
+/// busy, then copies a slice of the ring by its span; while it runs, the ring grows, its views written
+/// into the other cases; the image reads its own words, of the buffer that left, and the next image
+/// reads those written into the new one. Round after round, each growth larger than the one
+/// before, until the ring grew three times under an image the card had not ended: a round it
+/// ended too soon keeps it busy twice as long the next time. On each path. Fault seen failing: one
+/// set of cases, which the image in flight holds: the ring never grows.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_ring_that_grows_keeps_what_the_images_in_flight_read() {
+    /// Fixed (test): the growths of the ring under an image in flight.
+    const GROWTHS: u32 = 3;
+    /// Fixed (test): the most rounds played to see them.
+    const ROUNDS: u32 = 12;
+    /// Fixed (test): the times the card marks the whole grid before the copy, at the first round.
+    const BUSY: usize = 64;
+    /// Fixed (test): the service points that give back the buffer the ring left, the card idle: its
+    /// views emptied, then gone with it, and one more that finds nothing. The ring grows again only
+    /// after: without them, it would wait for the next image to end.
+    const RETURN_POINTS: usize = 4;
+    for api in paths() {
+        let Some(mut stage) = SpanStage::open(api) else {
+            continue;
+        };
+        let device = Arc::clone(&stage.device);
+        let (mut round, mut in_flight, mut marked) = (0, 0, BUSY);
+        while in_flight < GROWTHS {
+            assert!(
+                round < ROUNDS,
+                "{api:?}: {in_flight} growths under an image"
+            );
+            stage.open_region(0);
+            let pattern = span_pattern(round);
+            let busy = compute_tape(&device, QueueRole::Main, PassRegion::image(0), |pass| {
+                assert_eq!(pass.set_pipeline(stage.mark_groups), Ok(()));
+                let words = kernel_bytes([MARKED_SIDE, 0, 0, 0], stage.marks.1);
+                assert_eq!(pass.push_data(&words), Ok(()));
+                for _ in 0..marked {
+                    pass.dispatch([MARKED_SIDE, MARKED_SIDE, 1]);
+                    pass.cuts(&[SyncCut::Stages {
+                        before: StageMask::COMPUTE,
+                        after: StageMask::COMPUTE,
+                        before_access: AccessMask::SHADER_WRITE,
+                        after_access: AccessMask::SHADER_WRITE,
+                    }]);
+                }
+                stage.upload_and_copy(pass, &pattern);
+            });
+            let (read, ticket) = stage.read_copied();
+            stage.submit_image(0, vec![busy, read]);
+            // A slice larger than a region, refused: the ring wants to grow, the image in flight.
+            let ring = device.upload_ring();
+            let (set, switched) = (ring.region_bytes(), ring.switched());
+            let lease = lease_of(&device);
+            let past = usize::try_from(set).unwrap_or(usize::MAX - 1) + 1;
+            let _ = copies_tape(&device, QueueRole::Main, lease.pass_region(), |pass| {
+                assert!(matches!(
+                    pass.upload(past, &mut |_| {}),
+                    Err(GpuError::UploadFull { .. })
+                ));
+            });
+            drop(lease);
+            served_until(
+                || service_point(&device),
+                "the ring grows",
+                || ring.switched() > switched,
+            );
+            assert!(ring.region_bytes() > set, "{api:?}");
+            // Read once, the ring just switched: not written yet, the image ran under the change.
+            let mut read = Vec::new();
+            let read = match stage.ring.try_take(&device, ticket, &mut |bytes| {
+                read = words_of(bytes);
+            }) {
+                Ok(ReadOutcome::NotYet(ticket)) => {
+                    in_flight += 1;
+                    stage.words(ticket)
+                }
+                Ok(ReadOutcome::Ready) => {
+                    marked *= 2;
+                    read
+                }
+                other => panic!("{api:?} {round}: {other:?}"),
+            };
+            assert_eq!(
+                read, pattern,
+                "{api:?} {round}: the image in flight reads the buffer that left"
+            );
+            // The next image, in the new buffer.
+            stage.open_region(0);
+            let after = span_pattern(ROUNDS + round);
+            let copy = compute_tape(&device, QueueRole::Main, PassRegion::image(0), |pass| {
+                stage.upload_and_copy(pass, &after);
+            });
+            let (read, ticket) = stage.read_copied();
+            stage.submit_image(0, vec![copy, read]);
+            assert_eq!(
+                stage.words(ticket),
+                after,
+                "{api:?} {round}: the new buffer"
+            );
+            for _ in 0..RETURN_POINTS {
+                assert!(service_point(&device).is_ok(), "{api:?} {round}");
+            }
+            round += 1;
+        }
+        assert_eq!(device.upload_ring().switch_refused(), 0, "{api:?}");
+    }
+}
+
+/// `an_integer_target_holds_every_bit` (G-R3.9): a triangle writes a word given by its pushed data
+/// into a target of `r32_uint`; each texel read back is that word to the bit: past 2^24, where a
+/// float skips integers, a pattern that is not a number, which a card may change in a float, every
+/// bit, and none. On each path. Fault seen failing: the format made in `R32Float`, refused by the
+/// pipeline or changed on its way.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn an_integer_target_holds_every_bit() {
+    /// Fixed (test): the words written: 2^24 + 1; a signalling pattern "not a number"; all; none.
+    const WORDS: [u32; 4] = [(1 << 24) + 1, 0x7FA0_0001, u32::MAX, 0];
+    for api in paths() {
+        let Some(mut draw) = DrawCard::open(api) else {
+            continue;
+        };
+        let targets = WORDS.map(|_| {
+            draw.card.texture(
+                TextureFormat::R32Uint,
+                TextureUsage::RENDER_TARGET
+                    .with(TextureUsage::SHADER_READ)
+                    .with(TextureUsage::COPY_SOURCE),
+            )
+        });
+        draw.card.settle();
+        let write_id = draw.pipeline(&draw.shaders.write_id(name(), account()));
+        let lease = draw.lease();
+        let region = lease.pass_region();
+        let tapes = WORDS.iter().zip(targets).map(|(word, target)| {
+            let mut push = [0; WRITE_ID_PUSH_BYTES as usize];
+            push[..4].copy_from_slice(&word.to_le_bytes());
+            draw.render(region, (&[cleared(target, [0.0; 4])], None), |pass| {
+                assert_eq!(pass.set_pipeline(write_id), Ok(()));
+                assert_eq!(pass.push_data(&push), Ok(()));
+                pass.draw(&ONE_TRIANGLE);
+            })
+        });
+        let tapes: Vec<CommandTape> = tapes.collect();
+        let tapes: Vec<&CommandTape> = tapes.iter().collect();
+        let report = encode_alone(draw.device(), &tapes);
+        assert_eq!(
+            report.skipped,
+            [0; SkipReason::COUNT],
+            "{api:?}: {report:?}"
+        );
+        draw.submit(&tapes, lease);
+        for (word, target) in WORDS.iter().zip(targets) {
+            let (tape, ticket) =
+                draw.card
+                    .read_texture(AFTER_COLOUR, None, target, TextureFormat::R32Uint);
+            draw.card.run(&[&tape]);
+            let (outcome, read) = draw.card.read(ticket);
+            assert_eq!(outcome, ReadOutcome::Ready, "{api:?}");
+            assert_eq!(
+                words_of(&read),
+                vec![*word; (EXTENT[0] * EXTENT[1]) as usize],
+                "{api:?}: {word:#x} to the bit"
             );
         }
     }

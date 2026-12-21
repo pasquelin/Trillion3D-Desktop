@@ -70,7 +70,14 @@ impl TestShaders {
             panic!("the table of {folder:?} cannot be read");
         };
         let mut artifacts: Vec<Option<(String, Vec<u8>)>> = vec![None; hashes.len()];
-        for name in ["depth_pair", "read_texels", "triangle", "write_args"] {
+        for name in [
+            "depth_pair",
+            "read_span",
+            "read_texels",
+            "triangle",
+            "write_args",
+            "write_id",
+        ] {
             let bytes = read(&format!("{name}.metallib"));
             let hash = ContentHash::of(&bytes);
             let Some(rank) = hashes.iter().position(|listed| *listed == hash) else {

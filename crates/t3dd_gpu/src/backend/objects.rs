@@ -111,6 +111,19 @@ pub enum CreateRequest<'a> {
         /// Its case: taken from the free cases, never occupied.
         case: BindIndex,
     },
+    /// A view a shader reads one region of the upload ring by, written by the realization into its
+    /// case of the resource table: never writable, the GPU only reads the ring. It keeps the buffer
+    /// of the ring alive until it is released, in two calls, as any view.
+    UploadView {
+        /// The buffer of the ring, made with the mark of the upload ring and resident.
+        ring: NativeSlot,
+        /// The first byte of the region, a multiple of `GpuLimits::buffer_view_align_bytes`.
+        offset: u64,
+        /// The bytes of the region, at most `GpuLimits::buffer_view_bytes`.
+        bytes: u64,
+        /// Its case: taken from the free cases, never occupied.
+        case: BindIndex,
+    },
     /// A sampler, written by the realization into its case of the sampler table.
     Sampler {
         /// What it is.

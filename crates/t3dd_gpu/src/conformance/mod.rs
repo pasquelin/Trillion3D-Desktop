@@ -42,7 +42,7 @@ pub use no_adapter::NO_ADAPTER_AT_THE_FLOOR;
 pub use opening::{auto_adapter, open_auto_device};
 pub use sealed::{
     KERNEL_PUSH_BYTES, NO_TEST_SHADERS, SealedKernel, SealedRead, SealedShaders,
-    TEST_SHADERS_VARIABLE, TRIANGLE_PUSH_BYTES,
+    TEST_SHADERS_VARIABLE, TRIANGLE_PUSH_BYTES, WRITE_ID_PUSH_BYTES,
 };
 pub use service::service_point;
 

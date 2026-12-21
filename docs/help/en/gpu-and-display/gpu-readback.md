@@ -159,9 +159,14 @@ file already at that path is kept in the common store of copies before it is rep
 run writes nothing: it says the path it would write.
 
 The file holds eight bits for each of red, green, blue and alpha. A texture of `rgba8_unorm` is
-written as it is, one of `bgra8_unorm` with red and blue swapped back; any other format is
-refused (`gpu.invalid_description`) before anything is made. The texture needs the use
-`copy_source`, as for a read.
+written as it is, one of `bgra8_unorm` with red and blue swapped back. Any other format but
+`rgba16_float` is refused (`gpu.invalid_description`) before anything is made. The texture needs the
+use `copy_source`, as for a read.
+
+A texture of `rgba16_float` holds linear light. Each channel is bounded between 0 and 1, then the
+colour is encoded by the function of sRGB; the alpha stays linear. The answer says in `clamped` how
+many texels were bounded: what the file lost. No tone mapping is applied. The image as the screen shows
+it is the one `gpu.surface.export` writes; its answer has `clamped` too.
 
 ## Settings that matter
 
