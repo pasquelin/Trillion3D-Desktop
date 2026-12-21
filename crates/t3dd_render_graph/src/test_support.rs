@@ -11,7 +11,7 @@ use t3dd_tasks::ExclusiveOutcome;
 
 use crate::bind::{CardObject, bind};
 use crate::compile::{CompileInput, CutsMode, OrderMode, compile};
-use crate::compile_work::CompileEnd;
+use crate::compile_work::{CompileEnd, CompileWork};
 use crate::declare::PassSet;
 use crate::graphs::{NoFootprints, RenderOutputId, open_upload_regions};
 use crate::image::PlanSwitches;
@@ -139,6 +139,13 @@ pub fn image_by_hand(
         takes_over: false,
     });
     (image, outcome)
+}
+
+/// Runs the compilation `work` on the calling thread, as its step would: its end, to give to
+/// `RenderGraphs::compile_ended`.
+pub fn compiled_by_hand(mut work: Box<CompileWork>) -> CompileEnd {
+    work.run(false);
+    CompileEnd::Finished(work)
 }
 
 /// One image of `image` played on the calling thread: the plan, each unit recorded, the gathering.

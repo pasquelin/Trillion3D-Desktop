@@ -1083,6 +1083,15 @@ impl RunningModule for Running {
             if let (Some(sink), Some(hooks)) = (&sink, &hooks) {
                 wants_image |= self.give_contributions(device, sink, hooks, &board);
             }
+            if self
+                .device
+                .as_ref()
+                .is_some_and(|served| served.outputs.iter().any(DrawnOutput::is_given))
+            {
+                // The passes write the camera, the light and the scene in the ring themselves: the
+                // region an image sealed opens for the ones to come.
+                t3dd_render_graph::open_upload_regions(device);
+            }
         }
         board.set_most(self.most_views());
         if let Ok(mut state) = ctx.world.resource_mut::<RenderModule>() {

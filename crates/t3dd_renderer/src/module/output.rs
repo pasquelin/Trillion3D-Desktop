@@ -119,6 +119,19 @@ struct OutputWorld {
     readers: Vec<Arc<CountsReader>>,
 }
 
+impl OutputWorld {
+    /// What the head of the images of the output at `place` writes and reads for this world.
+    fn intake(&self, place: &OutputPlace, service: &ServiceRequester) -> IntakeOutput {
+        IntakeOutput {
+            outcome: place.outcome.clone(),
+            extent: place.extent.clone(),
+            images: Arc::clone(&self.images),
+            views: Arc::clone(&self.head),
+            service: service.clone(),
+        }
+    }
+}
+
 /// The arrays a contribution names, compared by what they are: two scenes number theirs alike. Held
 /// weakly: the arrays leave with the contribution.
 struct SameArrays(Weak<Generation>);
@@ -335,6 +348,15 @@ impl DrawnOutput {
             .map(|held| &*held.images)
     }
 
+    /// The heads of its images, for each world it shows: a test calls them without a conductor.
+    #[cfg(test)]
+    pub(super) fn intakes(&self, service: &ServiceRequester) -> Vec<(TrackId, IntakeOutput)> {
+        self.worlds
+            .iter()
+            .map(|held| (held.world, held.intake(&self.place, service)))
+            .collect()
+    }
+
     /// Asks a complete publication of `world`: a consumer inscribed again receives one.
     pub(super) fn publish_again(&mut self, world: TrackId) {
         for held in self.worlds.iter_mut().filter(|held| held.world == world) {
@@ -369,13 +391,7 @@ impl DrawnOutput {
                 track: held.world,
                 slots_per_image: SLOTS_PER_IMAGE,
             };
-            let output = IntakeOutput {
-                outcome: self.place.outcome.clone(),
-                extent: self.place.extent.clone(),
-                images: Arc::clone(&held.images),
-                views: Arc::clone(&held.head),
-                service: service.clone(),
-            };
+            let output = held.intake(&self.place, service);
             let (stage, generation) = self.place.stage;
             match SceneIntake::new(&setup, channels, Arc::clone(&scene.shared), output) {
                 Ok(intake) => match board.add_consumer(stage, generation, Box::new(intake)) {

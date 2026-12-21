@@ -9,6 +9,7 @@
 //! until an image that left carried it.
 
 use core::num::NonZeroU32;
+use core::ops::Deref;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -72,6 +73,22 @@ pub struct DeviceScene {
     left_out: bool,
     /// Where the cameras of its views are.
     pub(crate) cameras: WatchedCameras,
+}
+
+/// One step as a scene applies it: the lanes of its values, where the packages hold them.
+pub(crate) struct SceneStep<'s, D, T> {
+    /// Its number.
+    pub(crate) number: u64,
+    /// Whether it publishes the whole world.
+    pub(crate) complete: bool,
+    /// The heads of the changes: the head of the step, then the removals.
+    pub(crate) head: &'s [D],
+    /// The instances added or changed.
+    pub(crate) rows: &'s [D],
+    /// The placements of the instances that moved.
+    pub(crate) placements: &'s [T],
+    /// The placements of the instances added.
+    pub(crate) added: &'s [T],
 }
 
 /// What a point of service did of a scene, for the module to follow.
@@ -177,36 +194,66 @@ impl DeviceScene {
                 }
             }
         }
-        let named = self.card.current().map(|current| current.serial);
-        if let Some(serial) = named.filter(|_| self.model.capacity() > 0) {
-            lot.generation = serial;
-            self.model.begin_image(lot.serial);
-            let lost = lot.plan.lost();
+        let before = self.open(lot);
+        if before.is_some() {
             for slot in feed.taken() {
                 if slot.already_taken() {
                     continue;
                 }
                 for step in slot.steps() {
-                    if !self.model.begin_step(step.clock.tick.0, step.complete) {
-                        continue;
-                    }
                     let deltas = slot.channel(channels.deltas, step);
-                    for lane in deltas.head {
-                        self.model.take_head(lane);
-                    }
-                    for lane in deltas.blocks {
-                        self.model.take_rows(lane);
-                    }
-                    let placements = slot.placements(step);
-                    for lane in placements {
-                        self.model.note_placements(lane);
-                    }
-                    self.model.end_step();
-                    let added = slot.channel(channels.added, step);
-                    let lanes = placements.iter().chain(added.blocks).map(|lane| &**lane);
-                    lot.add_step(lanes, self.upload_unit);
+                    let step = SceneStep {
+                        number: step.clock.tick.0,
+                        complete: step.complete,
+                        head: deltas.head,
+                        rows: deltas.blocks,
+                        placements: slot.placements(step),
+                        added: slot.channel(channels.added, step).blocks,
+                    };
+                    self.apply(lot, &step);
                 }
             }
+        }
+        self.close(lot, link, before);
+    }
+
+    /// Opens the image of `lot`: the records lost so far, or `None` while the card has no array to
+    /// write the steps through.
+    pub(crate) fn open(&mut self, lot: &mut ImageLot) -> Option<u64> {
+        let named = self.card.current().map(|current| current.serial);
+        lot.generation = named.filter(|_| self.model.capacity() > 0)?;
+        self.model.begin_image(lot.serial);
+        Some(lot.plan.lost())
+    }
+
+    /// Applies one step to the model and copies its placements in `lot`; nothing of a step applied
+    /// already.
+    pub(crate) fn apply<D, T>(&mut self, lot: &mut ImageLot, step: &SceneStep<'_, D, T>)
+    where
+        D: Deref<Target = [DrawDelta]>,
+        T: Deref<Target = [TransformRecord]>,
+    {
+        if !self.model.begin_step(step.number, step.complete) {
+            return;
+        }
+        for lane in step.head {
+            self.model.take_head(lane);
+        }
+        for lane in step.rows {
+            self.model.take_rows(lane);
+        }
+        for lane in step.placements {
+            self.model.note_placements(lane);
+        }
+        self.model.end_step();
+        let lanes = step.placements.iter().chain(step.added);
+        lot.add_step(lanes.map(|lane| &**lane), self.upload_unit);
+    }
+
+    /// Closes the image: what the card must be told is written, and the passes know whether they
+    /// have something to send. `before` is what `open` said.
+    pub(crate) fn close(&mut self, lot: &mut ImageLot, link: &SceneLink, before: Option<u64>) {
+        if let Some(lost) = before {
             self.room.note(lot.plan.lost() - lost, lot.plan.wanted());
             if self.model.has_changes() {
                 self.card.write_changes(&self.model);
@@ -402,6 +449,42 @@ pub struct IntakeOutput {
     pub service: ServiceRequester,
 }
 
+impl IntakeOutput {
+    /// The head of an image of this output: how the one before ended is read, `steps` gives the
+    /// scene those not applied yet, and the values of the views are written, a camera in `late`
+    /// where it is said last.
+    pub(crate) fn head(
+        &self,
+        shared: &SharedScene,
+        late: &[TransformRecord],
+        steps: impl FnOnce(&mut DeviceScene, &mut ImageLot, &SceneLink),
+    ) {
+        let link = &*shared.link;
+        let write = |cameras: Option<&WatchedCameras>| {
+            // Changed at this instant by the point of service: the values of the image before stay.
+            self.views
+                .with(|views| views.write(cameras, late, self.extent.read()));
+        };
+        let written = shared.scene.with(|scene| {
+            let taken = link.lots.change(|lot| {
+                scene.settle(lot, link, true);
+                lot.serial = lot.serial.wrapping_add(1);
+                self.images.begin(lot.serial);
+                scene.maker = Some(self.outcome.clone());
+                steps(scene, lot, link);
+            });
+            if taken.is_none() {
+                scene.left_out = true;
+            }
+            write(Some(&scene.cameras));
+        });
+        if written.is_none() {
+            write(None);
+        }
+        self.service.request();
+    }
+}
+
 impl SceneIntake {
     /// The consumer of `setup` for `shared`, on the output `output`. Off the image.
     ///
@@ -454,32 +537,11 @@ impl SlotConsumer for SceneIntake {
         if let Some(made) = self.made.replace(feed.image) {
             self.reserve.release_through(made);
         }
-        let link = &*self.shared.link;
         let channels = &self.channels;
-        let output = &self.output;
-        let write = |cameras: Option<&WatchedCameras>| {
-            // Changed at this instant by the point of service: the values of the image before stay.
-            output
-                .views
-                .with(|views| views.write(cameras, feed.late, output.extent.read()));
-        };
-        let written = self.shared.scene.with(|scene| {
-            let taken = link.lots.change(|lot| {
-                scene.settle(lot, link, true);
-                lot.serial = lot.serial.wrapping_add(1);
-                output.images.begin(lot.serial);
-                scene.maker = Some(output.outcome.clone());
+        self.output
+            .head(&self.shared, feed.late, |scene, lot, link| {
                 scene.take(lot, link, feed, channels);
             });
-            if taken.is_none() {
-                scene.left_out = true;
-            }
-            write(Some(&scene.cameras));
-        });
-        if written.is_none() {
-            write(None);
-        }
-        output.service.request();
     }
 }
 

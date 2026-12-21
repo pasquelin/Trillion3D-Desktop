@@ -3314,8 +3314,10 @@ fn shape_key(words: &[u64; SHAPE_WORDS]) -> u64 {
 }
 
 /// Opens every region of the upload ring of `device` whose image ended: a region already open
-/// stays, one whose image has not ended waits.
-pub(crate) fn open_upload_regions(device: &GpuDevice) {
+/// stays, one whose image has not ended waits. At a point of service. The module does it for the
+/// forms that hold image blocks; the owner of passes that write in the ring themselves
+/// (`PassRecorder::upload`) does it at a point of service after each of its images.
+pub fn open_upload_regions(device: &GpuDevice) {
     for region in 0..device.upload_ring().regions() {
         let _ = device.begin_upload_region(region);
     }
