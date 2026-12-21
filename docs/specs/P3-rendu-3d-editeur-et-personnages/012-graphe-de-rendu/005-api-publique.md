@@ -353,3 +353,11 @@ impl ImageTapesSlot { pub fn reporting(access: &ImageAccess, kept_places: u32, r
    fois ne ramène pas une forme rejetée. (j) *Capacité sans borne* (R5.7) : `render_graph.status` montre le plus
    grand nombre. (k) *Couche graphique* : `ImageTapesReport` gagne `begin_image`, `last` et `ran_whole` ; `ImageAccess`
    gagne `same_gate`, que R5.9 demande ; deux aides n'existent que sous l'option des essais
+
+   Avec le temps 2 : (l) *`RenderGraphs::form_in_force(id)`* rend le numéro de la forme dont le graphe est en
+   vigueur, celle à l'essai ou l'éprouvée ; le possesseur y compare la forme qu'il abandonne. (m)
+   *`OutputOutcome::gives_up_after(failed)`* compare à la borne le plus grand de deux comptes : les pertes de la
+   forme et les images dont le tour du graphe a échoué (`ImageReport::failed`), que seul l'étage connaît. (n)
+   *Option `test-support`* de la crate : `test_support::image_of_currents` fait l'image d'une contribution sans
+   hôte, et `OutputImage::lose_tapes_for_tests` retire la liste des bandes. Les deux n'existent que dans un
+   essai ou sous l'option avec les assertions de débogage

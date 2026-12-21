@@ -1221,7 +1221,7 @@ fn two_windows_of_one_device_never_overlap_their_images() {
     );
 }
 
-/// The copy node of each output claims the cases of its image before it records (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` §3.10),
+/// The plan of the image of each output claims its cases before a pass records (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` §3.10),
 /// and two outputs of one device never take one region: their images take turns, and the region
 /// is the number of the image among those of the device. Faults posed, each seen failing: the
 /// claim taken out (no region claimed); a counter of the images output by output (both outputs
