@@ -361,25 +361,24 @@ fn a_skipped_slot_still_gives_its_settings() {
         );
         ring.publish(slot, &[]);
     }
-    // The master reads both; the stage that skips takes the newest only.
+    // The master reads both; the stage that may skip takes one slot, the two joined.
     let mut read = Vec::new();
-    ring.take_for_image(0, |slot| {
+    ring.take_for_image(0, false, |slot| {
         read.push(slot);
         Ok(())
     });
     for slot in read.drain(..) {
         ring.read_by(slot, 0, &[]);
     }
-    let skipped = ring.take_for_image(1, |slot| {
+    ring.take_for_image(1, false, |slot| {
         read.push(slot);
         Ok(())
     });
-    assert_eq!(skipped, 1);
     let [newest] = read.as_slice() else {
-        panic!("the newest slot only");
+        panic!("one slot, the two joined");
     };
-    assert_eq!(newest.first(), TickIndex(1));
-    // It gives the settings of the slot skipped, with their version.
+    assert_eq!((newest.first(), newest.ticks()), (TickIndex(0), 2));
+    // It gives the settings of the older one, with their version.
     assert!(weight(newest.publication().settings(), 0).is_some());
 }
 

@@ -1007,6 +1007,37 @@ fn check_keys_in_place(command: &Command, refusals: &mut Refusals) {
             ),
         );
     }
+    let background = command.phase == PhaseWord::Background;
+    if attrs.takes_several_boundaries.is_none()
+        && command.effect == EffectWord::Edit
+        && command.phase == PhaseWord::FrameBoundary
+    {
+        refusals.at(
+            command.name.span(),
+            format!(
+                "the edit `{name}` does not say whether it may go on at the next boundary: write \
+                 `takes_several_boundaries = true` when it reads `EditCtx::past_deadline` or \
+                 calls `EditCtx::again` (or cannot know), `takes_several_boundaries = false` \
+                 otherwise; a batch refuses a long edit before any effect"
+            ),
+        );
+    }
+    if let Some(several) = attrs.takes_several_boundaries.map(|several| several.span)
+        && (background || command.effect != EffectWord::Edit)
+    {
+        let class = if background {
+            "a background job".to_owned()
+        } else {
+            format!("`{}`", command.effect.word())
+        };
+        refusals.at(
+            several,
+            format!(
+                "`takes_several_boundaries` says that an edit may go on at the next boundary, \
+                 refused as a step of a batch; the command `{name}` is {class}"
+            ),
+        );
+    }
     if let Some(connection_state) = attrs.connection_state
         && command.effect != EffectWord::Observe
     {
@@ -1723,6 +1754,10 @@ fn write_decl(command: &Command, entry: TokenStream, shim_fields: TokenStream) -
     ];
     for (_, field) in flags.iter().filter(|(given, _)| given.is_some()) {
         fields.extend(quote!(#field: true,));
+    }
+    if let Some(several) = attrs.takes_several_boundaries {
+        let several = several.value;
+        fields.extend(quote!(takes_several_boundaries: ::core::option::Option::Some(#several),));
     }
     if command.play == PlayWord::Input {
         fields.extend(quote!(play: #c::PlayKind::Input,));

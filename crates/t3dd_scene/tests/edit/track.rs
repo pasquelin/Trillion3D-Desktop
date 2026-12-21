@@ -16,8 +16,8 @@ use t3dd_command::{
     Author, AuthorId, AuthorKind, BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest,
     CallSource, CallTicket, ChangeKey, CommandError, DocumentAccess, DocumentId, Envelope,
     HistoryStore, InvocationId, OpenDocuments, PlayLimits, PlayerTable, Registry, Status,
-    StepGroup, StepScope, StepSink, TrackCommands, UndoCtx, UndoEntry, UndoProgress, UndoRequest,
-    WorldAccess, WorldRead, apply_surface_writes,
+    StepGroup, StepScope, StepSink, TrackCommands, UndoCall, UndoCtx, UndoEntry, UndoProgress,
+    UndoRequest, WorldAccess, WorldRead, apply_surface_writes,
 };
 use t3dd_ecs::spatial::{SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::test_support::test_rules;
@@ -80,6 +80,7 @@ mod weighing {
 
     /// Set the mass of a crate.
     #[command(name = "test.crate.mass.set", effect = edit, undo = step,
+              takes_several_boundaries = false,
               example(args = r#"{"document": "1v1", "second": false, "along": false, "label": "", "mass": 3.0}"#))]
     fn weigh(args: &WeighArgs, ctx: &mut EditCtx<'_>) -> Result<NoResult, CommandError> {
         let object = if args.second { CRATE_2 } else { CRATE };
@@ -453,17 +454,20 @@ impl UndoEntry for Endless {
     fn keys(&self) -> &[ChangeKey] {
         &[]
     }
+    fn takes_several_boundaries(&self) -> bool {
+        true
+    }
     fn revert(
         &self,
         _target: &mut dyn DocumentAccess,
-        _ctx: &mut UndoCtx,
+        _ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         Ok(UndoProgress::Continue)
     }
     fn reapply(
         &self,
         _target: &mut dyn DocumentAccess,
-        _ctx: &mut UndoCtx,
+        _ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         Ok(UndoProgress::Done)
     }
@@ -492,9 +496,12 @@ fn an_edit_during_an_undo_changes_nothing() -> Outcome {
     let document = document_id(1);
     bench.history.record(&scope, document, Box::new(Endless))?;
     let documents = &mut bench.track.documents;
-    let undone = bench
-        .history
-        .undo(document, UndoRequest::Last, documents, TickIndex(0))?;
+    let undone = bench.history.undo(
+        document,
+        UndoRequest::Last,
+        documents,
+        UndoCall::at(TickIndex(0)),
+    )?;
     assert!(undone.unfinished);
     let revision = |bench: &mut Bench| {
         let access = bench.track.documents.get_mut(document);

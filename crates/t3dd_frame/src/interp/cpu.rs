@@ -81,6 +81,8 @@ struct Queued {
     clock: SimClock,
     records: usize,
     complete: bool,
+    /// Steps before it were left out: its entities enter it without sliding.
+    after_gap: bool,
 }
 
 /// The interpolation on the processor of the entities of one track that carry
@@ -359,6 +361,7 @@ impl CpuInterpolation {
                 clock: step.clock,
                 records: self.records.len() - before,
                 complete: step.complete,
+                after_gap: step.after_gap,
             });
             self.last_queued = Some(step.clock.tick);
             self.unsampled += 1;
@@ -506,7 +509,7 @@ impl CpuInterpolation {
                 if record.is_marked() {
                     self.unqueue(record.instance);
                 }
-                self.take(&record, step.clock.tick);
+                self.take(&record, step.clock.tick, step.after_gap);
             }
         }
         self.shown = Some(step.clock);
@@ -536,8 +539,9 @@ impl CpuInterpolation {
         }
     }
 
-    /// One record of the step `tick`: the entity enters, moves, jumps or leaves.
-    fn take(&mut self, record: &TransformRecord, tick: TickIndex) {
+    /// One record of the step `tick`: the entity enters, moves, jumps or leaves; after steps left
+    /// out (`after_gap`), what it was at the step before is not known, and it slides from nowhere.
+    fn take(&mut self, record: &TransformRecord, tick: TickIndex, after_gap: bool) {
         if leaves(record) {
             if let Some(rank) = self.ranks.remove(&record.instance) {
                 let at = rank as usize;
@@ -560,7 +564,7 @@ impl CpuInterpolation {
             };
             let snap = self.snap_distance_m;
             let snaps = snap > 0.0 && last.position.distance_squared(pose.position) > snap * snap;
-            *previous = if record.has(flags::TELEPORT) || snaps {
+            *previous = if record.has(flags::TELEPORT) || after_gap || snaps {
                 pose
             } else {
                 *last

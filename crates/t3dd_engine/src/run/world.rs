@@ -215,10 +215,11 @@ fn in_play_copy(
 mod tests {
     use t3dd_base::test_support::Outcome;
     use t3dd_base::{
-        EngineError, HostKind, HostProfile, HostSet, ModuleName, MonotonicClock, NameKey,
+        EngineError, HostKind, HostProfile, HostSet, ModuleName, MonotonicClock, NameKey, TrackId,
     };
     use t3dd_ecs::settings::EcsChunkSettings;
-    use t3dd_ecs::{Component, ComponentDecl, ComponentSet, EcsRules};
+    use t3dd_ecs::test_support::test_rules;
+    use t3dd_ecs::{Component, ComponentDecl, ComponentSet, EcsRules, TypeRegistry, World};
     use t3dd_module::test_support::host_values;
     use t3dd_module::{
         ModuleDeclarations, ModuleDefinition, ModuleHost, PrepareContext, PreparedModule,
@@ -229,10 +230,12 @@ mod tests {
     };
     use t3dd_settings::{
         EntryValue, FactSet, FileLayer, FileLimit, FilePosition, Lookup, ParsedSettingsFile,
-        SettingValue, SettingsBatch, SettingsBuilder, Source, VersionOut,
+        PublishTarget, SettingValue, SettingsBatch, SettingsBuilder, Source, VersionOut,
     };
     use t3dd_tasks::TaskSettings;
     use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+
+    use crate::settings::command::CommandSettings;
 
     /// A component of the module of the test.
     #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
@@ -467,6 +470,50 @@ mod tests {
             SettingValue::Unsigned(u64::from(size)),
         )])?;
         assert_eq!(written.chunk_target_bytes, Some(size));
+        Ok(())
+    }
+
+    /// The share of the queue the calls waiting for a long undo take, changed in a session,
+    /// reaches the budget of the boundary once the world applied the version. Fault caught: the
+    /// setting left out of the reading, its default kept for ever.
+    #[test]
+    fn the_wait_for_a_long_undo_changed_in_a_world_reaches_its_boundary() -> Outcome {
+        let mut registry = registry_of_sets(
+            HostKind::Tool,
+            &[("command", CommandSettings::DECL)],
+            FactSet::new(),
+            None,
+        )?;
+        let track = TrackId::MAIN;
+        let mut world = World::new(&TypeRegistry::new().freeze()?, &test_rules())?;
+        world.install_settings(
+            registry.track_born(track, None, None),
+            registry.decl_index(),
+        )?;
+        let rate = super::main_rate(&registry);
+        let read = |world: &World| super::boundary_in_world(world, rate).0.undo_wait_permille;
+        let declared = CommandSettings::default().undo_wait_permille;
+        assert_eq!(read(&world), declared);
+        let given = *CommandSettings::UNDO_WAIT_PERMILLE_RANGE.start();
+        assert_ne!(given, declared);
+        let mut batch = SettingsBatch::new();
+        batch.push(
+            1,
+            named_write(
+                Source::Session,
+                CommandSettings::UNDO_WAIT_PERMILLE_NAME,
+                EntryValue::Value(SettingValue::Unsigned(u64::from(given))),
+            ),
+        );
+        let mut out = VersionOut::new();
+        let mut version = registry
+            .apply_batch(&mut batch, &mut out)
+            .ok_or_else(|| format!("a version: {:?}", out.replies))?;
+        let mut delta = version
+            .take_delta(PublishTarget::Track(track))
+            .ok_or("a delta")?;
+        world.apply_settings_delta(&mut delta)?;
+        assert_eq!(read(&world), given);
         Ok(())
     }
 

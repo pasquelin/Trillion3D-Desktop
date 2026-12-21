@@ -422,16 +422,33 @@ pub(crate) struct ConsumerEntry {
     pub(crate) panic_said: bool,
 }
 
-/// Whether the key of `taking` took already, in a stage before, what it takes of `slot`.
+/// The steps of `slot`, from the first, that the key of `taking` took already, in a stage before,
+/// of what it takes: every step, or the first ones of a slot joined after the key stopped taking
+/// (`frame.md` amendment 38 point 14 (c)); 0 when it took none. Its marks say the same of each
+/// family and channel; the fewest are kept, so that nothing it lacks is said taken.
 #[inline]
-fn took_before(slot: &FrameSlot, taking: &Taking) -> bool {
+fn took_before(slot: &FrameSlot, taking: &Taking) -> usize {
     let publication = slot.publication();
-    (taking.placements && publication.transforms_had_by(taking.key))
-        || taking
-            .channels
-            .as_slice()
-            .iter()
-            .any(|rank| publication.channels().had_by(rank.raw(), taking.key))
+    let steps = slot.step_index().len();
+    let placements = taking
+        .placements
+        .then(|| publication.transforms_had(taking.key))
+        .flatten();
+    let channels = taking
+        .channels
+        .as_slice()
+        .iter()
+        .filter_map(|rank| publication.channels().had(rank.raw(), taking.key));
+    placements
+        .into_iter()
+        .chain(channels)
+        .map(|had| {
+            had.map_or(steps, |had| {
+                steps.min(usize::try_from(had).unwrap_or(usize::MAX))
+            })
+        })
+        .min()
+        .unwrap_or(0)
 }
 
 impl ConsumerEntry {
@@ -459,30 +476,44 @@ impl ConsumerEntry {
                 break;
             };
             steps = steps.saturating_add(slot.ticks());
-            if took_before(slot, &self.taking) {
+            let had = took_before(slot, &self.taking);
+            let skip = t3dd_base::saturated_u32(had);
+            // The steps its key took already: their numbers only, then the others as any slot.
+            let lent_from = (had > 0).then(|| {
                 let from = scratch.lend_steps(slot);
                 scratch.entries.push(FeedEntry::Already {
                     track: slot.track(),
-                    steps: (from, scratch.lent_end()),
+                    steps: (from, from.saturating_add(skip)),
                 });
+                from
+            });
+            if had >= slot.step_index().len() {
                 continue;
             }
             match reserve.take_for(slot, &self.taking) {
                 Ok(mut package) => {
+                    if let Some(from) = lent_from {
+                        scratch.lent_steps.truncate(
+                            usize::try_from(from.saturating_add(skip)).unwrap_or(usize::MAX),
+                        );
+                    }
                     package.take(slot, image, &self.taking);
                     let place = t3dd_base::saturated_u16(scratch.packages.len());
                     scratch.packages.push(package);
-                    scratch.entries.push(FeedEntry::Held { package: place });
+                    scratch.entries.push(FeedEntry::Held {
+                        package: place,
+                        skip,
+                    });
                     report.slots_taken = report.slots_taken.saturating_add(1);
                 }
                 Err(why) => {
                     // Lent, it is had all the same: a consumer of the same key on a stage after
                     // never takes it again. A mark of its own, which the trim never reads.
                     slot.publication_mut().mark_lent(&self.taking);
-                    let from = scratch.lend_steps(slot);
+                    let from = lent_from.unwrap_or_else(|| scratch.lend_steps(slot));
                     scratch.entries.push(FeedEntry::Lent {
                         slot: at,
-                        steps: (from, scratch.lent_end()),
+                        steps: (from.saturating_add(skip), scratch.lent_end()),
                     });
                     match why {
                         NotTaken::Packages => short = true,
@@ -552,6 +583,15 @@ impl ConsumerEntry {
     }
 }
 
+/// The entries `slots` slots taken give a consumer at most: each, the steps its key took already,
+/// then the others (`took_before`).
+#[inline]
+fn entries_of(slots: usize) -> usize {
+    /// Fixed (structure): the steps a key took already, then the others.
+    const ENTRIES_PER_SLOT: usize = 2;
+    slots.saturating_mul(ENTRIES_PER_SLOT)
+}
+
 /// What the head node of an image hands its consumers, reserved off the image: the packages
 /// taken at this image, how each slot was given, and the steps of the slots lent or taken
 /// already.
@@ -574,7 +614,7 @@ impl FeedScratch {
     pub(crate) fn new(slots: usize) -> Self {
         Self {
             packages: Vec::with_capacity(slots),
-            entries: Vec::with_capacity(slots),
+            entries: Vec::with_capacity(entries_of(slots)),
             lent_steps: Vec::new(),
             steps_room: 0,
             thrown: 0,
@@ -594,7 +634,7 @@ impl FeedScratch {
     /// before (`frame.pipeline.max_pending_ticks` raised): one comparison otherwise.
     #[inline]
     pub(crate) fn reserve(&mut self, slots: usize, steps: usize) {
-        if slots <= self.entries.capacity() && steps <= self.steps_room {
+        if entries_of(slots) <= self.entries.capacity() && steps <= self.steps_room {
             return;
         }
         self.reserve_more(slots, steps);
@@ -608,9 +648,9 @@ impl FeedScratch {
         self.packages
             .reserve(slots.saturating_sub(self.packages.len()));
         self.entries
-            .reserve(slots.saturating_sub(self.entries.len()));
+            .reserve(entries_of(slots).saturating_sub(self.entries.len()));
         let room = slots
-            .max(self.entries.capacity())
+            .max(self.packages.capacity())
             .saturating_mul(self.steps_room);
         self.lent_steps
             .reserve(room.saturating_sub(self.lent_steps.len()));
@@ -1155,6 +1195,7 @@ mod tests {
     use crate::clock::SimClock;
     use crate::conductor::lot::ImageInput;
     use crate::publish::{ConsumerReserve, FamilyShape};
+    use crate::ring::{FrameRing, RingOrder};
 
     /// A consumer that panics in its call while `panics` is set.
     struct Panicky {
@@ -1334,6 +1375,205 @@ mod tests {
         assert_eq!(held, Some(1), "only the package of this image held");
         assert_eq!(input.feed.take_thrown(), 0, "nothing left this time");
         assert_eq!(input.feed.take_panicked(), None, "every call returned");
+    }
+
+    /// A consumer that counts what it is given: the steps its key took already, those it holds,
+    /// and those lent to it.
+    struct Counting {
+        wants: ConsumerWants,
+        reserve: ConsumerReserve,
+        counts: Arc<[AtomicU64; 3]>,
+    }
+
+    impl SlotConsumer for Counting {
+        fn wants(&self) -> &ConsumerWants {
+            &self.wants
+        }
+
+        fn reserve(&mut self) -> &mut ConsumerReserve {
+            &mut self.reserve
+        }
+
+        fn receive(&mut self, feed: &SlotFeed<'_>) {
+            for slot in feed.taken() {
+                let steps = u64::try_from(slot.steps().len()).unwrap_or(u64::MAX);
+                let at = match (slot.already_taken(), slot.held()) {
+                    (true, _) => 0,
+                    (false, true) => 1,
+                    (false, false) => 2,
+                };
+                if let Some(count) = self.counts.get(at) {
+                    count.fetch_add(steps, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+
+    /// What the key of the tests of the joins takes: the placements.
+    const JOINED_TAKING: Taking = Taking {
+        key: 1,
+        placements: true,
+        channels: ChannelRanks::new(),
+    };
+
+    /// A ring of two views, the first before the second.
+    fn two_views() -> FrameRing {
+        let order = RingOrder::new(2, 0);
+        FrameRing::new(TrackId::MAIN, 4, 4, order).unwrap_or_else(|error| panic!("a ring: {error}"))
+    }
+
+    /// A step of one record published from `first` and read by the first view, lent to the key
+    /// of the tests or not.
+    fn publish_read(ring: &mut FrameRing, first: u64, lent: bool) {
+        let Some(mut slot) = ring.take_for_steps(t3dd_base::TickIndex(first)) else {
+            panic!("a slot for steps");
+        };
+        let mut case = FrameBuffer::new(account(), 1);
+        case.push(TransformRecord::default());
+        slot.publication_mut().transforms_mut().exchange(&mut case);
+        assert!(slot.close_tick(SimClock::default()).is_ok());
+        ring.publish(slot, &[]);
+        let mut out = Vec::new();
+        ring.take_for_image(0, false, |mut slot| {
+            if lent {
+                slot.publication_mut().mark_lent(&JOINED_TAKING);
+            }
+            out.push(slot);
+            Ok(())
+        });
+        for slot in out {
+            ring.read_by(slot, 0, &[]);
+        }
+    }
+
+    /// The input of an image of one counting consumer of the key of the tests, its reserve
+    /// grown, and what it counts.
+    fn counting_input() -> (ImageInput, Arc<[AtomicU64; 3]>) {
+        let wants = ConsumerWants {
+            key: ConsumerKey(name_key("scene")),
+            module: ModuleName("consumers_unit"),
+            tracks: ConsumerTracks::All,
+            placements: true,
+            channels: ChannelRanks::new(),
+        };
+        let (Some(images), Some(slots)) = (NonZeroU32::new(4), NonZeroU32::new(1)) else {
+            panic!("a reserve");
+        };
+        let mut reserve =
+            ConsumerReserve::new(&wants, images, slots).unwrap_or_else(|error| panic!("{error}"));
+        reserve.grow(0, 4, 4);
+        let counts = Arc::new([AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)]);
+        let mut input = ImageInput::new(
+            OutputId::from_raw(0),
+            PublishedCopies::default(),
+            1,
+            (2, 1, (account(), 0)),
+        );
+        input.feed.reserve(2, 4);
+        input.consumers.push(ConsumerEntry {
+            consumer: Box::new(Counting {
+                wants,
+                reserve,
+                counts: Arc::clone(&counts),
+            }),
+            place: 0,
+            generation: 0,
+            tracks: ConsumerTracks::All,
+            taking: JOINED_TAKING,
+            images: 0,
+            steps: 0,
+            short_image: false,
+            panic_said: false,
+        });
+        (input, counts)
+    }
+
+    /// What `counts` counted since the last read: the steps taken already, held and lent.
+    fn counted(counts: &[AtomicU64; 3]) -> [u64; 3] {
+        counts
+            .each_ref()
+            .map(|count| count.swap(0, Ordering::Relaxed))
+    }
+
+    /// The key that took the first step of a view that is late stops taking: the slot of the next
+    /// step joins the first, and the key, on the late view, is given the first step as taken
+    /// already and takes the second (`frame.md` amendment 38 point 14 (c)). Then a slot it takes
+    /// again on the view before joins: it has every step before the last it took.
+    #[test]
+    fn a_slot_joined_after_its_key_stopped_gives_it_the_steps_it_lacks() {
+        let mut ring = two_views();
+        let (mut input, counts) = counting_input();
+        let mut feed = |ring: &mut FrameRing| {
+            ring.take_for_image(1, false, |slot| {
+                input.taken.push(slot);
+                Ok(())
+            });
+            input.feed_consumers(SHOWN);
+            for slot in input.taken.drain(..) {
+                ring.read_by(slot, 1, &[]);
+            }
+            let [already, held, lent] = counted(&counts);
+            (already, held + lent)
+        };
+        publish_read(&mut ring, 0, true);
+        publish_read(&mut ring, 1, false);
+        assert_eq!(
+            feed(&mut ring),
+            (1, 1),
+            "the first step taken already, the second taken"
+        );
+        publish_read(&mut ring, 2, false);
+        publish_read(&mut ring, 3, true);
+        assert_eq!(
+            feed(&mut ring),
+            (2, 0),
+            "every step before the last the key took is had"
+        );
+    }
+
+    /// A slot joined after its key stopped taking, fed once its reserve is warm: the steps the key
+    /// took already, then the others, held or lent, nothing allocated in the image
+    /// (`took_before`, two entries for the slot, the steps lent cut).
+    #[test]
+    fn a_slot_joined_after_its_key_stopped_feeds_without_allocating() {
+        for lent in [false, true] {
+            let (mut input, counts) = counting_input();
+            let joined = |taken: &mut Vec<FrameSlot>| {
+                let mut ring = two_views();
+                publish_read(&mut ring, 0, true);
+                publish_read(&mut ring, 1, false);
+                ring.take_for_image(1, false, |slot| {
+                    taken.push(slot);
+                    Ok(())
+                });
+            };
+            // Warm: a first image of the same slot, its package given back.
+            joined(&mut input.taken);
+            input.feed_consumers(SHOWN);
+            input.taken.clear();
+            if let Some(entry) = input.consumers.first_mut() {
+                entry
+                    .consumer
+                    .reserve()
+                    .release_through(FrameIndex(u64::MAX));
+            }
+            if lent {
+                // The packages held by images not yet home: the reserve is short.
+                while input.feed_consumers(SHOWN).lent == 0 {
+                    input.taken.clear();
+                    input.taken.push(published_slot());
+                }
+                input.taken.clear();
+            }
+            let _ = counted(&counts);
+            joined(&mut input.taken);
+            let allocated = t3dd_base::test_support::allocations_of!(|| {
+                input.feed_consumers(SHOWN);
+            });
+            let expected = if lent { [1, 0, 1] } else { [1, 1, 0] };
+            assert_eq!(counted(&counts), expected, "lent: {lent}");
+            assert_eq!(allocated, 0, "lent: {lent}");
+        }
     }
 
     /// A consumer that does not take the placements is given no shape of their family: its

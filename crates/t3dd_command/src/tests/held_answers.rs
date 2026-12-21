@@ -291,7 +291,8 @@ static HOLDER_HOLD_TWICE: CommandDecl = CommandDecl::new(
 )
 .examples(ONE)
 .plan(plan)
-.undo(crate::decl::UndoKind::Step);
+.undo(crate::decl::UndoKind::Step)
+.takes_several_boundaries(true);
 
 static HOLDER_HOLD_THEN_FAIL: CommandDecl = CommandDecl::new(
     "holder.failure.wait",

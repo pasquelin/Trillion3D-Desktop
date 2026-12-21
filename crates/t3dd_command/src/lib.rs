@@ -169,7 +169,7 @@ pub use gate::{CallArgs, CallRequest, CallTicket, REQUEST_KEY_MAX_BYTES, Recorde
 pub use history::{
     ChangeKey, DocumentAccess, EditExpectations, HistoryBounds, HistoryFailed, HistoryOutcome,
     HistoryStore, NoDocuments, OpenDocuments, RecordedStep, Step, StepSink, TileDiff, TileTarget,
-    UndoCtx, UndoEntry, UndoProgress, UndoRequest, write_tiles_all_or_none,
+    UndoCall, UndoCtx, UndoEntry, UndoProgress, UndoRequest, write_tiles_all_or_none,
 };
 pub use ids::{
     AppliedAt, Author, AuthorId, AuthorKind, BatchId, CallOrigin, DocumentId, GestureId,

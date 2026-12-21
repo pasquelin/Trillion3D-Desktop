@@ -30,5 +30,5 @@ Design et lot : $ARGUMENTS
    jamais en force.
 
 L'implémenteur peut lire le source de l'app de référence pour comprendre, jamais pour faire pareil, et
-aucun nom de l'app de référence n'entre dans le code. Si le design est faux ou incomplet, on s'arrête
-et on propose la précision à écrire dans le texte du design.
+aucun nom de l'app de référence n'entre dans le code. Si le design est muet sur un détail,
+l'implémenteur écrit la précision dans son texte, sur sa branche ; la conformité la relit. Si le design est faux, il s'arrête et rend la main.

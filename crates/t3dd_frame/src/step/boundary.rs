@@ -40,6 +40,7 @@ use crate::conductor::TrackLot;
 use crate::family::FamilyReads;
 use crate::history::StepHistory;
 use crate::publish::PublishFeed;
+use crate::ring::STATES_KEPT;
 use crate::track::{DatedItem, ReplayedValues, StepValue};
 
 /// Node 1 of the graph of a step of the world `world`, whose graph has `nodes` nodes.
@@ -283,17 +284,27 @@ impl ExclusiveTask for BoundaryNode {
             }
             return Ok(ExclusiveOutcome::EndRun);
         }
-        // The resume of a run of publications broken, at the first step of the lot that
-        // carries it (`frame.md` amendment 21 point 4 (d)): an ordinary lot reads one empty
-        // field. A world that publishes nothing has no run to resume.
-        if let Some(resume) = lot.resume {
-            lot.resume = None;
+        // Where the publication starts from, when it does not go on from its cursor: an
+        // ordinary lot reads one empty field (S10). A world that publishes nothing has no run to
+        // resume, nor to rejoin.
+        if lot.publishes_from() {
+            // A view is late: the last step but one says again what waits for it, then the last
+            // one only what it changed.
+            let rejoin_due = usize::try_from(lot.plan.ticks).is_ok_and(|left| left <= STATES_KEPT);
+            let (resume, rejoin) = lot.take_publish_from(rejoin_due);
             if let Some(publication) = &self.publication {
-                publication.resume(resume);
-                // The slot of the lot says it holds every change since the resume (`frame.md`
-                // amendment 38 point 2 (b)).
-                if let Some(slot) = lot.slot.as_mut() {
-                    slot.note_resumed(resume);
+                // The resume of a run of publications broken, at the first step of the lot that
+                // carries it (`frame.md` amendment 21 point 4 (d)).
+                if let Some(resume) = resume {
+                    publication.resume(resume);
+                    // The slot of the lot says it holds every change since the resume
+                    // (`frame.md` amendment 38 point 2 (b)).
+                    if let Some(slot) = lot.slot.as_mut() {
+                        slot.note_resumed(resume);
+                    }
+                }
+                if let Some(since) = rejoin {
+                    publication.rejoin(since);
                 }
             }
         }

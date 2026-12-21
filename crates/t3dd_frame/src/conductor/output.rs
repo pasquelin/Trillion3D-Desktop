@@ -87,11 +87,11 @@ pub trait OutputStage: Send {
     /// An image came back: what it reports, and the copies of its settings, which the
     /// image's root node may have changed (its cadence, its redraw).
     fn image_done(&mut self, report: &ImageReport, copies: &t3dd_settings::PublishedCopies);
-    /// Whether it must show every step (a recording): read when it is added. Its slots are
-    /// never taken back, and it holds the track by two back-pressures, counted apart: its
-    /// steps count in `max_pending_ticks`, and its slots may all be out (`frame.md` amendment
-    /// 9, points 28 and 30). No by default: a stage beyond the first may skip steps rather
-    /// than hold the track.
+    /// Whether it must show every step (a recording): read when it is added. Too slow, it holds the
+    /// track by two back-pressures, counted apart: its steps count in `max_pending_ticks`, and its
+    /// slots may all be out (`frame.md` amendment 9, points 28 and 30). No by default: any other
+    /// stage, the phase master too, may skip steps rather than hold the track; late, it is given
+    /// the recent state and every event.
     fn every_step(&self) -> bool {
         false
     }

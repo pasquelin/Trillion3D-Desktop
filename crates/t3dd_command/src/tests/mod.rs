@@ -265,10 +265,13 @@ impl UndoEntry for SetValue {
     fn keys(&self) -> &[ChangeKey] {
         &[]
     }
+    fn takes_several_boundaries(&self) -> bool {
+        false
+    }
     fn revert(
         &self,
         target: &mut dyn DocumentAccess,
-        _ctx: &mut UndoCtx,
+        _ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         let document = test_document(target)?;
         document.value = self.before;
@@ -278,7 +281,7 @@ impl UndoEntry for SetValue {
     fn reapply(
         &self,
         target: &mut dyn DocumentAccess,
-        _ctx: &mut UndoCtx,
+        _ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         let document = test_document(target)?;
         document.value = self.after;
@@ -542,7 +545,8 @@ pub(crate) static DEMO_EDIT: CommandDecl = CommandDecl::new(
 }])
 .plan(plan)
 .gesture("drag")
-.undo(crate::decl::UndoKind::Step);
+.undo(crate::decl::UndoKind::Step)
+.takes_several_boundaries(false);
 pub(crate) static DEMO_RENDER: CommandDecl = CommandDecl::new(
     "demo.run",
     "Render three images, a checkpoint at each.",
