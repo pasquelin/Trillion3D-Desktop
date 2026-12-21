@@ -3514,8 +3514,8 @@ impl PassRecord for Replaces {
 
 /// `an_image_the_card_skipped_proves_no_form`: the texture of a form on trial destroyed between
 /// the recording and the encoding — the card skips the commands that name it, and the image goes
-/// to its end —: the image neither proves the form nor blames it, its output holds no content,
-/// and the next image, on the new texture, records and proves. Fault seen failing: the image
+/// to its end —: the image neither proves the form nor blames it, its output still shows (an object
+/// gone never freezes a window), and the next image, on the new texture, records and proves. Fault seen failing: the image
 /// taken for one that left, the form proved by commands no card ran.
 #[test]
 fn an_image_the_card_skipped_proves_no_form() {
@@ -3553,7 +3553,7 @@ fn an_image_the_card_skipped_proves_no_form() {
     let end = outcome.last();
     assert_eq!((end.form, end.lost), (form, Some(ImageLoss::Incomplete)));
     assert_eq!((outcome.lost_images(), outcome.gives_up()), (0, false));
-    assert!(!image.holds_content(content), "nothing drawn to show");
+    assert!(image.holds_content(content), "the window goes on");
     run_once(&mut me, slot);
     assert_eq!(outcome.last().lost, None, "the new texture");
     assert!(image.holds_content(content));

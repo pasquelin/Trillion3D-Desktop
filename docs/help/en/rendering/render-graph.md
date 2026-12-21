@@ -175,8 +175,8 @@ leaves. The graph before it keeps its memory until then.
 - A frame lost for a passing reason (the card had no room for it, an image replaced during the
   frame) does not count.
 - A frame the card did not run whole (an image or a buffer destroyed after the frame was recorded)
-  neither proves the new graph nor counts against it. The window keeps its last image, and the
-  next frame records everything again.
+  neither proves the new graph nor counts against it. The window shows it without the skipped
+  commands, and the next frame records everything again.
 - `render_graph.memory.trim` gives back the graph kept behind the one on trial: should the new
   one fail, the output fails.
 

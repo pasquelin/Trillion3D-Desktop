@@ -303,11 +303,6 @@ impl OutputOutcome {
         (before, image)
     }
 
-    /// Whether the last image, taken back by the card, was given to it whole; `true` before.
-    pub(crate) fn ran_whole(&self) -> bool {
-        self.tapes.last() != ImageTapesOutcome::TakenBack || self.tapes.ran_whole()
-    }
-
     /// Says the tapes of the image gathered.
     pub(crate) fn gathered(&self) {
         self.say(ImageStage::Gathered);
