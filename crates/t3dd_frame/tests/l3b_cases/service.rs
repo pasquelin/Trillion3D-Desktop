@@ -108,7 +108,22 @@ pub(crate) fn two_tracks_served(
     main: impl FnOnce(&Rig, ServiceTemplate) -> ServiceGraph,
     other: impl FnOnce(&Rig) -> ServiceGraph,
 ) -> (Rig, TrackId, TrackId) {
-    let mut rig = Rig::new(2, &FrameSettings::default());
+    let rig = Rig::new(2, &FrameSettings::default());
+    two_tracks_in(rig, sets, (prepare, fanout), systems, main, other)
+}
+
+/// `two_tracks_served`, on the scheduler and the conductor of `rig`.
+pub(crate) fn two_tracks_in(
+    mut rig: Rig,
+    sets: &[(&'static str, &'static SettingSetDecl)],
+    (prepare, fanout): (
+        impl FnOnce(&mut SettingsService),
+        Option<Box<dyn SettingsFanout>>,
+    ),
+    systems: &[StepSystem],
+    main: impl FnOnce(&Rig, ServiceTemplate) -> ServiceGraph,
+    other: impl FnOnce(&Rig) -> ServiceGraph,
+) -> (Rig, TrackId, TrackId) {
     // The registry on the clock of the scheduler, as the facade builds it.
     let registry = Arc::new(test_commands(Some(rig.scheduler.clock())));
     let main_service = ServiceTemplate::main(Arc::clone(&registry));

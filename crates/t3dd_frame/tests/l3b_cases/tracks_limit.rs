@@ -14,13 +14,12 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use t3dd_base::test_support::{
-    Lift, TEST_MODULE, TEST_WAIT_LIMIT, allocations_and_frees_of, allocations_of, name_key,
-    until_within,
+    Lift, TEST_MODULE, TEST_WAIT_LIMIT, allocations_and_frees_of, name_key, until_within,
 };
 use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{
-    ConsumerState, NoServices, ServiceBundle, ServiceDemand, ServiceSource, TrackGraphs,
+    ConductorDrive, ConsumerState, FrameSettings, NoServices, ServiceBundle, ServiceDemand, ServiceSource, TrackGraphs,
 };
 use t3dd_frame::publish::{
     ChannelRanks, ConsumerKey, ConsumerReserve, ConsumerTracks, ConsumerWants, SlotConsumer,
@@ -37,9 +36,10 @@ use t3dd_tasks::ExclusiveOutcome;
 use super::clock::running_at;
 use super::commands::project_write;
 use super::home_settings::home_settings;
-use super::service::{served, service_held, two_tracks_of, two_tracks_with};
-use super::trial::{SECOND, add_track, bound_step, idle, trial_world};
-use crate::l2_common::{Rig, STEP_120, TestStage, cycle_with, graph_of, spec, within};
+use super::service::{served, service_held, two_tracks_in, two_tracks_of, two_tracks_with};
+use super::trial::{SECOND, add_track, bound_step, idle, service_graph, trial_world};
+use crate::l2_common::journal::journal_lines_after;
+use crate::l2_common::{Rig, STEP_120, TestStage, config, cycle_with, graph_of, spec, within};
 
 /// Fixed (test): the steps played before a write, for the conductor to reach its steady state.
 const WARM: u64 = 120;
@@ -164,10 +164,10 @@ fn a_limit_raised_then_lowered_runs_once_its_port_is_reserved() {
     });
 }
 
-/// A reload of the limit, in a steady state, allocates nothing on the thread of the conductor:
-/// the port is reserved by node S6, on a worker, and the port before goes back to a lot to be
-/// dropped there; the steps after it allocate nothing either. Fault caught: a port reserved, or a
-/// list grown, on the conductor's thread.
+/// A reload of the limit, in a steady state, allocates and frees nothing on the thread of the
+/// conductor: the port is reserved by node S6, on a worker, and the port before goes back to a lot
+/// to be dropped there; the steps after it allocate and free nothing either. Faults caught: a port
+/// reserved, or a list grown, on the conductor's thread; the port before dropped there.
 #[test]
 fn a_reload_of_the_limit_allocates_nothing_on_the_conductor_thread() {
     within(|| {
@@ -175,16 +175,104 @@ fn a_reload_of_the_limit_allocates_nothing_on_the_conductor_thread() {
         let start = rig.conductor.time();
         served(&mut rig, &[main], start, 0..WARM);
         write_limit(home_settings(&mut rig), RAISED, 1);
-        let counted = allocations_of!(|| served(&mut rig, &[main], start, WARM..WARM + STEPS));
+        let counted =
+            allocations_and_frees_of!(|| served(&mut rig, &[main], start, WARM..WARM + STEPS));
         assert_eq!(running(&mut rig), Some(unsigned(RAISED)));
         assert_eq!(rig.conductor.port_capacity(), RAISED + 1);
         assert_eq!(
-            counted, 0,
-            "a reload of the limit allocates nothing on the thread of the conductor"
+            counted,
+            (0, 0),
+            "a reload of the limit allocates and frees nothing on the thread of the conductor"
         );
-        let after =
-            allocations_of!(|| served(&mut rig, &[main], start, WARM + STEPS..WARM + 2 * STEPS));
-        assert_eq!(after, 0, "the steps after the reload allocate nothing");
+        let after = allocations_and_frees_of!(|| {
+            served(&mut rig, &[main], start, WARM + STEPS..WARM + 2 * STEPS);
+        });
+        assert_eq!(
+            after,
+            (0, 0),
+            "the steps after the reload allocate and free nothing"
+        );
+    });
+}
+
+/// A port ordered for a limit lowered, too small once a track is born before it comes back, is
+/// not taken: a port of the lots of every track that lives is ordered and taken in its place.
+/// Fault caught: a port taken that holds fewer lots than the tracks may have in flight.
+#[test]
+fn a_port_too_small_for_a_track_born_since_its_order_is_ordered_again() {
+    within(|| {
+        let (mut rig, main) = limit_rig();
+        let start = rig.conductor.time();
+        served(&mut rig, &[main], start, 0..WARM);
+        for name in ["l3b.third", "l3b.fourth", "l3b.fifth"] {
+            let _ = add_track(&mut rig, name, &[StepSystem::core(&SECOND)], false);
+        }
+        let live = rig.conductor.tracks().len();
+        write_limit(home_settings(&mut rig), LOWERED, 1);
+        rig.ask_service(main);
+        let now = start.saturating_add(NanoDuration(WARM * STEP_120));
+        let ordered = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            cycle_with(&mut rig.conductor, &rig.scheduler, &mut NoServices, now);
+            rig.conductor.port_ordered().is_some()
+        });
+        assert!(ordered, "a port is ordered for the limit lowered");
+        assert_eq!(rig.conductor.port_ordered(), Some(live + 1));
+        // Born before the port comes back: the port ordered is too small for it.
+        let _ = add_track(&mut rig, "l3b.sixth", &[StepSystem::core(&SECOND)], false);
+        served(&mut rig, &[main], start, WARM + 1..WARM + STEPS);
+        assert_eq!(running(&mut rig), Some(unsigned(LOWERED)));
+        assert_eq!(rig.conductor.tracks().limit(), LOWERED);
+        assert_eq!(
+            rig.conductor.port_capacity(),
+            live + 2,
+            "room for the lots of every track that lives, the one born since the order too"
+        );
+        assert_eq!(rig.conductor.port_lost(), 0, "no lot finds the port full");
+    });
+}
+
+/// A port of end the scheduler refuses leaves the limit before in force: the journal says it,
+/// and the value waits, never in force. Fault caught: a limit taken without its port.
+#[test]
+fn a_port_refused_by_the_scheduler_leaves_the_limit_before() {
+    within(|| {
+        // One place of port, the port in force holds it: a second is refused.
+        let mut config = config(2, None);
+        config.graph.ports_max = 1;
+        let rig = Rig::with(&config, &FrameSettings::default(), ConductorDrive::Owned);
+        let (mut rig, main, _) = two_tracks_in(
+            rig,
+            &[("frame", FrameTracksSettings::DECL)],
+            (|_: &mut SettingsService| {}, None),
+            &[StepSystem::core(&SECOND)],
+            service_graph,
+            |rig| service_graph(rig, ServiceTemplate::track()),
+        );
+        let start = rig.conductor.time();
+        served(&mut rig, &[main], start, 0..WARM);
+        let said = format!(
+            "{} stays at {}: the scheduler refused the port of end of {} lots",
+            FrameTracksSettings::LIMIT_NAME,
+            at_start(),
+            RAISED + 1
+        );
+        let before = journal_lines_after(0, t3dd_frame::CHANNEL, &said);
+        write_limit(home_settings(&mut rig), RAISED, 1);
+        served(&mut rig, &[main], start, WARM..WARM + STEPS);
+        assert_eq!(
+            journal_lines_after(0, t3dd_frame::CHANNEL, &said),
+            before + 1,
+            "the journal says the refusal once"
+        );
+        assert_eq!(rig.conductor.tracks().limit(), at_start());
+        assert_eq!(rig.conductor.port_capacity(), at_start() + 1);
+        assert_eq!(rig.conductor.port_ordered(), None, "no port is ordered again");
+        served(&mut rig, &[main], start, WARM + STEPS..WARM + 2 * STEPS);
+        assert_eq!(
+            running(&mut rig),
+            Some(unsigned(at_start())),
+            "the value waits, never in force"
+        );
     });
 }
 

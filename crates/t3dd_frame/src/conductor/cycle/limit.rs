@@ -214,6 +214,13 @@ impl FrameConductor {
         self.retired.len()
     }
 
+    /// The lots of the port of end ordered for a new `frame.tracks.limit` and not yet taken, when
+    /// one is. Read by the tests.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn port_ordered(&self) -> Option<usize> {
+        self.limit_reload.ordered.map(NonZeroUsize::get)
+    }
+
     /// `limit` taken: the table of the tracks and the facade hold it, the conductor's settings
     /// say it, and the port is said reloaded, for node S1 of the next lot of the main track to
     /// push, which puts the value in force. No allocation: the list said reloaded has room for
