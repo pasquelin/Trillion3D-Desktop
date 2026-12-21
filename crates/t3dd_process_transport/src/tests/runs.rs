@@ -3,7 +3,9 @@
 //! conditions (a file written, a lock let go by a process that ended), never durations.
 
 use core::num::NonZeroU32;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(unix)]
+use core::sync::atomic::AtomicBool;
+use core::sync::atomic::{AtomicU64, Ordering};
 use std::ffi::OsString;
 use std::sync::Arc;
 #[cfg(unix)]
@@ -15,7 +17,7 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_command::grammar::{ARGS_OPTION, CALL_ENTRY};
 
 use super::roles::{SEVEN, TRIAL_COMMAND, TRIAL_VARIABLE, args_of, lead};
-use super::{Outcome, TEST_WAIT_LIMIT, TrialDir, TrialWake, WakeOf, holds, wait_until};
+use super::{Outcome, TEST_WAIT_LIMIT, TrialDir, TrialWake, WakeOf, holds, looks_held, wait_until};
 use crate::{RunDeadline, RunOutputs, ToolLaunch, ToolRunEnd, ToolRunId, ToolRunRefused, ToolRuns};
 
 /// Fixed (test): the capacity of the launches of the tests.
@@ -42,10 +44,6 @@ const ALONE_DEADLINE: Duration = Duration::from_millis(500);
 /// Fixed (test): how long a test looks whether the thread of every end wakes at rest.
 #[cfg(unix)]
 const REST_LOOK: Duration = Duration::from_millis(300);
-
-/// Fixed (test): the launches another thread makes while `a_free_lock_never_reads_held` looks
-/// at a free lock: each copies the descriptors of the program for a moment.
-const LAUNCHES_BESIDE_A_LOOK: u32 = 64;
 
 /// Fixed (test): the value of the variable given to the child alone.
 const TRIAL_VALUE: &str = "given to the child alone";
@@ -332,46 +330,31 @@ fn grandchild_left_after_a_normal_end_is_stopped() -> Outcome {
 }
 
 /// The look at the lock of a process of the trials (`holds`) never reads held a lock no
-/// process holds, while another thread of the program launches processes: a launch copies
-/// every descriptor of the program for a moment, the one of a look included, and a look that
-/// took the lock itself would leave it held for that moment.
+/// process holds, even when another process keeps a copy of the descriptor of an earlier look:
+/// a launch by another thread of the program keeps that copy until its exec, and a look that
+/// took the lock alone would leave it held that long. The test makes the copy certain, never a
+/// matter of timing: the earlier look stays open, a child keeps its descriptor as its standard
+/// input for its whole life, then the next look runs.
 #[test]
 fn a_free_lock_never_reads_held() -> Outcome {
     let dir = TrialDir::made()?;
     let lock = dir.0.join("free.lock");
-    std::fs::File::create(&lock)?;
-    let program = std::env::current_exe()?;
-    let launched = AtomicBool::new(false);
-    let mut looks = 0_u64;
-    let mut read_held = 0_u64;
-    std::thread::scope(|scope| {
-        let launcher = scope.spawn(|| {
-            for index in 0..LAUNCHES_BESIDE_A_LOOK {
-                let launch = std::process::Command::new(&program)
-                    .args(lead("plain"))
-                    .args([CALL_ENTRY, TRIAL_COMMAND, ARGS_OPTION])
-                    .arg(args_of("exit7", &dir.0, &format!("launched{index}")))
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .spawn();
-                if let Ok(mut child) = launch {
-                    let _ended = child.wait();
-                }
-            }
-            launched.store(true, Ordering::Release);
-        });
-        while !launched.load(Ordering::Acquire) {
-            looks += 1;
-            if holds(&lock) {
-                read_held += 1;
-            }
-        }
-        launcher.join()
-    })
-    .map_err(|_| "the thread that launches fell")?;
-    assert_eq!(
-        read_held, 0,
-        "a free lock read held {read_held} times in {looks} looks"
+    let earlier = std::fs::File::create(&lock)?;
+    assert!(!looks_held(&earlier), "no process holds the lock");
+    let mut keeper = std::process::Command::new(std::env::current_exe()?)
+        .args(lead("plain"))
+        .args([CALL_ENTRY, TRIAL_COMMAND, ARGS_OPTION])
+        .arg(args_of("hold", &dir.0, "keeper"))
+        .stdin(earlier)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    let next = dir.ready("keeper").map(|()| holds(&lock));
+    let _stopped = keeper.kill();
+    let _ended = keeper.wait();
+    assert!(
+        !next?,
+        "a free lock read held while a child keeps the descriptor of an earlier look"
     );
     Ok(())
 }
