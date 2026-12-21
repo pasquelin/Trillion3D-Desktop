@@ -82,6 +82,21 @@ output.publish(Some(CurrentTexture { texture, extent, format }));
   itself: `PassRecord::due` receives the current images of the frame and answers whether there is
   something to do.
 
+### An image block a shader reads
+
+An image block is a small block of data of one image, the camera for one, declared with
+`image_block(name, bytes)`. In the code of a pass, `ctx.image_block(id)` gives its address:
+
+- `shader`, an `UploadSpan`: push its `index` and its `offset` to the shader, which reads the block in
+  place, with no copy;
+- `region` and `offset`: the place of the block in the upload ring, for the node that writes it before
+  the submission.
+
+A pass that reads a block is recorded at each image: its tape is not kept. When no shader can read the
+upload ring yet, just after the opening of the device, the image is lost, and the next one goes. When
+the card refuses the block of one pass, `ctx.image_block` gives nothing, and the pass is skipped with its
+group and counted, whatever its code gives back.
+
 ### The nodes of the owner of an output
 
 The owner of an output (the module `present` for a window) places its own nodes around the graph
