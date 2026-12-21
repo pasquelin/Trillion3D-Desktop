@@ -1791,8 +1791,11 @@ impl ScriptRun {
     }
 
     /// The pause of the replay ends, by an answer (`answered`) or by a call approved: each other
-    /// track keeps the step the answer came at on its steps.
+    /// track keeps the step the answer came at on its steps. A table born during the pause is
+    /// taken first (`renew_paces`), so that the step of the answer, read on it, is never taken
+    /// for a step of the table before.
     fn pause_ends(&mut self, registry: &Registry, answered: bool) {
+        self.renew_paces(registry);
         for rank in 0..self.paces.len() {
             let track = self.paces[rank].track;
             self.paces[rank].at = answered.then(|| self.came_on(registry, track));

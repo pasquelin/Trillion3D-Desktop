@@ -356,6 +356,70 @@ fn a_track_opened_again_starts_its_lines_at_its_first_step() -> Outcome {
     Ok(())
 }
 
+/// Fixed (test): the steps the table born plays while the replay waits for the end of a job.
+const BORN_STEPS: u64 = 5;
+
+/// Another track opened again while the replay waits for the end of a job: the steps of the
+/// table born up to that end count in the pause, and the line after keeps its recorded spacing
+/// to the end on that table. Fault posed: the step of the end, read on the table born, taken for
+/// one of the table before and dropped → the line after comes too early.
+#[test]
+fn a_track_opened_again_during_a_pause_counts_its_steps_in_it() -> Outcome {
+    let registry = registry()?;
+    let runner = held_jobs(&registry);
+    let mut main = Track::open(&registry, TrackId::MAIN)?;
+    let _other = Track::open(&registry, OTHER)?;
+    let job = r#"{"call":"demo.run","args":{},"track":0,"tick":0}"#;
+    let end = r#"{"job_end":{"of":2,"at":0}}"#;
+    let after = set_line(OTHER, 5, GAP);
+    let mut run = replay_of(
+        REPLAY_RUN,
+        &[job, end, &after],
+        crate::endpoint::Grants::interface(),
+    )?;
+    // The job starts, held by its runner; the line of its end waits for it: the pause begins.
+    for _ in 0..GAP {
+        let _ = run.submit_due(&registry, TickIndex(main.tick));
+        main.step(&registry);
+        for envelope in drain(&registry) {
+            run.collect(&registry, &envelope);
+        }
+    }
+    assert!(run.answers_awaited(), "the line of end waits");
+    let mut other = Track::open(&registry, OTHER)?;
+    for _ in 0..BORN_STEPS {
+        other.step(&registry);
+    }
+    // The job ends and its end is collected: the pause ends, the table born at its step 5.
+    for _ in 0..GAP {
+        runner.finish(&registry);
+        main.step(&registry);
+        for envelope in drain(&registry) {
+            run.collect(&registry, &envelope);
+        }
+    }
+    assert!(!run.answers_awaited(), "the end of the job comes");
+    for _ in 0..ROUNDS {
+        let _ = run.submit_due(&registry, TickIndex(main.tick));
+        other.step(&registry);
+        for envelope in drain(&registry) {
+            run.collect(&registry, &envelope);
+        }
+        if run.is_done() {
+            break;
+        }
+    }
+    assert!(run.is_done(), "{:?}", run.results());
+    let applied = run
+        .results()
+        .last()
+        .and_then(|line| serde_json::from_str::<serde_json::Value>(&line.envelope).ok())
+        .and_then(|envelope| envelope["applied_at_tick"].as_u64());
+    assert_eq!(applied, Some(BORN_STEPS + GAP), "{:?}", run.results());
+    run.end(&registry);
+    Ok(())
+}
+
 /// A line approved by a person on another track that stands paused, the line after it one step
 /// later: the approval moves the start of that track by the steps it played, none, and the line
 /// after it is given on the paused track. Fault posed: the pause measured at the step held back
