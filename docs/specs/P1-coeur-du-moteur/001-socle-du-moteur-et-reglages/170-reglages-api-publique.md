@@ -127,6 +127,14 @@ de la règle du réglage (`PublishedCopies::by_rule`, `sets_with_origin`).
   (issue #22) ; essais `an_origin_moved_alone_tells_its_followers_only`,
   `an_origin_moved_alone_by_auto_or_in_each_target_tells_its_target` (`t3dd_settings`) et
   `an_origin_moved_alone_by_another_caller_shows_in_the_open_window` (`t3dd_editor`).
+- Les mots de `setting.changed` et de `setting.origin.changed` portent la source, et une marque :
+  `SettingChangedEvent::told_by_source` (issue #91). La marque dit si la source suffit à nommer ce
+  qui donne la valeur. La règle vit une seule fois, dans `Position::told_by_source`. La source suffit
+  pour une valeur posée dans une source et pour le défaut. Elle ne suffit pas pour un profil (la
+  source est celle de son sélecteur), une plateforme (son nom manque) ni une valeur imposée par un
+  monde (elle compte pour la séance). Le client lit alors la position par `setting.get`. La marque
+  prend le bit haut, libre, de l'octet de la source : aucun autre nombre ne bouge. Essai
+  `an_event_says_when_its_source_is_not_the_whole_position`.
 - **Choix fait en l'absence du mainteneur** (issue #22) : le sujet public `setting.origin.changed`.
   Raison : `setting.changed` garde sa promesse, il ne part pas pour une origine seule ; un sujet à
   part dit l'origine sans réveiller les copies ni les modules. Dans l'app de référence, la personne

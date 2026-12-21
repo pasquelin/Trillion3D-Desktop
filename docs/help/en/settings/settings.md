@@ -182,6 +182,13 @@ the default's value, `"auto"` over a rule that gives the same value. Its event c
 `setting.changed` (the key, the source, the cause, the version, the target, the call), without a
 value: read the value with `setting.get` if you need its whole origin.
 
+The source in the events of both topics is not always the whole origin. A value a profile gives
+has the source where its selector is chosen; a value of a platform does not name the platform; a
+value a world imposes counts as the session. The event marks these cases
+(`SettingChangedEvent::told_by_source` is false; in the raw words, the highest bit of the byte of
+the source is set). Read the value with `setting.get` then: its position names the profile, the
+platform or the world.
+
 ## The files
 
 The author's files are TOML, one key per line, the full name of each setting in quotes:

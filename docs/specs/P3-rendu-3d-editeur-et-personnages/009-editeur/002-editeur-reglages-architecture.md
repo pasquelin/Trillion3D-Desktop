@@ -87,6 +87,12 @@ l'export et la comparaison ; la version d'avant de chaque fichier écrit (`backu
   `an_origin_moved_alone_by_another_caller_shows_in_the_open_window` et
   `an_origin_moved_alone_reads_the_line_again_unless_the_window_wrote_it`. Le sujet est un choix
   fait en l'absence du mainteneur : sa raison est dans la spec 170 (`170-reglages-api-publique.md`).
+- **Une ligne ne dit jamais la source d'un sélecteur pour celle de sa valeur** (issue #91).
+  L'événement `setting.changed` porte la source, pas la position entière. Sa marque `told_by_source`
+  dit si la source suffit à nommer ce qui donne la valeur (spec 170). Si elle suffit, la fenêtre
+  prend la valeur de l'événement. Sinon (profil, plateforme, valeur imposée), elle relit la ligne
+  par `setting.get`, même quand la position ne change pas. Essai
+  `a_value_of_a_profile_is_never_said_to_be_of_the_source_of_its_selector`.
 - **Elle ne lit pas la mémoire du registre.** Pas de référence partagée, donc pas de verrou : ce qu'un
   agent voit par MCP est exactement ce que voit la fenêtre (même commande, même réponse).
 - **Ce que l'éditeur passe à l'hôte** : ses propres ensembles (`editor.*`, `controls.look.*`, déclarés aux

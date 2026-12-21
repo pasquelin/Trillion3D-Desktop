@@ -161,7 +161,7 @@ s'adapte), est une donnée du monde, pas un réglage.
 | les systèmes d'un monde qui lisent l'ensemble | la marque de version de la ressource : un système réactif tourne au pas où v est appliquée, et lit les **champs changés** (un ensemble de bits par ensemble de réglages, remis à zéro à l'étape 1c suivante) pour ne refaire que ce qui dépend du champ | au pas qui applique v, dans chaque monde |
 | le module propriétaire, pour ce qu'il tient hors de l'ECS | `settings_changed(&mut self, set, changed_fields, values)` de son `RunningModule`, au nœud S3 (modules) du lot de service, après S1, avec son `ServiceContext` (`core.md` §3.7) ; jamais sur le thread du conducteur ; accès exclusif à ce qu'il possède (accordé, `core.md` §3.7) | dans le lot de service qui a produit la version, seulement si un de ses ensembles a changé |
 | la préparation du rendu | sa copie à l'extraction (§3.9) | à l'extraction suivante |
-| les clients externes | le sujet `setting.changed {name, track?, source, cause, version, invocation, old?, new?}` (anciennes et nouvelles valeurs seulement pour les scalaires : la charge reste de taille fixe) ; `cause` : écriture, profil, fait, fichier, limite, rechargement | à la fin du nœud S1, s'il y a un abonné |
+| les clients externes | le sujet `setting.changed {name, track?, source, told_by_source, cause, version, invocation, old?, new?}` (anciennes et nouvelles valeurs seulement pour les scalaires : la charge reste de taille fixe) ; `cause` : écriture, profil, fait, fichier, limite, rechargement | à la fin du nœud S1, s'il y a un abonné |
 
 **Le démarrage est un changement comme un autre.** Au `start` d'un module, son
 `settings_changed` est appelé avec **tous** les champs marqués changés, sur les valeurs
