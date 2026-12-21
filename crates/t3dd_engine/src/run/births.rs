@@ -212,7 +212,7 @@ impl WorldBirths {
     ) {
         if board.take(ModuleDemand::TRACKS) {
             let removals = &mut bundle.removals;
-            board.take_track_closes(self.asks.places(), &mut |track| {
+            board.take_track_closes(&mut |track| {
                 removals.push(TrackRemoval::new(track));
             });
         }

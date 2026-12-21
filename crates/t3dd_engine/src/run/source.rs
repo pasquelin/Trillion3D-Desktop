@@ -1579,7 +1579,7 @@ mod tests {
     use super::super::sink::{CoreSink, TaskValues, WaitFollow, WaitOut, post_retry_ns};
     use super::super::start::pass_counts;
     use super::super::tests::{
-        answer, answer_of, called, commands_of, engine_of, launch_in, run_a_little, started_parts,
+        answer, answer_of, commands_of, engine_of, launch_in, run_a_little, started_parts,
     };
     use super::super::world::{
         WorldFacts, main_rate, main_rules, main_types, main_world, world_declarations,
@@ -5171,9 +5171,10 @@ mod tests {
             harness_with("\"task.service_class\" = \"standard\"\n\"frame.tracks.limit\" = 64\n");
         harness.births_on();
         let far = TrackId::from_raw(64);
-        let asks = harness.asks();
+        let board = harness.board();
         let mut asked = false;
-        let allocated = t3dd_base::test_support::allocations_of!(|| asked = asks.ask_close(far));
+        let allocated =
+            t3dd_base::test_support::allocations_of!(|| asked = board.ask_track_close(far));
         assert!(asked, "asked for the first time");
         assert_eq!(allocated, 0, "a removal asked allocates nothing");
         let main = harness.services.take(TrackId::MAIN, ServiceDemand::TRACKS);
@@ -5228,11 +5229,14 @@ mod tests {
             });
         }
 
-        /// What `world.track.close` answers for `track`, played at a boundary.
-        fn close(&mut self, track: TrackId) -> serde_json::Value {
+        /// What `world.track.close` answers for `track` — its plan alone under `dry_run` —, played
+        /// at a boundary.
+        fn close(&mut self, track: TrackId, dry_run: bool) -> serde_json::Value {
             let commands = Arc::clone(&self.commands);
             let args = format!("{{\"track\":{}}}", track.to_raw());
-            match called(&commands, "world.track.close", &args) {
+            let request = t3dd_command::CallRequest::json("world.track.close", &args);
+            let request = if dry_run { request.dry_run() } else { request };
+            match commands.call(&mut t3dd_command::test_support::interface_person(), request) {
                 t3dd_command::CallTicket::Queued(invocation) => self
                     .cycle_until("the close is answered", |_| {
                         answer_of(&commands, t3dd_command::CallTicket::Queued(invocation))
@@ -5301,8 +5305,10 @@ mod tests {
 
     /// A track added at a place past `frame.tracks.limit` — the free place under it held for a
     /// track removed whose values are still to be taken out — is closed by `world.track.close` as
-    /// any other; a number no track lives at is refused at once. Fault caught: a number compared
-    /// to the limit alone, which refuses a living track.
+    /// any other, and its plan closes nothing; a number past the limit no track lives at is refused
+    /// at once, the one of the track closed too. Faults caught: a number compared to the limit
+    /// alone, which refuses a living track; the numbers under the farthest track closed taken for
+    /// living ever after.
     #[test]
     fn a_track_past_the_places_of_the_limit_is_closed() {
         let _alone = ONE_AT_A_TIME.locked();
@@ -5314,7 +5320,10 @@ mod tests {
             ),
         ));
         let commands = commands_of(&engine);
-        let mut driven = Driven { engine, commands };
+        let mut driven = Driven {
+            engine,
+            commands: Arc::clone(&commands),
+        };
         let prepared = driven.prepared();
         assert!(
             t3dd_command::published::<Arc<TrackAsks>>(&driven.commands)
@@ -5322,14 +5331,13 @@ mod tests {
             "the birth is asked"
         );
         driven.until_lives(OTHER, true);
-        let closed = driven.close(OTHER);
+        let closed = driven.close(OTHER, false);
         assert_eq!(closed["status"], "done", "{closed}");
         driven.until_lives(OTHER, false);
         let far = driven.added(prepared);
         assert_eq!(far, TrackId::from_raw(2), "the free place is held: another");
         driven.cycle_until("the board says the track", |_| Some(()));
-        let Some(reader) =
-            t3dd_command::published::<t3dd_frame::commands::StatusReader>(&driven.commands)
+        let Some(reader) = t3dd_command::published::<t3dd_frame::commands::StatusReader>(&commands)
         else {
             panic!("a host with a conductor publishes the board of its loop");
         };
@@ -5337,12 +5345,28 @@ mod tests {
         let allocated = t3dd_base::test_support::allocations_of!(|| lives = reader.lives(far));
         assert!(lives, "the board says the track past the limit");
         assert_eq!(allocated, 0, "the look at the board allocates nothing");
-        let closed = driven.close(far);
+        let planned = driven.close(far, true);
+        assert_eq!(planned["status"], "done", "{planned}");
+        driven.cycle_until("the track planned closed lives on", |conductor| {
+            assert!(
+                conductor.tracks().find(far).is_ok(),
+                "a plan closes nothing"
+            );
+            Some(())
+        });
+        let closed = driven.close(far, false);
         assert_eq!(closed["status"], "done", "{closed}");
         driven.until_lives(far, false);
-        let unknown = driven.close(TrackId::from_raw(3));
-        assert_eq!(unknown["error"]["code"], "frame.unknown_track", "{unknown}");
-        let Driven { engine, commands } = driven;
+        driven.cycle_until("the board says the track gone", |_| {
+            (!reader.lives(far)).then_some(())
+        });
+        // Gone, its number is refused at once as one no track ever had, its plan too.
+        for gone in [far, TrackId::from_raw(3)] {
+            for refused in [driven.close(gone, false), driven.close(gone, true)] {
+                assert_eq!(refused["error"]["code"], "frame.unknown_track", "{refused}");
+            }
+        }
+        let Driven { engine, .. } = driven;
         drop(commands);
         let _report = engine.stop();
     }

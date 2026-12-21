@@ -867,7 +867,7 @@ mod tests {
     }
 
     /// `name` called with the arguments `args` by a person granted every class: its ticket.
-    pub(super) fn called(
+    fn called(
         commands: &t3dd_command::Registry,
         name: &str,
         args: &str,

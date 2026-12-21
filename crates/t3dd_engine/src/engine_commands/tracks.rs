@@ -9,7 +9,7 @@ use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use t3dd_base::{NameKey, Rate, TrackId};
+use t3dd_base::{NameKey, Rate};
 use t3dd_collections::BoundedQueue;
 use t3dd_module::{ModuleBoard, ModuleDemand};
 
@@ -66,9 +66,8 @@ pub(crate) struct TrackAsks {
     waiting: AtomicUsize,
     /// The births that may wait: `frame.tracks.limit` in force.
     room: AtomicUsize,
-    /// The places of the tracks whose removal is looked for: the highest `frame.tracks.limit` in
-    /// force since the start, since a limit lowered removes no track, or past it, the place of the
-    /// farthest track asked removed (`ask_close`).
+    /// The places a track born may have: the highest `frame.tracks.limit` in force since the start,
+    /// since a limit lowered removes no track.
     places: AtomicUsize,
     tickets: AtomicU64,
     board: Arc<ModuleBoard>,
@@ -164,24 +163,15 @@ impl TrackAsks {
         Some(ask)
     }
 
-    /// The places of the tracks whose removal is looked for: the highest `frame.tracks.limit` in
-    /// force since the start, or past it, the place of the farthest track asked removed. A track
-    /// may live past this: the limit counts the tracks, not the places.
+    /// The places a track born may have: the highest `frame.tracks.limit` in force since the start.
+    /// A track added while free places are held may live past this: the limit counts the tracks,
+    /// not the places.
     pub(crate) fn places(&self) -> usize {
         self.places.load(Ordering::SeqCst)
     }
 
-    /// Asks the track `track` to be removed (`ModuleBoard::ask_track_close`), its place looked
-    /// for from now on, past the limit too: whether it was not asked already. Atomic writes,
-    /// nothing allocated.
-    pub(crate) fn ask_close(&self, track: TrackId) -> bool {
-        self.places
-            .fetch_max(usize::from(track.to_raw()) + 1, Ordering::SeqCst);
-        self.board.ask_track_close(track)
-    }
-
     /// `frame.tracks.limit` reloaded while the loop runs: as many births may wait as `limit`
-    /// from now on, those that wait already kept; the places a removal may name grow with it,
+    /// from now on, those that wait already kept; the places a track born may have grow with it,
     /// and never shrink. Two atomic writes, nothing allocated.
     pub(crate) fn set_limit(&self, limit: NonZeroUsize) {
         self.room.store(limit.get(), Ordering::SeqCst);
@@ -266,12 +256,12 @@ mod set {
         registry: &t3dd_command::Registry,
     ) -> Result<TrackId, CommandError> {
         let track = TrackId::from_raw(args.track);
-        let looked_for = usize::from(args.track) < asks_of(registry)?.places();
+        let under_the_limit = usize::from(args.track) < asks_of(registry)?.places();
         let lives = || {
             published::<t3dd_frame::commands::StatusReader>(registry)
                 .is_some_and(|reader| reader.lives(track))
         };
-        if !looked_for && !lives() {
+        if !under_the_limit && !lives() {
             return Err(CommandError::new(
                 t3dd_frame::track::codes::UNKNOWN_TRACK,
                 t3dd_base::message!("no track {track} lives", track = args.track;
@@ -369,7 +359,7 @@ mod set {
     ) -> Result<TrackCloseResult, CommandError> {
         let track = closed_track(args, ctx.registry())?;
         Ok(TrackCloseResult {
-            asked: asks_of(ctx.registry())?.ask_close(track),
+            asked: asks_of(ctx.registry())?.board().ask_track_close(track),
         })
     }
 

@@ -11,7 +11,9 @@
 //! the one wanted, the one whose graphs are in force — tell node S3 when a module asked on may
 //! be installed.
 
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
+use core::sync::atomic::{
+    AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence,
+};
 use std::num::NonZeroUsize;
 use std::sync::OnceLock;
 
@@ -728,8 +730,9 @@ pub struct ModuleBoard {
     track_closes: AtomicBitSet,
     /// The removals asked that the facade has not taken yet, one bit per number of a track.
     closes_new: AtomicBitSet,
-    /// Whether a removal was asked since the facade last took them: none, nothing is walked.
-    closes_waiting: AtomicBool,
+    /// How many numbers of tracks the next take walks: up to the farthest removal handed since the
+    /// facade last took them, whatever `frame.tracks.limit`; zero when none was, nothing walked.
+    closes_reach: AtomicUsize,
     /// What the shelves of the works of the background are made with.
     pub(crate) background: BackgroundValues,
     /// The opener of the scheduler of the host, given with it: what `module.background.list`
@@ -794,7 +797,7 @@ impl ModuleBoard {
             counts: HostCounts::default(),
             track_closes: AtomicBitSet::with_capacity(TrackId::NUMBERS),
             closes_new: AtomicBitSet::with_capacity(TrackId::NUMBERS),
-            closes_waiting: AtomicBool::new(false),
+            closes_reach: AtomicUsize::new(0),
             background,
             tasks: OnceLock::new(),
             background_closed: AtomicBool::new(false),
@@ -949,20 +952,18 @@ impl ModuleBoard {
     /// Hands the removal of the track `number` to the next take, the conductor woken.
     fn hand_track_close(&self, number: usize) {
         let _ = self.closes_new.raise(number, Ordering::SeqCst);
-        self.closes_waiting.store(true, Ordering::SeqCst);
+        // After its bit: a take that reads this reach finds the bit up.
+        self.closes_reach.fetch_max(number + 1, Ordering::SeqCst);
         self.raise(ModuleDemand::TRACKS);
     }
 
-    /// Takes each removal of a track asked since the last take, `each` told the track, among the
-    /// first `places` numbers of tracks: the caller counts there every track asked, one past
-    /// `frame.tracks.limit` too. Nothing walked when none was asked; otherwise the words
-    /// of those places only.
-    pub fn take_track_closes(&self, places: usize, each: &mut dyn FnMut(TrackId)) {
-        if !self.closes_waiting.swap(false, Ordering::SeqCst) {
-            return;
-        }
+    /// Takes each removal of a track asked since the last take, `each` told the track, whatever
+    /// its number. Nothing walked when none was asked; otherwise the words up to the farthest
+    /// asked only.
+    pub fn take_track_closes(&self, each: &mut dyn FnMut(TrackId)) {
+        let reach = self.closes_reach.swap(0, Ordering::SeqCst);
         let words = self.closes_new.words();
-        let walked = &words[..places.div_ceil(WORD_BITS).min(words.len())];
+        let walked = &words[..reach.div_ceil(WORD_BITS).min(words.len())];
         for (at, word) in walked.iter().enumerate() {
             if word.load(Ordering::Relaxed) == 0 {
                 continue;
@@ -2917,15 +2918,16 @@ mod tests {
         assert!(lost.contains("being 7; the journal names it"), "{lost}");
     }
 
-    /// The removals asked are taken once each, by a walk of the places of the table only, and
-    /// only when one was asked since the last take; a removal stays asked until it ends
+    /// The removals asked are taken once each, whatever their number, one handed again too, and
+    /// nothing is walked when none was asked since the last take; a removal stays asked until it
+    /// ends. Fault caught: a removal past the reach of the walk, asked and never taken
     /// (`001-socle-du-moteur-et-reglages/amendements/057-la-facade-fait-naitre-le-monde-d-une-piste-et-le-lache.md`).
     #[test]
-    fn removals_asked_are_taken_once_within_the_places() {
+    fn removals_asked_are_taken_once_whatever_their_number() {
         let board = counted_board();
-        let taken = |places: usize| {
+        let taken = || {
             let mut tracks = Vec::new();
-            board.take_track_closes(places, &mut |track| tracks.push(track.to_raw()));
+            board.take_track_closes(&mut |track| tracks.push(track.to_raw()));
             tracks
         };
         assert!(board.ask_track_close(super::TrackId::from_raw(3)));
@@ -2933,16 +2935,20 @@ mod tests {
             !board.ask_track_close(super::TrackId::from_raw(3)),
             "not ended"
         );
-        assert_eq!(taken(64), vec![3]);
-        assert!(taken(64).is_empty(), "taken once");
-        // Past the places of the table: never walked.
-        assert!(board.ask_track_close(super::TrackId::from_raw(200)));
-        assert!(taken(64).is_empty(), "past the places");
+        assert_eq!(taken(), vec![3]);
+        assert!(taken().is_empty(), "taken once");
+        // The two ends of the numbers of tracks, the farthest asked first.
+        let last = super::TrackId::from_raw(u16::MAX);
+        assert!(board.ask_track_close(last));
+        assert!(board.ask_track_close(super::TrackId::from_raw(0)));
+        assert_eq!(taken(), vec![0, u16::MAX]);
+        board.track_close_again(last);
+        assert_eq!(taken(), vec![u16::MAX], "handed again");
         board.track_close_ended(super::TrackId::from_raw(3));
         assert!(
             board.ask_track_close(super::TrackId::from_raw(3)),
             "ended: asked again"
         );
-        assert_eq!(taken(64), vec![3]);
+        assert_eq!(taken(), vec![3]);
     }
 }
