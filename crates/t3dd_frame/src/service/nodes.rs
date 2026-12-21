@@ -369,16 +369,11 @@ fn take_limit_wait(service: &SettingsService, wait: &mut Waiting<u16>) {
             .location(*key)
             .is_some_and(|(set, field)| core::ptr::eq(set, limit.set) && field == limit.field)
         {
-            wait.tell(value.as_ref(), most_tracks);
+            wait.tell(value.as_ref(), |value| {
+                <u16 as t3dd_settings::SettingType>::from_value(value).ok()
+            });
         }
     }
-}
-
-/// A count of tracks, as `frame.tracks.limit` holds it.
-fn most_tracks(value: &t3dd_settings::SettingValue) -> Option<u16> {
-    value
-        .as_unsigned()
-        .and_then(|value| u16::try_from(value).ok())
 }
 
 /// The budget of a lot of service of a track of `step_ns` nanoseconds per nominal step: the

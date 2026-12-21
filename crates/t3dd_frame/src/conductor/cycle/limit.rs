@@ -14,13 +14,11 @@
 use core::num::NonZeroUsize;
 use std::sync::Arc;
 
-use t3dd_settings::{Reloaded, SettingsEntry};
 use t3dd_tasks::{CompletionPort, Scheduler};
 
 use super::FrameConductor;
 use crate::conductor::COMPLETION_PORT;
 use crate::conductor::lot::PortOrder;
-use crate::conductor::port::RetiredPort;
 use crate::conductor::service::ServiceSource;
 use crate::conductor::waiter::ConductorWaiter;
 use crate::step::Waiting;
@@ -74,11 +72,6 @@ impl LimitReload {
     }
 }
 
-/// Whether `said` is the port of end said reloaded.
-fn is_port_said(said: &SettingsEntry) -> bool {
-    matches!(said, SettingsEntry::Reloaded(reloaded) if reloaded.target == COMPLETION_PORT)
-}
-
 impl FrameConductor {
     /// The lots the port of end holds for a limit of `limit` tracks and `stages` stages: one per
     /// track the limit admits, or per track that lives past a limit lowered, plus one per stage,
@@ -109,7 +102,7 @@ impl FrameConductor {
         if self.limit_reload.aimed == Some(limit) {
             return;
         }
-        self.reloaded.retain(|said| !is_port_said(said));
+        self.unsay_common_reloaded(COMPLETION_PORT);
         self.limit_reload.cancel();
         let room = self.port_room(limit, self.held_stages);
         if room == self.port.capacity() {
@@ -169,25 +162,19 @@ impl FrameConductor {
             }
         };
         fresh.take_hooks_of(&self.port);
-        let old = core::mem::replace(&mut self.port, fresh);
-        let old_id = core::mem::replace(&mut self.port_id, id);
-        let flight = core::mem::take(&mut self.port_flight);
-        if flight == 0 && scheduler.unregister_port(old_id).is_ok() {
-            order.dropped = Some(old);
-        } else {
-            // The list full: the one node S6 reserved takes its ports, and the full one goes
-            // back to the lot, empty. No allocation here.
-            if self.retired.len() == self.retired.capacity()
-                && order.retired_room.capacity() > self.retired.len()
-            {
-                order.retired_room.append(&mut self.retired);
-                core::mem::swap(&mut self.retired, &mut order.retired_room);
+        match self.replace_port(scheduler, fresh, id) {
+            Ok(old) => order.dropped = Some(old),
+            Err(retired) => {
+                // The list full: the one node S6 reserved takes its ports, and the full one goes
+                // back to the lot, empty. No allocation here.
+                if self.retired.len() == self.retired.capacity()
+                    && order.retired_room.capacity() > self.retired.len()
+                {
+                    order.retired_room.append(&mut self.retired);
+                    core::mem::swap(&mut self.retired, &mut order.retired_room);
+                }
+                self.retired.push(retired);
             }
-            self.retired.push(RetiredPort {
-                port: old,
-                id: old_id,
-                flight,
-            });
         }
         self.take_limit(limit, services);
     }
@@ -204,10 +191,6 @@ impl FrameConductor {
             generation: self.limit_reload.generation.wrapping_add(1),
             ..LimitReload::default()
         };
-        self.reloaded.push(SettingsEntry::Reloaded(Reloaded {
-            target: COMPLETION_PORT,
-            module: None,
-            track: None,
-        }));
+        self.say_common_reloaded(COMPLETION_PORT);
     }
 }

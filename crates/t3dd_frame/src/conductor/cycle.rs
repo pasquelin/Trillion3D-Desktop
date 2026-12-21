@@ -3125,21 +3125,35 @@ impl FrameConductor {
         ));
         let id =
             scheduler.register_port(Arc::clone(&port) as Arc<dyn t3dd_tasks::CompletionPort>)?;
+        if let Err(retired) = self.replace_port(scheduler, port, id) {
+            self.retired.push(retired);
+        }
+        Ok(())
+    }
+
+    /// Puts `port`, registered as `id`, in the place of the port of end. The port before comes
+    /// back when it is unregistered now, nothing able to come back through it any more (a lot
+    /// waiting in it still counts in its flight); otherwise, or while a worker still ends a lot
+    /// through it (`task.graph_busy`), it comes back retired, for the caller to keep until its
+    /// lots are back. No allocation.
+    fn replace_port(
+        &mut self,
+        scheduler: &Scheduler,
+        port: Arc<FrameCompletionPort>,
+        id: PortId,
+    ) -> Result<Arc<FrameCompletionPort>, RetiredPort> {
         let old = core::mem::replace(&mut self.port, port);
         let old_id = core::mem::replace(&mut self.port_id, id);
         let flight = core::mem::take(&mut self.port_flight);
-        // Unregistered now if nothing can come back through it any more (a lot waiting in it
-        // still counts in `flight`); otherwise, or while a worker still ends a lot through it
-        // (`task.graph_busy`), when its lots are back.
-        let free = flight == 0 && scheduler.unregister_port(old_id).is_ok();
-        if !free {
-            self.retired.push(RetiredPort {
+        if flight == 0 && scheduler.unregister_port(old_id).is_ok() {
+            Ok(old)
+        } else {
+            Err(RetiredPort {
                 port: old,
                 id: old_id,
                 flight,
-            });
+            })
         }
-        Ok(())
     }
 
     /// Reserves slots for `graphs` and installs them; on a refusal, every slot it reserved is
@@ -6034,11 +6048,27 @@ impl FrameConductor {
         if target == self.history_target.unwrap_or(self.history_spans) {
             return;
         }
-        self.reloaded.retain(|said| {
-            !matches!(said, SettingsEntry::Reloaded(reloaded) if reloaded.target == FRAME_HISTORY)
-        });
+        self.unsay_common_reloaded(FRAME_HISTORY);
         self.reserve_history_anew(target);
         self.say_history_reloaded();
+    }
+
+    /// `target`, a resource common to every track, said reloaded, for node S1 of the main track
+    /// to push. No allocation: the list said reloaded has room for it (`reloads_for`).
+    fn say_common_reloaded(&mut self, target: ReloadTarget) {
+        self.reloaded.push(SettingsEntry::Reloaded(Reloaded {
+            target,
+            module: None,
+            track: None,
+        }));
+    }
+
+    /// The reload of `target`, a resource common to every track, said and not pushed yet, taken
+    /// back: the registry would put in force a value it was not said for.
+    fn unsay_common_reloaded(&mut self, target: ReloadTarget) {
+        self.reloaded.retain(
+            |said| !matches!(said, SettingsEntry::Reloaded(reloaded) if reloaded.target == target),
+        );
     }
 
     /// Opens a new reserve of the rings of the history, for `target` (the span and the ceiling):
@@ -6119,11 +6149,7 @@ impl FrameConductor {
         self.history_target = None;
         self.history_spans = target;
         self.history_waits = HistoryWaits::default();
-        self.reloaded.push(SettingsEntry::Reloaded(Reloaded {
-            target: FRAME_HISTORY,
-            module: None,
-            track: None,
-        }));
+        self.say_common_reloaded(FRAME_HISTORY);
     }
 
     /// The settings of the wait of `change` taken: the slice of the play
