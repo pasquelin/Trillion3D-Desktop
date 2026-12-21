@@ -521,7 +521,8 @@ pub(crate) fn description(variant: &str, dir: &Path) -> Outcome<LaunchDescriptio
 /// lock alone would leave it held that moment, and the next look would read a process that
 /// ended as living; a shared one held a moment stops no other look.
 fn holds(lock: &Path) -> bool {
-    File::open(lock).is_ok_and(|file| matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)))
+    File::open(lock)
+        .is_ok_and(|file| matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)))
 }
 
 #[cfg(any(feature = "provider", feature = "runs", all(unix, feature = "held")))]

@@ -369,7 +369,10 @@ fn a_free_lock_never_reads_held() -> Outcome {
         launcher.join()
     })
     .map_err(|_| "the thread that launches fell")?;
-    assert_eq!(read_held, 0, "a free lock read held {read_held} times in {looks} looks");
+    assert_eq!(
+        read_held, 0,
+        "a free lock read held {read_held} times in {looks} looks"
+    );
     Ok(())
 }
 
@@ -724,4 +727,3 @@ fn windows_end_waits_the_leader_then_ends_the_job() -> Outcome {
     assert_eq!(trial.probe().runtime_threads.load(Ordering::Relaxed), 0);
     Ok(())
 }
-
