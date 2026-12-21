@@ -1,7 +1,7 @@
 //! What the commands of the views, of the meshes and of the state take and give.
 
 use t3dd_base::HasErrorCode as _;
-use t3dd_gpu::EXTENT_AXES;
+use t3dd_gpu::{EXTENT_AXES, TextureId};
 use t3dd_shader::ShaderError;
 
 use crate::component::MeshShape;
@@ -356,6 +356,8 @@ pub(crate) struct ViewEntry {
     pub sections: Vec<SectionEntry>,
     /// The number of its last image; absent before the first.
     pub last_image: Option<u64>,
+    /// The texture that image was written in, as `gpu.texture.export` takes it.
+    pub image_texture: Option<String>,
     /// Where a shader reads that image.
     pub image_index: Option<u32>,
 }
@@ -364,7 +366,7 @@ impl ViewEntry {
     pub(crate) fn of(
         view: ViewOutputId,
         desc: &ViewDesc,
-        image: Option<ViewImage>,
+        (image, texture): (Option<ViewImage>, Option<TextureId>),
         hooks: &SectionHooks,
     ) -> Self {
         let sections = ViewSection::ALL.map(|section| SectionEntry {
@@ -391,6 +393,10 @@ impl ViewEntry {
             rules: desc.rules,
             sections: sections.into(),
             last_image: image.map(|image| image.timeline),
+            image_texture: texture.map(|texture| {
+                let raw = texture.raw();
+                format!("texture:{}v{}", raw.index(), raw.generation())
+            }),
             image_index: image.map(|image| image.bind.0),
         }
     }

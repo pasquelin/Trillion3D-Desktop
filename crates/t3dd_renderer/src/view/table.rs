@@ -66,6 +66,11 @@ impl ShownView {
         RawHandle::from_word(texture).map(TextureId::from_raw)
     }
 
+    /// The texture written last.
+    fn texture(&self) -> Option<TextureId> {
+        RawHandle::from_word(self.texture.load(Ordering::Relaxed)).map(TextureId::from_raw)
+    }
+
     /// A shader reads `texture` at `bind`. Off the image.
     pub fn bind(&self, texture: TextureId, bind: BindIndex) {
         self.bind.store(bind.0, Ordering::Relaxed);
@@ -374,6 +379,17 @@ impl RenderViews {
     /// without a lock.
     pub fn image(&self, view: ViewOutputId) -> Option<ViewImage> {
         self.board.image(view)
+    }
+
+    /// The texture the last image of a view was written in, to write it to a file
+    /// (`gpu.texture.export`): in the linear colours of the render. `None` before its first image,
+    /// and once it is closed.
+    pub fn texture(&self, view: ViewOutputId) -> Option<TextureId> {
+        let shown = self.board.shown(view)?;
+        let generation = view.raw().generation().get();
+        let same = || shown.generation.load(Ordering::Acquire) == generation;
+        let texture = same().then(|| shown.texture()).flatten();
+        texture.filter(|_| same())
     }
 }
 

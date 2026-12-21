@@ -5,10 +5,10 @@
 
 use core::f64::consts::TAU;
 
+use t3dd_ecs::spatial::Placement;
 use t3dd_math::transcendental::{atan2, sin_cos};
 use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_renderer::component::{MeshShape, MeshSource, RenderedMesh};
-use t3dd_renderer::view::camera::{Camera, Projection};
 
 /// An object of the scene: what an entity is created with.
 #[derive(Clone, Copy, Debug)]
@@ -144,33 +144,26 @@ pub struct Orbit {
     pub radius_m: f64,
     /// How high it is, in metres.
     pub height_m: f64,
-    /// Its vertical field of view.
-    pub vertical_fov_rad: f32,
-    /// The near plane, in metres (`render.view.near_m`).
-    pub near_m: f32,
 }
 
 impl Orbit {
-    /// The camera at `turn`, a part of a whole turn, which looks at the centre of the scene.
-    pub fn camera(&self, turn: f64) -> Camera {
+    /// The place of the camera at `turn`, a part of a whole turn: it looks at the centre of the
+    /// scene.
+    pub fn placement(&self, turn: f64) -> Placement {
         let angle = turn * TAU;
         let (sine, cosine) = sin_cos(angle);
         // Down by the angle whose tangent is the height over the radius, then around the axis.
         let down = atan2(self.height_m, self.radius_m);
         let pitch = Quat::from_axis_angle(Vec3::X, -down as f32);
         let yaw = Quat::from_axis_angle(Vec3::Y, angle as f32);
-        Camera {
+        Placement {
             position: WorldPosition::from_array([
                 self.radius_m * sine,
                 self.height_m,
                 self.radius_m * cosine,
             ]),
             rotation: yaw.mul_quat(pitch),
-            projection: Projection::Perspective {
-                vertical_fov_rad: self.vertical_fov_rad,
-                near_m: self.near_m,
-            },
-            layers: u32::MAX,
+            ..Placement::default()
         }
     }
 }
@@ -182,8 +175,6 @@ mod tests {
     const ORBIT: Orbit = Orbit {
         radius_m: 14.0,
         height_m: 7.0,
-        vertical_fov_rad: 0.9,
-        near_m: 0.05,
     };
 
     /// A ground, then the shapes promised, no two of the same colour. Fault to see failing: a ring
@@ -229,7 +220,7 @@ mod tests {
     #[test]
     fn the_camera_looks_at_the_centre() {
         for step in 0..8 {
-            let camera = ORBIT.camera(f64::from(step) / 8.0);
+            let camera = ORBIT.placement(f64::from(step) / 8.0);
             let forward = camera.rotation.rotate(Vec3::from_array([0.0, 0.0, -1.0]));
             let [x, y, z] = camera.position.to_array();
             let length = (x * x + y * y + z * z).sqrt();

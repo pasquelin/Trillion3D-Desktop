@@ -398,7 +398,7 @@ mod set {
         Ok(ViewEntry::of(
             view,
             &desc,
-            views.image(view),
+            (views.image(view), views.texture(view)),
             render.hooks(),
         ))
     }
