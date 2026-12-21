@@ -48,6 +48,7 @@ use super::waiter::{ConductorWaiter, WaitMethod, WaitPrecision, WakeCause, WakeH
 use super::waiter_choice::WaitChange;
 use crate::clock::{ClockMode, Due, LotPlan, StepMode};
 use crate::clock_source::{ClockSourceState, ExternalClockFeed, ExternalClockSource, SourceChange};
+use crate::commands::StepSystems;
 use crate::commands::{
     ConductorEvents, ConductorHolds, CycleTally, OnceTable, StatusBoard, TouchedMarks, TrackAsked,
     TrackCounts, count_of,
@@ -2948,7 +2949,7 @@ impl FrameConductor {
         scheduler: &Scheduler,
         place: Option<TrackId>,
         spec: TrackSpec,
-        world: World,
+        mut world: World,
         graphs: TrackGraphs,
         boundary: TrackBoundary,
     ) -> Result<TrackId, FrameError> {
@@ -3027,6 +3028,7 @@ impl FrameConductor {
                 return Err(error);
             }
         };
+        StepSystems::installed(&mut world, scheduler, slots.step);
         let (history, history_steps) = self.step_history(id, &world, spec_rate).unzip();
         let mut lot = TrackLot::new(id, world, boundary, anchor, step, mailbox_slots);
         lot.reserve_writers(writer_nodes);
@@ -5797,6 +5799,7 @@ impl FrameConductor {
                 step,
                 retried,
                 (&mut self.status, &mut self.rest, now),
+                &mut lot.world,
             );
             match refused {
                 // Carried by this lot, or kept for a mode of authority and installed again: the
@@ -6289,7 +6292,8 @@ impl FrameConductor {
     /// between two lots of the track. A refusal is counted as a refusal of a graph of steps and
     /// given back: the slot holding a graph, the graph before stays; the slot emptied, the graph
     /// is kept for the next lot of service and the track paused, said in the journal once
-    /// (`retried`: the graph is the one kept).
+    /// (`retried`: the graph is the one kept). The systems switched off in `world` are so in the
+    /// new graph, before its first run.
     fn install_step(
         scheduler: &Scheduler,
         track: TrackId,
@@ -6297,9 +6301,11 @@ impl FrameConductor {
         graph: BoundGraph,
         retried: bool,
         (status, rest, now): (&mut ConductorStatus, &mut Rest, Nanos),
+        world: &mut World,
     ) -> Option<FrameError> {
         let refused = match scheduler.install_graph(entry.slots.step, graph) {
             Ok(()) => {
+                StepSystems::installed(world, scheduler, entry.slots.step);
                 entry.step_retired = false;
                 entry.mode_wait_said = false;
                 return None;

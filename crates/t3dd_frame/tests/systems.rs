@@ -1,0 +1,694 @@
+//! The systems of a track, read and switched by the commands `system.*`
+//! (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md` A40.1): the table of
+//! the graph in force joined with what the scheduler reads, a switch in force from the step of
+//! its boundary and kept by a graph compiled again, what a system switched on catches up, and the
+//! refusals that keep two worlds alike.
+
+#[expect(
+    dead_code,
+    reason = "the helpers of the conductor's tests, shared whole: this program uses their scheduler, their conductor and their graph of service"
+)]
+mod l2_common;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use t3dd_base::test_support::{TEST_WAIT_LIMIT, allocations_of, until_within};
+use t3dd_base::{Nanos, Rate, TrackId};
+use t3dd_command::test_support::{KeptAnswers, listen, queued, result_of, test_registry};
+use t3dd_command::{
+    BoundaryBudget, CallRequest, CallSource, Envelope, PlayLimits, Registry, SourceId,
+};
+use t3dd_ecs::{
+    AuthorityCheck, Component, ComponentSet, DeferredWriter, EcsError, FingerprintForm, Query,
+    ReflectedValues, Resource, ResourceRead, ResourceSet, ResourceWrite, TypeRegistry, World,
+    component_set, system,
+};
+use t3dd_frame::clock::{SimStep, StepMode};
+use t3dd_frame::commands::{
+    FRAME_SET, StepSystems, SwitchRefused, SystemDescribeCommand, SystemDescription,
+    SystemDisableCommand, SystemEnableCommand, SystemList, SystemListCommand, SystemRow,
+    SystemSwitched,
+};
+use t3dd_frame::conductor::{FrameConductor, FrameSettings, NoServices, TrackGraphs};
+use t3dd_frame::step::{
+    BoundarySettingsReader, STEP_RESOURCES, StepSystem, StepTarget, StepTemplate,
+};
+use t3dd_reflect::Reflect;
+use t3dd_tasks::{BoundGraph, NodeRank, Scheduler, SchedulerHandle};
+
+use l2_common::facts::test_rules;
+use l2_common::settings::TrialTrack;
+use l2_common::{Rig, STEP_120, cycle_with, idle_service, main_graph, spec, within, world_of};
+
+/// What `feed` raises, up to `FEED_TOP`.
+#[derive(Clone, Copy, Default, Reflect, Resource)]
+#[reflect(name = "switches.feed_level")]
+struct FeedLevel {
+    value: u64,
+}
+
+/// What `follow` saw of the level, and how many times it ran.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect, Resource)]
+#[reflect(name = "switches.seen")]
+struct Seen {
+    value: u64,
+    runs: u64,
+}
+
+/// What `grow` raises at each step.
+#[derive(Clone, Copy, Default, Reflect, Component)]
+#[reflect(name = "switches.height")]
+struct Height {
+    value: u64,
+}
+
+static TYPES: ComponentSet = component_set!(switches: Height);
+
+static RESOURCES: ResourceSet = ResourceSet {
+    module: "switches",
+    resources: &[FeedLevel::DECL, Seen::DECL],
+    events: &[],
+};
+
+/// The level `feed` stops at: past it, it writes nothing.
+const FEED_TOP: u64 = 6;
+
+/// The level `stumble` panics at: past the top, so that only a test writes it.
+const PANIC_LEVEL: u64 = 2 * FEED_TOP;
+
+/// The steps a switch is watched for.
+const WATCHED: u64 = 3;
+
+#[system(module = "switches", always)]
+fn feed(mut level: ResourceWrite<'_, FeedLevel>) {
+    if level.value < FEED_TOP {
+        level.value += 1;
+    }
+}
+
+/// Runs when the level changed.
+#[system(module = "switches", after = "switches.feed")]
+fn follow(level: ResourceRead<'_, FeedLevel>, mut seen: ResourceWrite<'_, Seen>) {
+    seen.value = level.value;
+    seen.runs += 1;
+}
+
+#[system(module = "switches", always)]
+fn grow(mut rows: Query<'_, &mut Height>) -> Result<(), EcsError> {
+    rows.for_each_chunk(|view| {
+        let mut heights = view.split();
+        heights.write_tracked(|height| Height {
+            value: height.value + 1,
+        });
+    })
+}
+
+/// Records changes of any type: only the authority runs it.
+#[system(module = "switches", always)]
+fn breed(_changes: &mut DeferredWriter<'_>) {}
+
+#[system(module = "switches", always, predicted, phase = "react")]
+fn guess() {}
+
+#[system(module = "switches", always, cosmetic, phase = "react")]
+fn sparkle() {}
+
+/// Panics at the level of `PANIC_LEVEL`.
+#[system(module = "switches", phase = "publish")]
+fn stumble(level: ResourceRead<'_, FeedLevel>) {
+    assert!(level.value != PANIC_LEVEL, "the panic of the test");
+}
+
+/// The systems of the tests.
+fn systems() -> [StepSystem; 7] {
+    [&FEED, &FOLLOW, &GROW, &BREED, &GUESS, &SPARKLE, &STUMBLE].map(StepSystem::core)
+}
+
+/// A world of the tests, of one row.
+fn world() -> World {
+    let mut types = TypeRegistry::new();
+    types.declare(&TYPES);
+    types.declare_resources(&STEP_RESOURCES);
+    types.declare_resources(&RESOURCES);
+    let mut world = world_of(&types, &test_rules());
+    let height = Height::default();
+    let placed = world
+        .insert_resource(FeedLevel::default())
+        .and_then(|()| world.insert_resource(Seen::default()))
+        .and_then(|()| world.create_now(&mut ReflectedValues(&[(Height::DECL, &height)])));
+    assert!(placed.is_ok(), "the world is filled");
+    world
+}
+
+/// The budget and the bounds of the boundary at their defaults, whatever the copies say.
+const READER: BoundarySettingsReader = BoundarySettingsReader {
+    budget_set: TrialTrack::DECL,
+    limits_set: TrialTrack::DECL,
+    read: |_, rate| {
+        (
+            BoundaryBudget::with_defaults(SimStep::of_rate(rate).duration_ns),
+            PlayLimits::from_values(t3dd_command::PlayValues::default(), rate),
+        )
+    },
+};
+
+/// A conductor whose tracks play the commands of the loop, on simulated time, its scheduler
+/// published as the engine does.
+struct Bench {
+    conductor: FrameConductor,
+    scheduler: Arc<Scheduler>,
+    registry: Arc<Registry>,
+    source: CallSource,
+    answers: KeptAnswers,
+    now: u64,
+}
+
+impl Bench {
+    fn new() -> Self {
+        let Rig {
+            conductor,
+            scheduler,
+            ..
+        } = Rig::new(2, &FrameSettings::default());
+        let scheduler = Arc::new(scheduler);
+        let published = vec![Box::new(SchedulerHandle::new(&scheduler)) as _];
+        let registry =
+            test_registry(&[&FRAME_SET], published).unwrap_or_else(|said| panic!("{said}"));
+        Self {
+            now: conductor.time().0,
+            conductor,
+            scheduler,
+            registry: Arc::new(registry),
+            source: CallSource::interface(9),
+            answers: KeptAnswers::default(),
+        }
+    }
+
+    /// The graph of the steps of `world`, compiled and bound to it.
+    fn bound(&self, world: &mut World) -> BoundGraph {
+        let template = StepTemplate::ordinary().with_commands(Arc::clone(&self.registry), READER);
+        let bound = template
+            .assemble(&StepTarget::of(world), &systems())
+            .and_then(|graph| graph.compile(&self.scheduler, None))
+            .and_then(|step| step.bind(world).map_err(|refused| refused.error));
+        bound.unwrap_or_else(|error| panic!("the step is bound: {error}"))
+    }
+
+    /// Adds a track `name` of `world`.
+    fn track_of(&mut self, name: &str, mut world: World) -> TrackId {
+        let graphs = TrackGraphs {
+            step: self.bound(&mut world),
+            service: main_graph(idle_service(&self.scheduler)),
+            more: Vec::new(),
+        };
+        let spec = spec(name, Rate::whole(120), StepMode::Fixed, false);
+        let track = self
+            .conductor
+            .add_track(&self.scheduler, spec, world, graphs)
+            .unwrap_or_else(|error| panic!("the track was not added: {error}"));
+        if let Err(error) = self.conductor.open_boundary(track) {
+            panic!("the boundary opens: {error}");
+        }
+        track
+    }
+
+    fn track(&mut self, name: &str) -> TrackId {
+        self.track_of(name, world())
+    }
+
+    /// Plays `steps` steps of each track, each taken back before the next.
+    fn play(&mut self, steps: u64) {
+        for _ in 0..steps {
+            let now = Nanos(self.now);
+            let back = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+                cycle_with(&mut self.conductor, &self.scheduler, &mut NoServices, now);
+                self.conductor.in_flight() == 0
+            });
+            assert!(back, "the lots never came back");
+            self.now += STEP_120;
+        }
+    }
+
+    /// Queues `name` with `args` for the next boundary of `track`.
+    fn queue(&mut self, track: TrackId, name: &str, args: &str) -> t3dd_command::InvocationId {
+        let request = CallRequest {
+            track: Some(track),
+            ..CallRequest::json(name, args)
+        };
+        queued(self.registry.call(&mut self.source, request))
+    }
+
+    /// The answer to `name` called with `args` on `track`, played with its next step.
+    fn call(&mut self, track: TrackId, name: &str, args: &str) -> Box<Envelope> {
+        let invocation = self.queue(track, name, args);
+        for _ in 0..WATCHED {
+            self.play(1);
+            if let Some(answer) = self.answers.take(&self.registry, invocation) {
+                return answer;
+            }
+        }
+        panic!("no answer to {name}");
+    }
+
+    /// The result of `name` called with `args` on `track`.
+    fn done<T: Reflect + Clone>(&mut self, track: TrackId, name: &str, args: &str) -> T {
+        let answer = self.call(track, name, args);
+        result_of(name, &answer).unwrap_or_else(|said| panic!("{said}"))
+    }
+
+    /// The code `name` is refused with, called with `args` on `track`.
+    fn refusal(&mut self, track: TrackId, name: &str, args: &str) -> &'static str {
+        match &self.call(track, name, args).error {
+            Some(error) => error.code().as_str(),
+            None => panic!("{name} is refused"),
+        }
+    }
+
+    fn switch(&mut self, track: TrackId, system: &str, on: bool) -> SystemSwitched {
+        let name = if on {
+            SystemEnableCommand::NAME
+        } else {
+            SystemDisableCommand::NAME
+        };
+        self.done(track, name, &named(system))
+    }
+
+    /// The rows of `system` that `system.describe` gives.
+    fn row(&mut self, track: TrackId, system: &str) -> SystemRow {
+        let said: SystemDescription = self.done(track, SystemDescribeCommand::NAME, &named(system));
+        match said.nodes.as_slice() {
+            [row] => row.clone(),
+            rows => panic!("one node of {system}: {rows:?}"),
+        }
+    }
+
+    /// The world of `track`, at home.
+    fn world(&mut self, track: TrackId) -> &mut World {
+        match self.conductor.track_lot(track) {
+            Some(lot) => &mut lot.world,
+            None => panic!("the track {track} is home"),
+        }
+    }
+
+    fn seen(&mut self, track: TrackId) -> Seen {
+        match self.world(track).resource::<Seen>() {
+            Ok(seen) => *seen,
+            Err(error) => panic!("what `follow` saw: {error}"),
+        }
+    }
+
+    /// Whether the scheduler holds the node of `system` of `track` switched off, read off a step.
+    fn held_off(&self, track: TrackId, system: &str) -> bool {
+        let slot = self
+            .conductor
+            .track_slots(track)
+            .map(|slots| slots.step)
+            .unwrap_or_else(|| panic!("the slots of the track"));
+        let nodes = self
+            .scheduler
+            .graph_nodes(slot)
+            .unwrap_or_else(|error| panic!("the nodes: {error}"));
+        nodes
+            .iter()
+            .any(|node| node.name == system && node.activity.switched_off)
+    }
+
+    /// Installs a graph of the same systems, compiled again, by a lot of service, as node S6
+    /// brings it.
+    fn compile_again(&mut self, track: TrackId) {
+        let mut lot_world = core::mem::replace(self.world(track), world());
+        let bound = self.bound(&mut lot_world);
+        let Some(lot) = self.conductor.track_lot(track) else {
+            panic!("the track is home");
+        };
+        lot.world = lot_world;
+        lot.service.next_step_graph = Some(bound);
+        lot.wants_service = true;
+    }
+}
+
+/// The arguments that name `system`.
+fn named(system: &str) -> String {
+    format!(r#"{{"name":"{system}"}}"#)
+}
+
+#[test]
+fn system_list_reads_the_graphs_of_its_track() {
+    within(|| {
+        let mut bench = Bench::new();
+        let track = bench.track("systems.list");
+        bench.play(WATCHED);
+        // By a call, on the share of the storage at node 2.
+        let all: SystemList = bench.done(track, SystemListCommand::NAME, "{}");
+        let ours: Vec<&SystemRow> = all
+            .systems
+            .iter()
+            .filter(|row| row.module == "switches")
+            .collect();
+        let names: Vec<&str> = ours.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "switches.feed",
+                "switches.follow",
+                "switches.grow",
+                "switches.breed",
+                "switches.guess",
+                "switches.sparkle",
+                "switches.stumble"
+            ],
+            "in the order of their ranks"
+        );
+        assert!(ours.windows(2).all(|pair| pair[0].rank < pair[1].rank));
+        let slot = bench.conductor.track_slots(track).map(|it| it.step.index());
+        for row in &ours {
+            assert_eq!((row.state.as_str(), row.in_graph), ("on", true), "{row:?}");
+            assert_eq!(row.graph, slot);
+            // Node 2 reads during a step that did not reach the systems yet.
+            assert_eq!(row.runs, Some(WATCHED), "{row:?}");
+            assert!(row.last_plan_version.is_some());
+        }
+        assert_eq!(ours[0].policy.as_deref(), Some("always"));
+        assert_eq!(ours[1].policy.as_deref(), Some("on_change"));
+        assert!(ours[3].authority_only && !ours[2].authority_only);
+        assert_eq!(ours[0].phase.as_deref(), Some("simulate"));
+        assert!(ours[4].predicted && !ours[4].cosmetic);
+        assert!(ours[5].cosmetic && !ours[5].predicted);
+
+        // The pages of a filter, end to end.
+        let mut paged = Vec::new();
+        let mut cursor = String::new();
+        loop {
+            let args = format!(r#"{{"module":"switches","limit":2{cursor}}}"#);
+            let page: SystemList = bench.done(track, SystemListCommand::NAME, &args);
+            assert!(page.systems.len() <= 2);
+            assert_eq!(page.more, page.next.is_some());
+            paged.extend(page.systems.into_iter().map(|row| row.name));
+            match page.next {
+                Some(next) => cursor = format!(r#","cursor":"{next}""#),
+                None => break,
+            }
+        }
+        assert_eq!(paged, names);
+        let react: SystemList = bench.done(
+            track,
+            SystemListCommand::NAME,
+            r#"{"module":"switches","phase":"react"}"#,
+        );
+        assert_eq!(react.systems.len(), 2, "{react:?}");
+
+        // One of them, whole.
+        let feed: SystemDescription =
+            bench.done(track, SystemDescribeCommand::NAME, &named("switches.feed"));
+        assert_eq!(feed.writes, ["switches.feed_level"]);
+        assert_eq!(feed.followers, ["switches.follow"]);
+        assert_eq!(feed.conflicts, ["switches.follow"]);
+        let follow: SystemDescription = bench.done(
+            track,
+            SystemDescribeCommand::NAME,
+            &named("switches.follow"),
+        );
+        assert_eq!(follow.after, ["switches.feed"]);
+        assert!(follow.followers.is_empty());
+
+        // A node of the template is no system.
+        for name in ["frame.step.boundary", "switches.nothing"] {
+            assert_eq!(
+                bench.refusal(track, SystemDescribeCommand::NAME, &named(name)),
+                "frame.unknown_system"
+            );
+            assert_eq!(
+                bench.refusal(track, SystemDisableCommand::NAME, &named(name)),
+                "frame.unknown_system"
+            );
+        }
+    });
+}
+
+#[test]
+fn a_system_of_the_authority_left_out_is_listed() {
+    within(|| {
+        let mut bench = Bench::new();
+        let mut remote = world();
+        assert!(remote.set_authority_check(AuthorityCheck::Remote).is_ok());
+        let track = bench.track_of("systems.remote", remote);
+        let all: SystemList = bench.done(track, SystemListCommand::NAME, "{}");
+        let row = all.systems.iter().find(|row| row.name == "switches.breed");
+        let Some(row) = row else {
+            panic!("the system left out is listed: {all:?}");
+        };
+        assert!(!row.in_graph && row.authority_only, "{row:?}");
+        assert_eq!((row.module.as_str(), row.rank), ("switches", None));
+    });
+}
+
+#[test]
+fn a_system_switched_off_plans_nothing_from_the_next_step() {
+    within(|| {
+        let mut bench = Bench::new();
+        let track = bench.track("systems.off");
+        bench.play(1);
+        let (topics, mut sorter) = listen(
+            &bench.registry,
+            &["system.disabled", "system.enabled"],
+            SourceId::live(7),
+        )
+        .unwrap_or_else(|said| panic!("{said}"));
+        // The step of the boundary the call is played at runs without it.
+        let off = bench.switch(track, "switches.feed", false);
+        assert_eq!(off.state, "off");
+        assert!(off.changed);
+        assert_eq!(off.followers, ["switches.follow"]);
+        assert_eq!(bench.seen(track), Seen { value: 1, runs: 1 });
+        bench.play(WATCHED);
+        assert_eq!(bench.seen(track), Seen { value: 1, runs: 1 });
+        let row = bench.row(track, "switches.feed");
+        assert_eq!((row.state.as_str(), row.runs), ("off", Some(1)));
+        // The others run on.
+        let grow = bench.row(track, "switches.grow");
+        assert!(grow.runs > Some(WATCHED), "{grow:?}");
+        // Off already: nothing changes, and nothing is said.
+        assert!(!bench.switch(track, "switches.feed", false).changed);
+        let on = bench.switch(track, "switches.feed", true);
+        assert_eq!((on.state.as_str(), on.changed), ("on", true));
+        assert_eq!(bench.seen(track).value, 2);
+        bench.registry.sort_events(&mut sorter);
+        let events = bench.registry.read_events(&topics, 0, usize::MAX).events;
+        let mut said: Vec<_> = events
+            .iter()
+            .map(|event| (event.topic, event.payload[0], event.payload[1]))
+            .collect();
+        let words = |topic: t3dd_command::TopicId| {
+            (
+                topic.0,
+                t3dd_collections::name_head("switches.feed"),
+                t3dd_collections::name_head("switches"),
+            )
+        };
+        // Read topic by topic.
+        let mut expected = [words(topics[0]), words(topics[1])];
+        said.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(said, expected);
+    });
+}
+
+#[test]
+fn a_switch_survives_a_new_graph() {
+    within(|| {
+        let mut bench = Bench::new();
+        let track = bench.track("systems.again");
+        bench.play(1);
+        bench.switch(track, "switches.feed", false);
+        let before = bench.seen(track);
+        bench.compile_again(track);
+        bench.play(WATCHED);
+        assert_eq!(bench.conductor.status().events.step_graphs_refused, 0);
+        let row = bench.row(track, "switches.feed");
+        // A new graph, whose counts start again, and in which the system never ran.
+        assert_eq!((row.state.as_str(), row.runs), ("off", Some(0)));
+        assert!(bench.held_off(track, "switches.feed"));
+        assert!(!bench.held_off(track, "switches.grow"));
+        assert_eq!(bench.seen(track).value, before.value);
+        assert!(bench.switch(track, "switches.feed", true).changed);
+        assert_eq!(bench.seen(track).value, before.value + 1);
+    });
+}
+
+#[test]
+fn a_system_switched_on_sees_what_changed_while_off() {
+    within(|| {
+        let mut bench = Bench::new();
+        let track = bench.track("systems.catch_up");
+        bench.play(1);
+        bench.switch(track, "switches.follow", false);
+        // The level reaches its top, then no longer moves.
+        bench.play(FEED_TOP + WATCHED);
+        assert_eq!(bench.seen(track), Seen { value: 1, runs: 1 });
+        bench.switch(track, "switches.follow", true);
+        let caught_up = Seen {
+            value: FEED_TOP,
+            runs: 2,
+        };
+        assert_eq!(bench.seen(track), caught_up);
+        // Once: nothing changed since.
+        bench.play(WATCHED);
+        assert_eq!(bench.seen(track), caught_up);
+    });
+}
+
+#[test]
+fn switching_a_predicted_system_in_a_running_pair_is_refused() {
+    within(|| {
+        let mut bench = Bench::new();
+        let track = bench.track("systems.pair");
+        bench.play(1);
+        // No pair runs: every system switches.
+        assert!(bench.switch(track, "switches.guess", false).changed);
+        assert!(bench.switch(track, "switches.guess", true).changed);
+        bench.world(track).set_pair_running(true);
+        for system in ["switches.guess", "switches.breed"] {
+            for command in [SystemDisableCommand::NAME, SystemEnableCommand::NAME] {
+                assert_eq!(
+                    bench.refusal(track, command, &named(system)),
+                    "frame.system_switch_diverges",
+                    "{command} {system}"
+                );
+            }
+            assert!(!bench.held_off(track, system));
+        }
+        // What is local to each machine switches everywhere.
+        assert!(bench.switch(track, "switches.sparkle", false).changed);
+        assert!(bench.held_off(track, "switches.sparkle"));
+    });
+}
+
+#[test]
+fn switching_allocates_nothing() {
+    within(|| {
+        let mut bench = Bench::new();
+        let track = bench.track("systems.allocation");
+        bench.play(1);
+        let scheduler = Arc::clone(&bench.scheduler);
+        let names = ["switches.feed", "switches.grow", "switches.sparkle"];
+        let Ok(mut table) = bench.world(track).resource_mut::<StepSystems>() else {
+            panic!("the table of the systems");
+        };
+        let mut changed = 0;
+        let counted = allocations_of!(|| {
+            for on in [false, true, false] {
+                for name in names {
+                    changed +=
+                        u32::from(table.switch(&scheduler, name, on, false).is_ok_and(|it| it));
+                }
+            }
+        });
+        assert_eq!(counted, 0, "a switch allocated");
+        assert_eq!(changed, 9);
+        assert!(names.iter().all(|name| table.is_switched_off(name)));
+        assert!(matches!(
+            table.switch(&scheduler, "frame.step.close", false, false),
+            Err(SwitchRefused::Unknown)
+        ));
+    });
+}
+
+#[test]
+fn a_system_suspended_after_a_panic_is_not_resumed_by_a_switch() {
+    within(|| {
+        let mut bench = Bench::new();
+        let track = bench.track("systems.suspended");
+        bench.play(1);
+        match bench.world(track).resource_mut::<FeedLevel>() {
+            Ok(mut level) => level.value = PANIC_LEVEL,
+            Err(error) => panic!("the level: {error}"),
+        }
+        bench.play(1);
+        assert_eq!(bench.row(track, "switches.stumble").state, "suspended");
+        assert_eq!(bench.switch(track, "switches.stumble", false).state, "off");
+        assert_eq!(bench.row(track, "switches.stumble").state, "off");
+        let on = bench.switch(track, "switches.stumble", true);
+        assert_eq!((on.state.as_str(), on.changed), ("suspended", true));
+        assert_eq!(bench.row(track, "switches.feed").state, "on");
+    });
+}
+
+#[test]
+fn enable_and_disable_are_twins() {
+    within(|| {
+        let mut bench = Bench::new();
+        let switched = bench.track("systems.twin");
+        let untouched = bench.track("systems.untouched");
+        bench.play(1);
+        // Both at one boundary: the step sees the system on, as if nothing was asked.
+        let off = bench.queue(
+            switched,
+            SystemDisableCommand::NAME,
+            &named("switches.grow"),
+        );
+        let on = bench.queue(switched, SystemEnableCommand::NAME, &named("switches.grow"));
+        bench.play(WATCHED);
+        for invocation in [off, on] {
+            let Some(answer) = bench.answers.take(&bench.registry, invocation) else {
+                panic!("the switch was answered");
+            };
+            let said: SystemSwitched =
+                result_of("a switch", &answer).unwrap_or_else(|said| panic!("{said}"));
+            assert!(said.changed);
+        }
+        assert!(!bench.held_off(switched, "switches.grow"));
+        let mut prints = [switched, untouched].map(|track| {
+            match bench.world(track).fingerprint(FingerprintForm::Layout) {
+                Ok(print) => print,
+                Err(error) => panic!("the fingerprint: {error}"),
+            }
+        });
+        assert_eq!(prints[0], prints[1]);
+        // The print does see the system: off for a while, the worlds part.
+        bench.switch(switched, "switches.grow", false);
+        bench.play(1);
+        if let Ok(print) = bench.world(switched).fingerprint(FingerprintForm::Layout) {
+            prints[0] = print;
+        }
+        if let Ok(print) = bench.world(untouched).fingerprint(FingerprintForm::Layout) {
+            prints[1] = print;
+        }
+        assert_ne!(prints[0], prints[1]);
+    });
+}
+
+#[test]
+fn a_dry_run_switches_nothing() {
+    within(|| {
+        let mut bench = Bench::new();
+        let track = bench.track("systems.dry");
+        bench.play(1);
+        let args = named("switches.feed");
+        let request = CallRequest {
+            track: Some(track),
+            dry_run: true,
+            ..CallRequest::json(SystemDisableCommand::NAME, &args)
+        };
+        let asked = queued(bench.registry.call(&mut bench.source, request));
+        bench.play(WATCHED);
+        let Some(answer) = bench.answers.take(&bench.registry, asked) else {
+            panic!("the plan was answered");
+        };
+        assert!(
+            answer.dry_run && answer.error.is_none(),
+            "{:?}",
+            answer.error
+        );
+        assert!(!bench.held_off(track, "switches.feed"));
+        // The slot and the rank the switch would take are those of the scheduler.
+        let rank = bench.row(track, "switches.feed").rank.unwrap_or(u32::MAX);
+        let slot = bench.conductor.track_slots(track).map(|slots| slots.step);
+        assert!(slot.is_some_and(|slot| {
+            matches!(
+                bench.scheduler.switch_system(slot, NodeRank(rank), true),
+                Ok(false)
+            )
+        }));
+    });
+}
