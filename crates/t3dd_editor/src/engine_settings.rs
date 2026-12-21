@@ -7,7 +7,9 @@
 //!   gives each setting its kind, its bounds, its choices and its sentence; the pages of
 //!   `setting.list` give the values and their sources, as they come. A value moves by the
 //!   answer of a write of the window, or by `setting.changed` for every other writer (an agent, a
-//!   terminal, a file read again): a line is updated in place, a scalar with no allocation.
+//!   terminal, a file read again): a line is updated in place, a scalar with no allocation. An
+//!   origin that moves while the value stays (a value written equal to its default, a source
+//!   cleared that held it) comes by `setting.origin.changed`: the line is read again.
 //! - **A write** of the window is kept at the level its target places it at
 //!   (`settings_target.rs`, §3.4, lot L2): the session at once (`setting.set`), then one
 //!   `setting.save` to its file at the end of the gesture; its return takes the value back from the
@@ -2204,8 +2206,10 @@ impl EngineSettings {
     /// counted, fewer events than the limit does not say none wait.
     fn read_events(&mut self, link: &EngineHostLink) {
         let (mut lost, mut pending) = (false, false);
-        // Only `setting.changed` carries a value: the other topics' words read as none.
+        // Only `setting.changed` carries a value: `setting.origin.changed` has its words without
+        // one, the other topics' words read as none.
         let changed = link.changed_topic();
+        let origin = link.origin_topic();
         let waits = link.pending_topic();
         let limit =
             usize::try_from(self.followed.engine_host.now().events_per_read).unwrap_or(usize::MAX);
@@ -2221,11 +2225,21 @@ impl EngineSettings {
                 pending |= Some(topic) == waits;
                 // A module turned on or off: every value read again, whose rows say it.
                 lost |= link.is_module_topic(topic);
-                if Some(topic) == changed
-                    && let Some(event) = SettingChangedEvent::from_words(&record.payload)
-                    && event.target.is_none()
-                {
-                    self.changed_by(&event, link.is_own_call(event.invocation));
+                // A value changed, or its origin alone (the same words, without a value).
+                let value_moved = Some(topic) == changed;
+                if !value_moved && Some(topic) != origin {
+                    continue;
+                }
+                let Some(event) = SettingChangedEvent::from_words(&record.payload)
+                    .filter(|event| event.target.is_none())
+                else {
+                    continue;
+                };
+                let own = link.is_own_call(event.invocation);
+                if value_moved {
+                    self.changed_by(&event, own);
+                } else {
+                    self.origin_moved(&event, own);
                 }
             }
         }
@@ -2260,9 +2274,7 @@ impl EngineSettings {
             if !own && line.live.set_asked(None, &line.declared) {
                 self.version += 1;
             }
-            if !self.reread.contains(&key) {
-                self.reread.push(key);
-            }
+            reread_once(&mut self.reread, key);
             return;
         }
         // An event older than the value the line holds (an answer read before it), or the change
@@ -2303,12 +2315,52 @@ impl EngineSettings {
                 // The target chosen in the window gives way to a newer one of the host, once read.
                 self.target_from_host(key, false);
             }
-            None => {
-                if !self.reread.contains(&key) {
-                    self.reread.push(key);
-                }
-            }
+            None => reread_once(&mut self.reread, key),
         }
+    }
+
+    /// The origin of the line of `event` moved alone (`setting.origin.changed`), by another writer
+    /// (`own` false) or as a side effect of a call of the window on another line (a selector of
+    /// profile written): its value stayed, the level that gives it and the mark « modified » are
+    /// read again ([`Self::read_events`]), its provenance kept for the former origin forgotten.
+    /// The version the line holds stays: no value of another writer came, what the window keeps
+    /// at the end of a gesture is not another's. The line a call of the window wrote is left to
+    /// its answer, which holds its state ([`Self::wrote_line`]).
+    fn origin_moved(&mut self, event: &SettingChangedEvent, own: bool) {
+        let key = event.key;
+        if own && self.wrote_line(event.invocation, key) {
+            return;
+        }
+        let Some(line) = self.lines.get_mut(key.index()) else {
+            return;
+        };
+        if line.live.forget_origin() {
+            self.version += 1;
+        }
+        reread_once(&mut self.reread, key);
+    }
+
+    /// Whether the call of the window `invocation` (the word of an event) wrote, returned or kept
+    /// at a level the line `key`: still in flight, or answered, the line then holding its version.
+    /// Its answer gives that line its state; every other line it moved is read again.
+    fn wrote_line(&self, invocation: u64, key: SettingKey) -> bool {
+        // The answered word first: one look, before a walk of the calls in flight.
+        self.lines
+            .get(key.index())
+            .is_some_and(|line| line.answered_by == invocation)
+            || self.asked.iter().any(|(id, asked)| {
+                // The word first: the walk of the saved lines only for the call itself.
+                invocation_word(*id) == invocation
+                    && match asked {
+                        Asked::Write(line, _) | Asked::Settled(line) => *line == key,
+                        // A keeping at a level: every line it saves, whose answer reads them back.
+                        Asked::Saved(level) => self
+                            .saving
+                            .iter()
+                            .any(|(saving, keys)| saving == level && keys.contains(&key)),
+                        _ => false,
+                    }
+            })
     }
 
     /// Reads the lines `keys` again, by one `setting.get`; nothing for none.
@@ -2862,6 +2914,13 @@ impl EngineSettings {
             self.serve(link);
             done(self)
         })
+    }
+}
+
+/// Adds `key` to the lines read again at the end of a reading of events, once.
+fn reread_once(reread: &mut Vec<SettingKey>, key: SettingKey) {
+    if !reread.contains(&key) {
+        reread.push(key);
     }
 }
 
@@ -4624,6 +4683,144 @@ mod tests {
             "the window shows what the agent wrote"
         );
         assert!(window.changed(key));
+    }
+
+    /// Another caller writes a value equal to its default while the window is open, then clears
+    /// it: the value never moves, its origin does, and the line follows it (the level that gives
+    /// it, the mark « modified »), by `setting.origin.changed`. Each step is waited for by calls
+    /// answered, never by a delay. Fault caught: a line that kept its former origin until the next
+    /// reading, since `setting.changed` does not go out for an origin alone.
+    #[test]
+    fn an_origin_moved_alone_by_another_caller_shows_in_the_open_window() {
+        let mut turn = host_turn();
+        let (mut window, mut window_link) = turn.settings();
+        let (_agent, mut agent_link) = turn.settings();
+        let name = EditorSettings::WHEEL_ROWS_NAME;
+        let Some(key) = window.key(name) else {
+            panic!("{name} has a line");
+        };
+        assert!(window.serve_until(&mut window_link, |settings| {
+            !settings.waits() && settings.value(key).is_some()
+        }));
+        assert_eq!(window.given(key), Some(&Given::Default));
+        assert!(!window.changed(key));
+        let Some(SettingValue::Float(rows)) = window.value(key).cloned() else {
+            panic!("{name} holds a float");
+        };
+        let declared = SettingValue::Float(rows);
+        // The agent's call answered: its lot ended, its events sorted. A fence of the window, sent
+        // after it, is answered in a later lot: the events wait for the window's next reading.
+        fn answered(link: &mut EngineHostLink, command: &str, args: &str) {
+            let CallTicket::Queued(ticket) = link.call(command, args) else {
+                panic!("{command} is answered by the host");
+            };
+            assert!(
+                crate::test_kit::until(|| {
+                    std::iter::from_fn(|| link.next_answer())
+                        .any(|answer| answer.invocation == ticket)
+                }),
+                "{command} is answered"
+            );
+        }
+        fn seen(window: &mut EngineSettings, link: &mut EngineHostLink) {
+            window.fence();
+            assert!(window.serve_until(link, |settings| !settings.waits()));
+            window.serve(link);
+            assert!(window.serve_until(link, |settings| !settings.waits()));
+        }
+        let words = rows.to_string();
+        let args = serde_json::json!({"name": name, "value": words}).to_string();
+        answered(&mut agent_link, "setting.set", &args);
+        seen(&mut window, &mut window_link);
+        assert_eq!(window.value(key), Some(&declared));
+        assert_eq!(window.given(key), Some(&Given::Level(Level::Trial)));
+        assert!(window.changed(key));
+        let args = serde_json::json!({ "names": [name] }).to_string();
+        answered(&mut agent_link, "setting.clear", &args);
+        seen(&mut window, &mut window_link);
+        assert_eq!(window.value(key), Some(&declared));
+        assert_eq!(window.given(key), Some(&Given::Default));
+        assert!(!window.changed(key));
+    }
+
+    /// An origin moved alone: the line is read again and the provenance it held for the former
+    /// origin is forgotten, for another writer and for a call of the window that wrote another
+    /// line; the line the window's call wrote is left to its answer. Faults caught: a call of the
+    /// window that moved the origin of other lines (a selector of profile) left them stale; a
+    /// provenance of the former origin still shown when the level stays (`"auto"` written).
+    #[test]
+    fn an_origin_moved_alone_reads_the_line_again_unless_the_window_wrote_it() {
+        let (_turn, mut settings, _link, key) = versioned_line();
+        let Some(other) = settings.key(EditorSettings::WHEEL_ROWS_NAME) else {
+            panic!("{} has a line", EditorSettings::WHEEL_ROWS_NAME);
+        };
+        let held = |settings: &mut EngineSettings, key: SettingKey| {
+            if let Some(line) = settings.lines.get_mut(key.index()) {
+                line.live.set_origin(Origin {
+                    candidates: Box::default(),
+                    would_return: None,
+                    reads: Box::default(),
+                    outweighed_by: None,
+                });
+            }
+        };
+        let moved = |settings: &EngineSettings, key: SettingKey, invocation: u64| {
+            let mut event = event_of(
+                settings,
+                EngineHistorySettings::MAX_STEPS_NAME,
+                (40, invocation),
+                0,
+            );
+            event.key = key;
+            event.new = None;
+            event
+        };
+        // The window's call of `key` answered: its line is left; another line it moved is read.
+        settings.take_answered(
+            key,
+            &state_of(EngineHistorySettings::MAX_STEPS_NAME, "611"),
+            (Some(40), WINDOW_CALL),
+            false,
+        );
+        held(&mut settings, key);
+        held(&mut settings, other);
+        settings.origin_moved(&moved(&settings, key, WINDOW_CALL), true);
+        assert!(settings.reread.is_empty());
+        assert!(settings.origin(key).is_some(), "its answer holds its state");
+        settings.origin_moved(&moved(&settings, other, WINDOW_CALL), true);
+        assert_eq!(settings.reread, [other]);
+        assert!(
+            settings.origin(other).is_none(),
+            "the former provenance is forgotten"
+        );
+        // A call of the window still in flight for `other`: its line is left as well.
+        settings.reread.clear();
+        let call = (3 << 32) | 5;
+        settings.asked.push((
+            t3dd_settings::commands::invocation_of(call),
+            Asked::Write(other, false),
+        ));
+        settings.origin_moved(&moved(&settings, other, call), true);
+        assert!(settings.reread.is_empty());
+        // A keeping of the window at a level still in flight: the lines it saves are left, its
+        // answer reads them back.
+        let kept = (3 << 32) | 6;
+        settings.saving.push((Level::Project, vec![key]));
+        settings.asked.push((
+            t3dd_settings::commands::invocation_of(kept),
+            Asked::Saved(Level::Project),
+        ));
+        settings.origin_moved(&moved(&settings, key, kept), true);
+        assert!(settings.reread.is_empty());
+        assert!(settings.origin(key).is_some(), "its answer reads it back");
+        // A line the keeping does not save, moved by it all the same: read again.
+        settings.origin_moved(&moved(&settings, other, kept), true);
+        assert_eq!(settings.reread, [other]);
+        settings.reread.clear();
+        // Another writer: read again, whichever line.
+        settings.origin_moved(&moved(&settings, key, OTHER_CALL), false);
+        assert_eq!(settings.reread, [key]);
+        assert!(settings.origin(key).is_none());
     }
 
     /// A window that waits for nothing sends nothing and moves nothing: no call, no reading, no

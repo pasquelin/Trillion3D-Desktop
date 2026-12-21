@@ -49,6 +49,9 @@ pub(crate) struct Pass {
     now: Nanos,
     /// Whether `setting.changed` has a subscriber: the events are made only then.
     subscribed: bool,
+    /// Whether `setting.origin.changed` has a subscriber (`follow_origins`): its events are made
+    /// only then. Kept from one pass to the next, until said again.
+    origins_followed: bool,
     /// The number of the version of the pass, once reserved.
     number: Option<u64>,
     /// The contexts born in the pass, with the count of values touched before their birth:
@@ -210,6 +213,12 @@ impl SettingsRegistry {
         version
     }
 
+    /// Whether `setting.origin.changed` has a subscriber, from the next pass opened on: its events
+    /// are made only then. The service says it at each batch; without it, none is made.
+    pub fn follow_origins(&mut self, followed: bool) {
+        self.pass.origins_followed = followed;
+    }
+
     /// Opens the pass of a service batch, at `now`, `subscribed` when `setting.changed` has a
     /// subscriber: the answers of the former pass go to be freed, the changed bits it raised are
     /// cleared, the facts whose wait is over apply, and so do the values imposed or
@@ -333,7 +342,7 @@ impl SettingsRegistry {
         }
         // The number of the pass: reserved by its first write, or by `publish`.
         if let Some(number) = self.pass.number {
-            for event in &mut out.events {
+            for event in out.events.iter_mut().chain(out.origin_events.iter_mut()) {
                 event.version = number;
             }
         }
@@ -3896,6 +3905,22 @@ impl SettingsRegistry {
                     });
                 }
                 self.mark_dependents(key, ctx);
+            } else if moved && self.pass.origins_followed {
+                // The value stayed, where it comes from moved: no `setting.changed` (the copies
+                // and the modules see no value move), the event of the origin alone. It takes the
+                // number of the pass, reserved for it when no version goes out: a follower orders
+                // it after what it read before.
+                self.reserve_number();
+                out.origin_events.push(SettingChanged {
+                    key,
+                    target: self.target_of(ctx),
+                    position: fresh.position,
+                    cause,
+                    version: 0,
+                    invocation,
+                    old: None,
+                    new: None,
+                });
             }
             if value_changed || source_changed {
                 self.mark_profile_change(key, ctx, &previous);
