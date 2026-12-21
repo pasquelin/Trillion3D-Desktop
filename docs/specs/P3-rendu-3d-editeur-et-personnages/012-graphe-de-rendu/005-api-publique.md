@@ -281,8 +281,8 @@ impl ImageTapesSlot { pub fn reporting(access: &ImageAccess, kept_places: u32, r
    ne cache donc pas une forme fautive (essai `a_publication_at_each_image_never_hides_a_fault`).
    **Une image incomplète** (`Incomplete`) va à son terme, mais la carte n'a pas tout reçu : un objet a été détruit entre
    l'enregistrement et l'encodage, et ses commandes sont sautées ; ou la carte a refusé l'image. Elle ne prouve pas la
-   forme et ne compte pas contre elle. L'image suivante enregistre tout, et `holds_content` répond faux : la fenêtre
-   garde son image. La reprise des bandes le lit dans `ImageTapesReport::ran_whole`, deux mots atomiques (essai
+   forme et ne compte pas contre elle. L'image suivante enregistre tout. `holds_content` ne change pas : la fenêtre montre
+   l'image, sans les commandes sautées, car un objet détruit pour de bon ne doit pas figer la fenêtre. La reprise des bandes le lit dans `ImageTapesReport::ran_whole`, deux mots atomiques (essai
    `an_image_the_card_skipped_proves_no_form`)
 
 **R5.5** **Le propriétaire est réveillé** (`OutputDesc::owner`) quand un graphe est prêt, quand une compilation est
