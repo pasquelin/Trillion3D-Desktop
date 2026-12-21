@@ -9,7 +9,7 @@ que coûte la lecture de n'importe quelle donnée. Ni verrou, ni opération atom
 recherche par nom ou par index dans une table, ni allocation, ni copie par thread. La
 structure ne contient aucun type à mutabilité intérieure (la macro le refuse, §3.3), donc
 le compilateur peut garder la valeur dans un registre pour toute la boucle. Obtenir
-`&ShadowSettings` coûte ce que coûte l'accès à une ressource de l'ECS (`ecs.md` §3.10),
+`&ShadowSettings` coûte ce que coûte l'accès à une ressource de l'ECS (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.10),
 payé une fois par exécution du système, pas par lecture. **À trancher par la mesure** (points R-M1
 à R-M6 du §13, DEC-223) : la copie publiée est le défaut, et le code part avec elle ; le banc
 `prep-reglages-lecture` la compare à la lecture d'une constante et à ses rivales (lecture
@@ -18,7 +18,7 @@ amendement.
 
 **Une copie publiée par monde.** Le registre tient la résolution de référence ; chaque
 monde (chaque piste) tient, pour chaque ensemble de réglages qu'un de ses systèmes lit, sa
-**copie publiée** : une ressource du monde (`ecs.md` §3.10), avec les valeurs globales et
+**copie publiée** : une ressource du monde (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.10), avec les valeurs globales et
 les valeurs `scope = track` résolues **pour ce monde**. Dans une passe ouverte, `current` ne
 rend jamais une copie de monde en retard : elle ne rend rien. Deux mondes qui avancent en même
 temps sur deux workers lisent chacun la leur : rien n'est partagé entre eux, donc rien à
@@ -26,15 +26,15 @@ protéger.
 
 | Moment | Qui | Ce qui se passe |
 |--------|-----|-----------------|
-| un monde naît (sa piste aussi) | le nœud S2 du lot de service (`frame.md` `f7c95d5` §3.8), exclusif, qui tient le registre dans l'entrée possédée du lot : après avoir créé le monde, il appelle `track_born(track, scene)` | le registre résout les réglages `scope = track` de la piste (sa scène, ses entrées de session) et rend leurs copies publiées, que la façade insère dans le monde avant son pas 0. S1 ne le peut pas : il passe avant S2 et ne sait pas si la commande qui crée la piste réussira |
+| un monde naît (sa piste aussi) | le nœud S2 du lot de service (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` `f7c95d5` §3.8), exclusif, qui tient le registre dans l'entrée possédée du lot : après avoir créé le monde, il appelle `track_born(track, scene)` | le registre résout les réglages `scope = track` de la piste (sa scène, ses entrées de session) et rend leurs copies publiées, que la façade insère dans le monde avant son pas 0. S1 ne le peut pas : il passe avant S2 et ne sait pas si la commande qui crée la piste réussira |
 | un module démarre | le nœud S3 du lot de service (`install`) | la façade insère dans chaque monde les copies publiées des ensembles du module, faites des valeurs résolues pour sa piste |
 | un module s'arrête, ou un monde meurt | S3 pour un module ; S2 pour un monde, qui appelle `track_removed(track)` sur le registre | les copies sont retirées ; le registre retire les entrées et les valeurs de la piste ; leurs textes repartent en tâche de fond |
-| une version de réglages v est prête (§3.10) | le **nœud de frontière** du pas suivant de la piste, sur un worker, qui tient le monde en exclusif (`frame.md` §3.7, étape 1c) | il applique à **ses** copies les champs changés que porte v pour cette piste : écriture des champs, marque de version de la ressource (qui réveille les systèmes réactifs), bits des champs changés. Rien d'autre : aucune résolution, aucune recherche |
+| une version de réglages v est prête (§3.10) | le **nœud de frontière** du pas suivant de la piste, sur un worker, qui tient le monde en exclusif (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.7, étape 1c) | il applique à **ses** copies les champs changés que porte v pour cette piste : écriture des champs, marque de version de la ressource (qui réveille les systèmes réactifs), bits des champs changés. Rien d'autre : aucune résolution, aucune recherche |
 
 Dans ce design, « étape 1c » désigne le point (c) du nœud « frontière et horloge » du graphe
-d'un pas (`frame.md` §3.7, seconde passe). La mise à jour se fait donc à l'**étape 1c** de
-chaque pas, comme `frame.md` le demande, et
-non au point de service comme le proposait `ecs.md` : l'étape 1c tient aussi le monde en
+d'un pas (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.7, seconde passe). La mise à jour se fait donc à l'**étape 1c** de
+chaque pas, comme `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` le demande, et
+non au point de service comme le proposait `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` : l'étape 1c tient aussi le monde en
 exclusif, et elle donne au changement un numéro de pas exact par piste, que le rejeu
 reproduit (ci-dessous). Les systèmes du pas k voient la nouvelle valeur ; ceux du pas k−1
 ne l'ont jamais vue.
@@ -42,7 +42,7 @@ ne l'ont jamais vue.
 **La préparation du rendu**, qui tourne en même temps que la simulation du pas suivant
 (D3), ne lit pas la ressource vivante : à l'extraction, elle copie dans l'emplacement de
 la frame en vol les ensembles qu'elle déclare lire, **et seulement ceux dont la marque de
-version a avancé** ; sinon elle garde sa copie précédente (accordé : un canal de publication à lui, `frame.md`
+version a avancé** ; sinon elle garde sa copie précédente (accordé : un canal de publication à lui, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
 §3.9).
 
 **Hors de l'ECS** (l'ordonnanceur, le point d'entrée `link`, les crates du socle), le
@@ -54,7 +54,7 @@ affaire, avec sa propre structure de données.
 L'essai compilé (§3.11) a fait tourner, en Rust sûr, une écriture sur un stockage dense et
 une boucle de 1 000 lectures d'un champ : **0 allocation** sous un allocateur de comptage
 (`stats_alloc` 0.1.10, dans le seul projet d'essai ; les tests des lots comptent avec les
-allocateurs que `core.md` retient par `prep-memoire` : `cap` 0.1.2 pour tout le processus, Q-E1,
+allocateurs que `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` retient par `prep-memoire` : `cap` 0.1.2 pour tout le processus, Q-E1,
 et `allocation-counter` 0.8.1 par thread, Q-E2, `core.md` §10 et §12), valeur résolue et notification correctes dans les
 cas « changé », « inchangé », « masqué », « hors bornes ».
 
@@ -81,8 +81,8 @@ change, entrent dans la version. Si le réglage lu prend effet par un rechargeme
 dérivée **suit ce rechargement** : elle est calculée sur la valeur en attente, reste en
 attente, et devient la valeur qui tourne au même lot de service que lui, jamais avant ; si son
 propre `takes_effect` est plus tardif, c'est le plus tardif des deux qui vaut. Exemple, accordé
-avec `frame.md` : `frame.sim.rate_hz` prend effet par `reload(resource("track_clock"))`, et
-changer la cadence recharge aussi l'anneau des emplacements (`frame.md` §3.6) ;
+avec `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` : `frame.sim.rate_hz` prend effet par `reload(resource("track_clock"))`, et
+changer la cadence recharge aussi l'anneau des emplacements (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.6) ;
 `frame.sim.max_ticks_per_job = auto` (= `catchup_span_ms` × `rate_hz`), et par lui
 `max_backlog_ticks` et `max_pending_ticks`, passent donc à leurs nouvelles valeurs au lot de
 service qui pose la nouvelle ancre, en même temps que la cadence. Un défaut dérivé d'un réglage
@@ -91,7 +91,7 @@ service qui pose la nouvelle ancre, en même temps que la cadence. Un défaut d�
 **Un seul écrivain à la fois, sans verrou, sous la direction R1.** Le registre n'est écrit
 que par des nœuds exclusifs du lot de service de la piste principale, l'un après l'autre :
 S1 pour les valeurs, S2 pour la naissance et le retrait d'une piste (`track_born`,
-`track_removed`, `frame.md` `f7c95d5` §3.8) ; le registre est dans l'entrée possédée du
+`track_removed`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` `f7c95d5` §3.8) ; le registre est dans l'entrée possédée du
 lot, que le conducteur lui donne quand des entrées de réglages attendent ou qu'une piste
 naît ou se retire. Direction R1 : le monde part dans un lot possédé, la frontière de
 commandes est un nœud exclusif du graphe du pas, le conducteur ne tient le monde qu'entre
@@ -102,9 +102,9 @@ frontière au même instant. Leur chemin :
 | # | Où | Thread | Ce qui se fait |
 |---|----|--------|----------------|
 | 1 | une commande `setting.*` arrive (surface, interface), ou une source préparée (fichier relu, scène chargée), ou un fait nouveau | thread du point d'entrée, de l'interface ou de la tâche de fond qui a préparé | une commande `setting.*` qui touche le registre est `scope = global` (`commandes.md` §3.15) : elle est **acceptée à la frontière de la piste principale**, où elle prend son pas et son rang dans l'ordre total ; une source préparée ou un fait nouveau entre dans la même file, au même endroit. Les arguments sont déjà désérialisés et validés pour leur forme, hors de toute frame |
-| 2 | le **lot de service** qui suit ce lot de la piste principale (`frame.md` §3.8), quand des entrées attendent et que le registre est rentré | un worker, dans le nœud exclusif **S1** « registre des réglages » de ce lot (accord final, point 2 : le conducteur ne fait que décider) | le registre (possédé) entre dans l'entrée possédée du lot avec le lot d'entrées ; le nœud S1 est **la tâche de réglages**, qui écrit les valeurs : il n'y en a jamais deux en même temps, parce qu'il n'y a qu'un registre |
-| 3 | la tâche de réglages (nœud S1) | un worker de service | pour chaque entrée, dans l'ordre d'arrivée : validation complète (§3.8), pose dans la source, résolution du seul réglage, comparaison ; puis, s'il y a des changements, une **version** v : pour chaque piste vivante, un tampon de champs changés (valeurs globales et valeurs de cette piste), pris dans une réserve recyclée, **déposé par S1 dans la file datée de la piste**, au premier pas qu'elle n'a pas encore commencé (`frame.md` §3.8) ; les enveloppes de réponse ; les événements |
-| 4 | nœud S3 (modules) du même lot de service, puis retour du lot | un worker de service, puis le conducteur | `settings_changed` des modules dont un ensemble a changé tourne au **nœud S3** du lot (`frame.md` `b388049` §3.8 : S1 registre des réglages, S3 modules), après S1, avec son `ServiceContext` (`core.md` §3.7 : jamais sur le thread du conducteur) ; au retour du lot, le registre rentre ; le conducteur ne fait que décider de lancer le lot et de rendre ses sorties, il n'écrit pas le registre et n'appelle aucun module ; les rechargements de module demandés passent au lot de service suivant ; les réponses partent |
+| 2 | le **lot de service** qui suit ce lot de la piste principale (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.8), quand des entrées attendent et que le registre est rentré | un worker, dans le nœud exclusif **S1** « registre des réglages » de ce lot (accord final, point 2 : le conducteur ne fait que décider) | le registre (possédé) entre dans l'entrée possédée du lot avec le lot d'entrées ; le nœud S1 est **la tâche de réglages**, qui écrit les valeurs : il n'y en a jamais deux en même temps, parce qu'il n'y a qu'un registre |
+| 3 | la tâche de réglages (nœud S1) | un worker de service | pour chaque entrée, dans l'ordre d'arrivée : validation complète (§3.8), pose dans la source, résolution du seul réglage, comparaison ; puis, s'il y a des changements, une **version** v : pour chaque piste vivante, un tampon de champs changés (valeurs globales et valeurs de cette piste), pris dans une réserve recyclée, **déposé par S1 dans la file datée de la piste**, au premier pas qu'elle n'a pas encore commencé (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.8) ; les enveloppes de réponse ; les événements |
+| 4 | nœud S3 (modules) du même lot de service, puis retour du lot | un worker de service, puis le conducteur | `settings_changed` des modules dont un ensemble a changé tourne au **nœud S3** du lot (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` `b388049` §3.8 : S1 registre des réglages, S3 modules), après S1, avec son `ServiceContext` (`core.md` §3.7 : jamais sur le thread du conducteur) ; au retour du lot, le registre rentre ; le conducteur ne fait que décider de lancer le lot et de rendre ses sorties, il n'écrit pas le registre et n'appelle aucun module ; les rechargements de module demandés passent au lot de service suivant ; les réponses partent |
 | 5 | frontière du pas suivant de chaque piste | le nœud de frontière, sur un worker, monde en exclusif | **étape 1c** : application de v à ses copies publiées (§3.9) ; le tampon vidé retourne à la réserve |
 
 Ce que coûte une écriture scalaire, dans la tâche de réglages : validation, pose dans une
@@ -127,8 +127,8 @@ de la piste principale, plus la tâche ; attendue sous la durée d'une frame en 
 ordinaire `[à mesurer : bench/reglages, scénario « plusieurs mondes », délai p50 et p99]`. Les métadonnées figées (`setting.list`,
 `setting.describe`, `setting.get_schema`) se lisent tout de suite, sans le registre.
 
-**Ce que le relevé de session écrit, pour le rejeu** (`commandes.md` §3.8.2,
-`frame.md` §3.11) : chaque entrée de la file des réglages, avec son pas et son rang dans
+**Ce que le relevé de session écrit, pour le rejeu** (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.8.2,
+`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.11) : chaque entrée de la file des réglages, avec son pas et son rang dans
 l'ordre total de la piste principale (`commandes.md` §3.15) et la version v qu'elle a
 produite ; pour un fichier relu, l'empreinte de son
 contenu ; pour un fait nouveau, sa valeur ; et, **pour chaque piste, le numéro du pas où
@@ -137,13 +137,13 @@ elle a appliqué v**. Le rejeu refait les écritures dans le même ordre et forc
 temps tombe au même pas de chaque monde, quelle que soit la vitesse du rejeu. Les réglages
 qui changent le résultat de la simulation se déclarent `simulation` (§3.3) : au rejeu,
 leurs valeurs viennent du relevé, pas de la machine qui rejoue ; les autres (nombre de
-workers…) se recalculent sur elle, ce que `frame.md` §3.11 admet.
+workers…) se recalculent sur elle, ce que `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.11 admet.
 
 **Un système ne change pas un réglage** (décidé : §13, question 6, DEC-108). Une commande `setting.*` est de portée `global`, pas une commande de
 frontière de piste : un système qui en enverrait une ne pourrait pas avoir la garantie de
-`frame.md` (« appliquée à la frontière du pas k »), puisque la valeur ne s'applique qu'au
-pas où la version arrive. D'où, dans la forme de `commandes.md` (`391a616`, §3.15 et §4) et
-d'`ecs.md` (`5734fe3`, §3.8) :
+`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (« appliquée à la frontière du pas k »), puisque la valeur ne s'applique qu'au
+pas où la version arrive. D'où, dans la forme de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (`391a616`, §3.15 et §4) et
+d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (`5734fe3`, §3.8) :
 
 - une commande n'est envoyable par un système que si sa portée est `track` : le trait
   `SystemSendable`, que la macro des commandes implémente **pour elles seules** ;

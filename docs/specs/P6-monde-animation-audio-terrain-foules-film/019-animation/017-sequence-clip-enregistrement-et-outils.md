@@ -24,13 +24,13 @@ montrées comme une bande sur la piste. **Au-dessus, des couches** :
 
 | Couche | Effet | Contenu |
 |--------|-------|---------|
-| additive | s'ajoute à ce qui est dessous | clés d'os en courbes du document (`[[object.track]]` de `scene.md`, cible = le personnage, champ = l'os par son `bone_key`, courbe `hermite` ou `bezier`) |
+| additive | s'ajoute à ce qui est dessous | clés d'os en courbes du document (`[[object.track]]` de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`, cible = le personnage, champ = l'os par son `bone_key`, courbe `hermite` ou `bezier`) |
 | forçage | remplace, sur son masque | idem |
 | poids | une courbe du document par couche | — |
 
 **Poser une clé d'os** (`anim.edit.key_bone`) : l'outil de la vue déplace un os ; la commande écrit, dans
 la **couche active**, la différence entre la pose voulue et la pose des couches de dessous **à ce tick**
-(une clé de rotation, translation ou échelle, au choix), par une transaction nommée (`commandes.md`) ; un
+(une clé de rotation, translation ou échelle, au choix), par une transaction nommée (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`) ; un
 os sélectionné et non déplacé donne une clé d'identité, comme le geste attendu. **Fusionner** des
 couches, poser une **clé de passage** (valeur de la couche du dessous ; zéro pour une additive), et
 **aplatir** (`anim.edit.flatten`) : le bloc source et ses couches deviennent un **nouveau clip** brut,
@@ -79,7 +79,7 @@ pose existe déjà : aucun calcul de plus). À l'arrêt, en tâche de fond :
 **Ce qui est enregistré** : pose locale, déplacement de racine, cases de courbes (morphs, matières),
 au choix en espace du monde ou de la racine (`anim.record.space`). **Quand le jeu hache** : la cadence
 du moteur est fixe (pas fixes, DEC-116) : un à-coup de l'image ne crée pas de clé fausse ; un pas
-abandonné par le rattrapage (`frame.md` §3.6) est noté dans le relevé et laissé interpolé.
+abandonné par le rattrapage (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.6) est noté dans le relevé et laissé interpolé.
 
 **Enregistrer plusieurs sources** (acteur, caméra, micro, visibilité) dans une séquence, compte à
 rebours, prises (versions d'une sous-séquence, DEC-335 Q-28) : **au séquenceur** ; l'animation lui offre
@@ -99,14 +99,14 @@ Tous sont des commandes (règle n°3), lisibles sans fenêtre ; l'éditeur les m
 | vue des niveaux | couleur par niveau d'animation et cadence, dans la vue 3D (mode de diagnostic du rendu) | mode éteint |
 | vue des bornes | bornes cuites unies, contre la boîte des sommets déformés (lecture de carte différée, hors du jeu) | mode éteint |
 
-**Le débogage ne change jamais la simulation** (`frame.md` §3.16 point 10) : aucun réglage `anim.debug.*`
+**Le débogage ne change jamais la simulation** (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16 point 10) : aucun réglage `anim.debug.*`
 n'est `simulation` ; essai `debug_tools_change_nothing` étendu aux outils de ce tableau.
 
 ### 3.39 Les commandes longues
 
 Cuisson d'un clip, reciblage d'un lot de clips (`anim.retarget.cook`), aplatissement, réduction d'un
 enregistrement, construction d'une base de recherche, factorisation d'un visage : ce sont des
-**commandes longues** de `commandes.md` (DEC-181) : elles rendent un identifiant de travail, publient
+**commandes longues** de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (DEC-181) : elles rendent un identifiant de travail, publient
 leur progression (`job.progress`), s'annulent (`job.cancel`) et se reprennent. Aucune ne tourne dans un
 pas ; toutes passent par le cuiseur ou par une tâche de fond de la famille `Deferred` de l'ordonnanceur.
 
@@ -171,15 +171,15 @@ commande d'édition qui l'a changée), en un **programme de séquence** (`AnimPr
 | couche additive de clés d'os | une opération `KeyedLayer` : les courbes de la couche, évaluées au tick, ajoutées par os |
 | couche de forçage | `KeyedLayer` en remplacement, sur son masque |
 
-Le temps de la séquence (`RationalTime`, `core.md`) est converti en ticks de chaque clip **une fois par
-cadence et par image** (règle de `scene.md` §3.20) ; la copie de la scène porte la classe A de chaque
+Le temps de la séquence (`RationalTime`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) est converti en ticks de chaque clip **une fois par
+cadence et par image** (règle de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.20) ; la copie de la scène porte la classe A de chaque
 personnage lié, que le séquenceur écrit à partir de sa tête de lecture : jouer, sauter, revenir en
 arrière, aller image par image ne font qu'écrire des ticks. Un saut de la tête n'émet pas les événements
 de l'intervalle sauté (règle : la tête qui **saute** émet `anim.sequence_jump`, la tête qui **joue**
 émet ses événements), et le jeu de la séquence en mode Play les émet comme en jeu.
 
 **L'opération `KeyedLayer`** lit des courbes à clés du document : `step`, `linear`, `hermite`, `bezier`
-(résolu par quatre pas de Newton, défaut de `scene.md` §3.20, réglage de l'évaluateur), bords `hold`,
+(résolu par quatre pas de Newton, défaut de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.20, réglage de l'évaluateur), bords `hold`,
 `repeat`, `extend`. Elle n'existe que dans un programme de séquence ou dans un clip non encore aplati :
 un clip cuit pour le jeu n'a plus de courbes à clés, seulement des pistes du codec.
 
@@ -265,7 +265,7 @@ seulement la table des clips publiée.
 
 | Sortie | Ce qui est dans l'animation livrée |
 |--------|------------------------------------|
-| production | modules pris par le projet ; commandes de lecture et de pilotage de jeu ; **ni** trace, ni diagnostic, ni anneau de classe A (marque `test`, `commandes.md`) |
+| production | modules pris par le projet ; commandes de lecture et de pilotage de jeu ; **ni** trace, ni diagnostic, ni anneau de classe A (marque `test`, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`) |
 | test | tout, dont les outils de §3.38 (PIL-13 : une IA joue, lit l'état, rejoue) |
 | serveur | classe A seule : `anim_authority`, `anim_combat_bones`, événements de classe A ; aucun magasin de pose, aucune passe, aucun visage, aucune recherche (sauf `anim.match.authoritative`) ; les paquets d'un serveur n'ont pas les données de pose ni de peau (`018`, EX-24 de sa spec), mais gardent **les pistes de racine, les tables d'événements de classe A et les os de combat** des clips : le cuiseur des clips les sort dans une charge à part, déclarée `keep_on_platform_without(animation)` (`CookKind` de `018`) |
 
@@ -274,12 +274,12 @@ classe B n'est dans le graphe, et que les pistes de racine et les os de combat s
 
 ### 3.46 Le film image par image et le rejeu exact (DEC-181)
 
-- **Mode `lockstep`** (`frame.md` §3.16, points 2 et 4) : N pas puis une image, sans interpolation
+- **Mode `lockstep`** (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16, points 2 et 4) : N pas puis une image, sans interpolation
   devinée ; l'animation y est une **fonction du numéro d'image** : la classe A avance par pas entiers,
   la pose affichée est celle du dernier pas (τ tombe sur un pas), la foule est échantillonnée au tick
   exact. Deux rendus du même plan donnent les mêmes poses au bit près sur la même machine
   (`lockstep_animation_is_a_function_of_image_number`).
-- **Extraction à un instant** (`sample_at`, `frame.md`) : la carte résout la pose à l'instant demandé
+- **Extraction à un instant** (`sample_at`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`) : la carte résout la pose à l'instant demandé
   depuis les deux échantillons qui l'encadrent ; un rendu à flou de mouvement par sous-images
   (accumulation temporelle du séquenceur, DEC-182) demande plusieurs instants dans l'image
   (`anim.gpu.max_instants_per_image` s'élève pour ce rendu, réglage de session).
@@ -288,8 +288,8 @@ classe B n'est dans le graphe, et que les pistes de racine et les os de combat s
   chaud compris : l'état est dans le magasin, rejoué depuis le début du relevé) ; entre machines, seule
   la classe A est promise identique.
 - **Code temporel** : un clip enregistré garde le code temporel de sa source quand elle en a un
-  (`RationalTime` et `TimecodeFormat`, `core.md`, `ecs.md` §3.14) ; la capture en direct (P9) entre par
-  `LivePoseSource` (§3.24) datée par l'horloge extérieure de `frame.md`.
+  (`RationalTime` et `TimecodeFormat`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.14) ; la capture en direct (P9) entre par
+  `LivePoseSource` (§3.24) datée par l'horloge extérieure de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`.
 
 ### 3.46.1 Ce que ce design ne fait pas ici, et où
 

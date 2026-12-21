@@ -24,7 +24,7 @@ les modules de P3b, P6, P6b, P7 et P8. Chaque ligne dit ce qu'elle coûte étein
   sous-domaine → module) ; au gel, une commande d'un sous-domaine cédé n'est admise que de son module
   (`command.subdomain_ceded`, avec le module prévu), et aucune commande du socle ne la prend ; une
   commande `world.<autre>` du module `world` est refusée (`command.domain_reserved`). C'est la seule
-  exception à « le domaine d'un module est son nom », écrite ici et dans `core.md`. Test
+  exception à « le domaine d'un module est son nom », écrite ici et dans `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`. Test
   `reserved_subdomain_refused` (L1).
 - **Les commandes prévues** (déclarées en P6, citées ici pour que les noms tiennent la grammaire) :
   `world.cell.load`, `world.cell.unload`, `world.cell.status` (l'étude écrivait `state`, qui n'est
@@ -43,7 +43,7 @@ les modules de P3b, P6, P6b, P7 et P8. Chaque ligne dit ce qu'elle coûte étein
 #### 3.18.2 L'interface pilotable (T-UI-9)
 
 - **Chaque élément a un chemin stable** : la suite des identités stables de la racine de son écran à
-  lui (`<écran>/<id>/<id>`, `scene.md` §3.22.2), un argument de genre `ui_path` ; il ne change ni
+  lui (`<écran>/<id>/<id>`, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.22.2), un argument de genre `ui_path` ; il ne change ni
   quand on réordonne ni quand on traduit.
 - **Toute action d'interface est une commande `ui.*`**, aide technique comprise : activer, donner le
   focus, poser une valeur, faire défiler, ouvrir un menu (`ui.element.activate`, `ui.element.focus`,
@@ -71,7 +71,7 @@ intervalles `[début, fin)` de cinq pas valent cette suite, et la somme sur 10�
 - **Les commandes d'un module rechargé** sont **retirées** à son étape `stop` (avec ses abonnements,
   §3.7.3) puis **reposées sous le même nom** à son `declare` rejoué ; le catalogue change de
   génération (`command.catalog_changed`) ; aucune autre commande ne bouge. Pendant l'échange (entre
-  deux pas, `frame.md`), un appel à une commande retirée attend dans la file de sa piste et
+  deux pas, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`), un appel à une commande retirée attend dans la file de sa piste et
   s'applique après, ou rend `module_absent` si le module ne revient pas.
 - **Une `CommandRef` se résout par nom** au gel, à chaque génération : une référence à une commande
   qui a disparu est dite (`command.ref_dangling`, avec son nom) et redevient valide quand la
@@ -89,10 +89,10 @@ intervalles `[début, fin)` de cinq pas valent cette suite, et la somme sur 10�
 
 Le script `t3dd.script.v1` (§3.8.3) est **le** format de test de jeu : des commandes datées, plus des
 **points de contrôle** (`{ "checkpoint": { "at": <pas>, "fingerprint": { "form": "content",
-"components": […], "value": "<empreinte>" } } }`, l'empreinte de `ecs.md` §3.16). Au rejeu, une
+"components": […], "value": "<empreinte>" } } }`, l'empreinte de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.16). Au rejeu, une
 empreinte qui diffère arrête le script et dit le pas, le composant et les deux empreintes
 (`script.checkpoint_mismatch`). Quatre usages, un format : non-régression d'une mécanique, preuve
-« solo = deux pistes reliées » (`frame.md`), rejeu d'un bogue venu du terrain, fichier d'or d'une
+« solo = deux pistes reliées » (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`), rejeu d'un bogue venu du terrain, fichier d'or d'une
 sauvegarde. Test `script_checkpoint_mismatch_reported` (L1). Banc `prep-rejeu-jeu` (P7).
 
 #### 3.18.6 Ce que l'éditeur demande au registre (`etude-editeur.md` §5, DEC-207 à DEC-210)
@@ -100,10 +100,10 @@ sauvegarde. Test `script_checkpoint_mismatch_reported` (L1). Banc `prep-rejeu-je
 | Point d'accroche | Ce que P1 offre | Coût éteint | Test (lot) |
 |------------------|-----------------|-------------|------------|
 | **une commande « geste »** : début, mises à jour, fin, un seul pas | une commande `edit` peut se déclarer `gesture = "drag"` : son argument `phase` (`begin`, `update`, `end`) ouvre, nourrit et ferme le geste de §3.8.1 sans `gesture.open` à part ; les mises à jour se fondent par `absorb` ; `gesture.list {document?}` (`observe`) dit les gestes en cours, par piste et par connexion | un champ de déclaration | `gesture_command_is_one_step` (L1) |
-| **une entrée d'annulation par différences de tuiles** | `UndoEntry` peut porter un **tampon de différences par tuile** (données lourdes hors du texte, `scene.md` §3.22.7), compté dans `history.max_bytes` ; `revert` et `reapply` vont tuile par tuile, en suites internes sous le budget (`Continue`) ; le pas est **atomique sur toutes ses tuiles** : si une tuile échoue, celles déjà remises reviennent à l'état d'avant et le pas rend `history.step_failed` | rien | `tile_diff_entry_all_or_none` (L1, document de test à tuiles) |
+| **une entrée d'annulation par différences de tuiles** | `UndoEntry` peut porter un **tampon de différences par tuile** (données lourdes hors du texte, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.22.7), compté dans `history.max_bytes` ; `revert` et `reapply` vont tuile par tuile, en suites internes sous le budget (`Continue`) ; le pas est **atomique sur toutes ses tuiles** : si une tuile échoue, celles déjà remises reviennent à l'état d'avant et le pas rend `history.step_failed` | rien | `tile_diff_entry_all_or_none` (L1, document de test à tuiles) |
 | **un auteur dans le contexte** | `StepScope` porte un **auteur** (`Author { kind: person \| agent \| extension, id: AuthorId }`, défini **ici**) : `AuthorId(u32)` est le rang dans la table des auteurs de la session, que la porte tient, chacun avec son **nom stable** (le profil de la personne, le nom du client MCP, le nom de l'extension) ; il est posé par la porte d'après la connexion (une connexion MCP est `agent`, une extension de P8 est `extension`), jamais par l'appelant ; le relevé et le journal écrivent le nom, jamais le rang ; l'argument `author` de `history.undo` (défaire ses propres pas, T-EDI-14) est un point d'accroche **bloqué** comme l'annulation sélective (§3.8.2 : `history.selective_undo_blocked`, levé en P8) | un champ de 8 octets dans la portée (sorte et rang) | `author_set_by_gate`, `selective_undo_blocked_until_patent_reading` (L1) |
 | **un niveau d'accès par classe d'effet, lisible** | les portées de §3.9.2 sont ce niveau, **la seule échelle de droits du moteur** : une session, un agent d'IA et une extension s'y rangent tous ; une extension `ExtensionTrust::IsolatedWasm` (`core.md` §3.16, point 6, avec `ExtensionApiVersion` et `ExtensionApiRange`) demande ses droits sur cette échelle et reçoit au plus le défaut d'un agent, une extension `TrustedRust` ceux de l'appel interne ; aucun troisième système de droits ; `session.info` et `command.describe` les rendent par classe (accordée, sous confirmation, refusée). **Défaut pour tout agent d'IA connecté par MCP (DEC-210, étendu à toute connexion MCP par DEC-216) : lecture seule, chaque modification confirmée** : `mcp.grants` vaut `observe` et `mcp.confirm_classes` vaut `control`, `edit`, `persist`, `destroy`, `external` (§9.4) ; une personne qui veut un agent autonome l'accorde par `--grant` ou par les réglages | rien | `mcp_default_is_read_only` (L4) |
-| **un rang de priorité et une file de fond pour les travaux longs** | la déclaration d'une commande `background` prend `priority` (`interactive`, `normal`, `background`) ; un travail `background` (import, cuisson, vignettes, indexation, rendu) va dans la **bande de fond** de l'ordonnanceur (`ordonnanceur.md`, DEC-173 ; demande à l'autre architecte), sans jamais prendre le temps d'une image ; un travail annulé laisse un état valide (§3.7.1) | un champ | `background_job_never_takes_frame_time` (L1, avec une **doublure de la bande de fond** : un exécuteur de test qui note dans quelle bande chaque travail est remis ; `commandes-L1` n'attend donc pas l'ordonnanceur) ; le même test sur la **vraie** bande, `background_job_on_real_band`, se joue à l'intégration, au lot `commandes-L8` (bout en bout sur l'exemple), qui attend déjà `commandes-L1` et, par `commandes-L3`, `ordonnanceur-L2` |
+| **un rang de priorité et une file de fond pour les travaux longs** | la déclaration d'une commande `background` prend `priority` (`interactive`, `normal`, `background`) ; un travail `background` (import, cuisson, vignettes, indexation, rendu) va dans la **bande de fond** de l'ordonnanceur (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, DEC-173 ; demande à l'autre architecte), sans jamais prendre le temps d'une image ; un travail annulé laisse un état valide (§3.7.1) | un champ | `background_job_never_takes_frame_time` (L1, avec une **doublure de la bande de fond** : un exécuteur de test qui note dans quelle bande chaque travail est remis ; `commandes-L1` n'attend donc pas l'ordonnanceur) ; le même test sur la **vraie** bande, `background_job_on_real_band`, se joue à l'intégration, au lot `commandes-L8` (bout en bout sur l'exemple), qui attend déjà `commandes-L1` et, par `commandes-L3`, `ordonnanceur-L2` |
 | **un hôte distant qui ordonne et peut refuser** (DEC-208) | dans une session d'édition à plusieurs (P8), **un hôte ordonne** les commandes de tous : la frontière de sa piste d'édition reste le seul écrivain (§3.15) ; le dernier arrivé gagne champ par champ (pas de verrou ; `expect_revision` reste facultatif) ; l'hôte peut **refuser** une commande d'un pair avec sa raison (cycle de parenté, objet supprimé) : code `command.refused_by_host {reason}` ; l'origine `peer` est réservée dans `CallOrigin`, sans producteur en P1 ; la présence ne bloque personne ; la **reprise d'un pair après une coupure** se fait par le journal ordonné de l'hôte (le pair relit les commandes appliquées depuis son dernier numéro reçu, T-EDI-12), **renvoyée à P8** avec la session elle-même | une variante d'énumération | `refused_by_host_reaches_envelope` (L1, hôte de test) |
 | **l'annulation sélective par clés** | **bloquée** (T-NON-55, T-EDI-14) : le point d'accroche reste dans l'API (`UndoEntry::keys`, arguments `step` et `author` de `history.undo`), le chemin n'est pas écrit et rend `history.selective_undo_blocked` avec sa raison ; seule l'annulation linéaire est écrite en P1 ; levée en P8 après la lecture des brevets par le conseil (DEC-208, DEC-210, `etude-editeur.md` §8.1) | rien | `selective_undo_blocked_until_patent_reading` (L1) |
 | **la parité couvre chaque bouton** | chaque bouton, menu et raccourci de l'éditeur se déclare par une `CommandRef` (§3.10) ; `editor_buttons_are_commands` (P3b, P8) étend `parity_ui_bindings` | — | P3b |
@@ -129,9 +129,9 @@ P1 prépare les deux chemins ainsi :
 
 | Réalisation | Où | Ce qu'elle fait |
 |-------------|----|-----------------|
-| `NativeFiles` | toutes les plateformes natives, dès P1 | ce que fait P1 aujourd'hui : `std::fs` dans une tâche bloquante de la famille de service (`ordonnanceur.md`), la synchronisation de `persist.sync` telle que §3.4.1 la décrit, par plateforme (`scene.md` §3.21) |
+| `NativeFiles` | toutes les plateformes natives, dès P1 | ce que fait P1 aujourd'hui : `std::fs` dans une tâche bloquante de la famille de service (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`), la synchronisation de `persist.sync` telle que §3.4.1 la décrit, par plateforme (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.21) |
 | `MemoryStorage` | les tests et l'hôte de test, dès P1 | des fichiers en mémoire, avec un point d'échec de test, pour prouver la promesse de `persist` sans disque |
-| le stockage de Trillion3D | chemin 1 du web (la logique de jeu dans le moteur web), demandé à l'export (`export-web.md`, P8b) | une réalisation que l'export fournit au module de jeu, sur les primitives de stockage de Trillion3D |
+| le stockage de Trillion3D | chemin 1 du web (la logique de jeu dans le moteur web), demandé à l'export (`docs/specs/P8-editeur-complet-export-web-et-ia/374-export-web/003-export-web-sommaire-et-validation.md`, P8b) | une réalisation que l'export fournit au module de jeu, sur les primitives de stockage de Trillion3D |
 | `WebStorage` | chemin 2 du web, **P8b** | OPFS dans un Worker (poignées d'accès synchrones dans le Worker seulement) pour les fichiers, IndexedDB pour les petits ; persistance demandée au navigateur au démarrage (`navigator.storage.persist()`), son refus dit ; non vérifié en P1 |
 
 - **La promesse de `persist` ne change pas** (§3.4.1) : après un échec, l'ancienne ou la nouvelle
@@ -139,7 +139,7 @@ P1 prépare les deux chemins ainsi :
   (temporaires, synchronisation, remplacement, fiche de reprise) ; chaque réalisation dit comment elle la
   tient sur sa plateforme, et `persist.sync` (`full`, `once`, `none`) se traduit par réalisation (pour
   le web : vidage des poignées OPFS puis déplacement, à vérifier en P8b).
-- **Qui s'en sert** : la scène (`scene.md` §3.22.8), les réglages (`reglages.md` §3.20), les points de
+- **Qui s'en sert** : la scène (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.22.8), les réglages (`reglages.md` §3.20), les points de
   reprise des travaux (§3.7.1), la réserve de copies, le relevé et les scripts. Aucune de ces crates
   n'appelle `std::fs` : c'est l'**analyse statique** de l'étape `web-target` qui le prouve (`core-LT1`,
   clippy `disallowed_methods`, `workspace.md` §15) ; la compilation pour `wasm32-unknown-unknown`

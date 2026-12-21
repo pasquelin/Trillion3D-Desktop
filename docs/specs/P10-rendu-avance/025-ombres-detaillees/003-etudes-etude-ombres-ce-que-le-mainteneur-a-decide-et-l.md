@@ -15,9 +15,9 @@ Index : [etude-ombres.md](002-etudes-etude-ombres.md)
 - **DEC-149** : la famille ReSTIR est écartée (brevets) ; aucun réservoir de choix de lumière
   d'une image à l'autre. Cela touche les ombres des très nombreuses lumières (§2.10).
 - **DEC-146 (4)** : le débruiteur du système (MetalFX) est une option, jamais le seul chemin.
-- **Briefs** : P3c écrit les ombres classiques (`ombres.md` : directionnelle, projecteurs,
+- **Briefs** : P3c écrit les ombres classiques (`docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/008-ombres-ciel-et-image-sommaire-et-validation.md` : directionnelle, projecteurs,
   points, découpage en distance, cache, filtrage, contact, « raccord prévu » avec P10).
-  P10 écrit les cartes virtuelles (`ombres-virtuelles.md`, T-RND-7 : « ombres virtuelles avec
+  P10 écrit les cartes virtuelles (`docs/specs/P10-rendu-avance/025-ombres-detaillees/006-ombres-detaillees-sommaire-et-validation.md`, T-RND-7 : « ombres virtuelles avec
   mise en cache des pages inchangées »). P3 n'a aucune ombre.
 
 **La question que l'étude tranche** : quelle combinaison d'ombres donne l'image la plus
@@ -73,7 +73,7 @@ directionnelle. **source** (Narkowicz et Costa, SIGGRAPH 2025).
 **Coût publié.** Aucun en ms pour les cartes virtuelles, ni dans la documentation de l'app de référence ni dans
 L'éclairage à très grand nombre de lumières de l'app de référence. Le moteur web du mainteneur a des mesures (projection 1,2 à 1,5 ms ; culling de
 rendu 0,31 à 3,61 ms ; débruitage 2,0 ms par itération, qualité max) : **source**
-(`trillion3d-lumiere-et-reflets.md`) ; il copie l'architecture de l'app de référence : un ordre de grandeur
+(`docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/009-etudes-trillion3d-lumiere-et-reflets.md`) ; il copie l'architecture de l'app de référence : un ordre de grandeur
 de la famille, pas ce que nous ferons.
 
 **Ce que prévoit la spec.** Elle décrit l'app de référence. Ses exigences EX-1 à EX-13 sont justes (coût
@@ -89,7 +89,7 @@ démarrage ». Q-11 (sans atomiques 64 bits ?) est le point le plus lourd.
    min et max sur `ulong`, **et seulement sur macOS** ; atomiques sur textures 32 bits dès
    Apple6. **source** (Apple). L'app de référence les exige parce que son rastériseur écrit, par atomique 64 bits,
    la profondeur (poids fort) et l'identité du triangle (poids faible). **source** (spec
-   `geometrie-virtualisee.md`, étape 7). Une page d'ombre n'écrit que de la **profondeur** : un `min`
+   `docs/specs/P10-rendu-avance/021-geometrie-a-detail-infini/010-geometrie-a-detail-infini-sommaire-et-validation.md`, étape 7). Une page d'ombre n'écrit que de la **profondeur** : un `min`
    atomique 32 bits suffit. **inférence**, à prouver par B-om-2. Si c'est exact, le plan B « deux
    écritures 32 bits » de DEC-146 est inutile ici et Q-11 se tranche : les pages tournent
    partout où existe un `min` 32 bits sur image ou tampon.
@@ -111,7 +111,7 @@ démarrage ». Q-11 (sans atomiques 64 bits ?) est le point le plus lourd.
    par balayage ; et un **compteur global de version des ombres** qui n'avance que si une
    lumière, un projeteur, la caméra ou un réglage change : sinon **aucune passe n'est
    enregistrée** et le masque précédent est relu. **inférence** (réponse à VSM-F1). Le moteur
-   web tient déjà l'image entière (« held »). **source** (`trillion3d-lumiere-et-reflets.md`).
+   web tient déjà l'image entière (« held »). **source** (`docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/009-etudes-trillion3d-lumiere-et-reflets.md`).
 5. **Marquage temporel** (Q-4) : ne remarquer que les tuiles d'écran dont profondeur ou matière
    a changé, ou découvertes. **inférence**.
 6. **Priorité au débordement** (EX-5) : pages grossières d'abord, puis par taille à l'écran ;
@@ -210,7 +210,7 @@ brins d'herbe) et protège des fuites au pied des objets.
   dans la composition, par marche dans l'hémisphère, avec filtre temporel. **source** (« Fast
   as Hell : idTech 8 Global Illumination »).
 - *Moteur web* : 8 pas, premier pas bruité, marge de profondeur double d'un pas, longueur
-  par lumière. **source** (`trillion3d-lumiere-et-reflets.md`).
+  par lumière. **source** (`docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/009-etudes-trillion3d-lumiere-et-reflets.md`).
 
 **Piège** : une profondeur d'écran n'a pas de face arrière ; l'épaisseur supposée est un
 réglage qui fuit ou qui assombrit à tort. **source** (réglage `contactShadowSurfaceThickness` du
@@ -538,18 +538,18 @@ Ce que je sais, avec ses limites ; un chiffre d'une plateforme ne vaut pas pour 
 
 Aucun design d'ombre n'existe encore ; ces notes valent pour leur rédaction.
 
-- **`ombres.md` (P3c)** : cascades dimensionnées sans lecture CPU, cache statique par
+- **`docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/008-ombres-ciel-et-image-sommaire-et-validation.md` (P3c)** : cascades dimensionnées sans lecture CPU, cache statique par
   cascade ; atlas (cases statique/dynamique, octaèdre, mises à jour réparties) ; la **question
   unique** `visibilité(position, lumière, qualité)` et l'ordre écran / carte / rayon ; contact
   par HZB ; gel par compteur de version (D16) ; registre des projeteurs ; **même interface**
   de visibilité pour le raccord avec P10 ; réglages et commandes `shadow.*` ; statistiques
   lisibles sans interface (la spec §16 relève ce trou chez l'app de référence).
-- **`ombres-virtuelles.md` (P10)** : réponses aux Q-1 à Q-12 de §2.1 ; pas de dépendance dure à
+- **`docs/specs/P10-rendu-avance/025-ombres-detaillees/006-ombres-detaillees-sommaire-et-validation.md` (P10)** : réponses aux Q-1 à Q-12 de §2.1 ; pas de dépendance dure à
   la géométrie virtualisée (trois chemins de rendu de page) ; aucune limite en dur (page,
   mips, 16 lumières par pixel : spec §12).
-- **`illumination-globale.md`, `geometrie-virtualisee.md`** : la GI lit l'éclairage direct déjà
+- **`docs/specs/P10-rendu-avance/022-eclairage-global/004-eclairage-global-sommaire-et-validation.md`, `docs/specs/P10-rendu-avance/021-geometrie-a-detail-infini/010-geometrie-a-detail-infini-sommaire-et-validation.md`** : la GI lit l'éclairage direct déjà
   calculé (étude de rendu §2.1.14) donc la même visibilité ; la géométrie accepte des vues
   d'ombre sans identifiant (profondeur seule).
-- **Spec `ombres-virtuelles.md`** : EX-13 à reformuler ; §1 « hors cible » à rendre sans objet
+- **Spec `docs/specs/P10-rendu-avance/025-ombres-detaillees/006-ombres-detaillees-sommaire-et-validation.md`** : EX-13 à reformuler ; §1 « hors cible » à rendre sans objet
   (DEC-148).
 

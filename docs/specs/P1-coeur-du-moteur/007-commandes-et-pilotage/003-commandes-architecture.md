@@ -204,7 +204,7 @@ froid en 33,67 s (84 paquets) ; elle n'entre jamais dans un jeu ni dans le moteu
 | Partie | Socle ou module | Actif par défaut dans un nouveau projet | Ce qu'elle coûte éteinte ou absente |
 |--------|-----------------|------------------------------------------|-------------------------------------|
 | `t3dd_command`, `t3dd_command_macros` | **socle**, toujours présent : c'est par là que l'interface, le code de jeu, les outils et les autres modules agissent ; chaque module y inscrit ses commandes | — (toujours là) | Sans aucune commande : une lecture atomique par frontière de frame ; le catalogue (données statiques du binaire, plus ses octets sérialisés, construits au démarrage) ; le journal et les anneaux d'événements ne sont alloués qu'au premier usage |
-| `t3dd_link` (point d'entrée externe de l'hôte) | **module au choix**, identifiant `link`, hôtes `game`, `editor`, `server` ; il implémente le contrat de module de `core.md` : `declare` inscrit ses commandes `link.*`, `start` ouvre la socket et crée ses threads, `stop` les rend | **pris** par défaut, avec la marque `test` de `core.md` (DEC-113, §3.2.3) ; **allumé** au lancement d'un hôte de développement (éditeur, exemples, `--dev`) ; dans un jeu livré, **présent et éteint** au lancement en sortie « test », allumé seulement par une option de lancement explicite (`--link`) ou son réglage ; **retiré** en sortie « production » | Éteint : aucun thread, aucune socket, aucun fichier d'annonce, aucune mémoire hors du code. Absent : non lié (preuve par le contrôle de présence de `core.md`). Poids dans l'exécutable selon la forme retenue (§3.1.1) : forme B, **+17 472 octets** sur un exécutable témoin d'écho (mesuré par `prep-commandes-compilation`, machine de mesure, macOS) ; le poids réel du module, avec ses commandes, se relève sur `p1-simulation` avec et sans le module en P1, puis par `bench/build-application` en P7 |
+| `t3dd_link` (point d'entrée externe de l'hôte) | **module au choix**, identifiant `link`, hôtes `game`, `editor`, `server` ; il implémente le contrat de module de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` : `declare` inscrit ses commandes `link.*`, `start` ouvre la socket et crée ses threads, `stop` les rend | **pris** par défaut, avec la marque `test` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (DEC-113, §3.2.3) ; **allumé** au lancement d'un hôte de développement (éditeur, exemples, `--dev`) ; dans un jeu livré, **présent et éteint** au lancement en sortie « test », allumé seulement par une option de lancement explicite (`--link`) ou son réglage ; **retiré** en sortie « production » | Éteint : aucun thread, aucune socket, aucun fichier d'annonce, aucune mémoire hors du code. Absent : non lié (preuve par le contrôle de présence de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`). Poids dans l'exécutable selon la forme retenue (§3.1.1) : forme B, **+17 472 octets** sur un exécutable témoin d'écho (mesuré par `prep-commandes-compilation`, machine de mesure, macOS) ; le poids réel du module, avec ses commandes, se relève sur `p1-simulation` avec et sans le module en P1, puis par `bench/build-application` en P7 |
 | `t3dd_cli`, `t3dd_mcp`, `t3dd_utcp` | **outils**, ni socle ni module d'un jeu : ils vivent dans le programme `t3dd`, jamais dans un hôte | sans objet | sans objet : **un jeu livré n'embarque jamais le serveur MCP** |
 
 Pourquoi `link` est pris par défaut, avec la marque `test` : un jeu doit
@@ -218,7 +218,7 @@ est en §3.2.3.
 **Les commandes d'un module suivent son état.** Chaque commande appartient à un module
 (ou au socle), par le **domaine** de son nom. Règle : le domaine d'une commande d'un
 module **est le nom du module** (`sky.*` pour le module `sky`) ; un module peut posséder
-d'autres domaines s'il les déclare dans ses métadonnées (clé `domains`, `core.md`) ; un
+d'autres domaines s'il les déclare dans ses métadonnées (clé `domains`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) ; un
 domaine appartient à un seul module ou au socle, vérifié au gel du registre et par
 `project.module.check`. Les domaines du socle sont fixés en §9.3.
 
@@ -236,7 +236,7 @@ existent dans les deux cas) : la liste MCP reste stable et se met en cache ; seu
 disponibilité change, et les événements `module.started` et `module.stopped` le disent.
 
 Les commandes des modules (`module.list`, `module.describe`, `module.enable`,
-`module.disable`, `module.list_changes`) sont déclarées par `t3dd_module` (`core.md`) avec
+`module.disable`, `module.list_changes`) sont déclarées par `t3dd_module` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) avec
 ce mécanisme ; ce design en fixe la forme en §9.2.
 
 **Le gel du registre et l'allumage pendant le jeu sont compatibles.** Au démarrage, la
@@ -259,7 +259,7 @@ de son nom. Forme : `&'static [KnownModule]`, chaque entrée `{ name: ModuleName
 `ModuleName` sont des formes de donnée de `t3dd_base` (`core.md` §3.6 et §4), si bien que
 `t3dd_command` les reçoit sans dépendre de `t3dd_module`, qui dépend de lui. C'est le seul nom de
 l'annuaire. Environ soixante-dix entrées (`core.md` §3.2) ; une cinquantaine d'octets par entrée,
-de l'ordre de 3,5 Kio en tout : le test `directory_bytes_reported` de `core-L7` tranche. Il est tiré du catalogue des modules de `core.md`
+de l'ordre de 3,5 Kio en tout : le test `directory_bytes_reported` de `core-L7` tranche. Il est tiré du catalogue des modules de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 (`t3dd.modules.v1`, qui voyage avec l'outil `t3dd`) et écrit, comme donnée constante, dans
 le fichier que `project.module.generate` produit pour le jeu ; la façade le passe au
 registre (`RegistryBuilder::new`). Un module du moteur plus récent que l'annuaire du jeu
@@ -269,7 +269,7 @@ l'annuaire périmé.
 #### 3.2.2 La fenêtre des modules de l'éditeur (DEC-110) : ce que la surface lui donne
 
 Le mainteneur veut une fenêtre de l'éditeur qui liste les modules, avec un interrupteur
-chacun (DEC-110). La fenêtre elle-même est à `editeur.md` (P3b), à nos noms et dans le style
+chacun (DEC-110). La fenêtre elle-même est à `docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md` (P3b), à nos noms et dans le style
 de l'éditeur web (DEC-081). Ce design s'assure que **chaque geste de la fenêtre est une
 commande**, jouable aussi depuis un terminal, par MCP et par UTCP (règle n°3), et que rien
 ne demande de recompiler le moteur :
@@ -280,7 +280,7 @@ ne demande de recompiler le moteur :
 | le détail d'un module (requis, fournis, domaines de commandes, conseils) | `project.module.describe {name}` (`core.md` §9) | `observe` | idem |
 | l'interrupteur « pris dans le projet » | `project.module.add {name}` / `project.module.remove {name}` (`dry_run` pour montrer avant le clic ce qui viendra ou partira avec lui) | `persist` (le manifeste du jeu, copie gardée, §3.4.1) | idem |
 | la marque « jusqu'en test » ou « développement seulement » (§3.2.3) | `project.module.add {name, only_in}` pour un module qu'on ajoute ; `project.module.set {name, only_in}` pour un module déjà pris (`core.md` §9 ; verbe `set` de §9.3) | `persist` | idem |
-| l'interrupteur « allumé maintenant », quand un hôte tourne | `module.enable {name}` / `module.disable {name}` | `control` (`admin` en plus pour `link`) | `t3dd_module` (`core.md`), dans l'hôte |
+| l'interrupteur « allumé maintenant », quand un hôte tourne | `module.enable {name}` / `module.disable {name}` | `control` (`admin` en plus pour `link`) | `t3dd_module` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`), dans l'hôte |
 | les conseils (module inutile, module manquant) | `project.module.suggest` | `control` (lance `cargo`, §3.4) | outil `t3dd` |
 | « à reconstruire » : le choix du projet n'est pas encore dans le jeu qui tourne | `project.module.check` ; sujet `project.module.changed` | `control` | outil `t3dd` |
 
@@ -297,7 +297,7 @@ comme l'outil fédère `xtask` (§3.14) : il lit le catalogue de l'outil `t3dd` 
 version, les inscrit à son registre comme commandes d'un fournisseur externe, et les exécute
 dans un processus enfant `t3dd`, en travail de fond, jamais dans la frame. Elles passent
 donc par la porte unique, l'enveloppe, le relevé et la parité comme toutes les autres. Ce
-que l'éditeur en fait est à `editeur.md` (demande, §13).
+que l'éditeur en fait est à `docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md` (demande, §13).
 
 #### 3.2.3 Préparer un jeu livré : sortie « test » ou sortie « production » (DEC-113)
 
@@ -313,7 +313,7 @@ propose donc **deux sorties**, et l'auteur choisit **à chaque préparation** :
 | ce qui reste dans les deux | le registre (socle), les noms, les types, les bornes, les unités et les défauts, dont la validation a besoin (§3.3.1) ; le code de jeu et l'interface du jeu appellent leurs commandes | |
 | poids ajouté au jeu | celui de `link` dans la forme retenue (B : +17 472 octets sur le témoin d'écho, `prep-commandes-compilation`, macOS), plus les textes ; le poids réel de `p1-simulation` dans les deux sorties se publie au rapport de P1 (§12), puis par `bench/build-application` en P7 | rien de `link` ni des textes |
 
-**Le mécanisme est la marque de `core.md`** (§3.2 de `core.md` : question 9, conseil suivi,
+**Le mécanisme est la marque de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`** (§3.2 de `core.md` : question 9, conseil suivi,
 DEC-108, étendu par DEC-113). Ce design n'en ajoute pas un second ; il dit ce qu'il en tire :
 
 - **La marque, module par module.** Un module pris porte `only_in` : `all` (présent
@@ -327,11 +327,11 @@ DEC-108, étendu par DEC-113). Ce design n'en ajoute pas un second ; il dit ce q
   par la fenêtre des modules (§3.2.2) ; ainsi `project.module.set {"name": "link", "only_in":
   "all"}` garde `link` jusque dans la sortie « production », sans les textes (ci-dessous).
   Aucune option par module n'est ajoutée à la préparation.
-- **Deux options du jeu**, tenues par `core.md` : `t3dd-development`, active dans tout build
+- **Deux options du jeu**, tenues par `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` : `t3dd-development`, active dans tout build
   de développement, et `t3dd-test`, qu'elle implique et que la sortie « test » active seule ;
   la sortie « production » n'active aucune des deux.
 - **Les explications suivent `t3dd-test`.** L'option `t3dd-test` du jeu active l'option
-  `descriptions` de `t3dd_reflect` (§3.3.1), comme `core.md` le propose (§3.2, « ce qui n'est
+  `descriptions` de `t3dd_reflect` (§3.3.1), comme `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` le propose (§3.2, « ce qui n'est
   pas un module ») ; `t3dd-development` l'implique. Un build de développement et une sortie
   « test » ont donc les textes ; une sortie « production » ne les a pas, même si l'auteur y
   garde `link` (marque `all`, selon la lecture ci-dessus, confirmée par DEC-224) : son catalogue est alors typé et borné, sans phrases, et
@@ -349,10 +349,10 @@ DEC-108, étendu par DEC-113). Ce design n'en ajoute pas un second ; il dit ce q
 
 | Action | Commande | Propriétaire |
 |--------|----------|--------------|
-| préparer un jeu livré et choisir sa sortie | la commande de préparation de `application-native.md` (P7) : argument `output` (`test` ou `production`) **sans défaut**, puisque l'auteur choisit à chaque fois ; `dry_run` (le plan dit les modules présents, les textes, et le poids publié de chacun). Son nom et sa classe sont à ce design-là, selon §9.3 | `application-native.md` (P7), exigence en §13 |
-| poser ou changer la marque d'un module | `project.module.add {name, only_in}`, `project.module.set {name, only_in}` | `core.md` (`t3dd_project`) |
-| lire les marques du projet | `project.module.list`, `project.module.describe` | `core.md` |
-| vérifier un jeu préparé | `project.module.check_presence {binary}` | `core.md` |
+| préparer un jeu livré et choisir sa sortie | la commande de préparation de `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/025-jeu-livre-sommaire-et-validation.md` (P7) : argument `output` (`test` ou `production`) **sans défaut**, puisque l'auteur choisit à chaque fois ; `dry_run` (le plan dit les modules présents, les textes, et le poids publié de chacun). Son nom et sa classe sont à ce design-là, selon §9.3 | `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/025-jeu-livre-sommaire-et-validation.md` (P7), exigence en §13 |
+| poser ou changer la marque d'un module | `project.module.add {name, only_in}`, `project.module.set {name, only_in}` | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (`t3dd_project`) |
+| lire les marques du projet | `project.module.list`, `project.module.describe` | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` |
+| vérifier un jeu préparé | `project.module.check_presence {binary}` | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` |
 | lire, depuis le jeu lancé, sa sortie et ses textes | `session.info`, `command.get_catalog` | ce design |
 
 En P1, aucune commande ne prépare encore un jeu livré : `p1-simulation` est construit au

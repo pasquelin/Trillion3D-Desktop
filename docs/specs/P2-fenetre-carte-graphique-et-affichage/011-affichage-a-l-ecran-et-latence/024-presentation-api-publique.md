@@ -576,7 +576,7 @@ dont le mainteneur a validé l'aspect par défaut (question 12). P-R1 est tenue 
 
 - (PF.18) **Le lot `present-passe-finale`**, en deux temps sur une même branche, fusionnée une fois.
   - **Temps 1, sans aucun shader compilé** : `crates/t3dd_screen_pass/` (`Cargo.toml`, `src/lib.rs`, `src/module.rs`, `src/pass.rs`, `src/reference.rs` (la passe sur le processeur, pour les essais seulement), `src/commands.rs`, `src/codes.rs`, `src/tests.rs`), tous neufs ; `crates/t3dd_present/src/settings/final_pass.rs` (neuf), `src/settings/mod.rs`, `src/graph.rs`, `src/stage.rs`, `src/thread.rs` (l'image de sortie créée aussi comme cible de couleur), `src/module.rs`, `src/commands/status.rs`, `src/lib.rs`, `src/stage_tests.rs` ; `Cargo.toml` (le membre), `Cargo.lock`, `tools/crates.tsv`, `docs/regles/16-decoupage-en-crates.md` (régénéré) ; `crates/t3dd_editor/tests/fixtures/declared-names.txt` ; `docs/help/en/gpu-and-display/present.md`
-  - **Temps 2, après `shader-build-L1`** : `crates/t3dd_screen_pass/shaders/final_pass.slang`, `shaders/manifest.toml`, `src/shaders/generated.rs`, `src/sealed_tests/mod.rs`, `src/sealed_tests/final_pass.rs` ; `tools/check.sh` (la crate dans `sealed_crates` et `sealed_required_crates`)
+  - **Temps 2, après `shader-build-L1`** : `crates/t3dd_screen_pass/shaders/final_pass.slang`, `shaders/manifest.toml`, `src/shaders/generated.rs`, `src/sealed_tests/mod.rs`, `src/sealed_tests/final_pass.rs` ; `tools/check.sh` (la crate dans `sealed_crates`)
 
 - (PF.19) **Ce que le lot attend vraiment de `shader-build-L1`** (spec 332) :
 

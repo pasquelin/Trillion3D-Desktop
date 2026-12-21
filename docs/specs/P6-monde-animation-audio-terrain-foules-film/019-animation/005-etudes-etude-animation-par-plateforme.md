@@ -56,7 +56,7 @@ et ce qu'elle n'exécute pas est « conçu sans être mesuré » jusqu'à une ma
 | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` | colonnes et photo | une colonne « état de classe A » compacte (clip, temps, état, paramètres) ; aucune pose complète dans la photo ; la pose de classe B hors photo |
 | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` | pas fixe, rappel après délai | un créneau d'animation étalé (motion matching, IK) rappelé à 5-20 Hz ; interpolation de pose entre deux pas à 120 Hz |
 | `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` | tâches par lots, budget | tâche « lot de personnages » ; déclaration d'une version GPU (DEC-173) ; budget d'animation lu par la boucle |
-| `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`, `commandes.md`, `core.md`, `scene.md` | réglages, domaines, modules, fusion | tout réglage déclaré (fréquence de recherche, influences, tolérance du codec, budget) ; domaines `anim` et `trace` ; modules `animation`, `motion_matching`, `ik`, `face`, `anim_learned` (éteint), `crowd_anim` ; clips et graphes fusionnables |
+| `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` | réglages, domaines, modules, fusion | tout réglage déclaré (fréquence de recherche, influences, tolérance du codec, budget) ; domaines `anim` et `trace` ; modules `animation`, `motion_matching`, `ik`, `face`, `anim_learned` (éteint), `crowd_anim` ; clips et graphes fusionnables |
 | P2 (rhi, render-graph) | files et passes | file de calcul de fond à priorité ; tampons persistants par plages ; une passe « skinning » déclarée au graphe, pas de barrière à la main (D8) |
 | P3 (visibility buffer) | positions précédentes | vecteurs de mouvement par os (T-RND-43) |
 
@@ -90,7 +90,7 @@ La plus grave si on l'oublie est R9 : sans elle, le tir rembobiné peut diverger
 - **P3** : arrêter avec P6 l'interface de l'animation de l'œil et du visage.
 - **P4** : cuire le codec, les os correctifs, les visèmes et les contacts de pied.
 - **P5** : boîtes de combat animées déterministes ; requêtes de sol en lots ; interface de pose cible.
-- **P6** : design `animation.md` à trois étages (autorité, héros, foule) ; modules séparés.
+- **P6** : design `docs/specs/P6-monde-animation-audio-terrain-foules-film/019-animation/009-animation-sommaire-et-validation.md` à trois étages (autorité, héros, foule) ; modules séparés.
 - **P6** : lier les quatre niveaux d'animation à T-IA-1 ; phase par graine.
 - **P8 / P8** : panneaux de coût et de motion matching ; modèles appris en modules éteints.
 - **P9 / P9** : répliquer la classe A ; foule par graine.

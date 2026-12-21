@@ -17,7 +17,7 @@ pour tous les personnages, du héros à la foule (DEC-335).
 
 Un personnage est **une entité** avec son placement (racine), sa colonne d'autorité et, selon son
 niveau, une **ligne dans un magasin de lots** de l'animation : ses os ne sont **jamais** des entités
-(`ecs.md` §3.12 : « un PNJ de foule n'a pas d'entités attachées »). Seules les choses qu'un jeu
+(`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.12 : « un PNJ de foule n'a pas d'entités attachées »). Seules les choses qu'un jeu
 attache à un os (une arme, un chapeau, une caméra) sont des entités enfants, et seulement aux
 niveaux 0 et 1 (§3.26).
 
@@ -45,7 +45,7 @@ crates (D14), aucun cycle. Toutes en couche 4 (« simulation et monde »,
 | `t3dd_animation_learned` (neuve) | 4 | sous-module `anim_learned` : interface d'inférence par lots, repli CPU, contrôleurs appris | `t3dd_animation` |
 | `t3dd_animation_cook` (neuve) | 4 (outil) | moitié de cuisson de tous les types : encodeur du codec, archive, bornes, os virtuels, contacts, reciblage cuit, peau compacte, factorisation des formes, base de recherche, importeurs (dont OpenRigLogic, option) | `t3dd_animation`, `t3dd_animation_face`, `t3dd_animation_match`, `t3dd_cook` ; jamais liée au jeu livré |
 
-Le manifeste de `t3dd_animation` pointe aujourd'hui vers `docs/design/animation.md` : le lot
+Le manifeste de `t3dd_animation` pointe aujourd'hui vers `docs/specs/P6-monde-animation-audio-terrain-foules-film/019-animation/009-animation-sommaire-et-validation.md` : le lot
 `animation-socle` le fait pointer vers la tête de ce design, et `tools/crates.tsv` de même (lignes
 partagées, §14). Le mot « ragdoll » de la ligne `t3dd_animation` de `tools/crates.tsv` est retiré par le
 lot `physique-squelettes` de `027` (sa partie 018, §13.3 et §14), qui possède ce fichier à ce moment : la
@@ -59,7 +59,7 @@ Le cuiseur est un programme à part (DEC-332) : sa crate n'entre jamais dans un 
 
 | Module | Crate | Pris par défaut ? | Pourquoi | Non pris | Pris mais éteint |
 |--------|-------|-------------------|----------|----------|------------------|
-| `anim` | `t3dd_animation` | **oui** dans les hôtes « jeu » et « éditeur » ; « serveur » : oui, **classe A seule** (aucune passe, aucune peau) | presque tout jeu a un personnage | aucun composant, commande, réglage ni passe `anim.*` ; une scène qui nomme un composant `anim` le garde, signalé (`scene.unknown_component`, `scene.md`) | aucun système dans le graphe du pas, aucune passe : coût nul |
+| `anim` | `t3dd_animation` | **oui** dans les hôtes « jeu » et « éditeur » ; « serveur » : oui, **classe A seule** (aucune passe, aucune peau) | presque tout jeu a un personnage | aucun composant, commande, réglage ni passe `anim.*` ; une scène qui nomme un composant `anim` le garde, signalé (`scene.unknown_component`, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`) | aucun système dans le graphe du pas, aucune passe : coût nul |
 | `anim_solve` | `t3dd_animation_solve` | oui (jeu, éditeur) | pieds au sol et regard : le minimum d'un personnage crédible | les appels de solveurs d'un programme sont refusés à l'installation (`anim.module_missing`, avec le nom du module) | les appels sont sautés (alpha nul), dit par `anim.status` |
 | `anim_face` | `t3dd_animation_face` | non | beaucoup de jeux n'ont pas de visage animé | les visages restent à la pose neutre, signalé | rien |
 | `anim_match` | `t3dd_animation_match` | non | DEC-180 : module | une opération de recherche est refusée à l'installation | la recherche garde la pose en cours |
@@ -70,7 +70,7 @@ Le test `off_module_declares_nothing` (un par module) vérifie qu'un module non 
 système, ni passe, ni réglage, ni commande ; `bench/animation-foule` publie le poids de chaque module
 dans un jeu livré (octets du binaire, avec et sans).
 
-### 3.4 Les deux classes d'état (DEC-180, `ecs.md` §3.20)
+### 3.4 Les deux classes d'état (DEC-180, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.20)
 
 **Classe A** (autorité, `predicted`, `replicated`, dans la photo) : un composant compact de largeur fixe,
 `AnimAuthority` (128 octets, §4), et `AnimParams` (paramètres du programme, 80 octets). Le temps est en
@@ -87,7 +87,7 @@ contient :
 | graine | `u32` | phase et variations (tirées par `t3dd_math::draw`) |
 
 **Classe B** (cosmétique, `cosmetic`) : pose locale, solveurs, visage, recherche de mouvement, foule
-GPU, poupée visuelle, réseaux appris. Elle **lit** la classe A, jamais l'inverse. `ecs.md` refuse à la
+GPU, poupée visuelle, réseaux appris. Elle **lit** la classe A, jamais l'inverse. `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` refuse à la
 compilation du graphe un système `predicted` qui lirait un type `cosmetic` : le refus couvre tout ce
 design sans code de plus.
 
@@ -98,7 +98,7 @@ ces seuls os et leurs ancêtres, avec les maths de `t3dd_math` (option `determin
 la prend), et écrit leurs placements dans la colonne `CombatBones` (composant **défini par `t3dd_physics`**,
 `027` §3.14.7, DEC-360 ; l'animation l'écrit seulement ; au plus `anim.combat.max_bones`
 os) que la physique lit pour ses formes cinématiques de combat. La pose complète n'entre jamais dans la
-photo. Test `class_a_identical_across_architectures` (x86-64 et arm64, en CI, B5 d'`ecs.md`).
+photo. Test `class_a_identical_across_architectures` (x86-64 et arm64, en CI, B5 d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`).
 
 ### 3.5 Lots de personnages (Q-1, EX-2)
 
@@ -112,7 +112,7 @@ module (`BatchStore`), hors des entités : la pose de `L` personnages en tableau
 voie (§3.9), les registres de travail, l'état des transitions, les cases de courbes. Une entité porte
 `AnimRow { store: u32, batch: u32, lane: u8 }` (`cosmetic`, 12 octets) ; le magasin porte, par voie,
 l'entité (pour les messages). Ajout et retrait sont des enregistrements différés appliqués au point
-d'application du pas (`ecs.md` §3.8) : un trou se comble par le dernier personnage du dernier lot
+d'application du pas (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.8) : un trou se comble par le dernier personnage du dernier lot
 (déplacement d'une voie), sans allocation tant que la capacité tient ; la capacité croît par blocs de
 lots au point de service.
 
@@ -132,8 +132,8 @@ sur la carte sont lus au démarrage (DEC-148).
 
 ### 3.6 Place dans le pas et dans l'image (§5 du gabarit)
 
-Les systèmes de l'animation sont des systèmes ordinaires d'`ecs.md`, placés par leurs accès dans les
-phases du pas (`frame.md` §3.7). Les familles portent cadence et budget (`frame.md` §3.16 point 9).
+Les systèmes de l'animation sont des systèmes ordinaires d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, placés par leurs accès dans les
+phases du pas (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.7). Les familles portent cadence et budget (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16 point 9).
 
 | Ordre | Système | Phase | Classe | Famille (cadence par défaut) | Lit | Écrit |
 |------:|---------|-------|:------:|------------------------------|-----|-------|
@@ -148,10 +148,10 @@ phases du pas (`frame.md` §3.7). Les familles portent cadence et budget (`frame
 | 9 | `anim_physics_targets` | `simulate` | B | `anim_pose` | pose locale (niveaux 0 et 1 avec poupée) | `RagdollTargets` (composant de 027) |
 | 10 | physique | `simulate` | A et B | (027 : `physics.ragdoll_drive`, solveur) | `RagdollTargets`, os cinématiques | corps de la poupée |
 | 11 | `anim_after_physics` | `simulate` | B | `anim_pose` | pose physique **du même pas** (poupées proches) ou du pas précédent (lointaines), règle de `027` §3.14.5 | lecture du mélange par corps (`RagdollBlendedPose` de `027`, seul propriétaire) ; pose finale ; solveurs tardifs (mains sur objets simulés) ; placements locaux des attaches |
-| 12 | propagation | `react` | — | (`ecs.md`) | `Placement` des attaches | `GlobalPlacement` |
+| 12 | propagation | `react` | — | (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`) | `Placement` des attaches | `GlobalPlacement` |
 | 13 | `anim_publish` | `publish` | B | — | échantillons de pose changés au pas | canal `PoseSampleChannel` (§3.31) |
 
-Les flèches de dépendance sont **tirées des accès** par l'ordonnanceur (`ecs.md`, `ordonnanceur.md`) :
+Les flèches de dépendance sont **tirées des accès** par l'ordonnanceur (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`) :
 `anim_pose` écrit ce que lit `anim_physics_targets`, la physique écrit ce que lit `anim_after_physics`.
 Ce design ne pose aucune barrière à la main. Le nœud 8 tourne **en parallèle** de 7 (il ne lit que les
 traits publiés au pas précédent) : son résultat sert au pas suivant, ce que DEC-339 permet pour une
@@ -164,7 +164,7 @@ simulation dans l'image (DEC-173).
 
 **Pipelining** (D3) : le pas N+1 simule pendant que l'image N prépare le rendu des échantillons du pas
 N et que la carte exécute l'image N−1. Les échantillons voyagent dans les emplacements de frame
-(`frame.md` §3.6) ; aucun verrou entre étages.
+(`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.6) ; aucun verrou entre étages.
 
 ### 3.7 Les quatre niveaux d'animation (EX-17, Q-10, DEC-339)
 
@@ -215,7 +215,7 @@ pas ne ralentit jamais (DEC-171).
 | SIMD des lots | SSE4.2, AVX2, AVX-512 (lus) | NEON (ARM64), SSE et AVX (x86-64) | NEON | AVX2 (kit, non vérifié) | SIMD128 de WebAssembly | voies scalaires de `t3dd_math`, signalées | NEON mesuré ici ; le reste conçu sans être mesuré |
 | calcul sur la carte (échantillonnage de foule, morphs, peau) | calcul D3D12 | calcul Vulkan | calcul Metal | calcul (kit) | calcul WebGPU (export par notre moteur, chemin 2) | peau et foule sur le CPU (serveurs, essais) ; textures d'animation cuites (matériel sans calcul suffisant) | Metal mesuré ici ; le reste conçu |
 | mémoire unifiée | non (cartes séparées), oui (intégrées) : lue | lue | oui (lue, jamais supposée) | non (kit) | non | copie des plages par la file de copie | les deux chemins écrits |
-| entiers de 64 bits dans les shaders | lu | lu | lu | kit | non garanti | ticks ramenés à un décalage de 32 bits depuis le début du clip, par le CPU (`scene.md` §3.20) | conçu |
+| entiers de 64 bits dans les shaders | lu | lu | lu | kit | non garanti | ticks ramenés à un décalage de 32 bits depuis le début du clip, par le CPU (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.20) | conçu |
 | file de calcul asynchrone | lue | lue | lue (files Metal) | kit | non | passes de l'animation dans la file graphique | conçu |
 | matrices coopératives (inférence) | D3D12, modèle de shader à matrices (aperçu) | `VK_KHR_cooperative_matrix` | Metal 4, tenseurs | kit | non | chemin `vector` puis CPU SIMD (§3.29) | bloqué et visible sur la machine de mesure (M2 Max, étude 006 §14.6) |
 | plusieurs GPU | lus | lus | un seul en général | — | — | un seul GPU | conçu, module éteint |
@@ -225,7 +225,7 @@ pas ne ralentit jamais (DEC-171).
 
 | Donnée | Forme | Taille | Allocateur | Durée de vie | Chemin d'un pas ? |
 |--------|-------|-------:|------------|--------------|-------------------|
-| `AnimAuthority` | colonne `predicted`, `Copy` | 128 o par personnage animé | stockage d'`ecs.md` | entité | écrite par lots, aucune allocation |
+| `AnimAuthority` | colonne `predicted`, `Copy` | 128 o par personnage animé | stockage d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` | entité | écrite par lots, aucune allocation |
 | `AnimParams` | colonne `predicted` : 16 `f32` et 64 bits de drapeaux | 80 o | idem | entité | idem |
 | `AnimRow`, `AnimLevel` | colonnes `cosmetic` | 12 o et 4 o | idem | entité | idem |
 | pose locale d'un lot | `PoseBatch` : 10 `f32` par os et par voie | 40 o × os × `L` | blocs du `BatchStore`, réservés par capacité | magasin | jamais réallouée en régime |
@@ -233,9 +233,9 @@ pas ne ralentit jamais (DEC-171).
 | cases de courbes | `f32` par case et par voie, plus un mot de présence par 64 cases | 4 o × cases × `L` | `BatchStore` | magasin | idem |
 | état d'inertialisation | décalage et vitesse par os (rotation en angle-axe 3 `f32` + 3, translation 3 + 3) | 48 o par os, **seulement pendant une transition** | réserve du magasin, une case par transition active (`anim.transition.pool_lanes`) | transition | prise et rendue sans allocation ; réserve pleine : fondu sans inertialisation, compté |
 | colonnes de sol | 4 pieds au plus par personnage, 16 o par pied | 64 o | `BatchStore` | magasin | idem |
-| événements émis | `AnimEventRecord` de 48 o (événement de présentation d'`ecs.md`) | 48 o par événement | sortie rangée par bloc du canal d'événements (`t3dd_ecs::event`) | pas | idem |
-| échantillons publiés | pose locale changée : 40 o par os ; en-tête de 32 o par personnage | selon les changements | voies du canal de module (`frame.md`, A57) | emplacement de frame | idem |
-| pose sur la carte | deux échantillons par personnage visible (40 o par os chacun), plus matrices 3 × 4 courantes et précédentes (48 o par os chacune) | 176 o par os | `RangeBuffer` par blocs (`gpu.md`) | personnage | croissance au point de service |
+| événements émis | `AnimEventRecord` de 48 o (événement de présentation d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`) | 48 o par événement | sortie rangée par bloc du canal d'événements (`t3dd_ecs::event`) | pas | idem |
+| échantillons publiés | pose locale changée : 40 o par os ; en-tête de 32 o par personnage | selon les changements | voies du canal de module (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, A57) | emplacement de frame | idem |
+| pose sur la carte | deux échantillons par personnage visible (40 o par os chacun), plus matrices 3 × 4 courantes et précédentes (48 o par os chacune) | 176 o par os | `RangeBuffer` par blocs (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`) | personnage | croissance au point de service |
 | sommets déformés | position `f32` × 3 et normale et tangente octaédriques : 20 o ; position précédente 12 o | 32 o par sommet déformé | `RangeBuffer`, plages de la table réservée par `014-rendu-de-la-scene` | instance | idem |
 | clips en mémoire | format d'exécution (§3.10) | parité visée avec ACL 2.2 (25,74 pour 1 sur 6 558 clips de jeu, chiffre de l'auteur d'ACL) | résidence de `017` | asset | — |
 
@@ -269,15 +269,15 @@ au point de service, comptée.
 - **Ce qui est rejoué au retour en arrière** : la classe A seule (colonnes `predicted`). Les systèmes
   `anim_authority` et `anim_combat_bones` font partie du graphe de resimulation pour les entités
   `Predicted` ; `anim_pose` et tout ce qui est `cosmetic` ne rejouent pas : après une correction, la
-  pose de classe B reprend depuis la classe A corrigée par une inertialisation (`frame.md` §3.15).
-- **Effets** : les événements de classe B sont des **événements de présentation** d'`ecs.md`
-  (`#[event(presentation)]`, §3.22.5, partie 011 de `ecs.md`) : chacun porte la clé
+  pose de classe B reprend depuis la classe A corrigée par une inertialisation (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.15).
+- **Effets** : les événements de classe B sont des **événements de présentation** d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`
+  (`#[event(presentation)]`, §3.22.5, partie 011 de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`) : chacun porte la clé
   `PresentationKey { source: StableIdentity, kind: EventKey, tick: TickIndex, rank }`, réémise à
   l'identique par une resimulation ; le son et les effets sautent une clé déjà jouée. Ce design n'écrit
   aucune clé à lui.
 - **Réseau** : la classe A se réplique comme toute colonne `replicated` (P9) ; le client ne reçoit
   jamais de pose.
-- **Rejeu** : le relevé contient les commandes et les quotas de famille (`frame.md` §3.16 point 10) ;
+- **Rejeu** : le relevé contient les commandes et les quotas de famille (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16 point 10) ;
   la pose se recalcule. Les familles de classe B ne prennent pas de quota mesuré à l'horloge pour la
   classe A : `anim_authority` est à chaque pas, sans quota.
 

@@ -70,7 +70,7 @@ pub enum IndirectError { /* each with its code, indirect.* */ }
 
 `AmbientProvider`, `SurfaceNeed`, `LightingModule` viennent de `015` ; `SkyAmbientOutputs` et
 `ShadowQuery` de `024` ; `ViewOutputId`, `SectionHook`, `ViewFacts` de `012` et `014` ; `AssetRef`,
-`Component`, `Reflect` d'`ecs.md` ; `BoneIndex` de `019` ; `CapabilityRef` de `gpu.md`. `t3dd_indirect`
+`Component`, `Reflect` d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` ; `BoneIndex` de `019` ; `CapabilityRef` de `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`. `t3dd_indirect`
 dépend de `t3dd_lighting`, `t3dd_sky`, `t3dd_shadows`, `t3dd_upscale` (types seulement) ; aucune de
 ces crates ne dépend de lui : aucun cycle.
 
@@ -78,7 +78,7 @@ ces crates ne dépend de lui : aucun cycle.
 
 | Travail | Où | Quand | Synchronisation |
 |---------|----|-------|-----------------|
-| extraction des composants, grille des versions de géométrie | systèmes du module, workers de la piste, par blocs | publication du pas (`frame.md`) | canaux du module, une valeur par ligne ; aucun verrou |
+| extraction des composants, grille des versions de géométrie | systèmes du module, workers de la piste, par blocs | publication du pas (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`) | canaux du module, une valeur par ligne ; aucun verrou |
 | planification : sondes à capturer, à rallumer, à réveiller ; budget | nœud du point de service, une tâche courte | chaque image où une version a bougé | lit les faits de N−1 et les temps de N−2 ; aucune attente |
 | captures, rallumages, filtrage | carte, section `Scene` ; file asynchrone si le graphe la choisit | sous budget | barrières du graphe |
 | occlusion, reflets d'écran, plans projetés | carte, section `AfterGeometry` | si la vue bouge ou n'a pas convergé | idem |

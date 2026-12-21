@@ -5,7 +5,7 @@
 | **Chantier** | P7 |
 | **Statut** | VALIDÉ (bloc « Validation ») |
 | **Date** | 2026-12-18 (réponses du mainteneur DEC-203 à DEC-206, DEC-300, DEC-343, DEC-350, DEC-352, DEC-353, DEC-359, DEC-360 et DEC-361 appliquées à la lettre) |
-| **Specs d'entrée** | `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/001-etude-reference.md` (en entier, §14 à §18 compris) ; études du même dossier : `002-…` à `004-…` (2026-11-18) et `005-…` (mise à jour du 2026-12-18) ; brief `docs/specs/P7-code-de-jeu/000-presentation-du-chantier/001-chantier-code-de-jeu.md`. Ce design est à la fois le `code-de-jeu.md` et le `mecaniques-de-jeu.md` que le brief attend (DEC-205) ; `application-native.md` est le design voisin `023-jeu-livre-au-joueur/025-…` |
+| **Specs d'entrée** | `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/001-etude-reference.md` (en entier, §14 à §18 compris) ; études du même dossier : `002-…` à `004-…` (2026-11-18) et `005-…` (mise à jour du 2026-12-18) ; brief `docs/specs/P7-code-de-jeu/000-presentation-du-chantier/001-chantier-code-de-jeu.md`. Ce design est à la fois le `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/006-code-de-jeu-sommaire-et-validation.md` et le `mecaniques-de-jeu.md` que le brief attend (DEC-205) ; `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/025-jeu-livre-sommaire-et-validation.md` est le design voisin `023-jeu-livre-au-joueur/025-…` |
 | **Crates concernées** | existantes et vides : `t3dd_game` (module `game`), `t3dd_hot_reload` (module `code_reload`), `t3dd_wasm_host` (module `mods`) ; neuves, aux noms imposés par `MECHANIC_CRATES` : `t3dd_camera`, `t3dd_save`, `t3dd_inventory`, `t3dd_ability`, `t3dd_dialogue`, `t3dd_quest` ; neuves : `t3dd_mod_guest` (bibliothèque de l'auteur de mod), `t3dd_code_patch_bridge` (crate-frontière minimale, accordée par DEC-359) ; lignes de couture dans `t3dd_ecs`, `t3dd_ecs_macros`, `t3dd_tasks`, `t3dd_input`, `t3dd_project`, `t3dd_editor` (partie 014, §14) |
 | **Designs dont celui-ci dépend** | validés : `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (§3.2, §3.16 points 5 à 7) et `…/163-reglages-sommaire-et-validation.md` ; `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (§3.12, §3.17 points 5 et 6) ; `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (§3.6, §3.9, §3.10, §3.17, §3.18, §3.22.6) ; `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` (§3.24) ; `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` (§3.5, §3.9, §3.13, §3.22) ; `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (§3.4.1 `persist`, §3.16, §3.18) ; `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md` ; `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` (§3.10, §3.11). Brouillons ou relus voisins : `023-jeu-livre-au-joueur/025-…` (jeu livré, dossier des mods, veilleur de plantage) ; `docs/specs/P5-physique/027-physique/009-…` (personnages, requêtes, événements, rejeu) ; `docs/specs/P6-monde-animation-audio-terrain-foules-film/019-animation/009-…` ; `…/016-interface-en-jeu/039-…` ; `docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/` (demande D-8) |
 
@@ -121,15 +121,15 @@ sert la régularité perçue (C-6, C-7).
 
 | Travail | Où | Quand | Synchronisation |
 |---------|----|-------|-----------------|
-| systèmes du jeu et des mécaniques | nœuds du graphe du pas, workers de frame (`ordonnanceur.md`) | à chaque pas, ou au pas demandé par `WakeAt` | accès déclarés ; ordre des écritures par la clé des changements différés (`ecs.md`) |
+| systèmes du jeu et des mécaniques | nœuds du graphe du pas, workers de frame (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`) | à chaque pas, ou au pas demandé par `WakeAt` | accès déclarés ; ordre des écritures par la clé des changements différés (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`) |
 | minuteries de pas | un nœud `game.timers` | seulement au pas d'une échéance ou après un armement | ressource `predicted`, événements `ResumeFired` |
 | systèmes des mods | un nœud par système de mod, `Store` neuf par appel sur le worker | à chaque pas, s'il est `Running` | accès de son manifeste ; sorties posées au point d'application, tout ou rien |
-| caméra | présentation tardive (`frame.md` §3.12) au début de l'image, relue avant la soumission (P2 §3.11) | à chaque image | état publié du pas ; aucune écriture dans l'autorité, sauf la visée datée |
+| caméra | présentation tardive (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.12) au début de l'image, relue avant la soumission (P2 §3.11) | à chaque image | état publié du pas ; aucune écriture dans l'autorité, sauf la visée datée |
 | sonde de la caméra | système non prédit, requêtes en lots de 027 | à chaque pas | instantané publié du pas précédent |
 | travaux longs du jeu | bande de fond de l'ordonnanceur | à la demande | résultat en commande datée |
 | écriture d'une sauvegarde | tâche bloquante de la famille de service (`ordonnanceur.md` §3.24 point 3) | à la demande | photo à la frontière, bornée ; file par emplacement |
 | sentinelle | rappel d'un minuteur de l'hôte (`t3dd_tasks`), armé seulement pendant les pas | toutes les `game.watch.period_ms` | lecture atomique des cases de veille, sans verrou |
-| échange du code | crochet `ServiceHook::CodeSwap` du lot de service (`frame.md`) | entre deux pas, quand une table attend | aucun système ne tourne |
+| échange du code | crochet `ServiceHook::CodeSwap` du lot de service (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`) | entre deux pas, quand une table attend | aucun système ne tourne |
 | réception d'une table de correctif | fil de service (`spawn_dedicated`, classe `Economy` de `DedicatedClass`) | à l'arrivée | un atomique `pending` ; rien n'est appliqué hors du lot de service |
 | préparation d'un mod | tâche de fond (validation, compilation ou interpréteur, cache) | au chargement | entrée au point de service suivant |
 
@@ -151,7 +151,7 @@ publié et relue au dernier instant.
 - **Sentinelle** : une case de 16 octets par worker de frame (dans l'ordonnanceur) ; l'étage atteint par
   case dans sa mémoire à elle.
 - **Rechargement** (développement seulement) : la photo complète (`full-photo`) et la table d'avant.
-- **Comptes** : `game`, `mods`, `save` (`MemoryAccount`, `core.md`), lus par `memory.status`.
+- **Comptes** : `game`, `mods`, `save` (`MemoryAccount`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`), lus par `memory.status`.
 - **Rien ne change** : aucune minuterie ne tombe, aucun événement, aucune entrée : aucun nœud de ce design
   n'est planifié, et la sentinelle ne se réveille pas (C-5, D16).
 
@@ -161,7 +161,7 @@ publié et relue au dernier instant.
 |---|:---:|---|---|
 | D1 | oui | Aucun objet de jeu à pointeurs : entités, composants, liens ECS ; poignées à génération pour les minuteries, les travaux, les mods ; aucun `Rc` ni `Arc` dans les données de jeu ; les mods n'ont aucun état propre | revue ; `dev.crate_graph.check` ; essai `mod_has_no_state_between_calls` |
 | D2 | oui | Systèmes du jeu, des mécaniques et des mods parallèles par défaut, accès déclarés ; aucune logique sur un fil unique | `bench/code-de-jeu-appels` (série sur 1 à N workers, C-4) |
-| D3 | oui | Le code de jeu tourne dans la simulation du pas ; la caméra lit l'état publié ; aucune attente entre simulation et rendu | revue ; repris de `frame.md` |
+| D3 | oui | Le code de jeu tourne dans la simulation du pas ; la caméra lit l'état publié ; aucune attente entre simulation et rendu | revue ; repris de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` |
 | D4 | oui | Aucune allocation dans les systèmes chauds : minuteries, reprises, conditions, caméra, attributs, inventaire, quêtes, appel d'un mod en régime | essais d'allocation par module (C-2) : `waiting_allocates_nothing`, `condition_eval_allocates_nothing`, `stable_attribute_costs_nothing` |
 | D5 | oui | Réflexion à la compilation seulement ; le catalogue de l'API de jeu est une vue des registres ; aucune génération de code pour le natif ; la génération des vues des mods vit côté auteur de mod | revue ; `mods_interface_generate_is_stable` |
 | D6 | non | Sans objet : ce design ne compile aucun pipeline ; la caméra n'en ajoute aucun | — |
@@ -172,7 +172,7 @@ publié et relue au dernier instant.
 | D11 | oui | « Jouer » en processus enfant (P8) ; une panique d'un système suspend ce système ; un mod fautif s'arrête seul ; une boucle sans fin est nommée et le processus du jeu s'arrête avec un rapport, sans toucher l'éditeur | `mod_out_of_fuel_stops_alone`, `watch_reports_then_stops` |
 | D12 | oui | Tout l'état d'autorité des mécaniques est `predicted` et `saved` : aucun mécanisme réseau propre, aucune clé de prédiction ; le code de jeu ne teste jamais « en réseau ou non » | `solo_equals_two_linked_tracks_with_abilities_and_movement` ; `mod_stop_is_the_same_step_on_server_and_client` |
 | D13 | oui | Mods, sauvegardes, modèles et graphes lus en tâche de fond ; un mod entre au point de service ; une sauvegarde se migre avant d'entrer dans le monde, par cellule pour un monde ouvert | `save_load_migrates_before_the_world` ; `prep-migration-sauvegarde` |
-| D14 | oui | Une crate par mécanique, petites, sans générique entre crates sauf les paramètres de système à la forme d'`ecs.md` ; l'hôte monolithique ne recompile que le jeu | C-1 ; `prep-liaison-rechargement` |
+| D14 | oui | Une crate par mécanique, petites, sans générique entre crates sauf les paramètres de système à la forme d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` ; l'hôte monolithique ne recompile que le jeu | C-1 ; `prep-liaison-rechargement` |
 | D15 | oui | Caméra lue au début de l'image et relue avant la soumission ; visée datée du pas montré ; sauvegarde hors du chemin de l'image (photo bornée) | `bench/latence` de P2 avec la caméra de jeu ; `prep-sauvegarde-fond` |
 | D16 | oui | Minuteries qui dorment, quêtes et dialogues conduits par événements, attributs recalculés sur drapeau sale, sentinelle désarmée au repos, visée envoyée seulement si elle change | C-5 : `idle_timers_plan_nothing`, `quest_costs_nothing_without_event`, `watch_sleeps_with_the_loop` |
 
@@ -197,7 +197,7 @@ Défauts locaux relevés par la spec :
 | `SCR-F15` sauvegarde écrite sur place | écriture durable de `persist` (existant) | `save_written_atomically` (repris) |
 | `SCR-F16` aucune migration du jeu | version du jeu dans `[save]`, migrations par type, squelette généré, fichiers d'or | `generated_skeleton_copies_unchanged_fields` |
 | `SCR-F17` entrées à assembler à la main | la commande est l'action (P2) ; cartes d'exemple livrées | `xag107_every_input_command_remaps` |
-| `SCR-F18` pilotage à distance ouvert par défaut | renvoi : `commandes.md` (prise locale, lecture seule par défaut, DEC-210, DEC-216) | renvoi |
+| `SCR-F18` pilotage à distance ouvert par défaut | renvoi : `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (prise locale, lecture seule par défaut, DEC-210, DEC-216) | renvoi |
 | `SCR-F19` mécaniques en greffons éteints, chacune son modèle | modules d'une même forme, mêmes commandes, même retour en arrière, même sauvegarde | `<module>_off_costs_nothing` |
 | `SCR-F20` effets périodiques et retraits non prédits | tout dans la photo, rejoué par le retour en arrière | `periodic_effect_replays_after_correction` |
 
@@ -212,7 +212,7 @@ Identifiants de `docs/regles/03-techniques-de-pointe/00-sommaire.md`.
 | `T-JEU-2` correctif binaire d'abord, dossier d'`unsafe` après le banc | MUST | oui, avec l'écart accordé par DEC-359 | `subsecond` ; crate-frontière `t3dd_code_patch_bridge` | mesuré par `prep-recharge-code` |
 | `T-JEU-3` frontière par descripteurs, empreinte de chargement | MUST | oui | catalogue, `LoadFingerprint` (existant) | mesurable |
 | `T-JEU-4` nom stable, jamais `TypeId` | MUST | oui (existant) | `World::rekey` | mesurable |
-| `T-JEU-5` disposition changée : champs `saved`, migration de `scene.md` | MUST | oui | relance avec état gardé | mesuré par `prep-etat-recharge` |
+| `T-JEU-5` disposition changée : champs `saved`, migration de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` | MUST | oui | relance avec état gardé | mesuré par `prep-etat-recharge` |
 | `T-JEU-6` échange entre deux pas, plafonné, après photo | MUST | oui | `CodeSwap` (existant) ; table appliquée par la crate-frontière (DEC-359) | mesurable |
 | `T-JEU-7` une réponse par plateforme | MUST | oui | table du §3.26 de la partie 009 | macOS mesuré ; le reste conçu |
 | `T-JEU-8` panique attrapée par système | MUST | oui (existant) | `ordonnanceur.md` §3.24 | `prep-panne-systeme` |
@@ -224,7 +224,7 @@ Identifiants de `docs/regles/03-techniques-de-pointe/00-sommaire.md`.
 | `T-JEU-14` caméra : couches, collision en lots, ressort | MUST | oui | partie 011, §3.44 à §3.46 | `prep-camera-collision` |
 | `T-JEU-15` scénarios de caméra | SHOULD | oui | cinq scripts | mesurable |
 | `T-JEU-16` contrôleur : état compact, transition pure, tampon, grâce | MUST | oui | `IntentMemory`, minuteries, exemple ; mouvement de 027 | mesurable |
-| `T-JEU-17` sauvegarde : photo, écriture de fond | MUST | oui (existant + module) | `scene.md` §3.22.6, partie 011 | `prep-sauvegarde-fond` |
+| `T-JEU-17` sauvegarde : photo, écriture de fond | MUST | oui (existant + module) | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.22.6, partie 011 | `prep-sauvegarde-fond` |
 | `T-JEU-18` migrations déclarées, fichiers d'or, futur refusé | MUST | oui | squelette généré en plus | mesurable |
 | `T-JEU-19` stockage par plateforme | SHOULD | oui (local) ; plus tard (iCloud, consoles) | `StorageBackend` | macOS mesuré |
 | `T-JEU-20` inventaire | MUST | oui | partie 012, §3.54 à §3.56 | mesurable |
@@ -274,7 +274,7 @@ recoupe et l'a complétée le même jour (points neufs marqués ★).
 | ★ Roue de temps hiérarchique | Varghese et Lauck, SOSP 1987 (lu le 2026-12-18) | minuteries en O(1) par armement, O(échéances) par pas | oui | `bench/code-de-jeu-minuteries` |
 | ★ Ressort amorti critique en forme fermée | Holden, « Spring-It-On », 2021 (lu le 2026-12-18) ; Lowe, *Game Programming Gems 4*, 2004 | caméra stable pour tout pas d'image, sans dépassement | oui | `prep-camera-collision` |
 | Migration à la lecture, paresseuse par morceau, schémas par version | DataFixerUpper (MIT) ; Factorio ; `upsave` 0.1.0 (2026-12-18) (étude `005-…` §8) | moins de code de migration ; aucune saccade d'ouverture | oui (squelette généré, D-7) | `prep-migration-sauvegarde` |
-| Scènes comme correctifs, relations de première classe | Bevy 0.19, BSN (2026-06-19, étude `005-…` §9.5) | — | déjà couvert par les compositions de `scene.md`, lues depuis un fichier | — |
+| Scènes comme correctifs, relations de première classe | Bevy 0.19, BSN (2026-06-19, étude `005-…` §9.5) | — | déjà couvert par les compositions de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`, lues depuis un fichier | — |
 | Paniques des systèmes en erreurs | Bevy 0.20 (2026-10-08, étude `005-…` §7.1) | — | déjà couvert (DEC-204, existant) | — |
 | Interpréteur sur appareil, sous-ensemble du langage | Unity 6.7, MethodReload (2026-10-22, étude `005-…` §4.2) | itération sur appareil | dépassé : Rust complet borné par l'interface des mods (DEC-353) | `prep-recharge-appareil` |
 
@@ -338,7 +338,7 @@ Le moteur natif n'est jamais bridé : c'est l'export qui réduit.
 | Plafond de temps des mods en temps réel (époque seule) | plus rapide de 10 points | non déterministe : désaccorde serveur et client (DEC-353) |
 | État propre des mods dans leur mémoire, photographié à chaque pas | plus libre pour l'auteur | coût de la taille plafond à chaque pas de retour en arrière ; DEC-353 |
 | Modules de base et interface binaire à nous pour les mods | 27 ns par appel contre 55 à 670 ns | DEC-353 : composants ; un appel par pas rend la différence négligeable |
-| Une seconde forme de « prefab » propre au jeu | séparée de la scène | doublon des compositions de `scene.md` |
+| Une seconde forme de « prefab » propre au jeu | séparée de la scène | doublon des compositions de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` |
 | Minuteries sur l'horloge de l'hôte (`t3dd_tasks`) | existent déjà | hors de la photo, temps réel : ni rejouables ni identiques sur deux machines |
 | Coroutines asynchrones de Rust pour les reprises | écriture naturelle | état de pile non sérialisable, non rejouable, non sauvable ; allocation par attente |
 | Fonctions de reprise appelées par pointeur depuis le système des minuteries | une étape de moins | accès non déclarés, un seul fil ; nos reprises sont des événements lus par des systèmes aux accès déclarés |

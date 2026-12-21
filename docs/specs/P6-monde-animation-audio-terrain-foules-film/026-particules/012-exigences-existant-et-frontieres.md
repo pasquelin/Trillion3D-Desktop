@@ -206,7 +206,7 @@ Une ligne par chose ; une seule colonne « possédée par ». Aucun recouvrement
 | Lecture par blocs, décompression | `017` | utilise |
 | Effets d'écran : l'ancre `screen_effects` | `024` | ce design y déclare ses passes (§3.36 bis) |
 | Effets d'écran : les passes | **ce design** (`t3dd_effects_render`) | §3.36 bis |
-| Valeurs par niveau de rendu | `niveaux-de-rendu.md` | une valeur par niveau pour chaque réglage concerné (partie 019) |
+| Valeurs par niveau de rendu | `docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md` | une valeur par niveau pour chaque réglage concerné (partie 019) |
 | Export vers le web | `t3dd_export_web` (P8) | notre lot ajoute la correspondance des effets en fichiers neufs |
 
 ### 3.3 Modules et crates (DEC-101)
@@ -227,7 +227,7 @@ les crates sur ces noms (DEC-349). Une crate porte un module, comme `t3dd_render
 
 **Ce que devient une scène qui nomme un module absent.** Elle se charge. Ses composants
 `effects.instance` sont gardés tels quels et dits « sans module » par `scene.status` (règle de
-`reglages.md`). Sans `effects_render`, les instances simulent si un consommateur le demande (cache,
+`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`). Sans `effects_render`, les instances simulent si un consommateur le demande (cache,
 retours), sinon rien. Sans `effects_grid`, un module de grille dans un effet est remplacé par sa planche
 de repli si l'effet en déclare une ; sinon le module est sauté et dit (`effects.module_absent`).
 

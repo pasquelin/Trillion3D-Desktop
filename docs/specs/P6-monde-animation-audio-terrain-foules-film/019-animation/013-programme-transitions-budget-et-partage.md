@@ -137,10 +137,10 @@ Unreal : greffon de budget **éteint** par défaut, qui ne mesure que le thread 
 composants à chaque image (spec §6).
 
 **Ce que nous faisons** : chaque famille (`anim_pose`, `anim_solve`, `anim_match`, `anim_crowd`) a son
-budget sous la seule clé `frame.family.<famille>.budget_permille` (`frame.md` §3.16 point 9), son défaut
+budget sous la seule clé `frame.family.<famille>.budget_permille` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16 point 9), son défaut
 posé par le module (tableau ci-dessous), traduit à chaque pas en **quota d'unités** (personnages
 servis) par le régulateur de la boucle, qui lit la durée par unité des pas précédents **sur les
-workers** (durée des nœuds, `ordonnanceur.md`) et, pour `anim_crowd`, le **temps GPU** de ses passes par
+workers** (durée des nœuds, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`) et, pour `anim_crowd`, le **temps GPU** de ses passes par
 horodatage (`FrameLoad`, DEC-173). Le quota est relevé, donc rejoué.
 
 | Famille | Budget par défaut (‰ du pas) | Justification | Unité de quota |
@@ -194,19 +194,19 @@ pour un personnage modulaire (même entité), aucun retard (une pose, plusieurs 
 
 Tout est en ticks entiers et en `f32` ; aucune allocation (essai `anim_pose_allocates_nothing`, sous
 l'allocateur qui compte de C-2) ; aucune lecture du monde hors des colonnes nommées dans les accès du
-système (vérifié par `ecs.md` à la compilation du graphe).
+système (vérifié par `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` à la compilation du graphe).
 
 ### 3.18.2 Ce qui est mesuré par lot
 
 Chaque nœud de famille publie, par pas : personnages servis, descendus de niveau, durée totale et
 durée par unité (le régulateur la lit), voies sautées parce qu'inchangées, transitions actives, cases
-de transition pleines. `anim.stats` les rend (§9) ; l'historique des pas de `frame.md` les garde
+de transition pleines. `anim.stats` les rend (§9) ; l'historique des pas de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` les garde
 (`frame.history`). Le coût d'un personnage précis se lit par `anim.character.trace` (§3.38).
 
 ### 3.18.3 Un programme écrit en données (exemple de format)
 
 Le fichier source d'un programme est un document TOML du projet (même lecteur et même écrivain que
-`scene.md`, aucune seconde syntaxe) ; ses noms sont ceux de l'auteur, ses temps en millisecondes ou en
+`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`, aucune seconde syntaxe) ; ses noms sont ceux de l'auteur, ses temps en millisecondes ou en
 ticks d'une `Rate` écrite à côté ; la cuisson le compile. Exemple d'une locomotion simple :
 
 ```toml
@@ -269,7 +269,7 @@ le fichier, jamais une erreur au pas.
 ### 3.18.4 Le déroulé d'un pas de `anim_authority`, pour un lot
 
 1. Appliquer les requêtes du pas (jouer, arrêter, action, transition demandée), dans l'ordre de leur
-   estampille (`frame.md` §3.15) ; une requête expirée est rendue comme refusée (`anim.request_expired`).
+   estampille (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.15) ; une requête expirée est rendue comme refusée (`anim.request_expired`).
 2. Avancer les actions (INV-7), puis les machines d'état : conditions par colonnes, transitions.
 3. Avancer les lecteurs : `tick += vitesse × ticks_du_pas` (entier, vitesse en 1/256), boucle ou fin.
 4. Émettre les événements de classe A de l'intervalle, et mettre à jour l'ensemble des fenêtres
@@ -305,7 +305,7 @@ x86-64 et arm64 et compare les empreintes des colonnes.
 | Le jeu écrit | Où | Quand | Effet |
 |--------------|----|-------|-------|
 | paramètres (vitesse, direction, drapeaux) | `AnimParams` (16 `f32`, 64 drapeaux ; noms cuits par programme) | n'importe quel système `simulate` placé avant `anim_authority` par ses accès | lus au même pas |
-| demandes (jouer, action, transition) | requête datée (`AnimRequest`) par l'écrivain différé d'`ecs.md` ou par commande | au pas k | appliquées au pas k+1, à la frontière, en ordre d'estampille |
+| demandes (jouer, action, transition) | requête datée (`AnimRequest`) par l'écrivain différé d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` ou par commande | au pas k | appliquées au pas k+1, à la frontière, en ordre d'estampille |
 | objectifs de solveurs | `GoalSet` (§3.19) | avant `anim_pose` | lus au même pas |
 | rôle | `AnimRole` | rarement | niveau et budget |
 | vues | ressource `AnimViewers` (système de caméra) | à chaque pas | niveaux et tolérances (§3.7.5, §3.20) |

@@ -109,9 +109,9 @@ un gain.
 |---|:---:|---|---|
 | D1 | oui | Aucun `Rc` ni `Arc` dans les données : composants (`LightShadow`, `SkyMedium`, `CloudLayer`, `WeatherCell`, `FogVolume`, `CameraLens`) en données simples ; lumières désignées par leur indice ; tuiles par coordonnées entières | revue ; essais des composants réfléchis |
 | D2 | oui | Systèmes de la météo et de l'horloge parallèles dans la piste du monde, par tuiles ; rang des lumières au point de service, en `O(L log L)` ; rien sur un thread unique | `bench/meteo` : temps du pas sur 1, 4 et tous les cœurs |
-| D3 | oui | La météo et l'heure avancent dans la simulation et se publient ; le rendu lit l'état publié ; la carte lit les tuiles envoyées ; aucune attente entre étages | `frame.md` ; essai d'intégration de la publication |
+| D3 | oui | La météo et l'heure avancent dans la simulation et se publient ; le rendu lit l'état publié ; la carte lit les tuiles envoyées ; aucune attente entre étages | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` ; essai d'intégration de la publication |
 | D4 | oui | Réserves fixées au chargement du niveau ; transitoires recouverts ; table creuse des tuiles à capacité réservée ; aucune allocation par image | **C-2** : essais `*_allocates_nothing` par système et par enregistrement de passe |
-| D5 | non | Sans objet : réflexion à la compilation des composants par les dérivations de `ecs.md`, rien de plus | — |
+| D5 | non | Sans objet : réflexion à la compilation des composants par les dérivations de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, rien de plus | — |
 | D6 | oui | Variantes en axes `Constant` préparées au chargement (barreaux d'ombre en branche uniforme, variante neutre de visibilité, largeurs d'onde, profils de sortie) ; aucune compilation en jeu | **C-3** sur `bench/image-complete` (changer heure, météo, méthode, niveau) |
 | D7 | oui | Vues d'ombre éliminées et tramées par la carte (`014`) ; régions sales trouvées par la carte ; aucune boucle processeur par objet et par lumière | revue ; `bench/ombres-foule` : temps processeur constant de 10³ à 10⁶ instances |
 | D8 | oui | Toutes les passes déclarées au graphe par des crochets de section ; aucune barrière écrite à la main | revue ; validation du graphe de `012` |

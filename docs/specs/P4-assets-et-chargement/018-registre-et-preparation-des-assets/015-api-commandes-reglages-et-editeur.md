@@ -4,7 +4,7 @@ Index : [registre et cuisson](008-registre-et-cuisson-sommaire-et-validation.md)
 ## 4. API publique
 
 Esquisses. Aucune généricité dans les API entre crates (D14) : des identifiants, des vues sur des
-octets, des traits objets. Les erreurs portent un `ErrorCode` (`core.md`). Les noms ont été cherchés
+octets, des traits objets. Les erreurs portent un `ErrorCode` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`). Les noms ont été cherchés
 dans `crates/` le 2026-12-18 : aucun ne double un type existant (`PackageId`, `Registry`, `Revision`,
 `NodeId`, `Recipe`, `Determinism`, `FileEntry` (dans `t3dd_settings`) sont déjà pris ; d'où
 `AssetPackageId`, `AssetRegistry`, `CookRevision`, `ImportNodeId`, `ImportRecipe`, `CookDeterminism`,
@@ -321,7 +321,7 @@ Règle : `docs/regles/10-tout-reglable.md`. Défauts « à mesurer » : le banc 
 | Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
 |---------|------|--------------------------|--------|-------|--------|:---:|----------------------------|
 | `cook.service.idle_exit_s` | entier | 1 800 (DEC-344 : actif 30 minutes après la fermeture de l'éditeur, réglable) | 0 à 86 400 | s | utilisateur | immédiat | — |
-| `cook.thread_class` | énuméré | `Economy` (règle : la cuisson cède à l'éditeur) | classes de `ordonnanceur.md` | — | utilisateur | rechargement | — |
+| `cook.thread_class` | énuméré | `Economy` (règle : la cuisson cède à l'éditeur) | classes de `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` | — | utilisateur | rechargement | — |
 | `cook.workers.count` | entier ou `auto` | `auto` = max(1, cœurs − `cook.editor_reserved_cores` − 1), le dernier cœur pour le fil `cook-plan` (règle lue ; la même que la partie 010, §3.5) | 1 à `cook.workers.max` | travailleurs | utilisateur | immédiat | — |
 | `cook.workers.max` | entier | 64 | 1 à 1 024 | — | utilisateur | immédiat | — |
 | `cook.workers.memory_max_bytes` | entier ou `auto` | `auto` = mémoire permise ÷ travailleurs, au moins `cook.workers.memory_min_bytes` | — | octets | utilisateur | immédiat | — |

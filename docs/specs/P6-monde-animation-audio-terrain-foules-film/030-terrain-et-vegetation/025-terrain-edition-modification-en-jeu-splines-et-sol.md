@@ -100,16 +100,16 @@ tuile cuite remplace la tuile d'édition quand elle est installée. La différen
 sous le pixel.
 
 **La collision pendant l'édition.** La vue de l'éditeur n'a pas de physique qui tourne ; le processus « Jouer »
-(`editeur.md`, processus enfant) lit la source et la cuit à la volée (`018`) : il voit le relief du dernier trait.
+(`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md`, processus enfant) lit la source et la cuit à la volée (`018`) : il voit le relief du dernier trait.
 
 **Les plantes et l'herbe suivent** : l'herbe relit la hauteur (§3.47) ; les plantes sont posées par leur hauteur au-dessus
 du sol (§3.45) ; rien à recoller (TVG-F15).
 
 ### 3.31 L'annulation (EX-7, T-EDI-4)
 
-Un trait est **un pas d'annulation** (geste fondu, `scene.md`). Le pas garde, pour chaque bloc touché de la couche, son
+Un trait est **un pas d'annulation** (geste fondu, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`). Le pas garde, pour chaque bloc touché de la couche, son
 contenu d'avant (différence de bloc). L'annuler remet les blocs, recompose les tuiles et les renvoie. Un pas pèse ce que le
-trait a touché, borné par `history.max_bytes` (règle de `commandes.md`). La peinture de plantes et d'herbe suit la même
+trait a touché, borné par `history.max_bytes` (règle de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`). La peinture de plantes et d'herbe suit la même
 règle par cellule (§3.38, §3.47). Essais : `undo_stores_only_touched_blocks`, `undo_restores_bit_exact`,
 `undo_paint_restores_instances`.
 
@@ -164,9 +164,9 @@ plus anciennes que la fenêtre de retour en arrière sont **pliées** en une op�
 512 o + 32 o d'en-tête) : la liste reste courte, l'état reste exact.
 
 **La sauvegarde** (T-MON-15). La liste des opérations d'une cellule est un champ de l'écart `t3dd.cell_delta.v1`
-(`scene.md` §3.22.1), sur l'entité du terrain de la cellule. Recharger une cellule refait l'écart depuis la liste. Un écart
+(`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.22.1), sur l'entité du terrain de la cellule. Recharger une cellule refait l'écart depuis la liste. Un écart
 dont la base n'est plus l'empreinte de la cellule (relief recuit) est gardé et dit (`scene.cell_delta_base_changed`), jamais
-appliqué en silence ; sa migration est celle de `monde.md` (P6).
+appliqué en silence ; sa migration est celle de `docs/specs/P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/003-monde-ouvert-sommaire-et-validation.md` (P6).
 
 **Brevet US 11,534,688 B2 (Take-Two).** Sa revendication 1 garde, pour un lieu loin de la caméra, un enregistrement des
 marques des personnages, rejoué dans une carte de traces quand le lieu s'approche, et choisit un shader de surface selon le

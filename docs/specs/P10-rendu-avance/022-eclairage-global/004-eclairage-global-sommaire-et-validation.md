@@ -134,7 +134,7 @@ défaut sur l'appareil (§3.6).
 | Demande | Réponse |
 |---------|---------|
 | brief P10 : dire ce qu'on **ajoute**, **remplace**, **garde** de la lumière indirecte de P3, et comment la bascule se fait sans saut | §3.1, §3.2, §3.6 |
-| brief P10 : « si cela demande de modifier `lumiere-indirecte.md`, c'est par amendement validé » | remplacé par DEC-322 : aucune promesse de `370` n'est retirée ; les précisions s'écrivent au texte de `370` par les lots nommés (§13.2, R-EG-1 à R-EG-4) |
+| brief P10 : « si cela demande de modifier `docs/specs/P3-rendu-3d-editeur-et-personnages/370-lumiere-indirecte/003-lumiere-indirecte-sommaire-et-validation.md`, c'est par amendement validé » | remplacé par DEC-322 : aucune promesse de `370` n'est retirée ; les précisions s'écrivent au texte de `370` par les lots nommés (§13.2, R-EG-1 à R-EG-4) |
 | brief P10 : C-11 se compare à celle de P3c ; sans gain, le niveau ne s'ouvre pas | §1, §3.6 ; B-eg-1 |
 | DEC-149 : aucun réservoir | §3.20, §3.21 ; essai `no_reservoir_is_kept` |
 | DEC-303 (4) : débruitage à cadre commun, modes par signal, chacun coupé seul | §3.28 à §3.33 |
@@ -243,7 +243,7 @@ Vérifié sur internet le 2026-12-19 (DEC-313) ; détail et sources : étude `00
 ### Notions tirées de Trillion3D
 
 Le dossier n'a pas d'étude de Trillion3D propre. Les notions viennent du brief de P10
-(« Lumière », `trillion3d-lumiere-et-reflets.md`) et des leçons déjà rangées par `370`.
+(« Lumière », `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/009-etudes-trillion3d-lumiere-et-reflets.md`) et des leçons déjà rangées par `370`.
 
 | Leçon ou difficulté | Ce que ce design en fait | Test ou banc |
 |---------------------|--------------------------|--------------|

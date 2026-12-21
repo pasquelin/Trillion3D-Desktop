@@ -6,7 +6,7 @@ Index : [etude-usages-hors-jeu.md](012-etudes-etude-usages-hors-jeu.md)
 Légende : **P1** = à poser dans l'amendement des sept designs soumis ; **plus tard** = peut attendre
 son chantier sans coût de migration.
 
-### 9.1 `core.md`
+### 9.1 `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 
 | Point | Pourquoi | Quand |
 |-------|----------|:-----:|
@@ -18,7 +18,7 @@ son chantier sans coût de migration.
 | `HostProfile::Headless` existe : la **ferme de rendu** est un hôte sans fenêtre avec GPU | 2.5 | déjà posé ; **vérifier** que Headless n'implique pas « sans GPU » |
 | **Threads « périphérique »** : rôle déclaré pour un fil qui attend une carte de capture, un paquet UDP, une horloge externe | éviter qu'un attente de périphérique occupe un worker | **P1** (une phrase et un rôle) ; le code en P2/P9 |
 
-### 9.2 `ecs.md`
+### 9.2 `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`
 
 | Point | Pourquoi | Quand |
 |-------|----------|:-----:|
@@ -27,7 +27,7 @@ son chantier sans coût de migration.
 | **Plusieurs vues à la fois** : l'extraction (§3.12) produit des positions relatives à la caméra **par vue** (stéréo, mur de tuiles) sans copie par vue de tout le monde | VR, murs LED (4.1, 5.1) | **P1** (le contrat), P3 (le travail) |
 | Composant **libre de métadonnées**, hors colonnes chaudes | BIM (3.3) | plus tard (P4), mais **ne pas l'interdire** |
 
-### 9.3 `frame.md`
+### 9.3 `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
 
 | Point | Pourquoi | Quand |
 |-------|----------|:-----:|
@@ -38,7 +38,7 @@ son chantier sans coût de migration.
 | **Plusieurs étages de sortie** de cadences différentes (écran 120, mur 60, casque 90, flux vidéo 24) ; aujourd'hui `frame.output.rate_hz` est unique (§9) | 4, 5 | **P1** (le registre ; l'usage en P2) |
 | Pas de **rattrapage** ni de « temps perdu » en `lockstep` : on attend | une image par image ne perd rien | **P1** |
 
-### 9.4 `scene.md`
+### 9.4 `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`
 
 | Point | Pourquoi | Quand |
 |-------|----------|:-----:|
@@ -49,11 +49,11 @@ son chantier sans coût de migration.
 | **Charge différée** d'un sous-arbre ou d'une instance | maquettes (3.2) | **P1** (drapeau et règle de projection) |
 | **`source_key`** facultatif par objet | réimport par différence (3.3) | **P1** (champ facultatif) |
 | **Métadonnées libres** par objet, projection à la demande | BIM (3.3) | **P1** (ne pas l'interdire) ; usage en P4 |
-| **Unités et axes** : `scene.md` Q-3 dit « pas de convention à lui » ; le document n'a ni `up_axis` ni `meters_per_unit` | CAO en Z-haut et en millimètres ; USD porte `upAxis` et `metersPerUnit` | **plus tard** : l'import convertit, et **note** les unités de source dans un champ du document |
+| **Unités et axes** : `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` Q-3 dit « pas de convention à lui » ; le document n'a ni `up_axis` ni `meters_per_unit` | CAO en Z-haut et en millimètres ; USD porte `upAxis` et `metersPerUnit` | **plus tard** : l'import convertit, et **note** les unités de source dans un champ du document |
 | **Composition à la USD** : les trois notions du design (instance, surcharge, variante) couvrent les arcs « références », « spécialisations » et « variantes » d'USD ; il manque les **sous-couches** (empiler des opinions sans passer par une instance, comme des départements) | rendu fidèle de l'import USD (3.1) | plus tard (P4) ; **à vérifier** qu'aucune clé n'empêche d'ajouter `sublayers` |
 | Caméra physique (composant) | 3.5 | P3 ; **P1 n'a rien à faire** que réserver les unités |
 
-### 9.5 `commandes.md`
+### 9.5 `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`
 
 | Point | Pourquoi | Quand |
 |-------|----------|:-----:|
@@ -61,15 +61,15 @@ son chantier sans coût de migration.
 | Commandes **datées sur le temps de la séquence** (pas seulement par numéro de pas, DEC-136) | pistes d'événements, déclenchements par code temporel (2.1, 4.4) | **P1** (le champ de date accepte deux bases) |
 | **Cibler un ensemble de machines** : une commande, N nœuds, même pas | murs et grappes (4.3) | plus tard (P9, P9) : DEC-136 le prévoit déjà |
 
-### 9.6 `reglages.md`
+### 9.6 `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`
 
 | Point | Pourquoi | Quand |
 |-------|----------|:-----:|
 | Un **type de réglage rationnel** (num/den) et un type **espace colorimétrique** (choix) | `frame.sim.rate_hz` rationnel ; sorties couleur | **P1** |
 | **Profil de rendu hors ligne** : un profil nommé (§3.5 existe) qui change d'un coup échantillons, obturateur, résolution, passes, débruiteur | on bascule d'un aperçu à un rendu de film sans écrire 40 réglages | plus tard (P6) : le mécanisme de profils suffit déjà |
-| Les réglages `frame.sim.rate_hz` et `frame.output.rate_hz` : **par piste et par sortie** | plusieurs sorties de cadences différentes | **P1** (avec `frame.md`) |
+| Les réglages `frame.sim.rate_hz` et `frame.output.rate_hz` : **par piste et par sortie** | plusieurs sorties de cadences différentes | **P1** (avec `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`) |
 
-### 9.7 `ordonnanceur.md`
+### 9.7 `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
 
 | Point | Pourquoi | Quand |
 |-------|----------|:-----:|
@@ -86,7 +86,7 @@ Le plan a vingt chantiers (`plan-action.md`). Je ne propose que **trois chantier
 
 | Usage | Où | Pourquoi |
 |-------|-----|----------|
-| **Séquenceur** (pistes, courbes, plans, caméras de cinéma, événements) | **chantier neuf P6 « Séquenceur et film »**, juste après P6 (animation, audio, particules, interface) | il a besoin d'animation, de son, de particules et de la caméra ; ce sont les dépendances de P6 ; `trillion3d-sequenceur-et-navigation.md` partie A donne les notions ; DEC-051 laissait O-3 ouvert pour lui ; P6 (PNJ) ne le bloque pas |
+| **Séquenceur** (pistes, courbes, plans, caméras de cinéma, événements) | **chantier neuf P6 « Séquenceur et film »**, juste après P6 (animation, audio, particules, interface) | il a besoin d'animation, de son, de particules et de la caméra ; ce sont les dépendances de P6 ; `docs/specs/P6-monde-animation-audio-terrain-foules-film/367-sequenceur-et-navigation/001-trillion3d-sequenceur-et-navigation.md` partie A donne les notions ; DEC-051 laissait O-3 ouvert pour lui ; P6 (PNJ) ne le bloque pas |
 | **Rendu image par image, accumulation, passes** | accumulation (jitter, obturateur, ouverture) dans **P3** (image complète, où l'on traite la profondeur de champ et le flou) ; passes d'ID et AOV dans **P3** (visibility buffer) ; **file de rendu** dans P6 | l'accumulation est une propriété du pipeline d'image, pas du séquenceur ; DEC-075 prévoit déjà un « rendu hors temps réel » comme image de référence |
 | **Qualité maximale en rayons** | **P10** | le niveau à rayons y est |
 | **Export d'images et de vidéo** (EXR, AV1, codecs du système) | **P6**, module `film`, avec le format de conteneur de **P4** | l'export est une sortie du film, pas du cook |
@@ -107,15 +107,15 @@ production virtuelle dépend du réseau, l'industrie de l'import ; un seul les m
 
 ## 11. Les dix recommandations
 
-1. **Poser la cadence rationnelle et le code temporel dans `core.md` et `frame.md`** (P1).
+1. **Poser la cadence rationnelle et le code temporel dans `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` et `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`** (P1).
    Une cadence entière ne sait pas faire 23,976 ; tout le reste de la télévision en dépend.
-2. **Ajouter à `frame.md` le mode d'horloge « image par image »** (`lockstep`) : N sous-pas par
+2. **Ajouter à `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` le mode d'horloge « image par image »** (`lockstep`) : N sous-pas par
    image, aucun saut, aucune interpolation devinée, sortie fonction du numéro d'image (P1).
 3. **Faire prendre un instant arbitraire à l'extraction** : le flou de mouvement et la
    profondeur de champ exacts en dépendent (P1).
 4. **Donner au conducteur une interface de source d'horloge extérieure** (genlock, code
    temporel, PTP, runtime XR) : une seule porte pour quatre usages (P1).
-5. **Mettre le temps des courbes en entiers dans `scene.md`** et ajouter la **piste** (cible par
+5. **Mettre le temps des courbes en entiers dans `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`** et ajouter la **piste** (cible par
    identité + propriété + courbe) comme élément du format (P1). Le séquenceur lui-même vient en P6.
 6. **Reconnaître qu'un monde ne contient pas tout un document** (charge à la demande, projection
    partielle) : c'est ce qui rend possibles les maquettes de 10⁷ pièces (P1, règle ; P6, cellules).
@@ -141,7 +141,7 @@ sur la machine de référence et **peuvent s'écrire avant la validation des ame
 | Banc | Question | Mesure | Plateforme |
 |------|----------|--------|------------|
 | B1 `prep-temps-rationnel` | la cadence rationnelle coûte-t-elle plus qu'un entier ? aucune dérive sur 24 h ? | coût par pas ; images perdues sur 24 h à 24000/1001, 30000/1001, 60000/1001, 120 ; aller-retour code temporel drop-frame sur 10⁶ valeurs | toutes (CPU) |
-| B2 `prep-image-par-image` | `lockstep` donne-t-il la même image au bit près à chaque lancement, sans saut sur 10⁵ images ? | empreinte de l'étage de sortie d'essai (`frame.md` §3.13), nombre d'images ; rend un instant donné, avec N instants dans l'obturateur | toutes (CPU, sortie d'essai) |
+| B2 `prep-image-par-image` | `lockstep` donne-t-il la même image au bit près à chaque lancement, sans saut sur 10⁵ images ? | empreinte de l'étage de sortie d'essai (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.13), nombre d'images ; rend un instant donné, avec N instants dans l'obturateur | toutes (CPU, sortie d'essai) |
 | B3 `prep-grande-maquette` | l'ECS tient-il 10⁶ et 10⁷ entités en projection partielle ? l'erreur de position relative à la caméra à 10 km, 100 km, 6 400 km ? | mémoire, temps de propagation, erreur en `f32` relatif contre `f64` | toutes (CPU) |
 | B4 `prep-pistes` | coût d'évaluation de 10⁵ courbes à 10 clés par image ; temps en ticks entiers contre flottants | ns par courbe ; erreur d'aller-retour de l'écriture du document | toutes (CPU) |
 | B5 `prep-tessellation-cao` | quelle crate Rust tessele le mieux des modèles STEP publics de test ? | durée, nombre de triangles à tolérance donnée, erreur de Hausdorff ; échecs de lecture ; la **licence de chaque dépendance transitive contre `deny.toml`** | CPU ; **écrit après le choix des modèles** |
@@ -156,10 +156,10 @@ Chaque question porte ma recommandation en premier.
 
 1. **Placer le séquenceur et le film.** *Recommandé* : chantier neuf **P6** après P6 ;
    autres options : l'inclure dans P8 (éditeur) ; ou après P10.
-2. **Cadence rationnelle et code temporel dans P1.** *Recommandé* : amender `core.md`,
-   `frame.md` et `reglages.md` maintenant (le coût en code est faible, la migration plus tard est
+2. **Cadence rationnelle et code temporel dans P1.** *Recommandé* : amender `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`,
+   `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` et `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` maintenant (le coût en code est faible, la migration plus tard est
    forte) ; autre option : attendre P6.
-3. **Mode d'horloge image par image dans `frame.md`.** *Recommandé* : l'ajouter maintenant, avec
+3. **Mode d'horloge image par image dans `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`.** *Recommandé* : l'ajouter maintenant, avec
    B2 avant la validation ; autre option : le garder pour P6.
 4. **Licence TOSL 1.0** (Apache-2.0 sauf la section sur les marques) pour OpenUSD et la crate
    `openusd`. *Recommandé* : l'admettre, car la seule différence est la clause de marques

@@ -38,7 +38,7 @@ coûte rien (aucun nœud dans le graphe du pas, interrupteur des systèmes du lo
 module au choix, **non pris par défaut** : il sert l'éditeur et l'hôte `film` ; un jeu livré ne l'a pas
 sauf demande du projet. `film_video` dépend de `film` et de la plateforme ; `film_apv` est éteint
 (DEC-358). Un projet qui ne prend pas `sequence` : ses commandes et composants n'existent pas ; une
-scène qui nomme `sequence.player@1` garde le bloc tel quel, en champ inconnu (`scene.md`), et le dit à
+scène qui nomme `sequence.player@1` garde le bloc tel quel, en champ inconnu (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`), et le dit à
 l'ouverture (`scene.component_module_absent`).
 
 **Très petite et très grosse machine (DEC-105, DEC-141, DEC-148).** Rien n'est supposé : le nombre de
@@ -54,7 +54,7 @@ workers, de cartes et d'encodeurs se lit au démarrage.
 
 ### 3.2 Le document de séquence
 
-**Une séquence est un document de scène** (`*.scene.toml`, `scene.md`) : même lecteur, même écrivain,
+**Une séquence est un document de scène** (`*.scene.toml`, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`) : même lecteur, même écrivain,
 même fusion à trois voies, même annulation. Ce design n'ajoute **aucune clé de format**. Il déclare
 des composants réfléchis, rangés dans le document comme tous les composants.
 
@@ -66,18 +66,18 @@ des composants réfléchis, rangés dans le document comme tous les composants.
 | `sequence.commands@1` | un objet du document | `run` (champ d'événement) | porte la courbe `event` des commandes datées |
 | `sequence.player@1` | un objet d'une scène de jeu | voir §3.7 | la façon de jouer une séquence dans cette scène |
 
-**Les genres de piste.** Quatre genres sont déjà au format de `scene.md` ; trois genres de section
+**Les genres de piste.** Quatre genres sont déjà au format de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` ; trois genres de section
 s'inscrivent dans un registre.
 
 | Genre | Dans le fichier | Évalué par | Ce qu'il fait |
 |-------|-----------------|------------|---------------|
-| propriété | `[[object.track]]`, courbe `step`, `linear`, `hermite`, `bezier` (`scene.md` §3.20) | `t3dd_scene::evaluate_curve` (019, DEC-349) | écrit un champ réfléchi de l'objet lié : transformation, visibilité, matière, lumière, `CameraLens`, présence d'un objet apporté |
+| propriété | `[[object.track]]`, courbe `step`, `linear`, `hermite`, `bezier` (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.20) | `t3dd_scene::evaluate_curve` (019, DEC-349) | écrit un champ réfléchi de l'objet lié : transformation, visibilité, matière, lumière, `CameraLens`, présence d'un objet apporté |
 | événement | courbe `event` sur `sequence.events@1`, clé `v = { event = "<nom>", payload = { … } }` | ce design | message trié (§3.6) |
 | commande datée | courbe `event` sur `sequence.commands@1`, clé `v = { line = "<ligne t3dd.script.v1>" }` | registre des commandes (`DateTarget::SequenceTime`) | appel daté sur le temps de séquence |
-| son | piste de son (`scene.md` §3.22.3) | 020 | événement sonore daté `SequenceTime` |
+| son | piste de son (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.22.3) | 020 | événement sonore daté `SequenceTime` |
 | section | courbe de genre `section` : clé `{ t = <début>, v = { genre = "<nom>", length = <ticks>, … } }` | le genre inscrit | voir ci-dessous |
 
-`section` est un nom de genre de courbe. `scene.md` tient `kind` pour un texte ouvert : un lecteur sans
+`section` est un nom de genre de courbe. `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` tient `kind` pour un texte ouvert : un lecteur sans
 ce module garde la courbe et le dit (`scene.curve_kind_unknown`). **Les genres de section** :
 
 | Genre de section | Propriétaire | Champs de la clé | Sens |
@@ -94,7 +94,7 @@ inconnu à la compilation est gardé dans le document, ignoré à l'évaluation 
 de fonction (D14).
 
 **Les objets apportés.** Un objet du document de séquence (une caméra, un accessoire) est projeté dans
-le monde où la séquence joue, au départ de la lecture, par la projection de `scene.md`, sous le budget
+le monde où la séquence joue, au départ de la lecture, par la projection de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`, sous le budget
 `sequence.spawn.budget_per_step_us`. Sa présence est une piste de propriété sur son champ d'activité.
 Il est retiré à l'arrêt. Un objet apporté ne pend jamais à un objet de la scène de jeu par son parent
 écrit : il suit par la liaison et son repère (`frame = parent`), ce qui évite la boucle que T3D refuse.
@@ -114,7 +114,7 @@ pas (D13).
 **Par piste touchée** (T3D Q-1). Chaque piste a l'empreinte (`ContentHash`) de son texte dans le
 document. Seules les pistes dont l'empreinte change sont recompilées. Le plan neuf porte une version.
 Il s'échange **entre deux pas**, au lot de service de la piste de simulation qui joue la séquence
-(`frame.md` §3.8) ; la tête reste où elle est ; aucun intervalle n'est rejoué, donc aucun événement
+(`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.8) ; la tête reste où elle est ; aucun intervalle n'est rejoué, donc aucun événement
 n'est redit (T3D S1, S15).
 
 **Ce que contient le plan** (colonnes, aucune liste chaînée) :
@@ -150,8 +150,8 @@ la durée d'une image, d'un saut et d'une recompilation d'une piste.
 ### 3.4 Le temps
 
 **Ce qui existe.** Les instants sont des `RationalTime` (`core.md` §3.13). Une courbe porte sa cadence
-(`scene.md` §3.20). Une conversion d'instant se fait **une fois par cadence et par image** (règle de
-`scene.md` §3.20, reprise par 019 §3.41).
+(`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.20). Une conversion d'instant se fait **une fois par cadence et par image** (règle de
+`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.20, reprise par 019 §3.41).
 
 **Ce que ce design ajoute : l'application de temps `TimeMap`.** Une application affine
 `t_fille = (t_mère − début_section) × échelle + décalage`, où `échelle` est un rapport d'entiers
@@ -162,7 +162,7 @@ séquence plate. La vitesse d'un lecteur est une application de plus, composée 
 
 **L'instant d'un pas.** Pour un lecteur qui joue, l'instant de la frise au pas `s` vaut
 `ancre + (s − pas_d_ancre) / cadence_du_pas × vitesse`. Il ne se calcule jamais par une somme : aucune
-dérive (`core.md`). Pour chaque cadence de courbe, il donne un **tick entier** et une **part** dans
+dérive (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`). Pour chaque cadence de courbe, il donne un **tick entier** et une **part** dans
 `[0, 1)` (la forme que `evaluate_curve` reçoit, 019 §4.10, **accordée**), tirée du reste exact de la division entière (le seul flottant, recalculé à chaque image,
 jamais accumulé). Les produits se font en entiers de 128 bits ; un produit qui dépasserait est refusé à
 la compilation (`sequence.time_map_overflow`), jamais arrondi. Essai `time_map_never_overflows` sur les
@@ -178,12 +178,12 @@ marque la section « temps déformé ». Sans elle, tout reste exact.
 
 **Le code temporel.** La frise peut porter un code temporel de départ (`TimecodeFormat` de la frise) ;
 `sequence.status` le rend ; une commande datée sur un code temporel nomme la base de la séquence
-(`commandes.md`). Rien de neuf dans `core.md`.
+(`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`). Rien de neuf dans `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`.
 
 ### 3.5 L'évaluation et l'écriture
 
 **Le point d'écriture (EX-3, Q-2, DEC-357).** Un système `sequence.write`, phase `simulate`, déclaré
-`before = ["anim", "physics"]` par les contraintes d'ordre de module de `frame.md` (A13.88 : un nom de
+`before = ["anim", "physics"]` par les contraintes d'ordre de module de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/007-temps-du-film-et-horloges.md` (A13.88 : un nom de
 module vise ses systèmes de la même phase). Sans module `anim` ni `physics`, la contrainte ne lie rien.
 Après lui écrivent seulement les systèmes qui **lisent** ce qu'il a écrit : l'animation (poses), la
 physique (corps), la caméra (029).
@@ -221,12 +221,12 @@ forcer le sien (`end_mode` de la piste). Le document n'est jamais écrit (019 EX
 
 | Où joue la séquence | Monde écrit | Ce qui reste intact |
 |---------------------|-------------|---------------------|
-| dans l'éditeur, outil de séquence ouvert | un **monde d'évaluation** : un monde secondaire avec sa piste de simulation (lots P1 `mondes-graphe-de-pas`, `mondes-naissances`), où `scene.md` projette le document de niveau et les objets apportés | le document et le monde d'édition ; la vue 3D montre le monde d'évaluation tant que l'aperçu est ouvert |
+| dans l'éditeur, outil de séquence ouvert | un **monde d'évaluation** : un monde secondaire avec sa piste de simulation (lots P1 `mondes-graphe-de-pas`, `mondes-naissances`), où `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` projette le document de niveau et les objets apportés | le document et le monde d'édition ; la vue 3D montre le monde d'évaluation tant que l'aperçu est ouvert |
 | en jeu (mode Play, jeu livré) | le monde du jeu, qui est déjà une projection | le document, qui n'est pas dans le jeu |
 | en film | le monde isolé du film (§3.10) | tout le reste |
 
-Une édition va au document ; `scene.md` la projette dans le monde d'édition **et** dans le monde
-d'évaluation (paquets de projection vers un autre monde, `scene.md` §3.15). Sur un champ piloté, la
+Une édition va au document ; `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` la projette dans le monde d'édition **et** dans le monde
+d'évaluation (paquets de projection vers un autre monde, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.15). Sur un champ piloté, la
 valeur affichée est la valeur animée, marquée « animé ». **Saisir une valeur à la main sur un objet
 animé** (019 Q-24) : selon `sequence.autokey.mode`, le geste devient une clé à la tête
 (`sequence.key.set`, une transaction, un pas d'annulation) ou change la valeur de repos dans le document.
@@ -273,23 +273,23 @@ au plus `sequence.events.max_loops_per_step` tours (défaut 4) ; au-delà, les t
 nom interné, instant, direction, rang de la charge dans la table du plan), publié sur le canal
 d'événements de l'ECS du pas (DEC-339). Les systèmes du jeu le lisent en phase `react`. Aucun rappel.
 
-**Deux sortes d'événements, par les attributs d'`ecs.md`.** Chaque clé d'événement porte une marque
+**Deux sortes d'événements, par les attributs d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`.** Chaque clé d'événement porte une marque
 `audience` (`game` ou `presentation`), écrite dans le document :
 
 - **jeu** : un événement ordinaire du monde ; il change l'état (une porte s'ouvre). Il part sur le
   serveur qui fait foi et entre dans la photo ; un client prédit le reçoit comme tout état répliqué ;
-- **présentation** : un événement déclaré `#[event(presentation)]` (`ecs.md` §3.22.5). Il porte une
-  `PresentationKey { source, kind, tick, rank }` (`ecs.md`, partie 011) : `source` est l'identité stable
+- **présentation** : un événement déclaré `#[event(presentation)]` (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.22.5). Il porte une
+  `PresentationKey { source, kind, tick, rank }` (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, partie 011) : `source` est l'identité stable
   du lecteur, `kind` le type d'événement de séquence, `tick` le pas, `rank` le rang de la clé dans
   l'ordre total (§3.6). Il part partout, serveur et clients. Une resimulation le réémet avec **la même
   clé** ; le consommateur (son, effets, interface) ne rejoue pas une clé déjà jouée et fond une clé
-  disparue (`ecs.md` §3.22.5). Aucun registre de clés n'est écrit ici.
+  disparue (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.22.5). Aucun registre de clés n'est écrit ici.
 `sequence.events.mute_until {player, at}` masque les clés jusqu'à un instant.
 
-**Les commandes datées.** Chaque lecteur actif inscrit une base de temps (`TimeBase`, `commandes.md`) :
+**Les commandes datées.** Chaque lecteur actif inscrit une base de temps (`TimeBase`, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`) :
 `span_of_step` rend l'intervalle de la frise que couvre un pas. Les lignes de la courbe `run` partent
 avec `DateTarget::SequenceTime` ; le registre les applique au pas qui contient leur instant, dans
-l'ordre `(date, player, source, seq)` de `commandes.md`. Ce design n'écrit aucun ordonnanceur de
+l'ordre `(date, player, source, seq)` de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`. Ce design n'écrit aucun ordonnanceur de
 commandes.
 
 **Essai de propriété.** `prep-film-ordre-evenements` : sur 10⁶ plages tirées au hasard, la liste émise
@@ -325,14 +325,14 @@ client calcule le même instant que le serveur sans rien recevoir à chaque pas 
 reçoit la tête dans la photo initiale ; si l'écart entre son instant et celui du serveur dépasse
 `sequence.net.max_correction_ms`, il saute sans événement et émet `sequence.net_corrected`. Les
 événements « jeu » partent sur le serveur ; les événements « présentation » partent partout, avec leur
-`PresentationKey` (§3.6, `ecs.md` §3.22.5).
+`PresentationKey` (§3.6, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.22.5).
 
 **Les commandes de transport** : `sequence.play`, `pause`, `stop`, `seek`, `step`, `shuttle`,
 `play_to`, `finish` (T3D EX-5, S13 : aussi en pause), `range.set`, `speed.set`. Toutes sont des
 commandes de jeu datées (`play = input`) : elles passent par la photo et se rejouent.
 
 **Les séquences secondaires.** Un lecteur de cadence `one_in(n)` est servi par la famille
-`sequence_secondary` (`frame.md` §3.16 point 9) : son budget est
+`sequence_secondary` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16 point 9) : son budget est
 `frame.family.sequence_secondary.budget_permille` ; son instant reste exact, seule sa fréquence baisse.
 
 **Le préchargement.** Les assets des sections qui commencent dans `sequence.preload.lead_s` (défaut

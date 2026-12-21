@@ -5,14 +5,14 @@ Index : [Sommaire et validation](001-shaders-et-pipelines-sommaire-et-validation
 
 **Des processus lancés par l'outil commun du moteur, jamais attendus par un worker.** Lancer un
 programme, arrêter tout ce qu'il a lancé, attendre sa fin sans sonder : le moteur l'a déjà écrit une
-fois, dans `t3dd_process_transport` (`core.md` amendement [`072-le-transport-d-un-fournisseur-de-commandes-par-processus`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md), fusionné ; `kind = "tool"`, comme
+fois, dans `t3dd_process_transport` (`core.md` amendement [`072-le-transport-d-un-fournisseur-de-commandes-par-processus`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md), fusionné ; `kind = "tool"`, comme
 `t3dd_shader_build`). Ce design **le reprend** (DEC-072) et n'écrit ni lancement, ni attente, ni arrêt :
 
 - **l'arbre entier** : chaque compilateur (`slangc`, `cargo gpu`, `spirv-cross`, `spirv-val`, `metal`,
   `metal-tt`, l'outil SODB) part dans un groupe à lui sous Unix (`process_group(0)`), dans un objet de
   tâche sous Windows (`process-wrap`) ; à sa fin, à son échéance ou à une annulation, **tout l'arbre**
   reçoit le dernier signal (`kill_process_group`, `JobObjectHandle::terminate`) ; sans groupe ni tâche,
-  rien n'est lancé (`core.md` amendement [`072-le-transport-d-un-fournisseur-de-commandes-par-processus`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md), point 7) ;
+  rien n'est lancé (`core.md` amendement [`072-le-transport-d-un-fournisseur-de-commandes-par-processus`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md), point 7) ;
 - **la fin attendue sans sondage** : par l'attente sans récolte de la crate (`waitid` avec `EXITED` et
   `NOWAIT` sous Unix, l'attente de la poignée du chef sous Windows ; point 5), sur un fil d'attente
   dédié de la crate, jamais sur un worker de l'ordonnanceur ; la fin est remise au service par un
@@ -25,12 +25,12 @@ fois, dans `t3dd_process_transport` (`core.md` amendement [`072-le-transport-d-u
   `hung_compiler_tree_stopped_at_deadline` : un faux compilateur qui lance un enfant puis dort ; à
   l'échéance, ni lui ni son enfant ne vivent, l'issue est `TimedOut`, aucun worker n'a été tenu.
 
-**Ce que la surface publique de la crate n'offre pas encore, et qui se demande à `core.md`.**
+**Ce que la surface publique de la crate n'offre pas encore, et qui se demande à `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`.**
 L'amendement 74 n'ouvre que deux choses : le transport d'un **fournisseur de commandes**
 (`ChildTransport`, qui implémente `ProviderTransport` : il lance `<programme> call <nom> --args …` et lit
 une enveloppe) et l'attente sans récolte (`wait_for_end_unreaped`) ; l'arbre, les fils et l'échéance
 sont privés. Un compilateur n'est pas un fournisseur de commandes : il a ses propres arguments, et
-plusieurs tournent ensemble. **Demande à `core.md`** (§13.6) : ouvrir dans `t3dd_process_transport`,
+plusieurs tournent ensemble. **Demande à `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`** (§13.6) : ouvrir dans `t3dd_process_transport`,
 sous une option `runs`, une surface de **lancements ponctuels** (`ToolRuns`, esquissée au §4), qui
 reprend **les mêmes** modules privés de l'arbre et de l'attente (aucune seconde écriture) : lancer un
 programme quelconque avec ses arguments, dans un dossier, ses deux sorties dans deux fichiers ; au plus
@@ -101,12 +101,12 @@ et les budgets, et **toute compilation qu'il demande** (`shader_build.run`, `sha
 rechargement) **tourne dans le processus du service**, à part (`gpu.md` §3.14 : « le service de
 compilation, un processus à part qui détient la clé de développement »). Le domaine `shader_build` de
 l'éditeur est servi par ce processus comme un fournisseur de commandes, par le transport commun
-(`t3dd_process_transport`, `ChildTransport`, `core.md` amendement [`072-le-transport-d-un-fournisseur-de-commandes-par-processus`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md)) ; si le service ne tourne pas, la
+(`t3dd_process_transport`, `ChildTransport`, `core.md` amendement [`072-le-transport-d-un-fournisseur-de-commandes-par-processus`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md)) ; si le service ne tourne pas, la
 commande le lance d'abord (`shader_build.service.run`). La clé privée n'entre jamais dans le processus
 de l'éditeur, et un compilateur qui plante n'emporte que le service.
 
 **Quelle clé signe.** Profil de développement : **la clé de la machine**, celle de l'outillage, la même
-paire (`gpu.md` amendement [`061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md) ligne 16 (b)). Profil de livraison : la graine que nomme le réglage
+paire (`gpu.md` amendement [`061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md) ligne 16 (b)). Profil de livraison : la graine que nomme le réglage
 `shader_build.key.release_seed` (un fichier de la machine de préparation, jamais dans le dépôt, mêmes
 droits exigés) ; vide, une préparation de livraison est refusée (`shader_build.release_key_missing`),
 jamais signée par la clé de développement. `BuildRequest` ne porte aucun chemin de clé : la clé suit le
@@ -133,7 +133,7 @@ L'enfant tourne au premier plan, ses sorties sur celles de la commande ; un arr�
 l'arrête avec son arbre, par `t3dd_process_transport`. Rien n'entre dans `.cargo/config.toml` (la clé y
 serait donnée aussi au livré) ; comme la clé est celle des étapes de `tools/check.sh`, un lancement
 après le contrôle ne reconstruit pas la frontière (`008-modules-et-compilation/amendements/049-ce-que-le-lot-outils-sceau-essai-a-trouve-en-codant-le-15-68.md` point 8). Sans elle, un `cargo run`
-nu ne crée aucun pipeline et le dit (`gpu.md` amendement [`061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md) ligne 16 (b)). Le service du rechargement
+nu ne crée aucun pipeline et le dit (`gpu.md` amendement [`061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md) ligne 16 (b)). Le service du rechargement
 signe par la même clé : l'éditeur ainsi lancé accepte ses paquets. **État de l'art du choix** : c'est
 la pratique des chaînes qui signent en développement. Android Studio, à la première exécution,
 « automatically creates the debug keystore and certificate in `$HOME/.android/debug.keystore` », signe
@@ -143,8 +143,8 @@ lu le 2026-12-14) : une clé par machine, tirée une fois, posée par l'outil qu
 Apple fait de même avec un certificat de développement par machine (`workspace.md` amendement [`048-le-sceau-des-shaders-d-essai-dev-test-shaders-seal-la-cle`](../../P1-coeur-du-moteur/008-modules-et-compilation/amendements/048-le-sceau-des-shaders-d-essai-dev-test-shaders-seal-la-cle.md)
 point 11). Notre forme ajoute ce qu'aucune des deux ne dit : la clé n'est jamais dans un fichier de
 configuration du projet ni dans l'environnement du terminal, seulement dans celui du programme lancé.
-**Demandes** (§13.6) : à `workspace.md`, la commande et le remplacement de la phrase de `008-modules-et-compilation/amendements/048-le-sceau-des-shaders-d-essai-dev-test-shaders-seal-la-cle.md`
-point 8 ; à `gpu.md`, une note jumelle à son amendement 62 ligne 16 (b).
+**Demandes** (§13.6) : à `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, la commande et le remplacement de la phrase de `008-modules-et-compilation/amendements/048-le-sceau-des-shaders-d-essai-dev-test-shaders-seal-la-cle.md`
+point 8 ; à `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`, une note jumelle à son amendement 62 ligne 16 (b).
 
 **Ce que Slang offre de plus, à mesurer** : la spécialisation à l'édition de liens et les modules
 précompilés retirent l'analyse répétée des modules communs ; le guide de Slang les présente
@@ -181,7 +181,7 @@ Le gestionnaire de `notify` ne fait que déposer le chemin dans une file bornée
 montés comme NFS peuvent n'émettre aucun événement » (même page), la surveillance native échoue ou se
 tait ; le service le dit (`shader_build.service.watch_fallback`) et passe au `PollWatcher` de `notify`,
 à la période `shader_build.service.fallback_poll_ms`, avec comparaison des contenus. **La surveillance
-générale** de P4 (`io-et-streaming.md`, T-IO-11) est invitée à reprendre la même bibliothèque, et ce
+générale** de P4 (`docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/007-chargement-sommaire-et-validation.md`, T-IO-11) est invitée à reprendre la même bibliothèque, et ce
 service passera alors par elle (§13.6, une seule écriture).
 À un changement : recompilation des seuls points d'entrée touchés, paquet d'un artefact signé, écrit
 dans le dossier de développement, puis `shader.package.reload` envoyé au jeu ou à l'éditeur par le
@@ -213,14 +213,14 @@ Chacun vit dans la crate de son propriétaire (sources, manifeste, structures g�
 | noyaux communs | `t3dd_gpu_kernels` (`noyaux-L1`) | selon leur design |
 | noyau de durée réglée de `cadence-under-load` | crate des mires, marque `development` | une |
 | triangle de l'exemple | `examples/p2-fenetre` (`exemple-L3`) | une |
-| matière neutre par famille de géométrie et par passe | `t3dd_renderer` (P3) | selon `renderer.md` |
+| matière neutre par famille de géométrie et par passe | `t3dd_renderer` (P3) | selon `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md` |
 
 `t3dd_gpu_kernels` porte ses sources et ses structures générées ; ses artefacts viennent du paquet du
 moteur (aucun script de build) : précision demandée à `gpu.md` §3.15.
 
 **La passe de copie de `present` n'a pas de shader.** S1 demande de « compiler au chargement les
 variantes de la passe de copie de `present` » ; cette passe est une **commande de copie** de la couche
-GPU (`presentation.md` amendement [`018-l-accord-a-la-forme-de-la-surface-de-gpu`](../../P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/amendements/018-l-accord-a-la-forme-de-la-surface-de-gpu.md), la copie rangée par la réalisation, `gpu.md` amendement [`017-le-nombre-d-images-baisse-ou-remonte-par-configure-sous`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/017-le-nombre-d-images-baisse-ou-remonte-par-configure-sous.md)) :
+GPU (`presentation.md` amendement [`018-l-accord-a-la-forme-de-la-surface-de-gpu`](../../P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md), la copie rangée par la réalisation, `gpu.md` amendement [`017-le-nombre-d-images-baisse-ou-remonte-par-configure-sous`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md)) :
 aucun pipeline, rien à préparer. Ce que `present` dessine avec un shader, c'est sa passe finale
 composée (première ligne du tableau), préparée à la porte comme tout pipeline.
 
@@ -235,7 +235,7 @@ le pipeline du chargement est lié **optimisé**. Direct3D 12 : programmes parti
 lie tard, les formats de cibles sont dans le morceau fragment
 ([spécification](https://microsoft.github.io/DirectX-Specs/d3d/PartialGraphicsPrograms.html),
 [billet du 2026-05-27](https://devblogs.microsoft.com/directx/partial-graphics-programs/)) ; AMD RX
-7000 et 9000, les autres fabricants « dans un pilote à venir » ; `gpu.md` les dit « annoncés, non
+7000 et 9000, les autres fabricants « dans un pilote à venir » ; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` les dit « annoncés, non
 établis » : demande de mise à jour de sa capacité (G-S7). Metal 4 : pipeline non spécialisé puis
 spécialisé, correspondance des sorties des attachements
 ([Apple](https://developer.apple.com/documentation/metal/using-the-metal-4-compilation-api)).
@@ -244,7 +244,7 @@ spécialisé, correspondance des sorties des attachements
 ### 3.16 Très petite et très grosse machine (DEC-105, DEC-141, DEC-148)
 
 Tout se lit au démarrage. **Deux cœurs** : sous Vulkan et Direct3D 12, la porte prépare sur le seul
-worker de service (sur deux si l'amendement demandé à `ordonnanceur.md` est un jour écrit) ; sous
+worker de service (sur deux si l'amendement demandé à `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` est un jour écrit) ; sous
 Metal 4 et Metal 3 chaque création est un travail indivisible de la largeur de préparation, et le système répartit en plus l'intérieur de chaque compilation ; les archives et le cache du pilote y pèsent le plus ; le temps à froid à un
 worker est publié. **PC de seize cœurs d'un seul niveau** : sans l'amendement, un seul worker de
 service crée sous Vulkan et Direct3D 12 (publié par le banc à un worker) ; avec lui, seize pendant
@@ -259,7 +259,7 @@ bornées par seconde.
 | Usage | Ce qui change | Politiques par défaut de l'hôte ou du profil |
 |-------|---------------|----------------------------------------------|
 | **Configurateur** (voitures, meubles, architecture) | toutes les options du catalogue sont connues : **toutes leurs variantes entrent dans l'inventaire** et dans la porte de chargement ; un choix de l'utilisateur ne crée jamais de pipeline | `after_load.policy = never` ; tout le catalogue à la porte ; sous la lecture (a) de la question 1, `after_load.creations = ahead` pour un catalogue trop grand, découpé par gamme |
-| **Film et rendu hors temps réel** (rendu image par image vers des fichiers) | la régularité ne compte pas, la qualité si : une image ne doit jamais sortir en repli | `after_load.policy = wait_offline` : la sortie attend la variante spécialisée avant de rendre une image ; permis seulement quand l'horloge de la sortie est hors temps réel (`frame.md`, source d'horloge extérieure) ; refusé sinon (`shader.policy_needs_offline_clock`) |
+| **Film et rendu hors temps réel** (rendu image par image vers des fichiers) | la régularité ne compte pas, la qualité si : une image ne doit jamais sortir en repli | `after_load.policy = wait_offline` : la sortie attend la variante spécialisée avant de rendre une image ; permis seulement quand l'horloge de la sortie est hors temps réel (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, source d'horloge extérieure) ; refusé sinon (`shader.policy_needs_offline_clock`) |
 | **Production virtuelle** (écrans LED, caméra suivie, en direct) | une saccade est visible à l'écran du plateau : même exigence que le jeu | `never` ; les reconfigurations préparées hors du direct par `shader.prepare.run` ; toute variante d'une scène de tournage dans l'inventaire |
 
 
@@ -267,6 +267,6 @@ bornées par seconde.
 
 Chaque règle porte un identifiant stable `Rk.n`, cité par les autres parties.
 
-**R3.14** **Les compteurs** (`ShaderCounts`, `shader.stats.read`) : paquets chargés et refusés, pipelines créés, prêts, échoués, demandes servies par un pipeline fait, demandes imprévues, créations refusées après le chargement, tables construites, dépôts perdus. Le manuel est écrit dans `docs/help/en/rendering/shaders.md` (le `docs/manual/` de la ligne du lot est devenu `docs/help/`, DEC-309) ; sa ligne dans `docs/help/en/README.md` est écrite, accordée (R3.16). Les compteurs du §3.13 au complet sont au R3.28 (c).
+**R3.14** **Les compteurs** (`ShaderCounts`, `shader.stats.read`) : paquets chargés et refusés, pipelines créés, prêts, échoués, demandes servies par un pipeline fait, demandes imprévues, créations refusées après le chargement, tables construites, dépôts perdus. Le manuel est écrit dans `docs/help/en/rendering/shaders.md` (DEC-309) ; sa ligne dans `docs/help/en/README.md` est écrite, accordée (R3.16). Les compteurs du §3.13 au complet sont au R3.28 (c).
 
 **R4.3** **Ce que `shader.trim` rend** (décision de l'agent qui conduit, relecture complète, tour 1) : les seules variantes spécialisées sans propriétaire, leur création finie, qu'aucune entrée de l'inventaire d'un paquet chargé ne nomme ; un pipeline préparé pour une recette chargée est « demandé par un contenu » même sans propriétaire, et les replis d'une recette chargée (sa variante à branchements, sa matière neutre) restent. **Un pipeline oublié** (trim, déchargement d'un paquet) n'est rendu à la couche qu'après la publication d'une table des variantes qui ne le nomme plus (chaque construction porte un numéro ; un oubli note celui de la construction suivante) : aucune table qu'une passe lit ne nomme un pipeline rendu ; un pipeline encore en création l'est à sa fin. `shader.trim` dit donc combien il en **oublie** (`forgotten`), non combien la couche en a repris. Un pipeline oublié encore tenu comme repli attend, sans échéance, que la couche reprenne un pipeline : elle réveille alors les veilleurs des fins (§15.79 de `gpu.md`), et le point de service suivant le rend.

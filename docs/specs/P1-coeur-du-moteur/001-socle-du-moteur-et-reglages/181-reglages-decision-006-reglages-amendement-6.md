@@ -1,5 +1,5 @@
 # reglages — amendement 6
-Index : [reglages.md](163-reglages-sommaire-et-validation.md) · [amendements](../../P1/001-core/README.md)
+Index : [reglages.md](163-reglages-sommaire-et-validation.md) · [amendements](001-core-sommaire-et-validation.md)
 
 **Amendement 6 (2026-11-23, validé par DEC-233)** : la tâche de réglages ne libère rien sur aucun chemin (§6).
 

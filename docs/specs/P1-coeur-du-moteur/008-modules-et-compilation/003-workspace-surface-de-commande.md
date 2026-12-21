@@ -3,7 +3,7 @@ Index : [workspace.md](001-workspace-sommaire-et-validation.md)
 
 ## 9. Surface de commande
 
-Le registre de commandes n'existe pas encore (P1, `commandes.md`). Tout ce que P0 livre se
+Le registre de commandes n'existe pas encore (P1, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`). Tout ce que P0 livre se
 lance depuis le terminal, sans interaction, écrit sa progression et ses erreurs sur la
 sortie d'erreur, et sort avec un statut stable : 0 succès, 1 échec, 2 ligne de commande
 non comprise. Les mesures de `xtask`, sa vérification du graphe et l'exemple répondent en
@@ -11,7 +11,7 @@ JSON ; **les scripts de contrôle et les aides répondent en texte** (écart à 
 *L'§15 (§15.8, §15.12) remplace cette surface en P1 : commandes `dev.*` du
 registre (quinze, table du §15.12, dont `dev.module_presence.check` et
 `dev.settings_coverage.check` derrière les étapes du même nom), enveloppe JSON, statuts de
-`commandes.md` §3.12.1 ; `bench/temps-de-build/measure.sh` et `tools/check.sh conformity`
+`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md` §3.12.1 ; `bench/temps-de-build/measure.sh` et `tools/check.sh conformity`
 deviennent `dev.build_time.run_series` et le binaire `conformity-check` ; leurs réglages
 passent au registre (§15.12), sauf les listes qui disent une règle du mainteneur, écrites
 dans le code.*
@@ -40,7 +40,7 @@ Ce qui n'est pas encore exposé, et remonte à P1 :
 
 ### Réglages
 
-Le registre de réglages n'existe pas encore (P1, `reglages.md`). En P0, chaque valeur de
+Le registre de réglages n'existe pas encore (P1, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`). En P0, chaque valeur de
 comportement est une option avec son défaut, ou une valeur de configuration du build.
 
 | Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |

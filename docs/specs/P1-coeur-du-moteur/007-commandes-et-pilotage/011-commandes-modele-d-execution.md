@@ -6,15 +6,15 @@ Index : [commandes.md](001-commandes-sommaire-et-validation.md)
 | Travail | Où | Quand |
 |---------|----|-------|
 | commandes `immediate` (catalogue, description, recherche, `command.status`, état des modules, lecture d'événements, `frame.status`, `job.status`) | le thread de l'appelant : un thread du point d'entrée, ou celui de l'interface | tout de suite ; elles ne lisent que des données figées ou publiées sans verrou ; une attente longue devient une demande en attente (ci-dessous) |
-| commandes `frame_boundary`, `scope = track` | la **frontière de commandes** de la piste visée : étape 1 de chaque pas, **dans** le lot de simulation de la piste (`frame.md` §3.7) ; en pause, un lot à zéro pas | deux nœuds du graphe du pas, décrits ci-dessous |
-| commandes `frame_boundary`, `scope = global` | acceptées à la frontière de la piste principale, exécutées dans le **lot de service** qui suit (`frame.md` §3.8) : au nœud S2 (commandes globales), ou S1 pour les écritures de réglages ; sur les workers, jamais sur le conducteur | entre deux lots de simulation, quand les mondes sont rentrés et prêtés au lot de service |
+| commandes `frame_boundary`, `scope = track` | la **frontière de commandes** de la piste visée : étape 1 de chaque pas, **dans** le lot de simulation de la piste (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.7) ; en pause, un lot à zéro pas | deux nœuds du graphe du pas, décrits ci-dessous |
+| commandes `frame_boundary`, `scope = global` | acceptées à la frontière de la piste principale, exécutées dans le **lot de service** qui suit (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.8) : au nœud S2 (commandes globales), ou S1 pour les écritures de réglages ; sur les workers, jamais sur le conducteur | entre deux lots de simulation, quand les mondes sont rentrés et prêtés au lot de service |
 | commandes `background` | tâches de l'ordonnanceur (`BackgroundRunner`, implémenté par `JobRunner` d'`ordonnanceur.md` §3.13, bande `Deferred`) | dès que l'ordonnanceur les prend ; jamais dans la frame |
-| point d'entrée `link` | **threads dédiés** `t3dd-link-*`, créés par `spawn_dedicated` d'`ordonnanceur.md` (`DedicatedSpec { name, class: None, stack_bytes: None }` : la classe et la pile du rôle `link`, `task.dedicated_class.link` (défaut `economy` ; `prompt` sous Windows, `ordonnanceur.md` §3.4) et `task.stack_bytes.dedicated.link` (défaut 256 Kio)), bornés par `task.max_dedicated_threads` : selon la forme de §3.1.1, un thread (B, C) ou un thread d'accueil, un lecteur par connexion et un écrivain (A, au plus 2 + `link.max_connections`) | seulement si le module `link` est allumé ; au repos, ils dorment dans une attente du système, zéro CPU |
+| point d'entrée `link` | **threads dédiés** `t3dd-link-*`, créés par `spawn_dedicated` d'`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` (`DedicatedSpec { name, class: None, stack_bytes: None }` : la classe et la pile du rôle `link`, `task.dedicated_class.link` (défaut `economy` ; `prompt` sous Windows, `ordonnanceur.md` §3.4) et `task.stack_bytes.dedicated.link` (défaut 256 Kio)), bornés par `task.max_dedicated_threads` : selon la forme de §3.1.1, un thread (B, C) ou un thread d'accueil, un lecteur par connexion et un écrivain (A, au plus 2 + `link.max_connections`) | seulement si le module `link` est allumé ; au repos, ils dorment dans une attente du système, zéro CPU |
 | outil `t3dd` | un autre processus | — |
 
 **La frontière d'une piste : deux nœuds du graphe du pas.** Le lot de simulation reçoit le
 monde de la piste en entrée possédée (`run_graph_owned`, `ordonnanceur.md` §3.7). Le graphe
-d'un pas est celui de `frame.md` §3.7 : frontière et horloge ▪ → **lectures de la
+d'un pas est celui de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.7 : frontière et horloge ▪ → **lectures de la
 frontière** → systèmes → plan d'application ▪ → … ▪ (▪ : nœud exclusif). La frontière y
 tient deux places. Les deux nœuds sont **construits par `t3dd_frame`** ; leur travail est
 fait par les fonctions de `t3dd_command` (§4), qui ne connaissent le monde que par
@@ -26,18 +26,18 @@ fait par les fonctions de `t3dd_command` (§4), qui ne connaissent le monde que 
    de commandes datées, l'emplacement de frame) par un emprunt contrôlé qui n'attend
    jamais. C'est une **barrière** : rien d'autre ne tourne pendant qu'il tourne. Il
    applique les commandes envoyées par les systèmes au pas précédent, toujours toutes, par
-   `World::drain_sent_commands` (`ecs.md` §3.8 : système par système, puis bloc par bloc,
+   `World::drain_sent_commands` (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.8 : système par système, puis bloc par bloc,
    sans tri) ; il reprend les enveloppes restées dans sa table d'attente (sortie pleine,
    ci-dessous) ; puis il applique celles des surfaces, dans leur ordre d'arrivée, **sous le
    budget**
-   `command.boundary_budget_permille` (ce budget ne vaut que pour elles, `frame.md` §3.7 ;
+   `command.boundary_budget_permille` (ce budget ne vaut que pour elles, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.7 ;
    celles d'un script ne sont prises qu'à leur pas daté). Enfin il **range les lectures**
    du pas dans la table de lectures, une ressource du monde de la piste (`BoundaryReads`,
    voir 2) ;
 2. **le nœud parallèle « lectures de la frontière »** : un `NodeKind::Parallel` dont la
    tâche implémente `FrameTask`. Comme tout nœud parallèle, il ne touche pas l'entrée : il
    tient, depuis la liaison de son graphe, une part du stockage du monde (`StorageShare`,
-   `ecs.md` §3.9 : type opaque, sans `Clone`, prise par `StorageBinding::share()` dans son
+   `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.9 : type opaque, sans `Clone`, prise par `StorageBinding::share()` dans son
    `FrameTask::bind`, quand le graphe est lié dans le lot de service, donc hors d'un pas ;
    `ordonnanceur.md` §3.7), et présente aux
    lectures une vue qui
@@ -69,9 +69,9 @@ plusieurs lectures lourdes dans le même pas (une requête sur le monde, une lis
 d'entités). Sur une machine à un cœur (DEC-105), P = 1 et les deux formes coûtent la même
 chose. **Toutes les lectures d'une frontière voient l'état après ses écritures** : c'est
 l'état que les systèmes du pas verront ; un client qui écrit puis lit dans le même pas lit
-ce qu'il a écrit. L'enveloppe le dit par `applied_at_tick`. Accordé avec `ordonnanceur.md`
-§3.8 et `frame.md` §3.7 (graphe d'un pas fixé au tour d'accord final). Le coût de la
-barrière elle-même est celui d'`ordonnanceur.md` : ≤ 5 µs au p50 et ≤ 30 µs au p99 sur la
+ce qu'il a écrit. L'enveloppe le dit par `applied_at_tick`. Accordé avec `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
+§3.8 et `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.7 (graphe d'un pas fixé au tour d'accord final). Le coût de la
+barrière elle-même est celui d'`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` : ≤ 5 µs au p50 et ≤ 30 µs au p99 sur la
 machine de mesure `[à mesurer : bench/ordonnanceur, « barrière »]`.
 
 **Les threads du point d'entrée** lisent les messages de la socket, désérialisent et
@@ -95,7 +95,7 @@ retenue par l'attente de l'un d'eux. Test `long_wait_blocks_no_thread`.
 
 1. entrée : une file bornée sans verrou **par piste**, à plusieurs producteurs (point
    d'entrée, interface, script) et un consommateur (la frontière de la piste) ; les
-   systèmes n'y passent pas, ils envoient par le paramètre `DeferredWriter` d'`ecs.md`
+   systèmes n'y passent pas, ils envoient par le paramètre `DeferredWriter` d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`
    (§6) ; pleine, l'appel rend `busy` avec un délai conseillé (`command.busy_retry_permille`
    du pas de la piste) — jamais d'attente du producteur ;
 2. frontière : une lecture atomique de « file vide ? » ; vide, elle ne fait rien d'autre ;
@@ -136,13 +136,13 @@ retenue par l'attente de l'un d'eux. Test `long_wait_blocks_no_thread`.
    sortie ne règle donc que la fréquence de cette retenue, jamais la correction. Test
    `outbound_full_keeps_envelopes` ;
 4. réveil de la boucle en pause : quand la boucle dort (pause, scène immobile), le point
-   d'entrée appelle la poignée de réveil de `frame.md` après avoir posé un appel.
+   d'entrée appelle la poignée de réveil de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` après avoir posé un appel.
 
 **Budget par frontière** (`command.boundary_budget_permille`, en millièmes de la durée
 d'un pas de la piste) : la frontière applique les commandes **venues des surfaces** tant que
 le budget n'est pas dépassé ; les suivantes attendent la frontière suivante. Les commandes
 des systèmes ne sont jamais différées : les différer selon le temps réel rendrait la
-simulation dépendante de l'heure (`frame.md` §3.7).
+simulation dépendante de l'heure (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.7).
 Une commande n'est jamais coupée, l'ordre n'est jamais changé, et le pas d'application
 réel est écrit au relevé (le rejeu le respecte). Une annulation en plusieurs tranches est le seul
 cas à part : quand sa tranche a dépensé le budget, la suivante passe après les appels laissés

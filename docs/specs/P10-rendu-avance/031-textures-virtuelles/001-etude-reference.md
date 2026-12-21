@@ -7,7 +7,7 @@
 | **Version de l'app de référence lue** | 5.8 |
 | **Date** | 2026-11-16 |
 | **Modules de l'app de référence parcourus** | Renderer, RenderCore, Engine (sous-système Virtual Texturing), RHI (survol des usages), shaders du texturing virtuel |
-| **Design associé** | `docs/design/texturing-virtuel.md` |
+| **Design associé** | `docs/specs/P10-rendu-avance/031-textures-virtuelles/003-textures-virtuelles-sommaire-et-validation.md` |
 
 ## 1. Périmètre
 

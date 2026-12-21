@@ -1,7 +1,7 @@
 # gpu — 3.20 Surfaces de présentation : la part de la carte graphique (Q-6, CL-5, EX-5, EX-15) (partie 4/4)
 Index : [gpu.md](001-gpu-sommaire-et-validation.md)
 
-**La session d'un casque (OpenXR ; amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md), DEC-251).** Le module `xr` de `presentation.md`
+**La session d'un casque (OpenXR ; amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](001-gpu-sommaire-et-validation.md), DEC-251).** Le module `xr` de `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`
 (crate `t3dd_xr`, éteint par défaut, DEC-182) tient le chargeur et l'instance d'OpenXR par
 `t3dd_openxr_bridge` ; tout ce qui nomme un objet natif de la carte vit ici.
 
@@ -19,7 +19,7 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
    liaison ; c'est une **fonction libre de la réalisation**, que `t3dd_xr` appelle avec l'appareil
    ouvert, `t3dd_gpu_vulkan::create_xr_session(device: &GpuDevice, instance: &openxr::Instance,
    system: openxr::SystemId, desc: &XrSessionDesc) -> Result<XrSessionParts, GpuError>` (et la
-   même dans `t3dd_gpu_d3d12`). **L'accès à la réalisation** (retouches du amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md)) :
+   même dans `t3dd_gpu_d3d12`). **L'accès à la réalisation** (retouches du amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](001-gpu-sommaire-et-validation.md)) :
    `t3dd_gpu` offre `GpuDevice::realization(&self) -> &dyn core::any::Any` et
    `GpuSystem::realization(&self) -> &dyn core::any::Any` (§4), qui rendent `as_any` de leur
    backend et **rien d'autre** : jamais le trait `DeviceBackend` ni `GpuBackend`. Le type concret
@@ -52,7 +52,7 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
    l'instance et l'appareil Vulkan par nos fonctions (`create_vulkan_instance`,
    `create_vulkan_device`, non sûres, P199) ; laquelle l'instance a activée est le choix de
    `t3dd_openxr_bridge` (§13.6). Cette voie demande deux `unsafe` de plus, chacun avec sa ligne
-   (retouches du amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md)) : le point d'entrée du chargeur Vulkan passé au runtime, que
+   (retouches du amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](001-gpu-sommaire-et-validation.md)) : le point d'entrée du chargeur Vulkan passé au runtime, que
    `tracel-ash` donne sous son type de pointeur de fonction et la crate `openxr` sous le sien
    (P202 : une conversion de pointeur de fonction, justifiée à part), et les tables de fonctions
    de l'instance et de l'appareil que le runtime a faits, chargées par `Instance::load` et
@@ -72,7 +72,7 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
    brut (`type SwapchainImage = *mut ID3D12Resource`, source de `openxr` 0.22.0,
    `src/graphics/d3d.rs`, lue le 2026-11-29), qui ne devient un objet de `windows` que par une
    reprise non sûre (`from_raw_borrowed`, puis une copie comptée) : P201 (retouches de
-   le amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md)). La liaison elle-même ne passe que des pointeurs pris par des appels sûrs
+   le amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](001-gpu-sommaire-et-validation.md)). La liaison elle-même ne passe que des pointeurs pris par des appels sûrs
    (`as_raw` de `windows`, `handle` de `tracel-ash`).
    `XrSessionDesc` dit la configuration des vues, les formats demandés par ordre de préférence,
    la taille, le nombre d'échantillons et le nombre d'images.
@@ -101,7 +101,7 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
      sommeil ni verrou) et refait l'appel, jusqu'à une borne qu'il tient de l'échéance que le
      runtime lui a donnée (l'heure d'affichage prédite, moins une marge) ; la borne passée,
      l'image est perdue et comptée. La marge et le compte sont des réglages et des comptes de
-     `presentation.md`, demandés au §13.6 ; rien n'est ajouté au chemin d'une soumission, donc
+     `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`, demandés au §13.6 ; rien n'est ajouté au chemin d'une soumission, donc
      rien à un jeu sans casque. La même reprise vaut pour `acquire` et `present` d'une surface de
      runtime ;
    - `surface: GpuSurface`, de `SurfaceTarget::Runtime` : les images du runtime, vues au pluriel ;
@@ -118,7 +118,7 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
    lâchée après la destruction de la session, et peut servir à la sûreté », fiche de
    `create_session_with_guard`, lue), rend sa part du cœur ; (4) le dernier détenteur du cœur,
    l'appareil, une surface ou une session, le rend sans rien attendre (P194).
-6. **Ce qui reste bloqué : le verrou, carte par carte** (retouches du amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md)). Chaque
+6. **Ce qui reste bloqué : le verrou, carte par carte** (retouches du amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](001-gpu-sommaire-et-validation.md)). Chaque
    crate-frontière tient la liste des lignes d'audit que **sa** fonction engage et qui ne sont
    pas encore lues pour **son** API, une constante de la crate :
    - `t3dd_vulkan_bridge` : P113, P196, P197, P199 ; et, pour la seule voie
@@ -142,13 +142,13 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
    bout en bout, avec une instance d'OpenXR, tourne sur le runtime de simulation là où il tourne,
    sinon il est sauté et dit (§12). Coût : rien par image ; une session se crée hors image, une
    fois.
-7. **Le casque d'Apple : les services de composition** (retouches du amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md) ; DEC-251
+7. **Le casque d'Apple : les services de composition** (retouches du amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](001-gpu-sommaire-et-validation.md) ; DEC-251
    appliquée par analogie, précision sans question, DEC-233). visionOS n'a pas d'OpenXR : un
    espace immersif s'y dessine par les services de composition d'Apple, dont chaque image donne
    des **textures Metal natives** (`cp_drawable_get_color_texture` et
    `cp_drawable_get_depth_texture` rendent un `id<MTLTexture>`, en-tête des images des services de composition, dans le SDK
    visionOS 27.2 de la machine, lu le 2026-11-29). Comme pour OpenXR, les objets natifs de la
-   carte restent dans la frontière de `gpu.md` (invariant 1 du §10) : la fonction **F34** est à
+   carte restent dans la frontière de `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` (invariant 1 du §10) : la fonction **F34** est à
    `t3dd_metal_bridge`, sous son option `xr`, avec la liaison `objc2-compositor-services` 0.3.2
    (Zlib OR Apache-2.0 OR MIT, crates.io lu le 2026-11-29 ; toutes ses fonctions sont non sûres :
    elles prennent des pointeurs bruts, docs.rs lu). Ce qu'elle fait :
@@ -163,7 +163,7 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
      couche et `CompositorFrameGate`, qui tient la boucle d'une image de la couche (prendre
      l'image suivante, commencer et finir sa mise à jour et sa soumission, demander ses
      images), un fil à la fois (« isn't safe to be called concurrently », en-tête de l'image des services de composition, lu) ; elle
-     rend à `presentation.md` les heures prédites et les vues comme de simples valeurs ;
+     rend à `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` les heures prédites et les vues comme de simples valeurs ;
    - `acquire` d'une telle surface inscrit les textures de l'image dans la table comme des
      images de runtime ; `present` encode la présentation dans le dernier command buffer de la
      file principale avant sa validation (Metal 3 : `cp_drawable_encode_present`, qui « aborts

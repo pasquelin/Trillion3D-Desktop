@@ -25,14 +25,14 @@ Index : [physique](009-physique-sommaire-et-validation.md)
 
 | Ce que ce design ne fait pas | Où |
 |------------------------------|-----|
-| Le pas fixe, le rattrapage, la pause, le pas à pas, l'interpolation, la présentation tardive | `frame.md` (P1) ; ce design s'en sert |
-| La photo du monde, la fenêtre de rejeu, les rafales de resimulation | `ecs.md` et `frame.md` (P1) ; ce design y range ses composants et ses ressources |
+| Le pas fixe, le rattrapage, la pause, le pas à pas, l'interpolation, la présentation tardive | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (P1) ; ce design s'en sert |
+| La photo du monde, la fenêtre de rejeu, les rafales de resimulation | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` et `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (P1) ; ce design y range ses composants et ses ressources |
 | Le transport, la réplication de l'état, la synchronisation des numéros de pas, le lissage visuel d'une correction | réseau (P9) ; ce design donne les comparaisons et le rejeu par îlot |
 | Le champ de hauteur du terrain, ses tuiles, ses trous, sa modification | terrain (P6) ; ce design possède le corps de collision et sa mise à jour en place |
 | Le champ de hauteur de l'eau | eau (P6) ; ce design lit la hauteur pour la flottaison |
 | L'évaluation de l'animation, le mélange final, le reciblage | animation (P6) ; ce design donne la pose physique et reçoit la pose cible |
 | Les solveurs de tissu, de cheveux, de fluides sur GPU | effets (P6) ; ce design fixe leur contrat |
-| La grille de perception des foules | P6 (DEC-334) ; c'est l'index de cases unique du monde (`ecs.md`, P6) |
+| La grille de perception des foules | P6 (DEC-334) ; c'est l'index de cases unique du monde (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, P6) |
 | La cuisson des assets en général | P4 (spec 018) ; ce design donne la sorte de cuisson `physics` (`CookKind`) |
 | L'éditeur d'asset de poupée | P8 ; sur les commandes de ce design |
 
@@ -42,7 +42,7 @@ La table du §1 de la tête dit chaque gain, sa cause et son banc. Elle repose s
 spec, sections 11 et 13. Trois gains portent l'essentiel :
 
 1. **Le repos ne coûte rien.** Unreal recopie son accélérateur à chaque pas (PHY-F7). Ici, un monde
-   endormi ne planifie aucun système de physique : la piste peut dormir (`frame.md` §3.10).
+   endormi ne planifie aucun système de physique : la piste peut dormir (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.10).
 2. **Rien n'attend.** Unreal suspend sa simulation sur le fil du jeu (PHY-F3) et verrouille sa scène
    (PHY-F4, PHY-F5). Ici, aucun rappel, aucun verrou, des lots parallèles.
 3. **Le rejeu est natif.** Unreal greffe un rejeu éteint par défaut (PHY-F13, PHY-F19). Ici, le rejeu
@@ -56,7 +56,7 @@ spec, sections 11 et 13. Trois gains portent l'essentiel :
 |----------|-----------------|-----|
 | `EX-1` écrire sans attendre, modifications datées | toute écriture passe par une commande datée ou une écriture de composant ; `physics.intake` les écrit en mots de commande au pas visé | §3.4, §3.7.2 |
 | `EX-2` résultats datés, jamais plus vieux qu'une écriture du jeu | la sortie du pas écrit l'ECS **après** l'entrée du même pas ; une écriture datée d'un pas futur n'est pas écrasée : elle reste en file jusqu'à son pas | §3.7.2, §3.7.6 |
-| `EX-3` pas fixe découplé, interpolation | pas fixe de P1 ; interpolation de `frame.md` §3.9 | §3.7 |
+| `EX-3` pas fixe découplé, interpolation | pas fixe de P1 ; interpolation de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.9 | §3.7 |
 | `EX-4` monde au repos quasi gratuit | sommeil à coût nul à chaque étage ; systèmes non planifiés | §3.7.8 |
 | `EX-5` système de tâches du moteur, aucune attente du fil du jeu | adaptateur de tâches du solveur en enfants du nœud ; aucun rappel de jeu | §3.3, §3.7 |
 | `EX-6` requêtes de tout fil, état entier | lots servis dans deux fenêtres du pas, sur l'état entier de la bibliothèque, sans verrou côté jeu | §3.8 |
@@ -68,7 +68,7 @@ spec, sections 11 et 13. Trois gains portent l'essentiel :
 | `EX-12` jamais un objet détruit sans le dire | identifiants générationnels ; fin des paires émise à la destruction | §3.9 |
 | `EX-13` déclencheurs dans la simulation, jamais manqués | capteurs, plus test de balayage | §3.10 |
 | `EX-14` rappels purs et rejouables | aucun rappel de jeu ; extensions par systèmes prédits à entrées datées | §3.7.5 |
-| `EX-15` forcer ou couper le déterminisme, coût annoncé | le niveau suit `math.deterministic` (`core.md`, build) ; coût mesuré par `prep-physique-determinisme` et dit par `physics.status` | §3.12 |
+| `EX-15` forcer ou couper le déterminisme, coût annoncé | le niveau suit `math.deterministic` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, build) ; coût mesuré par `prep-physique-determinisme` et dit par `physics.status` | §3.12 |
 | `EX-16` rejeu borné, par îlot, branchable par le réseau | rejeu par îlot dans les rafales de P1 ; fenêtre de P1 | §3.12 |
 | `EX-17` pause, pas, couper sans arrêter | `frame.pause`, `frame.step`, `module.disable`, `system.disable` (P1) | §9 de la tête |
 | `EX-18` créations en masse sans bloquer la frame | lots de création, triés, appliqués à l'entrée du pas ; formes cuites restaurées par la bibliothèque sans construire d'arbre | §3.7.2, §3.19.6 |
@@ -109,7 +109,7 @@ spec, sections 11 et 13. Trois gains portent l'essentiel :
 | `Q-11` le jeu écrit-il la pose d'un dynamique ? | Seulement par commande datée : téléportation, correction réseau, outils de l'éditeur (DEC-330) | §3.4.4 |
 | `Q-12` événements garantis une fois ? | Début, fin, sommeil, réveil, rupture : une fois par transition d'un pas qui fait foi ; contact continu agrégé et éteint par défaut ; en rafale, clés d'effet de P1 | §3.9.4 |
 | `Q-13` combinaison des matériaux ? | Table à identifiants 16 bits, moyenne pondérée, modes explicites, exceptions par paire, un seul frottement, zones cuites, sommeil en secondes (DEC-334) | §3.11 |
-| `Q-14` hiérarchie des horloges, pause ? | Horloges de `frame.md` ; la physique lit `SimClock` ; en pause, aucun pas, aucun coût | §3.7 |
+| `Q-14` hiérarchie des horloges, pause ? | Horloges de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` ; la physique lit `SimClock` ; en pause, aucun pas, aucun coût | §3.7 |
 | `Q-15` trois réponses ? | Oui, par canal, avec profils nommés (DEC-296 (2)) | §3.10 |
 | `Q-16` rupture, plasticité, projection, mélange ? | Rupture, déformation, mélange : dans le dépôt partagé (DEC-296 (1), DEC-346). Projection : retirée, accordé par le mainteneur (DEC-345, DEC-264) ; sous-pas par îlot à la place | §3.14, §13 |
 | `Q-17` un ou deux mouvements de personnage ? | Deux, un rapide à requêtes et un simulé (DEC-296 (3)), écrits par nous (DEC-176) | §3.13 |
@@ -167,7 +167,7 @@ spec, sections 11 et 13. Trois gains portent l'essentiel :
 | réseau `EX-38` : état physique répliqué comme un composant | l'état d'un corps actif est un composant prédit de l'ECS | réplication : P9 |
 | réseau `EX-41` : synchronisation des pas | — | P9 |
 | réseau `Q-23` : mode de réplication des corps | quatre modes par corps (`none`, `interpolate`, `soft_correct`, `island_replay`), un seul par îlot, choisis par P9 (DEC-355) ; la physique garde `choose_replayed_islands` et les corps suivis, et donne la liste des îlots (§3.12.9) | P9 |
-| `EX-31` (spec physique) : dilatation du temps bornée | la physique suit le pas de la piste, rien de plus | P9 et `frame.md` |
+| `EX-31` (spec physique) : dilatation du temps bornée | la physique suit le pas de la piste, rien de plus | P9 et `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` |
 
 ## 2.5 Ce qui existe déjà et que ce design réutilise
 
@@ -176,35 +176,35 @@ physique prend, d'où, et ce qu'elle n'écrit donc pas.
 
 | Ce qui existe | Où (design validé ou crate) | Ce que la physique en fait | Ce qu'elle n'écrit donc pas |
 |---------------|------------------------------|----------------------------|-----------------------------|
-| Pas fixe, temps entier, rattrapage borné | `frame.md` §3.3 à §3.6 (`t3dd_frame`) | ses systèmes tournent à chaque pas de la piste | aucun accumulateur, aucune borne de temps |
-| Famille à cadence et à budget, `SubSteps(n)`, quota relevé | `frame.md` §3.16 point 9 ; `ecs.md` (`family`) | la famille `physics_solve` ; le quota sert la dégradation douce et se rejoue | aucun réglage de budget à elle ; aucun régulateur à elle |
-| Publication par pas, interpolation, téléportation publiée | `frame.md` §3.9 | la physique écrit `Placement` ; la publication fait le reste | aucune interpolation, aucun état précédent gardé |
-| Présentation tardive (`LatePresented`) | `frame.md` §3.12 | le personnage du joueur porte ce commutateur ; la physique fournit sa fonction de prédiction | aucun second chemin de latence |
-| Pause, pas à pas, ralenti | `frame.md` §9 | rien à faire : un pas qui ne part pas ne coûte rien | aucune commande de pause physique |
-| Rôles des pistes, rafales de resimulation, effets datés à clé | `frame.md` §3.15 | le rejeu par îlot tourne dans une rafale ; les sons de choc portent la clé | aucune boucle de rejeu à part ; aucun registre d'effets |
+| Pas fixe, temps entier, rattrapage borné | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.3 à §3.6 (`t3dd_frame`) | ses systèmes tournent à chaque pas de la piste | aucun accumulateur, aucune borne de temps |
+| Famille à cadence et à budget, `SubSteps(n)`, quota relevé | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16 point 9 ; `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (`family`) | la famille `physics_solve` ; le quota sert la dégradation douce et se rejoue | aucun réglage de budget à elle ; aucun régulateur à elle |
+| Publication par pas, interpolation, téléportation publiée | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.9 | la physique écrit `Placement` ; la publication fait le reste | aucune interpolation, aucun état précédent gardé |
+| Présentation tardive (`LatePresented`) | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.12 | le personnage du joueur porte ce commutateur ; la physique fournit sa fonction de prédiction | aucun second chemin de latence |
+| Pause, pas à pas, ralenti | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §9 | rien à faire : un pas qui ne part pas ne coûte rien | aucune commande de pause physique |
+| Rôles des pistes, rafales de resimulation, effets datés à clé | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.15 | le rejeu par îlot tourne dans une rafale ; les sons de choc portent la clé | aucune boucle de rejeu à part ; aucun registre d'effets |
 | Actions de jeu datées, ordre `(target_tick, player, source, seq)` | `commandes.md` §3.16 | toute écriture sur un corps simulé est une action datée | aucune file d'entrées à elle |
-| Classes `predicted`, `cosmetic`, `derived`, commutateur `Predicted`, portées `all` et `marked` | `ecs.md` §3.17, §3.20 | corps actifs et personnages prédits ; dessin de débogage cosmétique | aucune règle de classe à elle |
-| Photo par pas, photo complète, ressources `RollbackCopy` | `ecs.md` §3.17.2 | les composants et ressources prédits de la physique y entrent | aucune photo de l'ECS à elle |
-| Anneau d'événements par pas, lecteurs à curseur, compteur de pertes | `ecs.md` §3.10 | les événements de physique sont des types `Event` | aucun canal d'événements à elle |
-| Clé d'événement de présentation | `ecs.md` §3.20 (`#[event(presentation)]`) | sons et particules de choc | — |
-| Origine de lot « cellule datée » | `ecs.md` §3.22.2 (`BatchOrigin::Cell`), `frame.md` §3.17 point 1 | les corps fixes d'une cellule entrent au pas daté | aucun chargement à elle |
-| Index de cases unique du monde | `ecs.md` §3.19 (seconde passe), P6 `monde.md` | la grille de perception des foules est cet index (DEC-334) | aucune grille à elle |
+| Classes `predicted`, `cosmetic`, `derived`, commutateur `Predicted`, portées `all` et `marked` | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17, §3.20 | corps actifs et personnages prédits ; dessin de débogage cosmétique | aucune règle de classe à elle |
+| Photo par pas, photo complète, ressources `RollbackCopy` | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17.2 | les composants et ressources prédits de la physique y entrent | aucune photo de l'ECS à elle |
+| Anneau d'événements par pas, lecteurs à curseur, compteur de pertes | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.10 | les événements de physique sont des types `Event` | aucun canal d'événements à elle |
+| Clé d'événement de présentation | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.20 (`#[event(presentation)]`) | sons et particules de choc | — |
+| Origine de lot « cellule datée » | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.22.2 (`BatchOrigin::Cell`), `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.17 point 1 | les corps fixes d'une cellule entrent au pas daté | aucun chargement à elle |
+| Index de cases unique du monde | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.19 (seconde passe), P6 `docs/specs/P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/003-monde-ouvert-sommaire-et-validation.md` | la grille de perception des foules est cet index (DEC-334) | aucune grille à elle |
 | La bibliothèque Trillion3D-Physics | dépôt partagé `../Trillion3D-Physics` (DEC-296, DEC-346) | toute la simulation (§3.1.1) | aucun solveur, aucun index, aucun personnage, aucune poupée, aucun véhicule à elle |
-| Positions `f64`, `Placement`, `GlobalPlacement` | `ecs.md` §3.12 ; `t3dd_math::WorldPosition` | position canonique des corps | aucun type de position à elle |
+| Positions `f64`, `Placement`, `GlobalPlacement` | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.12 ; `t3dd_math::WorldPosition` | position canonique des corps | aucun type de position à elle |
 | Boîtes, rayons, sphères, plans, tirage Philox, option `deterministic` | `t3dd_math` (`Aabb`, `Ray`, `Sphere`, `Plane`, `draw`, `transcendental`) | rayons d'entrée, vitesse libre des personnages, graines de destruction | aucune bibliothèque de maths à elle (DEC-072) |
 | Tâches à charge fixe, enfants d'un nœud, bandes, vol par domaine | `ordonnanceur.md` §3.7, §3.23 | les tâches de Jolt sont des enfants du nœud (D-2) | aucun pool de fils |
 | Arènes par fil et prêts par tâche (`WorkerArena`, `TaskScratch`), compteur d'allocations d'essai | `t3dd_alloc` (`crates/t3dd_alloc/src/arena.rs`) | allocateur temporaire du moteur physique ; tests C-2 | aucun allocateur à elle |
-| Empreinte du monde, par composant | `ecs.md` (`world.get_fingerprint`, `crates/t3dd_ecs/src/fingerprint/mod.rs`) | l'empreinte du moteur physique est un composant prédit, couvert par elle (§3.12.6) | aucune commande d'empreinte à elle |
-| Couper un système, un module | `ecs.md` (`system.disable`), `core.md` (`module.disable`) | couper la physique sans arrêter le monde (EX-17) | aucune commande à elle |
-| Rejeu depuis un pas | `frame.md` (`frame.resim.run`) | provoquer un rejeu par îlot pour un essai | aucune commande à elle |
-| Catégories du dessin de débogage | `reglages.md` (famille `debug.*`, `debug.draw.<catégorie>.enabled`) | catégories `debug.draw.physics_*` | aucun réglage de dessin à elle |
+| Empreinte du monde, par composant | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (`world.get_fingerprint`, `crates/t3dd_ecs/src/fingerprint/mod.rs`) | l'empreinte du moteur physique est un composant prédit, couvert par elle (§3.12.6) | aucune commande d'empreinte à elle |
+| Couper un système, un module | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (`system.disable`), `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (`module.disable`) | couper la physique sans arrêter le monde (EX-17) | aucune commande à elle |
+| Rejeu depuis un pas | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (`frame.resim.run`) | provoquer un rejeu par îlot pour un essai | aucune commande à elle |
+| Catégories du dessin de débogage | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` (famille `debug.*`, `debug.draw.<catégorie>.enabled`) | catégories `debug.draw.physics_*` | aucun réglage de dessin à elle |
 | Cuisson par sorte, clé d'action, empreinte de contenu | spec 018 (`CookKind`, `ActionKey`), `t3dd_collections` (`ContentHash`) | la sorte `physics` (§3.19) | aucune clé de cuisson à elle |
-| Lecture « au pas k » du monde, un seul historique | `ecs.md`, avancée de P9 à P5 (DEC-345) | état des corps suivis et état interne du moteur au pas k | aucun historique à elle |
-| Registre de réglages, relevé des réglages `simulation` | `reglages.md` (`t3dd_settings`) | tous les réglages `physics.*` | aucun fichier de réglages à elle |
-| Registre de commandes, trois surfaces, essai à blanc, annulation | `commandes.md` (`t3dd_command`) | toutes les commandes `physics.*` | aucune console à elle |
+| Lecture « au pas k » du monde, un seul historique | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, avancée de P9 à P5 (DEC-345) | état des corps suivis et état interne du moteur au pas k | aucun historique à elle |
+| Registre de réglages, relevé des réglages `simulation` | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` (`t3dd_settings`) | tous les réglages `physics.*` | aucun fichier de réglages à elle |
+| Registre de commandes, trois surfaces, essai à blanc, annulation | `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (`t3dd_command`) | toutes les commandes `physics.*` | aucune console à elle |
 | Modules au choix, faits du matériel, modules bloqués | `core.md` §3.2, §3.6 | modules `physics`, `vehicle`, `destruction` ; effets GPU bloqués sans le matériel | — |
-| Rejeu d'une partie, empreintes tous les M pas | `frame.md` §3.11, §3.16 point 10 | l'empreinte d'état physique s'ajoute aux empreintes | aucun enregistreur à elle |
-| Dessin de débogage commun | P3 (`renderer.md`) | canaux physiques | aucun dessin à elle |
+| Rejeu d'une partie, empreintes tous les M pas | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.11, §3.16 point 10 | l'empreinte d'état physique s'ajoute aux empreintes | aucun enregistreur à elle |
+| Dessin de débogage commun | P3 (`docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md`) | canaux physiques | aucun dessin à elle |
 | Chargement et cache adressé par contenu | P4 (DEC-328) | formes cuites chargées comme tout asset | aucun cache à elle |
 
 ## 2.6 Qui possède quoi
@@ -232,7 +232,7 @@ physique prend, d'où, et ce qu'elle n'écrit donc pas.
 | liste des collisionneurs d'effets | `t3dd_physics_bodies` | effets GPU (P6) | `physics.effects_colliders` |
 | état d'un véhicule | la bibliothèque ; composant lu dans `t3dd_physics_vehicle` | jeu, son, réseau | `jolt_step` ; commandes `vehicle.*` |
 | graphe de soutien et morceaux | `t3dd_physics_destruction` | jeu, effets | `destruction.fracture` |
-| budget de la physique | `frame.md` (réglage de famille) | la famille `physics_solve` | réglage |
+| budget de la physique | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (réglage de famille) | la famille `physics_solve` | réglage |
 
 ## 2.7 Demandes aux autres designs
 
@@ -241,12 +241,12 @@ de son propriétaire. Aucune n'est un changement de promesse.
 
 | Design | Demande | Pourquoi |
 |--------|---------|----------|
-| `ecs.md` (P1) | la **lecture en vue « au pas k »** d'un composant ou d'une ressource prédits, dans la fenêtre de la photo, sans toucher l'état courant : avancée de P9 à P5 par DEC-345 | le rejeu par îlot lit l'état des corps suivis et l'état interne du moteur au pas k (§3.12.4) ; un seul historique, celui du monde |
-| `ecs.md` (P1) | rien d'autre : `RollbackCopy` à capacité fixe suffit pour `SolverState`, la table de matériaux et les profils | — |
-| `frame.md` (P1) | une famille `physics_solve` déclarée par le module `physics`, prédite, à quota fixe ou relevé par l'autorité (déjà prévu, §3.16 point 9) | dégradation douce rejouable |
-| `frame.md` (P1) | rien d'autre : la fonction de présentation tardive du personnage passe par le trait de §3.12 ; le rejeu d'essai passe par `frame.resim.run` | — |
-| `core.md` (P1) | inscrire `physics` (déjà nommé), `vehicle`, `destruction` dans la table des modules avec leurs domaines (déjà dans la table §3.2) ; inscrire les nouvelles crates par `tools/crates.tsv` | — |
-| `ordonnanceur.md` (P1) | rien : l'adaptateur de tâches donné à la bibliothèque (D-2) est écrit ici, sur les tâches à charge fixe et l'imbrication (§3.7, §3.23 point 9) | — |
+| `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (P1) | la **lecture en vue « au pas k »** d'un composant ou d'une ressource prédits, dans la fenêtre de la photo, sans toucher l'état courant : avancée de P9 à P5 par DEC-345 | le rejeu par îlot lit l'état des corps suivis et l'état interne du moteur au pas k (§3.12.4) ; un seul historique, celui du monde |
+| `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (P1) | rien d'autre : `RollbackCopy` à capacité fixe suffit pour `SolverState`, la table de matériaux et les profils | — |
+| `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (P1) | une famille `physics_solve` déclarée par le module `physics`, prédite, à quota fixe ou relevé par l'autorité (déjà prévu, §3.16 point 9) | dégradation douce rejouable |
+| `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (P1) | rien d'autre : la fonction de présentation tardive du personnage passe par le trait de §3.12 ; le rejeu d'essai passe par `frame.resim.run` | — |
+| `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (P1) | inscrire `physics` (déjà nommé), `vehicle`, `destruction` dans la table des modules avec leurs domaines (déjà dans la table §3.2) ; inscrire les nouvelles crates par `tools/crates.tsv` | — |
+| `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` (P1) | rien : l'adaptateur de tâches donné à la bibliothèque (D-2) est écrit ici, sur les tâches à charge fixe et l'imbrication (§3.7, §3.23 point 9) | — |
 | terrain (P6) | donner les tuiles de hauteur cuites et la valeur de trou unique ; appeler `physics.heightfield.set` pour une retouche | collision en place (EX-11) |
 | eau (P6) | les paramètres du modèle de vagues, que la bibliothèque évalue (`jolt_wave_buffer`) | flottaison (§3.18) |
 | animation (P6) | écrire les poses cibles et les profils de poupée dans le composant déclaré ici, et `CombatBones` (défini dans `t3dd_physics`, DEC-360) ; lire `RagdollBlendedPose` au même pas près du joueur ; actes et profils seulement, réflexes dans la bibliothèque (DEC-362) | DEC-335, DEC-360 |
@@ -312,7 +312,7 @@ la remplace sinon.
 
 | Cas limite de la spec | Réponse du design |
 |-----------------------|-------------------|
-| `CL-1` temps perdu | rattrapage borné de P1, temps perdu compté et dit (`frame.md` §3.6) |
+| `CL-1` temps perdu | rattrapage borné de P1, temps perdu compté et dit (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.6) |
 | `CL-2` forces moyennées sur un temps variable | sans objet : pas fixe ; une force vaut pour le pas visé |
 | `CL-3` cible cinématique répétée | la dernière écriture datée du pas gagne ; la vitesse se déduit de la seule cible retenue, et elle se lit (`physics.body.get`) |
 | `CL-4` pose écrite pendant un pas asynchrone | sans objet : l'écriture est datée et appliquée à l'entrée de son pas |

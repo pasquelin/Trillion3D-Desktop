@@ -415,7 +415,7 @@ profondeur arrière ou table), et pour le verre épais un chemin par rayons au p
 (D3D12), une transparence exacte ordonnée par pixel, sans quitter la tuile, est possible pour peu
 de couches ; conçu sans être mesuré (B7). **inférence**
 
-**Ce que nos specs prévoient.** T-RND-17 (SHOULD, P3) ; SHG-F11 ; `image-finale.md` porte
+**Ce que nos specs prévoient.** T-RND-17 (SHOULD, P3) ; SHG-F11 ; `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/015-image-finale-exposition-tonalite-et-sortie.md` porte
 ordre, éclairage, interaction avec le visibility buffer et l'upscaler. **source**
 
 **Recommandation.**
@@ -498,7 +498,7 @@ pas sur la machine de mesure du moment.
 | Décalques | accès sans liaison | grappes | atlas | à mesurer (B9) |
 | Brouillard local | texture 3D en calcul | froxels | brouillard de hauteur | à mesurer |
 
-**Paliers de matériel** (sans noms de niveaux de rendu : à trancher par `niveaux-de-rendu.md`).
+**Paliers de matériel** (sans noms de niveaux de rendu : à trancher par `docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md`).
 **inférence**
 
 | Palier | Matériel | Matière | Peau | Cheveux | Verre | Lumières |

@@ -6,7 +6,7 @@ Index : [Sommaire et validation](016-eclairage-et-matieres-sommaire-et-validatio
 Règle : `docs/regles/10-tout-reglable.md`. Chaque réglage est déclaré par le lot qui l'emploie (§14).
 « À mesurer » : la valeur écrite est le point de départ ; le banc nommé la fixe. « Table » : la valeur
 `auto` lit la table de politique mesurée de l'appareil (`lighting.policy`), sur le modèle de
-`MeasuredPolicy` de `012`. Les valeurs par niveau de rendu sont proposées ici ; `niveaux-de-rendu.md`
+`MeasuredPolicy` de `012`. Les valeurs par niveau de rendu sont proposées ici ; `docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md`
 les arrête (paliers 0 à 4 de T-RND-40 ; les noms des niveaux sont les siens).
 
 ### Matières (module `material`)
@@ -143,7 +143,7 @@ des traits objets).
 
 Aucune crate-frontière demandée. Les commandes de calcul encodées par la carte (§3.9) passent par la
 crate-frontière de Metal existante (`t3dd_metal_bridge`) et, sous Vulkan, par celle de Vulkan : ce sont
-des **demandes à `gpu.md`** (§13.6, G-E1), pas un `unsafe` de ce design. Les bibliothèques tierces lues
+des **demandes à `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`** (§13.6, G-E1), pas un `unsafe` de ce design. Les bibliothèques tierces lues
 comme étalons (code LTC de Heitz et al.) ne sont liées à aucune crate.
 
 ### Brevets et autres voies (DEC-332)
@@ -185,7 +185,7 @@ doit lire avant le code.
 | Critère | Comment il est mesuré | Banc ou test | Seuil |
 |---------|-----------------------|--------------|-------|
 | C-2 zéro allocation | allocateur qui compte, 10³ lumières qui bougent, 10⁴ paramètres changés par image | `lighting_allocates_nothing_once_warm`, `material_change_allocates_nothing` | 0 |
-| C-3 zéro compilation après le chargement | compteur de `gpu.md`, cause `on_demand` | `lighting_creates_no_pipeline_after_load` | 0 |
+| C-3 zéro compilation après le chargement | compteur de `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`, cause `on_demand` | `lighting_creates_no_pipeline_after_load` | 0 |
 | C-5 scène immobile | passes soumises et octets envoyés, 300 images | `still_view_submits_none_of_its_passes` (avec les deux modules), `lights_still_send_nothing` | 0 passe, 0 octet |
 | C-6 régularité | temps d'image sur `cmp-eclairage` | `bench/cmp-eclairage` | écart-type < 0,5 ms |
 | C-7 latence | marqueurs du moteur | `bench/latence` avec 10³ lumières | celui de P2 |

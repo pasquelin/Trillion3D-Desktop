@@ -60,7 +60,7 @@ du schéma, PIL-6) :
 }
 ```
 
-**Une session au terminal** (le binaire de commande du moteur, `t3dd`, `commandes.md`) :
+**Une session au terminal** (le binaire de commande du moteur, `t3dd`, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`) :
 
 ```text
 t3dd upscale.methods.list
@@ -73,7 +73,7 @@ t3dd upscale.debug.view --view main --mode reject
 t3dd upscale.vendor.flush --method metalfx
 ```
 
-**L'origine d'une valeur** (REG-5, REG-14). L'ordre des sources est celui du registre (`reglages.md`) :
+**L'origine d'une valeur** (REG-5, REG-14). L'ordre des sources est celui du registre (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`) :
 défaut du moteur, niveau de rendu, projet, plateforme, scène, utilisateur, session. `settings.get`
 rend la valeur effective et sa source. Écrire `upscale.fraction` quand `upscale.fraction.mode` vaut
 `dynamic` rend une réponse qui le dit : la valeur est gardée, elle ne prend effet qu'en mode `fixed`
@@ -145,11 +145,11 @@ appellent les commandes ci-dessus et rendent leurs résultats en JSON avec les r
 (REG-10). Aucune commande de banc n'est propre à ce design.
 
 **Export web.** Les commandes `upscale.*` n'existent pas dans le jeu exporté vers le navigateur ; la
-table de correspondance vers les actions de Trillion3D appartient à l'export (`export-web.md`, T3D-7).
+table de correspondance vers les actions de Trillion3D appartient à l'export (`docs/specs/P8-editeur-complet-export-web-et-ia/374-export-web/003-export-web-sommaire-et-validation.md`, T3D-7).
 Ce que devient chaque fonction : §8, « Export web ».
 
 **Les réglages sont aussi des commandes** : `settings.get`, `settings.set`, `settings.list` du registre
-(`reglages.md`) lisent et écrivent chaque ligne de la table ci-dessous. Choisir l'agrandisseur, la
+(`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`) lisent et écrivent chaque ligne de la table ci-dessous. Choisir l'agrandisseur, la
 fraction, la boucle et la qualité se fait par eux (brief de P3, « Surface de commande minimale » :
 choisir l'upscaler, le rapport de résolution, réinitialiser l'historique).
 

@@ -220,7 +220,7 @@ DEC-355, DEC-358, DEC-360.
 | deux ordinateurs sans serveur externe | DEC-168 | rôle `host`, découverte locale, connexion directe par adresse (§3.8.1) |
 | un serveur et deux clients sans fenêtre | brief, exemple `examples/p9-reseau` | lot `reseau-exemple` (partie 016) |
 | plusieurs serveurs, clients, passage d'un canal à l'autre | brief des serveurs, exemple | lot `reseau-exemple` (partie 016) |
-| ce que P9 branche sur les points d'accroche de P1 | `frame.md` §3.15 (« Ce qui reste à P9 ») ; `ecs.md` §3.17.2 ; `commandes.md` §3.16 | table du §2.4 ci-dessous |
+| ce que P9 branche sur les points d'accroche de P1 | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.15 (« Ce qui reste à P9 ») ; `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17.2 ; `commandes.md` §3.16 | table du §2.4 ci-dessous |
 | ce que la physique attend du réseau | `027-…/015-…` §3.12.9 | §3.27 (partie 014) |
 | quinn sans `platform-verifier` (CDLA) | brief, `Cargo.toml` | options coupées ; `wtransport` plutôt que `web-transport-quinn` (§10, partie 016) |
 | `quinn-proto` ≥ 0.11.18 | étude `009-…` §16.9 (RUSTSEC-2026-0340, -0342, -0343) | version minimale écrite dans `deny.toml` par le lot `reseau-transport-quic` |
@@ -231,28 +231,28 @@ Aucune ligne ci-dessous n'est refaite ici : ce design s'en sert, tel que le desi
 
 | Ce qui existe | Où | Ce que ce design en fait |
 |---------------|-----|---------------------------|
-| rôles de piste `authority`, `mirror`, `predicting`, `view` ; groupe de pistes | `frame.md` §3.15 (`002-boucle-d-image/006-…`) | un client distant est une piste `predicting` ; le serveur, une piste `authority` par canal |
-| pas rejouable sans effet au-dehors, effets à clé et registre des effets | `frame.md` §3.15 | les événements de présentation reçus passent par le même registre : une clé déjà jouée ne rejoue rien |
-| rafales de resimulation, troisième graphe, budget, étalement | `frame.md` §3.15 | la correction d'un client déclenche une rafale depuis le pas reçu |
-| phase `send` réservée, sans nœud en P1 | `frame.md` §3.15 | les nœuds d'envoi de ce design y prennent place |
-| crochets `TrackHook`, `BoundaryHook`, `StepVariant`, `SettingsFanout` | `frame.md` §3.15, `frame-L2`, `frame-L3` | la correction (`TrackHook`), l'envoi des entrées (`BoundaryHook`), les réglages imposés par le serveur (`SettingsFanout`) |
-| canal de publication du décalage de correction, fondu `frame.late.blend_ticks` | `frame.md` §3.15 (« Ce qui n'est pas ici ») | le lissage d'une correction |
-| `frame.time_scale` qui règle l'heure de départ des pas | `frame.md` §3.15, §3.3 | la dilatation de l'horloge du client |
-| `replicated`, dérogation par champ, nom de réglage de quantification par champ | `ecs.md` §3.13 | la description du fil |
-| marques de ligne versionnées, version par type, par colonne, par bloc | `ecs.md` §3.6 | la détection par destinataire |
-| `Authority { owner: MachineId }`, `ReplicationGroup`, `Predicted`, `ecs.authority.check` | `ecs.md` §3.13, §3.17.1 ; `crates/t3dd_ecs/src/identity/mod.rs` | autorité, groupes, entités prédites |
-| `predicted`, photo, retour, portée `marked`, cimetière, photo complète | `ecs.md` §3.17.2 | prédiction ; photo d'arrivée ; photo périodique du serveur |
+| rôles de piste `authority`, `mirror`, `predicting`, `view` ; groupe de pistes | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.15 (`002-boucle-d-image/006-…`) | un client distant est une piste `predicting` ; le serveur, une piste `authority` par canal |
+| pas rejouable sans effet au-dehors, effets à clé et registre des effets | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.15 | les événements de présentation reçus passent par le même registre : une clé déjà jouée ne rejoue rien |
+| rafales de resimulation, troisième graphe, budget, étalement | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.15 | la correction d'un client déclenche une rafale depuis le pas reçu |
+| phase `send` réservée, sans nœud en P1 | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.15 | les nœuds d'envoi de ce design y prennent place |
+| crochets `TrackHook`, `BoundaryHook`, `StepVariant`, `SettingsFanout` | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.15, `frame-L2`, `frame-L3` | la correction (`TrackHook`), l'envoi des entrées (`BoundaryHook`), les réglages imposés par le serveur (`SettingsFanout`) |
+| canal de publication du décalage de correction, fondu `frame.late.blend_ticks` | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.15 (« Ce qui n'est pas ici ») | le lissage d'une correction |
+| `frame.time_scale` qui règle l'heure de départ des pas | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.15, §3.3 | la dilatation de l'horloge du client |
+| `replicated`, dérogation par champ, nom de réglage de quantification par champ | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.13 | la description du fil |
+| marques de ligne versionnées, version par type, par colonne, par bloc | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.6 | la détection par destinataire |
+| `Authority { owner: MachineId }`, `ReplicationGroup`, `Predicted`, `ecs.authority.check` | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.13, §3.17.1 ; `crates/t3dd_ecs/src/identity/mod.rs` | autorité, groupes, entités prédites |
+| `predicted`, photo, retour, portée `marked`, cimetière, photo complète | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17.2 | prédiction ; photo d'arrivée ; photo périodique du serveur |
 | lecture « au pas k » du monde, un seul historique | DEC-345, avancée en P5 (`027-…/010-…`) | comparaison d'un état reçu au pas N ; compensation de latence |
-| empreintes par composant, rangées par identité | `ecs.md` §3.17.1 | désynchronisation entre serveur, bots et tests |
-| `WorldSeed`, `Random` sans état | `ecs.md` §3.17.1 | foules ambiantes par graine ; aucune graine à envoyer en plus |
-| `World::extract`, `CreationBatch`, colonnes détachées | `ecs.md` §3.19 (T-ECS-8) | passage en deux temps entre canaux |
-| `CellKey`, `BatchOrigin::Cell`, chargement daté d'une cellule | `ecs.md` §3.22 (`010-…`), `crates/t3dd_ecs/src/identity/cell_key.rs` | pertinence par cellule ; zones accordées puis confirmées |
-| liens entre entités, `entity_ref`, liste inverse | `ecs.md` §3.18 | références répliquées par `NetIdentity` |
+| empreintes par composant, rangées par identité | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17.1 | désynchronisation entre serveur, bots et tests |
+| `WorldSeed`, `Random` sans état | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17.1 | foules ambiantes par graine ; aucune graine à envoyer en plus |
+| `World::extract`, `CreationBatch`, colonnes détachées | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.19 (T-ECS-8) | passage en deux temps entre canaux |
+| `CellKey`, `BatchOrigin::Cell`, chargement daté d'une cellule | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.22 (`010-…`), `crates/t3dd_ecs/src/identity/cell_key.rs` | pertinence par cellule ; zones accordées puis confirmées |
+| liens entre entités, `entity_ref`, liste inverse | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.18 | références répliquées par `NetIdentity` |
 | estampille `PlayStamp` : `player`, `source`, `seq`, `target`, `origin`, `sub_step` | `commandes.md` §3.16 | les entrées réseau ; `origin = network` produit ici ; `sub_step` rempli |
 | porte unique, contrôles de l'étape (a′), table des actions datées, fenêtre des doublons, quotas par pas | `commandes.md` §3.16 | la réserve d'entrées du serveur est cette table ; aucun second chemin |
-| `PlayLog` des actions d'une piste qui prédit | `commandes.md` §3.16, `frame.md` §3.15 | les actions rejouées par une rafale |
+| `PlayLog` des actions d'une piste qui prédit | `commandes.md` §3.16, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.15 | les actions rejouées par une rafale |
 | rôles du programme `host`, `join`, `server`, `scripted_player` ; hôte `Server` ; contrôle du graphe des crates serveur | `core.md` §3.12 (`001-…/009-…`) | le programme serveur ; les bots |
-| `SpscRing`, `BoundedQueue`, `SequencedRing`, `FrameBuffer` | `core.md` | files entre le fil réseau et la boucle ; tampons gardés |
+| `SpscRing`, `BoundedQueue`, `SequencedRing`, `FrameBuffer` | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` | files entre le fil réseau et la boucle ; tampons gardés |
 | `t3dd_math` (positions `f64`, `CellKey` en `f64`), `ContentHash` | socle | quantification ; empreintes des modèles |
 | `choose_replayed_islands`, corps suivis, `physics.resim.*`, seuils en mètres | `027-…/015-…` §3.12.4, §3.12.5 | corrections des corps |
 | `QueryGate::run_at_step(k)` : candidats, poses du pas k par la vue « au pas k », test fin, tri canonique | `027-…/013-…` §3.8.12 | compensation de latence en lecture seule |
@@ -287,10 +287,10 @@ besoin ; aucune promesse n'est retirée (DEC-264). La colonne dit le lot de ce d
 
 | Design visé | Demande | Pourquoi | Lot |
 |-------------|---------|----------|-----|
-| `ecs.md` (P1) | le type `NetIdentity` (64 bits) dans `identity`, à côté de `Authority` : P1 dit « posé par P9 » et ses empreintes le lisent « s'il existe » ; `t3dd_ecs` ne peut pas dépendre de `t3dd_replication` | un type lu par le monde vit dans le monde | `reseau-identite` |
-| `ecs.md` (P1) | une quatrième origine de lot, `BatchOrigin::Replica { peer: MachineId }` : ne monte pas le plancher, ne suit que les entités `Predicted` | un état reçu appliqué par `Service` monterait le plancher à chaque paquet et interdirait toute correction | `reseau-lecture` |
-| `frame.md` (P1) | au nœud 1, étape (e), le lot reçu d'un pair arrive par la file datée comme une suite interne, sous le budget de la frontière, comme les paquets de projection ; aucun nouvel étage | une seule entrée d'état au monde | `reseau-lecture` |
-| `commandes.md` (P1) | `command.play.late_policy` prend la valeur `drop` pour l'origine `network` (P1 la réserve à P9) ; `sub_step` rempli ; état `predicted` puis `confirmed` de l'enveloppe | brevet US 10,773,168 ; ordre sous le pas | `reseau-horloge-et-entrees` |
+| `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (P1) | le type `NetIdentity` (64 bits) dans `identity`, à côté de `Authority` : P1 dit « posé par P9 » et ses empreintes le lisent « s'il existe » ; `t3dd_ecs` ne peut pas dépendre de `t3dd_replication` | un type lu par le monde vit dans le monde | `reseau-identite` |
+| `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (P1) | une quatrième origine de lot, `BatchOrigin::Replica { peer: MachineId }` : ne monte pas le plancher, ne suit que les entités `Predicted` | un état reçu appliqué par `Service` monterait le plancher à chaque paquet et interdirait toute correction | `reseau-lecture` |
+| `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (P1) | au nœud 1, étape (e), le lot reçu d'un pair arrive par la file datée comme une suite interne, sous le budget de la frontière, comme les paquets de projection ; aucun nouvel étage | une seule entrée d'état au monde | `reseau-lecture` |
+| `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (P1) | `command.play.late_policy` prend la valeur `drop` pour l'origine `network` (P1 la réserve à P9) ; `sub_step` rempli ; état `predicted` puis `confirmed` de l'enveloppe | brevet US 10,773,168 ; ordre sous le pas | `reseau-horloge-et-entrees` |
 | `027-physique` (P5, relue) | le texte de Q-23 (« un seul mode ») suit DEC-355 : quatre modes par corps, un par îlot, choisis par P9 ; la physique garde `choose_replayed_islands` et les corps suivis | DEC-355 est postérieure à la relecture | `reseau-corps` |
 | `023-jeu-livre-au-joueur` (P7) | — | **déjà accordé** par 023 : cible `server` de `project.bundle.run`, étape `verify` qui rejoue le contrôle du graphe des crates serveur (`023-…/026-…` ligne `028-reseau`, `027-…` « La cible `server` », lot `jeu-livre-linux`) ; ce design s'en sert | — (renvoi) |
 | `017-chargement` (P4) | — | **déjà répondu** par 017 : `rustls-platform-verifier` est hérité sous `cfg(not(target_arch = "wasm32"))`, `webpki-root-certs` n'est jamais tiré (`017-…/015-…`, ligne « 028 (réseau) » ; `007-…`, ligne `rustls-platform-verifier`) | — (renvoi) |

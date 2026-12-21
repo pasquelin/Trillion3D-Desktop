@@ -28,7 +28,7 @@ fournisseur est un trait objet.
 ### 3.2 Le fournisseur de versions : celui de P1, étendu
 
 **Un seul trait, un seul code qui lance git.** P1 a déjà le trait `VersionProvider` et sa réalisation
-`GitProgram` (`core.md`, partie `011-core-api-publique.md` ; code `crates/t3dd_project/src/vcs.rs`,
+`GitProgram` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, partie `011-core-api-publique.md` ; code `crates/t3dd_project/src/vcs.rs`,
 dont le commentaire annonce « other tools later (P3b, P8) »). Ce design **n'écrit pas de second
 trait**. Il étend `VersionProvider` par des méthodes neuves, avec un défaut qui rend
 `capability_missing` ; `GitProgram` reste le seul code qui lance le programme `git` et lit sa
@@ -60,7 +60,7 @@ pub trait VersionProvider {
 ```
 
 **Où le trait peut servir.** P1 le dit « outil seulement, jamais dans un hôte ». L'éditeur est un hôte
-de marque `development`. Le premier lot écrit donc dans `core.md` la précision suivante : le trait sert
+de marque `development`. Le premier lot écrit donc dans `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` la précision suivante : le trait sert
 l'outil `t3dd` **et** l'hôte `editor` (module `team`, marque `development`) ; il n'entre jamais dans
 un hôte de jeu. C'est une demande à `core.md` (§13.5), pas un second code.
 
@@ -85,7 +85,7 @@ identifiants et moniteur de fichiers marchent tels quels ; aucune licence n'entr
   (`git version`) et la garde ; ce design n'a pas de second lecteur. Une version sous
   `team.git.min_version` rend `team.git_too_old {found, needed}` ; le défaut est la première version
   qui a `merge-tree --write-tree` (étude `004` §6).
-- Chaque appel venu de `team` tourne dans une tâche de fond de la famille `team_io` (`frame.md` §3.16),
+- Chaque appel venu de `team` tourne dans une tâche de fond de la famille `team_io` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16),
   jamais sur le fil d'une image (D3). Une durée au-delà de `team.git.timeout_ms` coupe le processus et
   rend `team.provider_timeout`.
 - Environnement posé à chaque appel : `GIT_TERMINAL_PROMPT=0` (aucune question bloquante),
@@ -132,10 +132,10 @@ branche distante, connu par le dernier `fetch`). Les états se combinent (chang�
 
 **L'état d'un objet.** Pour une scène ou un document du moteur changé, `team` lit la version de base
 (`base_text`, par `git show HEAD:<chemin>` sur l'entrée standard) et lance `scene.diff` **sur l'arbre de
-source** (sans hôte, `scene.md` §3.19) contre le fichier sur le disque et contre l'état en mémoire de
+source** (sans hôte, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.19) contre le fichier sur le disque et contre l'état en mémoire de
 l'éditeur. Le résultat donne, par identité d'objet : `added`, `removed`, `moved`, `renamed`,
 `changed {fields}`. Le calcul est incrémental : seul un document dont l'empreinte a changé est relu
-(empreinte de contenu, `scene.md` §3.18). Un document plus gros que `team.diff.max_document_bytes`
+(empreinte de contenu, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.18). Un document plus gros que `team.diff.max_document_bytes`
 passe en état « changé » sans détail par objet, et le panneau le dit.
 
 **Le panneau « Changements ».** Une ligne par fichier, dépliable en objets puis en champs (« `Crate 12`
@@ -201,7 +201,7 @@ lourds verrouillés. Coût : borné par les seuls fichiers changés des deux cô
 **« Recevoir »** (`team.remote.import`).
 
 1. Des gestes non enregistrés : la commande propose « enregistrer » ou « mettre en réserve » (§3.6), en
-   un geste confirmé. Rien ne se perd, rien n'est écrasé (`scene.md` §3.13).
+   un geste confirmé. Rien ne se perd, rien n'est écrasé (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.13).
 2. `git merge` (défaut, `team.receive.mode = merge`) ou `git rebase` ; le pilote de P1 fusionne les
    documents. Une session en direct ouverte refuse la réception (`team.session_open`, §3.21).
 3. Chaque document ouvert qui a changé sur le disque est rechargé (`scene.reload`), sans relancer
@@ -357,7 +357,7 @@ reste valide sans images.
 commandes (`project.validate`, `team.review.export`) : un projet accepté par l'éditeur est accepté par la
 CI (`EQP-F12`). La documentation d'usage donne un exemple de tâche de CI, en anglais (`docs/help/en/`).
 
-**Les zones et les relecteurs.** La découpe par zone (`include`, `scene.md` §3.9, §3.10) suit les
+**Les zones et les relecteurs.** La découpe par zone (`include`, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.9, §3.10) suit les
 dossiers ; les règles de relecture par dossier (`CODEOWNERS`) restent des fichiers de la forge, décrits
 dans la documentation d'usage. `team` ne les génère pas.
 

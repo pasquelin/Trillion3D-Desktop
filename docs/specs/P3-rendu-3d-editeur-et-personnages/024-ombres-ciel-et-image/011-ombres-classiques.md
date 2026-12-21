@@ -105,7 +105,7 @@ lumière, une seule lecture de l'enregistrement).
 
 | Plafond | Réglage | Mesure |
 |---------|---------|--------|
-| temps de carte des passes d'ombre par image | `shadows.budget.gpu_ms` | horodatage des passes d'ombre (capacité `timing` de `gpu.md`), moyenne glissante sur `shadows.budget.window_images` ; sans horodatage, budget en nombre de cases redessinées seulement, dit |
+| temps de carte des passes d'ombre par image | `shadows.budget.gpu_ms` | horodatage des passes d'ombre (capacité `timing` de `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`), moyenne glissante sur `shadows.budget.window_images` ; sans horodatage, budget en nombre de cases redessinées seulement, dit |
 | réserve de mémoire | `shadows.budget.memory_mib` | somme exacte des octets des tranches, des cases, des couches mobiles et des cases de transmittance |
 
 **Le rang.** Au point de service, et seulement si la caméra a bougé de plus de

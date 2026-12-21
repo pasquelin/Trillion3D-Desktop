@@ -31,7 +31,7 @@ navigateur. C'était faux pour le chemin principal. Le mainteneur a tranché (DE
 | Qui fait le rendu, l'audio, les entrées, le stockage, le réseau | **Trillion3D** | **nous** |
 | Ce que le projet devient | converti vers Trillion3D à l'export (DEC-060) | un jeu WebAssembly du moteur natif |
 | Qui bride | Trillion3D, selon ce qu'il sait faire (DEC-057) | les capacités du navigateur (DEC-142) |
-| Design (P8) | `export-web.md`, crate `t3dd_export_web` | `export-web-webgpu.md`, crate `t3dd_export_webgpu`, après le premier |
+| Design (P8) | `docs/specs/P8-editeur-complet-export-web-et-ia/374-export-web/003-export-web-sommaire-et-validation.md`, crate `t3dd_export_web` | `export-web-webgpu.md`, crate `t3dd_export_webgpu`, après le premier |
 
 **Ce qui revient à Trillion3D dans le chemin 1.** Le rendu WebGPU, l'audio, les entrées, le
 stockage et le réseau du jeu exporté sont ceux de Trillion3D. Ce qui lui manque pour porter un
@@ -117,10 +117,10 @@ textes (DEC-149 a déjà fixé cette pratique pour la lumière).
 | Streaming progressif 3D dans un navigateur | Publications **académiques** (Lavoué, Limper, Lemoine et Wijnants) et une offre de l'université de Hasselt. **source** | **non tranché** : un art antérieur académique aide, il ne tient pas lieu d'avis ; brevet de Hasselt non vérifié. |
 | Traduction de shaders (SPIR-V, WGSL, Slang) | **Aucun brevet** trouvé, seulement la documentation de Tint et Naga. **source** | **non tranché** : l'absence de résultat ne prouve rien. |
 | Format de texture Basis Universal / KTX 2.0 | Code Apache-2.0 ; « Basis Universal » est une marque de Binomial LLC ; contribué à Khronos **sans redevance** pour KTX 2.0 d'après la presse spécialisée. **source** (README, gfxspeak) | **non tranché** pour les brevets de tiers ; contribution **non vérifiée** dans l'acte de Khronos. |
-| ASTC, BC7, ETC2, WebTransport / QUIC, zstd, Brotli | Non recherchés ici. | **non vérifié** (`etude-assets-streaming.md`). |
+| ASTC, BC7, ETC2, WebTransport / QUIC, zstd, Brotli | Non recherchés ici. | **non vérifié** (`docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/002-etudes-etude-assets-streaming.md`). |
 
 **Inférence.** Le risque le plus concret pour l'export est un brevet sur le chargement **piloté
-par l'état de jeu** (la demande ci-dessus). Notre streaming (T-IO, `etude-assets-streaming.md`)
+par l'état de jeu** (la demande ci-dessus). Notre streaming (T-IO, `docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/002-etudes-etude-assets-streaming.md`)
 est piloté par la caméra et la zone, ce qui est un autre critère ; mais seule une lecture des
 revendications peut le dire. **Recommandation 10** ci-dessous la confie au conseil en brevets
 avant le design de P4 et de P8.
@@ -239,13 +239,13 @@ WebAssembly : banc à écrire.
 
 | Capacité native | WebGPU aujourd'hui | Repli de l'export (chemin 2 ; chemin 1 : ce que Trillion3D sait faire) |
 |-----------------|--------------------|-------------------|
-| Lancer de rayons (matériel) | **Pas livré.** Deux propositions actives au groupe en 2026 : requêtes de rayon en WGSL (#11056) et structures d'accélération (#11054). **source** : page d'activité 2026 du groupe | Aucun rayon à l'export (déjà : « palier d'export : atlas et cascades, pas de rayons », `etude-ombres.md`). Chemin **bloqué et visible** (DEC-142) tant que la norme n'a pas livré. |
+| Lancer de rayons (matériel) | **Pas livré.** Deux propositions actives au groupe en 2026 : requêtes de rayon en WGSL (#11056) et structures d'accélération (#11054). **source** : page d'activité 2026 du groupe | Aucun rayon à l'export (déjà : « palier d'export : atlas et cascades, pas de rayons », `docs/specs/P10-rendu-avance/025-ombres-detaillees/002-etudes-etude-ombres.md`). Chemin **bloqué et visible** (DEC-142) tant que la norme n'a pas livré. |
 | Mesh shaders | Question mise « après la V1 » en 2022 ; **aucune proposition active trouvée** en 2026. **source** : discussion #3015 (2022) ; **non vérifié** pour 2026 | Rendu par calcul + dessin indirect (déjà la voie principale, T-GPU-11, T-RND-13). |
 | Dessin indirect piloté par le GPU | Dessin indirect disponible ; `indirect-first-instance` est une extension. **source** : liste des extensions | Niveau 1 de T-GPU-11 : conservé. |
 | Graphes de travail, commandes générées par le GPU (niveaux 2 et 3 de T-GPU-12) | Non vu dans la norme. **non vérifié** | Niveau 1 seulement. |
 | Liaison sans limite (bindless) | En cours de normalisation. **source** : page d'activité du groupe | Atlas, tableaux de textures, groupes bornés. |
 | Plusieurs files GPU (calcul asynchrone, copie) | Une file par appareil dans la norme ; **non vérifié** dans le texte lu | Pas de calcul asynchrone ; la couche d'ordonnancement des passes (T-GPU-3) doit accepter « une seule file ». |
-| Géométrie virtualisée et textures éparses (« sparse ») | Pas d'extension éparse dans la liste ci-dessus. **source** : liste des extensions | Table de pages logicielle (déjà prévue pour le web, `etude-assets-streaming.md`). |
+| Géométrie virtualisée et textures éparses (« sparse ») | Pas d'extension éparse dans la liste ci-dessus. **source** : liste des extensions | Table de pages logicielle (déjà prévue pour le web, `docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/002-etudes-etude-assets-streaming.md`). |
 | Demi-flottants, sous-groupes, atomiques 64 bits | `shader-f16` et `subgroups` : oui, sur demande ; `atomic-vec2u-min-max` : extension nouvelle. **source** : liste des extensions | Variante de shader sans ces extensions. |
 
 **Inférence (chemin 2).** Le principe est que l'export ne porte jamais « un shader unique » mais **une famille
@@ -358,13 +358,13 @@ blogs V8 « Code caching for WebAssembly developers » et « Dynamic tiering ».
 serve ; (2) la taille du `.wasm` se mesure à chaque lot (budget d'export), avec `wasm-opt` ;
 (3) découper le moteur en un petit module de démarrage et des modules chargés à la demande
 (physique, mods) est le seul moyen d'afficher une image tôt. Le compilateur de Trillion3D dans
-le navigateur fait 17,6 Mo et demande jusqu'à 3584 Mo de tampon (**source** : `trillion3d-export-web.md`,
+le navigateur fait 17,6 Mo et demande jusqu'à 3584 Mo de tampon (**source** : `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/015-etudes-trillion3d-export-web.md`,
 lecture du 2026-11-16), ce qui montre l'ordre de grandeur que le mainteneur a déjà rencontré.
 
 **WASI** (interface système hors navigateur) : la version 0.3 est « stable » depuis le 2026-06-11, avec l'asynchrone natif
 du modèle de composants (**source** : wasi.dev) ; le Rust vise `wasm32-wasip3` en niveau 2 (**source** : objectifs de
 projet Rust 2026). **Utilité** : mods sur Wasmtime en natif avec la même interface WIT (DEC-203, DEC-209) ; test de CI
-`wasm32-wasip1` sous Wasmtime (`ecs.md`, `workspace.md`). **WASI n'est pas la cible du navigateur** : le jeu vise
+`wasm32-wasip1` sous Wasmtime (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`). **WASI n'est pas la cible du navigateur** : le jeu vise
 `wasm32-unknown-unknown`, et un test réussi sous `wasip1` ne prouve pas que cette cible compile.
 **Sur `wasm32-unknown-unknown`**, `Instant::now()`, `SystemTime::now()`, `std::fs` et `std::thread`
 se compilent mais paniquent ou échouent à l'exécution (**source** : bibliothèque standard de
@@ -392,7 +392,7 @@ l'`AudioWorkletNode`, ou charger la glue dans le worklet (compilation synchrone)
 partagée avec un **tampon circulaire** sans attente (un producteur, un consommateur) évite les
 messages asynchrones ; compiler un gros module pendant le rendu provoque des glitchs. **source** :
 guide Chrome « Audio worklet design pattern » ; bibliothèque `ringbuf.js` (usage, licence non lue).
-`etude-audio.md` a déjà retenu le bloc de 128 (T-AUD-3). **Inférence** : le moteur audio de
+`docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/002-etudes-etude-audio.md` a déjà retenu le bloc de 128 (T-AUD-3). **Inférence** : le moteur audio de
 l'export ne tourne **jamais** sur le fil principal ; son état arrive par un tampon circulaire dans
 une mémoire partagée (si isolée) ou par messages (si non isolée).
 
@@ -416,7 +416,7 @@ vit sans export explicite) ; les sauvegardes demandent la persistance et un expo
 
 ### 3.8 Streaming d'assets par HTTP et cache
 
-Le principe de `etude-assets-streaming.md` (pages adressées par contenu, requêtes groupées, priorité
+Le principe de `docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/002-etudes-etude-assets-streaming.md` (pages adressées par contenu, requêtes groupées, priorité
 selon la caméra) vaut en HTTP, avec des différences :
 
 - **Compression de transport.** `Content-Encoding: zstd` est pris en charge par Chrome 123 (mars
@@ -446,7 +446,7 @@ recherche ajoute :
   de la plateforme, **non relue**). **Inférence** : un navigateur est toujours **client** ; il peut
   rejoindre l'hôte natif d'un réseau local par WebTransport avec un certificat dont l'empreinte est
   déclarée (limite de durée à vérifier) ou par WebSocket ; l'hôte dans un navigateur demande WebRTC
-  et un serveur de signalisation, donc **sort de DEC-168**. À écrire dans `reseau.md` (P9).
+  et un serveur de signalisation, donc **sort de DEC-168**. À écrire dans `docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/010-reseau-sommaire-et-validation.md` (P9).
 - **Taille de datagramme et serveur Rust.** `wtransport` est cité par l'étude multijoueur ; je n'ai
   pas pu lire sa limite de datagramme : **non vérifié**.
 
@@ -465,7 +465,7 @@ recherche ajoute :
   (`etude-affichage-latence.md`). **Inférence** : ce qui permet de tenir l'image est le même qu'en
   natif, resserré : peu d'appels (dessin indirect, passes fusionnées), pas de pause sur le fil
   principal (aucune compilation de pipeline synchrone, aucune lecture GPU), pas d'allocation par
-  image dans le module, et une cadence de simulation découplée (déjà la règle de `frame.md`).
+  image dans le module, et une cadence de simulation découplée (déjà la règle de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`).
 
 **Rien de ce qui précède n'est une mesure de notre moteur.** Les chiffres de notre export
 viendront des bancs `prep-web-*` (section 8) puis de P8.
@@ -490,7 +490,7 @@ remplace pas un export (DEC-214 : pas dans P8, question rouverte avec P9).
 
 ### 3.12 Chemin 1 : correspondance entre le moteur natif et Trillion3D
 
-Lu dans `trillion3d-export-web.md` (lecture du 2026-11-16 ; Trillion3D bouge vite, T3D-11). Les
+Lu dans `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/015-etudes-trillion3d-export-web.md` (lecture du 2026-11-16 ; Trillion3D bouge vite, T3D-11). Les
 noms de Trillion3D n'engagent pas le moteur ; ce qui vient de l'app de référence chez lui n'entre jamais
 (DEC-071, T3D-10).
 

@@ -78,7 +78,7 @@ table lue et validée (§3.9), en tableaux plats.
 | commandes de lecture | file des commandes | à la demande | lecture de l'état |
 
 **Rien sur le chemin de l'image.** Aucun nœud du graphe d'image n'appartient à ce module. Les mesures
-qu'il lit sont publiées par `032` et `frame.md` ; il les lit après coup, une fois par période.
+qu'il lit sont publiées par `032` et `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` ; il les lit après coup, une fois par période.
 
 **Ordre dans le pipeline.** Une écriture prend effet à la frontière d'image (`163`) ; la simulation N+1,
 la préparation N et la carte N−1 continuent (D3). Une bascule en attente ne retarde aucune image.
@@ -138,7 +138,7 @@ Règle : `docs/regles/09-tout-pilotable.md`. **Choisir un niveau est écrire un 
 
 | Commande ou requête | Arguments | Résultat | Effet | Destructrice ? | Événements émis |
 |---|---|---|---|:---:|---|
-| `render.levels.policy.measure` | `scene`, `levels?`, `duration_s?`, `out` (chemin) | ligne candidate : faits de la machine, part des images hors budget et minimum de cadence par niveau et par groupe, mémoire, commit | `persist` (travail de fond) | **oui** sur un fichier qui existe : la version remplacée est gardée par la règle de `persist` de `commandes.md` | `job.*` |
+| `render.levels.policy.measure` | `scene`, `levels?`, `duration_s?`, `out` (chemin) | ligne candidate : faits de la machine, part des images hors budget et minimum de cadence par niveau et par groupe, mémoire, commit | `persist` (travail de fond) | **oui** sur un fichier qui existe : la version remplacée est gardée par la règle de `persist` de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` | `job.*` |
 
 Déclarée `only_in = development` (DEC-144) : absente d'un jeu livré (« essais jamais dans le livré »).
 

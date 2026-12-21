@@ -3,9 +3,9 @@
 | | |
 |---|---|
 | **But** | Géométrie virtualisée, ombres virtuelles, illumination globale à rayons et réflexions en temps réel (le niveau supérieur, au-dessus de la lumière indirecte de P3c), texturing virtuel. |
-| **Specs d'entrée** | `geometrie-virtualisee.md`, `ombres-virtuelles.md`, `illumination-globale.md`, `texturing-virtuel.md` |
-| **Références Trillion3D** | `trillion3d-geometrie-et-lod.md`, `trillion3d-lumiere-et-reflets.md`, `trillion3d-niveaux-de-rendu.md` |
-| **Designs à produire** | `geometrie-virtualisee.md`, `ombres-virtuelles.md`, `illumination-globale.md`, `texturing-virtuel.md` |
+| **Specs d'entrée** | `docs/specs/P10-rendu-avance/021-geometrie-a-detail-infini/010-geometrie-a-detail-infini-sommaire-et-validation.md`, `docs/specs/P10-rendu-avance/025-ombres-detaillees/006-ombres-detaillees-sommaire-et-validation.md`, `docs/specs/P10-rendu-avance/022-eclairage-global/004-eclairage-global-sommaire-et-validation.md`, `docs/specs/P10-rendu-avance/031-textures-virtuelles/003-textures-virtuelles-sommaire-et-validation.md` |
+| **Références Trillion3D** | `docs/specs/P10-rendu-avance/021-geometrie-a-detail-infini/002-etudes-trillion3d-geometrie-et-lod.md`, `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/009-etudes-trillion3d-lumiere-et-reflets.md`, `trillion3d-niveaux-de-rendu.md` |
+| **Designs à produire** | `docs/specs/P10-rendu-avance/021-geometrie-a-detail-infini/010-geometrie-a-detail-infini-sommaire-et-validation.md`, `docs/specs/P10-rendu-avance/025-ombres-detaillees/006-ombres-detaillees-sommaire-et-validation.md`, `docs/specs/P10-rendu-avance/022-eclairage-global/004-eclairage-global-sommaire-et-validation.md`, `docs/specs/P10-rendu-avance/031-textures-virtuelles/003-textures-virtuelles-sommaire-et-validation.md` |
 | **Porte** | **STOP-design** après chaque design. |
 | **Dépend de** | P9 validé ; s'appuie sur P3 (meshlets, visibility buffer), P3c (ombres, ciel, image finale) et P4 (streaming) |
 
@@ -18,56 +18,56 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 
 | Étude | Ce qu'elle impose à ce chantier |
 |-------|--------------------------------|
-| `etude-ombres.md` | pages d'ombre en trois chemins dont le chemin 32 bits, débruiteur à nous, rayons des lumières héros, foule par arbre ; conseil en brevets avant le design (T-RND-32 à T-RND-37, DEC-161) |
+| `docs/specs/P10-rendu-avance/025-ombres-detaillees/002-etudes-etude-ombres.md` | pages d'ombre en trois chemins dont le chemin 32 bits, débruiteur à nous, rayons des lumières héros, foule par arbre ; conseil en brevets avant le design (T-RND-32 à T-RND-37, DEC-161) |
 | `etude-gpu-shaders.md` | second GPU, structures d'accélération, graphes de travail (T-GPU-12, T-GPU-15, T-GPU-17) |
-| `etude-matieres-eclairage.md` | brins dans l'arbre de rayons, verre tracé, peau par marche aléatoire |
-| `etude-assets-streaming.md` | pages de géométrie de 64 Kio, neuronal « à l'échantillon » si le banc le permet (T-RND-14, T-IO-9) |
-| `etude-brevets-rendu.md` | lecture des brevets avant le code : ombres, réservoirs, texture éparse (T-NON-1, T-NON-7) |
-| `etude-physique.md` | bancs de comparaison et mesure à 120 Hz sur plusieurs plateformes (T-PHY-2) |
-| `etude-usages-hors-jeu.md` | rendu de qualité maximale par rayons pour le film et l'industrie, débruitage de film, unités physiques (T-FILM-5, T-FILM-6, T-CAO-9 ; DEC-182) |
-| `etude-effets-visuels.md` | lancer de rayons sur les effets, éclairage global des volumes, fumée haute résolution pour le cinéma, fluides MLS-MPM en module éteint, piste neuronale hors chemin principal (T-EFX-14, T-EFX-15, T-EFX-30 ; DEC-202) |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/005-etudes-etude-matieres-eclairage.md` | brins dans l'arbre de rayons, verre tracé, peau par marche aléatoire |
+| `docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/002-etudes-etude-assets-streaming.md` | pages de géométrie de 64 Kio, neuronal « à l'échantillon » si le banc le permet (T-RND-14, T-IO-9) |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/002-etudes-etude-brevets-rendu.md` | lecture des brevets avant le code : ombres, réservoirs, texture éparse (T-NON-1, T-NON-7) |
+| `docs/specs/P5-physique/027-physique/002-etudes-etude-physique.md` | bancs de comparaison et mesure à 120 Hz sur plusieurs plateformes (T-PHY-2) |
+| `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/012-etudes-etude-usages-hors-jeu.md` | rendu de qualité maximale par rayons pour le film et l'industrie, débruitage de film, unités physiques (T-FILM-5, T-FILM-6, T-CAO-9 ; DEC-182) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/026-particules/002-etudes-etude-effets-visuels.md` | lancer de rayons sur les effets, éclairage global des volumes, fumée haute résolution pour le cinéma, fluides MLS-MPM en module éteint, piste neuronale hors chemin principal (T-EFX-14, T-EFX-15, T-EFX-30 ; DEC-202) |
 
 ## Designs et crates
 
 | Design | Contenu | Crate | Technique |
 |--------|---------|-------|:---:|
-| `geometrie-virtualisee.md` | Hiérarchie de clusters, LOD continu, culling hiérarchique, rastérisation logicielle des petits triangles en compute, streaming des pages ; les cas difficiles (feuillage, objets animés, relief ajouté) | `t3dd_virtual_geometry` | T-RND-6 |
-| `ombres-virtuelles.md` | Pages d'ombre virtuelles, marquage, cache des pages inchangées, filtrage | `t3dd_virtual_shadows` | T-RND-7 |
-| `illumination-globale.md` | Niveau supérieur de la lumière indirecte, posé sur celui de P3c (`lumiere-indirecte.md`, `t3dd_indirect`) : rayons matériels avec rééchantillonnage et débruitage, repli logiciel ; dit ce qu'il ajoute et ce qu'il remplace | `t3dd_gi` | T-RND-9 |
-| `texturing-virtuel.md` | Texturing virtuel ou ressources éparses, rétroaction sans attente, streaming de tuiles | `t3dd_virtual_texture` | T-RND-8 |
+| `docs/specs/P10-rendu-avance/021-geometrie-a-detail-infini/010-geometrie-a-detail-infini-sommaire-et-validation.md` | Hiérarchie de clusters, LOD continu, culling hiérarchique, rastérisation logicielle des petits triangles en compute, streaming des pages ; les cas difficiles (feuillage, objets animés, relief ajouté) | `t3dd_virtual_geometry` | T-RND-6 |
+| `docs/specs/P10-rendu-avance/025-ombres-detaillees/006-ombres-detaillees-sommaire-et-validation.md` | Pages d'ombre virtuelles, marquage, cache des pages inchangées, filtrage | `t3dd_virtual_shadows` | T-RND-7 |
+| `docs/specs/P10-rendu-avance/022-eclairage-global/004-eclairage-global-sommaire-et-validation.md` | Niveau supérieur de la lumière indirecte, posé sur celui de P3c (`docs/specs/P3-rendu-3d-editeur-et-personnages/370-lumiere-indirecte/003-lumiere-indirecte-sommaire-et-validation.md`, `t3dd_indirect`) : rayons matériels avec rééchantillonnage et débruitage, repli logiciel ; dit ce qu'il ajoute et ce qu'il remplace | `t3dd_gi` | T-RND-9 |
+| `docs/specs/P10-rendu-avance/031-textures-virtuelles/003-textures-virtuelles-sommaire-et-validation.md` | Texturing virtuel ou ressources éparses, rétroaction sans attente, streaming de tuiles | `t3dd_virtual_texture` | T-RND-8 |
 
 Ordre conseillé pour les designs : géométrie virtualisée d'abord, parce que les ombres
 virtuelles et le ray tracing s'appuient sur elle.
 
-Les ombres classiques et la lumière indirecte sans rayons existent depuis P3c (`ombres.md`). `ombres-virtuelles.md` dit ce
+Les ombres classiques et la lumière indirecte sans rayons existent depuis P3c (`docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/008-ombres-ciel-et-image-sommaire-et-validation.md`). `docs/specs/P10-rendu-avance/025-ombres-detaillees/006-ombres-detaillees-sommaire-et-validation.md` dit ce
 qu'il en garde, ce qu'il remplace, et sur quel matériel chaque chemin sert : là où la
 géométrie virtualisée n'est pas disponible, les ombres de P3c restent le chemin.
 
 ## La lumière indirecte existe depuis P3c (DEC-138)
 
 Le premier niveau de lumière indirecte, d'occlusion ambiante et de reflets, sans rayons
-matériels, est conçu et livré en P3c (`lumiere-indirecte.md`) : c'est le chemin principal de
+matériels, est conçu et livré en P3c (`docs/specs/P3-rendu-3d-editeur-et-personnages/370-lumiere-indirecte/003-lumiere-indirecte-sommaire-et-validation.md`) : c'est le chemin principal de
 la machine de référence, dont le GPU n'a pas d'unité dédiée aux rayons. P10 n'ouvre donc
-pas la lumière indirecte, il y **ajoute** un niveau. `illumination-globale.md` dit, point
+pas la lumière indirecte, il y **ajoute** un niveau. `docs/specs/P10-rendu-avance/022-eclairage-global/004-eclairage-global-sommaire-et-validation.md` dit, point
 par point :
 
 - ce qu'il **ajoute** : rayons matériels là où le GPU en a, rééchantillonnage, débruitage,
   reflets exacts, lumières nombreuses ;
-- ce qu'il **remplace** : les parties de `lumiere-indirecte.md` que le niveau à rayons rend
+- ce qu'il **remplace** : les parties de `docs/specs/P3-rendu-3d-editeur-et-personnages/370-lumiere-indirecte/003-lumiere-indirecte-sommaire-et-validation.md` que le niveau à rayons rend
   inutiles sur le matériel qui les porte, et celles qui restent le repli ailleurs ;
 - ce qu'il **garde** tel quel : les sondes et les passes à l'écran de P3c, qui servent de repli
   et de chemin des appareils sans rayons ;
 - comment la bascule se fait sans saut visible, par niveau de rendu et sans rien recalculer
   quand rien ne change.
 
-Si cela demande de modifier `lumiere-indirecte.md`, c'est par amendement validé. La mesure
+Si cela demande de modifier `docs/specs/P3-rendu-3d-editeur-et-personnages/370-lumiere-indirecte/003-lumiere-indirecte-sommaire-et-validation.md`, c'est par amendement validé. La mesure
 C-11 de P10 se compare à celle de P3c : le niveau ajouté doit mesurer un gain, sinon il ne
 s'ouvre pas.
 
 ## Les cas difficiles de la géométrie virtualisée (DEC-138)
 
 La géométrie virtualisée de l'app de référence peine sur certains objets ; le moteur doit faire mieux, et
-`geometrie-virtualisee.md` traite chacun, avec son banc :
+`docs/specs/P10-rendu-avance/021-geometrie-a-detail-infini/010-geometrie-a-detail-infini-sommaire-et-validation.md` traite chacun, avec son banc :
 
 | Cas | Ce que le design doit dire |
 |-----|---------------------------|
@@ -86,11 +86,11 @@ instruisent (`docs/regles/11-trillion3d.md`) : ils en tirent les leçons et les 
 test, pas l'architecture. Le rendu avancé natif doit faire mieux que l'app de référence dans tous les
 cas, avec ce que le navigateur n'a pas : mesh shaders, plusieurs files GPU, rayons
 matériels quand ils existent. Chaque design déclare ses réglages pour chaque niveau de
-rendu (`niveaux-de-rendu.md`, P3), et dit ce qui est réduit à l'export web.
+rendu (`docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md`, P3), et dit ce qui est réduit à l'export web.
 
 ### Ce que les études de Trillion3D relèvent
 
-**Géométrie** (`trillion3d-geometrie-et-lod.md`, 38 exigences)
+**Géométrie** (`docs/specs/P10-rendu-avance/021-geometrie-a-detail-infini/002-etudes-trillion3d-geometrie-et-lod.md`, 38 exigences)
 
 - Une hiérarchie de clusters de 128 triangles, regroupés par 8 à 32, simplifiés avec
   leurs attributs, avec une erreur qui ne décroît jamais en remontant.
@@ -112,7 +112,7 @@ jointures ; quatre versions successives du modèle d'erreur de LOD ; murs fins,
 feuillage et vitres qui disparaissent avec la distance, encore sans mesure de
 couverture.
 
-**Lumière** (`trillion3d-lumiere-et-reflets.md`, 38 exigences, 38 difficultés)
+**Lumière** (`docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/009-etudes-trillion3d-lumiere-et-reflets.md`, 38 exigences, 38 difficultés)
 
 - Une lumière indirecte dynamique sans rayons matériels, des ombres virtuelles par
   pages, une chaîne de replis pour les reflets, et une image immobile qui ne coûte rien.

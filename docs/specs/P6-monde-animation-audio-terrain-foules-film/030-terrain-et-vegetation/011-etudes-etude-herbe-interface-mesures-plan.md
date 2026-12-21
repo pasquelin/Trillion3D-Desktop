@@ -7,7 +7,7 @@ Index : [etude-herbe.md](007-etudes-etude-herbe.md)
 
 | Outil | Ce qu'il offre | Source | Limite relevée |
 |---|---|---|---|
-| L'app de référence, herbe de paysage | une variété d'herbe liée à une couche peinte ; densité, distances de coupe, échelle, boîtes d'exclusion | spec `terrain-et-vegetation.md` | placement par le processeur, retard, pas de vue de coût dédiée (inférence) |
+| L'app de référence, herbe de paysage | une variété d'herbe liée à une couche peinte ; densité, distances de coupe, échelle, boîtes d'exclusion | spec `docs/specs/P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation/020-terrain-et-vegetation-sommaire-et-validation.md` | placement par le processeur, retard, pas de vue de coût dédiée (inférence) |
 | L'app de référence, mode Foliage | peinture à la main, règles de pente, d'altitude, de couche, de collision, remplissage | spec | un composant par type et par cellule (TVG, spec) |
 | Le PCG de l'app de référence | graphe de nœuds ; exécution GPU en bêta ; édition manuelle non destructive en 5.8 | doc PCG GPU ; annonce 5.8 | instances GPU sans collision, rayons, HLOD |
 | Unity, détails du terrain | pinceau de détail, maillage instancié ou texture d'herbe (billboard), densité, bruit, variation de couleur, trous | doc Unity 6.3 | lots de 1 023 ; instancié : ni sondes ni cartes de lumière ; pas de budget affiché |
@@ -18,7 +18,7 @@ Constat (**inférence**) : aucun de ces outils ne montre **le coût de l'herbe e
 
 ### 6.2 Ce que l'interface doit offrir (une « interface enrichie »)
 
-Tout est un **composant** (DEC-265) : champs, curseurs, listes, onglets sont ceux de l'interface commune, jamais dessinés à la main. Tout réglage vient du schéma (REG-9) ; toute action est une commande (règle 3). Ce qui suit est la demande à l'éditeur (`editeur.md`, P3/P6) :
+Tout est un **composant** (DEC-265) : champs, curseurs, listes, onglets sont ceux de l'interface commune, jamais dessinés à la main. Tout réglage vient du schéma (REG-9) ; toute action est une commande (règle 3). Ce qui suit est la demande à l'éditeur (`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md`, P3/P6) :
 
 1. **Espèces mêlées** : une liste d'espèces (herbe haute, herbe courte, fleurs, trèfle, mousse, buissons bas) avec, par espèce : hauteur, largeur, courbure, raideur, couleurs racine/pointe, variation, force de touffe, **poids par couche de terrain** (une espèce peut vivre sur plusieurs couches avec des poids), pente et altitude permises, résistance au vent, sensibilité aux pas, **réponse à la coupe**. Plusieurs espèces sur un même sol ; l'ordre de préséance est un réglage visible. Une « palette » d'espèces préconfigurées par biome.
 2. **Peinture de densité** : pinceau (taille, dureté, force) avec **aperçu GPU immédiat** ; effacer, lisser, remplir par règle ; peinture **non destructive** par couches (comme les couches de terrain, `etude-editeur.md`, T-EDI-23) ; boîtes et volumes d'exclusion ; annulation par différences de tuiles (T-EDI-4). Une retouche ne recalcule que la tuile touchée (D10).
@@ -66,20 +66,20 @@ Tout est un **composant** (DEC-265) : champs, curseurs, listes, onglets sont ceu
 
 ## 8. Ce que les designs déjà écrits ou à écrire doivent prévoir dès maintenant
 
-- `docs/design/vegetation.md` (à écrire, P6) : toute la partie 3 ; section « herbe » ; le module `sward` (DEC-101) ; les replis (3.2) ; le plafond de brins et le régulateur ; les profils et le catalogue de réglages (partie 5) ; les 16 défauts D1 à D16 (D7 : aucun appel par brin ; D4 : listes dimensionnées par `max_blades_per_frame` ; D13 : aucune relecture ; D16 : étages sautés).
+- `docs/specs/P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation/026-vegetation-arbres-placement-et-lointain.md` (à écrire, P6) : toute la partie 3 ; section « herbe » ; le module `sward` (DEC-101) ; les replis (3.2) ; le plafond de brins et le régulateur ; les profils et le catalogue de réglages (partie 5) ; les 16 défauts D1 à D16 (D7 : aucun appel par brin ; D4 : listes dimensionnées par `max_blades_per_frame` ; D13 : aucune relecture ; D16 : étages sautés).
 - `docs/design/terrain.md` (P6) : hauteurs et normales **lisibles par le GPU en 16 bits ou plus** ; poids de couche **par espèce** lisibles par le GPU ; mipmap du poids maximal par bloc (tri par tuile) ; couleur et normale du sol lisibles pour la racine (équivalent d'une texture virtuelle) ; **retouche sans relecture bloquante**.
 - Design du **vent de monde** (EX-14) et de la **liste de pousseurs** lisible par le GPU (personnage, corps physiques, véhicules).
 - `ombres-virtuelles` (P3) : les deux couches d'ombre d'herbe, l'invalidation par page, la décision « vent dans l'ombre » quantifiée, l'ombre de transmission (T-RND-38, T-RND-39).
 - `renderer-shading-et-eclairage` (P3, P3) : le drapeau « feuille mince », la couleur de transmission en racine carrée, la lumière indirecte prise au sol, les vecteurs de mouvement par brin ; Apple **vérifié** (tableau du 2026-10-23) : pas de dessin de maillage indirect en Apple8 ; atomiques 64 bits min/max en Apple8 sous macOS seulement, jeu complet dès Apple9 : le design doit déclarer les familles exigées pour le chemin A et le rastériseur logiciel.
 - `upscaling-temporel` : le masque de géométrie fine et ses entrées par API.
-- `editeur.md` : la partie 6.2.
-- `niveaux-de-rendu.md` (P3) : le groupe `foliage` reçoit les profils (partie 5) ; ce que l'export web réduit.
+- `docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md` : la partie 6.2.
+- `docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md` (P3) : le groupe `foliage` reçoit les profils (partie 5) ; ce que l'export web réduit.
 
 ## 9. Où le reste se range dans le plan
 
 | Chantier | Ce qu'il porte |
 |---|---|
-| **P6** | le design `vegetation.md`, le code de `sward`, le banc `bench/herbe` et la mire, l'éditeur de la végétation |
+| **P6** | le design `docs/specs/P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation/026-vegetation-arbres-placement-et-lointain.md`, le code de `sward`, le banc `bench/herbe` et la mire, l'éditeur de la végétation |
 | P3 / P3 | le tampon de surfaces avec drapeau « feuille mince », les ombres d'herbe, l'indirect pris au sol |
 | P6 | le vent de monde partagé avec les particules et l'audio ; le champ de déformation lisible par elles |
 | P8 | l'export web : chemin B, profil plafonné |
@@ -103,7 +103,7 @@ Tout est un **composant** (DEC-265) : champs, curseurs, listes, onglets sont ceu
 - **Interaction de Horizon Forbidden West** : fil de forum, non vérifié.
 - **Assassin's Creed Shadows** : vent par simulation de fluide dit par un extrait de recherche, page non rouverte.
 - **Plan web de l'audit** : toutes ses estimations (0,15 à 0,25 ms, 0,8 à 1,1 ms, 1,5 ms et 0,7 ms de cibles) sont des estimations, **aucune mesure**.
-- **Licences** : aucun code de référence n'est repris ; aucune bibliothèque n'est recommandée ; les brevets sur la transmission, l'ombrage ou l'invalidation des ombres n'ont pas été cherchés (à confier au conseil, comme `etude-brevets-rendu.md`).
+- **Licences** : aucun code de référence n'est repris ; aucune bibliothèque n'est recommandée ; les brevets sur la transmission, l'ombrage ou l'invalidation des ombres n'ont pas été cherchés (à confier au conseil, comme `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/002-etudes-etude-brevets-rendu.md`).
 - **Budget de recherche** : première passe ≈ 40 recherches et 35 pages ; seconde passe ≈ 17 recherches et pages. Les publications de 2023 à 2026 sur l'herbe **seule** n'existent presque pas (2.20) ; **non lus** : les textes des papiers HPG 2025 et HPG 2026 (chiffres rapportés par la presse et GPUOpen/Jon Peddie), le papier NVIDIA sur le feuillage tracé (résumé seulement, venue et année non lues), les diapositives REAC 2024 de Remedy, les programmes complets de SIGGRAPH Advances 2024-2025, I3D, EGSR et JCGT 2023-2026 (recherche par moteur seulement).
 
 ## Sources

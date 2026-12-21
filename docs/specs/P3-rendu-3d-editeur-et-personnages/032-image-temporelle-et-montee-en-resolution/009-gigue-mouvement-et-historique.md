@@ -53,7 +53,7 @@ l'avancer (spec CL-15) : réglage de vue `upscale.view.jitter_source`.
 
 **Remise à zéro.** À chaque coupure (§3.15), à l'image où le processeur la pose. Pour une coupure
 `mass_rejection`, décidée par la carte à l'image N, le processeur ne la connaît qu'à la relecture du
-compteur, en général à l'image N + 2 ou N + 3 (images en vol de `frame.md`) : il remet l'indice de gigue
+compteur, en général à l'image N + 2 ou N + 3 (images en vol de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`) : il remet l'indice de gigue
 et le compte d'images avant le gel à zéro **à la première image qu'il prépare après cette relecture**.
 Entre N et cette image, la suite continue : l'accumulateur repart vide à N et se remplit avec un
 préfixe décalé de la suite, qui reste bien réparti (suite progressive). Essai
@@ -249,7 +249,7 @@ d'accumulation continue de plus : sous le seuil de B1) ; banc B5 (ms et énergie
 
 ### 3.20 La pause
 
-La pause du monde (`frame.md`) ne change aucun fait de vue : la vue se fige comme une scène immobile,
+La pause du monde (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`) ne change aucun fait de vue : la vue se fige comme une scène immobile,
 après convergence. **Coût en pause : nul** dès la convergence. L'app de référence fige l'historique mais
 garde toutes ses passes (spec CL-8, TSR-F2). Une caméra libre de débogage pendant la pause fait bouger la
 caméra : la vue tourne, ce qui est voulu.
@@ -268,9 +268,9 @@ caméra : la vue tourne, ce qui est voulu.
 | en pause, historique figé mais toutes les passes tournent (CL-8) | convergence puis gel : aucune passe | coût de carte nul au repos (C-5) | B5 ; `still_view_submits_none_of_its_passes` |
 | un historique de guide, de moiré et de couverture en plus de la couleur (spec §7) | couleur et poids seulement | mémoire (§6) | B17 |
 
-### 3.20 ter Ce que chaque passe déclare aux mires (règle R4 de `mires.md`)
+### 3.20 ter Ce que chaque passe déclare aux mires (règle R4 de `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md`)
 
-`mires.md` (décision 001-3, demande à `upscaling.md`) exige que chaque passe qui garde une histoire
+`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md` (décision 001-3, demande à `upscaling.md`) exige que chaque passe qui garde une histoire
 **déclare** ses images d'histoire, ses images pour suivre un mobile et ses images d'oubli. La mire
 vérifie que la valeur déclarée est tenue. Ce design les déclare par une fonction pure de ses réglages
 (`TemporalProfile`, §4), lue par la commande `upscale.status` :
@@ -283,7 +283,7 @@ vérifie que la valeur déclarée est tenue. Ce design les déclare par une fonc
 | images d'oubli sous rejet franc | 1 : un rejet total remet le poids à zéro dans l'image | 1 |
 | images avant le gel | `upscale.freeze.after_images` | 2 × L(f) = 66 |
 
-Le mutant rouge de chaque mire (règle R7 de `mires.md`) est fourni par le lot qui livre la passe :
+Le mutant rouge de chaque mire (règle R7 de `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md`) est fourni par le lot qui livre la passe :
 - `ghost-resolve` : un mutant qui oublie le rejet par profondeur doit laisser une traînée mesurée ;
 - `motion-reprojection` : un mutant qui laisse la gigue dans le mouvement doit faire échouer
   `motion_carries_no_jitter` et la mire ;

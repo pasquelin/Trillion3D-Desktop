@@ -3,10 +3,10 @@
 | | |
 |---|---|
 | **But** | Une couche GPU fine et bindless, un render graph qui automatise barrières et mémoire transitoire, tous les pipelines compilés au chargement, et une présentation à faible latence. |
-| **Specs d'entrée** | `rhi.md`, `render-graph.md`, `shaders-et-pipelines.md`, `presentation-et-latence.md` |
-| **Designs à produire** | `gpu.md`, `render-graph.md`, `shaders-et-pipelines.md`, `presentation.md` |
+| **Specs d'entrée** | `rhi.md`, `docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/001-render-graph-sommaire-et-validation.md`, `docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md`, `presentation-et-latence.md` |
+| **Designs à produire** | `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`, `docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/001-render-graph-sommaire-et-validation.md`, `docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md`, `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` |
 | **Porte** | **STOP-design** après chaque design. |
-| **Dépend de** | P1 validé pour le code ; **les designs s'écrivent dès le 2026-11-27, pendant la fin de P1 (DEC-240)**, sur la neuvième place, dans l'ordre `gpu.md`, `presentation.md`, `render-graph.md`, `shaders-et-pipelines.md` ; **le code des seules crates-frontière de `gpu.md` part dès ce design validé, sur deux places de plus (DEC-242)** |
+| **Dépend de** | P1 validé pour le code ; **les designs s'écrivent dès le 2026-11-27, pendant la fin de P1 (DEC-240)**, sur la neuvième place, dans l'ordre `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`, `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`, `docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/001-render-graph-sommaire-et-validation.md`, `docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md` ; **le code des seules crates-frontière de `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` part dès ce design validé, sur deux places de plus (DEC-242)** |
 
 ## Études d'entrée obligatoires (DEC-150)
 
@@ -16,28 +16,28 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 |-------|--------------------------------|
 | `etude-gpu-shaders.md` | modèle de liaison unique, graphe compilé et gardé, pilotage par le GPU en trois niveaux, pipelines en morceaux, second GPU dans l'API, débogage en trois étages (T-GPU-9 à T-GPU-17, DEC-155 à DEC-158) |
 | `etude-affichage-latence.md` | pilote de rythme, attente du système, entrée sur fil dédié, plafond de fréquence variable, HDR par profil, interface de mode basse latence, reprojection de rotation, images rendues contre affichées (T-LAT-8 à T-LAT-16) |
-| `etude-brevets-rendu.md` | rotation seule et module de génération d'images éteint, sans décalage de position avant avis (T-LAT-14, T-NON-4, T-NON-8) |
-| `etude-image-temporelle.md` | capacités de multiplication matricielle et point d'accroche de la génération d'images (T-RND-45) |
-| `etude-assets-streaming.md` | capacités d'éparse, de retour d'échantillonnage, de file de copie, interface de lecture de fichiers de la plateforme (T-IO-8, T-IO-9) |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/002-etudes-etude-brevets-rendu.md` | rotation seule et module de génération d'images éteint, sans décalage de position avant avis (T-LAT-14, T-NON-4, T-NON-8) |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution/002-etudes-etude-image-temporelle.md` | capacités de multiplication matricielle et point d'accroche de la génération d'images (T-RND-45) |
+| `docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/002-etudes-etude-assets-streaming.md` | capacités d'éparse, de retour d'échantillonnage, de file de copie, interface de lecture de fichiers de la plateforme (T-IO-8, T-IO-9) |
 | `etude-p1-ordonnanceur-frame.md` | attente précise propre à Windows, mode `follow_sim` (T-CPU-17, T-CPU-21) |
-| `etude-physique.md` | détection des capacités de calcul GPU avec les deux chemins par effet, et module de tâches de calcul partagé avec la physique d'effets (T-PHY-9 ; DEC-174) |
-| `etude-animation.md` | file de calcul de fond à priorité et tampons persistants par plages pour le skinning et les foules (T-ANI-11) |
-| `etude-usages-hors-jeu.md` | module `xr` (OpenXR et chemin visionOS, « vues » au pluriel, boucle de pose pilotée par l'horloge extérieure), entrées de suivi de caméra, reprojection de rotation seule, regard et mains jamais journalisés ; brevets du rendu fovéal relus avant le design (T-XR-1 à T-XR-7, T-NON-21 ; DEC-182, DEC-184) |
-| `etude-audio.md` | répartiteur : travaux audio à version GPU déclarée en fond, chemins à mémoire unifiée et séparée (T-AUD-9 ; DEC-173) |
-| `etude-interface-jeu.md` | lecture des réglages système d'accessibilité, manette, tactile, saisie de texte, HDR et blanc de papier pour l'interface (T-UI-7, T-UI-9) |
-| `etude-effets-visuels.md` | dessin indirect et lancement indirect portés partout, arguments écrits par le GPU, horodatages GPU par effet, tri stable par indice de naissance, calcul de fond à basse priorité, table des chemins par effet (T-EFX-1, T-EFX-24, T-EFX-28, T-EFX-29 ; DEC-201, DEC-202) |
-| `etude-code-de-jeu.md` | interfaces d'entrée par plateforme derrière la couche d'intentions, échantillon d'entrée lu au dernier instant, licences des bibliothèques de manettes lues contre `deny.toml` (T-JEU-11, T-JEU-13, T-NON-47, T-NON-51 ; DEC-206) |
+| `docs/specs/P5-physique/027-physique/002-etudes-etude-physique.md` | détection des capacités de calcul GPU avec les deux chemins par effet, et module de tâches de calcul partagé avec la physique d'effets (T-PHY-9 ; DEC-174) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/019-animation/002-etudes-etude-animation.md` | file de calcul de fond à priorité et tampons persistants par plages pour le skinning et les foules (T-ANI-11) |
+| `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/012-etudes-etude-usages-hors-jeu.md` | module `xr` (OpenXR et chemin visionOS, « vues » au pluriel, boucle de pose pilotée par l'horloge extérieure), entrées de suivi de caméra, reprojection de rotation seule, regard et mains jamais journalisés ; brevets du rendu fovéal relus avant le design (T-XR-1 à T-XR-7, T-NON-21 ; DEC-182, DEC-184) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/002-etudes-etude-audio.md` | répartiteur : travaux audio à version GPU déclarée en fond, chemins à mémoire unifiée et séparée (T-AUD-9 ; DEC-173) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/025-etudes-etude-interface-jeu.md` | lecture des réglages système d'accessibilité, manette, tactile, saisie de texte, HDR et blanc de papier pour l'interface (T-UI-7, T-UI-9) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/026-particules/002-etudes-etude-effets-visuels.md` | dessin indirect et lancement indirect portés partout, arguments écrits par le GPU, horodatages GPU par effet, tri stable par indice de naissance, calcul de fond à basse priorité, table des chemins par effet (T-EFX-1, T-EFX-24, T-EFX-28, T-EFX-29 ; DEC-201, DEC-202) |
+| `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/002-etudes-etude-code-de-jeu.md` | interfaces d'entrée par plateforme derrière la couche d'intentions, échantillon d'entrée lu au dernier instant, licences des bibliothèques de manettes lues contre `deny.toml` (T-JEU-11, T-JEU-13, T-NON-47, T-NON-51 ; DEC-206) |
 | `etude-editeur.md` | surface de présentation par fenêtre à rythme propre, export et import de surfaces partagées entre processus sur Metal, D3D12 et Vulkan, lecture du tampon d'identifiants, recompilation de shaders en fond (T-EDI-1, T-EDI-6, T-EDI-7, T-EDI-11 ; DEC-207) |
-| `etude-export-web.md` | chemin 2 : réalisation WebGPU de la couche d'accès, limites demandées à l'ouverture, liaison bornée, une seule file, familles de pipelines par capacité, Slang vers WGSL validé par deux validateurs, refus nommé d'un shader à rayons, à mesh ou à tessellation ; chemin 1 : rien à écrire, Trillion3D fait le rendu (T-WEB-12 à T-WEB-14, T-NON-65 ; DEC-215) |
+| `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/002-etudes-etude-export-web.md` | chemin 2 : réalisation WebGPU de la couche d'accès, limites demandées à l'ouverture, liaison bornée, une seule file, familles de pipelines par capacité, Slang vers WGSL validé par deux validateurs, refus nommé d'un shader à rayons, à mesh ou à tessellation ; chemin 1 : rien à écrire, Trillion3D fait le rendu (T-WEB-12 à T-WEB-14, T-NON-65 ; DEC-215) |
 
 ## Designs et crates
 
 | Design | Contenu | Crates |
 |--------|---------|--------|
-| `gpu.md` | API GPU bindless, modèle de threads, durée de vie des ressources, files multiples, lectures asynchrones, diagnostic ; les trois backends sont conçus et implémentés (DEC-148) | `t3dd_gpu`, `t3dd_gpu_metal`, `t3dd_gpu_vulkan`, `t3dd_gpu_d3d12` |
-| `render-graph.md` | Déclaration des passes, barrières automatiques, aliasing des ressources transitoires, ordonnancement du calcul asynchrone, enregistrement parallèle, graphe inchangé quand rien ne change | `t3dd_render_graph` |
-| `shaders-et-pipelines.md` | Deux langages de shader au choix, Slang et Rust, derrière une même forme intermédiaire ; ubershaders et spécialisation tardive, compilation de tous les pipelines au chargement, cache sur disque, compteur de compilations | `t3dd_shader` |
-| `presentation.md` | Fenêtrage, entrées brutes lues au plus tard, late latching, frames en vol, limiteur de FPS, marqueurs de latence | `t3dd_platform`, `t3dd_input`, `t3dd_present` |
+| `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` | API GPU bindless, modèle de threads, durée de vie des ressources, files multiples, lectures asynchrones, diagnostic ; les trois backends sont conçus et implémentés (DEC-148) | `t3dd_gpu`, `t3dd_gpu_metal`, `t3dd_gpu_vulkan`, `t3dd_gpu_d3d12` |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/001-render-graph-sommaire-et-validation.md` | Déclaration des passes, barrières automatiques, aliasing des ressources transitoires, ordonnancement du calcul asynchrone, enregistrement parallèle, graphe inchangé quand rien ne change | `t3dd_render_graph` |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md` | Deux langages de shader au choix, Slang et Rust, derrière une même forme intermédiaire ; ubershaders et spécialisation tardive, compilation de tous les pipelines au chargement, cache sur disque, compteur de compilations | `t3dd_shader` |
+| `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` | Fenêtrage, entrées brutes lues au plus tard, late latching, frames en vol, limiteur de FPS, marqueurs de latence | `t3dd_platform`, `t3dd_input`, `t3dd_present` |
 
 ## Deux langages de shader (DEC-026)
 
@@ -48,7 +48,7 @@ Le brief imposait Slang. Le mainteneur admet deux langages, choisis par un régl
 | Slang | langage des shaders du moteur (DEC-031), et choix par défaut d'un projet | mûr ; compile directement vers Metal, Vulkan et Direct3D |
 | Rust | ouvert aux shaders d'un projet qui veut rester tout en Rust | l'outillage est expérimental et lié à une version précise du compilateur ; la sortie vers Metal passe par une conversion `[à vérifier en P2]` |
 
-Ce que `shaders-et-pipelines.md` doit établir :
+Ce que `docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md` doit établir :
 
 - les deux langages aboutissent à la **même forme intermédiaire** ; tout ce qui suit
   (réflexion des données attendues, spécialisation, pipelines, cache) est commun ;
@@ -100,9 +100,9 @@ d'équivalent Apple : la latence se mesure par les marqueurs du moteur.
 | Critère | Banc | Remarque |
 |---------|------|----------|
 | C-3 zéro compilation de pipeline | `bench/pipelines-chargement` | compteur lu par commande |
-| C-5 scène immobile, côté GPU | `bench/scene-immobile-gpu` | seuil proposé dans `render-graph.md` |
+| C-5 scène immobile, côté GPU | `bench/scene-immobile-gpu` | seuil proposé dans `docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/001-render-graph-sommaire-et-validation.md` |
 | C-6 régularité | `bench/pacing` | écart-type < 0,5 ms |
-| C-7 latence entrée → affichage | `bench/latence` | protocole défini dans `presentation.md` |
+| C-7 latence entrée → affichage | `bench/latence` | protocole défini dans `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` |
 | C-1, C-2, C-8, C-9 | — | toujours mesurés |
 
 Exemple : `examples/p2-fenetre` — une fenêtre, un rendu bindless minimal, une caméra à
@@ -127,7 +127,7 @@ Un agent de mesures écrit les fiches des bancs `cmp-objets-dynamiques` et
 - Le rendu hors temps réel de l'app de référence, qui sert d'image de référence à C-11 à partir de P3c
   (DEC-075), est essayé sur la machine de référence. S'il n'y tourne pas, le rapport de P2
   le dit et le mainteneur choisit une autre référence. La mesure d'écart et la mesure de
-  stabilité s'arrêtent dans `image-finale.md` (question O-18).
+  stabilité s'arrêtent dans `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/015-image-finale-exposition-tonalite-et-sortie.md` (question O-18).
 
 ## Surface de commande minimale
 
@@ -150,7 +150,7 @@ Un agent de mesures écrit les fiches des bancs `cmp-objets-dynamiques` et
   dans chaque fiche de banc.
 - Les GPU Apple sont des GPU à tuiles. Le backend Mac de l'app de référence ne s'en sert pas : il ne
   se déclare pas « GPU à tuiles », n'emploie pas les cibles sans mémoire sur Mac, et ne
-  fusionne donc pas ses passes (`specs/rhi.md`). `gpu.md` et `render-graph.md` disent ce
+  fusionne donc pas ses passes (`specs/rhi.md`). `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` et `docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/001-render-graph-sommaire-et-validation.md` disent ce
   que le moteur en tire, mesure à l'appui (T-GPU-8) : c'est un des leviers de C-10.
 - Le backend Metal de l'app de référence n'emploie aucune interface de Metal 4 (`specs/rhi.md`) : ce
   que Metal 4 apporte se mesure ici (DEC-049).
@@ -197,7 +197,7 @@ Un agent de mesures écrit les fiches des bancs `cmp-objets-dynamiques` et
 1. Relire les quatre specs ; lever les `[à vérifier]` qui pèsent sur un choix.
 2. Vérifier dans la documentation Apple à jour chaque point marqué `[à vérifier en P2]`
    dans `docs/regles/03-techniques-de-pointe/00-sommaire.md` et `08-machine-de-reference.md`.
-3. Rédiger les quatre designs. `gpu.md` conçoit l'API pour les trois backends et les
+3. Rédiger les quatre designs. `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` conçoit l'API pour les trois backends et les
    implémente tous les trois (DEC-148), plus l'interface que remplira un backend de
    console ; il prévoit plusieurs GPU et la mémoire séparée d'une carte graphique.
 4. Relecture de conformité, puis **STOP-design** pour chacun.
