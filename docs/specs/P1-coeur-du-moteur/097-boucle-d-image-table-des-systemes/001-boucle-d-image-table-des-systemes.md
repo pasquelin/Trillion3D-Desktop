@@ -1,7 +1,7 @@
 # 097 — `frame-systemes`
 
 - **Famille** : P1
-- **État** : PAS FAIT
+- **État** : FAIT (fusionné le 2026-12-21)
 - **Ce que c'est** : point 1 de `002-boucle-d-image/001-frame-sommaire-et-validation.md` A40 : la table des systèmes d'une piste (StepSystems) et les
 
 ## La ligne du plan, telle qu'écrite
@@ -17,4 +17,8 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+Lot `frame-systemes`, fusionné le 2026-12-21.
+
+- **Fait** : `system.list`, `system.describe`, `system.enable` et `system.disable` lisent et basculent les systèmes d'une piste. Un nouveau graphe garde les bascules.
+- **Relecture complète et conformité** : 2 tours, trois défauts corrigés (graphe refusé, place vidée, réponse d'une bascule faite). Reste ouvert : un système éteint tient encore sa piste éveillée (issue #86).
+- **Contrôle complet des lots réunis du 2026-12-21 (nuit)** : toutes les étapes passent ; quatre essais ou listes corrigés à la réunion, puis relancés.

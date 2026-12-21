@@ -182,7 +182,9 @@ les trois mêmes temps, dans cet ordre, et l'ordre est tenu par les types :
 3. **Installé** (`Scheduler::install_graph(slot, BoundGraph)`) : le graphe de pas par S6,
    juste après l'avoir lié ; le graphe de service par le conducteur, au retour du lot.
    `install_graph` ne prend qu'un `BoundGraph` : **un graphe qui n'est pas lié n'est jamais
-   installé**, et c'est le compilateur qui le garantit.
+   installé**, et c'est le compilateur qui le garantit. `BoundGraph::keep_names` (lot
+   `frame-graphe-remplace`, brouillon F1.4 de la boucle d'image) garde d'avance les noms des nœuds,
+   sur le fil qui dépose le graphe : `install_graph` n'a alors ni verrou de nom ni allocation.
 
 **Le mécanisme du temps 2, en Rust sûr, sans que `t3dd_tasks` voie le stockage et sans
 générique entre crates.** Avant d'être installé, un graphe compilé est une valeur possédée

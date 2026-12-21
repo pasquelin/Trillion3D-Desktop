@@ -1,7 +1,7 @@
 # 069 — `commandes-pour-le-monde`
 
 - **Famille** : P1
-- **État** : PAS FAIT
+- **État** : FAIT (fusionné le 2026-12-21)
 - **Ce que c'est** : points 1 à 7 de commandes.md [`004-commandes-la-declaration-d-une-commande.md` §3.3.1](../007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md) : ValueText (les valeurs d'un type nommé à l'ex
 
 ## La ligne du plan, telle qu'écrite
@@ -17,4 +17,8 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+Lot `commandes-pour-le-monde`, fusionné le 2026-12-21.
+
+- **Fait** : les commandes portent des places calculées, des valeurs en texte bornées et des mondes prêtés à la porte. Le prêt par la boucle et `entity.move` restent à la spec 098 et à la spec 067.
+- **Relecture complète et conformité** : 2 tours, cinq défauts corrigés (un `$step` cite l'intérieur d'une valeur, places prises à l'inscription, un seul lecteur des pistes).
+- **Contrôle complet des lots réunis du 2026-12-21 (nuit)** : toutes les étapes passent ; quatre essais ou listes corrigés à la réunion, puis relancés.

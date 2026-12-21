@@ -149,7 +149,7 @@ s'écrive ; le compte rendu de l'architecte les lui remet, ligne par ligne.
 
 | Design | Chantier | Ce qui lui est demandé | Qui le porte jusque-là |
 |--------|----------|------------------------|------------------------|
-| `render-graph.md` | P2 | nommer le bloc de la caméra **par son adresse** dans l'anneau d'envoi, jamais par une copie faite à l'enregistrement (§3.11, chemin `submit`, le défaut du verrou de la caméra) ; poser dans le graphe de l'image le nœud du verrou juste avant `SubmitTask` et le nœud de l'avis juste après ; la marge de bord de la reprojection agrandit l'image rendue | une ligne de `002-table-des-lots.md`, avant le premier lot de `render-graph.md` |
+| `render-graph.md` | P2 | nommer le bloc de la caméra **par son adresse** dans l'anneau d'envoi, jamais par une copie faite à l'enregistrement (§3.11, chemin `submit`, le défaut du verrou de la caméra) ; poser dans le graphe de l'image le nœud du verrou juste avant `SubmitTask` et le nœud de l'avis juste après ; la marge de bord de la reprojection agrandit l'image rendue ; en retour, ce que le graphe de rendu demande à la présentation est P1.1 à P1.20 ([partie 024](024-presentation-api-publique.md)) | une ligne de `002-table-des-lots.md`, avant le premier lot de `render-graph.md` |
 | `renderer.md` | P2 | lire la caméra par cette adresse, dans toute passe qui la lit | idem, avant le premier lot de `renderer.md` |
 | `shaders-et-pipelines.md` | P2 | compiler au chargement les variantes de la passe finale (une par profil de sortie) et le noyau du verrou par la carte graphique (C-3) | idem |
 | `image-finale.md` | P3c | remplir le contrat de la passe finale (§3.13) | le brief de P3c |
