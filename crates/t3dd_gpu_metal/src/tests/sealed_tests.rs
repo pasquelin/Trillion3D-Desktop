@@ -1243,29 +1243,40 @@ fn a_block_rewritten_before_the_submission_reaches_the_shader() {
 /// busy, then copies a slice of the ring by its span; while it runs, the ring grows, its views written
 /// into the other cases; the image reads its own words, of the buffer that left, and the next image
 /// reads those written into the new one. Round after round, each growth larger than the one
-/// before. On each path. Fault seen failing: one set of cases, the image in flight reading the new
-/// buffer.
+/// before, until the ring grew three times under an image the card had not ended: a round it
+/// ended too soon keeps it busy twice as long the next time. On each path. Fault seen failing: one
+/// set of cases, which the image in flight holds: the ring never grows.
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn a_ring_that_grows_keeps_what_the_images_in_flight_read() {
-    /// Fixed (test): the growths of the ring.
+    /// Fixed (test): the growths of the ring under an image in flight.
     const GROWTHS: u32 = 3;
-    /// Fixed (test): the times the card marks the whole grid before the copy, so that the ring grows
-    /// under it.
+    /// Fixed (test): the most rounds played to see them.
+    const ROUNDS: u32 = 12;
+    /// Fixed (test): the times the card marks the whole grid before the copy, at the first round.
     const BUSY: usize = 64;
+    /// Fixed (test): the service points that give back the buffer the ring left, the card idle: its
+    /// views emptied, then gone with it, and one more that finds nothing. The ring grows again only
+    /// after: without them, it would wait for the next image to end.
+    const RETURN_POINTS: usize = 4;
     for api in paths() {
         let Some(mut stage) = SpanStage::open(api) else {
             continue;
         };
         let device = Arc::clone(&stage.device);
-        for growth in 0..GROWTHS {
+        let (mut round, mut in_flight, mut marked) = (0, 0, BUSY);
+        while in_flight < GROWTHS {
+            assert!(
+                round < ROUNDS,
+                "{api:?}: {in_flight} growths under an image"
+            );
             stage.open_region(0);
-            let pattern = span_pattern(growth);
+            let pattern = span_pattern(round);
             let busy = compute_tape(&device, QueueRole::Main, PassRegion::image(0), |pass| {
                 assert_eq!(pass.set_pipeline(stage.mark_groups), Ok(()));
                 let words = kernel_bytes([MARKED_SIDE, 0, 0, 0], stage.marks.1);
                 assert_eq!(pass.push_data(&words), Ok(()));
-                for _ in 0..BUSY {
+                for _ in 0..marked {
                     pass.dispatch([MARKED_SIDE, MARKED_SIDE, 1]);
                     pass.cuts(&[SyncCut::Stages {
                         before: StageMask::COMPUTE,
@@ -1296,14 +1307,28 @@ fn a_ring_that_grows_keeps_what_the_images_in_flight_read() {
                 || ring.switched() > switched,
             );
             assert!(ring.region_bytes() > set, "{api:?}");
+            // Read once, the ring just switched: not written yet, the image ran under the change.
+            let mut read = Vec::new();
+            let read = match stage.ring.try_take(&device, ticket, &mut |bytes| {
+                read = words_of(bytes);
+            }) {
+                Ok(ReadOutcome::NotYet(ticket)) => {
+                    in_flight += 1;
+                    stage.words(ticket)
+                }
+                Ok(ReadOutcome::Ready) => {
+                    marked *= 2;
+                    read
+                }
+                other => panic!("{api:?} {round}: {other:?}"),
+            };
             assert_eq!(
-                stage.words(ticket),
-                pattern,
-                "{api:?} {growth}: the image in flight reads the buffer that left"
+                read, pattern,
+                "{api:?} {round}: the image in flight reads the buffer that left"
             );
             // The next image, in the new buffer.
             stage.open_region(0);
-            let after = span_pattern(GROWTHS + growth);
+            let after = span_pattern(ROUNDS + round);
             let copy = compute_tape(&device, QueueRole::Main, PassRegion::image(0), |pass| {
                 stage.upload_and_copy(pass, &after);
             });
@@ -1312,8 +1337,11 @@ fn a_ring_that_grows_keeps_what_the_images_in_flight_read() {
             assert_eq!(
                 stage.words(ticket),
                 after,
-                "{api:?} {growth}: the new buffer"
+                "{api:?} {round}: the new buffer"
             );
+            for _ in 0..RETURN_POINTS {
+                assert!(service_point(&device).is_ok(), "{api:?} {round}");
+            }
         }
         assert_eq!(device.upload_ring().switch_refused(), 0, "{api:?}");
     }

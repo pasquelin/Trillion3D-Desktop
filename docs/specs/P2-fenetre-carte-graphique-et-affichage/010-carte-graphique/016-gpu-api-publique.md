@@ -413,8 +413,8 @@ que `graphe-sortie` (`crates/t3dd_render_graph/src/nodes.rs`) : le second part d
   région n'est pas ouverte. `PassContext::image_block` prend `&mut self`. Un bloc refusé à une passe met la passe
   en faute, même si son code l'oublie.
 - **`gpu.surface.export`** partage le chemin de `gpu.texture.export` : sa réponse gagne aussi `clamped`.
-- **Le bloc récrit.** Aucune fonction ne récrit aujourd'hui un bloc après son envoi. L'essai récrit donc le bloc
-  pendant que sa tranche est prêtée.
+- **Le bloc récrit.** La fonction promise (`rewrite_before_submit`, §3.20 demande 7 (a), P166) n'est pas encore écrite.
+  L'essai récrit donc le bloc pendant que sa tranche est prêtée. Ce lot ne l'ajoute pas.
 
 #### G6 : l'empreinte mémoire d'une ressource
 
