@@ -21,6 +21,7 @@ mod birth;
 mod boundary;
 mod clock;
 mod clock_mode;
+mod delay_window;
 mod foundation;
 mod global;
 mod history_reload;
