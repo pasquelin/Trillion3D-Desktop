@@ -1119,7 +1119,7 @@ fn an_entry_that_never_ends_fails_its_step() -> Outcome {
 #[test]
 fn a_step_that_never_ends_says_what_it_leaves() -> Outcome {
     use crate::history::{StepPlace, never_ends};
-    let text = |error: &CommandError| crate::envelope::message_text(error);
+    let text = crate::envelope::message_text;
     let mut said = Vec::new();
     // An undo alone, one slice per boundary.
     let (mut store, mut documents, id, most) = few_slices();

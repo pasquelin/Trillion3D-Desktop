@@ -1270,21 +1270,17 @@ fn a_batch_runs_an_undo_said_short_to_its_end() -> Outcome {
 }
 
 /// An undo entry said to end at one boundary that answers `Continue` for ever: each slice moves its
-/// document halfway and counts.
-struct NeverEnds {
-    slices: Arc<core::sync::atomic::AtomicU32>,
-}
+/// document halfway, a revision more.
+struct NeverEnds;
 
 impl NeverEnds {
     /// The value its document holds once a slice ran.
     const HALFWAY: i64 = 5;
 
-    fn run(&self, target: &mut dyn DocumentAccess) -> Result<UndoProgress, CommandError> {
+    fn run(target: &mut dyn DocumentAccess) -> Result<UndoProgress, CommandError> {
         let document = test_document(target)?;
         document.revision += 1;
         document.value = Self::HALFWAY;
-        self.slices
-            .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         Ok(UndoProgress::Continue)
     }
 }
@@ -1307,14 +1303,14 @@ impl UndoEntry for NeverEnds {
         target: &mut dyn DocumentAccess,
         _ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
-        self.run(target)
+        Self::run(target)
     }
     fn reapply(
         &self,
         target: &mut dyn DocumentAccess,
         _ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
-        self.run(target)
+        Self::run(target)
     }
     fn absorb(&mut self, _next: &dyn UndoEntry) -> bool {
         false
@@ -1339,12 +1335,13 @@ fn a_batch_fails_an_undo_said_short_that_never_ends() -> Outcome {
     let registry = registry_with(&values, host(true), |_| Ok(()))?;
     let mut track = Track::open(&registry, TrackId::MAIN)?;
     open_doc(&mut track, 10)?;
-    let slices = Arc::new(core::sync::atomic::AtomicU32::new(0));
-    let entry = NeverEnds {
-        slices: Arc::clone(&slices),
+    let revision = |track: &mut Track| -> Outcome<crate::ids::Revision> {
+        let documents = track.world.resource::<OpenDocuments>().ok_or("documents")?;
+        Ok(documents.get_mut(doc()).ok_or("a document")?.revision())
     };
+    let first = revision(&mut track)?;
     let call = super::history::scope(1, StepGroup::Call);
-    track.history.record(&call, doc(), Box::new(entry))?;
+    track.history.record(&call, doc(), Box::new(NeverEnds))?;
     let steps = format!(
         r#"{{"steps":[{{"name":"history.undo","args":{{"document":"{}"}}}}]}}"#,
         doc()
@@ -1361,9 +1358,10 @@ fn a_batch_fails_an_undo_said_short_that_never_ends() -> Outcome {
         crate::history::StepPlace::Batch,
     ));
     assert_eq!(result.steps[0].message, said);
+    // Each slice, a revision more.
     assert_eq!(
-        slices.load(core::sync::atomic::Ordering::Relaxed),
-        most,
+        revision(&mut track)?,
+        crate::ids::Revision(first.0 + u64::from(most)),
         "every slice, in the boundary of the batch"
     );
     assert_eq!(value_of(&mut track, doc()), Some(NeverEnds::HALFWAY));
