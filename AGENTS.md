@@ -98,6 +98,12 @@ tools/check.sh --cargo-deny-install  # installe cargo-deny
 
 `tools/check.sh` doit passer avant de rendre la main. La CI appelle les mêmes étapes à chaque porte (DEC-089).
 
+**Contrôle par changement (mainteneur, 2026-12-21).** Ne refais jamais le même travail deux fois : c'est une priorité.
+
+- Un lot passe le contrôle par changement : seules les crates touchées et celles qui en dépendent. Un fichier commun touché (`Cargo.toml`, `Cargo.lock`, `deny.toml`, `.cargo/`, `tools/`) force le contrôle complet.
+- Le contrôle complet de `develop` tourne une fois par nuit, et avant `main`. Un échec de nuit devient une issue.
+- Outils retenus, chacun gardé seulement si sa mesure montre un gain : `cargo-nextest`, moins d'informations de débogage dans les essais, étapes regroupées par profil pour compiler une fois, cache `sccache` entre arbres.
+
 ## Livraison
 
 - Toute livraison de code (lot, banc, outil) passe par une **relecture complète** avant le mainteneur. Celui qui a lancé l'auteur la lance. Elle précède la conformité. Détail : `docs/regles/12-lancer-les-agents.md`.
