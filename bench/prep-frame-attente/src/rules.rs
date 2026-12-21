@@ -5,7 +5,7 @@
 
 use crate::drift::{DELAYS_GROW, DELAYS_SHRINK};
 use crate::fields;
-use crate::second_pass::Ways;
+use crate::second_pass::Way;
 use crate::settings::{CONDUCTOR_STATES, Settings, WAKER_STATES};
 use bench_runner::{
     BELOW_THE_CLOCK, Gap, NANOS_PER_MILLI, NANOS_PER_SECOND, ONE_STEP_FACTOR, noise_gap,
@@ -1112,27 +1112,62 @@ pub fn conductor_class(s: &Settings, a: &[Value]) -> Value {
     })
 }
 
-/// The ways the second pass runs (spec 380): in each class of `classes`, in that order, the forms
-/// whose budget of Q-W1 holds on the first pass (`q_w1`, read by class as [`q_w1_by_class`] gives
-/// it). A budget not measured or missed is not a way; nor is a class the first pass could not
-/// read (a degraded pose). A class with no form holding is left out.
-pub fn ways_holding_the_budget(q_w1: &Value, classes: &[&str]) -> Vec<Ways> {
+/// The ways that hold the budget of Q-W1 on the first pass (spec 380): in each class of
+/// `classes`, in that order, the forms whose budget holds (`q_w1`, read by class as
+/// [`q_w1_by_class`] gives it), each with its cost and its worst delays. A budget not measured or
+/// missed is not a way; nor is a class the first pass could not read (a degraded pose).
+pub fn ways_holding_the_budget(q_w1: &Value, classes: &[&str]) -> Vec<Way> {
     classes
         .iter()
-        .filter_map(|&class| {
-            let forms: Vec<String> = q_w1[class]["budget_by_form"]
+        .flat_map(|&class| {
+            q_w1[class]["budget_by_form"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter(|row| row["holds"] == true)
-                .filter_map(|row| row[fields::FORM].as_str().map(str::to_owned))
-                .collect();
-            (!forms.is_empty()).then(|| Ways {
-                class: class.to_owned(),
-                forms,
-            })
+                .filter_map(move |row| {
+                    Some(Way {
+                        class: class.to_owned(),
+                        form: row[fields::FORM].as_str()?.to_owned(),
+                        cost: f(&row["cpu_share_of_a_core_at_step_rate"])?,
+                        worst_p99_9_ns: f(&row["worst_p99_9"]["ns"])?,
+                        worst_p99_ns: f(&row["worst_p99"]["ns"])?,
+                    })
+                })
         })
         .collect()
+}
+
+/// Whether `way` wins over `kept` by DEC-130: the lower cost beyond the noise; costs in the noise,
+/// the lower worst 99.9th percentile beyond the noise, then the lower worst 99th. Each figure is
+/// one value with no spread published (the share of a core of one grid, the worst of several
+/// series), so the noise rule reads its ranges as zero: two figures are in the noise only when
+/// equal. All in the noise: `kept`, the earlier in the order of the classes and the forms asked.
+fn wins_over(way: &Way, kept: &Way) -> bool {
+    [
+        (way.cost, kept.cost),
+        (way.worst_p99_9_ns, kept.worst_p99_9_ns),
+        (way.worst_p99_ns, kept.worst_p99_ns),
+    ]
+    .into_iter()
+    .find_map(
+        |(mine, theirs)| match noise_gap_of_means((mine, 0.0), (theirs, 0.0)) {
+            Gap::FirstLower => Some(true),
+            Gap::SecondLower | Gap::NotMeasured => Some(false),
+            Gap::InTheNoise | Gap::BelowTheClock => None,
+        },
+    )
+    .unwrap_or(false)
+}
+
+/// The way that becomes the default (spec 380, `002-boucle-d-image` TM-F1), the one the second
+/// pass runs: among `ways`, the least cost, ties read by DEC-130 ([`wins_over`]). None holds:
+/// none.
+pub fn chosen_way(ways: &[Way]) -> Option<&Way> {
+    ways.iter().fold(None, |kept, way| match kept {
+        Some(kept) if !wins_over(way, kept) => Some(kept),
+        _ => Some(way),
+    })
 }
 
 /// Every question, from the parts that ran (a question whose part did not run reads nothing).
@@ -1918,15 +1953,29 @@ mod tests {
         let mut s = settings();
         s.conductor_classes = vec!["fifo", "unset", "critical"];
         let mut read = q_w1_by_class(&s, &s.conductor_classes, &a);
-        let held = vec!["W3-25".to_owned(), "W5".to_owned()];
-        let way = |class: &str| Ways {
-            class: class.to_owned(),
-            forms: held.clone(),
+        let held = |ways: &[Way]| -> Vec<(String, String)> {
+            ways.iter()
+                .map(|w| (w.class.clone(), w.form.clone()))
+                .collect()
         };
+        let pairs = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+            list.iter()
+                .map(|(c, f)| ((*c).to_owned(), (*f).to_owned()))
+                .collect()
+        };
+        let ways = ways_holding_the_budget(&read, &s.conductor_classes);
         assert_eq!(
-            ways_holding_the_budget(&read, &s.conductor_classes),
-            [way("fifo"), way("unset"), way("critical")]
+            held(&ways),
+            pairs(&[
+                ("fifo", "W3-25"),
+                ("fifo", "W5"),
+                ("unset", "W3-25"),
+                ("unset", "W5"),
+                ("critical", "W3-25"),
+                ("critical", "W5"),
+            ])
         );
+        assert!(ways.iter().all(|w| w.cost == 0.001), "{ways:?}");
         // A class not read (a degraded pose) gives no way; nor does a class whose every form
         // misses the budget.
         read["unset"] = json!("not measured: the pose of unset was degraded");
@@ -1936,10 +1985,70 @@ mod tests {
             }
         }
         assert_eq!(
-            ways_holding_the_budget(&read, &s.conductor_classes),
-            [way("fifo")]
+            held(&ways_holding_the_budget(&read, &s.conductor_classes)),
+            pairs(&[("fifo", "W3-25"), ("fifo", "W5")])
         );
         assert!(ways_holding_the_budget(&json!({}), &s.conductor_classes).is_empty());
+    }
+
+    /// The way chosen is the least cost among those that hold (DEC-130 on the costs); equal
+    /// costs, the lower worst 99.9th percentile, then the lower worst 99th; all equal, the earlier
+    /// in the order asked. No way: none.
+    #[test]
+    fn the_chosen_way_is_the_least_cost_that_holds() {
+        let way = |class: &str, form: &str, cost: f64, p99_9: f64, p99: f64| Way {
+            class: class.to_owned(),
+            form: form.to_owned(),
+            cost,
+            worst_p99_9_ns: p99_9,
+            worst_p99_ns: p99,
+        };
+        let chosen = |ways: &[Way]| chosen_way(ways).map(|w| (w.class.clone(), w.form.clone()));
+        let named = |c: &str, f: &str| Some((c.to_owned(), f.to_owned()));
+        let cheap = [
+            way("critical", "W5", 0.004, 500_000.0, 90_000.0),
+            way("critical", "W3-25", 0.019, 100_000.0, 20_000.0),
+            way("fifo", "W1", 0.002, 800_000.0, 200_000.0),
+        ];
+        assert_eq!(chosen(&cheap), named("fifo", "W1"));
+        let equal_costs = [
+            way("critical", "W5", 0.002, 500_000.0, 90_000.0),
+            way("fifo", "W1", 0.002, 400_000.0, 200_000.0),
+        ];
+        assert_eq!(chosen(&equal_costs), named("fifo", "W1"));
+        let equal_p99_9 = [
+            way("critical", "W5", 0.002, 400_000.0, 90_000.0),
+            way("fifo", "W1", 0.002, 400_000.0, 200_000.0),
+        ];
+        assert_eq!(chosen(&equal_p99_9), named("critical", "W5"));
+        let all_equal = [
+            way("critical", "W5", 0.002, 400_000.0, 90_000.0),
+            way("fifo", "W1", 0.002, 400_000.0, 90_000.0),
+        ];
+        assert_eq!(chosen(&all_equal), named("critical", "W5"));
+        assert_eq!(chosen(&[]), None);
+    }
+
+    /// The ways read from Q-W1 carry the cost and the worst delays the budget publishes, so that
+    /// the choice reads them.
+    #[test]
+    fn a_way_carries_the_figures_of_its_budget() {
+        let mut a = every_load(|| every("W5", 100_000.0, 900_000.0, 0.001, "no accumulation"));
+        for launch in &mut a {
+            if let Some(series) = launch["result"]["series"].as_array_mut() {
+                for s in series {
+                    s["class"] = json!("critical");
+                }
+            }
+        }
+        let mut s = settings();
+        s.conductor_classes = vec!["critical"];
+        let read = q_w1_by_class(&s, &s.conductor_classes, &a);
+        let ways = ways_holding_the_budget(&read, &s.conductor_classes);
+        assert_eq!(ways.len(), 1, "{read}");
+        assert_eq!(ways[0].cost, 0.001);
+        assert_eq!(ways[0].worst_p99_9_ns, 900_000.0);
+        assert_eq!(ways[0].worst_p99_ns, 100_000.0);
     }
 
     /// The rule needs the grid at 30 Hz, the longest wait of the window and with 60 Hz its worst
