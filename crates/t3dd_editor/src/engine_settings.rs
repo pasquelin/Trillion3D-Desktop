@@ -89,7 +89,7 @@ const PROJECT_LEFT_OUT: &str = "declared by the tool t3dd_project, which no host
 /// §3.12.1).
 #[cfg(test)]
 const TOOL_LEFT_OUT: &str = "declared by the tool t3dd_cli, which no host links: the tool reads \
-                             them itself (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md)";
+                             them itself (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.1)";
 
 /// Why the settings of the federation of the providers outside the host are left out: the facade
 /// declares them under its option `federation`, which the editor does not take yet (lot L3c,
@@ -104,7 +104,8 @@ pub(crate) const FEDERATION_LEFT_OUT: &str =
 /// federation, the guard stays strict: the day the manifest of the editor asks for the option,
 /// this line is "left out for nothing" and goes.
 #[cfg(test)]
-pub(crate) const ROLLBACK_LEFT_OUT: &str = "the editor does not take the option rollback of the world; docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md";
+pub(crate) const ROLLBACK_LEFT_OUT: &str = "the editor does not take the option rollback of the world; \
+     docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md, point 82.22";
 
 /// Why a set of the tests is left out: an aid of the tests of `t3dd_settings`, behind its option
 /// `test-support`, which no host carries.

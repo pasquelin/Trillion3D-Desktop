@@ -1243,13 +1243,13 @@ pub(crate) struct ChartValues {
     /// that share (its own, or the share of ink of the floor, or a line thinned under a pixel)
     /// makes the line come or go at once, whole.
     #[reflect(range(0.0..=1.0), unit = "ratio", editor(title = "Faintest line of the floor laid", category = "view"))]
-    #[setting(default = 0.03, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10); taken off without a step (docs/specs/P3-rendu-3d-editeur-et-personnages/363-editeur-grille-sans-bruit/001-editeur-grille-sans-bruit.md §5, step 3)",
+    #[setting(default = 0.03, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10); taken off without a step (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/016-editeur-boucle-d-image-et-presentation.md, « La grille du sol sans bruit », row 2)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) floor_faintest: f64,
     /// Softness of the lines of the floor: the width of the box a line is spread by on the screen,
     /// over the pixel it is drawn on (0, a box of a pixel alone; 1, a triangle two pixels wide).
     #[reflect(range(0.0..=3.0), unit = "px", editor(title = "Softness of the lines of the floor", category = "view"))]
-    #[setting(default = 1.0, machine = none, origin = "reasoning: a triangle filter steadies a line that moves (docs/specs/P3-rendu-3d-editeur-et-personnages/363-editeur-grille-sans-bruit/001-editeur-grille-sans-bruit.md §5, step 1); the default the noise of the floor measured by its test (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md)",
+    #[setting(default = 1.0, machine = none, origin = "reasoning: a triangle filter steadies a line that moves (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/016-editeur-boucle-d-image-et-presentation.md, « La grille du sol sans bruit », row 1); the default the noise of the floor measured by its test (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/016-editeur-boucle-d-image-et-presentation.md, « La grille du sol sans bruit », row 5)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) floor_line_softness: f64,
     /// Average tint of the faded lines of the floor: the ink a size of lines lays on average,
@@ -1259,7 +1259,7 @@ pub(crate) struct ChartValues {
         title = "Average tint of the faded lines of the floor",
         category = "view"
     ))]
-    #[setting(default = false, machine = none, origin = "reasoning: a fade that keeps the energy of the lines (docs/specs/P3-rendu-3d-editeur-et-personnages/363-editeur-grille-sans-bruit/001-editeur-grille-sans-bruit.md §5, step 2), off by default: measured, it darkens the far floor up to eight times the ink of its lines and ends in an edge at the horizon (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md)",
+    #[setting(default = false, machine = none, origin = "reasoning: a fade that keeps the energy of the lines (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/016-editeur-boucle-d-image-et-presentation.md, « La grille du sol sans bruit », row 3), off by default: measured, it darkens the far floor up to eight times the ink of its lines and ends in an edge at the horizon (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/016-editeur-boucle-d-image-et-presentation.md, « La grille du sol sans bruit », row 5)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) floor_average_tint: bool,
     /// Distance of the floor shown whole, in heights.

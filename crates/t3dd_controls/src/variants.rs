@@ -200,13 +200,13 @@ pub struct CompactValues {
 
     /// The width of the lines of a section under which the fields of a file fold their tools.
     #[reflect(range(100.0..=2000.0), unit = "count(points)", editor(title = "Fold of the tools of a field (compact)", category = "appearance"))]
-    #[setting(default = 388.0, machine = none, origin = "trillion3d: the @container rule of index-components.css at the compact density (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md)",
+    #[setting(default = 388.0, machine = none, origin = "trillion3d: the @container rule of index-components.css at the compact density (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/015-editeur-composants-et-aides-d-essai.md, « Ce que le lot E1 fixe dans `t3dd_controls` », point 5)",
               scope = user, sources = "user, session", writer = player)]
     pub field_fold_row: f64,
 
     /// The width of the lines of a section under which a plain list gives way of its glyph.
     #[reflect(range(100.0..=2000.0), unit = "count(points)", editor(title = "Yield of a list (compact)", category = "appearance"))]
-    #[setting(default = 268.0, machine = none, origin = "trillion3d: the same rule at the compact density (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md)",
+    #[setting(default = 268.0, machine = none, origin = "trillion3d: the same rule at the compact density (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/015-editeur-composants-et-aides-d-essai.md, « Ce que le lot E1 fixe dans `t3dd_controls` », point 5)",
               scope = user, sources = "user, session", writer = player)]
     pub field_yield_row: f64,
 
