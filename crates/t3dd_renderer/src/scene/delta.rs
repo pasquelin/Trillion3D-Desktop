@@ -478,7 +478,7 @@ mod tests {
         assert_eq!(from_half(high_half(record.distance)), 512.0);
     }
 
-    /// Only the head of a step says « complete », whatever the flags of a row. Fault seen
+    /// Only the head of a step says « complete », whatever the flags of a row. Fault to see
     /// failing: the bit read without the kind.
     #[test]
     fn only_a_head_is_complete() {
