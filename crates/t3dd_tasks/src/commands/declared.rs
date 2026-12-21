@@ -1,4 +1,4 @@
-//! The commands `task.*` (`docs/design/ordonnanceur.md` §9): global, immediate, read on the
+//! The commands `task.*` (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/010-ordonnanceur-surface-de-commande.md` §9): global, immediate, read on the
 //! caller's thread, off the frame, through the scheduler the facade publishes
 //! (`SchedulerHandle`). Three change the state of the session, each with its plan:
 //! `task.system.resume`, `task.counter.clear` and `task.topology.reread`.

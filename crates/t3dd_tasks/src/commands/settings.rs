@@ -1,4 +1,4 @@
-//! The settings `task.*` (`docs/design/ordonnanceur.md` §9, « Réglages », and `005-ordonnanceur-de-taches/amendements/005-ce-que-l-ecriture-de-l2-a-trouve.md`
+//! The settings `task.*` (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/010-ordonnanceur-surface-de-commande.md` §9, « Réglages », and `005-ordonnanceur-de-taches/amendements/005-ce-que-l-ecriture-de-l2-a-trouve.md`
 //! point 3, 7 point 1, 16 point 5, 21 point 15, 24 point 14): declared by the derivation of
 //! `t3dd_settings`, one set per domain of names (`task`, `task.throttle`, `task.service`…),
 //! since a name of setting is the domain of its set followed by the name of its field.

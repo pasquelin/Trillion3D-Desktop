@@ -1,4 +1,4 @@
-//! The topics of the domain `task` this lot emits (`docs/design/ordonnanceur.md` §9,
+//! The topics of the domain `task` this lot emits (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/010-ordonnanceur-surface-de-commande.md` §9,
 //! « sujets »; §3.24 point 1; §3.25 point 3): `task.system_resumed`, by the command that
 //! resumes a system; `task.throttled` and `task.unthrottled`, when the fact `cpu.throttled`
 //! changes, by `ThrottleEvents`, which the facade calls at its service point with the reading

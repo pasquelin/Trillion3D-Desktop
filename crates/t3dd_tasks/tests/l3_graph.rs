@@ -1,4 +1,4 @@
-//! The graph of a step (docs/design/ordonnanceur.md §3.7, §3.8, §3.18, §3.23 point 8, §3.24
+//! The graph of a step (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/004-ordonnanceur-le-graphe-d-une-etape.md §3.7, §3.8, §3.18, §3.23 point 8, §3.24
 //! point 1; lot L3): compilation and its refusals, steps re-armed with their versions, the
 //! early end, the chain of exclusive nodes on one worker, absent modules, the binding,
 //! children, milestones, a run armed after another, the same results at any number of

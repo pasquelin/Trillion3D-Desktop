@@ -1,4 +1,4 @@
-//! The probe of allocation per task (`docs/design/ordonnanceur.md` §3.17, `core.md` §12;
+//! The probe of allocation per task (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/006-ordonnanceur-suivre-le-materiel-en-marche-de.md` §3.17, `core.md` §12;
 //! amendment 25 point 11), as `task.probe.status` reads it.
 //!
 //! Under the option `allocation-probe`, the probe reads the count of the bytes the process

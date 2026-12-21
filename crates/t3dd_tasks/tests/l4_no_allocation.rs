@@ -1,4 +1,4 @@
-//! No allocation in steady state for what lot L4 adds (docs/design/ordonnanceur.md §6;
+//! No allocation in steady state for what lot L4 adds (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md §6;
 //! amendment 21 points 3, 4, 10, 12; amendment 24 point 8), in two phases of one program:
 //! first a keeper of time that only fires a periodic timer of 1 ms, with no frame, no change of
 //! stage and no other work, on an arena of 4 KiB; then jobs in steps started, stepped, paused

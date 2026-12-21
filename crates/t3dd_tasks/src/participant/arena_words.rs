@@ -1,4 +1,4 @@
-//! The policy of the arenas of the workers, read without a lock (`docs/design/ordonnanceur.md`
+//! The policy of the arenas of the workers, read without a lock (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
 //! amendment 26 points 11 and 16 (g)): a worker takes it at its rest, which may fall during an
 //! image, so it reads atomics, validated by a sequence read before and after, and never waits
 //! for a writer. `Scheduler::apply` writes it, off the frame, one writer at a time.

@@ -1,4 +1,4 @@
-//! Where threads come from and what is known of them (docs/design/ordonnanceur.md §3.11,
+//! Where threads come from and what is known of them (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/005-ordonnanceur-le-monde-pendant-une-etape-une-s.md §3.11,
 //! §3.19, §3.23 points 3 and 6, §3.24 point 6): zero worker threads run everything on the
 //! caller, a caller that may not block never waits, a thread of a device is declared and
 //! listed, the performance hint receives the period and the durations and costs

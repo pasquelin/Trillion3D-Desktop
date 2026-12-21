@@ -1,4 +1,4 @@
-//! What the commands `task.*` read of the scheduler (`docs/design/ordonnanceur.md` §9, §3.17,
+//! What the commands `task.*` read of the scheduler (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/010-ordonnanceur-surface-de-commande.md` §9, §3.17,
 //! §3.23, §3.24, §3.25), and the form they give it.
 //!
 //! The commands reach the scheduler through the state the facade publishes with the registry

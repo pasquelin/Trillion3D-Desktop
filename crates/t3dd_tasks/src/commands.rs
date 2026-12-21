@@ -1,4 +1,4 @@
-//! What the scheduler offers to the commands and to the settings (`docs/design/ordonnanceur.md`
+//! What the scheduler offers to the commands and to the settings (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/010-ordonnanceur-surface-de-commande.md`
 //! §9, lot L5): the settings `task.*`, declared by the derivation of `t3dd_settings`; the
 //! commands `task.*` and their topics, declared by the macros of `t3dd_command`, which read the
 //! scheduler through the state the facade publishes with the registry (`SchedulerHandle`); and

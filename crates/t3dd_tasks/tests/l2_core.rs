@@ -1,4 +1,4 @@
-//! The core of the scheduler, through its interface (docs/design/ordonnanceur.md §3.3 to
+//! The core of the scheduler, through its interface (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/003-ordonnanceur-architecture.md §3.3 to
 //! §3.15, §12): tasks of every band run, a blocking task never runs on a frame worker nor in
 //! a frame band, a full global queue refuses an outside poster and runs a frame task on the
 //! spot for a participant, no wake is lost when a task is posted as the worker falls asleep,

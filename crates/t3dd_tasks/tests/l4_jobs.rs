@@ -1,4 +1,4 @@
-//! The background jobs (docs/design/ordonnanceur.md §3.13, §3.23 point 5, §3.24 point 3;
+//! The background jobs (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/005-ordonnanceur-le-monde-pendant-une-etape-une-s.md §3.13, §3.23 point 5, §3.24 point 3;
 //! amendment 21 points 2 to 9; lot L4): a job of a command never runs on a frame worker, and
 //! its job goes with a registry gone; a job in steps is taken by the service while a run is
 //! open, cancelled between two steps or before its first; only the jobs of priority
@@ -676,7 +676,7 @@ fn a_job_paused_for_energy_is_reached_by_its_cancel() {
 
 /// A job of a command paused for energy, then cancelled by its registry, gives its place
 /// back: the registry tells its runner, which queues it again so that its last step sees the
-/// cancel (docs/design/commandes.md, §5).
+/// cancel (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md, §5).
 #[test]
 fn a_command_job_paused_for_energy_and_cancelled_by_its_registry_gives_its_place_back() {
     within(|| {
@@ -1149,7 +1149,7 @@ fn a_panicking_job_step_keeps_its_worker() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// The handler of a job of a command that panics (docs/design/commandes.md §3.7.1): the
+/// The handler of a job of a command that panics (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §3.7): the
 /// registry closes the job in failure — its caller answered `command.internal`, `job.status`
 /// reading it failed, the panic written once to the journal —, and gives its place back: with
 /// `job.max_running` at one, a second job of the same command runs and answers too.

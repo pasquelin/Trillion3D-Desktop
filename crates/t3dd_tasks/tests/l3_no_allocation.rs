@@ -1,4 +1,4 @@
-//! No allocation in steady state for the graphs (docs/design/ordonnanceur.md §6, §3.22, C-2):
+//! No allocation in steady state for the graphs (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md §6, §3.22, C-2):
 //! lots of steps re-armed, ranges cut, children, values per participant and outputs ranged by
 //! block; then rafales of resimulation between steps and services, on the three graphs of a
 //! track that predicts (`burst_rearms_and_never_overlaps`); and the faults that follow the

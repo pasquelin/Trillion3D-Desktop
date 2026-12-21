@@ -1,4 +1,4 @@
-//! A worker of service born into a stop allocates nothing (`docs/design/ordonnanceur.md`
+//! A worker of service born into a stop allocates nothing (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
 //! amendment 52): the stop does not wait for the workers of service a loaded machine keeps off
 //! the cores, and one born after it leaves before it makes its ring of the journal or its arena,
 //! so that a process that runs on — another scheduler started after, a window open — sees no

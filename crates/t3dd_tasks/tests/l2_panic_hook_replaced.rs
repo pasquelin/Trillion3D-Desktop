@@ -1,6 +1,6 @@
 //! A hook of panics set by the application without chaining the one before it stops the count
 //! of the panics: the frontier of a worker sees it and takes up no panic
-//! (docs/design/ordonnanceur.md §3.24 « 1 bis »). A program of its own: the hook belongs to the
+//! (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/007-ordonnanceur-seconde-passe-domaines-curs-inega.md §3.24 « 1 bis »). A program of its own: the hook belongs to the
 //! whole process.
 
 mod journal_lines;
