@@ -50,12 +50,8 @@ fn lot_as_the_loop(registry: &Registry, track: &mut Track) {
     let steps = registry
         .plan_steps(track.id, first, LOT)
         .map_or(LOT, |hold| {
-            let allowed = t3dd_base::saturated_u32_of(hold.0.saturating_sub(first.0));
-            registry.planned_up_to(
-                track.id,
-                TickIndex(first.0.saturating_add(u64::from(allowed))),
-            );
-            allowed
+            registry.planned_up_to(track.id, TickIndex(hold.0.max(first.0)));
+            t3dd_base::saturated_u32_of(hold.0.saturating_sub(first.0))
         });
     for _ in 0..steps {
         track.step(registry);
@@ -258,6 +254,21 @@ fn a_replay_as_soon_as_possible_holds_nothing() -> Outcome {
     let pending = called_at_once(&registry, &mut interface(), "script.run", &args)?;
     assert_eq!(pending.status, Status::Pending, "{pending:?}");
     runner.run_once(&registry);
+    assert_eq!(registry.replay_hold(TrackId::MAIN), None);
+    Ok(())
+}
+
+/// A hold of a replay counted on the steps of a table closed holds no step of the table born
+/// again at the same number: that table starts again at its first step. Fault posed: the hold
+/// kept at the opening → the table born again is held at a step of the table before.
+#[test]
+fn a_table_born_again_keeps_no_hold_of_the_table_before() -> Outcome {
+    let registry = registry()?;
+    let main = Track::open(&registry, TrackId::MAIN)?;
+    crate::test_support::hold_for_replay(&registry, TrackId::MAIN, Some(TickIndex(SET_AT)));
+    assert!(registry.close_track(TrackId::MAIN));
+    drop(main);
+    let _main = Track::open(&registry, TrackId::MAIN)?;
     assert_eq!(registry.replay_hold(TrackId::MAIN), None);
     Ok(())
 }

@@ -459,15 +459,8 @@ pub fn hold_for_replay(
     track: t3dd_base::TrackId,
     hold: Option<t3dd_base::TickIndex>,
 ) {
-    let Some(inbound) = registry.track(track) else {
-        return;
-    };
     let hold = hold.map_or(crate::registry::NO_REPLAY_HOLD, |hold| hold.0);
-    if inbound
-        .replay_hold
-        .swap(hold, core::sync::atomic::Ordering::SeqCst)
-        < hold
-    {
+    if registry.swap_replay_hold(track, hold) {
         registry.wake_service_now();
     }
 }

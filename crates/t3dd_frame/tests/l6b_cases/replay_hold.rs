@@ -134,3 +134,48 @@ fn a_lot_cut_short_plans_its_steps_left_no_more() {
         );
     });
 }
+
+/// A call reaches a track a replay holds: a lot of no step plays it, as for a track paused, and
+/// the person never waits for the line of the replay. Fault posed: a track held plans no lot →
+/// the call waits up to `script.hold_max_ms`.
+#[test]
+fn a_call_reaches_a_track_held_for_a_replay() {
+    within(|| {
+        let mut bench = Bench::new();
+        let track = main_track(&mut bench);
+        hold_for_replay(bench.registry(), track, Some(TickIndex(HELD_AT)));
+        bench.steps_of_time(PLAYED);
+        assert_eq!(bench.steps(track), HELD_AT);
+        let pause = bench.call(track, FramePauseCommand::NAME, "{}");
+        bench.step();
+        assert_eq!(bench.first_answer(pause).status, Status::Done);
+        assert_eq!(bench.steps(track), HELD_AT, "still held");
+    });
+}
+
+/// Fixed (test): the steps of time played with no hold, between two holds.
+const SETTLE: u32 = 4;
+
+/// A hold past its bound, then gone: a hold at the same step later, as the first turn of the
+/// next replay poses, waits its own bound. Fault posed: the wait of the hold before kept → its
+/// bound, long passed, lets the lots go whole at once.
+#[test]
+fn a_hold_at_the_same_step_later_waits_again() {
+    within(|| {
+        let mut bench = Bench::new();
+        let track = main_track(&mut bench);
+        hold_for_replay(bench.registry(), track, Some(TickIndex(HELD_AT)));
+        bench.steps_of_time(PLAYED);
+        let bound = u64::from(defaults::SCRIPT_HOLD_MAX_MS) * NS_PER_MS;
+        bench.leap(bound / STEP_120 + MARGIN);
+        bench.step();
+        assert!(bench.steps(track) > HELD_AT, "on past the bound");
+        hold_for_replay(bench.registry(), track, None);
+        bench.steps_of_time(SETTLE);
+        hold_for_replay(bench.registry(), track, Some(TickIndex(HELD_AT)));
+        bench.step();
+        let held = bench.steps(track);
+        bench.steps_of_time(PLAYED);
+        assert_eq!(bench.steps(track), held, "held again");
+    });
+}

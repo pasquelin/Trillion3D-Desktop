@@ -257,21 +257,18 @@ impl Registry {
     /// Publishes the smallest hold of `inboxes`, held under their lock, on the main track:
     /// whether it rose, or went. Nothing for a main track whose place was never opened.
     fn publish_hold(&self, inboxes: &[ScriptInbox]) -> bool {
-        let Some(inbound) = self.track(TrackId::MAIN) else {
-            return false;
-        };
-        let hold = ScriptInboxes::smallest_hold(inboxes);
-        inbound.replay_hold.swap(hold, Ordering::SeqCst) < hold
+        self.swap_replay_hold(TrackId::MAIN, ScriptInboxes::smallest_hold(inboxes))
     }
 
     /// The hold of a replay that ended goes: the main track holds at the smallest hold of the
     /// replays left, and the loop is woken when it rose.
     fn release_hold(&self) {
-        let rose = match self.scripts.inboxes.lock() {
-            Ok(inboxes) => self.publish_hold(&inboxes),
-            Err(_) => false,
-        };
-        if rose {
+        if self
+            .scripts
+            .inboxes
+            .lock()
+            .is_ok_and(|inboxes| self.publish_hold(&inboxes))
+        {
             self.wake_service_now();
         }
     }
@@ -1054,11 +1051,6 @@ pub(crate) fn script_run(
             published: None,
         })
     })?;
-    // The first turn at its recorded steps holds the main track at once, before `submit_due`
-    // reads its start: no lot plans a step from then on until the replay holds it further.
-    if state.run.starts_now() {
-        registry.hold_for_replay(state.number, Some(TickIndex(0)));
-    }
     // The step of this turn, read first: the answers collected now came by it.
     state.run.at_step(state.run.step_now(registry));
     for envelope in registry.scripts.take(state.number) {
@@ -1066,6 +1058,12 @@ pub(crate) fn script_run(
     }
     // A line that waits for a person: the call approved is taken again, with this source.
     state.run.take_approved(registry);
+    // The first turn at its recorded steps, or the turn its pause ended at, holds the main track
+    // at once, before `submit_due` reads its start: no lot plans a step from then on until the
+    // replay holds it further.
+    if state.run.starts_now() {
+        registry.hold_for_replay(state.number, Some(TickIndex(0)));
+    }
     // Read again after the answers: on a track paused, an answer is what makes the line after the
     // pause due, and no step comes to wake this job. The main track and the track that paces the
     // next line are both read: another track has its own pause.

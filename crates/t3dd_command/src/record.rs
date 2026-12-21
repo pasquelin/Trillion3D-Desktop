@@ -1609,11 +1609,13 @@ impl ScriptRun {
             .map(|(track, due)| (track, TickIndex(due)))
     }
 
-    /// Whether the next turn is the first at its recorded steps: the host that holds the main
-    /// track for the replay holds it at once (`Registry::hold_for_replay`), before
-    /// `submit_due` reads the start of that track.
+    /// Whether the next `submit_due` reads the start of the main track afresh: the first turn at
+    /// its recorded steps, or the turn a pause ended at. The host that holds the main track for
+    /// the replay holds it at once (`Registry::hold_for_replay`), before `submit_due` reads that
+    /// start: nothing held during the pause, a lot out may have planned past the step the track
+    /// plays next.
     pub fn starts_now(&self) -> bool {
-        self.start.is_none() && !self.asap && self.holds_main
+        (self.start.is_none() || self.pause_ended.is_some()) && !self.asap && self.holds_main
     }
 
     /// The step the host that drives the replay holds the main track at: the step of the next
@@ -1862,14 +1864,20 @@ impl ScriptRun {
     /// steps up to the step it plays next: never the step held back for a line on a track
     /// paused (`step_now_on`), which no step of the track reaches. The one rule of every track,
     /// the main one included. A track not open counts up to `not_open`; `None` there, before
-    /// the first line, or for a track that paces no line.
+    /// the first line, or for a track that paces no line. For a host that holds the main track,
+    /// the pause of that track counts up to the first step no lot planned, when a lot out planned
+    /// further (`Registry::planned_next`): the line due then goes to that step, never to one a
+    /// lot may open before the line comes.
     fn start_after_pause(
         &self,
         registry: &Registry,
         track: TrackId,
         not_open: Option<u64>,
     ) -> Option<u64> {
-        let step = played_next(registry, track).or(not_open)?;
+        let mut step = played_next(registry, track).or(not_open)?;
+        if track == TrackId::MAIN && self.holds_main {
+            step = step.max(registry.planned_next(track));
+        }
         self.start_on(registry, track, step)
     }
 

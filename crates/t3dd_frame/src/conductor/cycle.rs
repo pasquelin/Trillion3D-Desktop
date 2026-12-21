@@ -7745,6 +7745,11 @@ impl FrameConductor {
             None
         };
         let mut held = false;
+        // A lot that goes whole is past no hold: the next hold the track reaches, even at the
+        // same step for another replay, waits its own `script.hold_max_ms`.
+        if plan.ticks > 0 && cut.is_none() {
+            entry.replay_wait = None;
+        }
         if let Some((hold, max_ns)) = cut {
             let until = match entry.replay_wait {
                 Some(wait) if wait.at == hold => wait.until,
@@ -7753,10 +7758,8 @@ impl FrameConductor {
             if now < until {
                 let allowed = t3dd_base::saturated_u32_of(hold.0.saturating_sub(first.0));
                 if let Some(lot) = track_lot(&mut entry.carrier) {
-                    lot.boundary.planned_up_to(
-                        track,
-                        TickIndex(first.0.saturating_add(u64::from(allowed))),
-                    );
+                    lot.boundary
+                        .planned_up_to(track, TickIndex(hold.0.max(first.0)));
                 }
                 if allowed == 0 {
                     if entry.replay_wait.is_none_or(|wait| wait.at != hold) {
@@ -7769,7 +7772,12 @@ impl FrameConductor {
                     });
                     held = true;
                     // Nothing planned: the clock as it was, its time kept for the lot that
-                    // plays the steps once the line is given.
+                    // plays the steps once the line is given. The calls in its table still go,
+                    // in a lot of no step, as for a track paused: a person never waits for the
+                    // line of a replay.
+                    calls = calls
+                        || track_lot(&mut entry.carrier)
+                            .is_some_and(|lot| lot.boundary.calls_waiting(track));
                     sim.clock = clock_before;
                     plan =
                         LotPlan::none(sim.clock.next_tick(), sim.clock.anchor(), sim.clock.step());

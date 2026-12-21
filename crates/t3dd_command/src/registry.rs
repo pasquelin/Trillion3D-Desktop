@@ -2797,6 +2797,9 @@ impl Registry {
         inbound.next_tick.store(0, Ordering::Release);
         inbound.paused_past.store(0, Ordering::Release);
         inbound.planned_next.store(0, Ordering::SeqCst);
+        // No hold of a replay counted on the steps of the table before: a replay that runs on
+        // publishes its hold again at its next turn (`Registry::hold_for_replay`).
+        inbound.replay_hold.store(NO_REPLAY_HOLD, Ordering::SeqCst);
         #[cfg(feature = "paired-tracks")]
         inbound.dated_changes.forget(next_generation);
         // Then, in one exchange, from the generation closed to the next one, open: no state of
@@ -3402,6 +3405,16 @@ impl Registry {
         let inbound = self.tracks.get(usize::from(track.to_raw()))?;
         let hold = inbound.replay_hold.load(Ordering::Acquire);
         (hold != NO_REPLAY_HOLD).then_some(TickIndex(hold))
+    }
+
+    /// Publishes `hold` (`NO_REPLAY_HOLD`: none) as the step the replays hold `track` at:
+    /// whether it rose, or went, so that the caller wakes the loop. Written on the place of the
+    /// track, open or not, as `plan_steps` reads it: a replay that ends while the table is closed
+    /// lets its hold go. `false` for a track whose place was never opened.
+    pub(crate) fn swap_replay_hold(&self, track: TrackId, hold: u64) -> bool {
+        self.tracks
+            .get(usize::from(track.to_raw()))
+            .is_some_and(|inbound| inbound.replay_hold.swap(hold, Ordering::SeqCst) < hold)
     }
 
     /// `script.hold_max_ms`, in nanoseconds: the longest a track waits for the line a replay
