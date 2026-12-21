@@ -234,10 +234,7 @@ fn a_port_replaced_with_lots_in_flight_is_dropped_off_the_conductor_thread() {
         );
         drop(lift);
         let (allocated_after, freed_after) = allocations_and_frees_of!(|| {
-            for step in WARM + STEPS..WARM + 2 * STEPS {
-                rig.ask_service(main);
-                settle_to(&mut rig, at(step), 0);
-            }
+            rig.play_steps_asking_service(main, start, WARM + STEPS, STEPS);
         });
         assert_eq!(running(&mut rig), Some(unsigned(RAISED)));
         assert_eq!(rig.conductor.ports_replaced(), 0, "the port before is gone");

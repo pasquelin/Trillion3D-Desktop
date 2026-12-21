@@ -3800,6 +3800,8 @@ impl FrameConductor {
         }
         let output = request.stage;
         let place = usize::from(output.0);
+        // One slot per track an image, as the port of end holds them (`port_room`).
+        let tracks_most = self.tracks_room(self.settings.tracks_limit);
         let Some(stage) = held_at_mut(&mut self.stages, place)
             .filter(|stage| stage.generation == request.generation && !stage.leaving)
         else {
@@ -3815,9 +3817,7 @@ impl FrameConductor {
         let stage_of = StageOfRequest {
             input,
             registry: board.channels(),
-            // One slot per track an image: as many as the limit admits, or as live past a
-            // limit lowered, as the port of end holds (`port_room`).
-            tracks_most: self.settings.tracks_limit.max(self.tracks.len()),
+            tracks_most,
             steps,
             settings,
         };

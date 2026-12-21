@@ -78,7 +78,13 @@ impl FrameConductor {
     /// track the limit admits, or per track that lives past a limit lowered, plus one per stage,
     /// one at least.
     pub(super) fn port_room(&self, limit: usize, stages: usize) -> usize {
-        limit.max(self.tracks.len()).saturating_add(stages.max(1))
+        self.tracks_room(limit).saturating_add(stages.max(1))
+    }
+
+    /// The tracks an image takes a slot of for a limit of `limit`: one per track the limit
+    /// admits, or per track that lives past a limit lowered.
+    pub(super) fn tracks_room(&self, limit: usize) -> usize {
+        limit.max(self.tracks.len())
     }
 
     /// The wait of `frame.tracks.limit` a lot of service of the main track told: a new value is
