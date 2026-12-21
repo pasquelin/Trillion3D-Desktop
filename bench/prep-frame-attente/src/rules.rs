@@ -23,14 +23,18 @@ const COST_AWAKE_HELD: &str = "cost_awake_at_most_50_ns";
 const WINDOW_NS: (u64, u64) = (1_000_000, 33_333_334);
 /// Q-W1: the relative deadlines of the demand in that window, each of which the rule needs.
 const RULE_RELATIVE_NS: [u64; 5] = [1_000_000, 4_000_000, 8_333_333, 16_666_667, 33_333_333];
-/// Q-W1: the grids of the demand, each of which the rule needs (their steps, 16.7 to 4.2 ms,
-/// fall in the window).
-const RULE_GRID_HZ: [u64; 4] = [60, 120, 144, 240];
+/// Q-W1: the grids each of which the rule needs (their steps, 33.3 to 4.2 ms, fall in the
+/// window): the demand's, and 30 Hz, the longest wait of the window and with 60 Hz the worst case
+/// (`002-boucle-d-image` A22.6).
+const RULE_GRID_HZ: [u64; 5] = [30, 60, 120, 144, 240];
 /// Q-W1: the margins of W3 the demand asks for, in microseconds: a margin of the rule that did
 /// not run, under the smallest one that meets it, leaves that smallest margin not measured.
 const RULE_MARGINS_US: [u64; 5] = [25, 50, 100, 200, 500];
 /// Q-W1: the loads the rule reads.
 const Q_W1_LOADS: [&str; 2] = ["A-repos", "A-charge"];
+/// The loads the budget of each form reads: those of Q-W1 and the saturated cores
+/// (`002-boucle-d-image` A22.7, A22.8: under the loads of the bench).
+const BUDGET_LOADS: [&str; 3] = ["A-repos", "A-charge", "A-charge-12"];
 const W1_P99_NS: f64 = 250_000.0;
 const W1_P99_9_NS: f64 = 1_000_000.0;
 const W3_P99_NS: f64 = 50_000.0;
@@ -119,14 +123,14 @@ fn all_known(items: impl IntoIterator<Item = Option<bool>>) -> Option<bool> {
     (!unknown).then_some(true)
 }
 
-/// The deadlines and grids of the rule that `form` lacks on a load of the rule.
-fn missing(all: &[(&str, &Value)], form: &str) -> Vec<Value> {
+/// The deadlines and grids of the rule that `form` lacks on one of `loads`.
+fn missing(all: &[(&str, &Value)], form: &str, loads: &[&str]) -> Vec<Value> {
     let has = |load: &str, test: &dyn Fn(&Value) -> bool| {
         all.iter()
             .any(|(l, s)| *l == load && s[fields::FORM] == form && test(s))
     };
     let mut out = Vec::new();
-    for load in Q_W1_LOADS {
+    for &load in loads {
         for d in RULE_RELATIVE_NS {
             if !has(load, &|s| {
                 s[fields::KIND] == fields::RELATIVE && s[fields::DEADLINE_NS] == d
@@ -159,7 +163,7 @@ fn no_accumulation(s: &Value) -> Option<bool> {
 }
 
 /// The budget of Q-W1 read on every form (`002-boucle-d-image` A22.6 and A22.7), as published.
-const BUDGET_RULE: &str = "the budget of Q-W1 read on every form of the class (002-boucle-d-image A22.6, A22.7): on A-repos and A-charge, p99 <= 250 us and p99.9 <= 1 ms for every deadline of 1 to 33 ms (relative and grid), no accumulation on the grids, and at most 2 % of a core at the step rate (the grid at that rate, the higher of the two loads); every deadline and grid of the rule needed, else not measured unless a known figure misses; the form that holds it at the least cost becomes the default (lot frame-attente-precise); none: the question goes to the maintainer";
+const BUDGET_RULE: &str = "the budget of Q-W1 read on every form of the class (002-boucle-d-image A22.6, A22.7, A22.8): on A-repos, A-charge and A-charge-12 (the saturated cores), p99 <= 250 us and p99.9 <= 1 ms for every deadline of 1 to 33 ms (relative and grid), no accumulation on the grids, and at most 2 % of a core at the step rate (the grid at that rate, the highest of the three loads); every deadline and grid of the rule needed, else not measured unless a known figure misses; the form that holds it at the least cost becomes the default (lot frame-attente-precise); none: the question goes to the maintainer";
 
 /// A percentile of the lateness of a series at most `limit`; unknown when the figure is.
 fn at_most(s: &Value, key: &str, limit: f64) -> Option<bool> {
@@ -180,10 +184,15 @@ fn on_every_series(
     )
 }
 
-/// The share of a core of form `id` on the grid at the step rate, the higher of the loads of the
-/// rule; unknown when that grid was not run on one.
-fn cost_at_step_rate(all: &[(&str, &Value)], id: &str, step_rate: u64) -> Option<f64> {
-    Q_W1_LOADS
+/// The share of a core of form `id` on the grid at the step rate, the highest of `loads`; unknown
+/// when that grid was not run on one.
+fn cost_at_step_rate(
+    all: &[(&str, &Value)],
+    id: &str,
+    step_rate: u64,
+    loads: &[&str],
+) -> Option<f64> {
+    loads
         .iter()
         .map(|load| {
             all.iter()
@@ -198,15 +207,15 @@ fn cost_at_step_rate(all: &[(&str, &Value)], id: &str, step_rate: u64) -> Option
         .and_then(|c| c.into_iter().reduce(f64::max))
 }
 
-/// The budget of Q-W1 on the series `series` of form `id` (in the window, on the loads of the
-/// rule), `all` the series of every load: its worst 95th, 99th and 99.9th percentiles, what it
-/// lacks, each gate, and whether it holds.
+/// The budget of Q-W1 on the series `series` of form `id` (in the window, on [`BUDGET_LOADS`]),
+/// `all` the series of every load: its worst 95th, 99th and 99.9th percentiles, what it lacks,
+/// each gate, and whether it holds.
 fn budget(all: &[(&str, &Value)], series: &[(&str, &Value)], id: &str, step_rate: u64) -> Value {
-    let lacks = missing(all, id);
+    let lacks = missing(all, id, &BUDGET_LOADS);
     let p99 = on_every_series(series, &lacks, |s| at_most(s, fields::P99, W1_P99_NS));
     let p99_9 = on_every_series(series, &lacks, |s| at_most(s, fields::P99_9, W1_P99_9_NS));
     let drift = on_every_series(series, &lacks, no_accumulation);
-    let cost = cost_at_step_rate(all, id, step_rate);
+    let cost = cost_at_step_rate(all, id, step_rate, &BUDGET_LOADS);
     let cost_holds = cost.map(|c| c <= W3_CPU_SHARE);
     json!({
         fields::FORM: id,
@@ -237,7 +246,7 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
             .collect()
     };
     let w1 = of(fields::W1);
-    let w1_missing = missing(&all, fields::W1);
+    let w1_missing = missing(&all, fields::W1, &Q_W1_LOADS);
     // A load, a deadline or a grid missing, or a figure unknown (a 99.9th percentile under a
     // thousand waits, a grid with no drift verdict): not measured, unless a figure misses.
     let w1_holds = all_known(
@@ -274,10 +283,10 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
         .iter()
         .map(|(margin, id)| {
             let series = of(id);
-            let lacks = missing(&all, id);
+            let lacks = missing(&all, id, &Q_W1_LOADS);
             let p99_holds =
                 on_every_series(&series, &lacks, |s| at_most(s, fields::P99, W3_P99_NS));
-            let cost_max = cost_at_step_rate(&all, id, s.steps_per_second);
+            let cost_max = cost_at_step_rate(&all, id, s.steps_per_second, &Q_W1_LOADS);
             let cost_holds = cost_max.map(|c| c <= W3_CPU_SHARE);
             let holds = all_known([p99_holds, cost_holds]);
             let row = json!({
@@ -293,7 +302,12 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
             (holds, row)
         })
         .collect();
-    let mut ids: Vec<&str> = read
+    let budget_read: Vec<(&str, &Value)> = all
+        .iter()
+        .filter(|(load, s)| BUDGET_LOADS.contains(load) && in_window(s))
+        .copied()
+        .collect();
+    let mut ids: Vec<&str> = budget_read
         .iter()
         .filter_map(|(_, s)| s[fields::FORM].as_str())
         .collect();
@@ -301,7 +315,14 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
     ids.dedup();
     let budget_by_form: Vec<Value> = ids
         .into_iter()
-        .map(|id| budget(&all, &of(id), id, s.steps_per_second))
+        .map(|id| {
+            let series: Vec<(&str, &Value)> = budget_read
+                .iter()
+                .filter(|(_, s)| s[fields::FORM] == id)
+                .copied()
+                .collect();
+            budget(&all, &series, id, s.steps_per_second)
+        })
         .collect();
     // The smallest margin that meets the rule, once every smaller one is known to miss it;
     // `None` (not measured) when a smaller one is unknown, when a smaller margin of the rule was
@@ -1149,6 +1170,13 @@ mod tests {
         Q_W1_LOADS.map(|l| load(l, series())).to_vec()
     }
 
+    /// The loads of Q-W1 and the saturated cores, the loads the budget reads.
+    fn every_load(series: impl Fn() -> Vec<Value>) -> Vec<Value> {
+        let mut out = both_loads(&series);
+        out.push(load("A-charge-12", series()));
+        out
+    }
+
     /// A series of part B: its mean of every call and its mean of the lowest share, each less
     /// the clock; the median is the lowest mean, the interquartile range 1 ns.
     fn wake_series(wake: &str, waker: &str, conductor: &str, mean: f64, lowest: f64) -> Value {
@@ -1391,7 +1419,7 @@ mod tests {
         let shrink = both_loads(|| every("W1", 1.0, 1.0, 0.001, DELAYS_SHRINK));
         let read = q_w1(&settings(), &shrink);
         assert_eq!(read["w1"]["holds"], json!(true));
-        assert_eq!(read["w1"]["grids_with_shrinking_delays"], json!(8));
+        assert_eq!(read["w1"]["grids_with_shrinking_delays"], json!(10));
         let grow = both_loads(|| every("W1", 1.0, 1.0, 0.001, "delays grow"));
         assert_eq!(q_w1(&settings(), &grow)["w1"]["holds"], json!(false));
     }
@@ -1695,7 +1723,7 @@ mod tests {
                 .as_str()
                 .is_some_and(|r| r.starts_with("published"))
         );
-        assert_eq!(read["comparisons"].as_array().map(Vec::len), Some(18));
+        assert_eq!(read["comparisons"].as_array().map(Vec::len), Some(20));
     }
 
     #[test]
@@ -1715,7 +1743,7 @@ mod tests {
     /// margin meets the rule, the reading says an open defect, never a limit.
     #[test]
     fn the_budget_is_read_on_every_form() {
-        let a = both_loads(|| {
+        let a = every_load(|| {
             let mut s = every("W1", 300_000.0, 1.0, 0.001, "no accumulation");
             s.extend(every("W5", 100_000.0, 900_000.0, 0.001, "no accumulation"));
             s.extend(every(
@@ -1780,6 +1808,56 @@ mod tests {
         let reading = none["reading"].as_str().unwrap_or("");
         assert!(reading.contains("an open defect, not a limit"), "{reading}");
         assert!(!reading.contains("written as a limit"), "{reading}");
+    }
+
+    /// The budget of a form reads the saturated cores too (002-boucle-d-image A22.7, A22.8): a
+    /// miss there misses the budget, and a form not run there is not measured.
+    #[test]
+    fn the_budget_reads_the_saturated_cores() {
+        let budget_of_w5 = |a: &[Value]| {
+            q_w1(&settings(), a)["budget_by_form"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|r| r["form"] == "W5"))
+                .cloned()
+                .unwrap_or(Value::Null)
+        };
+        let holding = || every("W5", 100_000.0, 900_000.0, 0.001, "no accumulation");
+        let mut missed = both_loads(holding);
+        missed.push(load(
+            "A-charge-12",
+            every("W5", 100_000_000.0, 100_000_000.0, 0.001, "no accumulation"),
+        ));
+        let read = budget_of_w5(&missed);
+        assert_eq!(read["holds"], json!(false), "{read}");
+        assert_eq!(read["worst_p99"]["load"], json!("A-charge-12"));
+        let not_run = budget_of_w5(&both_loads(holding));
+        assert_eq!(not_run["holds"], Value::Null, "{not_run}");
+        assert!(
+            not_run["missing"]
+                .as_array()
+                .is_some_and(|m| m.iter().all(|x| x["load"] == "A-charge-12") && !m.is_empty())
+        );
+        assert_eq!(budget_of_w5(&every_load(holding))["holds"], json!(true));
+    }
+
+    /// The rule needs the grid at 30 Hz, the longest wait of the window and with 60 Hz its worst
+    /// case (002-boucle-d-image A22.6): W1 run without it is not measured.
+    #[test]
+    fn the_rule_needs_the_grid_at_30_hz() {
+        let without_30 = both_loads(|| {
+            RULE_RELATIVE_NS
+                .map(|d| series("W1", d, 1.0, 1.0))
+                .into_iter()
+                .chain([60, 120, 144, 240].map(|hz| grid("W1", hz, 1.0, 0.001, "no accumulation")))
+                .collect()
+        });
+        let read = q_w1(&settings(), &without_30);
+        assert_eq!(read["w1"]["holds"], Value::Null, "{read}");
+        assert!(
+            read["w1"]["missing"]
+                .as_array()
+                .is_some_and(|m| m.iter().any(|x| x["grid_hz"] == 30))
+        );
     }
 
     #[test]
