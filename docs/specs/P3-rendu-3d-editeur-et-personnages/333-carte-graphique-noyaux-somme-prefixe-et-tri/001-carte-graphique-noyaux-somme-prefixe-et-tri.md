@@ -1,7 +1,7 @@
 # 333 — `noyaux-L1`
 
 - **Famille** : P3
-- **État** : PAS FAIT
+- **État** : FAIT (fusionné le 2026-12-21)
 - **Ce que c'est** : somme préfixe, tri, encodage des arguments (pour rendu-L2, pas pour la première image)
 
 ## La ligne du plan, telle qu'écrite
@@ -124,4 +124,8 @@ Mesure qui le dira : B-GPU-6 (`gpu.md` §11), non mesurée ici.
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+Lot `noyaux-L1`, fusionné le 2026-12-21.
+
+- **Fait** : les noyaux de somme préfixe, de tri par base et de compaction d'arguments indirects.
+- **Relecture complète et conformité** : relu et conforme. L'encodage des commandes indirectes de Metal par un noyau part dans la spec 412 : il attend `metal-pont-L2`. La promesse reste.
+- **Contrôle complet des lots réunis du 2026-12-21 (nuit)** : toutes les étapes passent ; quatre essais ou listes corrigés à la réunion, puis relancés.

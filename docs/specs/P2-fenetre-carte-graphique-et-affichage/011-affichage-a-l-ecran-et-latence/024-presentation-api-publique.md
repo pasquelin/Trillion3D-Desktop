@@ -134,7 +134,7 @@ impl OutputStage for PresentStage {                             // frame.md §4 
     fn image_due(&mut self, now: Nanos) -> Option<ImageRequest>;  // Some at every refresh the start flag and the in-flight bound allow while the signal runs; redraw when a request is held, or at the refresh due for a dated one; what is new is judged by the conductor (`002-boucle-d-image` A22.2 et A22.10; amendments 10 and 11)
     fn next_due(&self) -> Option<Nanos>;                          // None: the present thread wakes the conductor itself (WakeHandle)
     fn rate(&self) -> Option<Rate>;                               // None for a window (its cadence is the PresentationClock's); frame.output.rate_hz for an offscreen output
-    fn graph(&self) -> GraphSlot;                                 // the image's graph; before render-graph.md, the minimal one of presentation-L1 (copy, SubmitTask, the notice node), posed by PresentStage itself
+    fn graph(&self) -> GraphSlot;                                 // never written: the graph lives with the conductor, made by the render graph and deposited by the module (P1 below)
     fn image_done(&mut self, report: &ImageReport, copies: &PublishedCopies);   // hands the image's times to the present thread's prediction; rereads redraw
     fn system_image_requested(&mut self);                         // `002-boucle-d-image` A13.91: sets a plain bool, read by the next image_due
     fn system_image_requested_at(&mut self, display_at: Nanos);   // `002-boucle-d-image` A22.10 (c): keeps the nearest time, in its state and in the state word; served at the first refresh with V >= display_at - period / 2 (amendment 11)
@@ -175,3 +175,442 @@ demande d'ajouter à `frame.md` et `commandes.md` (le point d'accroche, `InputSi
 tardive est nommée par le `CommandId` de sa commande d'entrée, l'identité que `commandes.md`
 donne déjà : aucun identifiant de plus, et aucun type défini deux fois.
 
+
+#### Le graphe de l'image construit par le graphe de rendu (P1)
+
+Précision du 2026-12-21, lot `graphe-sortie` (spec 345). Elle répond à la demande P1 du graphe de rendu
+([§13.6](../../P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/008-ecarts-risques-et-questions.md)). **État : VALIDÉ par l'agent qui conduit (2026-12-21, délégation du mainteneur).**
+La part du graphe de rendu est en [R5.1 à R5.10](../../P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/005-api-publique.md). Le remplacement en marche est F1
+([boucle d'image, partie 008](../../P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md)).
+
+- (P1.1) **Le résultat.** Le module `render_graph` fabrique le graphe de l'image de chaque fenêtre. `present` garde l'étage, son bail, sa surface et son fil de présentation. Il n'existe plus qu'une façon de faire le graphe d'une image. Un autre module ajoute ses passes à la fenêtre par une contribution, sans toucher à `present`. La personne voit la même image qu'avant, aux mêmes pixels
+
+- (P1.2) **La surface.** Esquisse :
+
+  ```rust
+  // t3dd_present
+  pub struct OutputRecord { /* … */ pub graph: Option<RenderOutputId> }   // where a module deposits its passes for this window
+  impl OutputShared {
+      pub fn show(&self, shown: Option<(TextureId, [u32; PAIR], TextureFormat)>);   // unchanged: any thread, taken at the next image
+  }
+  // t3dd_present, inside the crate
+  struct PresentHooks { shared: Arc<OutputShared> }       // OutputHooks: head, before_submit, after_submit
+  struct ShownCopy { /* the two tokens of its uses */ }   // PassRecord: the pass "present.copy"
+  fn output_contribution(shared: &OutputShared) -> Result<PassSet, RenderGraphError>;
+  struct OutputGraph { id: RenderOutputId, step: GraphStep }
+  enum GraphStep { Compiling, Deposited, InForce, Refused(ErrorCode) }
+  ```
+
+  `PresentStage::new` reçoit `OutputOutcome` (R5.4) à la place de `ImageTapesSlot`. La fonction `fn graph(&self) -> GraphSlot` de l'esquisse du §4 n'existe pas : le graphe vit chez le conducteur (A39)
+
+- (P1.3) **Qui fait quoi.**
+
+  | Travail | Qui | Où |
+  |---------|-----|-----|
+  | ouvrir la sortie, déposer la contribution de la fenêtre | `present` | son point de service |
+  | compiler la forme | `render_graph` | un travail de fond (R3) |
+  | créer les objets de la carte, faire le graphe de l'ordonnanceur | `render_graph` | la fin du travail, hors de l'image |
+  | déposer le premier graphe (`add_stage`), puis les suivants (`replace_graph`) | `present`, seul possesseur du bail | son point de service |
+  | échanger | le conducteur | entre deux images (F1.5) |
+  | garder la forme d'avant, refaire son graphe | `render_graph` (R5.6) | hors de l'image |
+  | décider du retour à la forme d'avant | `present`, qui lit le résultat des images | son point de service |
+
+- (P1.4) **Le déroulé.** *Ouverture* : la fenêtre a une taille, sa période est posée et l'appareil est là. `present` appelle `open_output` (nom `present_window_<case>`, la porte de l'image, une vue, l'étendue de la fenêtre, `images_in_flight` égal à la capacité de l'appareil, marge de bord 0). Il dépose sa contribution. L'étage s'ajoute quand la première forme est prête, et le fil de présentation part après l'étage, comme aujourd'hui (`a_full_board_starts_no_thread_before_its_stage`). *Forme neuve* : `render_graph` demande le service de `present` (R5.5) ; `present` prend le graphe par `take_ready_graph` et le dépose par `replace_graph`. **Un seul dépôt à la fois** : tant que `graph_state` dit `Waiting`, `present` ne prend rien ; la forme la plus récente attend chez `render_graph`. F1 n'a donc jamais deux demandes d'un même bail ici. Pendant `Waiting`, `present` redemande son service au lot suivant : cette cause passe toujours. Un `Err` de `replace_graph` garde le graphe rendu et le redépose au service suivant. *Marge de bord* : la valeur viendra de la reprojection, avec le lot `presentation-L4`, qui écrit ses réglages ; ce lot passe 0
+
+- (P1.5) **Ce que devient la passe d'affichage.** La chaîne d'aujourd'hui (`build_graph`, `image_nodes`, `bind_chain`, `CopyTask`, `Life::claims`, `PublishedTexture`) disparaît. Aucun second chemin ne reste.
+
+  | Aujourd'hui | Avec ce lot |
+  |-------------|-------------|
+  | `present.root` | le crochet de tête : `ImageInput::apply_settings`, puis le numéro de l'image |
+  | `present.copy`, un nœud exclusif | la passe déclarée `present.copy`, `optional` et `keeps_output`, enregistrée sur un worker |
+  | `present.lend`, `present.encode`, `present.submit`, `present.take_back` | les mêmes nœuds de la couche graphique, posés par le graphe |
+  | `present.notice` | le crochet d'après : `shown` vaut vrai si l'image de sortie a un contenu juste (P1.6) |
+  | rien | le crochet d'avant la soumission rend `None` : le verrou de la caméra est à `presentation-L4`, qui lira l'adresse du bloc par l'image de la forme (R5.3) |
+
+  La présentation elle-même ne change pas : le fil de présentation prend l'image de l'écran au dernier moment et y copie l'image de sortie (chemin `copy`). Le chemin `compose` ne change pas non plus
+
+- (P1.6) **Deux textures courantes.** L'image montrée et l'image de sortie sont deux importations **courantes** (`TextureCell`, R5.1) : leur possesseur les publie de tout fil, et le graphe les lit une fois au début de chaque image. Elles ne sont pas dans la forme : en changer ne compile rien et ne remplace aucun graphe. `present.copy` copie le coin commun des deux tailles, comme aujourd'hui. Elle n'est **pas due** (R5.2) quand une des deux manque, ou quand leurs formats diffèrent (compté `format_mismatch`). L'avis dit alors `shown = faux`, compté `empty`, et la fenêtre garde son image. Si rien n'a changé et que le système redemande un dessin, la copie est sautée (`keeps_output`) et l'image de sortie est présentée de nouveau. **Dispositions**, là où l'API en a : l'image de sortie entre et sort en source de copie ; sa première image entre sans contenu. L'image donnée à `show` est en source de copie : c'est le contrat de `show`, écrit au manuel
+
+- (P1.7) **Chaque cas.**
+
+  | Cas | Règle |
+  |-----|-------|
+  | changement de taille | le fil de présentation refait l'image de sortie et la publie ; l'image suivante est à la nouvelle taille ; il écrit aussi l'étendue du graphe (`OutputExtent`). Une forme sans ressource relative à l'étendue ne se recompile jamais (R5.7) ; une autre se recompile en fond au-delà de sa marge. Aucune attente de la carte |
+  | changement de format | l'image de sortie est refaite et publiée dans le format neuf ; le producteur redonne son image ; d'ici là, rien n'est copié. Une contribution qui dessine dans l'image de sortie par une passe de rendu se redépose elle-même : son pipeline dépend du format |
+  | changement d'écran | la période change, sans toucher au graphe ; `present` la donne au graphe pour la taille de l'anneau des temps (R5.8). Un écran d'une autre plage passe par la ligne du format |
+  | `present.images_in_flight` changé | rien à refaire : la sortie est ouverte à la capacité de l'appareil |
+  | appareil perdu ou remplacé | l'étage part, `present` ferme la sortie, le fil s'arrête ; après sa fin vue, tout se rouvre sur l'appareil présent. `render_graph` oublie le réservoir d'un appareil mort (R5.9) |
+  | fenêtre cachée (`present.occluded_policy = pause`) | aucune image due ; une forme neuve se compile et s'échange quand même ; elle n'est éprouvée qu'au retour. `memory.trim` peut lâcher la forme d'avant |
+  | fenêtre fermée | bail lâché, puis sortie fermée ; une image de l'étage encore dehors est perdue sans bruit : ses objets sont refusés par leur génération, jamais lus |
+  | liste des bandes perdue | comme aujourd'hui, l'étage ne demande plus d'image ; `present` ferme la sortie et la rouvre |
+  | compilation refusée | la forme en place dessine ; `render_graph.compile_failed` la dit. Sans forme en place : échec de la sortie, `present.output_failed`, repris dans la borne de `present.output.max_restarts` |
+  | `render_graph` rechargé ou éteint | `present` le requiert : il s'arrête avant et repart après ; les fenêtres restent ouvertes |
+  | un module contributeur rechargé | il redépose ses passes ; la forme est remplacée en place, la fenêtre gardée |
+  | casque, rendu hors écran | une sortie comme une autre ; rien de propre à ce lot |
+
+- (P1.8) **L'échec d'une image du graphe neuf** (F1.8 (c)). Une forme neuve est **à l'essai** jusqu'à sa première image rendue. Au retour de chaque image, l'étage lit son résultat (`OutputOutcome::last`) : la forme qui l'a dessinée et la cause d'une perte. (a) *Première image réussie* : l'étage note la forme éprouvée et demande le service ; `present` le dit à `render_graph` (`form_proved`), qui rend la forme d'avant. (b) *Image perdue par une faute de passe, ou image en échec* (`ImageReport::failed`) : l'étage redemande une image. À la perte de rang `render_graph.trial.lost_images` de suite, il demande le service ; `present` appelle `graph_before` et redépose la forme d'avant par `replace_graph`. L'écran garde la dernière image présentée pendant tout ce temps. (c) *Une perte passagère* (réserve prise, appareil qui finit, prêt refusé) ne compte pas contre la forme. **Une texture courante remplacée pendant l'image non plus** : si une cellule lue par le plan a une publication plus récente quand la passe échoue, la perte est `Retaken`, et l'étage redemande une image. Sans cette règle, un glissé de fenêtre rejetterait une forme juste. (d) *Aucune forme d'avant* (la première forme) : échec de la sortie, dans la borne des reprises. (e) La forme rejetée ne revient pas d'elle-même : une contribution redéposée, ou d'autres mots de forme, la relancent (R3.4). Pas de boucle : la forme d'avant était éprouvée, et une forme n'est jamais rejetée deux fois. (f) *Une forme éprouvée qui perd ses images ensuite* : l'étage redemande une image, `render_graph.trial.lost_images` fois de suite au plus ; au-delà, c'est l'échec de la sortie, dans la borne des reprises. La fenêtre ne reste donc jamais figée sans le dire
+
+  | Cause (`ImageLoss`) | Compte de `present` | Suite |
+  |---|---|---|
+  | `NoReserve` | `NoReserve` (aujourd'hui `empty`) | l'image suivante |
+  | `DeviceEnded` | `DeviceEnded` | sortie refaite |
+  | `TapesLost` | `ImageAborted`, `tapes_lost` | sortie refaite |
+  | `LendRefused` | `ImageOverlap` | l'image suivante |
+  | `PassFault`, `Interrupted` | `ImageAborted` | l'essai ci-dessus |
+  | `Retaken` | `ImageOverlap` | l'image suivante, avec la texture neuve |
+
+  **Pourquoi `OutputOutcome`** : une image perdue finit par `EndRun` avant le prêt des bandes. Le nœud de l'avis ne tourne pas, et `ImageTapesSlot::last_outcome` garde la réponse d'une image plus ancienne. Sans ce résultat, une liste perdue ne ferait jamais refaire la sortie
+
+- (P1.9) **Où tombent les objets.** `present` ne détruit que l'image de sortie, sur son fil, comme aujourd'hui. Les objets d'une forme remplacée restent tenus jusqu'à ce que la forme neuve soit en vigueur **et** éprouvée. `render_graph` les rend alors à la file de retrait de la couche graphique, à son point de service ; la carte finit d'abord. Le graphe de l'ordonnanceur remplacé tombe sur un worker de service (F1.11). Quatre formes au plus vivent par fenêtre : l'éprouvée, celle à l'essai, celle en dépôt et celle qui est prête. Au repos, il n'en reste qu'une
+
+- (P1.10) **Zéro allocation, zéro verrou, zéro attente par image.** L'étage lit deux mots atomiques au retour d'une image. Le crochet de tête et celui de l'avis gardent leurs mots d'aujourd'hui. Le graphe lit chaque texture courante par un mot de génération et recopie les coupures de la passe dans une place réservée à la compilation (R5.1). Aucun nœud n'attend la carte, la compilation ni un point de service. Le verrou de `OutputRecord` reste au point de service et aux commandes
+
+- (P1.11) **Commandes, état, événements.** *Aucune commande neuve* : l'action pilotable est celle du graphe. Pour la fenêtre, `render_graph.output.list`, `render_graph.graph.get`, `render_graph.pass.list`, `render_graph.stats.read` et `render_graph.timing.read` répondent enfin sur une vraie sortie. `render_graph.pass.disable` éteint `present.copy` : la fenêtre garde son image. `present.output.run` relance une sortie en échec. *`present.output.list`, par sortie* : `graph_output` (l'identifiant pour `render_graph.*`), `graph_state` (`compiling`, `waiting`, `on_trial`, `in_force`, `refused`), `graph_failure` (le dernier code). *`render_graph.status`, par sortie* : `trial` et `forms_held` (R5.10). *Événements* : `frame.output_graph_replaced` (F1.12), `render_graph.compiled`, `render_graph.compile_failed`, et le neuf `render_graph.form_rejected` (la sortie, les images perdues, 1 si une forme d'avant reprend). Le journal `present` écrit chaque rejet (`warn`)
+
+- (P1.12) **Réglages.** `present` n'en gagne aucun. `render_graph` en gagne un, `render_graph.trial.lost_images` (R5.6). Les réglages `render_graph.*` entrent dans l'hôte de l'éditeur par le module lui-même, et non plus par la liste des ensembles sans module (R1.52). L'éditeur ne fait pas encore tourner `present` : ses lignes disent toujours qu'une valeur n'y change rien
+
+- (P1.13) **État de l'art**, vérifié sur internet le 2026-12-21 (DEC-313).
+
+  | Technique | Source | Retenue ? |
+  |-----------|--------|-----------|
+  | texture venue de dehors importée dans le graphe, l'image de l'écran par exemple ; le graphe ne gère pas sa vie | Unity, *Import a texture into the render graph system*, https://docs.unity3d.com/Packages/com.unity.render-pipelines.core@17.4/manual/render-graph-import-a-texture.html | oui pour la possession ; dépassé pour le reste : ici l'importation se déclare une fois, et seule sa texture se lit à chaque image |
+  | graphe compilé gardé tant que le rendu ne change pas | Unity, *What's new in 17*, https://docs.unity3d.com/Packages/com.unity.render-pipelines.core@17.0/manual/whats-new-17.html | oui (R3) ; une fenêtre qui change de taille n'est pas ici un changement de rendu |
+  | texture de l'écran prise par le moteur et rangée hors du graphe, reprise à l'image suivante au besoin | Bevy 0.18.1, `view/window/mod.rs`, https://docs.rs/crate/bevy_render/0.18.1/source/src/view/window/mod.rs | la séparation oui ; l'image de l'écran se prend ici après le rendu, sur le fil de présentation |
+  | chaîne d'images refaite sans attendre la carte ; l'ancienne détruite une fois la première présentation de la neuve finie | Khronos, *Swapchain Recreation*, https://docs.vulkan.org/samples/latest/samples/api/swapchain_recreation/README.html ; `VK_EXT_swapchain_maintenance1`, https://docs.vulkan.org/features/latest/features/proposals/VK_EXT_swapchain_maintenance1.html | oui, dans la couche graphique ; la même règle vaut ici pour les formes : l'ancienne part après la première image de la neuve |
+
+  Aucune source lue ne décrit le retour à la forme d'avant après une image en faute
+
+- (P1.14) **Ce que ce lot fait mieux, et sa mesure.** L'app de référence attend que la carte ait tout fini quand une fenêtre change de taille (lu dans son chemin Metal le 2026-12-21), et refait son graphe à chaque image. Ici, ni l'un ni l'autre. **C-10** : une fenêtre qui change de taille ne compile rien et n'attend rien (`a_window_resized_compiles_nothing`) ; le coût du graphe immobile garde le seuil de la spec 012 (3 µs plus 30 ns par passe), lu par `bench/graphe-rendu` ; l'enregistrement quitte un nœud exclusif pour les workers. **C-11** : aucune image noire ni figée à un changement de rendu ou à une faute de passe (`a_form_that_loses_its_images_gives_way_to_the_one_before`). Le renderer écrit ensuite dans la même sortie. Coût nouveau, à mesurer et à dire au rapport : la première image attend la compilation d'une forme d'une passe
+
+- (P1.15) **Les défauts.**
+
+  | # | Réponse | Vérification |
+  |---|---------|--------------|
+  | D1 | aucune donnée de jeu ; les `Arc` sont ceux de la sortie, de l'infrastructure | revue |
+  | D2 | la copie s'enregistre sur un worker ; `show` et la publication depuis tout fil, sans verrou | `an_image_given_to_show_asks_the_next_image` |
+  | D3 | ni la carte ni la compilation n'arrêtent une image | `resize_never_waits_for_gpu_idle`, `a_window_resized_compiles_nothing` |
+  | D4 | zéro allocation par image, texture courante comprise | `the_image_path_of_the_conductor_allocates_nothing`, `a_current_texture_that_changes_allocates_nothing` |
+  | D5 | aucune réflexion à l'image | revue |
+  | D6 | une copie n'a pas de pipeline ; un échange n'en crée aucun | revue |
+  | D7 | une copie par fenêtre, quel que soit le nombre d'objets | revue |
+  | D8 | les coupures viennent de la déclaration ; aucune écrite à la main | `the_output_enters_its_first_image_without_content` |
+  | D10 | un module contributeur rechargé remplace la forme, fenêtre gardée | `module_reload_recompiles_in_place` |
+  | D11 | une sortie en faute ne touche pas les autres | `a_fault_on_one_window_leaves_the_other_running` |
+  | D13 | aucune lecture de fichier | revue |
+  | D14 | aucun générique public ; une dépendance entre crates de plus, déclarée | `tools/check.sh conformity` |
+  | D15 | la forme en place dessine jusqu'à l'échange ; la forme d'avant reprend après une faute | `a_form_that_loses_its_images_gives_way_to_the_one_before` |
+  | D16 | rien ne se compile ni ne se copie quand rien ne change ; un point de service au repos lit des mots | `a_redraw_asked_by_the_system_copies_nothing`, `present_off_costs_nothing` |
+
+  D9 et D12 : sans objet ; ni script, ni monde, ni réseau
+
+- (P1.16) **Écartés.** (a) *L'importation fixe, redéposée à chaque changement de texture* : une compilation et un échange à chaque pas d'un glissé, et à chaque image pour un producteur qui en donne une neuve ; l'ancien graphe nommerait une texture détruite. (b) *L'importation variable, une image de sortie par image en vol* (le texte du §3.17) : elle fige aussi ses textures dans la forme, et `present` n'a qu'une image de sortie par fenêtre ; elle reste offerte. (c) *Garder l'ancienne chaîne pour la première image* : deux chemins, un doublon. (d) *Un nœud qui dit la fin d'une image* : il ne tourne pas quand l'image est perdue. (e) *Le conducteur redépose la forme d'avant* : F1.8 (c) l'écarte. (f) *Rejeter à la première perte* : une liste de bandes pleine une fois ferait perdre une forme juste
+
+- (P1.17) **Le lot `graphe-sortie`**, en deux temps sur une même branche. Chaque temps passe ses essais.
+  - **Temps 1, le graphe** : `crates/t3dd_render_graph/src/current.rs` (neuf), `src/declare.rs`, `src/content.rs`, `src/bind.rs`, `src/record.rs`, `src/image.rs`, `src/nodes.rs`, `src/output.rs`, `src/graphs.rs`, `src/module.rs`, `src/commands.rs`, `src/settings.rs`, `src/error.rs`, `src/lib.rs`, `src/compile/form.rs`, `src/compile/graph.rs`, `src/compile/tests.rs`, `src/graphs_tests.rs`, `src/nodes_tests.rs`, `src/image_tests.rs`, `src/commands_tests.rs`, `src/test_kit.rs`, `docs/help/en/rendering/render-graph.md`. Exception nommée : `crates/t3dd_gpu/src/image_gate.rs` et `src/lib.rs` (`ImageTapesReport`, R5.4)
+  - **Temps 2, la présentation** : `crates/t3dd_present/Cargo.toml` (la dépendance, `requires = ["gpu", "render_graph"]`, `public-deps`), `src/graph.rs` (neuf : les crochets, la passe, la contribution, le suivi des dépôts), `src/stage.rs`, `src/module.rs`, `src/thread.rs` (la publication par `TextureCell`), `src/commands/mod.rs`, `src/commands/status.rs`, `src/lib.rs`, `src/stage_tests.rs`, `src/tests.rs`, `docs/help/en/gpu-and-display/present.md` ; `examples/p2-fenetre/Cargo.toml`, `src/main.rs`, `src/tests.rs` ; `crates/t3dd_editor/src/engine_host.rs`, `src/engine_settings.rs`, `tests/fixtures/declared-names.txt` (une ligne) ; `Cargo.lock`
+  - **Ordre** : après la fusion de `frame-graphe-remplace`. Jamais ouvert en même temps que `present-consommateurs`, `present-passe-finale`, `presentation-L2` ou `presentation-L4`, qui touchent `stage.rs` et `module.rs`
+
+- (P1.18) **Les essais**, chacun vu rouge avec sa faute.
+
+  | Essai | Fichier | Ce qu'il montre | Faute qui le rend rouge |
+  |-------|---------|-----------------|-------------------------|
+  | `the_window_draws_through_the_render_graph` | `stage_tests.rs` | une sortie ouverte au nom de la fenêtre, une passe `present.copy`, l'image montrée dans l'image de sortie, au pixel près | la contribution non déposée |
+  | `image_nodes_in_gpu_order` | `stage_tests.rs` | l'ordre des nœuds avec les vrais crochets de `present` | le crochet de tête posé après le plan |
+  | `a_new_texture_shown_is_read_at_the_next_image` | `graphs_tests.rs` | texture changée entre deux images : lue tout de suite, zéro compilation, zéro échange | la texture figée à la liaison |
+  | `a_current_texture_that_changes_allocates_nothing` | `nodes_tests.rs` | une texture neuve à chaque image, zéro allocation sur chaque fil de l'image | la place des coupures refaite à chaque image |
+  | `the_output_enters_its_first_image_without_content` | `nodes_tests.rs` | forme compilée pour Vulkan : la première image part d'une disposition indéfinie, la seconde d'une source de copie | la première entrée non suivie |
+  | `a_shader_read_of_a_current_texture_is_refused` | `compile/tests.rs` | `render_graph.current_import_use`, la passe nommée | le contrôle retiré |
+  | `a_window_resized_compiles_nothing` | `stage_tests.rs` | vingt tailles de suite : une seule compilation depuis l'ouverture | la capacité gardée dans les mots d'une forme sans ressource relative |
+  | `a_redraw_asked_by_the_system_copies_nothing` | `stage_tests.rs` | rien de neuf, un dessin redemandé : passe sautée, image présentée | `shown` lu de la seule passe enregistrée |
+  | `an_image_of_another_format_is_not_copied` | `stage_tests.rs` | formats différents : `format_mismatch`, avis `shown = faux`, aucune faute de passe | la réponse « non due » ignorée |
+  | `a_lost_list_closes_and_opens_the_output_once` (remplace `a_lost_list_rebuilds_the_output_once`, même promesse) | `stage_tests.rs` | la perte au rassemblement est vue, la sortie refaite une fois | le résultat lu de la case des bandes d'une forme passée |
+  | `a_case_refused_is_an_image_without_reserve` | `stage_tests.rs` | la perte est dite `NoReserve`, la suivante part | la perte non écrite par le plan |
+  | `the_objects_of_a_form_stay_until_the_new_one_draws` | `graphs_tests.rs` | graphe pris, pas encore échangé : une image de l'ancien passe ; objets rendus après la première image du neuf | les objets rendus à `take_ready_graph` (le code d'aujourd'hui) |
+  | `a_form_that_loses_its_images_gives_way_to_the_one_before` | `stage_tests.rs` | passe en faute dans la forme neuve : deux images perdues, la forme d'avant redessine, `render_graph.form_rejected` dit, l'écran n'a montré aucune autre image | la forme d'avant rendue à l'échange |
+  | `a_rejected_form_is_not_compiled_again_by_itself` | `graphs_tests.rs` | dix services sans contribution : aucune compilation ; une contribution : une | les mots rejetés non notés |
+  | `a_passing_loss_never_rejects_a_form` | `graphs_tests.rs` | réserve refusée deux fois à l'essai : la forme reste | toutes les pertes comptées |
+  | `a_texture_replaced_during_the_image_never_rejects_a_form` | `stage_tests.rs` | forme à l'essai, image de sortie refaite entre le plan et la passe, trois fois de suite : la forme reste, l'image d'après est juste | la publication non comparée à la perte |
+  | `a_proved_form_that_loses_its_images_fails_its_output` | `stage_tests.rs` | forme éprouvée puis en faute : images redemandées dans la borne, puis `present.output_failed` | la perte ignorée après l'essai |
+  | `a_first_form_that_fails_fails_its_output` | `stage_tests.rs` | sans forme d'avant : `present.output_failed`, reprises bornées | le retour demandé sans forme d'avant (la fenêtre reste vide sans rien dire) |
+  | `a_hidden_window_takes_its_form_and_proves_it_on_return` | `stage_tests.rs` | cachée : échange fait, zéro image ; au retour, première image du neuf, forme d'avant rendue | la forme éprouvée à l'échange |
+  | `four_forms_at_most_for_one_window` | `graphs_tests.rs` | dix contributions, fenêtre cachée : jamais plus de quatre formes tenues ; une seule après la première image du retour | une forme jamais éprouvée gardée |
+  | `an_arena_of_a_dead_device_is_never_used_again` | `graphs_tests.rs` | appareil rouvert sous le même numéro : réservoir neuf | la recherche par le seul numéro |
+  | `module_reload_recompiles_in_place` | `stage_tests.rs` | un module contributeur rechargé : forme remplacée, étage et fenêtre gardés | la sortie fermée au retrait de la contribution |
+  | `a_fault_on_one_window_leaves_the_other_running` | `stage_tests.rs` | deux fenêtres d'un appareil, une en faute | le rejet appliqué à toutes les sorties |
+  | `the_ring_of_the_times_follows_the_fastest_output` | `graphs_tests.rs` | 240 Hz : l'anneau couvre `render_graph.stats.history_ms` ; jamais sous `history_images` | la période de la première sortie seule |
+  | `the_example_takes_the_render_graph` | `examples/p2-fenetre/src/tests.rs` | l'exemple part avec le module ; `render_graph.graph.get` montre `present.copy` | le module absent de la liste |
+
+- (P1.19) **Critère de fin.** Ces essais verts, chacun vu rouge. Les essais de `presentation-L1` verts sur le nouveau chemin : leur mise en place peut changer, leurs affirmations non. `render_graph.*` dans la fenêtre des réglages de l'éditeur par le module. Sur la machine de mesure, la mire à l'écran aux mêmes pixels que la capture d'avant. Le poids du module mesuré par la taille de `examples/p2-fenetre` (R1.43). Les deux manuels écrits. `tools/check.sh` complet, forcé par `Cargo.lock`. Relecture complète et conformité
+
+- (P1.20) **Ce qui reste ouvert.** La marge de bord et le crochet du verrou attendent `presentation-L4`. Les dispositions ne sont vérifiées que sur la forme compilée : aucune machine Vulkan ni Direct3D 12 n'exécute ce code. Le premier lot de chacune doit ajouter à `p2-image-d-essai` la coupure qui laisse la mire en source de copie. Le défaut de `render_graph.trial.lost_images` est raisonné, non mesuré
+
+#### Les consommateurs nourris à la tête de l'image (PC)
+
+Précision du 2026-12-21, lot `present-consommateurs` (spec 401). Elle répond à la demande F-R3, côté `present`, du
+rendu de la scène ([§13.6](../../P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/010-ecarts-risques-et-questions.md)).
+**État : VALIDÉ par l'agent qui conduit (2026-12-21, délégation du mainteneur).** Elle s'appuie sur P1 et sur A55 à A57 de la
+[boucle d'image](../../P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md).
+
+- (PC.1) **Le résultat.** Chaque image d'une fenêtre donne au rendu les mouvements des objets, avant que le graphe décide quoi dessiner. Un objet qui bouge se voit à l'image qui prend son pas, jamais une image plus tard. Sans module inscrit, la fenêtre ne paie qu'une lecture de longueur
+
+- (PC.2) **Ce qui existe déjà**, lu dans le code le 2026-12-21. `ImageInput::feed_consumers(instant)`, `OutputBoard::add_consumer` et `ConsumerLease` sont fusionnés (`a9925f1a0`). `OutputCadence` sait calculer l'instant affiché. Trois choses manquent. (a) Personne n'appelle `feed_consumers` hors des essais. (b) Aucun étage ne calcule l'instant : le lot `frame-calage-images` (spec 289), qui devait le faire (A21.42), n'est pas fait et vient plus tard au plan. (c) Un module ne peut pas s'inscrire : `OutputRecord::stage` donne un nombre, et rien ne le change en `OutputId`
+
+- (PC.3) **La surface.** Esquisse :
+
+  ```rust
+  // t3dd_frame
+  pub struct ImagePlacing { /* OutputCadence, the newest step, its anchor, the rules read: owned by the input of the stage */ }
+  impl ImageInput {
+      pub fn place_image(&mut self) -> DisplayInstant;    // once per image, after apply_settings, before feed_consumers
+  }
+  pub struct ImageReport { /* unchanged, and */ pub consumer_fault: bool }   // a consumer panicked in its call
+  // t3dd_present
+  pub struct OutputRecord { /* … */ pub stage: Option<(OutputId, u32)> }     // what add_consumer takes
+  impl PresentShared {
+      pub fn follow_outputs(&self, follower: ServiceRequester) -> OutputFollow;   // several followers; dropped: no longer asked
+  }
+  ```
+
+- (PC.4) **La place exacte.** Tout se passe dans le crochet de tête de P1.5, un seul nœud exclusif, dans cet ordre :
+
+  | Rang | Geste | Raison |
+  |:---:|-------|--------|
+  | 1 | `ImageInput::apply_settings` | les réglages de l'image d'abord (A7.4) |
+  | 2 | le numéro de l'image, écrit dans l'état de la sortie | l'avis le relit |
+  | 3 | le canal tardif, par `late_mut` | vide dans ce lot ; `presentation-L4` y met la caméra |
+  | 4 | `place_image` | l'instant affiché |
+  | 5 | `feed_consumers(instant)` | une fois par image, même sans pas neuf |
+
+  Le nœud suivant est `PlanImageTask` : les passes lisent donc des faits à jour quand le plan les éteint. **Qui l'appelle** : `PresentHooks::head`, et lui seul. Un nœud de plus ne servirait à rien : la tête possède déjà l'entrée
+
+- (PC.5) **L'instant affiché.** `place_image` suit la piste principale, que le conducteur écrit dans l'entrée au départ de l'image, avec la durée nominale de son pas. Elle appelle `take_slot` pour chaque emplacement de cette piste, puis `instant` au début de l'image (`ImageRequest::at`). Elle note le tout par `note_shown` : l'historique des images dit enfin le retard et la fraction. *Le cas* : **retard mesuré**, toujours, tant que `frame-calage-images` n'est pas fait. La cadence de l'écran est donnée inconnue à `choose` ; le verrouillage de phase demande la part du conducteur, et sans elle il ferait saccader. `frame.interpolation.mode` est obéi ; `follow_sim` forcé garde le cas d'avant et le journal le dit une fois. *Où vit l'état* : dans l'entrée possédée de l'étage, faite par le conducteur à la première inscription, hors de l'image. Il survit donc à un changement de graphe, sans verrou. *Aucun pas encore reçu* : instant 0, fraction 1. *Une image en avance sur le dernier pas* relève le retard **une fois par pas reçu** : une scène endormie ne le fait pas monter sans fin
+
+- (PC.6) **Comment un module s'inscrit.** À son point de service, il suit les sorties (`follow_outputs`), lit `OutputRecord::stage` et appelle `add_consumer` pour chaque étage neuf, avec la même clé pour toutes les fenêtres d'un appareil (A55.5). Il lâche le bail d'un étage parti. `present` demande le service de ses suiveurs quand une sortie s'ajoute, se refait, part, ou change d'image de sortie. Aujourd'hui un seul suiveur existe et le dernier gagne : le rendu ferait taire le producteur de la mire. La liste des suiveurs vit sous le verrou d'aujourd'hui, pris hors de l'image
+
+- (PC.7) **Une image perdue après l'appel.** La boucle tient pour lus les emplacements d'une image qui finit, même perdue : ils ne reviennent pas. **La règle du consommateur** : il garde les paquets d'une image tant que ses propres passes ne les ont pas copiés **et** que la sortie n'a pas dit cette image rendue. Il sait la première chose par un mot que ses passes écrivent (le numéro de l'image), la seconde par `OutputOutcome::last` (R5.4). À l'image suivante, il les applique de nouveau, dans l'ordre des pas ; un pas appliqué deux fois donne le même état. Si sa réserve déborde, il se réinscrit et reçoit une publication complète (R2.14 (c)). **R2.13 se lit avec cette règle** : « les paquets de l'image d'avant » veut dire ceux d'une image rendue
+
+- (PC.8) **Chaque cas.**
+
+  | Cas | Règle |
+  |-----|-------|
+  | fenêtre cachée (`pause`) | aucune image, aucun appel ; la boucle ne retient rien pour elle. Au retour, la scène complète (§3.9 de la boucle d'image) |
+  | deux fenêtres d'un appareil | jamais deux images à la fois ; la première prend les paquets, la seconde reçoit les numéros des pas (`already_taken`) |
+  | changement de taille ou de format | sans effet sur l'appel. L'image en cours peut être perdue (`Retaken`) : PC.7 |
+  | appareil perdu ou remplacé | l'étage part avec ses consommateurs ; leurs baux tombent. Le module s'inscrit sur l'étage neuf et reçoit une publication complète |
+  | `present` ou `render_graph` rechargé | de même : l'étage est neuf |
+  | le module du consommateur rechargé | son bail lâché le retire entre deux cycles ; l'étage et la fenêtre restent |
+  | graphe de l'image remplacé | rien ne change : le consommateur et l'instant vivent dans l'entrée, non dans le graphe |
+  | image redemandée sans pas neuf | l'appel a lieu, sans emplacement ; l'instant avance |
+  | réserve courte | l'emplacement est prêté pour l'appel (A55.3 (d)) ; rien n'attend |
+
+- (PC.9) **Une panique d'un consommateur.** La tête s'arrête, le plan ne tourne pas, l'image est perdue. Ce n'est pas une faute de la forme : `image_done` lit `ImageReport::consumer_fault` **avant** `OutputOutcome::last`, qui parle alors d'une image plus ancienne. La forme à l'essai n'est jamais rejetée pour cela. L'image est comptée `ImageAborted` et `consumer_faults`, puis redemandée. À la perte de rang `render_graph.trial.lost_images` de suite, c'est l'échec de la sortie, dans la borne des reprises (comme P1.8 (f)). Le journal de la boucle nomme le consommateur (A56.13). *Autres erreurs* : aucune ; `feed_consumers` ne rend pas d'erreur, et un refus d'inscription se lit sur le bail
+
+- (PC.10) **Coût par image.** Zéro allocation, zéro verrou, zéro attente. Sans consommateur : deux lectures. Avec : un enregistrement par pas reçu, un parcours de 65 compteurs au plus, puis les échanges de A55.10. La réserve et l'anneau du retard se font hors de l'image
+
+- (PC.11) **Commandes, état, événements, réglages.** *Commandes* : aucune neuve. `frame.consumer.list` dit déjà chaque consommateur, ses pas, ses prêts, ses paniques. `present.output.list` gagne `consumer_faults`. L'historique des images montre `delay` et `fraction`, vides jusqu'ici. *Événements* : aucun neuf ; `frame.consumer_reserve_short` et `present.output_failed` suffisent. *Réglages* : aucun neuf. `frame.interpolation.*` et `frame.consumers.*` prennent effet sur une vraie fenêtre. `frame.cadence.lock` reste sans effet jusqu'à `frame-calage-images` ; le manuel le dit
+
+- (PC.12) **Les défauts.**
+
+  | # | Réponse | Vérification |
+  |---|---------|--------------|
+  | D1 | aucun objet partagé ; la clé est une valeur | revue |
+  | D2 | la tête tourne sur un worker, jamais sur le conducteur | `image_nodes_in_gpu_order` |
+  | D3, D15 | rien n'attend : une réserve courte prête | `a_window_feeds_its_consumer_before_the_plan` |
+  | D4 | zéro allocation, instant compris | `feeding_a_window_allocates_nothing` |
+  | D7 | le rendu reçoit des tampons, jamais un objet à la fois | revue |
+  | D10 | un module rechargé se réinscrit, fenêtre gardée | `a_consumer_leaves_and_comes_back_without_the_window` |
+  | D11 | une panique ne touche ni l'autre fenêtre ni la forme | `a_consumer_that_panics_never_rejects_a_form` |
+  | D16 | sans pas neuf, aucun échange ; sans consommateur, deux lectures | `a_window_without_consumer_places_nothing` |
+
+  D5, D6, D8, D9, D12, D13, D14 : sans objet ; ni réflexion à l'image, ni pipeline, ni coupure, ni script, ni réseau, ni fichier, ni dépendance neuve (revue, `tools/check.sh conformity`)
+
+- (PC.13) **C-10 et C-11.** C-10 : l'instant et les échanges ont un coût constant, quel que soit le nombre d'objets ; `bench/frame-pipeline` le mesure. C-11 : le mouvement est lissé sur un écran de cadence quelconque. L'app de référence joue par défaut un pas de durée variable par image, sans interpolation (`FRM-F5`) ; ici, l'image montre l'instant exact entre deux pas fixes
+
+- (PC.14) **État de l'art**, vérifié sur internet le 2026-12-21 (DEC-313).
+
+  | Technique | Source | Retenue ? |
+  |-----------|--------|-----------|
+  | mêler l'état d'avant et l'état courant selon le temps restant | *Fix Your Timestep!*, https://gafferongames.com/post/fix_your_timestep/ | oui ; la fraction est une par image, la carte fait le mélange |
+  | garder deux placements par objet, lire une fraction par image, remettre à zéro après un saut | Godot 4.5, *Physics interpolation*, https://docs.godotengine.org/en/4.5/tutorials/physics/interpolation/physics_interpolation_introduction.html | oui pour la notion ; ici aucun parcours des objets sur le processeur |
+  | ne copier vers le rendu que ce qui a changé | Bevy 0.19, « Render Big Scenes Faster! », https://bevy.org/news/bevy-0-19/ | oui, et sans copie : les tampons changent de main (A55.3) |
+  | une étape d'extraction, tenue la plus courte possible pour que la simulation continue | Bevy, `ExtractSchedule`, https://docs.rs/bevy_render/0.16.1/bevy_render/struct.ExtractSchedule.html | dépassé : l'image ne touche jamais le monde |
+
+  Aucune source lue ne dit ce que devient l'extraction d'une image perdue
+
+- (PC.15) **Écartés.** (a) *Appeler après le plan* : une passe éteinte à tort, un mouvement en retard d'une image. (b) *Un instant provisoire, la fin du dernier pas* : il saccade sur tout écran qui n'est pas à la cadence des pas, et le lot de calage devrait tout défaire. (c) *L'état de la cadence dans `present`* : un verrou, ou une perte à chaque graphe neuf ; chaque autre sorte d'étage le réécrirait. (d) *Attendre `frame-calage-images`* : il retarde la première image pour une part du conducteur dont elle n'a pas besoin. (e) *Rendre à la boucle les emplacements d'une image perdue* : leurs tampons sont déjà chez le consommateur
+
+- (PC.16) **Le lot `present-consommateurs`**, en deux temps sur une même branche.
+  - **Temps 1, la boucle** : `crates/t3dd_frame/src/cadence/placing.rs` (neuf), `src/cadence/mod.rs`, `src/conductor/lot.rs`, `src/conductor/output.rs`, `src/conductor/cycle.rs` (la piste principale au départ, l'état fait à l'inscription, le drapeau au retour), `tests/slot_consumers.rs`, `docs/help/en/frame/frame.md`. Il part dès la fusion de `frame-graphe-remplace`, **sans attendre `graphe-sortie`**. Un seul fichier en commun : `crates/t3dd_present/src/tests.rs`, une ligne (un `ImageReport` écrit à la main y reçoit le champ neuf) ; le second qui fusionne la reprend
+  - **Temps 2, la fenêtre** : `crates/t3dd_present/src/graph.rs`, `src/stage.rs`, `src/module.rs`, `src/counters.rs`, `src/commands/status.rs`, `src/lib.rs`, `src/stage_tests.rs`, `src/tests.rs`, `docs/help/en/gpu-and-display/present.md` ; `examples/p2-fenetre/src/main.rs` (le bail du suivi). Après la fusion de `graphe-sortie`
+
+- (PC.17) **Les essais**, chacun vu rouge avec sa faute.
+
+  | Essai | Fichier | Ce qu'il montre | Faute qui le rend rouge |
+  |-------|---------|-----------------|-------------------------|
+  | `a_window_feeds_its_consumer_before_the_plan` | `stage_tests.rs` | une passe lit, à la même image, le pas que le consommateur vient de prendre | l'appel mis dans le crochet d'après |
+  | `the_settings_are_applied_before_the_feed` | `stage_tests.rs` | un mode changé vaut pour l'instant de la même image | l'appel avant `apply_settings` |
+  | `a_window_feeds_once_per_image_without_a_new_step` | `stage_tests.rs` | dessin redemandé : un appel, aucun emplacement, instant plus grand | l'appel sauté sans emplacement |
+  | `a_window_without_consumer_places_nothing` | `placing.rs` | aucun état de cadence, historique vide | l'état fait à l'ajout de l'étage |
+  | `the_placed_instant_never_goes_back` | `placing.rs` | 60, 90, 144 et 240 images par seconde contre 120 pas : instants croissants, dans les pas connus | le retard oublié |
+  | `an_asleep_track_raises_the_delay_once` | `placing.rs` | cent images sans pas : le retard monte une fois | la marque « déjà relevé » retirée |
+  | `the_instant_goes_on_through_a_new_graph` | `stage_tests.rs` | graphe remplacé : ni saut d'instant, ni consommateur perdu | l'état tenu par le crochet |
+  | `feeding_a_window_allocates_nothing` | `stage_tests.rs` | mille images, zéro allocation | l'anneau du retard fait dans l'image |
+  | `a_consumer_that_panics_never_rejects_a_form` | `stage_tests.rs` | forme à l'essai, trois paniques : la forme reste, `consumer_faults` vaut 3 | `last` lu avant `consumer_fault` |
+  | `a_consumer_that_always_panics_fails_its_output` | `stage_tests.rs` | `present.output_failed`, reprises bornées | la perte jamais comptée |
+  | `two_windows_share_one_key` | `stage_tests.rs` | la seconde fenêtre reçoit les pas « déjà pris », rien deux fois | une clé par fenêtre |
+  | `a_consumer_leaves_and_comes_back_without_the_window` | `stage_tests.rs` | bail lâché puis refait : publication complète, étage gardé | l'étage refait à l'inscription |
+  | `every_follower_hears_of_a_new_output` | `tests.rs` | deux suiveurs, une fenêtre ouverte : deux demandes de service | le dernier suiveur garde seul la place |
+
+- (PC.18) **Critère de fin.** Ces essais verts, chacun vu rouge ; ceux de P1.18 et de A55 verts sans changer leurs affirmations. Un essai de bout en bout : un consommateur d'essai relève la place d'un objet à vitesse constante ; elle avance de façon égale à 90 images et 120 pas par seconde. Le contrôle par changement, la relecture complète et la conformité passés
+
+- (PC.19) **Ce qui reste ouvert.** Un seul instant par image, celui de la piste principale : les objets d'une autre piste demandent un instant à eux, à dire dans la spec du rendu. `frame-calage-images` garde la cadence de l'écran, le verrouillage de phase et `frame.cadence_changed`. La règle de PC.7 est à coder par `rendu-L1`
+
+#### La passe finale en SDR (PF)
+
+Précision du 2026-12-21, lot `present-passe-finale` (spec 335). Elle écrit la demande P-R3 du
+[rendu de la scène, §3.20](../../P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/005-groupes-de-tramage-et-dessins-indirects.md),
+dont le mainteneur a validé l'aspect par défaut (question 12). P-R1 est tenue par la même passe. **État : VALIDÉ par l'agent qui conduit (2026-12-21, délégation du mainteneur).**
+
+- (PF.1) **Le résultat.** L'image du moteur, calculée en lumière linéaire, arrive à l'écran avec des couleurs justes. Les hautes lumières s'adoucissent au lieu de saturer. La passe s'ajoute au graphe de la fenêtre ; `present` copie ensuite l'image de sortie à l'écran, comme en P1. L'écran est en gamme standard (sRGB)
+
+- (PF.2) **Ce qui existe déjà**, lu dans le code le 2026-12-21. Les courbes sRGB, PQ et HLG du processeur (`t3dd_math::TransferCurve`), les espaces de couleur (`t3dd_base::ColorSpace`), les recettes et la porte de chargement (`shader`). Rien de la passe n'existe : ni shader, ni réglage. L'image de sortie n'est créée que pour la copie. Son format est `Bgra8Unorm`, sinon `Rgba8Unorm` : la carte ne code donc pas le sRGB toute seule, **le shader le fait**
+
+- (PF.3) **Où elle vit.** La passe est un module au choix, `screen_pass`, dans une crate neuve `t3dd_screen_pass` (couche 2, `requires = ["present", "render_graph", "shader"]`, pris par défaut). **Pourquoi pas dans `t3dd_present`** : il devrait alors dépendre de `t3dd_shader`, donc l'imposer à toute fenêtre. La spec des shaders promet le contraire (§3.1 : sans `shader`, la copie de `present` reste). Le réglage de la courbe, lui, **reste à `present`**, comme P-R3 le demande
+
+- (PF.4) **La surface.** Esquisse :
+
+  ```rust
+  // t3dd_present
+  pub enum ToneCurve { Neutral, None }                                    // present.final.tone_curve
+  pub const DRAWN_OUTPUT: NameKey;                                        // "present.output.drawn"
+  impl OutputShared {
+      pub fn output_cell(&self) -> &TextureCell;                          // R5.1: the output, read once per image by the plan
+      pub fn tone_curve(&self) -> ToneCurve;
+  }
+  // t3dd_screen_pass
+  pub fn screen_pass(world: &World) -> Option<Arc<ScreenPass>>;           // None: module absent or off
+  impl ScreenPass {
+      pub fn plan(&self, output: &Arc<OutputShared>) -> Result<ScreenPassPlan, ScreenPassError>;   // off the image: the pipeline of the format of the output
+      pub fn follow(&self, follower: ServiceRequester) -> ScreenPassFollow;                        // asked when a plan may change
+  }
+  pub enum SourceExtent { Output, Published(OutputExtent) }               // the part of the source this image drew
+  pub struct ScreenSource { pub texture: DeclaredTexture, pub color_space: ColorSpace, pub extent: SourceExtent }
+  impl ScreenPassPlan { pub fn declare(self, set: &mut PassSetBuilder, source: ScreenSource); }     // the pass "present.final"
+  ```
+
+- (PF.5) **Qui l'appelle.** Celui qui produit l'image linéaire : le rendu, à son point de service. Il appelle `plan`, puis `declare` **dans sa propre contribution**, après les sections de ses vues. La raison : une contribution ne nomme pas les ressources d'une autre (spec 012, §3.6). `declare` importe l'image de sortie par sa cellule, sous le nom `present.output.drawn` : elle entre et sort en source de copie. La passe lit la source au fragment, écrit l'image entière en cible de couleur, et pose `optional` et `keeps_output`
+
+- (PF.6) **Un seul écrivain par image.** La forme elle-même dit qui remplit la fenêtre. Si elle porte `present.output.drawn`, `present.copy` n'est pas due et l'avis lit le contenu de cette importation. Sinon, rien ne change à P1. Le crochet de tête, fait pour chaque forme, écrit ce mot à chaque image ; `present.copy` le relit. Aucun basculement à demander : la fenêtre garde sa copie jusqu'à la première image de la forme neuve, et la retrouve quand le rendu part. Deux passes finales sur une fenêtre : la seconde est refusée à la compilation (`render_graph.name_taken`)
+
+- (PF.7) **Ce que calcule le shader**, dans l'ordre :
+
+  | Étape | Règle |
+  |-------|-------|
+  | lire | le point exact quand la source a la taille de la sortie ; sinon une lecture filtrée, étirée à la fenêtre |
+  | nettoyer | une valeur qui n'est pas un nombre devient 0 ; l'infini devient la plus grande valeur du format |
+  | gamut | une matrice, de l'espace de travail au sRGB linéaire ; ensuite, rien sous 0. La courbe publiée attend ces primaires et des valeurs positives |
+  | tonalité | `neutral` : la courbe de Khronos, ses trois constantes publiées (0,04 ; 0,76 ; 0,15). `none` : coupée à 1 |
+  | transfert | sRGB, par morceaux, comme `TransferCurve::Srgb` |
+  | tramer | après le transfert, un motif fixe par pixel, d'un demi-pas de 8 bits au plus de chaque côté. Sans lui, un ciel ou un dégradé montre des bandes. Le motif ne dépend ni du temps ni du numéro de l'image : une vue immobile reste immobile. Il ne touche pas le noir ni le blanc exacts. Sur une sortie de plus de 8 bits, l'amplitude suit le pas de son format |
+  | écrire | opaque |
+
+  L'espace de travail est `ScreenSource::color_space`. Le rendu y met le fait `render.working_color_space`, qu'il fournira ; la passe marche donc avant que ce fait existe
+
+- (PF.8) **Les quatre profils.** Un axe `program` : `sdr`, `extended_linear`, `hdr10_pq`, `hlg`. Les quatre programmes sont écrits, compilés et essayés hors écran dans ce lot. Un pipeline n'est créé qu'au chargement et seulement pour un chemin ouvert : ici `sdr`, pour les deux formats de `SDR_PREFERENCE`. Les trois autres sont bloqués et dits (`screen_pass.profile_blocked`, `present.path.list`) jusqu'à `presentation-L4`. La courbe est un axe `branch`, lu dans les données poussées : en changer ne crée aucun pipeline
+
+- (PF.9) **Les données poussées.** 80 octets, sous les 128 du plancher (`gpu.push_data_bytes`), dans la forme close de la spec des shaders (§3.7) : trois lignes de matrice (`float4`), l'échelle de la source (`float2`), sa taille (`uint2`), l'indice de la texture, celui de l'échantillonneur, les drapeaux (courbe, lecture exacte, tramage), et le blanc de papier (1 en SDR). La place reste pour la crête que demande `R-OCI-9`
+
+- (PF.10) **Chaque cas.**
+
+  | Cas | Règle |
+  |-----|-------|
+  | fenêtre cachée | aucune image |
+  | changement de taille | l'image suivante remplit la nouvelle taille ; la source, encore à l'ancienne, est étirée une image ou deux. Aucune compilation, aucune attente |
+  | changement de format | la passe n'est pas due (`format_mismatch`) ; `present` prévient ses suiveurs ; le producteur rappelle `plan` et redépose. Le pipeline de l'autre format est déjà prêt |
+  | appareil perdu ou remplacé | la sortie se ferme (P1.7) ; `screen_pass` redemande ses pipelines sur l'appareil neuf ; `plan` rend `screen_pass.not_ready` d'ici là, puis prévient |
+  | `screen_pass` ou `shader` éteint ou rechargé | le rendu le requiert : il s'arrête avant et repart après. La fenêtre garde sa dernière image, puis la copie |
+  | paquet de shaders absent, ou refusé faute de clé | `plan` rend `screen_pass.shader_absent` ou `screen_pass.pipeline_refused` ; l'événement `screen_pass.unavailable` le dit une fois. Le producteur ne dépose rien : aucune forme en faute, aucune boucle |
+  | pipeline pas prêt pendant une image | la passe est sautée et comptée (spec 012, §3.6) ; la fenêtre garde son image |
+  | image perdue | la règle de P1.8, sans changement |
+  | rien n'a changé | la passe est sautée, l'image de sortie est présentée de nouveau |
+  | casque, rendu hors écran | une sortie comme une autre |
+
+- (PF.11) **Zéro allocation, verrou, attente par image.** La passe lit trois mots atomiques (la courbe, l'étendue de la source, la cellule), écrit 80 octets et enregistre un triangle. Son empreinte mêle la courbe, l'espace et l'étendue ; la version de la cellule et de la source fait le reste. `plan`, la demande des pipelines et les suiveurs vivent aux points de service
+
+- (PF.12) **Réglage.** `present.final.tone_curve` : choix `neutral`, `none` ; défaut `neutral` ; origine `standard:` Khronos PBR Neutral ; portée globale ; sources projet, utilisateur, session ; `writer = author` ; effet à l'image suivante, qu'il redemande. `none` sert au diagnostic. Second réglage, `present.final.dither` : oui ou non, défaut oui, mêmes sources et même effet ; origine `reasoning:` un dégradé sans bandes à 8 bits. Il est lu dans les données poussées, avec la courbe. Un module absent n'a aucun choix listé : L18 (`ombres-ciel-et-image`) ajoutera `peak_adaptive` par une ligne. L'éditeur le montre dans la fenêtre des réglages, par le module
+
+- (PF.13) **Commandes, état, événements, codes.** *Commande neuve* : `screen_pass.status`, une ligne par format et profil (prêt, en attente, bloqué, refusé, avec la raison). `setting.set present.final.tone_curve` change la courbe ; `render_graph.pass.disable present.final` éteint la passe ; `gpu.surface.export` montre l'image finale. *`present.output.list`* gagne `content` (`none`, `copied`, `drawn`), `profile` et `tone_curve`. *Événement neuf* : `screen_pass.unavailable {format, code}`. *Codes neufs* : `screen_pass.shader_absent`, `screen_pass.pipeline_refused`, `screen_pass.profile_blocked`, `screen_pass.not_ready`, `screen_pass.format_unserved`
+
+- (PF.14) **Les défauts.**
+
+  | # | Réponse | Vérification |
+  |---|---------|--------------|
+  | D1, D9, D12 | sans objet : ni objet de jeu, ni script, ni réseau | revue |
+  | D2 | enregistrée sur un worker | revue |
+  | D3, D15 | ni la carte ni une compilation n'arrêtent une image | `a_format_changed_is_deposited_again_never_drawn_wrong` |
+  | D4 | zéro allocation | `the_final_pass_allocates_nothing` |
+  | D5 | structure générée, vérifiée au chargement ; aucune réflexion à l'image | `shared_structs_match_their_slang_source` (spec 332) |
+  | D6 | deux pipelines, créés au chargement ; la courbe n'en crée aucun | `a_curve_changed_creates_no_pipeline` |
+  | D7 | un triangle par fenêtre, quelle que soit la scène | revue |
+  | D8 | les coupures viennent de la déclaration | `the_output_enters_its_first_image_without_content` |
+  | D10 | un shader changé se recharge par la voie de la spec des shaders | lot `shader-rechargement` |
+  | D11 | un shader refusé laisse la fenêtre vivante | `a_missing_package_is_said_once` |
+  | D13 | le paquet est lu en fond, par `shader` | revue |
+  | D14 | aucun générique public ; `present` ne tire pas `shader` | `a_window_without_the_shader_module_still_copies` |
+  | D16 | rien ne se redessine quand rien ne change | `a_still_view_records_no_final_pass` |
+
+- (PF.15) **Ce que ce lot fait mieux, et sa mesure.** C-11 : la courbe laisse les couleurs d'un objet telles que son auteur les a peintes, puis adoucit les hautes lumières. L'app de référence applique par défaut une courbe de film, qui les déplace. *Vérification* : `final_pass_on_copy_writes_the_final_image` et les captures côte à côte de P3. C-10 : une lecture et une écriture par pixel, aucun travail quand la vue ne bouge pas. *Mesure* : `render_graph.timing.read` sur `present.final`, puis `bench/hdr-sortie` (lot `bancs-L3`), qui fixe le seuil. Ce lot ne publie aucun chiffre
+
+- (PF.16) **État de l'art**, vérifié sur internet le 2026-12-21 (DEC-313).
+
+  | Technique | Source | Retenue ? |
+  |-----------|--------|-----------|
+  | courbe neutre de Khronos : entrée linéaire Rec. 709 positive, sortie sous 1, sans passage de gamut | spécification, https://github.com/KhronosGroup/ToneMapping/tree/main/PBR_Neutral ; code, https://raw.githubusercontent.com/KhronosGroup/ToneMapping/main/PBR_Neutral/pbrNeutral.glsl | oui, réécrite dans notre shader d'après la formule publiée |
+  | courbe de Gran Turismo 7 : couleur et lumière traitées ensemble, faite pour les écrans à grande gamme, exemple sous licence MIT | cours de SIGGRAPH 2025, https://blog.selfshadow.com/publications/s2025-shading-course/ ; reprise par BeamNG, https://www.gtplanet.net/beamng-drive-is-using-gran-turismo-7s-hdr-tone-mapping-technology-20260803/ | pas ici : elle vise un jeu, non la couleur exacte d'un objet. Signalée à la spec de l'image finale, comme choix de plus |
+  | un triangle plus grand que l'écran, au lieu de deux | mesure, https://wallisc.github.io/rendering/2021/04/18/Fullscreen-Pass.html (8 µs des deux façons pour un shader simple, 0,1 ms d'écart pour un shader lourd ; carte RTX 2070) | oui |
+  | codage sRGB par la carte, dans un format `_srgb` | formats d'une couche, https://developer.apple.com/documentation/quartzcore/cametallayer/pixelformat | non : la copie veut le même format des deux côtés, et la sortie est `Bgra8Unorm` |
+
+  Non établi : le gain d'une passe de calcul sur un triangle. Le triangle est pris parce qu'une texture courante ne s'écrit pas par un shader (R5.1 (e))
+
+- (PF.17) **Écartés.** (a) *`present` lit l'exportation du rendu dans sa contribution* : le graphe n'a pas de nom entre contributions. (b) *Le rendu donne sa texture à `show`* : une copie n'a pas de tonalité, et `show` ne lit pas une texture du graphe. (c) *La passe dans `t3dd_renderer`* : l'interface et le film en ont besoin sans lui. (d) *Une option de compilation de `t3dd_present`* : la liste des modules ne sait pas dire « requiert `shader` si l'option est prise ». (e) *Un repli par le processeur quand le shader manque* : un second chemin, une image fausse montrée comme juste
+
+- (PF.18) **Le lot `present-passe-finale`**, en deux temps sur une même branche, fusionnée une fois.
+  - **Temps 1, sans aucun shader compilé** : `crates/t3dd_screen_pass/` (`Cargo.toml`, `src/lib.rs`, `src/module.rs`, `src/pass.rs`, `src/reference.rs` (la passe sur le processeur, pour les essais seulement), `src/commands.rs`, `src/codes.rs`, `src/tests.rs`), tous neufs ; `crates/t3dd_present/src/settings/final_pass.rs` (neuf), `src/settings/mod.rs`, `src/graph.rs`, `src/stage.rs`, `src/thread.rs` (l'image de sortie créée aussi comme cible de couleur), `src/module.rs`, `src/commands/status.rs`, `src/lib.rs`, `src/stage_tests.rs` ; `Cargo.toml` (le membre), `Cargo.lock`, `tools/crates.tsv`, `docs/regles/16-decoupage-en-crates.md` (régénéré) ; `crates/t3dd_editor/tests/fixtures/declared-names.txt` ; `docs/help/en/gpu-and-display/present.md`
+  - **Temps 2, après `shader-build-L1`** : `crates/t3dd_screen_pass/shaders/final_pass.slang`, `shaders/manifest.toml`, `src/shaders/generated.rs`, `src/sealed_tests/mod.rs`, `src/sealed_tests/final_pass.rs` ; `tools/check.sh` (la crate dans `sealed_crates` et `sealed_required_crates`)
+
+- (PF.19) **Ce que le lot attend vraiment de `shader-build-L1`** (spec 332) :
+
+  | Attendu | Pour |
+  |---------|------|
+  | la chaîne Slang vers Metal et la signature du paquet | dessiner ; seul le temps 2 en dépend |
+  | le manifeste, `RecipeDecl` et la structure poussée générés | `src/shaders/generated.rs` |
+  | `t3dd_binding.slang` | les liaisons 0, 1 et 2 |
+  | l'empreinte des structures remplie dans `shader` | le refus d'un paquet d'une autre version |
+
+  Ne sont pas attendus : la part DXIL (question 7), la clé posée par `dev.program.launch` (spec 338), le rechargement à chaud. Le temps 1 n'attend que `graphe-sortie` et `present-consommateurs`
+
+- (PF.20) **Les essais**, chacun vu rouge avec sa faute. Les essais « scellés » demandent une carte et `slangc` ; ils tournent par l'étape `sealed-draw`.
+
+  | Essai | Fichier | Ce qu'il montre | Faute qui le rend rouge |
+  |-------|---------|-----------------|-------------------------|
+  | `final_pass_on_copy_writes_the_final_image` | scellé | un dégradé de 0 à 16 ; l'image de sortie égale la référence du processeur, à un pas de 1/255 | le transfert sRGB retiré |
+  | `every_transfer_matches_the_curves_of_the_engine` | scellé | les quatre programmes, hors écran, contre `TransferCurve` | PQ sans sa normalisation |
+  | `a_slow_gradient_shows_no_band` | scellé | un dégradé très lent sur 1 024 pixels : la moyenne de chaque bloc suit la valeur exacte à un quart de pas ; deux images de suite sont égales au bit près ; noir et blanc exacts | le tramage retiré, ou lié au numéro de l'image |
+  | `the_neutral_curve_keeps_a_painted_colour` | `tests.rs` | valeurs calculées à la main d'après la formule publiée | une constante changée |
+  | `a_value_not_finite_never_reaches_the_screen` | scellé | non-nombre, infini, négatif : pixels finis | le nettoyage retiré |
+  | `a_drawn_window_copies_nothing` | `stage_tests.rs` | la forme porte la passe : `present.copy` non due, `content = drawn`, image présentée | le mot de la tête non lu |
+  | `the_copy_comes_back_when_the_drawer_leaves` | `stage_tests.rs` | contribution retirée : l'image donnée à `show` revient | le mot gardé d'une forme à l'autre |
+  | `two_final_passes_on_one_window_are_refused` | `tests.rs` | `render_graph.name_taken`, la forme en place reste | un nom par producteur |
+  | `a_curve_changed_creates_no_pipeline` | `tests.rs` | courbe changée : une image, zéro pipeline, zéro compilation | la courbe en axe `program` |
+  | `a_curve_changed_is_drawn_on_a_still_view` | `tests.rs` | vue immobile : la passe se réenregistre | la courbe hors de l'empreinte |
+  | `a_format_changed_is_deposited_again_never_drawn_wrong` | `tests.rs` | format neuf : passe non due, puis le bon pipeline | la comparaison des formats retirée |
+  | `a_source_smaller_than_the_window_fills_it` | `tests.rs` | l'échelle poussée couvre toute la sortie | l'échelle fixée à 1 |
+  | `a_still_view_records_no_final_pass` | `tests.rs` | rien de neuf : passe sautée | l'empreinte `ALWAYS` |
+  | `the_final_pass_allocates_nothing` | `tests.rs` | mille images, zéro allocation | la matrice refaite dans une liste |
+  | `a_missing_package_is_said_once` | `tests.rs` | aucun paquet : un événement, aucun dépôt | l'événement à chaque service |
+  | `no_final_pipeline_is_created_after_the_loading` | `tests.rs` | les deux formats prêts à la porte | la demande faite au premier `plan` |
+  | `a_window_without_the_shader_module_still_copies` | `examples/p2-fenetre/src/tests.rs` | l'exemple sans `shader` ni `screen_pass` montre la mire | `requires` de `present` élargi |
+
+- (PF.21) **Critère de fin.** Ces essais verts, chacun vu rouge ; les scellés joués sur la machine de mesure, jamais dits passés sans avoir tourné. `tools/check.sh` complet, forcé par `Cargo.lock`. Les manuels écrits. Relecture complète et conformité. L'image dans une vraie scène est le critère de `rendu-L1`
+
+- (PF.22) **Ce qui reste ouvert.** Le passage au chemin `compose`, la grande gamme et la crête sont à `presentation-L4`. Le lissage contre les bandes est à `R-OCI-10`. Aucune machine Vulkan ni Direct3D 12 n'exécute ce code. Une source tenue par le graphe demande l'empreinte G6 (`gpu-empreinte`) : les essais de ce lot emploient une importation, `rendu-L1` l'attend. Le manifeste du rendu doit requérir `present` et `screen_pass` : à écrire par `rendu-L1`

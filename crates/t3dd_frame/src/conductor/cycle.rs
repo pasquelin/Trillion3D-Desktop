@@ -13,6 +13,7 @@ use t3dd_base::{
 use t3dd_command::InvocationId;
 use t3dd_ecs::spatial::PropagationCosts;
 use t3dd_ecs::{AuthorityCheck, World};
+use t3dd_profiling::{CpuZone, ZoneSite};
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{PublishTarget, PublishedCopies, ReloadTarget, Reloaded, SettingsEntry};
 use t3dd_tasks::{
@@ -1254,6 +1255,10 @@ pub struct FrameConductor {
     /// those a lot of service out is taking out included: free for a birth, whose lot takes them
     /// out first, and never given to a track the host adds (`add_track`).
     vacated: Vec<TrackId>,
+    /// The site of the zone of a cycle, built with the conductor: a site allocates when it is
+    /// built, and no cycle of the steady state allocates on the conductor, the first one included.
+    /// Nothing without instrumentation.
+    cycle_zone: ZoneSite,
 }
 
 /// Fixed (structure): the name of the participant the conductor's thread attaches as, to play
@@ -1856,6 +1861,7 @@ impl FrameConductor {
             removing: 0,
             removed: Vec::with_capacity(settings.tracks_initial),
             vacated: Vec::with_capacity(settings.tracks_initial),
+            cycle_zone: Self::cycle_zone_site(),
         };
         // The hook of end of the lots of steps: a step a failed run leaves is closed
         // on the worker, before its world comes back. Placed here, so that no host forgets it;
@@ -5086,6 +5092,12 @@ impl FrameConductor {
         self.cycle_with(scheduler, services, now, None)
     }
 
+    /// The site of the zone of `cycle_with`. Written beside it: a profiler shows the place where
+    /// a site is written, not the place that enters it.
+    fn cycle_zone_site() -> ZoneSite {
+        t3dd_profiling::zone_site!("frame conductor cycle")
+    }
+
     fn cycle_with(
         &mut self,
         scheduler: &Scheduler,
@@ -5093,7 +5105,7 @@ impl FrameConductor {
         now: Nanos,
         forced: Option<ImageRequest>,
     ) -> Result<CycleReport, FrameError> {
-        let _zone = t3dd_profiling::cpu_zone!("frame conductor cycle");
+        let _zone = CpuZone::enter(self.cycle_zone);
         self.status.tally.cycles += 1;
         self.last_now = now;
         // The requests, read once: the stop, for the loop of a conduct of its own; a
