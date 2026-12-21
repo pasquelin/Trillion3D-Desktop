@@ -91,6 +91,9 @@ pub use label::{
     MODULE_NAME_RULE, NAME_KEY_MAX_BYTES, NAME_MAX_BYTES, NameKey, PhotometricUnit, TransferCurve,
     is_dotted_name, is_name_segment, name_distance, same_text,
 };
+#[cfg(windows)]
+pub use lock_file::LOCK_FILE_SHARING;
+pub use lock_file::{share_lock_file, still_names};
 pub use message::{
     BuiltDetail, BuiltMessage, CODE_SEPARATOR, EngineError, ErrorMessage, MessageTemplate,
     write_code_head,
@@ -99,9 +102,6 @@ pub use module::{
     FINGERPRINT_PART_BYTES, HostKind, HostProfile, HostSet, InitialState, KnownModule,
     LoadFingerprint, ModuleName, NO_MODULES, ShippedOutput,
 };
-#[cfg(windows)]
-pub use lock_file::LOCK_FILE_SHARING;
-pub use lock_file::{share_lock_file, still_names};
 pub use panic_text::panic_text;
 pub use placement::Placement;
 pub use rate::{AtomicRate, RATE_TEXT_BYTES, Rate, RationalTime, Rounding};

@@ -30,7 +30,8 @@ pub(crate) fn with_end(path: &Path, end: &str) -> PathBuf {
 /// preferences.
 pub(crate) fn write_whole(path: &Path, words: &str) -> Result<(), String> {
     if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder).map_err(|error| format!("{}: {error}", folder.display()))?;
+        std::fs::create_dir_all(folder)
+            .map_err(|error| format!("{}: {error}", folder.display()))?;
     }
     let (backend, file) = crate::scene_file::local_file(path)?;
     write_kept(&backend, &file, words).map_err(|error| format!("{}: {error}", path.display()))
@@ -240,10 +241,7 @@ mod tests {
             self.files.begin(op, wake)
         }
 
-        fn take(
-            &self,
-            ticket: t3dd_command::StorageTicket,
-        ) -> Option<t3dd_command::StorageResult> {
+        fn take(&self, ticket: t3dd_command::StorageTicket) -> Option<t3dd_command::StorageResult> {
             self.files.take(ticket)
         }
 
@@ -258,7 +256,8 @@ mod tests {
         fn try_lock(
             &self,
             path: &StoragePath,
-        ) -> Result<Option<t3dd_command::persist::StorageLock>, t3dd_command::StorageError> {
+        ) -> Result<Option<t3dd_command::persist::StorageLock>, t3dd_command::StorageError>
+        {
             self.files.try_lock(path)
         }
 
@@ -267,7 +266,8 @@ mod tests {
             path: &StoragePath,
             bytes: &[u8],
             sync: bool,
-        ) -> Result<Option<t3dd_command::persist::StorageLock>, t3dd_command::StorageError> {
+        ) -> Result<Option<t3dd_command::persist::StorageLock>, t3dd_command::StorageError>
+        {
             self.note(Asked::WrittenLocked {
                 name: path.file_name().to_owned(),
                 synced: sync,

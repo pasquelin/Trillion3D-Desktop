@@ -372,7 +372,6 @@ mod lock_system {
             target_os = "solaris"
         )))]
         pub(in crate::create) const NO_LOCK_ERRORS: &[i32] = &[];
-
     }
 
     /// A lock file on Windows: opened without letting it be removed, so that it is never
