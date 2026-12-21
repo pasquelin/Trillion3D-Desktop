@@ -87,6 +87,10 @@ value back.
 | `Pq` | perceptual quantiser (SMPTE ST 2084), high dynamic range; linear light in units of 10 000 cd/m². Input is bound to [0, 1]: light above the peak encodes as the peak; NaN is taken as zero |
 | `Hlg` | hybrid log-gamma (ITU-R BT.2100); scene light in [0, 1]; negative values are taken as zero |
 
+`color_space::linear_matrix(from, to)` gives the matrix that takes a linear colour from one colour
+space to another, the white adapted by the Bradford matrix. It gives `None` for a space a project
+named, whose primaries only its configuration knows. Compute it once, off the image, and keep it.
+
 ## The random generator
 
 `draw` is the one random generator of the engine. It is Philox 4x32 with ten rounds. It is a
@@ -136,4 +140,4 @@ the graphics card computes.
 ## Code
 
 `crates/t3dd_math/src/`: `stored.rs`, `aligned.rs`, `world.rs`, `volume.rs`, `lanes.rs`,
-`color.rs`, `projection.rs`, `draw.rs`, `transcendental.rs`, `fixed.rs`.
+`color.rs`, `color_space.rs`, `projection.rs`, `draw.rs`, `transcendental.rs`, `fixed.rs`.

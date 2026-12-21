@@ -620,3 +620,25 @@ dont le mainteneur a validé l'aspect par défaut (question 12). P-R1 est tenue 
 - (PF.21) **Critère de fin.** Ces essais verts, chacun vu rouge ; les scellés joués sur la machine de mesure, jamais dits passés sans avoir tourné. `tools/check.sh` complet, forcé par `Cargo.lock`. Les manuels écrits. Relecture complète et conformité. L'image dans une vraie scène est le critère de `rendu-L1`
 
 - (PF.22) **Ce qui reste ouvert.** Le passage au chemin `compose`, la grande gamme et la crête sont à `presentation-L4`. Le lissage contre les bandes est à `R-OCI-10`. Aucune machine Vulkan ni Direct3D 12 n'exécute ce code. Une source tenue par le graphe demande l'empreinte G6 (`gpu-empreinte`) : les essais de ce lot emploient une importation, `rendu-L1` l'attend. Le manifeste du rendu doit requérir `present` et `screen_pass` : à écrire par `rendu-L1`
+
+- (PF.23) **Précisions du lot**, écrites par l'implémenteur le 2026-12-21, à relire par la conformité. Elles comblent un silence du texte ; aucune promesse ne change.
+
+  | Point | Précision |
+  |-------|-----------|
+  | noms dans le graphe (PF.4, PF.5, PF.13) | un nom du graphe (`NameKey`) n'a pas de point : `present_output_drawn` et `present_final`. La commande est donc `render_graph.pass.disable present_final` |
+  | source (PF.5) | une importation fixe ou une texture du graphe. Une importation courante n'a pas de vue, donc un shader ne la lit pas : le graphe la refuse à la compilation. La sortie, cible de couleur, reste courante |
+  | espace de la source (PF.4, PF.7) | `declare` rend un `Result`. Un espace codé, ou nommé par un projet, est refusé par un code de plus, `screen_pass.color_space_unserved` : rien n'est déposé |
+  | matrice de l'espace (PF.7) | `t3dd_math::color_space::linear_matrix`, calculée une fois à `declare`. Le blanc s'adapte par la matrice de Bradford |
+  | recettes (PF.8) | une recette par format : `screen_pass.final_bgra8`, `final_rgba8`, `final_rgba16f`. Seule la dernière porte l'axe `profile` à quatre valeurs. Les deux premières n'ont que `sdr` : le chargement crée deux pipelines, pas plus |
+  | essai des profils à grande gamme (PF.8, PF.20) | hors écran, en `Rgba16Float` : le moteur n'a pas de format à 10 bits. Le tramage de PQ et de HLG suit le pas de 10 bits |
+  | courbe dans une grande gamme (PF.8) | elle finit à 1, comme en gamme standard, jusqu'à la crête de `presentation-L4` |
+  | blanc de papier (PF.9) | multiplie la lumière avant le transfert : 1 en gamme standard ; des cd/m² pour PQ ; la lumière de scène du blanc pour HLG |
+  | motif du tramage (PF.7) | bruit à gradient entrelacé, `fract(52,9829189 × fract(0,06711056 x + 0,00583715 y))` |
+  | nettoyage (PF.7) | lu sur les bits du nombre : une carte qui calcule en mode rapide ne peut pas le retirer |
+  | événement (PF.10, PF.13) | `screen_pass.unavailable` : une fois par format, et de nouveau après un retour à l'état prêt |
+  | surface de `present` (PF.4) | s'y ajoutent `OutputShared::dithers`, `FinalProfile`, `SDR_FORMATS` et `OutputContent`, que la passe et l'état lisent |
+  | shaders scellés (PF.20) | le sceau fait un fichier par source : `tests/shaders/final_<profil>.slang`, une par profil, inclut `shaders/final_pass.slang` et fixe la valeur de l'axe |
+
+  Fichiers de plus que PF.18, temps 1 : dans `t3dd_screen_pass`, `src/error.rs`, `src/state.rs`, `src/pipelines.rs`, `src/shaders/mod.rs`, et `src/shaders/generated.rs`, écrit à la main tant que `shader-build-L1` ne le génère pas ; `crates/t3dd_math/src/color_space.rs`, `color.rs`, `lib.rs` ; dans `t3dd_present`, `src/final_pass.rs`, `src/test_support.rs`, `src/commands/mod.rs`, `src/stage_tests/final_pass.rs` ; `examples/p2-fenetre/src/tests.rs`, nommé par PF.20 ; `crates/t3dd_editor/tests/fixtures/engine-sets.txt` ; `docs/help/en/rendering/final-pass.md`, `engine-core/math.md`, `README.md`. Pour les essais seulement : `crates/t3dd_gpu/src/conformance/{mod,sealed,unrun}.rs`, `src/reference/seal.rs`, `src/reference/seal/unrun.rs` (un pipeline qui n'exécute rien) ; `crates/t3dd_render_graph/Cargo.toml`, `src/{lib,nodes,nodes_by_hand}.rs` (l'image d'une sortie jouée à la main). Temps 2 : `crates/t3dd_screen_pass/tests/shaders/`, et la ligne de ce dossier dans `dev.test_shaders.sources`
+
+  Sources, vérifiées le 2026-12-21 : matrice de Bradford, http://www.brucelindbloom.com/Eqn_ChromAdapt.html ; bruit entrelacé, https://blog.demofox.org/2022/01/01/interleaved-gradient-noise-a-different-kind-of-low-discrepancy-sequence/ (Jimenez, SIGGRAPH 2014) ; passage de BT.709 à BT.2020, recommandation UIT-R BT.2087
