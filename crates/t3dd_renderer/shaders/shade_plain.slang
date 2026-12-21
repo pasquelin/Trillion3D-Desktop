@@ -8,13 +8,17 @@ struct PushBlock
     uint2 light;
     uint2 extent;
     uint scene;
-    uint view;
+    uint views;
     uint instances;
     uint list;
+    uint view;
+    uint first_instance;
+    uint first_meshlet;
     uint visibility;
     uint depth;
     uint color;
-    uint reserved;
+    uint reserved0;
+    uint reserved1;
 };
 
 #include "bindings.slang"
@@ -77,7 +81,7 @@ void shade_plain(uint3 thread : SV_DispatchThreadID)
         return;
     }
     uint* light = span_at(push.light);
-    uint* view = buffer_of(push.view);
+    uint* view = view_at(push.views, push.view);
     float3 color;
     if (read_depth_texel(push.depth, pixel) == 0)
     {
@@ -87,7 +91,11 @@ void shade_plain(uint3 thread : SV_DispatchThreadID)
     {
         Scene scene = scene_at(push.scene);
         uint payload = read_uint_texel(push.visibility, pixel);
-        Surface surface = surface_of(payload, scene, buffer_of(push.instances), buffer_of(push.list));
+        Surface surface = surface_of(
+            payload,
+            scene,
+            instances_at(push.instances, push.first_instance),
+            meshlets_at(push.list, push.first_meshlet));
         float facing = saturate(dot(surface.normal, float3_at(light, LIGHT_DIRECTION)));
         color = tint_of(scene, surface.slot)
             * (float3_at(light, LIGHT_SUN) * facing + hemisphere(light, surface.normal.y));

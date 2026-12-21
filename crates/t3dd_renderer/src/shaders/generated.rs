@@ -198,27 +198,27 @@ pub struct CullCounts {
     pub reserved: [u32; t3dd_math::VEC4_AXES],
 }
 
-/// The pushed data of `shaders/view_setup.slang`: the camera, where its pass writes.
+/// The pushed data of `shaders/view_setup.slang`: the cameras, where its pass writes.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct ViewSetupPush {
-    /// Where the camera is in the upload ring: the place of the view, the offset in bytes.
-    pub camera: [u32; t3dd_math::PAIR_PARTS],
-    /// The place of the constants of the view.
-    pub view: u32,
-    /// The place of its counts.
+    /// Where the cameras are in the upload ring: the place of the view, the offset in bytes.
+    pub cameras: [u32; t3dd_math::PAIR_PARTS],
+    /// The place of the constants of the views.
+    pub views: u32,
+    /// The place of their counts.
     pub counts: u32,
 }
 
-/// The pushed data of `shaders/cull_instances.slang`: the scene, the view, its lists.
+/// The pushed data of `shaders/cull_instances.slang`: the scene, the views, their lists.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct CullInstancesPush {
     /// The place of the table of the scene.
     pub scene: u32,
-    /// The place of the constants of the view.
-    pub view: u32,
-    /// The place of its counts.
+    /// The place of the constants of the views.
+    pub views: u32,
+    /// The place of their counts.
     pub counts: u32,
     /// The place of the list of the visible instances.
     pub list: u32,
@@ -228,30 +228,46 @@ pub struct CullInstancesPush {
     pub slots: u32,
     /// The groups on the first axis.
     pub grid_width: u32,
+    /// The instances the list holds for each view.
+    pub instance_capacity: u32,
+    /// The views eliminated together.
+    pub view_count: u32,
     /// Zero.
-    pub reserved: u32,
+    pub reserved0: u32,
+    /// Zero.
+    pub reserved1: u32,
+    /// Zero.
+    pub reserved2: u32,
 }
 
-/// The pushed data of `shaders/cull_meshlets.slang`: the scene, the view, its lists.
+/// The pushed data of `shaders/cull_meshlets.slang`: the scene, the views, their lists.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct CullMeshletsPush {
     /// The place of the table of the scene.
     pub scene: u32,
-    /// The place of the constants of the view.
-    pub view: u32,
-    /// The place of its counts.
+    /// The place of the constants of the views.
+    pub views: u32,
+    /// The place of their counts.
     pub counts: u32,
     /// The place of the list of the visible instances.
     pub instances: u32,
     /// The place of the list of the visible meshlets.
     pub list: u32,
-    /// The place of the arguments of the draw.
+    /// The place of the arguments of the draws.
     pub arguments: u32,
-    /// The meshlets the list holds.
-    pub capacity: u32,
+    /// The meshlets the list holds for each view.
+    pub meshlet_capacity: u32,
+    /// The instances their list holds for each view.
+    pub instance_capacity: u32,
     /// The triangles of the largest meshlet.
     pub max_triangles: u32,
+    /// Zero.
+    pub reserved0: u32,
+    /// Zero.
+    pub reserved1: u32,
+    /// Zero.
+    pub reserved2: u32,
 }
 
 /// The pushed data of `shaders/raster_instances.slang`: what a vertex is read from.
@@ -260,12 +276,20 @@ pub struct CullMeshletsPush {
 pub struct RasterPush {
     /// The place of the table of the scene.
     pub scene: u32,
-    /// The place of the constants of the view.
-    pub view: u32,
+    /// The place of the constants of the views.
+    pub views: u32,
     /// The place of the list of the visible instances.
     pub instances: u32,
     /// The place of the list of the visible meshlets.
     pub list: u32,
+    /// The rank of the view.
+    pub view: u32,
+    /// The first of its visible instances.
+    pub first_instance: u32,
+    /// The first of its visible meshlets.
+    pub first_meshlet: u32,
+    /// Zero.
+    pub reserved: u32,
 }
 
 /// The pushed data of `shaders/shade_plain.slang`: the light, the buffers of the view, its colour.
@@ -278,12 +302,18 @@ pub struct ShadePush {
     pub extent: [u32; t3dd_math::PAIR_PARTS],
     /// The place of the table of the scene.
     pub scene: u32,
-    /// The place of the constants of the view.
-    pub view: u32,
+    /// The place of the constants of the views.
+    pub views: u32,
     /// The place of the list of the visible instances.
     pub instances: u32,
     /// The place of the list of the visible meshlets.
     pub list: u32,
+    /// The rank of the view.
+    pub view: u32,
+    /// The first of its visible instances.
+    pub first_instance: u32,
+    /// The first of its visible meshlets.
+    pub first_meshlet: u32,
     /// The place of the visibility buffer.
     pub visibility: u32,
     /// The place of the depth.
@@ -291,5 +321,7 @@ pub struct ShadePush {
     /// The place of the colour of the view.
     pub color: u32,
     /// Zero.
-    pub reserved: u32,
+    pub reserved0: u32,
+    /// Zero.
+    pub reserved1: u32,
 }

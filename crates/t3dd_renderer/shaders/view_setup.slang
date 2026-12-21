@@ -1,14 +1,14 @@
-// The camera of a view, read where its owner wrote it last, turned into
-// what every other pass of the view reads: no other pass reads the camera
+// The cameras of the views eliminated together, one group per view, read where their owner wrote
+// them last, turned into what every other pass reads: no other pass reads a camera
 // (docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/004-vues-et-niveaux-de-detail.md
-// §3.8). It also empties the counts of the view.
+// §3.8). It also empties the counts of each view.
 //
 // The depth is reversed: one at the near plane, zero at the far one, at infinity in perspective.
 
 struct PushBlock
 {
-    uint2 camera;
-    uint view;
+    uint2 cameras;
+    uint views;
     uint counts;
 };
 
@@ -24,13 +24,14 @@ static const uint CAMERA_HALF_HEIGHT = 11;
 static const uint CAMERA_NEAR = 12;
 static const uint CAMERA_DEPTH = 13;
 static const uint CAMERA_LAYERS = 14;
+static const uint CAMERA_WORDS = 16;
 
 [shader("compute")]
 [numthreads(1, 1, 1)]
-void view_setup()
+void view_setup(uint3 group : SV_GroupID)
 {
-    uint* camera = span_at(push.camera);
-    uint* view = buffer_of(push.view);
+    uint* camera = span_at(push.cameras) + group.x * CAMERA_WORDS;
+    uint* view = view_at(push.views, group.x);
     float4 rotation = float4_at(camera, CAMERA_ROTATION);
     float half_width = asfloat(camera[CAMERA_HALF_WIDTH]);
     float half_height = asfloat(camera[CAMERA_HALF_HEIGHT]);
@@ -68,7 +69,7 @@ void view_setup()
     write_float3(view, VIEW_FORWARD, -back);
     view[VIEW_FAR] = asuint(flat ? near + depth : 0);
 
-    uint* counts = buffer_of(push.counts);
+    uint* counts = counts_at(push.counts, group.x);
     for (uint word = 0; word < COUNT_WORDS; word++)
     {
         counts[word] = 0;

@@ -3,5 +3,7 @@
 //! §3.8, `005-groupes-de-tramage-et-dessins-indirects.md` §3.16).
 
 pub mod camera;
+pub mod culling;
 pub mod light;
+pub mod passes;
 pub mod sections;

@@ -7,9 +7,13 @@
 struct PushBlock
 {
     uint scene;
-    uint view;
+    uint views;
     uint instances;
     uint list;
+    uint view;
+    uint first_instance;
+    uint first_meshlet;
+    uint reserved;
 };
 
 #include "bindings.slang"
@@ -26,8 +30,8 @@ struct RasterVertex
 [shader("vertex")]
 RasterVertex raster_vertex(uint vertex : SV_VertexID, uint rank : SV_InstanceID)
 {
-    uint* list = buffer_of(push.list);
-    SeenInstance seen = read_seen(buffer_of(push.instances), list[rank * VISIBLE_MESHLET_WORDS]);
+    uint* list = meshlets_at(push.list, push.first_meshlet);
+    SeenInstance seen = read_seen(instances_at(push.instances, push.first_instance), list[rank * VISIBLE_MESHLET_WORDS]);
     Mesh mesh = mesh_at(scene_at(push.scene), seen.mesh);
     Meshlet meshlet = meshlet_at(mesh, list[rank * VISIBLE_MESHLET_WORDS + 1]);
     uint triangle = vertex / CORNERS;
@@ -47,7 +51,7 @@ RasterVertex raster_vertex(uint vertex : SV_VertexID, uint rank : SV_InstanceID)
         corner = CORNERS - corner;
     }
     float3 relative = seen.place(corner_position(mesh, meshlet, triangle, corner));
-    uint* view = buffer_of(push.view);
+    uint* view = view_at(push.views, push.view);
     float4 in_view = float4(
         dot(float3_at(view, VIEW_ROWS), relative),
         dot(float3_at(view, VIEW_ROWS + 4), relative),

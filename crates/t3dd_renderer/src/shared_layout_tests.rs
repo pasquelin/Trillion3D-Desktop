@@ -191,8 +191,8 @@ fn the_pushed_blocks_match_their_shaders() {
     pushes!(
         "../shaders/view_setup.slang",
         ViewSetupPush {
-            camera,
-            view,
+            cameras,
+            views,
             counts
         }
     );
@@ -200,35 +200,47 @@ fn the_pushed_blocks_match_their_shaders() {
         "../shaders/cull_instances.slang",
         CullInstancesPush {
             scene,
-            view,
+            views,
             counts,
             list,
             arguments,
             slots,
             grid_width,
-            reserved,
+            instance_capacity,
+            view_count,
+            reserved0,
+            reserved1,
+            reserved2,
         }
     );
     pushes!(
         "../shaders/cull_meshlets.slang",
         CullMeshletsPush {
             scene,
-            view,
+            views,
             counts,
             instances,
             list,
             arguments,
-            capacity,
+            meshlet_capacity,
+            instance_capacity,
             max_triangles,
+            reserved0,
+            reserved1,
+            reserved2,
         }
     );
     pushes!(
         "../shaders/raster_instances.slang",
         RasterPush {
             scene,
-            view,
+            views,
             instances,
-            list
+            list,
+            view,
+            first_instance,
+            first_meshlet,
+            reserved,
         }
     );
     pushes!(
@@ -237,13 +249,17 @@ fn the_pushed_blocks_match_their_shaders() {
             light,
             extent,
             scene,
-            view,
+            views,
             instances,
             list,
+            view,
+            first_instance,
+            first_meshlet,
             visibility,
             depth,
             color,
-            reserved,
+            reserved0,
+            reserved1,
         }
     );
 }
@@ -410,6 +426,7 @@ fn the_words_of_the_shaders_follow_the_structures() {
         ("VisibleInstance", "VISIBLE_INSTANCE_WORDS"),
         ("VisibleMeshlet", "VISIBLE_MESHLET_WORDS"),
         ("CullCounts", "COUNT_WORDS"),
+        ("CameraBlock", "CAMERA_WORDS"),
     ] {
         assert_eq!(
             fields_of(structure).1,
@@ -417,6 +434,14 @@ fn the_words_of_the_shaders_follow_the_structures() {
             "{constant}"
         );
     }
+}
+
+/// The parts of the views follow one another at the size of the constants and their tail. Fault to
+/// see failing: the tail left out of the size.
+#[test]
+fn the_part_of_a_view_holds_its_constants_and_their_tail() {
+    let bytes = fields_of("ViewConstants").1 + fields_of("ViewTail").1;
+    assert_eq!(bytes, word_of("VIEW_WORDS") * size_of::<u32>());
 }
 
 /// The record the frame loop writes is the one the shaders read. Its last word is private there:

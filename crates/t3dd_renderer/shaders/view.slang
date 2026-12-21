@@ -1,5 +1,7 @@
 // What the passes of a view read: the constants `view_setup` derives from the camera, the list of
-// the visible instances and that of the visible meshlets.
+// the visible instances and that of the visible meshlets. The views an output shows of one world
+// are eliminated together (§3.8): each of these buffers holds one part per view, one after the
+// other, at the rank of the view.
 
 // Fixed (format): the words of the constants of a view, its tail included, and where they start.
 static const uint VIEW_CLIP = 0;
@@ -11,6 +13,7 @@ static const uint VIEW_POSITION_LOW = 48;
 static const uint VIEW_NEAR = 51;
 static const uint VIEW_FORWARD = 52;
 static const uint VIEW_FAR = 55;
+static const uint VIEW_WORDS = 56;
 // Fixed (math): the planes on the sides of the volume of a view.
 static const uint SIDE_PLANES = 4;
 
@@ -37,6 +40,30 @@ static const uint COUNT_WORDS = 16;
 // above them, the rank of the meshlet in the list of the view.
 static const uint TRIANGLE_BITS = 7;
 static const uint TRIANGLE_MASK = (1 << TRIANGLE_BITS) - 1;
+
+// The constants of the view of rank `view`.
+uint* view_at(uint place, uint view)
+{
+    return buffer_of(place) + view * VIEW_WORDS;
+}
+
+// The counts of the view of rank `view`.
+uint* counts_at(uint place, uint view)
+{
+    return buffer_of(place) + view * COUNT_WORDS;
+}
+
+// The list of the visible instances, from the place `first`: the first one of a view.
+uint* instances_at(uint place, uint first)
+{
+    return buffer_of(place) + first * VISIBLE_INSTANCE_WORDS;
+}
+
+// The list of the visible meshlets, from the place `first`: the first one of a view.
+uint* meshlets_at(uint place, uint first)
+{
+    return buffer_of(place) + first * VISIBLE_MESHLET_WORDS;
+}
 
 // An instance a view keeps, placed relative to its camera.
 struct SeenInstance

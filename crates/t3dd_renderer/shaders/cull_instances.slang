@@ -1,19 +1,24 @@
-// The instances a view sees, one phase: visible, in a layer of the view, within its distances, in
-// its volume (docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/
-// 004-vues-et-niveaux-de-detail.md §3.10, « Au premier lot »). Each one kept takes the next place
-// of the list by an atomic count, with its placement relative to the camera; then one group of one
-// thread writes the arguments of the dispatch of the meshlets, one group per instance kept.
+// The instances each view sees, one phase, one dispatch for the views eliminated together, the view
+// on the third axis (docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/
+// 004-vues-et-niveaux-de-detail.md §3.8, §3.10, « Au premier lot »): visible, in a layer of the
+// view, within its distances, in its volume. Each one kept takes the next place of the list of its
+// view by an atomic count, with its placement relative to the camera; then one group of one thread
+// writes the arguments of the dispatch of the meshlets.
 
 struct PushBlock
 {
     uint scene;
-    uint view;
+    uint views;
     uint counts;
     uint list;
     uint arguments;
     uint slots;
     uint grid_width;
-    uint reserved;
+    uint instance_capacity;
+    uint view_count;
+    uint reserved0;
+    uint reserved1;
+    uint reserved2;
 };
 
 #include "bindings.slang"
@@ -35,16 +40,15 @@ static const uint FLAG_TWO_SIDED = 1 << 2;
 // Fixed (format): the bits of a distance.
 static const uint DISTANCE_BITS = 16;
 
-// The counts of a group, added to those of the view at once.
+// The counts of a group, added to those of its view at once.
 static const uint TALLIES = 7;
 groupshared uint tallies[TALLIES];
 
 // What becomes of one slot: the word of the count that says it, `NONE` for a slot nobody holds.
-uint test_slot(uint slot, out SeenInstance seen)
+uint test_slot(uint* view, uint slot, out SeenInstance seen)
 {
     seen = {};
     Scene scene = scene_at(push.scene);
-    uint* view = buffer_of(push.view);
     uint* block = scene.block(slot);
     uint record = scene.record_word(slot);
     uint mesh_place = block[record + RECORD_MESH];
@@ -68,7 +72,10 @@ uint test_slot(uint slot, out SeenInstance seen)
         return COUNT_INSTANCES_HIDDEN;
     }
     seen.rotation = placement.rotation;
-    seen.position = relative_position(placement, float3_at(view, VIEW_POSITION_HIGH), float3_at(view, VIEW_POSITION_LOW));
+    seen.position = relative_position(
+        placement,
+        float3_at(view, VIEW_POSITION_HIGH),
+        float3_at(view, VIEW_POSITION_LOW));
     seen.slot = slot;
     seen.scale = placement.scale;
     seen.mesh = mesh_place;
@@ -107,12 +114,12 @@ void cull_instances(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     }
     GroupMemoryBarrierWithGroupSync();
 
-    uint* counts = buffer_of(push.counts);
+    uint* counts = counts_at(push.counts, group.z);
     uint slot = rank_of(group, push.grid_width) * GROUP_THREADS + thread;
     if (slot < push.slots)
     {
         SeenInstance seen;
-        uint end = test_slot(slot, seen);
+        uint end = test_slot(view_at(push.views, group.z), slot, seen);
         if (end != NONE)
         {
             InterlockedAdd(tallies[COUNT_INSTANCES_TESTED], 1);
@@ -123,10 +130,10 @@ void cull_instances(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
         }
         if (end == COUNT_INSTANCES_KEPT)
         {
-            // The list holds every slot: nothing to bound.
+            // The part of a view holds every slot: nothing to bound.
             uint rank;
             InterlockedAdd(counts[COUNT_INSTANCES_KEPT], 1, rank);
-            write_seen(buffer_of(push.list), rank, seen);
+            write_seen(instances_at(push.list, group.z * push.instance_capacity), rank, seen);
             Scene scene = scene_at(push.scene);
             uint flags = scene.block(slot)[scene.record_word(slot) + RECORD_FLAGS];
             if ((flags & FLAG_TWO_SIDED) != 0)
@@ -148,15 +155,20 @@ void cull_instances(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     }
 }
 
-// The arguments of the dispatch of the meshlets: one group per instance kept, on a grid as wide as
-// one axis allows; the groups past the last instance end at once.
+// The arguments of the dispatch of the meshlets, one for the views together: one group per instance
+// kept, on a grid as wide as one axis allows, the view on the third axis. The grid is that of the
+// view that keeps the most; the groups past the last instance of a view end at once.
 [shader("compute")]
 [numthreads(1, 1, 1)]
 void write_meshlet_dispatch()
 {
-    uint kept = buffer_of(push.counts)[COUNT_INSTANCES_KEPT];
+    uint kept = 0;
+    for (uint view = 0; view < push.view_count; view++)
+    {
+        kept = max(kept, counts_at(push.counts, view)[COUNT_INSTANCES_KEPT]);
+    }
     uint* arguments = buffer_of(push.arguments);
     arguments[0] = min(kept, AXIS_GROUPS);
     arguments[1] = (kept + AXIS_GROUPS - 1) / AXIS_GROUPS;
-    arguments[2] = 1;
+    arguments[2] = push.view_count;
 }
