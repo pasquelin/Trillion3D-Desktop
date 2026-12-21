@@ -20,36 +20,58 @@ pub(crate) fn with_end(path: &Path, end: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Writes `words` in the file at `path`, whole or not at all, by the editor's one safe writing of
-/// a file (`crate::scene_file::write_on`: its folder made if need be, a file beside it, synced
-/// when `durable` (`editor.preferences.durable`), renamed over it, its folder synced when
-/// `durable`, a folder made synced then too), so that neither a close cut short nor a cut of the
-/// power ever leaves half a file, or an empty one. On a disk that keeps no lock (a network share
-/// without its service of locks), written anyway, the file beside it without its lock
-/// ([`NoLockKept::WrittenUnlocked`]): a file of the preferences has one writer, this editor. **The
-/// one writing** of a file of the person's preferences.
+/// Writes `words` in the file at `path`, whole or not at all, by the one writing of a file of one
+/// writer ([`write_alone`]). **The one writing** of a file of the person's preferences.
 pub(crate) fn write_whole(path: &Path, words: &str, durable: bool) -> Result<(), String> {
-    write_whole_by(path, words, durable, |files| files)
+    write_alone(path, words.as_bytes(), durable).map(drop)
 }
 
-/// [`write_whole`] on the engine's files of the folder of `path`, as `disk` gives them (a disk of a
+/// How a file of one writer went to the disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Locking {
+    /// Written beside it under its lock.
+    Held,
+    /// Written beside it without its lock: the disk keeps none.
+    Unheld,
+}
+
+/// Writes `bytes` in the file at `path`, whole or not at all, by the editor's one safe writing of
+/// a file (`crate::scene_file::write_on`: its folder made if need be, a file beside it, synced
+/// when `durable`, renamed over it, its folder synced when `durable`, a folder made synced then
+/// too), so that neither a close cut short nor a cut of the power ever leaves half a file, or an
+/// empty one. On a disk that keeps no lock (a network share without its service of locks),
+/// written anyway, the file beside it without its lock ([`NoLockKept::WrittenUnlocked`]): such a
+/// file has one writer, this editor (a file of the preferences, a rescue copy of its session).
+/// **The one writing** of a file of one writer; how it went, or why it is not written.
+pub(crate) fn write_alone(path: &Path, bytes: &[u8], durable: bool) -> Result<Locking, String> {
+    write_alone_by(path, bytes, durable, |files| files)
+}
+
+/// [`write_alone`] on the engine's files of the folder of `path`, as `disk` gives them (a disk of a
 /// test wraps them). The folder is never made here: made before, the safe writing would find it and
 /// never sync it, and a cut of the power could take it away with the file.
-fn write_whole_by<D: StorageBackend>(
+pub(crate) fn write_alone_by<D: StorageBackend>(
     path: &Path,
-    words: &str,
+    bytes: &[u8],
     durable: bool,
     disk: impl FnOnce(NativeFiles) -> D,
-) -> Result<(), String> {
+) -> Result<Locking, String> {
     let (files, file) = crate::scene_file::local_file(path)?;
     let options = crate::scene_file::persist_options(durable);
     crate::scene_file::write_on(
         &disk(files),
         &file,
-        words.as_bytes(),
+        bytes,
         &options,
         NoLockKept::WrittenUnlocked,
     )
+    .map(|written| {
+        if written.unlocked {
+            Locking::Unheld
+        } else {
+            Locking::Held
+        }
+    })
     .map_err(|error| format!("{}: {error}", path.display()))
 }
 
@@ -280,7 +302,7 @@ pub(crate) fn remove_former_leftover(path: &Path, now: SystemTime, quiet: Durati
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use t3dd_command::StoragePath;
 
@@ -291,7 +313,7 @@ mod tests {
 
     /// What the disk of a test is asked, in order.
     #[derive(Debug, PartialEq, Eq)]
-    enum Asked {
+    pub(crate) enum Asked {
         /// A file written under its lock, synced or not, its folder there or not.
         WrittenLocked {
             name: String,
@@ -317,7 +339,7 @@ mod tests {
 
     /// The editor's files of the folder `folder`, each operation they are asked written down first
     /// in `asked`; a disk that keeps no lock when `keeps_locks` is off, as some network shares.
-    struct Watched {
+    pub(crate) struct Watched {
         files: NativeFiles,
         folder: PathBuf,
         keeps_locks: bool,
@@ -332,23 +354,39 @@ mod tests {
         }
     }
 
-    /// Writes `words` at `path` by [`write_whole_by`], synced when `durable`, on a disk that keeps
-    /// locks or not: whether it is written, and what the disk was asked, the other operations left
+    /// Writes `words` at `path` by [`write_alone_by`], synced when `durable`, on a disk that keeps
+    /// locks or not: how it is written, and what the disk was asked, the other operations left
     /// out.
     fn write_watched(
         path: &Path,
         words: &str,
         durable: bool,
         keeps_locks: bool,
-    ) -> (Result<(), String>, Vec<Asked>) {
+    ) -> (Result<Locking, String>, Vec<Asked>) {
+        on_watched(path, keeps_locks, |disk| {
+            write_alone_by(path, words.as_bytes(), durable, disk)
+        })
+    }
+
+    /// How a writing of a test is given its disk: the editor's files wrapped.
+    pub(crate) type Disk = Box<dyn FnOnce(NativeFiles) -> Watched>;
+
+    /// Runs `write` on a disk of a test over the folder of `path`, a disk that keeps locks or not:
+    /// what `write` gave, and what the disk was asked, the other operations left out.
+    pub(crate) fn on_watched<T>(
+        path: &Path,
+        keeps_locks: bool,
+        write: impl FnOnce(Disk) -> T,
+    ) -> (T, Vec<Asked>) {
         let asked = AskedList::default();
         let folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
-        let written = write_whole_by(path, words, durable, |files| Watched {
+        let noted = asked.clone();
+        let written = write(Box::new(move |files| Watched {
             files,
             folder,
             keeps_locks,
-            asked: asked.clone(),
-        });
+            asked: noted,
+        }));
         let asked = asked
             .lock()
             .map(|mut list| std::mem::take(&mut *list))
@@ -464,7 +502,7 @@ mod tests {
         let path = folder.path().join("layout");
         assert!(std::fs::write(&path, "old").is_ok());
         let (written, asked) = write_watched(&path, "new", true, true);
-        assert_eq!(written, Ok(()));
+        assert_eq!(written, Ok(Locking::Held));
         assert!(std::fs::read_to_string(&path).is_ok_and(|words| words == "new"));
         let [
             Asked::WrittenLocked {
@@ -490,7 +528,7 @@ mod tests {
         let folder = t3dd_base::test_support::TestFolder::new("kept-files-not-durable");
         let path = folder.path().join("layout");
         let (written, asked) = write_watched(&path, "quick", false, true);
-        assert_eq!(written, Ok(()));
+        assert_eq!(written, Ok(Locking::Held));
         assert!(std::fs::read_to_string(&path).is_ok_and(|words| words == "quick"));
         let [
             Asked::WrittenLocked {
@@ -517,7 +555,7 @@ mod tests {
         let folder = t3dd_base::test_support::TestFolder::new("kept-files-new-folder");
         let path = folder.path().join("new").join("layout");
         let (written, asked) = write_watched(&path, "words", true, true);
-        assert_eq!(written, Ok(()));
+        assert_eq!(written, Ok(Locking::Held));
         assert!(std::fs::read_to_string(&path).is_ok_and(|words| words == "words"));
         let [
             Asked::WrittenLocked {
@@ -551,7 +589,7 @@ mod tests {
         let path = folder.path().join("layout");
         assert!(std::fs::write(&path, "old").is_ok());
         let (written, asked) = write_watched(&path, "new", true, false);
-        assert_eq!(written, Ok(()));
+        assert_eq!(written, Ok(Locking::Unheld));
         assert!(std::fs::read_to_string(&path).is_ok_and(|words| words == "new"));
         let [
             Asked::WrittenLocked { name: refused, .. },

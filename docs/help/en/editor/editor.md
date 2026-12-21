@@ -225,7 +225,7 @@ of the host (see « From a terminal » below).
 | `editor.scene.save` | File › Save, Cmd+S: the scene into its file; refused for the scene of example, which has none yet (`editor.no_file`): the window then asks for one. Asked while the editor closes, it answers once the file is written, or why it is not (`editor.not_written`) |
 | `editor.scene.save_as` | File › Save the scene as…, Shift+Cmd+S: the system's box, open on the folder of the project, names the file; refused for a file out of the folder of the project (`editor.outside_project`, `..` and links resolved): nothing is written |
 | `editor.scene.get` | nothing of the window: its file, its name, whether it has changes not saved, its entities, the savings not yet written |
-| `editor.rescue.get` | nothing of the window: the rescue copy offered, the file of its scene, whether that file changed since; refused when there is none (`editor.no_rescue`) |
+| `editor.rescue.get` | nothing of the window: the rescue copy offered, the file of its scene, whether that file changed since, whether it is offered without its lock (`unlocked`, a disk that keeps none); refused when there is none (`editor.no_rescue`) |
 | `editor.rescue.restore` | Restore, in the question of a rescue copy: its scene is shown with changes not saved, its file written only when you save. Refused without a copy (`editor.no_rescue`), and while the scene shown has changes not saved (`editor.unsaved`) unless `discard` forgets them |
 | `editor.rescue.remove` | Delete the Copy, in the same question: this cannot be undone; refused without a copy (`editor.no_rescue`) |
 
@@ -398,9 +398,15 @@ as `editor.scene_file.durable` says; a file of your preferences, as `editor.pref
 says (default on). A crash never leaves it half written; synced, a cut of the power never leaves
 it empty. On a disk that keeps no lock (a network share without its service of locks), a scene
 is refused, as another editor may write it; your preferences are written anyway, without the
-lock. Two editors of yours may write the same file of your preferences on such a disk at the same
-instant: the file stays whole, and one of the two writings says that it failed. A folder of the
-preferences that is missing is made by that writing; it is synced only when
+lock, and so is a rescue copy, as its name is new to the session of its editor and no other editor
+writes it: the journal of the events then says "rescue copy written without a lock (the disk keeps
+none)". At the next launch, such a copy is read without its lock: one that the file of its scene
+holds is removed; another is offered all the same, as losing your work is worse than a question
+asked twice. Its question warns you: "This disk keeps no lock: another editor open may offer the
+same copy." The journal and the messages name it: "rescue copy offered without a lock: the disk
+keeps none", and `editor.rescue.get` answers `unlocked`. A copy restored without its lock is never written over: another editor may have restored it too, so a later rescue copy of that scene gets a name of its own. Once that copy is written whole, the copy restored is removed: the new one holds all it held. Two editors of yours may write the same file of your preferences on such a
+disk at the same instant: the file stays whole, and one of the two writings says that it failed.
+A folder of the preferences that is missing is made by that writing; it is synced only when
 `editor.preferences.durable` is on. A folder of the rescue copies that is missing is made by the
 writing of a copy, and always synced, as a copy always is. An editor of an earlier version wrote
 each file of your preferences into `<file>.writing` first, without a lock, and a close cut short

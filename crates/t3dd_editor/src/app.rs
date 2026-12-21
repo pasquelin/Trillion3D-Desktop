@@ -38,7 +38,7 @@ use crate::editor_windows::{self, Asked, EditorWindow};
 use crate::events_log::EventsLog;
 use crate::hand::{Hand, Pressed};
 use crate::input;
-use crate::kept_files::{KeptEnd, KeptFiles, RecentFile};
+use crate::kept_files::{KeptEnd, KeptFiles, Locking, RecentFile};
 use crate::labels::{self, Label, Language};
 use crate::navigation::{Flight, Gesture as CameraGesture, ViewButton};
 use crate::opening::{self, Opening};
@@ -3844,7 +3844,7 @@ impl Running {
         labels::fill(&mut title, named, &[&self.session.editor.scene.name]);
         let question = asks::SaveQuestion {
             title,
-            message,
+            message: message.to_owned(),
             save,
             discard,
             stay: Label::SetCancel.text(self.language),
@@ -4150,7 +4150,8 @@ impl Running {
         self.give_scene_job(job, Label::RescueRemove);
     }
 
-    /// What the search of a rescue copy found: the one offered, and those damaged, said in the log.
+    /// What the search of a rescue copy found: the one offered, and those damaged, said in the
+    /// log; one offered without its lock is said there too.
     fn rescue_found(&mut self, found: crate::rescue::Found) {
         for (copy, why) in found.damaged {
             let lies = copy.display().to_string();
@@ -4161,13 +4162,21 @@ impl Running {
                 (LogLevel::Warning, LogTopic::Document),
             );
         }
-        let rescue = &mut self.session.editor.rescue;
         if let Some(offer) = found.offer
             && offer.project == self.session.editor.scene.project
         {
-            self.events
-                .fact(format_args!("rescue copy found: {}", offer.copy.display()));
-            rescue.offered = Some(offer);
+            let lies = offer.copy.display().to_string();
+            self.events.fact(format_args!("rescue copy found: {lies}"));
+            if let Some(why) = &offer.unlocked {
+                self.events.fact(format_args!(
+                    "rescue copy offered without a lock: the disk keeps none: {lies}: {why}"
+                ));
+                self.log.noted(
+                    [Label::RescueUnlockedLog.text(self.language), why, &lies],
+                    (LogLevel::Warning, LogTopic::Document),
+                );
+            }
+            self.session.editor.rescue.offered = Some(offer);
         }
         self.woken = true;
     }
@@ -4192,20 +4201,15 @@ impl Running {
             || panels::SCENE_NAME.to_owned(),
             crate::scene_file::scene_name,
         );
-        let message = if offer.changed {
-            Label::RescueAskChanged
-        } else {
-            Label::RescueAskMessage
-        };
+        let message = offer.asked_words(self.language);
         let copy = offer.copy.clone();
         let words = [
             Label::RescueAskTitle,
-            message,
             Label::RescueRestore,
             Label::RescueRemove,
             Label::RescueLater,
         ];
-        let [named, message, save, discard, stay] = words.map(|label| label.text(self.language));
+        let [named, save, discard, stay] = words.map(|label| label.text(self.language));
         let mut title = String::new();
         labels::fill(&mut title, named, &[&name]);
         // Its first button, the one Enter plays, restores: it loses nothing.
@@ -12051,29 +12055,50 @@ fn tell_end(message: &str, events: &mut EventsLog) {
 /// Says in the journal of the events, and on the stream of errors, what became of the rescue copies
 /// as the editor closed.
 fn tell_rescue(end: &RescueEnd, events: &mut EventsLog) {
-    let said = match end {
+    let mut said = String::new();
+    if said_of_rescue(end, &mut said) {
+        eprintln!("t3dd-editor: {said}");
+    }
+    events.fact(format_args!("{said}"));
+}
+
+/// Writes into `said` what the journal says of the rescue copy `end`: whether the stream of errors
+/// says it too. A copy written without a lock, on a disk that keeps none, says so.
+fn said_of_rescue(end: &RescueEnd, said: &mut String) -> bool {
+    // Writing into a text never fails.
+    let _ = match end {
         RescueEnd::Written(rescued) => {
             let copy = rescued.copy.display();
             match (&rescued.written, &rescued.partial) {
-                (Err(why), _) => format!("the rescue copy is not written: {copy}: {why}"),
-                (Ok(()), None) => format!("rescue copy written: {copy}"),
-                (Ok(()), Some(why)) => format!(
+                (Err(why), _) => write!(said, "the rescue copy is not written: {copy}: {why}"),
+                (Ok(Locking::Held), None) => write!(said, "rescue copy written: {copy}"),
+                (Ok(Locking::Unheld), None) => write!(
+                    said,
+                    "rescue copy written without a lock (the disk keeps none): {copy}"
+                ),
+                (Ok(Locking::Held), Some(why)) => write!(
+                    said,
                     "rescue copy written without what the editor does not show: {copy}: {why}"
+                ),
+                (Ok(Locking::Unheld), Some(why)) => write!(
+                    said,
+                    "rescue copy written without a lock (the disk keeps none), without what the \
+                     editor does not show: {copy}: {why}"
                 ),
             }
         }
-        RescueEnd::Unanswered(copy) => format!(
+        RescueEnd::Unanswered(copy) => write!(
+            said,
             "the rescue copy is not written: {}: {NO_ANSWER}",
             copy.display()
         ),
         RescueEnd::Removed(Ok(())) => {
-            events.fact(format_args!("rescue copy removed: nothing left to keep"));
-            return;
+            let _ = write!(said, "rescue copy removed: nothing left to keep");
+            return false;
         }
-        RescueEnd::Removed(Err(why)) => format!("a rescue copy is not removed: {why}"),
+        RescueEnd::Removed(Err(why)) => write!(said, "a rescue copy is not removed: {why}"),
     };
-    eprintln!("t3dd-editor: {said}");
-    events.fact(format_args!("{said}"));
+    true
 }
 
 /// Says in the journal of the events what came of a file of the preferences as the editor closed;
@@ -14088,6 +14113,30 @@ mod tests {
         );
         for route in [Route::Main, Route::Bubble, Route::Picker, Route::Unknown] {
             assert_eq!(closing(route), None, "{route:?}: no command closes it");
+        }
+    }
+
+    /// A rescue copy written without a lock, on a disk that keeps none, is said so in the journal;
+    /// one written under its lock is not. The fault: nothing told the person that the copy had no
+    /// lock (issue #70).
+    #[test]
+    fn the_journal_says_a_copy_written_without_a_lock() {
+        let said = |written, partial: Option<&str>| {
+            let mut said = String::new();
+            let end = RescueEnd::Written(crate::scene_file::Rescued {
+                copy: std::path::PathBuf::from("a.rescue"),
+                partial: partial.map(str::to_owned),
+                written,
+            });
+            let told = said_of_rescue(&end, &mut said);
+            (said, told)
+        };
+        for partial in [None, Some("unread")] {
+            let (unheld, told) = said(Ok(Locking::Unheld), partial);
+            assert!(unheld.contains("without a lock"), "{unheld}");
+            assert!(told, "on the stream of errors too");
+            let (held, _) = said(Ok(Locking::Held), partial);
+            assert!(!held.contains("without a lock"), "{held}");
         }
     }
     use t3dd_controls::widgets::test_kit::canvas as test_canvas;

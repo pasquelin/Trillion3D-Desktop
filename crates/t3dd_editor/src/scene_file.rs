@@ -24,7 +24,7 @@ use std::time::Instant;
 
 use t3dd_base::StableId;
 use t3dd_command::persist::{
-    NoLockKept, PersistOptions, landing_out_of, replace_file_without_copy,
+    NoLockKept, PersistOptions, WrittenFiles, landing_out_of, replace_file_without_copy,
 };
 use t3dd_command::{
     CommandError, FileWrite, NativeFiles, PersistSync, StorageBackend, StorageCalls, StoragePath,
@@ -40,6 +40,7 @@ use t3dd_scene::format::{ReadReport, RecordReader};
 use t3dd_scene::migrate::MigrationRegistry;
 
 use crate::history::Point;
+use crate::kept_files::Locking;
 use crate::swarm::{
     BOX_NAME, EntityValues, Extent, GivenNames, Kind, NUMBER_SPACE, Naming, Position, Swarm, Tint,
     Visibility,
@@ -559,13 +560,26 @@ impl SceneKeeper {
     /// Writes the rescue copy `ask`: the document held, or read first from the copy restored or
     /// from the file of the scene, with the entities put into it. A file that can no longer be
     /// read holds back no copy: it is then made of what the editor shows alone, and why is
-    /// answered.
+    /// answered. Written at a file of its own, the copy restored is removed.
     fn rescue(&mut self, ask: RescueJob) -> Rescued {
+        // Whether the document holds all the copy restored held: kept since its restoring, or read
+        // from it now.
+        let mut holds_restored = ask.restored.is_some() && self.document.is_some();
         let recovered = match (&ask.restored, &ask.opened_from) {
-            (Some((copy, most_bytes)), _) if self.document.is_none() => {
-                self.read_rescue(copy, *most_bytes).map(|read| {
-                    self.adopt(read, ask.file.as_deref());
-                })
+            (Some((copy, most_bytes)), opened_from) if self.document.is_none() => {
+                match self.read_rescue(copy, *most_bytes) {
+                    Ok(read) => {
+                        self.adopt(read, ask.file.as_deref());
+                        holds_restored = true;
+                        Ok(())
+                    }
+                    // Gone or unread (on a disk that keeps no lock, another editor that restored
+                    // it too may have removed it): the file of the scene keeps what is not shown.
+                    Err(why) => match opened_from {
+                        Some(_) => self.recover(opened_from.as_ref()),
+                        None => Err(why),
+                    },
+                }
             }
             (_, opened_from) => self.recover(opened_from.as_ref()),
         };
@@ -578,6 +592,18 @@ impl SceneKeeper {
             let of = (ask.project.as_path(), ask.file.as_deref());
             crate::rescue::write(&ask.copy, of, self.text()?)
         });
+        // A copy restored without its lock is never written over (`Rescue::target`): the new one,
+        // written whole from it, holds all it held, and it goes, never offered again with older
+        // work; a new copy partial, or not made from it, keeps it.
+        // `holds_restored` implies `recovered` is whole: a document held, or the copy read.
+        if written.is_ok()
+            && holds_restored
+            && let Some((restored, _)) = &ask.restored
+            && restored != &ask.copy
+            && let Err(why) = crate::rescue::remove_copy(restored)
+        {
+            eprintln!("t3dd-editor: a rescue copy is not removed: {why}");
+        }
         Rescued {
             copy: ask.copy,
             partial: recovered.err(),
@@ -637,27 +663,27 @@ pub(crate) fn persist_options(durable: bool) -> PersistOptions {
 fn write_with(path: &Path, bytes: &[u8], options: &PersistOptions) -> Result<(), String> {
     let (backend, file) = local_file(path)?;
     write_on(&backend, &file, bytes, options, NoLockKept::Refused)
+        .map(drop)
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// Writes `bytes` in the file `file` of the files `backend` by the engine's one safe writing of a
 /// file without copy, as `options` say; on a disk that keeps no lock, as `no_lock` says: a scene is
-/// refused, a file of the person's preferences written anyway (`crate::kept_files`). The one
-/// writing of every file the editor writes whole.
+/// refused, a file of one writer written anyway (`crate::kept_files::write_alone`). The one
+/// writing of every file the editor writes whole; what it did.
 pub(crate) fn write_on(
     backend: &dyn StorageBackend,
     file: &StoragePath,
     bytes: &[u8],
     options: &PersistOptions,
     no_lock: NoLockKept,
-) -> Result<(), CommandError> {
+) -> Result<WrittenFiles, CommandError> {
     replace_file_without_copy(
         &mut StorageCalls::immediate(backend),
         &FileWrite { path: file, bytes },
         options,
         no_lock,
     )
-    .map(drop)
 }
 
 /// The engine's files rooted at the folder of `path`, and the name of its file in them: the one
@@ -748,12 +774,12 @@ pub(crate) struct RescueJob {
 }
 
 /// What came of a rescue copy: its file, why it lacks what the editor does not show, if it does,
-/// and whether it is written.
+/// and how it is written, or why not.
 #[derive(Debug)]
 pub(crate) struct Rescued {
     pub(crate) copy: PathBuf,
     pub(crate) partial: Option<String>,
-    pub(crate) written: Result<(), String>,
+    pub(crate) written: Result<Locking, String>,
 }
 
 impl Job {

@@ -2,17 +2,18 @@
 //! saved when its display fails, offered at the next launch on the same project. One file a copy,
 //! in a folder of the person ([`FOLDER`]), never in the project: a head (the project, the file of
 //! the scene, the state of that file), then the text of the scene. Written whole or not at all by
-//! the one safe writing of the scenes. A copy offered is held by a lock while its editor lives: no
-//! other editor offers it. Every reading and writing is off the images, on the thread of the files
-//! of the scenes.
+//! the one writing of a file of one writer, a disk without locks comprised. A copy offered is held
+//! by a lock while its editor lives: no other editor offers it. On a disk that keeps no lock, it is
+//! offered all the same, the person warned that another editor may offer it too. Every reading and
+//! writing is off the images, on the thread of the files of the scenes.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use t3dd_collections::ContentHash;
+use t3dd_command::{NativeFiles, StorageBackend};
 
-use crate::kept_files::with_end;
-use crate::scene_file::write_whole;
+use crate::kept_files::{Locking, with_end, write_alone_by};
 
 /// Fixed (format): the folder of the rescue copies, beside the preferences of the person.
 pub(crate) const FOLDER: &str = "rescue";
@@ -155,28 +156,31 @@ pub(crate) fn text_of(path: &Path, most_bytes: u64) -> Result<String, String> {
 
 /// Writes at `copy` the rescue copy of the scene of text `text`, of the file `file` in the project
 /// `project`, its folder made and synced by the safe writing if need be: whole or not at all,
-/// always synced.
-pub(crate) fn write(copy: &Path, from: (&Path, Option<&Path>), text: &str) -> Result<(), String> {
-    write_by(copy, from, text, write_whole)
+/// always synced. A copy has one writer, the editor of its session: on a disk that keeps no lock,
+/// written anyway, without its lock (`crate::kept_files::write_alone`); how it went.
+pub(crate) fn write(
+    copy: &Path,
+    from: (&Path, Option<&Path>),
+    text: &str,
+) -> Result<Locking, String> {
+    write_by(copy, from, text, |files| files)
 }
 
-/// How a copy is written whole: `crate::scene_file::write_whole`, or a disk of a test.
-type WriteWhole = fn(&Path, &[u8], bool) -> Result<(), String>;
-
-/// [`write`] by `write_whole`. The folder is never made here: made before, the safe writing would
-/// find it and never sync it, and a cut of the power could take it away with the copy.
-fn write_by(
+/// [`write`] on the engine's files, as `disk` gives them (a disk of a test wraps them). The folder
+/// is never made here: made before, the safe writing would find it and never sync it, and a cut of
+/// the power could take it away with the copy.
+fn write_by<D: StorageBackend>(
     copy: &Path,
     (project, file): (&Path, Option<&Path>),
     text: &str,
-    write_whole: WriteWhole,
-) -> Result<(), String> {
+    disk: impl FnOnce(NativeFiles) -> D,
+) -> Result<Locking, String> {
     let head = Head {
         project: project.to_path_buf(),
         file: file.map(Path::to_path_buf),
         stamp: file.and_then(Stamp::of),
     };
-    write_whole(copy, written(&head, text).as_bytes(), true)
+    write_alone_by(copy, written(&head, text).as_bytes(), true, disk)
 }
 
 /// A copy offered to the person, held by this editor until it is let go.
@@ -191,19 +195,45 @@ pub(crate) struct Offer {
     pub(crate) changed: bool,
     /// Whether the person was asked about it.
     pub(crate) asked: bool,
-    /// Its lock, let go with it.
-    _held: Held,
+    /// What the system said of its lock, on a disk that keeps none: offered without it, another
+    /// editor may offer it at the same time. None when it is held.
+    pub(crate) unlocked: Option<String>,
+    /// Its lock, let go with it; none on a disk that keeps no lock.
+    _held: Option<Held>,
 }
 
 impl Offer {
     /// Removes the copy, held meanwhile.
     pub(crate) fn remove(self) -> Result<(), String> {
-        match std::fs::remove_file(&self.copy) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                Err(format!("{}: {error}", self.copy.display()))
-            }
-            _ => Ok(()),
+        remove_copy(&self.copy)
+    }
+
+    /// The message of the question about it, in `language`: why it was kept, or that the file of
+    /// its scene changed since; then, on a disk that keeps no lock, that another editor open may
+    /// offer the same copy.
+    pub(crate) fn asked_words(&self, language: crate::labels::Language) -> String {
+        use crate::labels::Label;
+        let message = if self.changed {
+            Label::RescueAskChanged
+        } else {
+            Label::RescueAskMessage
+        };
+        let mut words = message.text(language).to_owned();
+        if self.unlocked.is_some() {
+            words.push_str("\n\n");
+            words.push_str(Label::RescueAskUnlocked.text(language));
         }
+        words
+    }
+}
+
+/// Removes the copy at `copy`; one already gone is no error.
+pub(crate) fn remove_copy(copy: &Path) -> Result<(), String> {
+    match std::fs::remove_file(copy) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{}: {error}", copy.display()))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -216,10 +246,11 @@ struct Held {
 
 impl Held {
     /// The lock of the copy at `copy`, if no other editor holds it, taken within `tries_most`
-    /// takings (`crate::child::take_lock`); why, when the system did not let it be taken.
-    fn take(copy: &Path, tries_most: u32) -> std::io::Result<Option<Self>> {
+    /// takings by `take_lock` (`crate::child::take_lock_where_kept`); why, when the system did not
+    /// let it be taken, a disk that keeps no lock comprised.
+    fn take(copy: &Path, tries_most: u32, take_lock: TakeLock) -> std::io::Result<Option<Self>> {
         let lock = with_end(copy, LOCK_AFTER);
-        let file = crate::child::take_lock(&lock, tries_most)?;
+        let file = take_lock(&lock, tries_most)?;
         Ok(file.map(|file| Self { lock, _file: file }))
     }
 }
@@ -242,8 +273,24 @@ pub(crate) struct Found {
 /// of scene at most, the lock of each taken within `lock_tries` takings
 /// (`editor.lock_tries_most`). A copy damaged is put aside, never offered; one whose lock the
 /// system did not let be taken is told, never offered; one that holds what the file of its scene
-/// holds is removed, nothing being lost.
-pub(crate) fn find(folder: &Path, project: &Path, (most_bytes, lock_tries): (u64, u32)) -> Found {
+/// holds is removed, nothing being lost. On a disk that keeps no lock, a copy is read without its
+/// lock, removed as well when nothing is lost, else offered without it ([`Offer::unlocked`]):
+/// losing the work is worse than a question asked twice (point 6 of the rescue copy,
+/// `018-editeur-calibreur-et-document-de-scene.md`).
+pub(crate) fn find(folder: &Path, project: &Path, bounds: (u64, u32)) -> Found {
+    find_by(folder, project, bounds, crate::child::take_lock_where_kept)
+}
+
+/// How the lock of a copy is taken: `crate::child::take_lock_where_kept`, or a disk of a test.
+type TakeLock = fn(&Path, u32) -> std::io::Result<Option<std::fs::File>>;
+
+/// [`find`], each lock taken by `take_lock`.
+fn find_by(
+    folder: &Path,
+    project: &Path,
+    (most_bytes, lock_tries): (u64, u32),
+    take_lock: TakeLock,
+) -> Found {
     let mut found = Found::default();
     let Ok(entries) = std::fs::read_dir(folder) else {
         return found;
@@ -261,9 +308,12 @@ pub(crate) fn find(folder: &Path, project: &Path, (most_bytes, lock_tries): (u64
             continue;
         }
         // Held, then read: an editor that just removed it leaves nothing to read.
-        let held = match Held::take(&copy, lock_tries) {
-            Ok(Some(held)) => held,
+        let (held, unlocked) = match Held::take(&copy, lock_tries, take_lock) {
+            Ok(Some(held)) => (Some(held), None),
             Ok(None) => continue,
+            // A disk that keeps no lock: read and offered without it. A passing want of locks on a
+            // disk that keeps them may say so too: a copy then removed as saved loses nothing.
+            Err(error) if t3dd_base::keeps_no_lock(&error) => (None, Some(error.to_string())),
             Err(error) => {
                 found.damaged.push((copy, error.to_string()));
                 continue;
@@ -295,21 +345,21 @@ pub(crate) fn find(folder: &Path, project: &Path, (most_bytes, lock_tries): (u64
                 .and_then(|saved| String::from_utf8(saved).ok())
                 .is_some_and(|saved| same_scene(&saved, &text))
         });
-        let offer = Offer {
+        if as_saved {
+            if let Err(why) = remove_copy(&copy) {
+                eprintln!("t3dd-editor: a rescue copy is not removed: {why}");
+            }
+            continue;
+        }
+        found.offer = Some(Offer {
             changed: head.file.as_deref().and_then(Stamp::of) != head.stamp,
             copy,
             project: project.to_path_buf(),
             file: head.file,
             asked: false,
+            unlocked,
             _held: held,
-        };
-        if as_saved {
-            if let Err(why) = offer.remove() {
-                eprintln!("t3dd-editor: a rescue copy is not removed: {why}");
-            }
-            continue;
-        }
-        found.offer = Some(offer);
+        });
         break;
     }
     found
@@ -376,12 +426,14 @@ pub(crate) struct Rescue {
 
 impl Rescue {
     /// The file the copy of the scene shown is written at: that of the copy it was restored from,
-    /// else a new one named by `id`. None when the editor writes none.
+    /// else a new one named by `id`. None when the editor writes none. A copy restored without its
+    /// lock, on a disk that keeps none, is never written over: another editor may have restored it
+    /// too, and the two writings would lose the work of one.
     pub(crate) fn target(&self, id: t3dd_base::StableId) -> Option<PathBuf> {
         let folder = self.folder.as_ref()?;
         Some(match &self.restored {
-            Some(restored) => restored.copy.clone(),
-            None => folder.join(format!("{id}{EXTENSION}")),
+            Some(restored) if restored.unlocked.is_none() => restored.copy.clone(),
+            _ => folder.join(format!("{id}{EXTENSION}")),
         })
     }
 
