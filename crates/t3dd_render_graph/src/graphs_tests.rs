@@ -1042,7 +1042,7 @@ fn the_objects_of_a_form_stay_until_the_new_one_draws() {
 }
 
 /// A code taken alone, then other forms, all before the owner takes a graph: the objects of the
-/// form whose graph still runs stay until an image of a new one left, and it runs without a fault;
+/// form whose graph still runs stay until a new one is proved, and it runs without a fault;
 /// those of a form whose graph was never taken go at its replacement, so that changes one after
 /// another hold no more. Fault seen failing: the graph of the new code, ready, taken for that of a
 /// form that never ran, and the objects the old graph still records on destroyed.
@@ -1056,8 +1056,6 @@ fn a_code_then_a_form_keep_the_objects_of_the_graph_that_runs() {
     opened.compile_once();
     opened.take_into(slot);
     run_once(&mut me, slot);
-    let first = opened.image().number();
-    assert_eq!(opened.graphs.form_proved(id, first), Ok(()));
     let scene = first_texture(&opened.image(), 0).unwrap_or_else(|| panic!("the scene"));
     opened.deposit_set(id, window.scene(&opened.log, "new"));
     assert_eq!(opened.serve(0).codes_taken, 1, "its code alone");
@@ -1087,17 +1085,11 @@ fn a_code_then_a_form_keep_the_objects_of_the_graph_that_runs() {
             .any(|said| matches!(said, crate::graphs::Said::Skipped { .. })),
         "{said:?}"
     );
+    // Taken, said in force and proved at once.
     opened.take_into(slot);
     assert!(
-        alive(&opened.device, scene),
-        "kept while the new form is tried"
-    );
-    run_once(&mut me, slot);
-    let drawn = opened.outcome().last().form;
-    assert_eq!(opened.graphs.form_proved(id, drawn), Ok(()));
-    assert!(
         !alive(&opened.device, scene),
-        "given back once the new form drew"
+        "given back once the new form is proved"
     );
 }
 
