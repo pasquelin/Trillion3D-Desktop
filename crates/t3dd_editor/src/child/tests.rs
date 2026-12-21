@@ -298,10 +298,11 @@ fn no_child_outlives_the_editor() {
     let folder = TestFolder::new("calibrator-outlive");
     let pid = folder.path().join("pid");
     let args = folder.path().join("args");
+    // Its number written whole beside, then named: the file named is never seen empty.
     let body = format!(
-        "echo \"$@\" > '{}'\necho $$ > '{}'\nexec sleep 30",
+        "echo \"$@\" > '{}'\necho $$ > '{pid}.part'\nmv '{pid}.part' '{pid}'\nexec sleep 30",
         args.display(),
-        pid.display()
+        pid = pid.display()
     );
     let program = script(folder.path(), "long", &body);
     let (mut children, _) = children(program, folder.path());
@@ -646,21 +647,30 @@ fn a_lock_not_taken_by_the_first_launch_is_taken_by_the_next() {
 }
 
 /// A taking of the lock at a path of `folder` whose check of the path answers `answers` at each
-/// call, counted; the test fails past the bound of the takings (`editor.lock_tries_most`), so that
-/// a taking without end stops there. The answer, and the calls of the check.
+/// call, counted; answered false, the lock was removed: its file is, as a sweep does. A copy of
+/// each lock taken stays held until the taking ends, as a program another test spawns at that
+/// moment holds it an instant more: the lock made again is a file of its own, which no such copy
+/// holds. The test fails past the bound of the takings (`editor.lock_tries_most`), so that a
+/// taking without end stops there. The answer, and the calls of the check.
 fn taken_with(
     folder: &TestFolder,
     answers: impl Fn(u32) -> std::io::Result<bool>,
 ) -> (std::io::Result<Option<std::fs::File>>, u32) {
     let lock = folder.path().join("held");
     let asked = std::cell::Cell::new(0_u32);
-    let taken = take_lock_by(&lock, lock_tries(), |_, _| {
+    let copies = std::cell::RefCell::new(Vec::new());
+    let taken = take_lock_by(&lock, lock_tries(), |held, path| {
         asked.set(asked.get() + 1);
         assert!(
             asked.get() <= lock_tries(),
             "the lock is taken again past the bound of its takings"
         );
-        answers(asked.get())
+        copies.borrow_mut().push(held.try_clone()?);
+        let named = answers(asked.get())?;
+        if !named {
+            std::fs::remove_file(path)?;
+        }
+        Ok(named)
     });
     (taken, asked.get())
 }
