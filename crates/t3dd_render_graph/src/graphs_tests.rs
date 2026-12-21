@@ -3150,8 +3150,26 @@ fn a_rejected_form_is_not_compiled_again_by_itself() {
         assert_eq!((report.posted, report.compiled), (0, 0), "service {at}");
         assert!(!opened.takes(id), "service {at}");
     }
+    // Other words of shape try the same declarations once more; rejected too, the first words
+    // asked again stay rejected.
+    let mut declared_order = settings();
+    declared_order.order = OrderMode::Declared;
+    opened.graphs.apply_settings(declared_order);
+    assert_eq!(opened.serve(11).compiled, 1, "other words");
+    let form = opened.tried_at(slot);
+    for _ in 0..2 {
+        run_once(&mut me, slot);
+    }
+    let before = opened
+        .graphs
+        .graph_before(id, form, &opened.compiler)
+        .unwrap_or_else(|error| panic!("the graph before: {error}"))
+        .unwrap_or_else(|| panic!("a form proved before"));
+    opened.exchange(slot, before);
+    opened.graphs.apply_settings(settings());
+    assert_eq!(opened.serve(12).posted, 0, "rejected already");
     opened.deposit_set(id, failing(window, &version, &fault));
-    assert_eq!(opened.serve(11).compiled, 1, "a contribution");
+    assert_eq!(opened.serve(13).compiled, 1, "a contribution");
 }
 
 /// `a_passing_loss_never_rejects_a_form`: images refused by the card while a form is tried — the
