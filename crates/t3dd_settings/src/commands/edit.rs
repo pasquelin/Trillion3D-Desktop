@@ -74,9 +74,7 @@ use crate::file::{
 };
 use crate::index::{DeclIndex, SettingKey};
 use crate::own::{LIST_ITEMS_MOST, RegistrySettings};
-#[cfg(feature = "author-files")]
-use crate::registry::types::Position;
-use crate::registry::types::{ReplyOutcome, SettingsEntry};
+use crate::registry::types::{Position, ReplyOutcome, SettingsEntry};
 use crate::registry::{ProfileCompiler, SettingsRegistry};
 use crate::source::{
     EntryValue, FileLayer, ParsedSettingsFile, PreparedSource, SourceSnapshot, prepare_source,
@@ -1586,6 +1584,8 @@ fn pose(
     // A value written the same as the one that waits for its reload: its file is not swapped,
     // so its wait is said again here, for its reload to be tried once more (a reload refused,
     // say). A value the swaps changed was said already, the same; one in force asks nothing.
+    // A file of the author holds common values only (a name with `@` is refused): the wait of
+    // each track that follows the common entry is said with it.
     if let Aim::Direct(Position::Direct {
         source,
         addressed: false,
