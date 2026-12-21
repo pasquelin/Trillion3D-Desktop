@@ -284,7 +284,8 @@ pub struct SlotFeed<'f> {
 }
 
 impl<'f> SlotFeed<'f> {
-    /// The slots taken at this image, in the order of the steps.
+    /// The slots taken at this image, in the order of the steps: a slot joined after its key
+    /// stopped taking comes twice, the steps that key took already, then the others.
     #[inline]
     pub fn taken(&self) -> TakenSlots<'f> {
         TakenSlots {

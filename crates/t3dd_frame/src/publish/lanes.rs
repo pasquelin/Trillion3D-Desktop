@@ -2216,7 +2216,7 @@ pub(super) struct Marks {
 impl Marks {
     /// Whether a key took it, or had it lent.
     #[inline]
-    fn marked(self) -> bool {
+    pub(super) fn marked(self) -> bool {
         self.taken_by != 0 || self.lent_to != 0
     }
 

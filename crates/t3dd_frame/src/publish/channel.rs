@@ -427,6 +427,14 @@ impl KeptLane {
         )
     }
 
+    /// Whether it holds no value and no consumer took it nor had it lent: a part the reserve put
+    /// in place before a join (`SlotChannels::place_part`), or lanes no step wrote. At a join, such
+    /// lanes of the newer slot count as none (`SlotChannels::join_marks`).
+    #[inline]
+    fn holds_nothing(&self) -> bool {
+        !self.marks().marked() && self.values.ends() == LaneEnds::default()
+    }
+
     /// Starts its families again, their lanes kept with their capacity, and forgets who took it.
     #[inline]
     pub(crate) fn recycle(&mut self) {
@@ -742,9 +750,9 @@ impl SlotChannels {
 
     /// Joins the marks of each channel it holds lanes of to those of `newer`, of the slot that
     /// comes next, its own slot holding `held` steps (`Marks::joined`): before the lanes are
-    /// (`join`). A channel `newer` holds no lane of keeps its key what that key had of the newer
-    /// slot, `newer_had` (`Marks::joined_to_none`); one it alone holds goes with its lanes. Off the
-    /// steps.
+    /// (`join`). A channel `newer` holds no lane of, or only lanes that hold nothing
+    /// (`KeptLane::holds_nothing`), keeps its key what that key had of the newer slot, `newer_had`
+    /// (`Marks::joined_to_none`); one it alone holds goes with its lanes. Off the steps.
     pub(crate) fn join_marks(
         &mut self,
         newer: &Self,
@@ -756,7 +764,8 @@ impl SlotChannels {
                 continue;
             };
             let older = kept.marks();
-            let joined = match newer.lanes.get(rank).and_then(Option::as_ref) {
+            let other = newer.lanes.get(rank).and_then(Option::as_ref);
+            let joined = match other.filter(|other| !other.holds_nothing()) {
                 Some(other) => Marks::joined(older, other.marks(), held),
                 None => {
                     let key = if older.taken_by != 0 {
@@ -1069,6 +1078,32 @@ mod tests {
             older.had(rank, 3),
             Some(None),
             "the join keeps the takers of the newer"
+        );
+    }
+
+    /// A part the reserve put in place on a slot its key took already holds nothing: joined to an
+    /// older slot that key took, it leaves the key every step, as its other marks say
+    /// (`Marks::joined_to_none`), so that the key never takes those steps again (`frame.md`
+    /// amendment 55 point 5 (a)).
+    #[test]
+    fn a_part_put_in_place_in_the_newer_keeps_what_the_key_had() {
+        let bones = crate::test_support::test_channel("test.frame.channel_part_newer");
+        let rank = bones.rank().raw();
+        let mut older = SlotChannels::new(4);
+        if let Some(lane) = older.lane_mut(bones) {
+            lane.push(7);
+        }
+        older.close_step();
+        let mut empty = KeptLane::empty::<u32>(bones.account(), 4);
+        assert!(older.take_lane(rank, &mut empty, 3));
+        let mut newer = SlotChannels::new(4);
+        newer.close_step();
+        newer.place_part(rank, |steps| KeptLane::empty::<u32>(bones.account(), steps));
+        older.join_marks(&newer, 1, |key| (key == 3).then_some(None));
+        assert_eq!(
+            older.had(rank, 3),
+            Some(None),
+            "the key had every step of both"
         );
     }
 
