@@ -764,10 +764,9 @@ fn rust_files(folder: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
 /// Fault seen failing: at a bound of 140, the shape of the cursor of a window needs 141.
 #[test]
 fn the_least_capacity_is_the_longest_pattern_of_the_engine() -> Result<(), String> {
-    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(CRATES_FOLDER);
-    let own = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .canonicalize()
-        .map_err(|error| error.to_string())?;
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let crates = manifest.join(CRATES_FOLDER);
+    let own = manifest.canonicalize().map_err(|error| error.to_string())?;
     let mut files = Vec::new();
     for member in std::fs::read_dir(&crates).map_err(|error| error.to_string())? {
         let member = member.map_err(|error| error.to_string())?.path();
@@ -781,6 +780,7 @@ fn the_least_capacity_is_the_longest_pattern_of_the_engine() -> Result<(), Strin
     let least = usize::try_from(PATTERN_PROGRAM_CAPACITY_MIN).map_err(|error| error.to_string())?;
     let mut longest: Option<(usize, String, std::path::PathBuf)> = None;
     let mut over = Vec::new();
+    let mut found = Vec::new();
     for file in files {
         let Ok(text) = std::fs::read_to_string(&file) else {
             continue;
@@ -788,9 +788,8 @@ fn the_least_capacity_is_the_longest_pattern_of_the_engine() -> Result<(), Strin
         let Ok(tokens) = text.parse::<proc_macro2::TokenStream>() else {
             continue;
         };
-        let mut found = Vec::new();
         patterns_in(tokens, false, &mut found);
-        for pattern in found {
+        for pattern in found.drain(..) {
             let Ok(Some(needs)) = program_needs(&pattern) else {
                 continue;
             };
