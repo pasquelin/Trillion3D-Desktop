@@ -1,6 +1,7 @@
 //! A lock file held open, written once for every crate that holds one: how it is opened so that
 //! its name can be trusted, and whether its path still names it. A lock taken on a file that
-//! another holder removed, or made again, since its opening is the lock of no place.
+//! another holder removed, or made again, since its opening is the lock of no place. And whether a
+//! lock refused says that the disk keeps none, for every crate that locks a file.
 
 use std::fs::{File, OpenOptions};
 use std::path::Path;
@@ -49,9 +50,100 @@ pub fn still_names(_held: &File, _path: &Path) -> std::io::Result<bool> {
     Ok(true)
 }
 
+/// Fixed (standard): `ENOLCK`, "no locks available", on Linux and Android: a file system that keeps
+/// no lock, such as a network share whose lock service does not answer.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const NO_LOCKS_AVAILABLE: i32 = 37;
+
+/// Fixed (standard): `ENOLCK`, "no locks available", on Apple's systems and the BSDs.
+#[cfg(any(
+    target_vendor = "apple",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    target_os = "dragonfly"
+))]
+const NO_LOCKS_AVAILABLE: i32 = 77;
+
+/// Fixed (standard): `ENOLCK`, "no locks available", on illumos and Solaris.
+#[cfg(any(target_os = "illumos", target_os = "solaris"))]
+const NO_LOCKS_AVAILABLE: i32 = 46;
+
+/// The system's errors of a lock that the file system does not keep, beside those the standard
+/// library names unsupported.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    target_os = "dragonfly",
+    target_os = "illumos",
+    target_os = "solaris"
+))]
+pub const NO_LOCK_ERRORS: &[i32] = &[NO_LOCKS_AVAILABLE];
+
+/// Fixed (standard): the error of a call that a file system does not carry out
+/// (`ERROR_INVALID_FUNCTION`) on Windows: a lock that a network share refuses.
+#[cfg(windows)]
+const INVALID_FUNCTION: i32 = 1;
+
+/// Fixed (standard): the error of a request that a file system does not support
+/// (`ERROR_NOT_SUPPORTED`) on Windows.
+#[cfg(windows)]
+const NOT_SUPPORTED: i32 = 50;
+
+/// The system's errors of a lock that the file system does not keep, beside those the standard
+/// library names unsupported.
+#[cfg(windows)]
+pub const NO_LOCK_ERRORS: &[i32] = &[INVALID_FUNCTION, NOT_SUPPORTED];
+
+/// The system's errors of a lock that the file system does not keep, beside those the standard
+/// library names unsupported: none known on this system.
+#[cfg(not(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    target_os = "dragonfly",
+    target_os = "illumos",
+    target_os = "solaris"
+)))]
+pub const NO_LOCK_ERRORS: &[i32] = &[];
+
+/// Whether `error`, the failure of a lock on a file, says that the file system keeps no lock (some
+/// network shares, a system without locks): the standard library names it unsupported, or the
+/// system says so by one of [`NO_LOCK_ERRORS`]. The one answer of every crate that locks a file.
+pub fn keeps_no_lock(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::Unsupported
+        || error
+            .raw_os_error()
+            .is_some_and(|code| NO_LOCK_ERRORS.contains(&code))
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// A lock the standard library names unsupported, or the system's "no locks available", says
+    /// that the disk keeps no lock; any other failure does not. The fault: a disk without locks
+    /// was taken for a failure of the disk.
+    #[test]
+    fn a_disk_without_locks_is_told_from_a_failure() {
+        assert!(keeps_no_lock(&std::io::Error::from(
+            std::io::ErrorKind::Unsupported
+        )));
+        for &code in NO_LOCK_ERRORS {
+            assert!(keeps_no_lock(&std::io::Error::from_raw_os_error(code)));
+        }
+        assert!(!keeps_no_lock(&std::io::Error::from(
+            std::io::ErrorKind::PermissionDenied
+        )));
+    }
 
     /// Fixed (test): the date of writing every lock file of the test bears, seconds after the
     /// start of the clock of Unix: one date for both, never the clock of the machine.

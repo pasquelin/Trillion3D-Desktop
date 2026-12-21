@@ -316,64 +316,11 @@ fn open_lock_file(lock_path: &Path) -> Result<Opening, ClaimError> {
     }
 }
 
-/// What a lock file asks of each system, isolated here by system: the errors it reads and how it
-/// is let go. How it is shared and whether a path still names it are the foundation's
-/// (`t3dd_base::share_lock_file`, `t3dd_base::still_names`), written once for every lock file.
+/// What a lock file asks of each system, isolated here by system: the errors of its opening and how
+/// it is let go. How it is shared, whether a path still names it and whether a lock refused says
+/// that the disk keeps none are the foundation's (`t3dd_base::share_lock_file`,
+/// `t3dd_base::still_names`, `t3dd_base::keeps_no_lock`), written once for every lock file.
 mod lock_system {
-    /// A lock file on Unix: removed while it may be open.
-    #[cfg(unix)]
-    pub(super) mod on_unix {
-        /// Fixed (standard): `ENOLCK`, "no locks available", on Linux and Android: a file
-        /// system that keeps no lock, such as a network share whose lock service does not
-        /// answer.
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        const NO_LOCKS_AVAILABLE: i32 = 37;
-
-        /// Fixed (standard): `ENOLCK`, "no locks available", on Apple's systems and the BSDs.
-        #[cfg(any(
-            target_vendor = "apple",
-            target_os = "freebsd",
-            target_os = "netbsd",
-            target_os = "openbsd",
-            target_os = "dragonfly"
-        ))]
-        const NO_LOCKS_AVAILABLE: i32 = 77;
-
-        /// Fixed (standard): `ENOLCK`, "no locks available", on illumos and Solaris.
-        #[cfg(any(target_os = "illumos", target_os = "solaris"))]
-        const NO_LOCKS_AVAILABLE: i32 = 46;
-
-        /// The system's errors of a lock that the file system does not keep, beside those
-        /// the standard library names unsupported.
-        #[cfg(any(
-            target_os = "linux",
-            target_os = "android",
-            target_vendor = "apple",
-            target_os = "freebsd",
-            target_os = "netbsd",
-            target_os = "openbsd",
-            target_os = "dragonfly",
-            target_os = "illumos",
-            target_os = "solaris"
-        ))]
-        pub(in crate::create) const NO_LOCK_ERRORS: &[i32] = &[NO_LOCKS_AVAILABLE];
-
-        /// The system's errors of a lock that the file system does not keep, beside those
-        /// the standard library names unsupported: none known on this system.
-        #[cfg(not(any(
-            target_os = "linux",
-            target_os = "android",
-            target_vendor = "apple",
-            target_os = "freebsd",
-            target_os = "netbsd",
-            target_os = "openbsd",
-            target_os = "dragonfly",
-            target_os = "illumos",
-            target_os = "solaris"
-        )))]
-        pub(in crate::create) const NO_LOCK_ERRORS: &[i32] = &[];
-    }
-
     /// A lock file on Windows: opened without letting it be removed, so that it is never
     /// removed while a creation holds it open.
     #[cfg(windows)]
@@ -392,18 +339,6 @@ mod lock_system {
         /// file waiting to be removed, on a volume that keeps its name until then, or a place
         /// that cannot be written.
         const ACCESS_DENIED: i32 = 5;
-
-        /// Fixed (standard): the error of a call that a file system does not carry out
-        /// (`ERROR_INVALID_FUNCTION`): a lock that a network share refuses.
-        const INVALID_FUNCTION: i32 = 1;
-
-        /// Fixed (standard): the error of a request that a file system does not support
-        /// (`ERROR_NOT_SUPPORTED`).
-        const NOT_SUPPORTED: i32 = 50;
-
-        /// The system's errors of a lock that the file system does not keep, beside those
-        /// the standard library names unsupported.
-        pub(in crate::create) const NO_LOCK_ERRORS: &[i32] = &[INVALID_FUNCTION, NOT_SUPPORTED];
 
         /// The system's errors of an opening of a lock file that a creation which ends is
         /// removing.
@@ -426,16 +361,6 @@ mod lock_system {
             drop(lock);
             remove_again(again, &mut || std::fs::remove_file(lock_path));
         }
-    }
-
-    /// A lock file on a system with neither Unix files nor Windows ones, which takes no lock
-    /// on a file: the lock answers that it is not supported, the copy goes apart, where the
-    /// lock fails the same way and the creation with it.
-    #[cfg(not(any(unix, windows)))]
-    pub(super) mod elsewhere {
-        /// The system's errors of a lock that the file system does not keep, beside those
-        /// the standard library names unsupported: none known.
-        pub(in crate::create) const NO_LOCK_ERRORS: &[i32] = &[];
     }
 
     /// What Unix and the systems with neither Unix files nor Windows ones share: how a lock file
@@ -472,19 +397,13 @@ mod lock_system {
         }
     }
 
-    #[cfg(not(any(unix, windows)))]
-    pub(super) use elsewhere::*;
     #[cfg(not(windows))]
     pub(super) use not_on_windows::*;
-    #[cfg(unix)]
-    pub(super) use on_unix::*;
     #[cfg(windows)]
     pub(super) use on_windows::*;
 }
 
-use lock_system::{
-    NO_LOCK_ERRORS, REMOVAL_DENIALS, REMOVAL_REFUSALS, REMOVAL_WAITS_FOR_HOLDERS, let_go,
-};
+use lock_system::{REMOVAL_DENIALS, REMOVAL_REFUSALS, REMOVAL_WAITS_FOR_HOLDERS, let_go};
 
 /// The refusal of a creation of the copy at `path` while another one runs.
 fn creation_running(path: &Path) -> EngineError {
@@ -504,16 +423,6 @@ fn lock_file_held(lock_path: &Path) -> EngineError {
     )
 }
 
-/// Whether `error`, the failure of a lock, says that the file system keeps no lock: the
-/// standard library names it unsupported, or the system says so by one of
-/// [`NO_LOCK_ERRORS`].
-fn keeps_no_lock(error: &std::io::Error) -> bool {
-    error.kind() == std::io::ErrorKind::Unsupported
-        || error
-            .raw_os_error()
-            .is_some_and(|code| NO_LOCK_ERRORS.contains(&code))
-}
-
 /// What the answer `answer` of the lock of the lock file at `lock_path` means: whether the
 /// lock is taken, or refused because another creation holds it. A file system that keeps no
 /// lock (some network shares, a system without locks) sends the copy apart, to the
@@ -523,7 +432,7 @@ fn lock_answer(answer: Result<(), TryLockError>, lock_path: &Path) -> Result<boo
     match answer {
         Ok(()) => Ok(true),
         Err(TryLockError::WouldBlock) => Ok(false),
-        Err(TryLockError::Error(error)) if keeps_no_lock(&error) => {
+        Err(TryLockError::Error(error)) if t3dd_base::keeps_no_lock(&error) => {
             Err(ClaimError::Unwritable(io_failed("lock", lock_path, &error)))
         }
         Err(TryLockError::Error(error)) => {
@@ -1603,7 +1512,7 @@ mod tests {
     fn a_lock_file_that_another_creation_may_hold_is_left_on_a_passing_failure() -> Outcome {
         // A failure that may pass (no lock available for a while, on a network share) says
         // nothing of the file: another creation may hold it.
-        for &code in NO_LOCK_ERRORS {
+        for &code in t3dd_base::NO_LOCK_ERRORS {
             let (_place, copy, lock) = place(&format!("passing-failure-{code}"));
             let refuse = |_: &File| -> Result<(), TryLockError> {
                 Err(TryLockError::Error(std::io::Error::from_raw_os_error(code)))
@@ -1703,7 +1612,7 @@ mod tests {
             Err(ClaimError::Unwritable(_))
         ));
         // The system's own errors of a file system that keeps no lock.
-        for &code in NO_LOCK_ERRORS {
+        for &code in t3dd_base::NO_LOCK_ERRORS {
             let no_lock = std::io::Error::from_raw_os_error(code);
             assert!(
                 matches!(
